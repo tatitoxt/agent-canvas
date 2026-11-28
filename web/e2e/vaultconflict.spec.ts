@@ -1,0 +1,105 @@
+import { test, expect } from "./fixtures.mjs";
+import { writeFileSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
+const stack = () => JSON.parse(readFileSync(resolve(import.meta.dirname, ".e2e-stack.json"), "utf8"));
+
+/** Cross-editor conflict coverage: the same note is edited in the vault
+ * panel's Source view AND in a pinned board window. A save from the pinned
+ * window echoes back through the daemon and reaches the panel editor as an
+ * external change — the panel must keep the dirty draft, flag the conflict
+ * and block reflexive saves until the user picks a side. Regression test for
+ * the silent draft-loss / blind-overwrite data-loss reviewed in PR #109. */
+
+async function boot(page: import("@playwright/test").Page) {
+  const { port, token, vault, repo } = stack();
+  await page.addInitScript((v) => localStorage.setItem("cv-vault-dir", v), vault);
+  await page.goto(`http://127.0.0.1:${port}/?token=${token}`);
+  await expect(page.locator(".react-flow")).toBeVisible({ timeout: 15_000 });
+  return { port, token, vault, repo };
+}
+
+async function openVaultPanelSource(page: import("@playwright/test").Page, note: string) {
+  await page.locator("button[title='Files — open your Obsidian vault']").click();
+  const explorer = page.locator(".react-flow__node-panel [data-panel='vault']").first();
+  await expect(explorer).toBeVisible();
+  const fileRow = explorer.locator("button.vault-file").filter({ hasText: note });
+  await expect(fileRow).toBeVisible({ timeout: 10_000 });
+  await fileRow.click();
+  const reader = page.locator(".react-flow__node-panel [data-panel='vault']").filter({ hasText: note }).last();
+  await expect(reader.getByRole("button", { name: "Source", exact: true })).toBeVisible();
+  await reader.getByRole("button", { name: "Source", exact: true }).click();
+  return reader;
+}
+
+test("vault panel editor keeps dirty draft on external save, flags conflict, resolves both ways", async ({ page }) => {
+  const uniq = Math.random().toString(36).slice(2, 10);
+  const note = `Conflict ${uniq}`;
+  // Seed BEFORE the page boots: the daemon scans the vault when the dir
+  // mounts, so a note written afterwards never enters the file listing.
+  const { vault } = stack();
+  writeFileSync(resolve(vault, `${note}.md`), `# ${note}\n\noriginal line.\n`);
+  await boot(page);
+
+  // Pin the note to the board first (pinning closes the panel card).
+  const reader0 = await openVaultPanelSource(page, note);
+  await reader0.getByRole("button", { name: "Add to Board" }).click();
+  const pinned = page.locator(".react-flow__node[data-id^='md-']").filter({ hasText: `${note}.md` }).first();
+  await expect(pinned).toBeVisible({ timeout: 8_000 });
+  // The pinned window lands viewport-relative, potentially under the vault
+  // panel card that reopens later — overlapping cards make hit-targets
+  // flaky. Drag the pinned window well clear of the panel's spawn area.
+  const box = await pinned.boundingBox();
+  if (box) {
+    await page.mouse.move(box.x + 70, box.y + 14);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 70 + 620, box.y + 14 + 260, { steps: 12 });
+    await page.mouse.up();
+  }
+
+  // Reopen the vault explorer and edit the same note in Source view.
+  const panel = await openVaultPanelSource(page, note);
+  const editor = panel.locator("textarea").first();
+  await expect(editor).toBeVisible({ timeout: 8_000 });
+  await editor.fill(`# ${note}\n\noriginal line.\nvault panel draft ${uniq}\n`);
+
+  // The pinned window saves its own version — the daemon echo reaches the
+  // panel editor as an external change with zero interaction there.
+  await pinned.getByRole("button", { name: `Edit ${note}.md` }).click();
+  const pinnedEditor = pinned.getByRole("textbox", { name: `Edit ${note}.md` });
+  await pinnedEditor.fill(`# ${note}\n\npinned window edit ${uniq}\n`);
+  await pinned.getByRole("button", { name: "Save" }).click();
+
+  // Conflict surfaces: draft preserved, save blocked, explicit choices shown.
+  await expect(panel.getByRole("status")).toContainText("changed outside this editor", { timeout: 8_000 });
+  await expect(editor).toHaveValue(new RegExp(`vault panel draft ${uniq}`));
+  await expect(panel.getByRole("button", { name: /save to vault/ })).toBeDisabled();
+
+  // Reflexive Ctrl+S must NOT overwrite the other copy either.
+  await editor.press("Control+s");
+  await page.waitForTimeout(700);
+  expect(readFileSync(resolve(vault, `${note}.md`), "utf8")).toContain(`pinned window edit ${uniq}`);
+  expect(readFileSync(resolve(vault, `${note}.md`), "utf8")).not.toContain(`vault panel draft ${uniq}`);
+
+  // Explicit overwrite: the draft wins because the user said so.
+  await panel.getByRole("button", { name: "overwrite anyway" }).click();
+  await expect.poll(() => readFileSync(resolve(vault, `${note}.md`), "utf8"), { timeout: 8_000 }).toContain(`vault panel draft ${uniq}`);
+  await expect(panel.getByRole("status").filter({ hasText: "changed outside" })).toHaveCount(0);
+
+  // Second round: conflict again, this time resolving toward the vault copy.
+  await editor.fill(`# ${note}\n\nsecond draft ${uniq}\n`);
+  await pinned.getByRole("button", { name: `Edit ${note}.md` }).click();
+  await pinned.getByRole("textbox", { name: `Edit ${note}.md` }).fill(`# ${note}\n\npinned second edit ${uniq}\n`);
+  await pinned.getByRole("button", { name: "Save" }).click();
+  await expect(panel.getByRole("status")).toContainText("changed outside this editor", { timeout: 8_000 });
+  await panel.getByRole("button", { name: "use vault copy" }).click();
+  await expect(editor).toHaveValue(new RegExp(`pinned second edit ${uniq}`));
+  await expect(editor).not.toHaveValue(new RegExp(`second draft ${uniq}`));
+
+  // Clean editor follows external changes silently again (no false conflict).
+  await pinned.getByRole("button", { name: `Edit ${note}.md` }).click();
+  await pinned.getByRole("textbox", { name: `Edit ${note}.md` }).fill(`# ${note}\n\npinned third edit ${uniq}\n`);
+  await pinned.getByRole("button", { name: "Save" }).click();
+  await expect(editor).toHaveValue(new RegExp(`pinned third edit ${uniq}`), { timeout: 8_000 });
+  await expect(panel.getByRole("status").filter({ hasText: "changed outside" })).toHaveCount(0);
+});

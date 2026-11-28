@@ -377,11 +377,56 @@ function SourceEditor({ path, text, onDraft }: { path: string; text: string; onD
   const entries = useBoard((st) => st.vaultEntries);
   const [draft, setDraft] = useState(text);
   const [saved, setSaved] = useState(text);
+  const [conflict, setConflict] = useState(false);
   const [suggest, setSuggest] = useState<{ query: string; start: number } | null>(null);
   const [sel, setSel] = useState(0);
   const taRef = useRef<HTMLTextAreaElement>(null);
-  useEffect(() => { setDraft(text); setSaved(text); setSuggest(null); }, [path, text]);
+  // The file copy this editing session is based on — the draft is a diff
+  // against it. A vault read matching it is our own save echo (or no change);
+  // anything newer while the editor is dirty came from another writer.
+  const editBase = useRef(text);
+  const sessionPath = useRef(path);
+  useEffect(() => {
+    if (sessionPath.current !== path) {
+      // Switching notes starts a new editing session.
+      sessionPath.current = path;
+      editBase.current = text;
+      setDraft(text);
+      setSaved(text);
+      setSuggest(null);
+      setConflict(false);
+      return;
+    }
+    if (text === editBase.current) return;
+    if (draft === saved) {
+      // Clean editor follows the file — nothing of ours to lose.
+      editBase.current = text;
+      setDraft(text);
+      setSaved(text);
+      return;
+    }
+    // Dirty editor + a file that changed outside this session: keep the
+    // draft and flag the conflict instead of silently erasing either copy.
+    // Saving stays blocked until the user picks a side explicitly.
+    setConflict(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [path, text]);
   const dirty = draft !== saved;
+
+  const saveDraft = () => {
+    vaultWrite(path, draft);
+    setSaved(draft);
+    editBase.current = draft;
+    setConflict(false);
+    notify(`saved → ${path}`);
+  };
+  const adoptVaultCopy = () => {
+    editBase.current = text;
+    setDraft(text);
+    setSaved(text);
+    onDraft?.(text);
+    setConflict(false);
+  };
 
   const notes = useMemo(() => entries.filter((e) => e.endsWith(".md")).map((e) => e.replace(/\.md$/, "")), [entries]);
   const matches = suggest
@@ -424,9 +469,9 @@ function SourceEditor({ path, text, onDraft }: { path: string; text: string; onD
           }
           if ((e.metaKey || e.ctrlKey) && e.key === "s") {
             e.preventDefault();
-            vaultWrite(path, draft);
-            setSaved(draft);
-            notify(`saved → ${path}`);
+            // A conflicted draft needs an explicit choice in the conflict
+            // bar — a reflexive ⌘S must not silently overwrite the other copy.
+            if (!conflict) saveDraft();
           }
         }}
         spellCheck={false}
@@ -467,20 +512,39 @@ function SourceEditor({ path, text, onDraft }: { path: string; text: string; onD
           ))}
         </div>
       )}
+      {conflict && (
+        <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 6, padding: "5px 10px", borderRadius: 10, border: "1px solid color-mix(in srgb, var(--cv-blocked) 45%, transparent)", background: "color-mix(in srgb, var(--cv-blocked) 10%, transparent)" }}>
+          <span role="status" style={{ flex: 1, fontSize: "var(--cv-text-xxs)", color: "var(--cv-blocked)" }}>
+            changed outside this editor — your draft is kept; saving is paused until you pick a side
+          </span>
+          <button
+            onClick={adoptVaultCopy}
+            style={{ padding: "2px 10px", borderRadius: 8, fontSize: "var(--cv-text-xxs)", cursor: "pointer", border: "1px solid var(--cv-glass-edge)", background: "var(--cv-glass-hi)", color: "var(--cv-ink-dim)" }}
+          >
+            use vault copy
+          </button>
+          <button
+            onClick={saveDraft}
+            style={{ padding: "2px 10px", borderRadius: 8, fontSize: "var(--cv-text-xxs)", cursor: "pointer", border: "1px solid color-mix(in srgb, var(--cv-blocked) 55%, transparent)", background: "color-mix(in srgb, var(--cv-blocked) 18%, transparent)", color: "var(--cv-blocked)" }}
+          >
+            overwrite anyway
+          </button>
+        </div>
+      )}
       <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 6 }}>
         <button
-          onClick={() => { vaultWrite(path, draft); setSaved(draft); notify(`saved → ${path}`); }}
-          disabled={!dirty}
+          onClick={saveDraft}
+          disabled={!dirty || conflict}
           style={{
-            padding: "3px 12px", borderRadius: 10, fontSize: "var(--cv-text-xxs)", cursor: dirty ? "pointer" : "default",
+            padding: "3px 12px", borderRadius: 10, fontSize: "var(--cv-text-xxs)", cursor: dirty && !conflict ? "pointer" : "default",
             border: "1px solid var(--cv-glass-edge)",
-            background: dirty ? "rgba(255,196,66,.2)" : "var(--cv-glass-hi)",
-            color: dirty ? "var(--cv-amber)" : "var(--cv-ink-faint)",
+            background: dirty && !conflict ? "rgba(255,196,66,.2)" : "var(--cv-glass-hi)",
+            color: dirty && !conflict ? "var(--cv-amber)" : "var(--cv-ink-faint)",
           }}
         >
           {dirty ? "save to vault ⌘S" : "saved"}
         </button>
-        {dirty && <span style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)" }}>unsaved changes</span>}
+        {dirty && !conflict && <span style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)" }}>unsaved changes</span>}
       </div>
     </div>
   );
