@@ -1828,12 +1828,15 @@ test("Obsidian creates, opens, renames, and trashes a note from Files", async ({
   await expect(reader.locator("#vh-0")).toContainText(noteName);
 
   const title = reader.locator("span[title='click to rename / move (use folder/name)']");
-  await reader.click({ position: { x: 48, y: 12 }, timeout: 2_000 });
   await title.click({ timeout: 2_000 });
   const rename = reader.locator("input").first();
   await expect(rename).toBeVisible();
   await rename.fill(`${noteName}-renamed`);
-  await rename.press("Enter");
+  // The board can re-render the secondary reader while the rename is being
+  // committed. Press Enter against the focused input through the page key
+  // path, then wait on the actual protocol effect instead of a stale locator.
+  await rename.focus();
+  await page.keyboard.press("Enter");
   await expect.poll(() => sentFrames.some((frame) => frame.includes('"cmd":"vault_rename"')), { timeout: 3_000 }).toBe(true);
 
   const renamedPath = `${noteName}-renamed.md`;
@@ -1853,6 +1856,26 @@ test("Obsidian creates, opens, renames, and trashes a note from Files", async ({
   await confirmDelete.click({ timeout: 2_000 });
   await expect.poll(() => existsSync(resolve(vault, renamedPath))).toBe(false);
   await expect.poll(() => existsSync(resolve(vault, ".trash", renamedPath))).toBe(true);
+});
+
+test("Obsidian blur does not rename an untouched title containing punctuation", async ({ page }) => {
+  const { vault } = stack();
+  const original = "Projects: Q4.md";
+  writeFileSync(resolve(vault, original), "# Keep this path\n");
+  await boot(page);
+  await page.locator("button[title='Files — open your Obsidian vault']").click();
+  const panel = page.locator(".react-flow__node-panel [data-panel='vault']").first();
+  const row = panel.locator("button.vault-file").filter({ hasText: "Projects: Q4" });
+  await row.click();
+  const reader = page.locator(".react-flow__node-panel [data-panel='vault']").last();
+  const title = reader.locator("span[title='click to rename / move (use folder/name)']");
+  await expect(title).toHaveText("Projects: Q4");
+  await title.click();
+  const rename = reader.locator("input").first();
+  await expect(rename).toBeVisible();
+  await rename.blur();
+  await expect.poll(() => existsSync(resolve(vault, original))).toBe(true);
+  await expect.poll(() => existsSync(resolve(vault, "Projects- Q4.md"))).toBe(false);
 });
 
 test("Obsidian reading tools support bookmarks, outline, graphs, backlinks, export, and board pinning", async ({ page }) => {
