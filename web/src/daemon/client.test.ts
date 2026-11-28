@@ -171,3 +171,63 @@ describe("CanvasClient project memory acknowledgements", () => {
     await expect(saved).resolves.toBeUndefined();
   });
 });
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { CanvasClient, type Handlers } from "./client";
+
+class MockWebSocket {
+  static readonly CONNECTING = 0;
+  static readonly OPEN = 1;
+  static readonly CLOSING = 2;
+  static readonly CLOSED = 3;
+  static instance: MockWebSocket;
+  readyState = MockWebSocket.CONNECTING;
+  send = vi.fn();
+  addEventListener = vi.fn();
+  onmessage: ((event: MessageEvent) => void) | null = null;
+  onclose: (() => void) | null = null;
+
+  constructor(_url: string) {
+    MockWebSocket.instance = this;
+  }
+}
+
+describe("CanvasClient PTY transport errors", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  function createClient() {
+    const errors: string[] = [];
+    const handlers: Handlers = {
+      onControl: () => {},
+      onPty: () => {},
+      onError: (message) => errors.push(message),
+    };
+    const client = new CanvasClient("test-token", handlers);
+    return { client, errors };
+  }
+
+  it("surfaces keyboard input rejected while the socket is offline", () => {
+    vi.stubGlobal("WebSocket", MockWebSocket);
+    const { client, errors } = createClient();
+
+    client.ptyInput("agent-a", new TextEncoder().encode("ls\n"));
+
+    expect(errors).toEqual([
+      "Terminal input could not be sent because the canvas connection is offline.",
+    ]);
+    expect(MockWebSocket.instance.send).not.toHaveBeenCalled();
+  });
+
+  it("surfaces a resize rejected while the socket is offline", () => {
+    vi.stubGlobal("WebSocket", MockWebSocket);
+    const { client, errors } = createClient();
+
+    client.resize("agent-a", 120, 40);
+
+    expect(errors).toEqual([
+      "Terminal resize could not be sent because the canvas connection is offline.",
+    ]);
+    expect(MockWebSocket.instance.send).not.toHaveBeenCalled();
+  });
+});

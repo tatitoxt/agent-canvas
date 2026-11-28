@@ -236,4 +236,26 @@ describe("Tauri PTY startup replay", () => {
       data: "bHMK",
     });
   });
+
+  it("surfaces a rejected PTY input invoke through onError", async () => {
+    tauriMocks.listen.mockImplementation(async () => () => {});
+    tauriMocks.invoke.mockImplementation((cmd: string) => {
+      if (cmd === "snapshot") return Promise.resolve({ type: "snapshot" });
+      if (cmd === "pty_input") return Promise.reject(new Error("PTY write failed"));
+      return Promise.resolve(null);
+    });
+    const errors: string[] = [];
+    const client = new TauriCanvasClient({
+      onControl: () => {},
+      onPty: () => {},
+      onError: (message) => errors.push(message),
+    });
+
+    client.ptyInput("agent-a", new TextEncoder().encode("ls\n"));
+    await vi.waitFor(() => expect(errors).toEqual(["PTY write failed"]));
+    expect(tauriMocks.invoke).toHaveBeenCalledWith("pty_input", {
+      agentId: "agent-a",
+      data: "bHMK",
+    });
+  });
 });
