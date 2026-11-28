@@ -1832,10 +1832,11 @@ test("Obsidian creates, opens, renames, and trashes a note from Files", async ({
   const rename = reader.locator("input").first();
   await expect(rename).toBeVisible();
   await rename.fill(`${noteName}-renamed`);
+  await expect(rename).toBeFocused();
   // The board can re-render the secondary reader while the rename is being
-  // committed. Press Enter against the focused input through the page key
-  // path, then wait on the actual protocol effect instead of a stale locator.
-  await rename.focus();
+  // committed. `fill()` leaves this input focused, so press Enter through
+  // the page key path and wait on the protocol effect instead of resolving
+  // the input locator again during the commit render.
   await page.keyboard.press("Enter");
   await expect.poll(() => sentFrames.some((frame) => frame.includes('"cmd":"vault_rename"')), { timeout: 3_000 }).toBe(true);
 
@@ -1873,7 +1874,10 @@ test("Obsidian blur does not rename an untouched title containing punctuation", 
   await title.click();
   const rename = reader.locator("input").first();
   await expect(rename).toBeVisible();
-  await rename.blur();
+  // The input intentionally unmounts synchronously on blur. Dispatch blur on
+  // the current element instead of asking Playwright to keep re-resolving a
+  // locator that the expected state transition removes.
+  await rename.evaluate((input: HTMLInputElement) => input.blur());
   await expect.poll(() => existsSync(resolve(vault, original))).toBe(true);
   await expect.poll(() => existsSync(resolve(vault, "Projects- Q4.md"))).toBe(false);
 });
@@ -1998,6 +2002,103 @@ test("Add Artifacts to canvas closes Tools and mounts the interactive artifact l
   expect(shapeId).toMatch(/^artifact-/);
   const saved = await page.evaluate((id) => JSON.parse(localStorage.getItem("cv-shapes") ?? "{}").main?.[id], shapeId);
   expect(saved).toMatchObject({ artifactId: expect.any(String), artifactKind: "note", title, text: body });
+  const originalShape = await page.evaluate((id) => {
+    const all = JSON.parse(localStorage.getItem("cv-shapes") ?? "{}");
+    return all.main?.[id] ?? null;
+  }, shapeId);
+  const handle = await grip.boundingBox();
+  expect(original).not.toBeNull();
+  expect(handle).not.toBeNull();
+  const handleIsHitTarget = await page.evaluate(({ x, y }) => {
+    const target = document.elementFromPoint(x, y);
+    return !!target?.closest(".react-flow__resize-control.line.right");
+  }, { x: handle!.x + handle!.width / 2, y: handle!.y + handle!.height / 2 });
+  expect(handleIsHitTarget, "the invisible right-edge resize zone must receive the pointer").toBe(true);
+  await page.mouse.move(handle!.x + handle!.width / 2, handle!.y + handle!.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(handle!.x + handle!.width / 2 + 50, handle!.y + handle!.height / 2, { steps: 6 });
+  await page.mouse.up();
+  const afterRightShape = await page.evaluate((id) => {
+    const all = JSON.parse(localStorage.getItem("cv-shapes") ?? "{}");
+    return all.main?.[id] ?? null;
+  }, shapeId);
+  await expect.poll(async () => page.evaluate((id) => {
+    const all = JSON.parse(localStorage.getItem("cv-shapes") ?? "{}");
+    return all.main?.[id]?.w ?? 0;
+  }, shapeId)).toBeGreaterThan(originalShape.w + 20);
+  await expect.poll(async () => (await card.boundingBox())?.width ?? 0).toBeGreaterThan(original!.width + 20);
+
+  // Resizing from the corner should grow both dimensions while anchoring the
+  // opposite (top-left) edge. The hit zone is invisible but still interactive.
+  const afterRightEdge = await card.boundingBox();
+  const corner = card.locator(".react-flow__resize-control.handle.bottom.right");
+  await expect(corner).toHaveCSS("opacity", "0");
+  const cornerBox = await corner.boundingBox();
+  expect(afterRightEdge).not.toBeNull();
+  expect(cornerBox).not.toBeNull();
+  // The right-edge drag can move this newly pinned card past the viewport's
+  // right edge. Fit the canvas before checking the corner so its invisible
+  // hit area is actually on-screen; resizing the corner must then preserve
+  // the new screen-space top-left, not its pre-fit position.
+  await page.getByRole("button", { name: "Zoom to fit — frame the whole board" }).click();
+  let fitSamples = 0;
+  let previousFitRect = "";
+  await expect.poll(async () => {
+    const rect = await card.boundingBox();
+    const current = rect ? `${rect.x.toFixed(1)}:${rect.y.toFixed(1)}:${rect.width.toFixed(1)}:${rect.height.toFixed(1)}` : "";
+    fitSamples = current && current === previousFitRect ? fitSamples + 1 : 0;
+    previousFitRect = current;
+    return fitSamples;
+  }, { intervals: [100, 100, 100, 100, 100], timeout: 3_000 }).toBeGreaterThanOrEqual(3);
+  const cornerAnchor = await card.boundingBox();
+  const fittedCornerBox = await corner.boundingBox();
+  expect(cornerAnchor).not.toBeNull();
+  expect(fittedCornerBox).not.toBeNull();
+  const visibleCorner = await page.evaluate((id) => {
+    const node = document.querySelector(`.react-flow__node-shape[data-id="${id}"]`);
+    const zone = node?.querySelector(".react-flow__resize-control.handle.bottom.right");
+    if (!zone) return false;
+    const r = zone.getBoundingClientRect();
+    return r.x + r.width / 2 >= 0 && r.x + r.width / 2 < innerWidth &&
+      r.y + r.height / 2 >= 0 && r.y + r.height / 2 < innerHeight;
+  }, shapeId);
+  expect(visibleCorner, "the invisible bottom-right corner must be in the viewport before hit-testing").toBe(true);
+  // Measure and hit-test in ONE evaluate: splitting them lets a React
+  // re-render commit between the two CDP roundtrips and the point lands
+  // where the corner zone was a frame ago — a pure measurement race.
+  await expect.poll(async () => page.evaluate((id) => {
+    const node = document.querySelector(`.react-flow__node-shape[data-id="${id}"]`);
+    const zone = node?.querySelector(".react-flow__resize-control.handle.bottom.right");
+    if (!zone) return false;
+    const r = zone.getBoundingClientRect();
+    const target = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+    return !!target?.closest(".react-flow__resize-control.handle.bottom.right");
+  }, shapeId), { timeout: 4_000, message: "the invisible bottom-right corner zone must win over both edge zones" }).toBe(true);
+  await page.mouse.move(fittedCornerBox!.x + fittedCornerBox!.width / 2, fittedCornerBox!.y + fittedCornerBox!.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(fittedCornerBox!.x + fittedCornerBox!.width / 2 + 55, fittedCornerBox!.y + fittedCornerBox!.height / 2 + 45, { steps: 8 });
+  await page.mouse.up();
+  await expect.poll(async () => page.evaluate((id) => {
+    const all = JSON.parse(localStorage.getItem("cv-shapes") ?? "{}");
+    return all.main?.[id]?.w ?? 0;
+  }, shapeId)).toBeGreaterThan(afterRightShape.w + 30);
+  await expect.poll(async () => page.evaluate((id) => {
+    const all = JSON.parse(localStorage.getItem("cv-shapes") ?? "{}");
+    return all.main?.[id]?.h ?? 0;
+  }, shapeId)).toBeGreaterThan(afterRightShape.h + 30);
+  const afterCorner = await card.boundingBox();
+  expect(afterCorner).not.toBeNull();
+  expect(Math.abs(afterCorner!.x - cornerAnchor!.x)).toBeLessThan(4);
+  expect(Math.abs(afterCorner!.y - cornerAnchor!.y)).toBeLessThan(4);
+  const savedShape = await page.evaluate((id) => {
+    const all = JSON.parse(localStorage.getItem("cv-shapes") ?? "{}");
+    return all.main?.[id] ?? null;
+  }, shapeId);
+  expect(savedShape.w).toBeGreaterThan(originalShape.w + 40);
+  expect(savedShape.h).toBeGreaterThan(originalShape.h + 30);
+  // The daemon is shared across the E2E run and may have several live PTYs;
+  // wait for the app document, then let the node assertion verify restoration
+  // instead of waiting for every embedded page and terminal to finish loading.
   await page.reload({ waitUntil: "domcontentloaded", timeout: 15_000 });
   const restoredCard = page.locator(`.react-flow__node-shape[data-id="${shapeId}"]`);
   await expect(restoredCard).toBeVisible();
