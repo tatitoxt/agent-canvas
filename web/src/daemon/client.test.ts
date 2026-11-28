@@ -184,6 +184,7 @@ class MockWebSocket {
   send = vi.fn();
   addEventListener = vi.fn();
   onmessage: ((event: MessageEvent) => void) | null = null;
+  onopen: (() => void) | null = null;
   onclose: (() => void) | null = null;
 
   constructor(_url: string) {
@@ -207,26 +208,25 @@ describe("CanvasClient PTY transport errors", () => {
     return { client, errors };
   }
 
-  it("surfaces keyboard input rejected while the socket is offline", () => {
+  it("surfaces one terminal-offline notice for dropped input and resize until reconnect", () => {
     vi.stubGlobal("WebSocket", MockWebSocket);
     const { client, errors } = createClient();
 
     client.ptyInput("agent-a", new TextEncoder().encode("ls\n"));
-
+    client.ptyInput("agent-a", new TextEncoder().encode("pwd\n"));
+    client.resize("agent-a", 120, 40);
     expect(errors).toEqual([
-      "Terminal input could not be sent because the canvas connection is offline.",
+      "Terminal connection lost. Input and resizing will resume after reconnection.",
     ]);
     expect(MockWebSocket.instance.send).not.toHaveBeenCalled();
-  });
 
-  it("surfaces a resize rejected while the socket is offline", () => {
-    vi.stubGlobal("WebSocket", MockWebSocket);
-    const { client, errors } = createClient();
-
+    MockWebSocket.instance.readyState = MockWebSocket.OPEN;
+    MockWebSocket.instance.onopen?.();
+    MockWebSocket.instance.readyState = MockWebSocket.CLOSED;
     client.resize("agent-a", 120, 40);
-
     expect(errors).toEqual([
-      "Terminal resize could not be sent because the canvas connection is offline.",
+      "Terminal connection lost. Input and resizing will resume after reconnection.",
+      "Terminal connection lost. Input and resizing will resume after reconnection.",
     ]);
     expect(MockWebSocket.instance.send).not.toHaveBeenCalled();
   });
