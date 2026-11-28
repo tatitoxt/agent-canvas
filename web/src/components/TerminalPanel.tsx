@@ -261,6 +261,11 @@ export const TerminalPanel = memo(function TerminalPanel({ agentId, name, index 
     window.addEventListener("pointerup", up);
   };
 
+  useEffect(() => () => {
+    dragRef.current?.cleanup?.();
+    resizeRef.current?.cleanup?.();
+  }, []);
+
   return (
     <div
       className="terminal-drawer group"
