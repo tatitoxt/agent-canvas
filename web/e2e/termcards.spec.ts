@@ -764,6 +764,22 @@ test("two canvas clients keep one live PTY attached while either client resizes"
   await expect(firstTerminal).toBeVisible();
   await expect(secondTerminal).toBeVisible();
 
+  const readPtySize = async (clientPage: import("@playwright/test").Page, terminal: import("@playwright/test").Locator, marker: string) => {
+    await terminal.click();
+    await clientPage.keyboard.type(`printf '\\n${marker}\\n'; stty size; printf '%s\\n' '${marker}-end'`);
+    await clientPage.keyboard.press("Enter");
+    const rows = terminal.locator(".xterm-rows");
+    await expect(rows).toContainText(`${marker}-end`, { timeout: 8_000 });
+    const screen = await rows.textContent() ?? "";
+    const end = screen.indexOf(`${marker}-end`);
+    const outputMarker = screen.lastIndexOf(marker, end - 1);
+    const size = screen.slice(outputMarker + marker.length, end).match(/(\d+)\s+(\d+)/);
+    expect(size, `PTY reported its size between ${marker} markers`).not.toBeNull();
+    return { rows: Number(size![1]), cols: Number(size![2]) };
+  };
+
+  const beforeSize = await readPtySize(page, firstTerminal, `pty-size-before-${Date.now()}`);
+
   const handle = secondPage.getByTestId("terminal-resize-handle");
   const panel = handle.locator("xpath=..");
   const before = await panel.boundingBox();
@@ -776,6 +792,15 @@ test("two canvas clients keep one live PTY attached while either client resizes"
   await secondPage.mouse.up();
   await expect.poll(async () => (await panel.boundingBox())?.width ?? 0).toBeGreaterThan(before!.width + 40);
   await expect.poll(async () => (await panel.boundingBox())?.height ?? 0).toBeGreaterThan(before!.height + 25);
+
+  const afterMarker = `pty-size-after-${Date.now()}`;
+  const afterSize = await readPtySize(page, firstTerminal, afterMarker);
+  expect(afterSize.rows).toBeGreaterThan(beforeSize.rows);
+  expect(afterSize.cols).toBeGreaterThan(beforeSize.cols);
+  // The resized PTY is shared server state: the other attached terminal must
+  // receive the same size query output as the first client.
+  await expect(secondPage.locator(".terminal-drawer .xterm-rows").first()).toContainText(afterMarker, { timeout: 8_000 });
+  await expect(secondPage.locator(".terminal-drawer .xterm-rows").first()).toContainText(`${afterSize.rows} ${afterSize.cols}`, { timeout: 8_000 });
 
   const marker = `shared-pty-resize-${Date.now()}`;
   await firstTerminal.click();
