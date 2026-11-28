@@ -1572,6 +1572,47 @@ test("Artifacts actions save to Obsidian, publish, download PDFs, and delete", a
   await expect(heading).toBeHidden();
 });
 
+test("Artifacts PDF menu exports each board document template and custom prompt", async ({ page }) => {
+  await boot(page);
+
+  await page.locator("button[title^='Tools —']").click();
+  const dock = page.getByRole("dialog", { name: "Tools panel" });
+  await dock.getByRole("button", { name: "Add Artifacts to canvas" }).click();
+  const panel = page.locator(".react-flow__node-panel [data-panel='artifacts']").first();
+  await expect(panel).toBeVisible();
+
+  const pdfMenu = panel.getByRole("button", { name: "⎙ pdf" });
+  const templates = [
+    { label: "Project overview" },
+    { label: "Onboarding guide" },
+    { label: "Architecture" },
+  ];
+  for (const template of templates) {
+    await pdfMenu.click();
+    const download = page.waitForEvent("download");
+    await panel.getByRole("button", { name: new RegExp(template.label) }).click();
+    const downloaded = await download;
+    expect(downloaded.suggestedFilename()).toContain(template.label.replaceAll(" ", "-"));
+    const pdfPath = await downloaded.path();
+    expect(pdfPath).not.toBeNull();
+    expect(readFileSync(pdfPath!).subarray(0, 8).toString()).toBe("%PDF-1.4");
+    await expect(panel.getByRole("button", { name: "+ new" })).toBeVisible();
+  }
+
+  await pdfMenu.click();
+  const question = `E2E custom PDF ${Date.now()}`;
+  await panel.getByPlaceholder("Ask for anything…").fill(question);
+  const customDownload = page.waitForEvent("download");
+  await panel.getByTitle("Write a PDF about this from the board's state").click();
+  const customFile = await customDownload;
+  expect(customFile.suggestedFilename()).toContain(question.slice(0, 40).replaceAll(" ", "-"));
+  const customPath = await customFile.path();
+  expect(customPath).not.toBeNull();
+  expect(readFileSync(customPath!).subarray(0, 8).toString()).toBe("%PDF-1.4");
+  await expect(panel.getByRole("button", { name: "+ new" })).toBeVisible();
+  await expect(panel.getByRole("button", { name: "+ new" })).toBeVisible();
+});
+
 test("Artifacts draft stays with its canvas database across a Dex handoff and reload", async ({ page }) => {
   await boot(page);
   await page.locator("button[title^='Tools —']").click();
