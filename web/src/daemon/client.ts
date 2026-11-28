@@ -176,6 +176,7 @@ export type Handlers = {
 export class CanvasClient {
   private ws: WebSocket;
   private handlers: Handlers;
+  private offlineTerminalNoticeShown = false;
 
   constructor(token: string, handlers: Handlers) {
     this.handlers = handlers;
@@ -196,7 +197,16 @@ export class CanvasClient {
         this.handlers.onPty(id, buf.subarray(1 + len));
       }
     };
+    this.ws.onopen = () => {
+      this.offlineTerminalNoticeShown = false;
+    };
     this.ws.onclose = () => this.handlers.onClose?.();
+  }
+
+  private reportTerminalOffline() {
+    if (this.offlineTerminalNoticeShown) return;
+    this.offlineTerminalNoticeShown = true;
+    this.handlers.onError?.("Terminal connection lost. Input and resizing will resume after reconnection.");
   }
 
   private send(msg: object) {
@@ -205,7 +215,7 @@ export class CanvasClient {
 
   private sendBinary(agentId: string, bytes: Uint8Array) {
     if (this.ws.readyState !== WebSocket.OPEN) {
-      this.handlers.onError?.("Terminal input could not be sent because the canvas connection is offline.");
+      this.reportTerminalOffline();
       return;
     }
     const id = new TextEncoder().encode(agentId);
@@ -390,7 +400,7 @@ export class CanvasClient {
 
   resize(agentId: string, cols: number, rows: number) {
     if (this.ws.readyState !== WebSocket.OPEN) {
-      this.handlers.onError?.("Terminal resize could not be sent because the canvas connection is offline.");
+      this.reportTerminalOffline();
       return;
     }
     this.send({ cmd: "pty_resize", agent_id: agentId, cols, rows });
