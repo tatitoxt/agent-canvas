@@ -840,6 +840,9 @@ export function VaultPanel() {
   const [armedDel, setArmedDel] = useState<string | null>(null);
   const [ctxMenu, setCtxMenu] = useState<{ path: string; x: number; y: number } | null>(null);
   const [dropOn, setDropOn] = useState(false);
+  const [renaming, setRenaming] = useState(false);
+  const [renName, setRenName] = useState("");
+  const renameCommit = useRef(false);
   const [graphScope, setGraphScope] = useState<"local" | "vault">("local");
   const [outlineOpen, setOutlineOpen] = useState(false);
   const [backlinksOpen, setBacklinksOpen] = useState(false);
@@ -952,6 +955,17 @@ export function VaultPanel() {
     if (name && vaultFile && rawName !== vaultFile.path.replace(/\.md$/i, "") && `${name}.md` !== vaultFile.path) {
       const renamed = await vaultRename(vaultFile.path, `${name}.md`);
       if (renamed) notify(`renamed → ${name}.md`);
+    }
+    setRenaming(false);
+  };
+
+  const commitRename = () => {
+    if (renameCommit.current) return;
+    renameCommit.current = true;
+    const name = renName.trim().replace(/\.md$/i, "").replace(/[\\:*?"<>|]/g, "-");
+    if (name && vaultFile && `${name}.md` !== vaultFile.path) {
+      vaultRename(vaultFile.path, `${name}.md`);
+      notify(`renamed → ${name}.md`);
     }
     setRenaming(false);
   };
