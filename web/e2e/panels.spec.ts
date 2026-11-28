@@ -1341,7 +1341,7 @@ test("Team Builder role counters clamp at zero and expose an accessible CLI choo
   await expect(team).toBeHidden();
 });
 
-test("Team Builder spawns the selected number of live shell agents", async ({ page }) => {
+test("Team Builder spawns the selected number of live shell agents into the waiting shell state", async ({ page }) => {
   await boot(page);
   await page.locator("button[title^='Tools —']").click();
   const tools = page.getByRole("dialog", { name: "Tools panel" });
@@ -1357,8 +1357,10 @@ test("Team Builder spawns the selected number of live shell agents", async ({ pa
   const second = page.locator(".react-flow__node-agent").filter({ hasText: "frontend-2" });
   await expect(first).toBeVisible({ timeout: 10_000 });
   await expect(second).toBeVisible({ timeout: 10_000 });
-  await expect(first.getByTestId("agent-card-status")).toContainText("running");
-  await expect(second.getByTestId("agent-card-status")).toContainText("running");
+  // A spawned bash shell reaches its prompt and waits for input. `running`
+  // is not an AgentStatus; waiting is the correct ready-for-command state.
+  await expect(first.getByTestId("agent-card-status")).toContainText("waiting");
+  await expect(second.getByTestId("agent-card-status")).toContainText("waiting");
   const one = await first.boundingBox();
   const two = await second.boundingBox();
   expect(one).not.toBeNull();
