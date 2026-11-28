@@ -386,6 +386,10 @@ export class CanvasClient {
   }
 
   resize(agentId: string, cols: number, rows: number) {
+    if (this.ws.readyState !== WebSocket.OPEN) {
+      this.handlers.onError?.("Terminal resize could not be sent because the canvas connection is offline.");
+      return;
+    }
     this.send({ cmd: "pty_resize", agent_id: agentId, cols, rows });
   }
 

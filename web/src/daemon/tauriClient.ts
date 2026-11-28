@@ -98,7 +98,9 @@ export class TauriCanvasClient {
   }
 
   resize(agentId: string, cols: number, rows: number) {
-    void invoke("pty_resize", { agentId, cols, rows }).catch(console.error);
+    void invoke("pty_resize", { agentId, cols, rows }).catch((error) =>
+      this.reportFailure("pty_resize", error),
+    );
   }
 
   confirmDestructive(agentId: string, action: "kill" | "forget") {

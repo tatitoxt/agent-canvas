@@ -133,4 +133,27 @@ describe("Tauri PTY startup replay", () => {
     await vi.waitFor(() => expect(errors).toHaveLength(1));
     expect(errors[0]).toBe("no such workspace");
   });
+
+  it("surfaces a rejected PTY resize invoke through onError", async () => {
+    tauriMocks.listen.mockImplementation(async () => () => {});
+    tauriMocks.invoke.mockImplementation((cmd: string) => {
+      if (cmd === "snapshot") return Promise.resolve({ type: "snapshot" });
+      if (cmd === "pty_resize") return Promise.reject(new Error("PTY already exited"));
+      return Promise.resolve(null);
+    });
+    const errors: string[] = [];
+    const client = new TauriCanvasClient({
+      onControl: () => {},
+      onPty: () => {},
+      onError: (message) => errors.push(message),
+    });
+
+    client.resize("agent-a", 120, 40);
+    await vi.waitFor(() => expect(errors).toEqual(["PTY already exited"]));
+    expect(tauriMocks.invoke).toHaveBeenCalledWith("pty_resize", {
+      agentId: "agent-a",
+      cols: 120,
+      rows: 40,
+    });
+  });
 });
