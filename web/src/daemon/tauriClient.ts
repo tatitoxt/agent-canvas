@@ -84,8 +84,8 @@ export class TauriCanvasClient {
   }
 
   ptyInput(agentId: string, bytes: Uint8Array) {
-    void invoke("pty_input", { agentId, data: b64encode(bytes) }).catch(
-      console.error,
+    void invoke("pty_input", { agentId, data: b64encode(bytes) }).catch((error) =>
+      this.reportFailure("pty_input", error),
     );
   }
 
