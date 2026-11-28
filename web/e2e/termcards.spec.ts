@@ -579,6 +579,17 @@ test("two canvas clients keep one live PTY attached while either client resizes"
     return { rows: Number(size![1]), cols: Number(size![2]) };
   };
 
+  let latestPtyMarker = "";
+  const waitForPtySize = async (predicate: (size: { rows: number; cols: number }) => boolean, label: string) => {
+    let size = { rows: 0, cols: 0 };
+    await expect.poll(async () => {
+      latestPtyMarker = `pty-size-${label}-${Date.now()}`;
+      size = await readPtySize(page, firstTerminal, latestPtyMarker);
+      return predicate(size);
+    }, { timeout: 5_000, intervals: [180, 250, 350, 500] }).toBe(true);
+    return size;
+  };
+
   const beforeSize = await readPtySize(page, firstTerminal, `pty-size-before-${Date.now()}`);
 
   const handle = secondPage.getByTestId("terminal-resize-handle");
@@ -610,8 +621,10 @@ test("two canvas clients keep one live PTY attached while either client resizes"
   // Shrink the second viewport until it is the shared minimum, then assert
   // the real PTY reports that smaller size through stty on the first client.
   await resizeDrawer(-84, -56);
-  const smallerMarker = `pty-size-smaller-${Date.now()}`;
-  const smallerSize = await readPtySize(page, firstTerminal, smallerMarker);
+  const smallerSize = await waitForPtySize(
+    (size) => size.rows < settledSize.rows && size.cols < settledSize.cols,
+    "smaller",
+  );
   expect(smallerSize.rows).toBeLessThan(settledSize.rows);
   expect(smallerSize.cols).toBeLessThan(settledSize.cols);
   await expect(secondPage.locator(".terminal-drawer .xterm-rows").first()).toContainText(`${smallerSize.rows} ${smallerSize.cols}`, { timeout: 8_000 });
@@ -619,13 +632,15 @@ test("two canvas clients keep one live PTY attached while either client resizes"
   // Grow the same limiting pane and verify the shared PTY follows both axes.
   await resizeDrawer(150, 100);
 
-  const afterMarker = `pty-size-after-${Date.now()}`;
-  const afterSize = await readPtySize(page, firstTerminal, afterMarker);
+  const afterSize = await waitForPtySize(
+    (size) => size.rows > smallerSize.rows && size.cols > smallerSize.cols,
+    "after-grow",
+  );
   expect(afterSize.rows).toBeGreaterThan(smallerSize.rows);
   expect(afterSize.cols).toBeGreaterThan(smallerSize.cols);
   // The resized PTY is shared server state: the other attached terminal must
   // receive the same size query output as the first client.
-  await expect(secondPage.locator(".terminal-drawer .xterm-rows").first()).toContainText(afterMarker, { timeout: 8_000 });
+  await expect(secondPage.locator(".terminal-drawer .xterm-rows").first()).toContainText(latestPtyMarker, { timeout: 8_000 });
   await expect(secondPage.locator(".terminal-drawer .xterm-rows").first()).toContainText(`${afterSize.rows} ${afterSize.cols}`, { timeout: 8_000 });
 
   const marker = `shared-pty-resize-${Date.now()}`;
