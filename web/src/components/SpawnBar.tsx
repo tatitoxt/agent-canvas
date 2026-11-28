@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { getAgentSpawnPositions, useBoard, PERMISSION_LEVELS } from "../store/board";
+import { AGENT_CARD_GAP, DEFAULT_AGENT_CARD_SIZE, getAgentSpawnPositions, useBoard, PERMISSION_LEVELS } from "../store/board";
 import { CliMark } from "./CliMark";
 import { cliMeta } from "../board/nodes";
 
@@ -271,19 +271,19 @@ export function SpawnBar() {
                     const wsAgents = existing.filter((a) => a.workspace_id === wsId);
                     const row = wsAgents.length;
                     const wsSize = st.workspaceSizes[wsId] ?? { w: 900, h: 540 };
-                    st.resizeWorkspace(wsId, Math.max(wsSize.w, 520), Math.max(wsSize.h, 100 + (row + count) * 284));
-                    placements = Array.from({ length: count }, (_, i) => ({ x: 24, y: 64 + (row + i) * 284 }));
+                    st.resizeWorkspace(wsId, Math.max(wsSize.w, 520), Math.max(wsSize.h, 100 + (row + count) * (DEFAULT_AGENT_CARD_SIZE.h + AGENT_CARD_GAP)));
+                    placements = Array.from({ length: count }, (_, i) => ({ x: 24, y: 64 + (row + i) * (DEFAULT_AGENT_CARD_SIZE.h + AGENT_CARD_GAP) }));
                   } else {
                     const explicit = existing.filter((a) => !a.workspace_id && st.positions[a.id]);
                     const missing = existing.filter((a) => !a.workspace_id && !st.positions[a.id]);
-                    const fallback = getAgentSpawnPositions(missing.length, st.viewportRect, explicit.map((a) => ({ ...st.positions[a.id], w: st.agentSizes[a.id]?.w ?? 460, h: st.agentSizes[a.id]?.h ?? 260 })));
+                    const fallback = getAgentSpawnPositions(missing.length, st.viewportRect, explicit.map((a) => ({ ...st.positions[a.id], w: st.agentSizes[a.id]?.w ?? DEFAULT_AGENT_CARD_SIZE.w, h: st.agentSizes[a.id]?.h ?? DEFAULT_AGENT_CARD_SIZE.h })));
                     const occupied = [
-                      ...explicit.map((a) => ({ ...st.positions[a.id], w: st.agentSizes[a.id]?.w ?? 460, h: st.agentSizes[a.id]?.h ?? 260 })),
-                      ...fallback.map((p) => ({ ...p, w: 460, h: 260 })),
+                      ...explicit.map((a) => ({ ...st.positions[a.id], w: st.agentSizes[a.id]?.w ?? DEFAULT_AGENT_CARD_SIZE.w, h: st.agentSizes[a.id]?.h ?? DEFAULT_AGENT_CARD_SIZE.h })),
+                      ...fallback.map((p) => ({ ...p, ...DEFAULT_AGENT_CARD_SIZE })),
                       ...Object.values(st.panelNodes[st.activeBoard] ?? {}).map((n) => ({ x: n.x, y: n.y, w: n.w, h: n.h })),
                       ...Object.values(st.termNodes[st.activeBoard] ?? {}).map((n) => ({ x: n.x, y: n.y, w: n.w, h: n.h })),
                     ];
-                    placements = getAgentSpawnPositions(count, st.viewportRect, occupied, { w: 460, h: 260 }, origin);
+                    placements = getAgentSpawnPositions(count, st.viewportRect, occupied, DEFAULT_AGENT_CARD_SIZE, origin);
                   }
                   for (let i = 0; i < count; i++) {
                     const name = count > 1 ? `${cmd}-p${i + 1}` : cmd;

@@ -20,6 +20,7 @@ export class TauriCanvasClient {
   private handlers: Handlers;
   private snapshotReady = false;
   private pendingPty: Array<{ agentId: string; bytes: Uint8Array }> = [];
+  private reportedPtyFailures = new Set<string>();
 
   constructor(handlers: Handlers) {
     this.handlers = handlers;
@@ -67,6 +68,22 @@ export class TauriCanvasClient {
     this.handlers.onError?.(detail);
   }
 
+  private reportPtyFailure(op: "pty_input" | "pty_resize", agentId: string, error: unknown) {
+    const detail =
+      typeof error === "string" ? error : error instanceof Error ? error.message : String(error);
+    const key = `${op}:${agentId}:${detail}`;
+    if (this.reportedPtyFailures.has(key)) return;
+    this.reportedPtyFailures.add(key);
+    this.reportFailure(op, error);
+  }
+
+  private clearPtyFailures(op: "pty_input" | "pty_resize", agentId: string) {
+    const prefix = `${op}:${agentId}:`;
+    for (const key of this.reportedPtyFailures) {
+      if (key.startsWith(prefix)) this.reportedPtyFailures.delete(key);
+    }
+  }
+
   setAgentChain(workspaceId: string, chain: string[]) {
     void invoke("set_agent_chain", { workspaceId, chain }).catch((e) =>
       this.reportFailure("set_agent_chain", e),
@@ -84,15 +101,15 @@ export class TauriCanvasClient {
   }
 
   ptyInput(agentId: string, bytes: Uint8Array) {
-    void invoke("pty_input", { agentId, data: b64encode(bytes) }).catch((error) =>
-      this.reportFailure("pty_input", error),
-    );
+    void invoke("pty_input", { agentId, data: b64encode(bytes) })
+      .then(() => this.clearPtyFailures("pty_input", agentId))
+      .catch((error) => this.reportPtyFailure("pty_input", agentId, error));
   }
 
   resize(agentId: string, cols: number, rows: number) {
-    void invoke("pty_resize", { agentId, cols, rows }).catch((error) =>
-      this.reportFailure("pty_resize", error),
-    );
+    void invoke("pty_resize", { agentId, cols, rows })
+      .then(() => this.clearPtyFailures("pty_resize", agentId))
+      .catch((error) => this.reportPtyFailure("pty_resize", agentId, error));
   }
 
   confirmDestructive(agentId: string, action: "kill" | "forget") {

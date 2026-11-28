@@ -377,10 +377,34 @@ function SourceEditor({ path, text, onDraft }: { path: string; text: string; onD
   const entries = useBoard((st) => st.vaultEntries);
   const [draft, setDraft] = useState(text);
   const [saved, setSaved] = useState(text);
+  const draftRef = useRef(text);
+  const savedRef = useRef(text);
+  const syncedRef = useRef({ path, text });
   const [suggest, setSuggest] = useState<{ query: string; start: number } | null>(null);
   const [sel, setSel] = useState(0);
   const taRef = useRef<HTMLTextAreaElement>(null);
-  useEffect(() => { setDraft(text); setSaved(text); setSuggest(null); }, [path, text]);
+  useEffect(() => {
+    const previous = syncedRef.current;
+    syncedRef.current = { path, text };
+    if (previous.path !== path) {
+      // Switching notes starts a new editor session.
+      draftRef.current = text;
+      savedRef.current = text;
+      setDraft(text);
+      setSaved(text);
+      setSuggest(null);
+      return;
+    }
+    if (previous.text !== text && draftRef.current === savedRef.current && draftRef.current === previous.text) {
+      // Accept a fresh vault read only while the editor is clean. A delayed
+      // read from note creation (or an external change) must not erase a
+      // draft the user has already started typing.
+      draftRef.current = text;
+      savedRef.current = text;
+      setDraft(text);
+      setSaved(text);
+    }
+  }, [path, text]);
   const dirty = draft !== saved;
 
   const notes = useMemo(() => entries.filter((e) => e.endsWith(".md")).map((e) => e.replace(/\.md$/, "")), [entries]);
@@ -390,6 +414,7 @@ function SourceEditor({ path, text, onDraft }: { path: string; text: string; onD
 
   const onChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
     const v = e.target.value;
+    draftRef.current = v;
     setDraft(v);
     onDraft?.(v);
     const pos = e.target.selectionStart;
@@ -403,8 +428,10 @@ function SourceEditor({ path, text, onDraft }: { path: string; text: string; onD
     const ta = taRef.current;
     const pos = ta?.selectionStart ?? draft.length;
     const caret = suggest.start + name.length + 4;
-    setDraft(draft.slice(0, suggest.start) + `[[${name}]]` + draft.slice(pos));
-    onDraft?.(draft.slice(0, suggest.start) + `[[${name}]]` + draft.slice(pos));
+    const next = draft.slice(0, suggest.start) + `[[${name}]]` + draft.slice(pos);
+    draftRef.current = next;
+    setDraft(next);
+    onDraft?.(next);
     setSuggest(null);
     requestAnimationFrame(() => { ta?.focus(); ta?.setSelectionRange(caret, caret); });
   };
@@ -425,6 +452,7 @@ function SourceEditor({ path, text, onDraft }: { path: string; text: string; onD
           if ((e.metaKey || e.ctrlKey) && e.key === "s") {
             e.preventDefault();
             vaultWrite(path, draft);
+            savedRef.current = draft;
             setSaved(draft);
             notify(`saved → ${path}`);
           }
@@ -469,7 +497,7 @@ function SourceEditor({ path, text, onDraft }: { path: string; text: string; onD
       )}
       <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 6 }}>
         <button
-          onClick={() => { vaultWrite(path, draft); setSaved(draft); notify(`saved → ${path}`); }}
+          onClick={() => { vaultWrite(path, draft); savedRef.current = draft; setSaved(draft); notify(`saved → ${path}`); }}
           disabled={!dirty}
           style={{
             padding: "3px 12px", borderRadius: 10, fontSize: "var(--cv-text-xxs)", cursor: dirty ? "pointer" : "default",

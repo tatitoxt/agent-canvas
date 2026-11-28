@@ -121,13 +121,18 @@ function newOutput(
 
 type CanvasPoint = { x: number; y: number };
 type CanvasRect = { x: number; y: number; w: number; h: number };
+export const DEFAULT_AGENT_CARD_SIZE = { w: 520, h: 360 };
+export const AGENT_CARD_GAP = 28;
 
 /** Place new agents in the visible canvas, preferring open space near its center. */
 export function getAgentSpawnPositions(
   count: number,
   viewport: { left: number; top: number; right: number; bottom: number } | null,
   occupied: CanvasRect[],
-  size = { w: 460, h: 260 },
+  // Agent cards grow to ~506×347px with their default task, preview and
+  // footer rows. Reserve the natural rendered size so consecutive spawns
+  // don't overlap even before the user resizes a card.
+  size = DEFAULT_AGENT_CARD_SIZE,
   origin?: CanvasPoint | null,
 ): CanvasPoint[] {
   const cols = Math.max(1, Math.floor((viewport ? viewport.right - viewport.left - 24 : 1120) / (size.w + 28)));
@@ -969,7 +974,7 @@ export const useBoard = create<BoardState>((set, get) => ({
               const occupied = [
                 ...Object.values(st.agents)
                   .filter((a) => a.id !== msg.agent_id && (a.board_id ?? "main") === spawnBoard && !a.workspace_id && st.positions[a.id])
-                  .map((a) => ({ ...st.positions[a.id], w: st.agentSizes[a.id]?.w ?? 460, h: st.agentSizes[a.id]?.h ?? 260 })),
+                  .map((a) => ({ ...st.positions[a.id], w: st.agentSizes[a.id]?.w ?? DEFAULT_AGENT_CARD_SIZE.w, h: st.agentSizes[a.id]?.h ?? DEFAULT_AGENT_CARD_SIZE.h })),
                 ...Object.values(st.panelNodes[spawnBoard] ?? {}).map((n) => ({ x: n.x, y: n.y, w: n.w ?? 320, h: n.h ?? 420 })),
                 ...Object.values(st.termNodes[spawnBoard] ?? {}).map((n) => ({ x: n.x, y: n.y, w: n.w ?? 560, h: n.h ?? 320 })),
               ];
@@ -2656,7 +2661,7 @@ export const useBoard = create<BoardState>((set, get) => ({
     const fallbackLoose = getAgentSpawnPositions(
       missingLoose.length,
       viewportRect,
-      explicitLoose.map((a) => ({ ...positions[a.id], w: agentSizes[a.id]?.w ?? 460, h: agentSizes[a.id]?.h ?? 260 })),
+      explicitLoose.map((a) => ({ ...positions[a.id], w: agentSizes[a.id]?.w ?? DEFAULT_AGENT_CARD_SIZE.w, h: agentSizes[a.id]?.h ?? DEFAULT_AGENT_CARD_SIZE.h })),
     );
     const fallbackById = new Map(missingLoose.map((a, index) => [a.id, fallbackLoose[index]]));
     // Workspace children use positions RELATIVE to their parent. Replicate
@@ -2669,7 +2674,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       } else if (a.workspace_id) {
         const offset = workspaceOffsets.get(a.workspace_id) ?? 0;
         workspaceOffsets.set(a.workspace_id, offset + 1);
-        fallbackPos.set(a.id, { x: 24, y: 64 + offset * 284 });
+        fallbackPos.set(a.id, { x: 24, y: 64 + offset * (DEFAULT_AGENT_CARD_SIZE.h + AGENT_CARD_GAP) });
       } else {
         fallbackPos.set(a.id, fallbackById.get(a.id) ?? { x: 24, y: 64 });
       }

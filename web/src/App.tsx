@@ -34,7 +34,7 @@ import { NoticePill } from "./components/NoticePill";
 import { Topbar } from "./components/Topbar";
 import { isTauri } from "./daemon/tauriClient";
 import { TermNode } from "./board/TermNode";
-import { getAgentSpawnPositions, useBoard } from "./store/board";
+import { AGENT_CARD_GAP, DEFAULT_AGENT_CARD_SIZE, getAgentSpawnPositions, useBoard } from "./store/board";
 import { minimapNodeColor } from "./board/minimap";
 import { countRender } from "./lib/renderProbe";
 import type { BoardNodeData } from "./board/types";
@@ -147,11 +147,25 @@ function ViewportTracker() {
     return () => window.removeEventListener("resize", onResize);
   }, []);
   useEffect(() => {
+    // Spawn layout must use the actual canvas viewport. The window also
+    // contains the fixed topbar/rails; treating those as canvas space placed
+    // fresh cards underneath chrome and made them hard to select.
+    const canvas = document.querySelector<HTMLElement>(".react-flow");
+    const canvasBounds = canvas?.getBoundingClientRect() ?? { left: 0, top: 0, right: winSize.w, bottom: winSize.h };
+    // React Flow intentionally spans behind the chrome. Reserve the topbar
+    // strip so the first candidate row starts where cards can receive clicks.
+    const topbarBottom = document.querySelector<HTMLElement>(".cv-topbar-fuse")?.getBoundingClientRect().bottom;
+    const bounds = {
+      left: canvasBounds.left,
+      top: Math.max(canvasBounds.top, (topbarBottom ?? canvasBounds.top) + 24),
+      right: canvasBounds.right,
+      bottom: canvasBounds.bottom,
+    };
     const viewportRect = {
-      left: -vpX / zoom,
-      top: -vpY / zoom,
-      right: -vpX / zoom + winSize.w / zoom,
-      bottom: -vpY / zoom + winSize.h / zoom,
+      left: (bounds.left - vpX) / zoom,
+      top: (bounds.top - vpY) / zoom,
+      right: (bounds.right - vpX) / zoom,
+      bottom: (bounds.bottom - vpY) / zoom,
     };
     useBoard.setState({ viewportRect });
   }, [vpX, vpY, zoom, winSize]);
@@ -532,7 +546,7 @@ function Board() {
       position: positions[w.id] ?? { x: 60, y: 60 },
       style: {
         width: workspaceSizes[w.id]?.w ?? 900,
-        height: Math.max(workspaceSizes[w.id]?.h ?? 540, 100 + (wsFallbackCount.get(w.id) ?? 0) * 284),
+        height: Math.max(workspaceSizes[w.id]?.h ?? 540, 100 + (wsFallbackCount.get(w.id) ?? 0) * (DEFAULT_AGENT_CARD_SIZE.h + AGENT_CARD_GAP)),
       },
       className: "cv-workspace-node",
       data: { kind: "workspace" as const, name: w.name, repo: w.repo },
@@ -553,7 +567,7 @@ function Board() {
     const looseFallbacks = getAgentSpawnPositions(
       missingLoose.length,
       useBoard.getState().viewportRect,
-      explicitLoose.map((a) => ({ ...positions[a.id], w: agentSizes[a.id]?.w ?? 460, h: agentSizes[a.id]?.h ?? 260 })),
+      explicitLoose.map((a) => ({ ...positions[a.id], w: agentSizes[a.id]?.w ?? DEFAULT_AGENT_CARD_SIZE.w, h: agentSizes[a.id]?.h ?? DEFAULT_AGENT_CARD_SIZE.h })),
     );
     const looseFallbackById = new Map(missingLoose.map((a, index) => [a.id, looseFallbacks[index]]));
     const workspaceFallbackById = new Map<string, { x: number; y: number }>();
@@ -561,7 +575,7 @@ function Board() {
     for (const a of boardAgents) {
       if (!a.workspace_id || positions[a.id]) continue;
       const offset = workspaceOffsets.get(a.workspace_id) ?? 0;
-      workspaceFallbackById.set(a.id, { x: 24, y: 64 + offset * 284 });
+      workspaceFallbackById.set(a.id, { x: 24, y: 64 + offset * (DEFAULT_AGENT_CARD_SIZE.h + AGENT_CARD_GAP) });
       workspaceOffsets.set(a.workspace_id, offset + 1);
     }
     let i = 0;

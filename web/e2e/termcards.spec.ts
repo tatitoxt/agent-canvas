@@ -18,16 +18,15 @@ async function spawnTerm(page: import("@playwright/test").Page) {
 }
 
 async function openDrawer(page: import("@playwright/test").Page) {
-  // Since #60 a click only selects the card — the drawer opens from the
-  // right-click context menu's "open terminal".
-  const node = page.locator(".react-flow__node").first();
-  const b = await node.boundingBox();
-  if (b) {
-    await page.mouse.click(b.x + 30, b.y + 30, { button: "right" });
-    await page.waitForTimeout(400);
-    await page.locator("button", { hasText: "open terminal" }).first().click();
-    await page.waitForTimeout(900);
-  }
+  // The most recently spawned terminal is the card this test is opening.
+  const card = page.locator(".agent-card").last();
+  await expect(card).toBeVisible();
+  // The terminal action is an icon-only card control. Select the titlebar
+  // first so CardChrome is interactive, then target its accessible name.
+  await card.locator("[data-testid='agent-card-header']").click();
+  await card.getByRole("button", { name: "Open terminal" }).click();
+  await expect(page.locator(".terminal-drawer").first()).toBeVisible({ timeout: 5_000 });
+  return (await card.evaluate((el) => el.closest(".react-flow__node")?.getAttribute("data-id")))!;
 }
 
 test("agent card terminal control is keyboard-operable", async ({ page }) => {
@@ -206,6 +205,12 @@ test("shift+click multi-select selects two nodes", async ({ page }) => {
   await spawnTerm(page);
   await spawnTerm(page);
   await page.waitForTimeout(1500);
+  // A second card can intentionally continue below the current viewport when
+  // there is no full-size free cell. Fit the board so the selection test
+  // interacts with the real visible cards instead of a partially offscreen
+  // node that a user would first bring into view.
+  await page.getByRole("button", { name: /Zoom to fit/ }).click();
+  await page.waitForTimeout(350);
   const nodes = page.locator(".react-flow__node").filter({ has: page.locator("[title='Open terminal']") });
   expect(await nodes.count()).toBeGreaterThanOrEqual(2);
   // Three layout facts make a blind click flaky here:
@@ -319,9 +324,9 @@ test("terminal drawer toolbar controls split, restore, files, clipboard, and dic
   await page.keyboard.type("printf 'toolbar-clipboard-e2e\\n'");
   await page.keyboard.press("Enter");
   await expect(drawer.locator(".xterm-rows")).toContainText("toolbar-clipboard-e2e", { timeout: 8_000 });
-  // xterm paints bytes immediately, while the shared PTY snapshot used by
-  // copy is intentionally coalesced for 150 ms. Wait for its canvas mirror.
-  await expect(page.getByTestId("agent-terminal-preview").first()).toContainText("toolbar-clipboard-e2e", { timeout: 8_000 });
+  // xterm paints the echoed command before the coalesced board preview does;
+  // clipboard copy reads the shared PTY buffer, so wait for its flush window.
+  await page.waitForTimeout(250);
   await drawer.hover();
   await drawer.locator("button[title='copy terminal output to clipboard']").click();
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toContain("toolbar-clipboard-e2e");
