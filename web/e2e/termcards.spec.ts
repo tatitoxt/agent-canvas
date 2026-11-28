@@ -993,6 +993,48 @@ test("two canvas clients keep one live PTY attached while either client resizes"
   await expect(secondPage.locator(".terminal-drawer .xterm-rows").first()).toContainText(marker, { timeout: 8_000 });
 });
 
+test("two canvas clients keep one live PTY attached while either client resizes", async ({ page }) => {
+  await boot(page);
+  await spawnTerm(page);
+  await openDrawer(page);
+
+  // A second page connects to the same real daemon and board, like opening
+  // the workspace in another window. Its drawer resize changes the shared
+  // PTY geometry, but must not detach the first page or stop PTY output from
+  // reaching both mounted xterms.
+  const secondPage = await page.context().newPage();
+  await secondPage.setViewportSize({ width: 1024, height: 768 });
+  await boot(secondPage);
+  const secondCard = secondPage.locator(".agent-card").first();
+  await expect(secondCard).toBeVisible({ timeout: 8_000 });
+  await openDrawer(secondPage);
+
+  const firstTerminal = page.locator(".terminal-drawer .xterm").first();
+  const secondTerminal = secondPage.locator(".terminal-drawer .xterm").first();
+  await expect(firstTerminal).toBeVisible();
+  await expect(secondTerminal).toBeVisible();
+
+  const handle = secondPage.getByTestId("terminal-resize-handle");
+  const panel = handle.locator("xpath=..");
+  const before = await panel.boundingBox();
+  const grip = await handle.boundingBox();
+  expect(before).not.toBeNull();
+  expect(grip).not.toBeNull();
+  await secondPage.mouse.move(grip!.x + grip!.width / 2, grip!.y + grip!.height / 2);
+  await secondPage.mouse.down();
+  await secondPage.mouse.move(grip!.x + grip!.width / 2 + 84, grip!.y + grip!.height / 2 + 56, { steps: 8 });
+  await secondPage.mouse.up();
+  await expect.poll(async () => (await panel.boundingBox())?.width ?? 0).toBeGreaterThan(before!.width + 40);
+  await expect.poll(async () => (await panel.boundingBox())?.height ?? 0).toBeGreaterThan(before!.height + 25);
+
+  const marker = `shared-pty-resize-${Date.now()}`;
+  await firstTerminal.click();
+  await page.keyboard.type(`printf '%s\\n' '${marker}'`);
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".terminal-drawer .xterm-rows").first()).toContainText(marker, { timeout: 8_000 });
+  await expect(secondPage.locator(".terminal-drawer .xterm-rows").first()).toContainText(marker, { timeout: 8_000 });
+});
+
 test("terminal drawer resize cleans up when pointer interaction is cancelled", async ({ page }) => {
   await boot(page);
   await spawnTerm(page);
