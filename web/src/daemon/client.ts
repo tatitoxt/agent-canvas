@@ -177,6 +177,7 @@ export class CanvasClient {
   private ws: WebSocket;
   private handlers: Handlers;
   private offlineTerminalNoticeShown = false;
+  private pendingPtyResizes = new Map<string, { cols: number; rows: number }>();
 
   constructor(token: string, handlers: Handlers) {
     this.handlers = handlers;
@@ -199,6 +200,10 @@ export class CanvasClient {
     };
     this.ws.onopen = () => {
       this.offlineTerminalNoticeShown = false;
+      for (const [agentId, size] of this.pendingPtyResizes) {
+        this.ws.send(JSON.stringify({ cmd: "pty_resize", agent_id: agentId, ...size }));
+      }
+      this.pendingPtyResizes.clear();
     };
     this.ws.onclose = () => this.handlers.onClose?.();
   }
@@ -206,7 +211,7 @@ export class CanvasClient {
   private reportTerminalOffline() {
     if (this.offlineTerminalNoticeShown) return;
     this.offlineTerminalNoticeShown = true;
-    this.handlers.onError?.("Terminal connection lost. Input and resizing will resume after reconnection.");
+    this.handlers.onError?.("Terminal connection is offline. Typed input was not sent; the latest resize will apply after reconnection.");
   }
 
   private send(msg: object) {
@@ -400,9 +405,11 @@ export class CanvasClient {
 
   resize(agentId: string, cols: number, rows: number) {
     if (this.ws.readyState !== WebSocket.OPEN) {
+      this.pendingPtyResizes.set(agentId, { cols, rows });
       this.reportTerminalOffline();
       return;
     }
+    this.pendingPtyResizes.delete(agentId);
     this.send({ cmd: "pty_resize", agent_id: agentId, cols, rows });
   }
 
