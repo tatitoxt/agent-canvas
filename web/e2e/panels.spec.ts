@@ -788,6 +788,29 @@ test("topbar Tasks, Worktrees, Search, and Extras actions reach their destinatio
   await expect(page.locator(".react-flow__node-panel [data-panel='vault']").first()).toBeVisible();
 });
 
+test("Extras opens GitHub Actions as a live canvas panel", async ({ page }) => {
+  await boot(page);
+  await page.route("**/api/github/repos/canvas-e2e/sample/actions/runs?*", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ workflow_runs: [
+        { id: 7, name: "Build and test", run_number: 18, status: "completed", conclusion: "success", event: "push", head_branch: "main", updated_at: new Date().toISOString(), html_url: "https://github.com/canvas-e2e/sample/actions/runs/7" },
+        { id: 8, name: "Preview deploy", run_number: 19, status: "in_progress", conclusion: null, event: "pull_request", head_branch: "feature/ui", updated_at: new Date().toISOString(), html_url: "https://github.com/canvas-e2e/sample/actions/runs/8" },
+      ] }),
+    });
+  });
+  await page.locator("button[title^='Extras —']").click();
+  await page.getByRole("button", { name: "GitHub Actions" }).click();
+  const panel = page.locator(".react-flow__node-panel [data-panel='actions']").first();
+  await expect(panel).toBeVisible();
+  await expect(panel).toContainText("Build and test");
+  await expect(panel).toContainText("Succeeded");
+  await expect(panel).toContainText("Preview deploy");
+  await expect(panel).toContainText("Running");
+  await expect(page.locator(".cv-menu")).toHaveCount(0);
+});
+
 test("topbar controls fuse into one glass bubble on hover", async ({ page }) => {
   await boot(page);
   const showChrome = page.getByTitle("Show panels and menus");
