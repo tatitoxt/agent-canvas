@@ -933,8 +933,6 @@ test("two canvas clients keep one live PTY attached while either client resizes"
 
 test("two canvas clients keep one live PTY attached while either client resizes", async ({ page }) => {
   await boot(page);
-  await spawnTerm(page);
-  await openDrawer(page);
 
   // A second page connects to the same real daemon and board, like opening
   // the workspace in another window. Its drawer resize changes the shared
@@ -943,14 +941,27 @@ test("two canvas clients keep one live PTY attached while either client resizes"
   const secondPage = await page.context().newPage();
   await secondPage.setViewportSize({ width: 1024, height: 768 });
   await boot(secondPage);
+  await secondPage.locator("button[title='Terminal — spawn a plain shell']").first().click();
+  await expect(secondPage.locator(".agent-card").first()).toBeVisible({ timeout: 8_000 });
+  // A live command proves this is an interactive PTY rather than a restored
+  // or completed terminal transcript before adding the mirrored client.
   const secondCard = secondPage.locator(".agent-card").first();
-  await expect(secondCard).toBeVisible({ timeout: 8_000 });
+  await secondCard.getByTestId("agent-steering-input").fill("printf 'resize-pty-live\\n'");
+  await secondCard.getByTestId("agent-steering-input").press("Enter");
+  await expect(secondCard.getByTestId("agent-terminal-preview")).toContainText("resize-pty-live", { timeout: 8_000 });
   await openDrawer(secondPage);
+  await openDrawer(page);
 
   const firstTerminal = page.locator(".terminal-drawer .xterm").first();
   const secondTerminal = secondPage.locator(".terminal-drawer .xterm").first();
   await expect(firstTerminal).toBeVisible();
   await expect(secondTerminal).toBeVisible();
+
+  // Leave room around the second drawer so both grow and shrink drags can
+  // move freely without being clipped by the browser viewport.
+  await secondPage.addStyleTag({ content: `
+    .terminal-drawer { left: 0 !important; bottom: auto !important; top: 100px !important; }
+  ` });
 
   const readPtySize = async (clientPage: import("@playwright/test").Page, terminal: import("@playwright/test").Locator, marker: string) => {
     await terminal.click();
@@ -970,21 +981,46 @@ test("two canvas clients keep one live PTY attached while either client resizes"
 
   const handle = secondPage.getByTestId("terminal-resize-handle");
   const panel = handle.locator("xpath=..");
-  const before = await panel.boundingBox();
-  const grip = await handle.boundingBox();
-  expect(before).not.toBeNull();
-  expect(grip).not.toBeNull();
-  await secondPage.mouse.move(grip!.x + grip!.width / 2, grip!.y + grip!.height / 2);
-  await secondPage.mouse.down();
-  await secondPage.mouse.move(grip!.x + grip!.width / 2 + 84, grip!.y + grip!.height / 2 + 56, { steps: 8 });
-  await secondPage.mouse.up();
-  await expect.poll(async () => (await panel.boundingBox())?.width ?? 0).toBeGreaterThan(before!.width + 40);
-  await expect.poll(async () => (await panel.boundingBox())?.height ?? 0).toBeGreaterThan(before!.height + 25);
+  const resizeDrawer = async (dx: number, dy: number) => {
+    const before = await panel.boundingBox();
+    const grip = await handle.boundingBox();
+    expect(before).not.toBeNull();
+    expect(grip).not.toBeNull();
+    await secondPage.mouse.move(grip!.x + grip!.width / 2, grip!.y + grip!.height / 2);
+    await secondPage.mouse.down();
+    await secondPage.mouse.move(grip!.x + grip!.width / 2 + dx, grip!.y + grip!.height / 2 + dy, { steps: 8 });
+    await secondPage.mouse.up();
+    const width = expect.poll(async () => (await panel.boundingBox())?.width ?? 0);
+    const height = expect.poll(async () => (await panel.boundingBox())?.height ?? 0);
+    if (dx < 0) await width.toBeLessThan(before!.width - Math.max(20, Math.abs(dx) * 0.55));
+    else await width.toBeGreaterThan(before!.width + Math.max(20, dx * 0.55));
+    if (dy < 0) await height.toBeLessThan(before!.height - Math.max(15, Math.abs(dy) * 0.55));
+    else await height.toBeGreaterThan(before!.height + Math.max(15, dy * 0.55));
+  };
+
+  // Wait for both FitAddons to settle and choose a baseline after initial
+  // mount resizes. The shared PTY uses the smallest mirrored dimensions.
+  await secondPage.waitForTimeout(350);
+  const settledSize = await readPtySize(page, firstTerminal, `pty-size-settled-${Date.now()}`);
+  expect(settledSize.rows).toBeLessThanOrEqual(beforeSize.rows);
+  expect(settledSize.cols).toBeLessThanOrEqual(beforeSize.cols);
+
+  // Shrink the second viewport until it is the shared minimum, then assert
+  // the real PTY reports that smaller size through stty on the first client.
+  await resizeDrawer(-84, -56);
+  const smallerMarker = `pty-size-smaller-${Date.now()}`;
+  const smallerSize = await readPtySize(page, firstTerminal, smallerMarker);
+  expect(smallerSize.rows).toBeLessThan(settledSize.rows);
+  expect(smallerSize.cols).toBeLessThan(settledSize.cols);
+  await expect(secondPage.locator(".terminal-drawer .xterm-rows").first()).toContainText(`${smallerSize.rows} ${smallerSize.cols}`, { timeout: 8_000 });
+
+  // Grow the same limiting pane and verify the shared PTY follows both axes.
+  await resizeDrawer(150, 100);
 
   const afterMarker = `pty-size-after-${Date.now()}`;
   const afterSize = await readPtySize(page, firstTerminal, afterMarker);
-  expect(afterSize.rows).toBeGreaterThan(beforeSize.rows);
-  expect(afterSize.cols).toBeGreaterThan(beforeSize.cols);
+  expect(afterSize.rows).toBeGreaterThan(smallerSize.rows);
+  expect(afterSize.cols).toBeGreaterThan(smallerSize.cols);
   // The resized PTY is shared server state: the other attached terminal must
   // receive the same size query output as the first client.
   await expect(secondPage.locator(".terminal-drawer .xterm-rows").first()).toContainText(afterMarker, { timeout: 8_000 });
