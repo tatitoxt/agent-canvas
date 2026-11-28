@@ -30,18 +30,6 @@ type WorkflowRun = {
   html_url: string;
 };
 
-type WorkflowRun = {
-  id: number;
-  name: string;
-  run_number: number;
-  status: string;
-  conclusion: string | null;
-  event: string;
-  head_branch: string;
-  updated_at: string;
-  html_url: string;
-};
-
 const CI_COLOR: Record<NonNullable<Item["ci"]>, string> = {
   pass: "var(--cv-working)",
   fail: "var(--cv-blocked)",
