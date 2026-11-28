@@ -10,6 +10,7 @@ import { GeneratePdfMenu } from "./GeneratePdfMenu";
 import { Icon } from "./icons";
 import { artifactDraftStorageKey } from "../lib/artifactDraft";
 import { resolveNotePath } from "./notePath";
+import { artifactDraftStorageKey } from "../lib/artifactDraft";
 
 /** Markdown reader for inline artifact previews — lazy, same as the vault. */
 const ReadingView = lazy(() =>
