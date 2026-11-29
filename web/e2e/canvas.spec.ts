@@ -122,9 +122,14 @@ test("Add to Board pins the active Obsidian note as a live canvas window", async
   await input.fill(name);
   await input.press("Enter");
   await page.getByRole("button", { name: "Source" }).click();
-  const source = page.locator("textarea").last();
+  const source = page.locator(".react-flow__node-panel [data-panel='vault'] textarea").last();
+  await expect(source).toBeVisible();
+  await expect(source).toHaveValue(new RegExp(`^# ${name}`));
   await source.fill(`# ${name}\n\n**Live formatted note** with [[Missing target]].`);
-  await page.getByRole("button", { name: /save to vault/ }).click();
+  const save = page.getByRole("button", { name: /save to vault/ });
+  await expect(save).toBeEnabled();
+  await save.click();
+  await expect(page.getByRole("button", { name: "saved" })).toBeVisible();
   const add = page.locator("button", { hasText: "Add to Board" }).first();
   await expect(add).toBeVisible({ timeout: 8_000 });
   await add.click();
@@ -170,6 +175,53 @@ test("panels mount as canvas nodes and close again", async ({ page }) => {
   await page.locator(".react-flow__node-panel").first().click();
   await page.locator(".react-flow__node-panel button[title*='close' i]").first().click();
   await expect(page.locator(".react-flow__node-panel")).toHaveCount(0, { timeout: 8_000 });
+});
+
+test("dragging a panel onto a Spaces tab moves it there and persists", async ({ page }) => {
+  await boot(page);
+  const spaces = page.locator("nav.glass").filter({ hasText: "Spaces" });
+  const boardName = `e2e-drop-${Date.now()}`;
+  await spaces.locator("button[title='New board']").click();
+  const rename = spaces.locator("input[placeholder='+']");
+  await rename.fill(boardName);
+  await rename.press("Enter");
+
+  const destination = spaces.locator(`button[data-board-tab][title^='${boardName}']`);
+  await expect(destination).toBeVisible({ timeout: 8_000 });
+  const destinationId = await destination.getAttribute("data-board-tab");
+  expect(destinationId).toBeTruthy();
+  await spaces.locator("button[data-board-tab='main']").click();
+
+  await page.locator("button[title='Settings']").first().click();
+  const panel = page.locator(".react-flow__node-panel").first();
+  await expect(panel).toBeVisible({ timeout: 8_000 });
+  const panelId = await panel.getAttribute("data-id");
+  expect(panelId).toBeTruthy();
+  const header = panel.locator(".glass-panel > div").first();
+  const headerBox = await header.boundingBox();
+  const targetBox = await destination.boundingBox();
+  expect(headerBox).not.toBeNull();
+  expect(targetBox).not.toBeNull();
+
+  await page.mouse.move(headerBox!.x + headerBox!.width / 2, headerBox!.y + headerBox!.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(targetBox!.x + targetBox!.width / 2, targetBox!.y + targetBox!.height / 2, { steps: 14 });
+  await page.mouse.up();
+
+  await expect.poll(() => new URL(page.url()).searchParams.get("board")).toBe(destinationId);
+  const movedPanel = page.locator(`.react-flow__node-panel[data-id='${panelId}']`);
+  await expect(movedPanel).toBeVisible({ timeout: 8_000 });
+  await expect.poll(() => page.evaluate(({ boardId, id }) => {
+    const all = JSON.parse(localStorage.getItem("cv-panelnodes") ?? "{}");
+    return Boolean(all[boardId]?.[id]);
+  }, { boardId: destinationId!, id: panelId! })).toBe(true);
+
+  await spaces.locator("button[data-board-tab='main']").click();
+  await expect(movedPanel).toHaveCount(0, { timeout: 8_000 });
+  await destination.click();
+  await expect(movedPanel).toBeVisible({ timeout: 8_000 });
+  await page.reload();
+  await expect(page.locator(`.react-flow__node-panel[data-id='${panelId}']`)).toBeVisible({ timeout: 8_000 });
 });
 
 test("inbox panel opens from the rail", async ({ page }) => {
