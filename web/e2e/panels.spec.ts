@@ -1744,11 +1744,14 @@ test("Artifacts drafts stay isolated while switching between board spaces", asyn
   const mainTitle = `Main draft ${Date.now()}`;
   const mainBody = `main-only draft ${Date.now()}`;
   await mainPanel.getByPlaceholder("title").fill(mainTitle);
-  await mainPanel.getByPlaceholder("contents (optional)").fill(mainBody);
+  await expect(mainPanel.getByPlaceholder("title")).toHaveValue(mainTitle);
   const mainDraftKey = await page.evaluate(() =>
     Object.keys(localStorage).find((key) => key.startsWith("cv-artifact-draft:") && key.endsWith(":main")) ?? null,
   );
   expect(mainDraftKey).toBeTruthy();
+  await expect.poll(() => page.evaluate((key) => JSON.parse(localStorage.getItem(key!) ?? "{}"), mainDraftKey))
+    .toMatchObject({ title: mainTitle });
+  await mainPanel.getByPlaceholder("contents (optional)").fill(mainBody);
   await expect.poll(() => page.evaluate((key) => JSON.parse(localStorage.getItem(key!) ?? "{}"), mainDraftKey))
     .toMatchObject({ title: mainTitle, text: mainBody });
 
@@ -1773,7 +1776,7 @@ test("Artifacts drafts stay isolated while switching between board spaces", asyn
   const reviewTitle = `Review draft ${Date.now()}`;
   const reviewBody = `review-only draft ${Date.now()}`;
   await reviewPanel.getByPlaceholder("title").fill(reviewTitle);
-  await reviewPanel.getByPlaceholder("contents (optional)").fill(reviewBody);
+  await expect(reviewPanel.getByPlaceholder("title")).toHaveValue(reviewTitle);
   const reviewDraftKey = await page.evaluate(
     (mainKey) => {
       const activeBoard = new URLSearchParams(location.search).get("board");
@@ -1784,6 +1787,10 @@ test("Artifacts drafts stay isolated while switching between board spaces", asyn
     mainDraftKey,
   );
   expect(reviewDraftKey).toBeTruthy();
+  await expect.poll(() => page.evaluate((key) => JSON.parse(localStorage.getItem(key!) ?? "{}"), reviewDraftKey))
+    .toMatchObject({ title: reviewTitle });
+  await reviewPanel.getByPlaceholder("contents (optional)").fill(reviewBody);
+  await expect(reviewPanel.getByPlaceholder("contents (optional)")).toHaveValue(reviewBody);
   await expect.poll(() => page.evaluate((key) => JSON.parse(localStorage.getItem(key!) ?? "{}"), reviewDraftKey))
     .toMatchObject({ title: reviewTitle, text: reviewBody });
 

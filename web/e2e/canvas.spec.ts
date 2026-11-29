@@ -114,13 +114,14 @@ test("vault panel opens and a new note lands on disk", async ({ page }) => {
 });
 
 test("Add to Board pins the active Obsidian note as a live canvas window", async ({ page }) => {
-  await boot(page);
+  const { vault } = await boot(page);
   await page.locator("button[title*='your real vault']").first().click();
   await page.locator("button", { hasText: "+ note" }).first().click();
   const name = `e2e-board-${Date.now()}`;
   const input = page.locator("input[placeholder='folder/note name']").first();
   await input.fill(name);
   await input.press("Enter");
+  await expect.poll(() => existsSync(join(vault, `${name}.md`)), { timeout: 10_000 }).toBe(true);
   await page.getByRole("button", { name: "Source" }).click();
   const source = page.locator(".react-flow__node-panel [data-panel='vault'] textarea").last();
   await expect(source).toBeVisible();
