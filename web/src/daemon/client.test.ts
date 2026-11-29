@@ -77,3 +77,44 @@ describe("CanvasClient PTY transport errors", () => {
     });
   });
 });
+
+describe("CanvasClient vault attachment protocol compatibility", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  function createClient() {
+    const handlers: Handlers = { onControl: () => {}, onPty: () => {} };
+    const client = new CanvasClient("test-token", handlers);
+    const socket = MockWebSocket.instance;
+    socket.readyState = MockWebSocket.OPEN;
+    return { client, socket };
+  }
+
+  it("sends compatible writes without waiting for an ack from an older daemon", async () => {
+    vi.stubGlobal("WebSocket", MockWebSocket);
+    const { client, socket } = createClient();
+    socket.onmessage?.({ data: JSON.stringify({ type: "snapshot" }) } as MessageEvent);
+
+    await expect(client.vaultWriteAsset("/vault", "image.png", "cG5n")).resolves.toEqual({
+      path: "image.png",
+      confirmed: false,
+    });
+    expect(JSON.parse(socket.send.mock.calls[0][0] as string)).toEqual({
+      cmd: "vault_write_asset", dir: "/vault", path: "image.png", data: "cG5n",
+    });
+  });
+
+  it("waits for the correlated ack when the daemon advertises support", async () => {
+    vi.stubGlobal("WebSocket", MockWebSocket);
+    const { client, socket } = createClient();
+    socket.onmessage?.({ data: JSON.stringify({ type: "snapshot", features: ["vault_asset_ack"] }) } as MessageEvent);
+
+    const saved = client.vaultWriteAsset("/vault", "image.png", "cG5n");
+    await Promise.resolve();
+    const request = JSON.parse(socket.send.mock.calls[0][0] as string) as { request_id: string };
+    expect(request.request_id).toBeTruthy();
+    socket.onmessage?.({ data: JSON.stringify({ type: "vault_asset_saved", request_id: request.request_id, path: "image.png" }) } as MessageEvent);
+    await expect(saved).resolves.toEqual({ path: "image.png", confirmed: true });
+  });
+});

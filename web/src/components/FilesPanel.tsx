@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useBoard } from "../store/board";
 import { panelRoot } from "./panelChrome";
 
@@ -6,23 +6,24 @@ import { panelRoot } from "./panelChrome";
  * in its own vault panel. This panel is deliberately a browse/preview surface. */
 export function FilesPanel() {
   const workspaces = useBoard((s) => s.workspaces);
-  const entries = useBoard((s) => s.repoEntries);
+  const entriesByDir = useBoard((s) => s.repoEntriesByDir);
   const cachedFiles = useBoard((s) => s.repoFiles);
   const repoTree = useBoard((s) => s.repoTree);
   const repoRead = useBoard((s) => s.repoRead);
-  const explorerDir = useBoard((s) => s.explorerDir);
-  const repos = [...new Set([...Object.values(workspaces).map((w) => w.repo), ...(explorerDir ? [explorerDir] : [])])];
-  const [dir, setDir] = useState(explorerDir ?? repos[0] ?? "");
+  // Files is an independent workspace browser. Agent shortcuts may retarget
+  // Code editor through explorerDir but must not steal this panel's selection.
+  const repos = useMemo(() => [...new Set(Object.values(workspaces).map((w) => w.repo))], [workspaces]);
+  const [dir, setDir] = useState(repos[0] ?? "");
   const [selected, setSelected] = useState<string | null>(null);
   const [filter, setFilter] = useState("");
+  const entries = entriesByDir[dir] ?? [];
   const file = selected ? cachedFiles[`${dir}\u0000${selected}`] : undefined;
 
   useEffect(() => {
-    if (explorerDir) setDir(explorerDir);
-  }, [explorerDir]);
-  useEffect(() => {
-    if (!dir && repos.length) setDir(repos[0]);
-  }, [dir, repos]);
+    if (repos.includes(dir)) return;
+    setSelected(null);
+    setDir(repos[0] ?? "");
+  }, [repos, dir]);
   useEffect(() => {
     if (!dir) return;
     setSelected(null);

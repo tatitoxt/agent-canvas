@@ -5,7 +5,7 @@ import { panelRoot } from "./panelChrome";
 /** Repository explorer and lightweight editor for registered workspaces. */
 export function RepoExplorerPanel() {
   const workspaces = useBoard((s) => s.workspaces);
-  const entries = useBoard((s) => s.repoEntries);
+  const entriesByDir = useBoard((s) => s.repoEntriesByDir);
   const cachedFiles = useBoard((s) => s.repoFiles);
   const repoTree = useBoard((s) => s.repoTree);
   const repoRead = useBoard((s) => s.repoRead);
@@ -19,6 +19,7 @@ export function RepoExplorerPanel() {
     if (explorerDir) setDir(explorerDir);
   }, [explorerDir]);
   const [sel, setSel] = useState<string | null>(null);
+  const entries = entriesByDir[dir] ?? [];
   const file = sel ? cachedFiles[`${dir}\u0000${sel}`] ?? null : null;
   const [filter, setFilter] = useState("");
   const [editing, setEditing] = useState(false);

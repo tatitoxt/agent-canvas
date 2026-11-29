@@ -1,5 +1,7 @@
 import { test, expect } from "./fixtures.mjs";
-import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { execSync } from "node:child_process";
 import { resolve } from "node:path";
 
 const stack = () => JSON.parse(readFileSync(resolve(import.meta.dirname, ".e2e-stack.json"), "utf8"));
@@ -95,6 +97,79 @@ test("bottom dock shortcuts keep fixed targets, open Files separately, and expos
   expect(codeHoverBounds!.width).toBe(codeBounds!.width);
   await page.getByTestId("dock-pull-requests").click();
   await expect(page.locator('.react-flow__node-panel [data-panel="prs"]').first()).toBeVisible();
+});
+
+test("Files and Code editor keep independent workspace listings and Files recovers after deletion", async ({ page }) => {
+  const { port, token, vault } = stack();
+  const makeRepo = (prefix: string, fileName: string, text: string) => {
+    const dir = mkdtempSync(resolve(tmpdir(), prefix));
+    writeFileSync(resolve(dir, fileName), text);
+    execSync("git init -q && git config user.email e2e@test && git config user.name e2e && git add -A && git commit -qm init", { cwd: dir });
+    return dir;
+  };
+  const repoA = makeRepo("canvas-files-a-", "only-a.txt", "alpha workspace");
+  const repoB = makeRepo("canvas-files-b-", "only-b.txt", "beta workspace");
+  await page.addInitScript((v) => localStorage.setItem("cv-vault-dir", v), vault);
+  await page.goto(`http://127.0.0.1:${port}/?token=${token}`);
+  await expect(page.locator(".react-flow")).toBeVisible({ timeout: 15_000 });
+
+  const workspacePanelButton = page.locator("button[title='Workspaces']");
+  const addWorkspace = async (name: string, repo: string) => {
+    await workspacePanelButton.click();
+    await page.getByPlaceholder("+ workspace name").fill(name);
+    const repoInput = page.getByPlaceholder("repo path (~/repos/my-app)");
+    await repoInput.fill(repo);
+    await repoInput.press("Enter");
+    await expect(page.locator(".react-flow__node-workspace").filter({ hasText: name }).first()).toBeVisible({ timeout: 8_000 });
+  };
+  await addWorkspace("Files Alpha", repoA);
+  await addWorkspace("Files Beta", repoB);
+
+  await page.getByTestId("dock-files").click();
+  const files = page.locator('.react-flow__node-panel [data-panel="files"]').first();
+  await expect(files).toBeVisible();
+  await files.getByLabel("Workspace files location").selectOption(repoB);
+  await expect(files.getByRole("button", { name: "only-b.txt" })).toBeVisible({ timeout: 8_000 });
+  await expect(files.getByRole("button", { name: "only-a.txt" })).toHaveCount(0);
+
+  await page.getByTestId("dock-code-editor").click();
+  const explorer = page.locator('.react-flow__node-panel [data-panel="explorer"]').first();
+  await expect(explorer).toBeVisible();
+  await explorer.locator("select").selectOption(repoA);
+  await expect(explorer.getByRole("button", { name: "only-a.txt" })).toBeVisible({ timeout: 8_000 });
+  await expect(files.getByRole("button", { name: "only-b.txt" })).toBeVisible();
+
+  await page.getByTestId("dock-terminal").click();
+  const terminalCard = page.locator(".agent-card").last();
+  await expect(terminalCard).toBeVisible({ timeout: 15_000 });
+  await terminalCard.locator("[data-testid='agent-card-header']").click();
+  await terminalCard.getByRole("button", { name: "Open terminal" }).click();
+  const terminalDrawer = page.locator(".terminal-drawer").first();
+  await expect(terminalDrawer).toBeVisible();
+  await terminalDrawer.getByTitle("files — open this agent's worktree in the repo explorer").click();
+  await expect(files.getByLabel("Workspace files location")).toHaveValue(repoB);
+  await expect(files.getByRole("button", { name: "only-b.txt" })).toBeVisible();
+
+  const betaWorkspace = page.locator(".react-flow__node-workspace").filter({ hasText: "Files Beta" }).first();
+  // Panels are draggable canvas windows and may overlap the workspace card;
+  // dispatch the card's native contextmenu event directly so this test is
+  // about workspace deletion and Files reconciliation, not canvas stacking.
+  await betaWorkspace.evaluate((node) => node.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 300, clientY: 300, button: 2 })));
+  await page.getByRole("button", { name: "delete workspace" }).click();
+  await page.getByRole("button", { name: "confirm delete?" }).click();
+  await expect.poll(() => files.getByLabel("Workspace files location").inputValue()).toBe(repoA);
+  await expect(files.getByRole("button", { name: "only-a.txt" })).toBeVisible({ timeout: 8_000 });
+  await expect(files.getByRole("button", { name: "only-b.txt" })).toHaveCount(0);
+
+  // Workspace rows persist in the shared E2E daemon. Remove the remaining
+  // fixture workspace too, so later tests inherit a clean canvas.
+  const alphaWorkspace = page.locator(".react-flow__node-workspace").filter({ hasText: "Files Alpha" }).first();
+  await alphaWorkspace.evaluate((node) => node.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 300, clientY: 300, button: 2 })));
+  await page.getByRole("button", { name: "delete workspace" }).click();
+  await page.getByRole("button", { name: "confirm delete?" }).click();
+  await expect(alphaWorkspace).toHaveCount(0);
+  rmSync(repoA, { recursive: true, force: true });
+  rmSync(repoB, { recursive: true, force: true });
 });
 
 test("Paper theme switches the canvas to a readable warm light palette and persists", async ({ page }) => {

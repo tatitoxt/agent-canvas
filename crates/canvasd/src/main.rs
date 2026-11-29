@@ -2170,16 +2170,28 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
             data,
             request_id,
         } => {
+            // Older browser clients do not understand vault_asset_failed.
+            // Preserve their established error event when they omit the new
+            // correlation id; current clients use the typed result below.
+            let send_asset_failed = |request_id: Option<String>, message: String| {
+                if request_id.is_none() {
+                    send_control(ServerMsg::Error {
+                        agent_id: None,
+                        message: message.clone(),
+                    });
+                }
+                send_control(ServerMsg::VaultAssetFailed {
+                    request_id,
+                    message,
+                });
+            };
             if dir.is_empty() {
-                send_control(ServerMsg::VaultAssetFailed {
+                send_asset_failed(
                     request_id,
-                    message: "vault write-asset refused: no vault dir".to_string(),
-                });
+                    "vault write-asset refused: no vault dir".to_string(),
+                );
             } else if path.is_empty() || path.ends_with('/') {
-                send_control(ServerMsg::VaultAssetFailed {
-                    request_id,
-                    message: format!("vault write-asset refused: {path}"),
-                });
+                send_asset_failed(request_id, format!("vault write-asset refused: {path}"));
             } else {
                 // Assets obey the exact same sandbox as every other vault
                 // operation: the destination is resolved through the canonical,
@@ -2190,24 +2202,15 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                 let file = vault_sandbox_resolve(state, &dir, &path);
                 let root = vault_sandbox_dir(state, &dir);
                 match (file, root) {
-                    (Err(e), _) => send_control(ServerMsg::VaultAssetFailed {
-                        request_id,
-                        message: e,
-                    }),
-                    (_, Err(e)) => send_control(ServerMsg::VaultAssetFailed {
-                        request_id,
-                        message: e,
-                    }),
+                    (Err(e), _) => send_asset_failed(request_id, e),
+                    (_, Err(e)) => send_asset_failed(request_id, e),
                     (Ok(file), Ok(root)) if file == root => {
                         // Unlike markdown writes, assets have no extension gate.
                         // `.` (or a link back to the vault root) resolves to the
                         // root directory itself; treating that as a file would make
                         // the dedupe parent the vault's PARENT and invent names like
                         // `vault-2` outside the sandbox.
-                        send_control(ServerMsg::VaultAssetFailed {
-                            request_id,
-                            message: format!("vault write-asset refused: {path}"),
-                        });
+                        send_asset_failed(request_id, format!("vault write-asset refused: {path}"));
                     }
                     (Ok(file), Ok(root)) => {
                         match base64::engine::general_purpose::STANDARD.decode(&data) {
@@ -2314,16 +2317,16 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                                             path: saved_path,
                                         });
                                     }
-                                    Err(e) => send_control(ServerMsg::VaultAssetFailed {
+                                    Err(e) => send_asset_failed(
                                         request_id,
-                                        message: format!("vault write-asset failed: {e}"),
-                                    }),
+                                        format!("vault write-asset failed: {e}"),
+                                    ),
                                 }
                             }
-                            _ => send_control(ServerMsg::VaultAssetFailed {
+                            _ => send_asset_failed(
                                 request_id,
-                                message: format!("vault write-asset refused: {path}"),
-                            }),
+                                format!("vault write-asset refused: {path}"),
+                            ),
                         }
                     }
                 }

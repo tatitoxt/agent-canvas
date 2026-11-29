@@ -382,6 +382,7 @@ pub fn snapshot_message(
         .collect();
 
     Ok(ServerMsg::Snapshot {
+        features: vec!["vault_asset_ack".to_string()],
         canvas_id: store.canvas_id().to_string(),
         boards: store
             .boards_snapshot()

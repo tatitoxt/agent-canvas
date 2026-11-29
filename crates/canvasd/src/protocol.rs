@@ -524,6 +524,10 @@ pub enum ServerMsg {
     /// Board state replay sent once when a client connects: every agent the
     /// board knows (live and dead) plus saved node positions.
     Snapshot {
+        /// Additive wire capabilities advertised to clients. Older daemons
+        /// omit this field, which keeps attachment writes backward-compatible.
+        #[serde(default)]
+        features: Vec<String>,
         /// Stable opaque id for the SQLite database backing this canvas.
         #[serde(default)]
         canvas_id: String,

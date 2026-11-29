@@ -1014,6 +1014,7 @@ export function VaultPanel() {
           const dropDir = useBoard.getState().vaultDir;
           void (async () => {
             const saved: string[] = [];
+            const unconfirmed: string[] = [];
             const failed: string[] = [];
             for (const f of files) {
               // Browser control frames carry base64, so cap the decoded file
@@ -1032,7 +1033,9 @@ export function VaultPanel() {
                 });
                 const base64 = dataUrl.split(",")[1] ?? "";
                 if (!base64) throw new Error("File data was empty.");
-                saved.push(await vaultWriteAsset(f.name, base64, dropDir));
+                const result = await vaultWriteAsset(f.name, base64, dropDir);
+                if (result.confirmed) saved.push(result.path);
+                else unconfirmed.push(f.name);
               } catch (error) {
                 const reason = error instanceof Error ? error.message : String(error);
                 failed.push(`${f.name} (${reason})`);
@@ -1040,6 +1043,7 @@ export function VaultPanel() {
             }
             const parts = [];
             if (saved.length) parts.push(`${saved.length} attachment${saved.length === 1 ? "" : "s"} saved`);
+            if (unconfirmed.length) parts.push(`sent; daemon did not confirm: ${unconfirmed.join(", ")}`);
             if (failed.length) parts.push(`failed: ${failed.join(", ")}`);
             if (parts.length) notify(parts.join(" · "));
           })();

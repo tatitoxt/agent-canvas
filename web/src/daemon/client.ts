@@ -98,6 +98,9 @@ export type ServerMsg =
   | { type: "delegation_failed"; edge_id: string }
   | {
       type: "snapshot";
+      /** Additive protocol features let newer clients safely talk to older
+       * daemons without waiting for acknowledgements they cannot send. */
+      features?: string[];
       canvas_id?: string;
       boards?: { board_id: string; name: string }[];
       agents: SnapshotAgent[];
@@ -121,6 +124,8 @@ export type SnapshotWorkspace = {
   board_id?: string | null;
   agent_chain?: string[] | null;
 };
+
+export type VaultAssetWriteResult = { path: string; confirmed: boolean };
 
 export type SnapshotDelegation = {
   edge_id: string;
@@ -179,7 +184,8 @@ export class CanvasClient {
   private handlers: Handlers;
   private offlineTerminalNoticeShown = false;
   private pendingPtyResizes = new Map<string, { cols: number; rows: number }>();
-  private pendingVaultAssets = new Map<string, { resolve: (path: string) => void; reject: (error: Error) => void; timeout: number }>();
+  private pendingVaultAssets = new Map<string, { resolve: (result: VaultAssetWriteResult) => void; reject: (error: Error) => void; timeout: number }>();
+  private supportsVaultAssetAck = false;
   private vaultAssetTokens = 7.5 * 1024 * 1024;
   private vaultAssetTokenAt = performance.now();
 
@@ -195,12 +201,15 @@ export class CanvasClient {
     this.ws.onmessage = (ev) => {
       if (typeof ev.data === "string") {
         const msg = JSON.parse(ev.data) as ServerMsg;
+        if (msg.type === "snapshot") {
+          this.supportsVaultAssetAck = msg.features?.includes("vault_asset_ack") ?? false;
+        }
         if (msg.type === "vault_asset_saved" && msg.request_id) {
           const pending = this.pendingVaultAssets.get(msg.request_id);
           if (pending) {
             clearTimeout(pending.timeout);
             this.pendingVaultAssets.delete(msg.request_id);
-            pending.resolve(msg.path);
+            pending.resolve({ path: msg.path, confirmed: true });
           }
         } else if (msg.type === "vault_asset_failed" && msg.request_id) {
           const pending = this.pendingVaultAssets.get(msg.request_id);
@@ -333,12 +342,22 @@ export class CanvasClient {
     }
   }
 
-  async vaultWriteAsset(dir: string, path: string, data: string): Promise<string> {
+  async vaultWriteAsset(dir: string, path: string, data: string): Promise<VaultAssetWriteResult> {
+    // A legacy daemon ignores request_id and never replies with a correlated
+    // acknowledgement. Send the compatible frame shape and report it as
+    // unconfirmed instead of timing out (which can provoke duplicate drops).
+    if (!this.supportsVaultAssetAck) {
+      const frame = JSON.stringify({ cmd: "vault_write_asset", dir, path, data });
+      await this.waitForVaultAssetBudget(new TextEncoder().encode(frame).byteLength);
+      if (this.ws.readyState !== WebSocket.OPEN) throw new Error("Connection closed before the attachment could be sent.");
+      this.ws.send(frame);
+      return { path, confirmed: false };
+    }
     const requestId = globalThis.crypto?.randomUUID?.() ?? `asset-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     const frame = JSON.stringify({ cmd: "vault_write_asset", dir, path, data, request_id: requestId });
     await this.waitForVaultAssetBudget(new TextEncoder().encode(frame).byteLength);
     if (this.ws.readyState !== WebSocket.OPEN) throw new Error("Connection closed before the attachment could be sent.");
-    return new Promise<string>((resolve, reject) => {
+    return new Promise<VaultAssetWriteResult>((resolve, reject) => {
       const timeout = window.setTimeout(() => {
         this.pendingVaultAssets.delete(requestId);
         reject(new Error("Timed out waiting for the vault to confirm this attachment."));
