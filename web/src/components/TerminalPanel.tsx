@@ -13,6 +13,12 @@ const DEFAULT_POS = { x: -1, y: -1 }; // sentinel: anchored, not popped out
 const DEFAULT_SIZE = { width: 576, height: 320 };
 const TERMINAL_SIZE_KEY = "cv-terminal-drawer-size";
 const TERMINAL_SPLIT_KEY = "cv-terminal-split-ratio";
+type ResizeDirection = "n" | "ne" | "e" | "se" | "s" | "sw" | "w" | "nw";
+const RESIZE_DIRECTIONS: ResizeDirection[] = ["n", "ne", "e", "se", "s", "sw", "w", "nw"];
+const RESIZE_CURSOR: Record<ResizeDirection, string> = {
+  n: "ns-resize", ne: "nesw-resize", e: "ew-resize", se: "nwse-resize",
+  s: "ns-resize", sw: "nesw-resize", w: "ew-resize", nw: "nwse-resize",
+};
 const ROLE_LABELS: Record<string, string> = {
   review: "Review", reviewer: "Review", builder: "Builder", frontend: "Frontend",
   backend: "Backend", test: "Test", tester: "Test", docs: "Docs", doc: "Docs",
@@ -27,12 +33,50 @@ export function terminalTitle(name: string, termNo: number): string {
   return name || `Terminal ${termNo > 0 ? termNo : ""}`.trim();
 }
 
+type TerminalLayout = {
+  width: number;
+  height: number;
+  pos: typeof DEFAULT_POS;
+  dockOffset: { right: number; bottom: number };
+};
+
+export function resizeTerminalLayout(
+  start: TerminalLayout,
+  direction: ResizeDirection,
+  dx: number,
+  dy: number,
+  viewport: { width: number; height: number },
+): TerminalLayout {
+  const west = direction.includes("w");
+  const east = direction.includes("e");
+  const north = direction.includes("n");
+  const south = direction.includes("s");
+  const popped = start.pos.x >= 0;
+  const maxWidth = Math.min(viewport.width * 0.92, !popped && east ? start.width + start.dockOffset.right : Infinity);
+  const maxHeight = Math.min(viewport.height * 0.88, !popped && south ? start.height + start.dockOffset.bottom : Infinity);
+  const width = Math.max(380, Math.min(maxWidth, start.width + (west ? -dx : east ? dx : 0)));
+  const height = Math.max(240, Math.min(maxHeight, start.height + (north ? -dy : south ? dy : 0)));
+  return {
+    width,
+    height,
+    pos: {
+      x: popped && west ? Math.max(0, Math.min(viewport.width - width, start.pos.x + start.width - width)) : start.pos.x,
+      y: popped && north ? Math.max(48, Math.min(viewport.height - height, start.pos.y + start.height - height)) : start.pos.y,
+    },
+    dockOffset: {
+      right: !popped && east ? Math.max(0, start.dockOffset.right + start.width - width) : start.dockOffset.right,
+      bottom: !popped && south ? Math.max(0, start.dockOffset.bottom + start.height - height) : start.dockOffset.bottom,
+    },
+  };
+}
+
 type Props = { agentId: string; name: string; index?: number; onClose: (agentId: string) => void };
 
 export const TerminalPanel = memo(function TerminalPanel({ agentId, name, index = 0, onClose }: Props) {
   const [confirmingKill, setConfirmingKill] = useState(false);
   const kill = useBoard((s) => s.kill);
   const [pos, setPos] = useState(DEFAULT_POS);
+  const [dockOffset, setDockOffset] = useState({ right: 16 + index * 28, bottom: 16 + index * 28 });
   const dragRef = useRef<{ dx: number; dy: number; cleanup?: () => void } | null>(null);
   const [size, setSize] = useState(() => {
     try {
@@ -46,7 +90,7 @@ export const TerminalPanel = memo(function TerminalPanel({ agentId, name, index 
     } catch { /* use the default size */ }
     return DEFAULT_SIZE;
   });
-  const resizeRef = useRef<{ x: number; y: number; width: number; height: number; cleanup?: () => void } | null>(null);
+  const resizeRef = useRef<{ x: number; y: number; layout: TerminalLayout; direction: ResizeDirection; cleanup?: () => void } | null>(null);
   // Voice dictation — Web Speech API is free/on-device-ish, unlike
   // Deska's metered voice minutes. Dictates text into the PTY.
   const [listening, setListening] = useState(false);
@@ -140,7 +184,7 @@ export const TerminalPanel = memo(function TerminalPanel({ agentId, name, index 
     ? { position: "fixed", inset: 12, zIndex: 40 }
     : popped
       ? { position: "absolute", left: pos.x, top: pos.y, zIndex: 20 }
-      : { position: "absolute", bottom: 16 + index * 28, right: 16 + index * 28, zIndex: 20 };
+      : { position: "absolute", bottom: dockOffset.bottom, right: dockOffset.right, zIndex: 20 };
 
   const onHeaderDown = (e: React.PointerEvent) => {
     if ((e.target as HTMLElement).closest("button, input, select")) return;
@@ -183,24 +227,30 @@ export const TerminalPanel = memo(function TerminalPanel({ agentId, name, index 
     window.addEventListener("keydown", onKeyDown, true);
   };
 
-  const onResizeDown = (e: React.PointerEvent) => {
+  const onResizeDown = (e: React.PointerEvent, direction: ResizeDirection) => {
     if (maxed) return;
     e.preventDefault();
     e.stopPropagation();
     resizeRef.current?.cleanup?.();
-    const resize: { x: number; y: number; width: number; height: number; cleanup?: () => void } = {
-      x: e.clientX, y: e.clientY, width: size.width, height: size.height,
+    const layout: TerminalLayout = { ...size, pos, dockOffset };
+    const resize: { x: number; y: number; layout: TerminalLayout; direction: ResizeDirection; cleanup?: () => void } = {
+      x: e.clientX, y: e.clientY, layout, direction,
     };
     resizeRef.current = resize;
-    let nextSize = { width: size.width, height: size.height };
+    let nextLayout = layout;
     const move = (ev: PointerEvent) => {
       const start = resizeRef.current;
       if (!start) return;
-      nextSize = {
-        width: Math.max(380, Math.min(window.innerWidth * 0.92, start.width + ev.clientX - start.x)),
-        height: Math.max(240, Math.min(window.innerHeight * 0.88, start.height + ev.clientY - start.y)),
-      };
-      setSize(nextSize);
+      nextLayout = resizeTerminalLayout(
+        start.layout,
+        start.direction,
+        ev.clientX - start.x,
+        ev.clientY - start.y,
+        { width: window.innerWidth, height: window.innerHeight },
+      );
+      setSize({ width: nextLayout.width, height: nextLayout.height });
+      setPos(nextLayout.pos);
+      setDockOffset(nextLayout.dockOffset);
     };
     const finish = (commit: boolean) => {
       if (resizeRef.current === resize) resizeRef.current = null;
@@ -209,8 +259,11 @@ export const TerminalPanel = memo(function TerminalPanel({ agentId, name, index 
       window.removeEventListener("pointercancel", cancel);
       window.removeEventListener("blur", cancel);
       window.removeEventListener("keydown", onKeyDown, true);
-      const finalSize = commit ? nextSize : { width: resize.width, height: resize.height };
+      const finalLayout = commit ? nextLayout : resize.layout;
+      const finalSize = { width: finalLayout.width, height: finalLayout.height };
       setSize(finalSize);
+      setPos(finalLayout.pos);
+      setDockOffset(finalLayout.dockOffset);
       try { localStorage.setItem(TERMINAL_SIZE_KEY, JSON.stringify(finalSize)); } catch { /* noop */ }
     };
     const onPointerUp = () => finish(true);
@@ -662,27 +715,52 @@ export const TerminalPanel = memo(function TerminalPanel({ agentId, name, index 
           </div>
         )}
       </div>
-      {!maxed && (
-        <div
-          data-testid="terminal-resize-handle"
-          role="separator"
-          aria-label="Resize terminal"
-          onPointerDown={onResizeDown}
-          title="drag to resize terminal"
-          style={{
-            position: "absolute",
-            right: 1,
-            bottom: 1,
-            width: 18,
-            height: 18,
-            cursor: "nwse-resize",
-            touchAction: "none",
-            zIndex: 2,
-            background: "linear-gradient(135deg, transparent 45%, var(--cv-ink-faint) 47%, var(--cv-ink-faint) 51%, transparent 53%, transparent 65%, var(--cv-ink-faint) 67%, var(--cv-ink-faint) 71%, transparent 73%)",
-            opacity: 0.65,
-          }}
-        />
-      )}
+      {!maxed && RESIZE_DIRECTIONS.map((direction) => {
+        const horizontalEdge = direction === "e" || direction === "w";
+        const verticalEdge = direction === "n" || direction === "s";
+        const corner = !horizontalEdge && !verticalEdge;
+        const style: React.CSSProperties = {
+          position: "absolute",
+          zIndex: 3,
+          touchAction: "none",
+          cursor: RESIZE_CURSOR[direction],
+          opacity: 0,
+          padding: 0,
+          border: 0,
+          background: "transparent",
+          ...(direction.includes("n") ? { top: 0 } : direction.includes("s") ? { bottom: 0 } : { top: 10, bottom: 10 }),
+          ...(direction.includes("w") ? { left: 0 } : direction.includes("e") ? { right: 0 } : { left: 10, right: 10 }),
+          ...(corner ? { width: 18, height: 18 } : horizontalEdge ? { width: 10 } : { height: 10 }),
+        };
+        return (
+          <button
+            key={direction}
+            type="button"
+            data-testid="terminal-resize-handle"
+            data-resize-direction={direction}
+            aria-label={`Resize terminal from ${direction} edge`}
+            title={`Resize from ${direction} edge`}
+            onPointerDown={(e) => onResizeDown(e, direction)}
+            onKeyDown={(e) => {
+              const step = e.shiftKey ? 48 : 16;
+              if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.key)) return;
+              e.preventDefault();
+              const next = resizeTerminalLayout(
+                { ...size, pos, dockOffset },
+                direction,
+                e.key === "ArrowLeft" ? -step : e.key === "ArrowRight" ? step : 0,
+                e.key === "ArrowUp" ? -step : e.key === "ArrowDown" ? step : 0,
+                { width: window.innerWidth, height: window.innerHeight },
+              );
+              setSize({ width: next.width, height: next.height });
+              setPos(next.pos);
+              setDockOffset(next.dockOffset);
+              try { localStorage.setItem(TERMINAL_SIZE_KEY, JSON.stringify({ width: next.width, height: next.height })); } catch { /* noop */ }
+            }}
+            style={style}
+          />
+        );
+      })}
     </div>
   );
 });

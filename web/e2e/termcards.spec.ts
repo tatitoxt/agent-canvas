@@ -101,6 +101,33 @@ test("agent cards resize from their canvas handles", async ({ page }) => {
   await expect.poll(async () => (await card.boundingBox())?.height ?? 0).toBeGreaterThan(before!.height + 25);
 });
 
+test("floating terminal resizes from invisible edge and corner hit areas", async ({ page }) => {
+  await boot(page);
+  await spawnTerm(page);
+  await openDrawer(page);
+  const drawer = page.locator(".terminal-drawer").first();
+  await expect(drawer.locator("[data-testid='terminal-resize-handle']")).toHaveCount(8);
+  await expect(drawer.locator("[data-resize-direction='e']")).toHaveCSS("opacity", "0");
+
+  const beforeWidth = (await drawer.boundingBox())!.width;
+  const east = await drawer.locator("[data-resize-direction='e']").boundingBox();
+  expect(east).not.toBeNull();
+  await page.mouse.move(east!.x + east!.width / 2, east!.y + east!.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(east!.x + east!.width / 2 - 48, east!.y + east!.height / 2, { steps: 6 });
+  await page.mouse.up();
+  await expect.poll(async () => (await drawer.boundingBox())?.width ?? 0).toBeLessThan(beforeWidth - 25);
+
+  const beforeHeight = (await drawer.boundingBox())!.height;
+  const north = await drawer.locator("[data-resize-direction='n']").boundingBox();
+  expect(north).not.toBeNull();
+  await page.mouse.move(north!.x + north!.width / 2, north!.y + north!.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(north!.x + north!.width / 2, north!.y + north!.height / 2 - 48, { steps: 6 });
+  await page.mouse.up();
+  await expect.poll(async () => (await drawer.boundingBox())?.height ?? 0).toBeGreaterThan(beforeHeight + 25);
+});
+
 test("agent card terminal preview emphasizes the latest visible row", async ({ page }) => {
   await boot(page);
   await spawnTerm(page);
@@ -843,7 +870,7 @@ test("terminal drawer resizes and keeps its PTY interactive", async ({ page }) =
   await boot(page);
   await spawnTerm(page);
   await openDrawer(page);
-  const handle = page.getByTestId("terminal-resize-handle");
+  const handle = page.locator('[data-testid="terminal-resize-handle"][data-resize-direction="nw"]');
   await expect(handle).toBeVisible();
   const panel = handle.locator("xpath=..");
   const before = await panel.boundingBox();
@@ -870,7 +897,7 @@ test("terminal drawer resizes and keeps its PTY interactive", async ({ page }) =
 
   await page.mouse.move(grip!.x + grip!.width / 2, grip!.y + grip!.height / 2);
   await page.mouse.down();
-  await page.mouse.move(grip!.x + grip!.width / 2 + 90, grip!.y + grip!.height / 2 + 60);
+  await page.mouse.move(grip!.x + grip!.width / 2 - 90, grip!.y + grip!.height / 2 - 60);
   await page.mouse.up();
   await expect.poll(async () => (await panel.boundingBox())?.width ?? 0).toBeGreaterThan(before!.width + 50);
   await expect.poll(async () => (await panel.boundingBox())?.height ?? 0).toBeGreaterThan(before!.height + 30);
@@ -1062,7 +1089,7 @@ test("two canvas clients keep one live PTY attached while either client resizes"
 
   const beforeSize = await readPtySize(page, firstTerminal, `pty-size-before-${Date.now()}`);
 
-  const handle = secondPage.getByTestId("terminal-resize-handle");
+  const handle = secondPage.locator('[data-testid="terminal-resize-handle"][data-resize-direction="nw"]');
   const panel = handle.locator("xpath=..");
   const resizeDrawer = async (dx: number, dy: number) => {
     const before = await panel.boundingBox();
@@ -1090,7 +1117,7 @@ test("two canvas clients keep one live PTY attached while either client resizes"
 
   // Shrink the second viewport until it is the shared minimum, then assert
   // the real PTY reports that smaller size through stty on the first client.
-  await resizeDrawer(-84, -56);
+  await resizeDrawer(84, 56);
   const smallerSize = await waitForPtySize(
     (size) => size.rows < settledSize.rows && size.cols < settledSize.cols,
     "smaller",
@@ -1100,7 +1127,7 @@ test("two canvas clients keep one live PTY attached while either client resizes"
   await expect(secondPage.locator(".terminal-drawer .xterm-rows").first()).toContainText(`${smallerSize.rows} ${smallerSize.cols}`, { timeout: 8_000 });
 
   // Grow the same limiting pane and verify the shared PTY follows both axes.
-  await resizeDrawer(150, 100);
+  await resizeDrawer(-150, -100);
 
   const afterSize = await waitForPtySize(
     (size) => size.rows > smallerSize.rows && size.cols > smallerSize.cols,
@@ -1125,7 +1152,7 @@ test("terminal drawer resize cleans up when pointer interaction is cancelled", a
   await boot(page);
   await spawnTerm(page);
   await openDrawer(page);
-  const handle = page.getByTestId("terminal-resize-handle");
+  const handle = page.locator('[data-testid="terminal-resize-handle"][data-resize-direction="nw"]');
   const panel = handle.locator("xpath=..");
   const initial = await panel.boundingBox();
   const grip = await handle.boundingBox();
@@ -1134,7 +1161,7 @@ test("terminal drawer resize cleans up when pointer interaction is cancelled", a
 
   await page.mouse.move(grip!.x + 2, grip!.y + 2);
   await page.mouse.down();
-  await page.mouse.move(grip!.x + 72, grip!.y + 52);
+  await page.mouse.move(grip!.x - 72, grip!.y - 52);
   await page.evaluate(() => window.dispatchEvent(new PointerEvent("pointercancel", { bubbles: true })));
   const cancelled = await panel.boundingBox();
   expect(cancelled!.width).toBeCloseTo(initial!.width, 0);
@@ -1154,7 +1181,7 @@ test("Escape cancels drawer resize even while xterm keeps focus", async ({ page 
   await boot(page);
   await spawnTerm(page);
   await openDrawer(page);
-  const handle = page.getByTestId("terminal-resize-handle");
+  const handle = page.locator('[data-testid="terminal-resize-handle"][data-resize-direction="nw"]');
   const panel = handle.locator("xpath=..");
   const terminal = page.locator(".terminal-drawer .xterm").first();
   await terminal.click();
@@ -1165,7 +1192,7 @@ test("Escape cancels drawer resize even while xterm keeps focus", async ({ page 
 
   await page.mouse.move(grip!.x + 2, grip!.y + 2);
   await page.mouse.down();
-  await page.mouse.move(grip!.x + 72, grip!.y + 52);
+  await page.mouse.move(grip!.x - 72, grip!.y - 52);
   const preview = await panel.boundingBox();
   expect(preview!.width).toBeGreaterThan(initial!.width + 30);
   await page.keyboard.press("Escape");

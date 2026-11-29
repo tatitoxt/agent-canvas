@@ -77,12 +77,12 @@ test("offline drawer resize is applied to the real PTY after reconnect", async (
   // nowhere to go but the offline queue.
   await page.evaluate(() => (window as any).__canvasSockets[0].close());
   await expect(page.getByTestId("daemon-status")).not.toHaveAttribute("aria-label", "Canvas daemon connected", { timeout: 10_000 });
-  const handle = page.getByTestId("terminal-resize-handle");
+  const handle = page.locator('[data-testid="terminal-resize-handle"][data-resize-direction="nw"]');
   const grip = await handle.boundingBox();
   expect(grip).not.toBeNull();
   await page.mouse.move(grip!.x + grip!.width / 2, grip!.y + grip!.height / 2);
   await page.mouse.down();
-  await page.mouse.move(grip!.x + grip!.width / 2 + 200, grip!.y + grip!.height / 2, { steps: 8 });
+  await page.mouse.move(grip!.x + grip!.width / 2 - 200, grip!.y + grip!.height / 2, { steps: 8 });
   await page.mouse.up();
 
   // The board auto-reconnects on a fresh socket; the first snapshot of the
