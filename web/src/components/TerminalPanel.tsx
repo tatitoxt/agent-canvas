@@ -146,7 +146,9 @@ export const TerminalPanel = memo(function TerminalPanel({ agentId, name, index 
     if ((e.target as HTMLElement).closest("button, input, select")) return;
     const rect = (e.currentTarget.parentElement as HTMLElement).getBoundingClientRect();
     dragRef.current?.cleanup?.();
-    const drag: { dx: number; dy: number; cleanup?: () => void } = { dx: e.clientX - rect.left, dy: e.clientY - rect.top };
+    const drag: { dx: number; dy: number; pos: typeof DEFAULT_POS; cleanup?: () => void } = {
+      dx: e.clientX - rect.left, dy: e.clientY - rect.top, pos,
+    };
     dragRef.current = drag;
     const move = (ev: PointerEvent) => {
       const d = dragRef.current;
@@ -156,25 +158,28 @@ export const TerminalPanel = memo(function TerminalPanel({ agentId, name, index 
         y: Math.max(48, Math.min(window.innerHeight - 60, ev.clientY - d.dy)),
       });
     };
-    const cleanup = () => {
+    const cleanup = (commit: boolean) => {
       if (dragRef.current === drag) dragRef.current = null;
       window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", cleanup);
-      window.removeEventListener("pointercancel", cleanup);
-      window.removeEventListener("blur", cleanup);
+      window.removeEventListener("pointerup", finish);
+      window.removeEventListener("pointercancel", cancel);
+      window.removeEventListener("blur", cancel);
       window.removeEventListener("keydown", onKeyDown, true);
+      if (!commit) setPos(drag.pos);
     };
+    const finish = () => cleanup(true);
+    const cancel = () => cleanup(false);
     const onKeyDown = (ev: KeyboardEvent) => {
       if (ev.key !== "Escape") return;
       ev.preventDefault();
       ev.stopPropagation();
-      cleanup();
+      cancel();
     };
-    drag.cleanup = cleanup;
+    drag.cleanup = cancel;
     window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", cleanup);
-    window.addEventListener("pointercancel", cleanup);
-    window.addEventListener("blur", cleanup);
+    window.addEventListener("pointerup", finish);
+    window.addEventListener("pointercancel", cancel);
+    window.addEventListener("blur", cancel);
     window.addEventListener("keydown", onKeyDown, true);
   };
 

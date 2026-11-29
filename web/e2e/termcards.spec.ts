@@ -262,6 +262,36 @@ test("pop out creates a canvas term card; put back returns it to the drawer", as
   await expect(page.locator(".react-flow__node-term")).toHaveCount(0, { timeout: 5_000 });
 });
 
+test("floating terminal drag commits on release and restores its anchor on Escape", async ({ page }) => {
+  await boot(page);
+  await spawnTerm(page);
+  await openDrawer(page);
+  const drawer = page.locator(".terminal-drawer").first();
+  const before = await drawer.boundingBox();
+  expect(before).not.toBeNull();
+
+  await page.mouse.move(before!.x + 180, before!.y + 18);
+  await page.mouse.down();
+  await page.mouse.move(before!.x + 240, before!.y + 78, { steps: 5 });
+  await page.mouse.up();
+  await expect.poll(async () => {
+    const after = await drawer.boundingBox();
+    return Math.abs(after!.x - before!.x) + Math.abs(after!.y - before!.y);
+  }).toBeGreaterThan(30);
+
+  const committed = await drawer.boundingBox();
+  expect(committed).not.toBeNull();
+  await page.mouse.move(committed!.x + 180, committed!.y + 18);
+  await page.mouse.down();
+  await page.mouse.move(committed!.x + 260, committed!.y + 85, { steps: 5 });
+  await page.keyboard.press("Escape");
+  await page.mouse.up();
+  await expect.poll(async () => {
+    const restored = await drawer.boundingBox();
+    return Math.abs(restored!.x - committed!.x) + Math.abs(restored!.y - committed!.y);
+  }).toBeLessThan(2);
+});
+
 test("shift+click multi-select selects two nodes", async ({ page }) => {
   await boot(page);
   await spawnTerm(page);
