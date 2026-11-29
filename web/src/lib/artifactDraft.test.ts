@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { artifactDraftStorageKey, legacyArtifactDraftScope } from "./artifactDraft";
+import { artifactDraftStorageKey, legacyArtifactDraftScope, recoverySourceForScope } from "./artifactDraft";
 
 describe("artifact draft storage scope", () => {
   it("isolates equal board ids in different canvas databases", () => {
@@ -32,5 +32,13 @@ describe("legacy artifact draft scope", () => {
     expect(legacyArtifactDraftScope("localhost:4100", "main")).not.toBe(
       legacyArtifactDraftScope("localhost:4100", "review"),
     );
+  });
+});
+
+describe("artifact recovery destination", () => {
+  it("does not offer a source board draft after the panel changes destination", () => {
+    const recovery = { destination: artifactDraftStorageKey("canvas", "main"), source: legacyArtifactDraftScope("localhost:4100", "main") };
+    expect(recoverySourceForScope(recovery, artifactDraftStorageKey("canvas", "review"))).toBeNull();
+    expect(recoverySourceForScope(recovery, artifactDraftStorageKey("canvas", "main"))).toBe(recovery.source);
   });
 });

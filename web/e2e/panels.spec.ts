@@ -1164,6 +1164,37 @@ test("offline draft remains recoverable after reconnect without replacing the ca
   await expect(panel.getByPlaceholder("title")).toHaveValue(savedTitle);
 });
 
+test("a second Artifacts tab receives and keeps the newest draft", async ({ page }) => {
+  await boot(page);
+  await page.locator("button[title^='Tools —']").click();
+  await page.getByRole("dialog", { name: "Tools panel" }).getByRole("button", { name: "Add Artifacts to canvas" }).click();
+  const live = page.locator(".react-flow__node-panel [data-panel='artifacts']").first();
+
+  const secondTab = await page.context().newPage();
+  await boot(secondTab);
+  await secondTab.locator("button[title^='Tools —']").click();
+  await secondTab.getByRole("dialog", { name: "Tools panel" }).getByRole("button", { name: "Add Artifacts to canvas" }).click();
+  const stale = secondTab.locator(".react-flow__node-panel [data-panel='artifacts']").first();
+
+  const title = `Cross-tab artifact draft ${Date.now()}`;
+  const body = `fresh text from another tab ${Date.now()}`;
+  await stale.getByRole("button", { name: "+ new" }).click();
+  await live.getByRole("button", { name: "+ new" }).click();
+  await live.getByPlaceholder("title").fill(title);
+  await live.getByPlaceholder("contents (optional)").fill(body);
+  await expect(stale.getByPlaceholder("title")).toHaveValue(title);
+  await expect(stale.getByPlaceholder("contents (optional)")).toHaveValue(body);
+
+  await secondTab.reload();
+  await expect(secondTab.locator(".react-flow")).toBeVisible({ timeout: 15_000 });
+  await secondTab.locator("button[title^='Tools —']").click();
+  await secondTab.getByRole("dialog", { name: "Tools panel" }).getByRole("button", { name: "Add Artifacts to canvas" }).click();
+  const restored = secondTab.locator(".react-flow__node-panel [data-panel='artifacts']").first();
+  await expect(restored.getByPlaceholder("title")).toHaveValue(title);
+  await expect(restored.getByPlaceholder("contents (optional)")).toHaveValue(body);
+  await secondTab.close();
+});
+
 test("Artifacts actions save to Obsidian, publish, download PDFs, and delete", async ({ page }) => {
   const { vault } = await boot(page);
   await page.locator("button[title^='Tools —']").click();

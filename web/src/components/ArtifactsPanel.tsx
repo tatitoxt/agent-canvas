@@ -8,7 +8,7 @@ import { shareArtifactPdf } from "../lib/share";
 import { buildDoc, buildAskDoc } from "../lib/boardDocs";
 import { GeneratePdfMenu } from "./GeneratePdfMenu";
 import { Icon } from "./icons";
-import { artifactDraftStorageKey, legacyArtifactDraftScope } from "../lib/artifactDraft";
+import { artifactDraftStorageKey, legacyArtifactDraftScope, recoverySourceForScope } from "../lib/artifactDraft";
 
 /** Each artifact kind gets its own symbol + muted color (Deska-style
  * deliverable templates). */
@@ -101,7 +101,7 @@ export function ArtifactsPanel() {
   });
   const [hydratedScope, setHydratedScope] = useState<string | null>(null);
   const currentScope = useRef<string | null>(null);
-  const [recoveryScope, setRecoveryScope] = useState<string | null>(null);
+  const [recovery, setRecovery] = useState<{ destination: string; source: string } | null>(null);
   const { kind, title, text } = draft;
   const setKind = (kind: string) => updateDraft((current) => ({ ...current, kind }));
   const setTitle = (title: string) => updateDraft((current) => ({ ...current, title }));
@@ -119,6 +119,16 @@ export function ArtifactsPanel() {
   }, [creating, formVisibilityKey]);
 
   useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== storedDraftKey(draftScope) || !event.newValue) return;
+      writeDraft(draftScope, loadArtifactDraft(storedDraftKey(draftScope)));
+      hydratedDraftScopes.add(draftScope);
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, [draftScope]);
+
+  useEffect(() => {
     if (hydratedScope !== draftScope) return;
     try { localStorage.setItem(storedDraftKey(draftScope), JSON.stringify(draft)); } catch { /* storage may be unavailable */ }
   }, [draftScope, draft, hydratedScope]);
@@ -126,10 +136,11 @@ export function ArtifactsPanel() {
   useEffect(() => {
     if (currentScope.current === draftScope) return;
     const previousScope = currentScope.current;
+    setRecovery(null);
     if (previousScope?.startsWith("legacy:") && !draftScope.startsWith("legacy:")) {
       const previousDraft = getDraft(previousScope);
       if (previousDraft.title.trim() || previousDraft.text.trim()) {
-        setRecoveryScope(previousScope);
+        setRecovery({ destination: draftScope, source: previousScope });
         try { localStorage.setItem(recoveryStorageKey(draftScope), previousScope); } catch { /* storage may be unavailable */ }
       }
     }
@@ -144,19 +155,36 @@ export function ArtifactsPanel() {
     }
     if (!draftScope.startsWith("legacy:")) {
       try {
-        const savedRecovery = localStorage.getItem(recoveryStorageKey(draftScope));
+        let savedRecovery = localStorage.getItem(recoveryStorageKey(draftScope));
+        // A minimized panel has no mounted ArtifactsPanel to observe the
+        // legacy → canvas snapshot transition. Recover the endpoint+board
+        // fallback when the card next mounts after reconnect.
+        if (!savedRecovery) {
+          const legacyScope = legacyArtifactDraftScope(daemonEndpoint, boardId);
+          const offlineDraft = artifactDrafts.has(legacyScope)
+            ? getDraft(legacyScope)
+            : loadArtifactDraft(storedDraftKey(legacyScope));
+          if (offlineDraft.title.trim() || offlineDraft.text.trim()) {
+            writeDraft(legacyScope, offlineDraft);
+            hydratedDraftScopes.add(legacyScope);
+            savedRecovery = legacyScope;
+            localStorage.setItem(recoveryStorageKey(draftScope), legacyScope);
+          }
+        }
         if (savedRecovery) {
           if (!hydratedDraftScopes.has(savedRecovery)) {
             writeDraft(savedRecovery, loadArtifactDraft(storedDraftKey(savedRecovery)));
             hydratedDraftScopes.add(savedRecovery);
           }
-          setRecoveryScope(savedRecovery);
+          setRecovery({ destination: draftScope, source: savedRecovery });
+          setCreating(true);
         }
       } catch { /* recovery pointer may be unavailable */ }
     }
     setHydratedScope(draftScope);
   }, [boardId, canvasId, draftScope]);
 
+  const recoveryScope = recoverySourceForScope(recovery, draftScope);
   const recoveryDraft = recoveryScope ? getDraft(recoveryScope) : EMPTY_DRAFT;
   const recoverOfflineDraft = async () => {
     if (!recoveryScope || (!recoveryDraft.title.trim() && !recoveryDraft.text.trim())) return;
@@ -169,7 +197,7 @@ export function ArtifactsPanel() {
     writeDraft(recoveryScope, EMPTY_DRAFT);
     try { localStorage.setItem(storedDraftKey(recoveryScope), JSON.stringify(EMPTY_DRAFT)); } catch { /* storage may be unavailable */ }
     try { localStorage.removeItem(recoveryStorageKey(draftScope)); } catch { /* storage may be unavailable */ }
-    setRecoveryScope(null);
+    setRecovery(null);
     notify("Offline artifact draft added to this board.");
   };
 
