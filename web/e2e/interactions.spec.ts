@@ -16,6 +16,43 @@ async function spawnTerm(page: import("@playwright/test").Page) {
   await page.waitForTimeout(1500);
 }
 
+test("dragging a card gives tactile pickup feedback and respects reduced motion", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await boot(page);
+  await spawnTerm(page);
+  const node = page.locator(".react-flow__node-agent").first();
+  const surface = node.locator(":scope > .glass-panel");
+  await expect(surface).toBeVisible({ timeout: 8_000 });
+
+  const dragAndReadAnimation = async () => {
+    const box = await surface.boundingBox();
+    if (!box) throw new Error("agent card has no box");
+    const x = box.x + 42;
+    const y = box.y + 13;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 34, y + 20, { steps: 3 });
+    await expect(node).toHaveClass(/dragging/);
+    return surface.evaluate((el) => {
+      const style = getComputedStyle(el);
+      return { animationName: style.animationName, scale: style.scale };
+    });
+  };
+
+  const pickup = await dragAndReadAnimation();
+  expect(pickup.animationName).toBe("cv-node-pickup");
+  await expect.poll(async () =>
+    Number.parseFloat(await surface.evaluate((el) => getComputedStyle(el).scale)),
+  ).toBeGreaterThan(1);
+  await page.mouse.up();
+
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const reduced = await dragAndReadAnimation();
+  expect(reduced.animationName).toBe("none");
+  expect(reduced.scale).toBe("none");
+  await page.mouse.up();
+});
+
 test("click on an agent card selects it — no drawer duplicate appears", async ({ page }) => {
   await boot(page);
   await spawnTerm(page);

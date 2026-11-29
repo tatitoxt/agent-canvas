@@ -194,6 +194,24 @@ body,
   transform: translateY(-1px);
 }
 
+/* Picking up a canvas card gets one restrained, tactile settle. React Flow
+   keeps ownership of the node's position; this animation only tilts/scales
+   the card surface for a moment, then leaves it slightly lifted while held. */
+@keyframes cv-node-pickup {
+  0% { rotate: 0deg; scale: 1; }
+  38% { rotate: -0.35deg; scale: 1.012; }
+  72% { rotate: 0.18deg; scale: 1.008; }
+  100% { rotate: 0deg; scale: 1.01; }
+}
+.react-flow__node.dragging > * {
+  animation: cv-node-pickup 180ms var(--cv-ease-out) both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .react-flow__node.dragging > * {
+    animation: none;
+  }
+}
+
 .glass-pill {
   background: var(--cv-glass-header);
   backdrop-filter: blur(var(--cv-blur-topbar)) saturate(1.1);
