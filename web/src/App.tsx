@@ -692,7 +692,13 @@ function Board() {
     // card snaps back on release.
     const demoNs = initialNodes.map((n) =>
       n.type === "orchestrator"
-        ? { ...n, style: { width: orchSizes[`${activeBoard}:${n.id}`]?.w ?? 292, height: orchSizes[`${activeBoard}:${n.id}`]?.h ?? 190 } }
+        ? {
+            ...n,
+            // A left/top-edge resize moves the origin too — positions holds
+            // it, the fixture's static x/y would snap the dragged edge back.
+            position: positions[n.id] ?? n.position,
+            style: { width: orchSizes[`${activeBoard}:${n.id}`]?.w ?? 292, height: orchSizes[`${activeBoard}:${n.id}`]?.h ?? 190 },
+          }
         : n,
     );
     return useMock
