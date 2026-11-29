@@ -81,7 +81,16 @@ export function ArtifactsPanel() {
   }, [draftScope, draft, hydratedScope]);
 
   useEffect(() => {
-    if (!draftScope || hydratedScope === draftScope) return;
+    if (!draftScope) {
+      // Older daemons may not include a canvas identity in their snapshot.
+      // Artifact creation still works there; only cross-session draft
+      // persistence depends on that identity. Drop any prior scoped draft so
+      // it cannot leak into the unidentified canvas.
+      setHydratedScope(null);
+      setDraft(emptyDraft());
+      return;
+    }
+    if (hydratedScope === draftScope) return;
     setHydratedScope(null);
     setDraft(loadArtifactDraft(draftScope));
     setHydratedScope(draftScope);
@@ -175,8 +184,7 @@ export function ArtifactsPanel() {
           <button
             className="cv-mini-btn"
             style={{ padding: "3px 11px", color: "var(--cv-ink)" }}
-            disabled={!canvasId}
-            title={canvasId ? "Create an artifact" : "Waiting for the canvas database identity"}
+            title="Create an artifact"
             onClick={() => setCreating((c) => !c)}
           >
             + new

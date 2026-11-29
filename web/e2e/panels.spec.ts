@@ -952,6 +952,52 @@ test("Add Artifacts to canvas closes Tools and mounts the interactive artifact l
   await expect.poll(async () => restoredCard.evaluate((el) => Number.parseFloat(getComputedStyle(el).height))).toBe(savedShape.h);
 });
 
+test("artifact creation remains available when an older daemon omits canvas identity", async ({ page }) => {
+  await page.addInitScript(() => {
+    const NativeWebSocket = window.WebSocket;
+    window.WebSocket = new Proxy(NativeWebSocket, {
+      construct(target, args) {
+        const socket = Reflect.construct(target, args) as WebSocket;
+        let onmessage: ((event: MessageEvent) => void) | null = null;
+        Object.defineProperty(socket, "onmessage", {
+          configurable: true,
+          get: () => onmessage,
+          set: (handler: ((event: MessageEvent) => void) | null) => {
+            onmessage = handler;
+            if (!handler) return;
+            socket.addEventListener("message", (event) => {
+              if (typeof event.data === "string") {
+                const message = JSON.parse(event.data);
+                if (message.type === "snapshot") {
+                  // Older daemon protocol snapshots have no database identity.
+                  delete message.canvas_id;
+                  handler(new MessageEvent("message", { data: JSON.stringify(message) }));
+                  return;
+                }
+              }
+              handler(event);
+            });
+          },
+        });
+        return socket;
+      },
+    });
+  });
+  await boot(page);
+  await page.locator("button[title^='Tools —']").click();
+  const dock = page.getByRole("dialog", { name: "Tools panel" });
+  await dock.getByRole("button", { name: "Add Artifacts to canvas" }).click();
+  const panel = page.locator(".react-flow__node-panel [data-panel='artifacts']").first();
+  const create = panel.getByRole("button", { name: "+ new" });
+  await expect(create).toBeEnabled();
+  await create.click();
+  const title = `Legacy artifact ${Date.now()}`;
+  await panel.getByPlaceholder("title").fill(title);
+  await panel.getByPlaceholder("contents (optional)").fill("created without canvas_id");
+  await panel.getByRole("button", { name: "create" }).click();
+  await expect(panel.getByText(title, { exact: true })).toBeVisible({ timeout: 8_000 });
+});
+
 test("Artifacts actions save to Obsidian, publish, download PDFs, and delete", async ({ page }) => {
   const { vault } = await boot(page);
   await page.locator("button[title^='Tools —']").click();
