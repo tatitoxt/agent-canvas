@@ -16,6 +16,15 @@ async function spawnTerm(page: import("@playwright/test").Page) {
   await page.waitForTimeout(1500);
 }
 
+async function waitForViewportToSettle(page: import("@playwright/test").Page) {
+  await expect.poll(async () => {
+    const viewport = page.locator(".react-flow__viewport");
+    const before = await viewport.getAttribute("style");
+    await page.waitForTimeout(80);
+    return before === await viewport.getAttribute("style");
+  }, { timeout: 5_000 }).toBe(true);
+}
+
 test("dragging a card gives tactile pickup feedback and respects reduced motion", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await boot(page);
@@ -80,6 +89,9 @@ test("terminal window can be dragged on canvas and persists after reload", async
   await agent.dblclick({ position: { x: 30, y: 12 } });
   const term = page.locator(`.react-flow__node-term[data-id='term-${agentId}']`);
   await expect(term).toBeVisible({ timeout: 8_000 });
+  // Double-click also animates fitView around the source agent for 300ms.
+  // Don't measure canvas-space geometry while that camera animation is moving.
+  await waitForViewportToSettle(page);
 
   // The pop-out terminal overlaps its source agent. Move that card with a
   // normal pointer drag so the terminal header is genuinely exposed before
@@ -95,6 +107,7 @@ test("terminal window can be dragged on canvas and persists after reload", async
   await page.mouse.move(agentStart.x - 360, agentStart.y + 180, { steps: 8 });
   await expect(agent).toHaveClass(/dragging/);
   await page.mouse.up();
+  await waitForViewportToSettle(page);
 
   const header = page.locator(".cv-term-drag-handle");
   await expect(header).toBeVisible();
@@ -115,6 +128,9 @@ test("terminal window can be dragged on canvas and persists after reload", async
       `.react-flow__node-term[data-id="term-${CSS.escape(id)}"] .cv-term-drag-handle`,
     );
     if (!handle) return null;
+    const node = handle.closest<HTMLElement>(".react-flow__node-term");
+    if (!node) return null;
+    const beforeX = node.getBoundingClientRect().x;
     const box = handle.getBoundingClientRect();
     for (let y = box.y + 1; y < box.y + box.height - 1; y += 2) {
       for (let x = box.x + 1; x < box.x + box.width - 1; x += 4) {
@@ -122,7 +138,7 @@ test("terminal window can be dragged on canvas and persists after reload", async
         if (
           target?.closest(".cv-term-drag-handle") === handle &&
           !target.closest("button, input, select, .nodrag")
-        ) return { x, y };
+        ) return { x, y, beforeX };
       }
     }
     return null;
@@ -130,7 +146,7 @@ test("terminal window can be dragged on canvas and persists after reload", async
   expect(exposed, "terminal header should have an exposed, draggable point").not.toBeNull();
   const startX = exposed!.x;
   const startY = exposed!.y;
-  const before = termBox!.x;
+  const before = exposed!.beforeX;
   const deltaX = before + 80 < 1440 ? 80 : -80;
   await page.mouse.move(startX, startY);
   await page.mouse.down();
