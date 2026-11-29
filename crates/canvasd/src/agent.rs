@@ -1389,7 +1389,7 @@ mod tests {
         let id = mgr
             .spawn(
                 "bounded-output",
-                "head -c 200000 /dev/zero; printf 'PTY_FINAL_MARKER'",
+                "bash -c 'head -c 200000 /dev/zero; printf PTY_FINAL_MARKER'",
                 ".",
                 &repo,
                 "full",
