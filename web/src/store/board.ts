@@ -2016,18 +2016,34 @@ export const useBoard = create<BoardState>((set, get) => ({
       localStorage.setItem(key, JSON.stringify(next));
       return next;
     };
+    // Canvas window sizes key on `${board}:${id}` — a card crossing boards
+    // must carry its dimensions or the destination shows the default size.
+    const migrateSize = (field: "webNodeSizes" | "orchSizes", key: string) => {
+      const all = { ...get()[field] };
+      const srcKey = `${board}:${id}`;
+      if (!(srcKey in all)) return;
+      const dstKey = `${boardId}:${id}`;
+      if (!(dstKey in all)) all[dstKey] = all[srcKey];
+      delete all[srcKey];
+      localStorage.setItem(key, JSON.stringify(all));
+      set({ [field]: all } as Partial<BoardState>);
+    };
     const prefix = id.slice(0, id.indexOf("-") + 1);
     if (prefix === "term-") set({ termNodes: move(get().termNodes, "cv-termnodes") });
     else if (prefix === "panel-") set({ panelNodes: move(get().panelNodes, "cv-panelnodes") });
     else if (prefix === "shape-") set({ shapes: move(get().shapes, "cv-shapes") });
     else if (prefix === "md-") set({ mdNodes: move(get().mdNodes, "cv-mdnodes") });
-    else if (prefix === "web-") set({ webNodes: move(get().webNodes, "cv-webnodes") });
+    else if (prefix === "web-") {
+      set({ webNodes: move(get().webNodes, "cv-webnodes") });
+      migrateSize("webNodeSizes", "cv-webnodesizes");
+    }
     else if (prefix === "orch-") {
       const orch = get().orchestrators[id];
       if (!orch) return;
       const orchestrators = { ...get().orchestrators, [id]: { ...orch, board: boardId } };
       localStorage.setItem("canvas:orchestrators", JSON.stringify(orchestrators));
       set({ orchestrators });
+      migrateSize("orchSizes", "cv-orchsizes");
     }
     else return;
     get().setActiveBoard(boardId);
