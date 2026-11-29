@@ -692,6 +692,32 @@ test("terminal search shortcut finds scrollback and Escape returns focus to the 
   await expect(rows).toContainText("terminal-focus-restored", { timeout: 8_000 });
 });
 
+test("global search finds PTY transcript output and opens the matching terminal", async ({ page }) => {
+  await boot(page);
+  await spawnTerm(page);
+  await openDrawer(page);
+  const terminal = page.locator(".terminal-drawer .xterm").first();
+  await terminal.click();
+  await page.keyboard.type("printf '\\033[1;32mglobal-transcript-search\\033[0m\\n'");
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".terminal-drawer .xterm-rows")).toContainText("global-transcript-search", { timeout: 8_000 });
+
+  await page.locator(".react-flow__pane").first().click({ position: { x: 10, y: 90 } });
+  await page.keyboard.press("Control+f");
+  const search = page.getByPlaceholder("search agent transcripts…");
+  await expect(search).toBeVisible();
+  await search.fill("global-transcript-search");
+  const result = search.locator("xpath=..").getByRole("button").first();
+  await expect(result).toBeVisible();
+  await expect(result).toContainText("global-transcript-search");
+  await expect(result).not.toContainText("32m");
+  await expect(result).not.toContainText("0m");
+  await search.press("Enter");
+  await expect(search).toHaveCount(0);
+  await expect(page.locator(".terminal-drawer")).toHaveCount(1);
+  await expect(page.locator(".terminal-drawer .xterm-rows")).toContainText("global-transcript-search");
+});
+
 test("popped-out terminal keeps accepting shell input", async ({ page }) => {
   await boot(page);
   await spawnTerm(page);
