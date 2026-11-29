@@ -1019,12 +1019,15 @@ function Board() {
     // layer while a card is being dragged, even though the tab is the intended
     // drop target. Tabs are small, non-overlapping targets, so rect containment
     // is deterministic and independent of stacking contexts.
-    const target = Array.from(document.querySelectorAll<HTMLElement>("[data-board-tab]"))
+    // Only the Spaces rail is a card drop target. Board tabs may also be
+    // rendered in other navigation surfaces; accepting those by geometry
+    // makes a drop depend on DOM order when two surfaces overlap.
+    const target = Array.from(document.querySelectorAll<HTMLElement>("[data-spaces-board-tab]"))
       .find((tab) => {
         const r = tab.getBoundingClientRect();
         return pt.clientX >= r.left && pt.clientX <= r.right && pt.clientY >= r.top && pt.clientY <= r.bottom;
       })
-      ?.getAttribute("data-board-tab");
+      ?.getAttribute("data-spaces-board-tab");
     if (target) {
       // A group drop moves every dragged card to the tab — moving only
       // the grabbed one splits the group across boards.

@@ -185,16 +185,16 @@ test("panels mount as canvas nodes and close again", async ({ page }) => {
 
 test("dragging a panel onto a Spaces tab moves it there and persists", async ({ page }) => {
   await boot(page);
-  const spaces = page.locator("nav.glass").filter({ has: page.locator("[data-board-tab]") }).first();
+  const spaces = page.locator("nav.glass").filter({ has: page.locator("[data-spaces-board-tab]") }).first();
   const boardName = `e2e-drop-${Date.now()}`;
   await spaces.locator("button[title='New board']").click();
   const rename = spaces.locator("input[placeholder='+']");
   await rename.fill(boardName);
   await rename.press("Enter");
 
-  const destination = spaces.locator(`button[data-board-tab][title^='${boardName}']`);
+  const destination = spaces.locator(`button[data-spaces-board-tab][title^='${boardName}']`);
   await expect(destination).toBeVisible({ timeout: 8_000 });
-  const destinationId = await destination.getAttribute("data-board-tab");
+  const destinationId = await destination.getAttribute("data-spaces-board-tab");
   expect(destinationId).toBeTruthy();
   await spaces.locator("button[data-board-tab='main']").click();
 
