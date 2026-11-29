@@ -33,16 +33,86 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 /// Maximum simultaneous authenticated control sockets per server instance.
 pub const MAX_CONTROL_WS_CONNECTIONS: usize = 64;
+/// Keep some control capacity available to the operator and cap each agent's
+/// ability to consume sockets when it opens concurrent CLI requests.
+pub const MAX_OPERATOR_CONTROL_WS_CONNECTIONS: usize = 8;
+pub const MAX_AGENT_CONTROL_WS_CONNECTIONS: usize = 4;
+pub const MAX_AGENT_CONTROL_WS_TOTAL: usize =
+    MAX_CONTROL_WS_CONNECTIONS - MAX_OPERATOR_CONTROL_WS_CONNECTIONS;
 
-pub fn new_control_ws_slots() -> Arc<Semaphore> {
-    Arc::new(Semaphore::new(MAX_CONTROL_WS_CONNECTIONS))
+#[derive(Clone)]
+pub struct ControlWsSlots {
+    operator: Arc<Semaphore>,
+    agents: Arc<Semaphore>,
+    agent_counts: Arc<Mutex<HashMap<String, usize>>>,
+    per_agent_limit: usize,
 }
 
-pub fn try_control_ws_slot(slots: &Arc<Semaphore>) -> Result<OwnedSemaphorePermit, StatusCode> {
-    slots
-        .clone()
-        .try_acquire_owned()
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
+pub struct ControlWsPermit {
+    _global: OwnedSemaphorePermit,
+    identity: ControlIdentity,
+    agent_counts: Arc<Mutex<HashMap<String, usize>>>,
+}
+
+impl Drop for ControlWsPermit {
+    fn drop(&mut self) {
+        if let ControlIdentity::Agent(agent_id) = &self.identity {
+            let mut counts = self.agent_counts.lock().unwrap();
+            if let Some(count) = counts.get_mut(agent_id) {
+                *count -= 1;
+                if *count == 0 {
+                    counts.remove(agent_id);
+                }
+            }
+        }
+    }
+}
+
+pub fn new_control_ws_slots() -> ControlWsSlots {
+    new_control_ws_slots_with_limits(
+        MAX_OPERATOR_CONTROL_WS_CONNECTIONS,
+        MAX_AGENT_CONTROL_WS_TOTAL,
+        MAX_AGENT_CONTROL_WS_CONNECTIONS,
+    )
+}
+
+pub fn new_control_ws_slots_with_limits(
+    operator_limit: usize,
+    agent_total_limit: usize,
+    per_agent_limit: usize,
+) -> ControlWsSlots {
+    ControlWsSlots {
+        operator: Arc::new(Semaphore::new(operator_limit)),
+        agents: Arc::new(Semaphore::new(agent_total_limit)),
+        agent_counts: Arc::new(Mutex::new(HashMap::new())),
+        per_agent_limit,
+    }
+}
+
+pub fn try_control_ws_slot(
+    slots: &ControlWsSlots,
+    identity: ControlIdentity,
+) -> Result<ControlWsPermit, StatusCode> {
+    let global = match &identity {
+        ControlIdentity::Operator => slots.operator.clone().try_acquire_owned(),
+        ControlIdentity::Agent(_) => slots.agents.clone().try_acquire_owned(),
+    }
+    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+
+    if let ControlIdentity::Agent(agent_id) = &identity {
+        let mut counts = slots.agent_counts.lock().unwrap();
+        let count = counts.entry(agent_id.clone()).or_default();
+        if *count >= slots.per_agent_limit {
+            return Err(StatusCode::SERVICE_UNAVAILABLE);
+        }
+        *count += 1;
+    }
+
+    Ok(ControlWsPermit {
+        _global: global,
+        identity,
+        agent_counts: slots.agent_counts.clone(),
+    })
 }
 
 /// Constant-time token compare — avoids early-exit leaks on the auth path.
@@ -407,7 +477,7 @@ pub fn snapshot_message(
 struct ControlSocketState {
     orchestrator: Orchestrator,
     auth: ControlAuth,
-    ws_slots: Arc<Semaphore>,
+    ws_slots: ControlWsSlots,
 }
 
 #[derive(Deserialize)]
@@ -444,7 +514,7 @@ async fn ws_handler(
     let Some(identity) = state.auth.identity(&q.token) else {
         return (StatusCode::UNAUTHORIZED, "invalid session token").into_response();
     };
-    let permit = match try_control_ws_slot(&state.ws_slots) {
+    let permit = match try_control_ws_slot(&state.ws_slots, identity.clone()) {
         Ok(permit) => permit,
         Err(status) => {
             return (
@@ -2040,13 +2110,28 @@ mod tests {
 
     #[test]
     fn websocket_admission_releases_capacity_when_a_client_disconnects() {
-        let slots = Arc::new(Semaphore::new(1));
-        let permit = try_control_ws_slot(&slots).unwrap();
+        let slots = new_control_ws_slots_with_limits(1, 1, 1);
+        let permit = try_control_ws_slot(&slots, ControlIdentity::Operator).unwrap();
         assert!(matches!(
-            try_control_ws_slot(&slots),
+            try_control_ws_slot(&slots, ControlIdentity::Operator),
             Err(StatusCode::SERVICE_UNAVAILABLE)
         ));
         drop(permit);
-        assert!(try_control_ws_slot(&slots).is_ok());
+        assert!(try_control_ws_slot(&slots, ControlIdentity::Operator).is_ok());
+    }
+
+    #[test]
+    fn one_agent_cannot_consume_other_agents_or_operator_socket_capacity() {
+        let slots = new_control_ws_slots_with_limits(1, 2, 1);
+        let agent = try_control_ws_slot(&slots, ControlIdentity::Agent("a".into())).unwrap();
+        assert!(matches!(
+            try_control_ws_slot(&slots, ControlIdentity::Agent("a".into())),
+            Err(StatusCode::SERVICE_UNAVAILABLE)
+        ));
+        let other_agent = try_control_ws_slot(&slots, ControlIdentity::Agent("b".into())).unwrap();
+        let operator = try_control_ws_slot(&slots, ControlIdentity::Operator).unwrap();
+        drop(agent);
+        assert!(try_control_ws_slot(&slots, ControlIdentity::Agent("a".into())).is_ok());
+        drop((other_agent, operator));
     }
 }

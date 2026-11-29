@@ -22,14 +22,14 @@ use canvasd::agent::{
 use canvasd::chain::{command_cli, substitute_cli};
 use canvasd::control::{
     generate_token, loop_to_snapshot, new_control_ws_slots, token_eq, try_control_ws_slot,
-    uuid_like,
+    uuid_like, ControlIdentity, ControlWsSlots,
 };
 use canvasd::protocol;
 use canvasd::store;
 use protocol::{decode_pty_frame, encode_pty_frame, AgentStatus, ClientMsg, ServerMsg};
 use serde::{Deserialize, Serialize};
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};
-use tokio::sync::{broadcast, mpsc, Semaphore};
+use tokio::sync::{broadcast, mpsc};
 use tracing::{info, warn};
 
 type AgentId = String;
@@ -58,7 +58,7 @@ struct AppState {
     /// A small per-daemon sliding window for authenticated share creation.
     share_requests: Arc<std::sync::Mutex<std::collections::VecDeque<std::time::Instant>>>,
     /// Bounds concurrent authenticated PTY/control WebSocket clients.
-    ws_slots: Arc<Semaphore>,
+    ws_slots: ControlWsSlots,
     /// Canonicalized roots file operations may touch — the board repo
     /// plus anything listed in the user config `allowed-roots` file.
     /// Mutex because mounting a vault from the UI appends at runtime.
@@ -989,7 +989,7 @@ async fn ws_handler(
     if !token_eq(&q.token, &state.token) {
         return (StatusCode::UNAUTHORIZED, "invalid session token").into_response();
     }
-    let permit = match try_control_ws_slot(&state.ws_slots) {
+    let permit = match try_control_ws_slot(&state.ws_slots, ControlIdentity::Operator) {
         Ok(permit) => permit,
         Err(status) => {
             return (
@@ -3530,7 +3530,8 @@ mod vault_write_asset_sandbox_tests {
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         let mut state = state_for_repo(&repo);
-        Arc::get_mut(&mut state).unwrap().ws_slots = Arc::new(Semaphore::new(0));
+        Arc::get_mut(&mut state).unwrap().ws_slots =
+            canvasd::control::new_control_ws_slots_with_limits(0, 0, 1);
         let app = Router::new()
             .route("/ws", get(ws_handler))
             .with_state(state);
