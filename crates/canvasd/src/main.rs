@@ -29,6 +29,7 @@ use canvasd::store;
 use protocol::{decode_pty_frame, encode_pty_frame, AgentStatus, ClientMsg, ServerMsg};
 use serde::{Deserialize, Serialize};
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};
+use tokio::io::AsyncReadExt;
 use tokio::sync::{broadcast, mpsc};
 use tracing::{info, warn};
 
@@ -40,6 +41,8 @@ type ShareMap = Arc<std::sync::Mutex<canvasd::share::ShareStore>>;
 const PUBLIC_SHARE_REQUESTS_PER_MINUTE: usize = 30;
 const WS_AUTH_FAILURES_PER_MINUTE: usize = 20;
 const MAX_PUBLIC_SHARE_RATE_LIMIT_PEERS: usize = 1024;
+const GITHUB_PROXY_MAX_BODY_BYTES: usize = 8 * 1024 * 1024;
+const GITHUB_PROXY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
 #[derive(Default)]
 struct PeerRateBucket {
@@ -376,6 +379,38 @@ async fn health() -> Json<Health> {
 /// client never hits anonymous rate limits: `gh api` when the CLI is
 /// installed (it carries auth), unauthenticated curl otherwise. Returns the
 /// upstream body verbatim.
+async fn bounded_process_output(
+    cmd: &str,
+    args: &[String],
+    max_bytes: usize,
+    timeout: std::time::Duration,
+) -> Option<(bool, Vec<u8>)> {
+    use tokio::process::Stdio;
+    let mut child = tokio::process::Command::new(cmd)
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .ok()?;
+    let mut stdout = child.stdout.take()?;
+    let read = async {
+        let mut bytes = Vec::with_capacity(8192);
+        let mut limited = (&mut stdout).take((max_bytes + 1) as u64);
+        limited.read_to_end(&mut bytes).await.ok()?;
+        Some(bytes)
+    };
+    let result = tokio::time::timeout(timeout, async {
+        let (body, status) = tokio::join!(read, child.wait());
+        Some((status.ok()?, body?))
+    })
+    .await
+    .ok()
+    .flatten();
+    let (status, body) = result?;
+    (body.len() <= max_bytes).then_some((status.success(), body))
+}
+
 async fn github_proxy(
     axum::extract::Path(rest): axum::extract::Path<String>,
     axum::extract::RawQuery(query): axum::extract::RawQuery,
@@ -384,16 +419,18 @@ async fn github_proxy(
         Some(q) => format!("{rest}?{q}"),
         None => rest.clone(),
     };
-    async fn run(cmd: &str, args: Vec<String>) -> Option<std::process::Output> {
-        tokio::process::Command::new(cmd)
-            .args(&args)
-            .output()
-            .await
-            .ok()
+    async fn run(cmd: &str, args: Vec<String>) -> Option<(bool, Vec<u8>)> {
+        bounded_process_output(
+            cmd,
+            &args,
+            GITHUB_PROXY_MAX_BODY_BYTES,
+            GITHUB_PROXY_TIMEOUT,
+        )
+        .await
     }
     let out = run("gh", vec!["api".into(), path.clone()]).await;
     let body = match out {
-        Some(o) if o.status.success() => o.stdout,
+        Some((true, body)) => body,
         _ => run(
             "curl",
             vec![
@@ -404,8 +441,8 @@ async fn github_proxy(
             ],
         )
         .await
-        .filter(|o| o.status.success())
-        .map(|o| o.stdout)
+        .filter(|(success, _)| *success)
+        .map(|(_, body)| body)
         .unwrap_or_else(|| {
             br#"{"message":"github unavailable - install gh or retry later"}"#.to_vec()
         }),
@@ -415,6 +452,36 @@ async fn github_proxy(
         axum::body::Body::from(body),
     )
         .into_response()
+}
+
+#[cfg(all(test, unix))]
+mod github_proxy_process_bounds_tests {
+    use super::bounded_process_output;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn process_output_is_rejected_after_the_byte_limit() {
+        let result = bounded_process_output(
+            "sh",
+            &["-c".into(), "printf 123456789".into()],
+            8,
+            Duration::from_secs(2),
+        )
+        .await;
+        assert!(result.is_none(), "oversized output must be rejected");
+    }
+
+    #[tokio::test]
+    async fn process_is_cancelled_after_the_deadline() {
+        let result = bounded_process_output(
+            "sh",
+            &["-c".into(), "sleep 2".into()],
+            8,
+            Duration::from_millis(25),
+        )
+        .await;
+        assert!(result.is_none(), "a timed out process must be rejected");
+    }
 }
 
 #[derive(Debug, Deserialize)]

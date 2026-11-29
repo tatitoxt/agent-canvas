@@ -20,12 +20,16 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager, State};
+use tokio::io::AsyncReadExt;
 use tokio::sync::broadcast;
 use tracing::warn;
 
 /// Published artifacts: share id → (title, mime, bytes). Same shape as the
 /// daemon's — one contract, two serving runtimes.
 type ShareMap = Arc<Mutex<canvasd::share::ShareStore>>;
+
+const GITHUB_PROXY_MAX_BODY_BYTES: usize = 8 * 1024 * 1024;
+const GITHUB_PROXY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
 struct CanvasState {
     agents: Arc<AgentManager>,
@@ -2744,12 +2748,30 @@ fn system_proc_runner(
     args: Vec<String>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ProcResult> + Send>> {
     Box::pin(async move {
-        tokio::process::Command::new(cmd)
+        use tokio::process::Stdio;
+        let mut child = tokio::process::Command::new(cmd)
             .args(&args)
-            .output()
-            .await
-            .ok()
-            .map(|o| (o.status.success(), o.stdout))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .ok()?;
+        let mut stdout = child.stdout.take()?;
+        let read = async {
+            let mut bytes = Vec::with_capacity(8192);
+            let mut limited = (&mut stdout).take((GITHUB_PROXY_MAX_BODY_BYTES + 1) as u64);
+            limited.read_to_end(&mut bytes).await.ok()?;
+            Some(bytes)
+        };
+        let result = tokio::time::timeout(GITHUB_PROXY_TIMEOUT, async {
+            let (body, status) = tokio::join!(read, child.wait());
+            Some((status.ok()?, body?))
+        })
+        .await
+        .ok()
+        .flatten();
+        let (status, body) = result?;
+        (body.len() <= GITHUB_PROXY_MAX_BODY_BYTES).then_some((status.success(), body))
     })
 }
 
@@ -2790,7 +2812,7 @@ async fn github_proxy(path: String) -> Result<String, String> {
 
 #[cfg(test)]
 mod github_proxy_tests {
-    use super::{github_body, ProcResult};
+    use super::{github_body, system_proc_runner, ProcResult};
     use std::collections::VecDeque;
     use std::sync::{Arc, Mutex};
 
@@ -2896,6 +2918,31 @@ mod github_proxy_tests {
         let body = github_body("user", &mut runner).await;
         assert!(body.is_empty());
         assert_eq!(calls.lock().unwrap().len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn native_process_runner_rejects_oversized_output() {
+        let result = system_proc_runner(
+            "head".into(),
+            vec!["-c".into(), "8388609".into(), "/dev/zero".into()],
+        )
+        .await;
+        assert!(result.is_none(), "oversized output must be rejected");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn native_process_runner_rejects_timed_out_process() {
+        // The production deadline is deliberately short enough that a hung
+        // CLI cannot pin a GitHub-panel request indefinitely.
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            system_proc_runner("sh".into(), vec!["-c".into(), "sleep 20".into()]),
+        )
+        .await
+        .expect("the runner itself must have a deadline");
+        assert!(result.is_none(), "timed-out output must be rejected");
     }
 }
 
