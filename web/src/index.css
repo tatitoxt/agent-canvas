@@ -868,28 +868,35 @@ button.cv-card-close:hover,
   justify-content: center;
   gap: 0;
   overflow: hidden;
-  transition: width var(--cv-motion-base) var(--cv-ease-out), padding var(--cv-motion-base) var(--cv-ease-out), background var(--cv-motion-fast) var(--cv-ease-out);
+  transition: background var(--cv-motion-fast) var(--cv-ease-out), color var(--cv-motion-fast) var(--cv-ease-out);
 }
 .cv-bottom-dock-label {
-  max-width: 0;
-  opacity: 0;
-  overflow: hidden;
-  white-space: nowrap;
+  display: none;
+}
+.cv-bottom-dock-actions > button {
+  flex: 0 0 32px;
+}
+.cv-bottom-dock-actions > button:hover::after,
+.cv-bottom-dock-actions > button:focus-visible::after {
+  content: attr(title);
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 10px);
+  z-index: 100;
+  width: max-content;
+  max-width: 260px;
+  transform: translateX(-50%);
+  padding: 6px 9px;
+  border: 1px solid var(--cv-glass-edge);
+  border-radius: 8px;
+  background: var(--cv-base);
+  color: var(--cv-ink);
+  box-shadow: var(--cv-card-shadow);
   font-size: var(--cv-text-xxs);
   font-weight: 500;
-  transition: max-width var(--cv-motion-base) var(--cv-ease-out), opacity var(--cv-motion-fast) var(--cv-ease-out);
-}
-.cv-bottom-dock-actions > button:hover,
-.cv-bottom-dock-actions > button:focus-visible {
-  width: auto !important;
-  min-width: 32px;
-  gap: 7px;
-  padding-inline: 10px !important;
-}
-.cv-bottom-dock-actions > button:hover .cv-bottom-dock-label,
-.cv-bottom-dock-actions > button:focus-visible .cv-bottom-dock-label {
-  max-width: 84px;
-  opacity: 1;
+  line-height: 1.35;
+  white-space: normal;
+  pointer-events: none;
 }
 /* ---------- topbar fusion — Deska-style convergence choreography.
    Invariants:

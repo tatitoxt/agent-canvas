@@ -657,11 +657,11 @@ export const BottomDock = memo(function BottomDock({ active, onSelect }: { activ
             <span className="cv-bottom-dock-label">New task</span>
           </button>
           <button
-            title="Files — open your Obsidian vault"
-            onClick={() => onSelect("vault")}
-            style={{ ...btn(active === "vault"), borderRadius: 999 }}
+            title="Files — open the workspace file explorer"
+            onClick={() => useBoard.getState().openExplorer()}
+            style={{ ...btn(active === "explorer"), borderRadius: 999 }}
           >
-            <Icon name="vault" size={16} />
+            <Icon name="files" size={16} />
             <span className="cv-bottom-dock-label">Files</span>
           </button>
           <button

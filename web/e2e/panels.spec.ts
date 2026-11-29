@@ -1200,30 +1200,42 @@ test("panel chrome minimizes, restores, and closes with accessible controls", as
   await expect(panel).toBeHidden();
 });
 
-test("bottom Files opens Obsidian and Code Editor opens the repo explorer", async ({ page }) => {
+test("bottom Files opens the repo explorer while Obsidian stays a separate tool", async ({ page }) => {
   await boot(page);
-  const filesButton = page.locator("button[title='Files — open your Obsidian vault']");
+  const filesButton = page.locator("button[title='Files — open the workspace file explorer']");
   await expect(filesButton).toBeVisible();
   await filesButton.click();
-  await expect(page.locator(".react-flow__node-panel [data-panel='vault']").first()).toBeVisible();
-  await page.locator("button[title='Code Editor — open the workspace file tree and code viewer']").click();
   await expect(page.locator(".react-flow__node-panel [data-panel='explorer']").first()).toBeVisible();
+  await expect(page.locator(".react-flow__node-panel [data-panel='vault']")).toHaveCount(0);
+  const toolsButton = page.locator("button[title^='Tools —']");
+  await toolsButton.click();
+  const dock = page.getByRole("dialog", { name: "Tools panel" });
+  await dock.getByRole("button", { name: "Add Obsidian to canvas" }).click();
+  await expect(page.locator(".react-flow__node-panel [data-panel='vault']").first()).toBeVisible();
+  await toolsButton.click();
+  await expect(dock).toBeVisible();
+  await expect(dock.getByRole("button", { name: "Add Obsidian to canvas" })).toBeVisible();
+  await page.locator("button[title='Code Editor — open the workspace file tree and code viewer']").click();
+  await expect(page.locator(".react-flow__node-panel [data-panel='explorer']")).toHaveCount(1);
   await expect(page.getByLabel("1 open code editor")).toBeVisible();
 });
 
-test("bottom dock shortcuts reveal labels on hover and focus without widening at rest", async ({ page }) => {
+test("bottom dock tooltips reveal names without changing button targets", async ({ page }) => {
   await boot(page);
   await page.setViewportSize({ width: 1024, height: 768 });
   const terminal = page.locator(".cv-bottom-dock-actions button[title^='Terminal']");
   const label = terminal.locator(".cv-bottom-dock-label");
-  await expect(label).toHaveCSS("opacity", "0");
   await terminal.scrollIntoViewIfNeeded();
+  const before = await terminal.boundingBox();
   await terminal.hover();
-  await expect(label).toHaveText("Terminal");
-  await expect.poll(() => label.evaluate((el) => Number(getComputedStyle(el).opacity))).toBeGreaterThan(0.9);
-  await expect.poll(() => terminal.evaluate((el) => Number.parseFloat(getComputedStyle(el).width))).toBeGreaterThan(32);
+  await expect(label).toBeHidden();
+  await expect(terminal).toHaveAttribute("title", "Terminal — spawn a plain shell");
+  await expect.poll(async () => {
+    const after = await terminal.boundingBox();
+    return before && after && Math.abs(before.x - after.x) < 0.5 && Math.abs(before.width - after.width) < 0.5;
+  }).toBe(true);
   await page.locator(".react-flow__pane").first().hover({ position: { x: 200, y: 200 } });
-  await expect(label).toHaveCSS("opacity", "0");
+  await expect(label).toBeHidden();
 });
 
 test("double-click empty canvas opens the spawn chooser (spawn-at-click)", async ({ page }) => {
