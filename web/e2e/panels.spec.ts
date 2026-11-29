@@ -1,6 +1,7 @@
 import { test, expect } from "./fixtures.mjs";
 import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
+import WebSocket from "ws";
 
 const stack = () => JSON.parse(readFileSync(resolve(import.meta.dirname, ".e2e-stack.json"), "utf8"));
 
@@ -996,6 +997,82 @@ test("artifact creation remains available when an older daemon omits canvas iden
   await panel.getByPlaceholder("contents (optional)").fill("created without canvas_id");
   await panel.getByRole("button", { name: "create" }).click();
   await expect(panel.getByText(title, { exact: true })).toBeVisible({ timeout: 8_000 });
+});
+
+test("offline artifact creation keeps the form and draft until the user retries", async ({ page }) => {
+  const { port } = stack();
+  await page.goto(`http://127.0.0.1:${port}/`);
+  await expect(page.locator(".react-flow")).toBeVisible({ timeout: 10_000 });
+  await page.locator("button[title^='Tools —']").click();
+  const dock = page.getByRole("dialog", { name: "Tools panel" });
+  await dock.getByRole("button", { name: "Add Artifacts to canvas" }).click();
+  const panel = page.locator(".react-flow__node-panel [data-panel='artifacts']").first();
+  await panel.getByRole("button", { name: "+ new" }).click();
+  const title = `Offline artifact ${Date.now()}`;
+  const body = `retain offline text ${Date.now()}`;
+  await panel.getByPlaceholder("title").fill(title);
+  await panel.getByPlaceholder("contents (optional)").fill(body);
+  await panel.getByRole("button", { name: "create" }).click();
+  await expect(panel.getByPlaceholder("title")).toHaveValue(title);
+  await expect(panel.getByPlaceholder("contents (optional)")).toHaveValue(body);
+  await expect(page.getByText("Artifact draft kept here. Reconnect, then press create to submit it.")).toBeVisible();
+});
+
+test("opening Artifacts before the first snapshot preserves the saved canvas draft", async ({ page }) => {
+  const { port, token } = stack();
+  const snapshot = await new Promise<any>((resolve, reject) => {
+    const socket = new WebSocket(`ws://127.0.0.1:${port}/ws?token=${token}`);
+    const timeout = setTimeout(() => { socket.close(); reject(new Error("snapshot timed out")); }, 5_000);
+    socket.onmessage = (event) => {
+      if (typeof event.data !== "string") return;
+      const message = JSON.parse(event.data);
+      if (message.type === "snapshot") {
+        clearTimeout(timeout);
+        socket.close();
+        resolve(message);
+      }
+    };
+  });
+  expect(snapshot.canvas_id).toBeTruthy();
+  const title = `Saved before connect ${Date.now()}`;
+  const body = `stored artifact text ${Date.now()}`;
+  await page.addInitScript(({ canvasId, title: savedTitle, text: savedText }) => {
+    const key = `cv-artifact-draft:${encodeURIComponent(canvasId)}:main`;
+    localStorage.setItem(key, JSON.stringify({ creating: true, kind: "note", title: savedTitle, text: savedText }));
+    const NativeWebSocket = window.WebSocket;
+    window.WebSocket = new Proxy(NativeWebSocket, {
+      construct(target, args) {
+        const socket = Reflect.construct(target, args) as WebSocket;
+        let onmessage: ((event: MessageEvent) => void) | null = null;
+        Object.defineProperty(socket, "onmessage", {
+          configurable: true,
+          get: () => onmessage,
+          set: (handler: ((event: MessageEvent) => void) | null) => {
+            onmessage = handler;
+            if (!handler) return;
+            socket.addEventListener("message", (event) => {
+              if (typeof event.data === "string" && JSON.parse(event.data).type === "snapshot") {
+                setTimeout(() => handler(event), 700);
+                return;
+              }
+              handler(event);
+            });
+          },
+        });
+        return socket;
+      },
+    });
+  }, { canvasId: snapshot.canvas_id, title, text: body });
+  await boot(page);
+  await page.locator("button[title^='Tools —']").click();
+  const dock = page.getByRole("dialog", { name: "Tools panel" });
+  await dock.getByRole("button", { name: "Add Artifacts to canvas" }).click();
+  const panel = page.locator(".react-flow__node-panel [data-panel='artifacts']").first();
+  await panel.getByRole("button", { name: "+ new" }).click();
+  await expect(panel.getByPlaceholder("title")).toBeDisabled();
+  await expect(panel.getByPlaceholder("title")).toHaveValue(title, { timeout: 8_000 });
+  await expect(panel.getByPlaceholder("contents (optional)")).toHaveValue(body);
+  await expect(panel.getByPlaceholder("title")).toBeEnabled();
 });
 
 test("Artifacts actions save to Obsidian, publish, download PDFs, and delete", async ({ page }) => {

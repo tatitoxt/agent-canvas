@@ -8,7 +8,7 @@ import { shareArtifactPdf } from "../lib/share";
 import { buildDoc, buildAskDoc } from "../lib/boardDocs";
 import { GeneratePdfMenu } from "./GeneratePdfMenu";
 import { Icon } from "./icons";
-import { artifactDraftStorageKey } from "../lib/artifactDraft";
+import { artifactDraftStorageKey, legacyArtifactDraftScope } from "../lib/artifactDraft";
 
 /** Each artifact kind gets its own symbol + muted color (Deska-style
  * deliverable templates). */
@@ -25,7 +25,8 @@ const kindMeta = (k: string) => KINDS[k] ?? KINDS.note;
 
 type ArtifactDraft = { creating: boolean; kind: string; title: string; text: string };
 const emptyDraft = (): ArtifactDraft => ({ creating: false, kind: "note", title: "", text: "" });
-const legacyDraftScope = (boardId: string) => `legacy:${encodeURIComponent(boardId)}`;
+const legacyDrafts = new Map<string, ArtifactDraft>();
+const daemonEndpoint = new URLSearchParams(location.search).get("daemon") ?? location.host;
 function loadArtifactDraft(key: string): ArtifactDraft {
   try {
     const raw = localStorage.getItem(key);
@@ -51,6 +52,7 @@ const SUGGESTIONS: { icon: string; color: string; label: string; dex: string }[]
 export function ArtifactsPanel() {
   const artifacts = useBoard((s) => s.artifacts);
   const connected = useBoard((s) => s.connected);
+  const snapshotPending = useBoard((s) => s.snapshotPending);
   const activeBoard = useBoard((s) => s.activeBoard);
   const canvasId = useBoard((s) => s.canvasId);
   const artifactCreate = useBoard((s) => s.artifactCreate);
@@ -64,13 +66,13 @@ export function ArtifactsPanel() {
   const notify = useBoard((s) => s.notify);
   const { screenToFlowPosition } = useReactFlow();
   const boardId = activeBoard ?? "main";
-  const draftScope = canvasId ? artifactDraftStorageKey(canvasId, boardId) : legacyDraftScope(boardId);
+  const draftScope = canvasId
+    ? artifactDraftStorageKey(canvasId, boardId)
+    : legacyArtifactDraftScope(daemonEndpoint, boardId);
   const [draft, setDraft] = useState<ArtifactDraft>(emptyDraft);
   const [hydratedScope, setHydratedScope] = useState<string | null>(null);
   const draftsByScope = useRef(new Map<string, ArtifactDraft>());
-  const editedScopes = useRef(new Set<string>());
   const currentScope = useRef<string | null>(null);
-  const pendingCreate = useRef(false);
   const { creating, kind, title, text } = draft;
   const setCreating = (value: boolean | ((current: boolean) => boolean)) =>
     updateDraft((current) => ({ ...current, creating: typeof value === "function" ? value(current.creating) : value }));
@@ -82,46 +84,38 @@ export function ArtifactsPanel() {
   const [genOpen, setGenOpen] = useState(false);
 
   function updateDraft(update: (current: ArtifactDraft) => ArtifactDraft) {
-    editedScopes.current.add(currentScope.current ?? legacyDraftScope(boardId));
-    setDraft((current) => update(current));
+    setDraft((current) => {
+      const next = update(current);
+      if (!canvasId) legacyDrafts.set(draftScope, next);
+      return next;
+    });
   }
 
   useEffect(() => {
-    if (hydratedScope !== draftScope) return;
+    if (!canvasId || hydratedScope !== draftScope) return;
     try { localStorage.setItem(draftScope, JSON.stringify(draft)); } catch { /* storage may be unavailable */ }
-  }, [draftScope, draft, hydratedScope]);
+  }, [canvasId, draftScope, draft, hydratedScope]);
 
   useEffect(() => {
     if (currentScope.current === draftScope) return;
-    const previousScope = currentScope.current ?? legacyDraftScope(boardId);
-    const hadEditedBeforeScopeChange = editedScopes.current.has(previousScope);
-    if (previousScope !== draftScope) draftsByScope.current.set(previousScope, draft);
+    const previousScope = currentScope.current;
+    if (previousScope?.startsWith("legacy:") && previousScope !== draftScope) {
+      legacyDrafts.set(previousScope, draft);
+    } else if (previousScope && previousScope !== draftScope) {
+      draftsByScope.current.set(previousScope, draft);
+    }
     currentScope.current = draftScope;
 
-    const enteredDuringInitialSync =
-      previousScope === legacyDraftScope(boardId) &&
-      draftScope !== previousScope &&
-      hadEditedBeforeScopeChange;
     const inMemoryDraft = draftsByScope.current.get(draftScope);
-    const nextDraft = enteredDuringInitialSync
-      ? draft
+    const nextDraft = draftScope.startsWith("legacy:")
+      ? legacyDrafts.get(draftScope) ?? emptyDraft()
       : inMemoryDraft ?? loadArtifactDraft(draftScope);
     draftsByScope.current.set(draftScope, nextDraft);
-    setDraft(nextDraft);
+    // Opening the form while the first snapshot is pending is only a UI
+    // choice. Keep that choice but hydrate the saved canvas contents.
+    setDraft({ ...nextDraft, creating: draft.creating || nextDraft.creating });
     setHydratedScope(draftScope);
   }, [boardId, canvasId, draft, draftScope]);
-
-  useEffect(() => {
-    if (!connected || !pendingCreate.current) return;
-    const pending = draft;
-    if (!pending.title.trim()) return;
-    void artifactCreate(pending.kind, pending.title.trim(), undefined, pending.text || undefined).then((accepted) => {
-      if (!accepted) return;
-      pendingCreate.current = false;
-      setDraft((current) => ({ ...current, title: "", text: "", creating: false }));
-      notify("Artifact draft sent after reconnecting.");
-    });
-  }, [artifactCreate, connected, draft, notify]);
 
   // Generate-PDF lives here too (not only in the vault panel): same
   // templates, same "ask for anything", saved straight into this list.
@@ -230,6 +224,7 @@ export function ArtifactsPanel() {
             <select
               value={kind}
               onChange={(e) => setKind(e.target.value)}
+              disabled={snapshotPending}
               style={{ background: "var(--cv-glass-hi)", border: "1px solid var(--cv-glass-edge)", borderRadius: 999, padding: "5px 10px", fontSize: "var(--cv-text-xs)", color: "var(--cv-ink)", outline: "none" }}
             >
               {Object.keys(KINDS).map((k) => (
@@ -241,6 +236,7 @@ export function ArtifactsPanel() {
             <input
               value={title}
               onChange={(e) => setTitle(e.target.value)}
+              disabled={snapshotPending}
               placeholder="title"
               style={{ flex: 1, minWidth: 0, background: "var(--cv-glass-hi)", border: "1px solid var(--cv-glass-edge)", borderRadius: 999, padding: "5px 12px", fontSize: "var(--cv-text-xs)", color: "var(--cv-ink)", outline: "none" }}
             />
@@ -248,25 +244,26 @@ export function ArtifactsPanel() {
           <textarea
             value={text}
             onChange={(e) => setText(e.target.value)}
+            disabled={snapshotPending}
             placeholder="contents (optional)"
             style={{ width: "100%", boxSizing: "border-box", minHeight: 56, background: "var(--cv-glass-hi)", border: "1px solid var(--cv-glass-edge)", borderRadius: 12, padding: "7px 10px", fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink)", outline: "none", resize: "vertical" }}
           />
           <button
             className="cv-mini-btn"
+            disabled={snapshotPending}
             style={{ marginTop: 6, padding: "5px 14px", color: "var(--cv-accent)" }}
             onClick={async () => {
               if (!title.trim()) return;
               const accepted = await artifactCreate(kind, title.trim(), undefined, text || undefined);
               if (!accepted) {
                 if (!connected) {
-                  pendingCreate.current = true;
-                  notify("Artifact saved as a draft. It will be sent when the daemon reconnects.");
+                  notify("Artifact draft kept here. Reconnect, then press create to submit it.");
                 } else {
                   notify("Artifact could not be sent. Your draft is still here.");
                 }
                 return;
               }
-              setDraft((current) => ({ ...current, title: "", text: "", creating: false }));
+              updateDraft((current) => ({ ...current, title: "", text: "", creating: false }));
             }}
           >
             create

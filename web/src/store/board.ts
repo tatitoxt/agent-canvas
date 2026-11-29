@@ -411,6 +411,8 @@ export const PERMISSION_LEVELS = [
 
 type BoardState = {
   connected: boolean;
+  /** A client exists and is waiting for its first snapshot (canvas identity included). */
+  snapshotPending: boolean;
   agents: Record<string, LiveAgent>;
   /** Latest terminal activity line per agent. Kept outside `agents` so a busy
    * terminal does not rewrite every agent object — and with it every canvas node. */
@@ -825,6 +827,9 @@ const TOKEN = (import.meta.env.VITE_CANVAS_TOKEN as string | undefined) ??
 
 export const useBoard = create<BoardState>((set, get) => ({
   connected: false,
+  // Don't allow create actions in the brief render before the initial daemon
+  // snapshot establishes the active canvas/board identity.
+  snapshotPending: Boolean(TOKEN) || isTauri(),
   agents: {},
   activityLines: {},
   boards: { main: "Main" },
@@ -920,6 +925,7 @@ export const useBoard = create<BoardState>((set, get) => ({
     // manual "connect" click (or the auto-reconnect timer) can retry.
     if (client && client.isClosed()) client = null;
     if (client || (!t && !isTauri())) return;
+    set({ snapshotPending: true });
     const handlers = {
       onControl: (msg: ServerMsg) => {
         const { agents, edges } = get();
@@ -1375,6 +1381,7 @@ export const useBoard = create<BoardState>((set, get) => ({
               get().ptyListeners[a.agent_id]?.forEach((cb) => cb(null));
             }
             set({
+              snapshotPending: false,
               agents,
               ptyBuffers,
               positions,
@@ -1522,7 +1529,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       },
       onClose: () => {
         client = null;
-        set({ connected: false });
+        set({ connected: false, snapshotPending: false });
         // Auto-reconnect: a daemon restart or a page sleep shouldn't
         // strand the board in offline mode until a manual click.
         setTimeout(() => {
