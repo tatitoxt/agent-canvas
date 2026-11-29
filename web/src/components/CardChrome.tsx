@@ -71,7 +71,16 @@ export function CardChromeButton({
       aria-label={ariaLabel ?? title}
       data-danger={danger ? "true" : undefined}
       onPointerDown={(e) => e.stopPropagation()}
-      onKeyDown={(e) => e.stopPropagation()}
+      onKeyDown={(e) => {
+        e.stopPropagation();
+        // React Flow's canvas keyboard handlers can intercept activation on
+        // focused node controls. Preserve native button semantics explicitly
+        // so Enter and Space always invoke the same action as a pointer click.
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          e.currentTarget.click();
+        }
+      }}
       onClick={(e) => {
         e.stopPropagation();
         onClick(e);

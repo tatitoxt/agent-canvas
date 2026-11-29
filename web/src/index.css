@@ -594,6 +594,12 @@ body,
   opacity: 1 !important;
   pointer-events: auto;
 }
+/* A collapsed panel still needs an obvious, reachable way back to its
+   contents even if React Flow drops selection when its node shrinks. */
+.glass-panel[data-collapsed="true"] .cv-card-chrome {
+  opacity: 1;
+  pointer-events: auto;
+}
 .agent-card .card-chrome button,
 .cv-card-chrome button,
 .cv-card-btn {

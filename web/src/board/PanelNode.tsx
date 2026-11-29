@@ -20,6 +20,7 @@ export const PanelNode = memo(function PanelNode({ id, selected }: NodeProps) {
     <div
       className="glass-panel"
       data-panel={n.panel}
+      data-collapsed={n.collapsed ? "true" : undefined}
       onClickCapture={(e) => {
         // Panel content sits inside `nodrag`, so React Flow never selects
         // the card when the click lands in a dead area (empty states,
