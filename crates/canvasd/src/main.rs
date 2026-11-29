@@ -413,9 +413,6 @@ async fn share_create(
     State(state): State<Arc<AppState>>,
     Json(input): Json<ShareIn>,
 ) -> axum::response::Response {
-    if let Some(response) = share_rate_limit_rejection(&state) {
-        return response;
-    }
     let body = match canvasd::share::decode_body(&input.b64) {
         Ok(b) => b,
         Err(canvasd::share::DecodeError::TooLarge) => {
@@ -2953,14 +2950,15 @@ async fn auth_middleware(
 }
 
 /// Axum's middleware on the nested `/api` router sees paths after the `/api`
-/// prefix is stripped (for example, `/share` and `/github/repos/...`). Share
-/// creation is limited in its handler so it does not consume another bucket.
+/// prefix is stripped (for example, `/share` and `/github/repos/...`). This
+/// middleware runs before the JSON extractor, so share bursts are rejected
+/// before parsing or base64 decoding the body.
 fn api_rate_limit_rejection_for_path(
     state: &AppState,
     path: &str,
 ) -> Option<axum::response::Response> {
     if path == "/share" {
-        None
+        share_rate_limit_rejection(state)
     } else if path == "/github" || path.starts_with("/github/") {
         github_rate_limit_rejection(state)
     } else {
@@ -3602,16 +3600,14 @@ mod vault_write_asset_sandbox_tests {
         );
         assert!(api_rate_limit_rejection_for_path(&state, "/export").is_some());
 
-        // `/share` is excluded from middleware because share_create applies
-        // its own 30/minute bucket. The route must not use API/GitHub quota.
-        for _ in 0..1_000 {
+        // `/share` is limited in the middleware before Json<ShareIn> runs.
+        for _ in 0..30 {
             assert!(api_rate_limit_rejection_for_path(&state, "/share").is_none());
         }
-        for _ in 0..30 {
-            assert!(share_rate_limit_rejection(&state).is_none());
-        }
         assert_eq!(
-            share_rate_limit_rejection(&state).unwrap().status(),
+            api_rate_limit_rejection_for_path(&state, "/share")
+                .unwrap()
+                .status(),
             StatusCode::TOO_MANY_REQUESTS
         );
     }

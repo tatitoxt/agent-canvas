@@ -340,6 +340,48 @@ async fn share_creation_is_rate_limited_with_retry_after() {
 }
 
 #[tokio::test]
+async fn share_rate_limit_runs_before_json_body_parsing() {
+    let d = Daemon::start();
+    let auth = format!("Bearer {}", d.token);
+    for attempt in 1..=30 {
+        let res = raw_http(
+            d.port,
+            "POST",
+            "/api/share",
+            &[
+                ("Authorization", auth.as_str()),
+                ("Content-Type", "application/json"),
+            ],
+            b"not-json",
+        )
+        .await;
+        assert!(
+            res.starts_with("HTTP/1.1 400"),
+            "malformed request {attempt} reaches JSON parsing below the quota: {res}"
+        );
+    }
+
+    // The quota rejection happens in auth middleware before the JSON
+    // extractor, so even a malformed body gets 429 after the 30th request.
+    let res = raw_http(
+        d.port,
+        "POST",
+        "/api/share",
+        &[
+            ("Authorization", auth.as_str()),
+            ("Content-Type", "application/json"),
+        ],
+        b"not-json",
+    )
+    .await;
+    assert!(res.starts_with("HTTP/1.1 429"), "got: {res}");
+    assert!(
+        res.to_ascii_lowercase().contains("retry-after:"),
+        "client needs a retry delay: {res}"
+    );
+}
+
+#[tokio::test]
 async fn authenticated_api_requests_are_rate_limited_after_authentication() {
     let d = Daemon::start();
     let auth = format!("Bearer {}", d.token);
