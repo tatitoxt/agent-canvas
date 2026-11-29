@@ -3071,10 +3071,19 @@ async fn main() -> Result<()> {
         .route("/ws", get(ws_handler))
         .route("/share/{id}", get(share_get))
         .nest("/api", api)
-        // Permissive so any local dev origin (vite, preview builds, LAN
-        // hostnames) can call the daemon cross-origin — outermost layer so
-        // CORS answers preflights before auth runs.
-        .layer(tower_http::cors::CorsLayer::permissive());
+        // This token also authorizes the WebSocket, so never reflect an
+        // arbitrary website's Origin. The shipped Vite port is 5173; for
+        // remote/LAN deployments serve the UI from this same origin via
+        // CANVASD_WEB_DIR. CORS must answer preflights before auth runs.
+        .layer(
+            tower_http::cors::CorsLayer::new()
+                .allow_origin([
+                    "http://localhost:5173".parse().unwrap(),
+                    "http://127.0.0.1:5173".parse().unwrap(),
+                ])
+                .allow_methods(tower_http::cors::Any)
+                .allow_headers(tower_http::cors::Any),
+        );
     // One binary serves UI+ws: CANVASD_WEB_DIR points at a built `web/dist`
     // so a phone on the LAN just opens http://<host>:<port>/?token=….
     if let Ok(dir) = std::env::var("CANVASD_WEB_DIR") {

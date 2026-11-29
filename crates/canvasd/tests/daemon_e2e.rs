@@ -253,6 +253,53 @@ async fn oversized_pty_input_reports_queue_limit_to_the_client() {
 }
 
 #[tokio::test]
+async fn cors_does_not_grant_arbitrary_websites_access_to_the_daemon() {
+    let d = Daemon::start();
+    let auth = format!("Bearer {}", d.token);
+    let res = raw_http(
+        d.port,
+        "GET",
+        "/api/export",
+        &[
+            ("Authorization", auth.as_str()),
+            ("Origin", "https://attacker.example"),
+        ],
+        b"",
+    )
+    .await;
+    assert!(
+        res.starts_with("HTTP/1.1 200"),
+        "authenticated local request still works: {res}"
+    );
+    assert!(
+        !res.to_ascii_lowercase()
+            .contains("access-control-allow-origin: https://attacker.example"),
+        "arbitrary origins must not be granted CORS access: {res}"
+    );
+
+    let res = raw_http(
+        d.port,
+        "GET",
+        "/api/export",
+        &[
+            ("Authorization", auth.as_str()),
+            ("Origin", "http://localhost:5173"),
+        ],
+        b"",
+    )
+    .await;
+    assert!(
+        res.starts_with("HTTP/1.1 200"),
+        "the local Vite origin remains usable: {res}"
+    );
+    assert!(
+        res.to_ascii_lowercase()
+            .contains("access-control-allow-origin: http://localhost:5173"),
+        "the local Vite origin should be explicitly allowed: {res}"
+    );
+}
+
+#[tokio::test]
 async fn end_to_end_agent_lifecycle() {
     let d = Daemon::start();
     let (mut ws, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
