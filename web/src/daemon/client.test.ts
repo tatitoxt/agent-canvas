@@ -10,6 +10,7 @@ class MockWebSocket {
   readyState = MockWebSocket.CONNECTING;
   send = vi.fn();
   addEventListener = vi.fn();
+  removeEventListener = vi.fn();
   onmessage: ((event: MessageEvent) => void) | null = null;
   onopen: (() => void) | null = null;
   onclose: (() => void) | null = null;

@@ -367,13 +367,25 @@ export class CanvasClient {
         };
         const cleanup = () => {
           clearTimeout(timeout);
-          this.ws.removeEventListener("message", onMessage);
+          if (typeof this.ws.removeEventListener === "function") {
+            this.ws.removeEventListener("message", onMessage);
+          } else if (this.ws.onmessage === onMessage) {
+            this.ws.onmessage = null;
+          }
         };
         const timeout = window.setTimeout(() => {
           cleanup();
           resolve({ path, confirmed: false });
         }, 1_500);
-        this.ws.addEventListener("message", onMessage);
+        if (typeof this.ws.addEventListener === "function" && typeof this.ws.removeEventListener === "function") {
+          this.ws.addEventListener("message", onMessage);
+        } else {
+          const previous = this.ws.onmessage;
+          this.ws.onmessage = (event) => {
+            previous?.call(this.ws, event);
+            onMessage(event);
+          };
+        }
         try { this.ws.send(frame); }
         catch (error) {
           cleanup();
