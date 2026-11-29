@@ -3050,6 +3050,24 @@ async fn auth_middleware(
     }
 }
 
+fn api_router(state: Arc<AppState>) -> Router<AppState> {
+    Router::new()
+        .route("/health", get(health))
+        .route("/export", get(export_state))
+        .route("/github/{*rest}", get(github_proxy))
+        .route(
+            "/share",
+            // axum's default body limit (2 MB) would silently shadow the
+            // documented 8 MB share cap: base64 inflates the payload 4/3,
+            // so the wire cap needs headroom past 8 MiB or shares between
+            // ~1.5 MB and 8 MB die in the extractor before decode_body's
+            // own cap can answer properly.
+            axum::routing::post(share_create)
+                .layer(axum::extract::DefaultBodyLimit::max(12 * 1024 * 1024)),
+        )
+        .layer(axum::middleware::from_fn_with_state(state, auth_middleware))
+}
+
 /// Axum's middleware on the nested `/api` router sees paths after the `/api`
 /// prefix is stripped (for example, `/share` and `/github/repos/...`). This
 /// middleware runs before the JSON extractor, so share bursts are rejected
@@ -3326,29 +3344,10 @@ async fn main() -> Result<()> {
         allowed_roots: std::sync::Arc::new(std::sync::Mutex::new(allowed_roots)),
     });
 
-    let api = Router::new()
-        .route("/health", get(health))
-        .route("/export", get(export_state))
-        .route("/github/{*rest}", get(github_proxy))
-        .route(
-            "/share",
-            // axum's default body limit (2 MB) would silently shadow the
-            // documented 8 MB share cap: base64 inflates the payload 4/3,
-            // so the wire cap needs headroom past 8 MiB or shares between
-            // ~1.5 MB and 8 MB die in the extractor before decode_body's
-            // own cap can answer properly.
-            axum::routing::post(share_create)
-                .layer(axum::extract::DefaultBodyLimit::max(12 * 1024 * 1024)),
-        )
-        .layer(axum::middleware::from_fn_with_state(
-            state.clone(),
-            auth_middleware,
-        ));
-
     let mut app = Router::new()
         .route("/ws", get(ws_handler))
         .route("/share/{id}", get(share_get))
-        .nest("/api", api)
+        .nest("/api", api_router(state.clone()))
         // This token also authorizes the WebSocket, so never reflect an
         // arbitrary website's Origin. The shipped Vite port is 5173; for
         // remote/LAN deployments serve the UI from this same origin via
@@ -3759,6 +3758,50 @@ mod vault_write_asset_sandbox_tests {
         let response = api_rate_limit_rejection(&state).expect("limit should reject request");
         assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
         assert!(response.headers().contains_key(header::RETRY_AFTER));
+    }
+
+    #[tokio::test]
+    async fn nested_github_route_enforces_its_limit_before_proxy_execution() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let state = state_for_repo(tmp.path());
+        state
+            .github_requests
+            .lock()
+            .unwrap()
+            .extend((0..120).map(|_| std::time::Instant::now()));
+
+        let app = Router::new()
+            .nest("/api", api_router(state.clone()))
+            .with_state(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+        stream
+            .write_all(
+                format!(
+                    "GET /api/github/repos/owner/repo HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer test\r\nConnection: close\r\n\r\n"
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        let mut response = Vec::new();
+        stream.read_to_end(&mut response).await.unwrap();
+        let response = String::from_utf8_lossy(&response);
+        assert!(response.starts_with("HTTP/1.1 429"), "{response}");
+        assert!(
+            response.to_ascii_lowercase().contains("retry-after: 60"),
+            "{response}"
+        );
+
+        server.abort();
+        let _ = server.await;
     }
 
     #[test]
