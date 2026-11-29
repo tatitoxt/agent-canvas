@@ -409,7 +409,7 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
           >
             {termTitle}
           </div>
-          {roleLabel && (
+          {roleLabel && roleLabel.toLowerCase() !== meta.label.toLowerCase() && roleLabel !== termTitle && (
             <span data-testid="agent-card-role" style={{ fontSize: "var(--cv-text-xs)", fontWeight: 400, color: "var(--cv-ink-faint)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", maxWidth: 84, minWidth: 18, flex: "0 3 auto" }} title={data.name}>
               {roleLabel}
             </span>
@@ -459,6 +459,8 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
               boxShadow: `inset 0 0 0 1px color-mix(in srgb, ${meta.color} 25%, transparent)`,
             }}
             title={meta.label}
+            role="img"
+            aria-label={meta.label}
           >
             <CliMark cli={data.cli} color={meta.color} size={11} />
             <span data-testid="agent-card-cli-label" style={{ overflow: "hidden", textOverflow: "ellipsis", minWidth: 0 }}>{meta.label}</span>
