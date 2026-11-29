@@ -57,6 +57,9 @@ struct AppState {
     shares: ShareMap,
     /// A small per-daemon sliding window for authenticated share creation.
     share_requests: Arc<std::sync::Mutex<std::collections::VecDeque<std::time::Instant>>>,
+    /// Bound unauthenticated reads of public capability links, which may
+    /// return an artifact as large as 8 MiB.
+    public_share_requests: Arc<std::sync::Mutex<std::collections::VecDeque<std::time::Instant>>>,
     /// Bounds authenticated non-GitHub API traffic across endpoints for the
     /// lifetime of this single-user daemon. Shares and GitHub have own caps.
     api_requests: Arc<std::sync::Mutex<std::collections::VecDeque<std::time::Instant>>>,
@@ -449,6 +452,16 @@ async fn share_get(
     State(state): State<Arc<AppState>>,
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> axum::response::Response {
+    if !state.shares.lock().unwrap().contains(&id) {
+        return (
+            StatusCode::NOT_FOUND,
+            "share not found — it lives only while the app runs",
+        )
+            .into_response();
+    }
+    if let Some(response) = public_share_rate_limit_rejection(&state) {
+        return response;
+    }
     let doc = state.shares.lock().unwrap().get(&id);
     match doc {
         Some((title, mime, body)) => (
@@ -2980,6 +2993,10 @@ fn share_rate_limit_rejection(state: &AppState) -> Option<axum::response::Respon
     rate_limit_rejection(&state.share_requests, 30, "share creation")
 }
 
+fn public_share_rate_limit_rejection(state: &AppState) -> Option<axum::response::Response> {
+    rate_limit_rejection(&state.public_share_requests, 30, "public share download")
+}
+
 fn rate_limit_rejection(
     bucket: &std::sync::Mutex<std::collections::VecDeque<std::time::Instant>>,
     limit: usize,
@@ -3144,6 +3161,7 @@ async fn main() -> Result<()> {
         pending_inputs: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         shares: Arc::new(std::sync::Mutex::new(canvasd::share::ShareStore::default())),
         share_requests: Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
+        public_share_requests: Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
         api_requests: Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
         github_requests: Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
         ws_slots: new_control_ws_slots(),
@@ -3556,6 +3574,9 @@ mod vault_write_asset_sandbox_tests {
             pending_inputs: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             shares: Arc::new(std::sync::Mutex::new(canvasd::share::ShareStore::default())),
             share_requests: Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
+            public_share_requests: Arc::new(std::sync::Mutex::new(
+                std::collections::VecDeque::new(),
+            )),
             api_requests: Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
             github_requests: Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
             ws_slots: new_control_ws_slots(),

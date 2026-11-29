@@ -92,6 +92,11 @@ impl ShareStore {
         self.entries.get(id).cloned()
     }
 
+    /// Check a capability without cloning its potentially large payload.
+    pub fn contains(&self, id: &str) -> bool {
+        self.entries.contains_key(id)
+    }
+
     #[cfg(test)]
     pub fn len(&self) -> usize {
         self.entries.len()

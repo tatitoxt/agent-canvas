@@ -1231,6 +1231,52 @@ async fn share_and_export_roundtrip_over_http() {
     assert!(res.contains("\"boards\""), "got: {res}");
 }
 
+#[tokio::test]
+async fn public_share_reads_are_rate_limited_without_authentication() {
+    let d = Daemon::start();
+    let auth = format!("Bearer {}", d.token);
+    let payload = json!({
+        "title": "limited download",
+        "mime": "text/plain",
+        "b64": "b2s="
+    })
+    .to_string();
+    let created = raw_http(
+        d.port,
+        "POST",
+        "/api/share",
+        &[
+            ("Authorization", auth.as_str()),
+            ("Content-Type", "application/json"),
+        ],
+        payload.as_bytes(),
+    )
+    .await;
+    assert!(created.starts_with("HTTP/1.1 200"), "{created}");
+    let body = created.split("\r\n\r\n").nth(1).unwrap_or("");
+    let share_path = serde_json::from_str::<Value>(body).unwrap()["url"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Public capability reads remain tokenless, but repeated requests must
+    // stop before cloning/returning the stored artifact after the quota.
+    for _ in 0..5 {
+        let missing = raw_http(d.port, "GET", "/share/0000000000000000", &[], b"").await;
+        assert!(missing.starts_with("HTTP/1.1 404"), "{missing}");
+    }
+    for _ in 0..30 {
+        let response = raw_http(d.port, "GET", &share_path, &[], b"").await;
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    }
+    let response = raw_http(d.port, "GET", &share_path, &[], b"").await;
+    assert!(response.starts_with("HTTP/1.1 429"), "{response}");
+    assert!(
+        response.to_ascii_lowercase().contains("retry-after:"),
+        "{response}"
+    );
+}
+
 /// Install fake CLIs the PTY's login shell resolves first: ~/.bash_profile
 /// runs after /etc/profile, so this prepend survives path_helper-style
 /// PATH reordering. Each entry is (cli name, script body).
