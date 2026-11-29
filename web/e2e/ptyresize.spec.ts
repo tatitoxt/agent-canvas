@@ -42,17 +42,18 @@ test("offline drawer resize is applied to the real PTY after reconnect", async (
   await expect(drawer).toBeVisible({ timeout: 5_000 });
 
   const rows = drawer.locator(".xterm-rows");
-  const readSize = async (tag: string) => {
+  const sendSizeQuery = async (tag: string) => {
     const terminal = drawer.locator(".xterm").first();
     await terminal.click();
     await page.keyboard.type(`echo "SZ${tag}$(stty size)END${tag}"`);
     await page.keyboard.press("Enter");
+  };
+  const readSizeFromScreen = async (tag: string) => {
     // The echoed command matches the markers before the output exists —
     // poll the parse until the substitution output is actually rendered.
     let out: { rows: number; cols: number } | null = null;
-    await expect
-      .poll(async () => {
-        out = await rows.evaluate((el, t) => {
+    await expect.poll(async () => {
+      out = await rows.evaluate((el, t) => {
           const txt = el.textContent ?? "";
           const start = txt.lastIndexOf("SZ" + t);
           if (start < 0) return null;
@@ -63,15 +64,19 @@ test("offline drawer resize is applied to the real PTY after reconnect", async (
           if (parts.length < 2 || parts.some((n) => !Number.isFinite(n))) return null;
           return { rows: parts[0], cols: parts[1] };
         }, tag);
-        return out !== null;
-      }, { timeout: 8_000 })
-      .toBe(true);
+      return out !== null;
+    }, { timeout: 8_000 }).toBe(true);
     return out;
   };
 
   // Baseline geometry of the live shell.
-  const before = await readSize("A");
+  await sendSizeQuery("A");
+  const before = await readSizeFromScreen("A");
   expect(before).not.toBeNull();
+  const beforeTerminal = await drawer.locator(".xterm").first().evaluate((el) => ({
+    cols: (el as HTMLElement & { __xterm?: { cols: number } }).__xterm?.cols,
+    width: el.getBoundingClientRect().width,
+  }));
 
   // Kill the socket, then enlarge the drawer while offline — the resize has
   // nowhere to go but the offline queue.
@@ -84,11 +89,22 @@ test("offline drawer resize is applied to the real PTY after reconnect", async (
   await page.mouse.down();
   await page.mouse.move(grip!.x + grip!.width / 2 + 200, grip!.y + grip!.height / 2, { steps: 8 });
   await page.mouse.up();
+  const afterDragBox = await drawer.boundingBox();
+  expect(afterDragBox).not.toBeNull();
+  expect(afterDragBox!.width).toBeGreaterThan(200);
 
   // The board auto-reconnects on a fresh socket; the first snapshot of the
   // new client must flush the queued resize into the still-live PTY.
   await expect(page.getByTestId("daemon-status")).toHaveAttribute("aria-label", "Canvas daemon connected", { timeout: 15_000 });
-  const after = await readSize("B");
+  let after: { rows: number; cols: number } | null = null;
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const tag = `B${attempt}`;
+    await sendSizeQuery(tag);
+    after = await readSizeFromScreen(tag);
+    if (after && after.cols > before!.cols) break;
+    await page.waitForTimeout(250);
+  }
   expect(after).not.toBeNull();
   expect(after!.cols).toBeGreaterThan(before!.cols);
+  expect(after).not.toBeNull();
 });

@@ -649,7 +649,9 @@ export const BottomDock = memo(function BottomDock({ active, onSelect, onOpenFil
       <div className="cv-bottom-dock-shortcuts-wrap" style={{ justifySelf: "end", display: "flex", alignItems: "flex-end", gap: 8, marginRight: 16, pointerEvents: "auto" }}>
         <nav className="glass cv-bottom-dock-actions" aria-label="Canvas shortcuts" style={{ ...bubbleRow, padding: "4px 6px", gap: 4, borderRadius: 999 }}>
           <button
+            className="cv-dock-shortcut"
             title="New task — open the spawn chooser (lives on the Orchestrator)"
+            aria-label="New task"
             onClick={() => useBoard.getState().focusSpawn()}
             style={{ ...btn(false), borderRadius: 999 }}
           >
@@ -657,15 +659,19 @@ export const BottomDock = memo(function BottomDock({ active, onSelect, onOpenFil
             <span className="cv-bottom-dock-label">New task</span>
           </button>
           <button
-            title="Files — open the workspace file explorer"
+            className="cv-dock-shortcut"
+            title="Files — browse files in the current workspace"
+            aria-label="Files"
             onClick={onOpenFiles}
-            style={{ ...btn(active === "explorer"), borderRadius: 999 }}
+            style={{ ...btn(false), borderRadius: 999 }}
           >
             <Icon name="files" size={16} />
             <span className="cv-bottom-dock-label">Files</span>
           </button>
           <button
+            className="cv-dock-shortcut"
             title="Terminal — spawn a plain shell"
+            aria-label="Terminal"
             onClick={() => useBoard.getState().spawn("Terminal", "bash")}
             style={{ ...btn(false), borderRadius: 999 }}
           >
@@ -674,7 +680,9 @@ export const BottomDock = memo(function BottomDock({ active, onSelect, onOpenFil
             <span className="cv-bottom-dock-label">Terminal</span>
           </button>
           <button
-            title="Code Editor — open the workspace file tree and code viewer"
+            className="cv-dock-shortcut"
+            title="Code editor — open the workspace file tree and code viewer"
+            aria-label="Code editor"
             onClick={() => onSelect("explorer")}
             style={{ ...btn(active === "explorer"), borderRadius: 999 }}
           >
@@ -683,6 +691,7 @@ export const BottomDock = memo(function BottomDock({ active, onSelect, onOpenFil
             <span className="cv-bottom-dock-label">Code editor</span>
           </button>
           <button
+            className="cv-dock-shortcut"
             title="Pull requests — review the connected GitHub repository"
             aria-label="Pull requests"
             onClick={() => onSelect("prs")}

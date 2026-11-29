@@ -1207,7 +1207,7 @@ test("panel chrome minimizes, restores, and closes with accessible controls", as
 
 test("bottom Files opens the repo explorer while Obsidian stays a separate tool", async ({ page }) => {
   await boot(page);
-  const filesButton = page.locator("button[title='Files — open the workspace file explorer']");
+  const filesButton = page.locator("button[title='Files — browse files in the current workspace']");
   await expect(filesButton).toBeVisible();
   await filesButton.click();
   await expect(page.locator(".react-flow__node-panel [data-panel='explorer']").first()).toBeVisible();
@@ -1220,7 +1220,7 @@ test("bottom Files opens the repo explorer while Obsidian stays a separate tool"
   await toolsButton.click();
   await expect(dock).toBeVisible();
   await expect(dock.getByRole("button", { name: "Add Obsidian to canvas" })).toBeVisible();
-  await page.locator("button[title='Code Editor — open the workspace file tree and code viewer']").click();
+  await page.locator("button[title='Code editor — open the workspace file tree and code viewer']").click();
   await expect(page.locator(".react-flow__node-panel [data-panel='explorer']")).toHaveCount(1);
   await expect(page.getByLabel("1 open code editor")).toBeVisible();
 });
@@ -1238,7 +1238,7 @@ test("Files first open places Explorer in the visible canvas after a large pan",
   await page.mouse.move(120, start.y, { steps: 8 });
   await page.mouse.up();
 
-  await page.locator("button[title='Files — open the workspace file explorer']").click();
+  await page.locator("button[title='Files — browse files in the current workspace']").click();
   const explorer = page.locator(".react-flow__node-panel [data-panel='explorer']").first();
   await expect(explorer).toBeVisible();
   const rect = await explorer.boundingBox();
@@ -1252,7 +1252,7 @@ test("Files first open places Explorer in the visible canvas after a large pan",
   await page.mouse.down();
   await page.mouse.move(120, start.y, { steps: 8 });
   await page.mouse.up();
-  await page.locator("button[title='Files — open the workspace file explorer']").click();
+  await page.locator("button[title='Files — browse files in the current workspace']").click();
   await expect.poll(async () => {
     const focused = await explorer.boundingBox();
     return focused && focused.x >= 0 && focused.x + focused.width <= 1280
@@ -1369,13 +1369,22 @@ test("bottom dock tooltips reveal names without changing button targets", async 
   await page.setViewportSize({ width: 1024, height: 768 });
   const terminal = page.locator(".cv-bottom-dock-actions button[title^='Terminal']");
   const files = page.locator(".cv-bottom-dock-actions button[title^='Files']");
-  const editor = page.locator(".cv-bottom-dock-actions button[title^='Code Editor']");
+  const editor = page.locator(".cv-bottom-dock-actions button[title^='Code editor']");
   const label = terminal.locator(".cv-bottom-dock-label");
   await terminal.scrollIntoViewIfNeeded();
   const before = await terminal.boundingBox();
   await terminal.hover();
   await expect(label).toBeHidden();
   await expect(terminal).toHaveAttribute("title", "Terminal — spawn a plain shell");
+  await expect(terminal).toHaveAttribute("aria-label", "Terminal");
+  await expect(terminal).toHaveCSS("width", "32px");
+  await expect.poll(() => terminal.evaluate((el) => getComputedStyle(el, "::after").opacity)).toBe("1");
+  const tooltipStyle = await terminal.evaluate((el) => ({
+    content: getComputedStyle(el, "::after").content,
+    opacity: getComputedStyle(el, "::after").opacity,
+  }));
+  expect(tooltipStyle.content).toBe('"Terminal"');
+  expect(tooltipStyle.opacity).toBe("1");
   const hoverGeometry = await terminal.evaluate((el) => {
     const rect = el.getBoundingClientRect();
     return { width: rect.width, height: rect.height, label: getComputedStyle(el.querySelector(".cv-bottom-dock-label")!).display };
@@ -1386,7 +1395,7 @@ test("bottom dock tooltips reveal names without changing button targets", async 
   await page.keyboard.press("Tab");
   const keyboardTarget = page.locator(".cv-bottom-dock-actions > button:focus-visible");
   await expect(keyboardTarget).toBeVisible();
-  await expect(keyboardTarget).toHaveAttribute("title", /Code Editor/);
+  await expect(keyboardTarget).toHaveAttribute("title", /Code editor/);
   await expect.poll(async () => {
     const after = await terminal.boundingBox();
     return before && after && Math.abs(before.x - after.x) < 0.5 && Math.abs(before.width - after.width) < 0.5;
@@ -1394,6 +1403,7 @@ test("bottom dock tooltips reveal names without changing button targets", async 
   const filesBox = await files.boundingBox();
   await page.mouse.move(filesBox!.x + filesBox!.width / 2, filesBox!.y + filesBox!.height / 2);
   await expect(files).toBeVisible();
+  await expect(files).toHaveAttribute("aria-label", "Files");
   await expect(files.locator(".cv-bottom-dock-label")).toBeHidden();
   await files.click();
   await expect(page.locator(".react-flow__node-panel [data-panel='explorer']").first()).toBeVisible();
@@ -1408,6 +1418,10 @@ test("bottom dock tooltips reveal names without changing button targets", async 
   await expect(terminal).toBeVisible();
   const terminalHover = await terminal.boundingBox();
   expect(terminalHover!.width).toBe(terminalBox!.width);
+  const filesAfterTraversal = await files.boundingBox();
+  expect(filesAfterTraversal).not.toBeNull();
+  expect(Math.abs(filesAfterTraversal!.x - filesBox!.x)).toBeLessThan(0.5);
+  expect(filesAfterTraversal!.width).toBe(filesBox!.width);
   await terminal.click();
   await expect(page.locator(".agent-card").last()).toBeVisible({ timeout: 8_000 });
   await page.locator(".react-flow__pane").first().hover({ position: { x: 200, y: 200 } });
