@@ -304,6 +304,7 @@ function Board() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [termRequest]);
   const focusNode = useBoard((s) => s.focusNode);
+  const focusSelection = useRef<(id: string) => void>(() => {});
   useEffect(() => {
     if (focusNode) {
       // Retry a few frames: a just-created panel node may take a tick to
@@ -311,14 +312,19 @@ function Board() {
       let tries = 8;
       const attempt = () => {
         const n = getNodes().find((x) => x.id === focusNode.id);
-        if (n) fitView({ nodes: [n], padding: 0.25, maxZoom: 1.2, duration: 300 });
+        if (n) {
+          // Focus activates the canvas window too. A previously selected node
+          // otherwise keeps its elevated hit-test layer over a new panel.
+          focusSelection.current(focusNode.id);
+          fitView({ nodes: [n], padding: 0.25, maxZoom: 1.2, duration: 300 });
+        }
         else if (--tries > 0) setTimeout(attempt, 40);
       };
       const t = setTimeout(attempt, 40);
       return () => clearTimeout(t);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [focusNode]);
+  }, [focusNode, getNodes, fitView]);
   const [delegateFrom, setDelegateFrom] = useState<{ from: string; at: { x: number; y: number } } | null>(null);
   const [nav, setNav] = useState("canvas");
   // Tool panels live on the canvas as nodes (Deska "Add to board"):
@@ -731,6 +737,8 @@ function Board() {
   // store, then merged over rfNodes so each node's `selected`/`dragging` flags
   // (and in-flight drag position) survive every store re-render.
   const [rfNodes, setRfNodes] = useNodesState<Node<BoardNodeData>>(baseNodes);
+  focusSelection.current = (id) =>
+    setRfNodes((ns) => ns.map((n) => ({ ...n, selected: n.id === id })));
   // Node identity cache: baseNodes rebuilds every node object on each store
   // write (activity flushes every 400ms while agents output), which made
   // React Flow re-render the whole canvas. Reuse the previous object when

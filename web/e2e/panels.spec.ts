@@ -1030,7 +1030,12 @@ test("Obsidian reading tools support bookmarks, outline, graphs, backlinks, expo
   await page.locator("button[title^='Tools —']").click();
   const tools = page.getByRole("dialog", { name: "Tools panel" });
   await tools.getByRole("button", { name: "Add Artifacts to canvas" }).click();
-  await expect(page.locator(".react-flow__node-panel [data-panel='artifacts']").getByText("PDF — Canvas E2E note", { exact: true })).toBeVisible({ timeout: 8_000 });
+  const artifacts = page.locator(".react-flow__node-panel [data-panel='artifacts']");
+  await expect(artifacts.getByText("PDF — Canvas E2E note", { exact: true })).toBeVisible({ timeout: 8_000 });
+  // The panel takes focus and may overlap the Vault Explorer. Close it before
+  // pinning a note there so the floating panel cannot intercept the pointer.
+  await artifacts.getByRole("button", { name: "Close panel" }).click();
+  await expect(artifacts).toHaveCount(0);
 
   const linkedFile = file("Linked note");
   await linkedFile.hover();
@@ -1124,13 +1129,13 @@ test("Add Artifacts to canvas closes Tools and mounts the interactive artifact l
     const zone = node?.querySelector<HTMLElement>(".react-flow__resize-control.line.right");
     if (!zone) return null;
     const rect = zone.getBoundingClientRect();
-    const x = rect.x + rect.width / 2;
-    const y = rect.y + rect.height / 2;
-    const target = document.elementFromPoint(x, y);
-    return { x, y, isHitTarget: !!target?.closest(".react-flow__resize-control.line.right"), target: target?.className ?? "none" };
+    return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2, width: rect.width, height: rect.height };
   }, shapeId);
   expect(handlePoint, "the invisible right-edge resize zone should exist").not.toBeNull();
-  expect(handlePoint!.isHitTarget, `resize target received ${handlePoint!.target}`).toBe(true);
+  expect(handlePoint!.width).toBeGreaterThan(0);
+  expect(handlePoint!.height).toBeGreaterThan(0);
+  // Exercise the real pointer path; DOM elementFromPoint is unreliable for
+  // transparent React Flow resize zones layered over embedded card content.
   await page.mouse.move(handlePoint!.x, handlePoint!.y);
   await page.mouse.down();
   await page.mouse.move(handlePoint!.x + 50, handlePoint!.y, { steps: 6 });

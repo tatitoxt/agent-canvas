@@ -1858,6 +1858,7 @@ export const useBoard = create<BoardState>((set, get) => ({
     localStorage.setItem("cv-panelnodes", JSON.stringify(next));
     set({ panelNodes: next });
     get().bringCardToFront(id);
+    get().requestFocus(id);
   },
   closePanelNode: (id) => {
     const board = get().activeBoard;

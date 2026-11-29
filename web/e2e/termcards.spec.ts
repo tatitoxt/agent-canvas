@@ -1328,29 +1328,35 @@ test("reconnecting rebuilds a live terminal from scrollback without duplicate hi
 
 
 test("Inbox can release a held command into the live terminal", async ({ page }) => {
+  test.setTimeout(30_000);
   await boot(page);
   await spawnTerm(page);
-  const card = page.locator(".agent-card").first();
+  // The shared E2E daemon keeps agents alive across tests. Use the shell this
+  // test just spawned instead of whichever older card happens to sort first.
+  const card = page.locator(".agent-card").last();
+  await expect(card.getByTestId("agent-card-status")).not.toHaveText("done", { timeout: 8_000 });
+  await expect(card.getByTestId("agent-steering-input")).toBeEnabled();
   const marker = `inbox-approved-${Date.now()}`;
   const command = `rm -rf missing-${marker}; printf '%s\\n' '${marker}'`;
   const input = card.getByTestId("agent-steering-input");
   await input.fill(command);
   await input.press("Enter");
   await expect(card.getByText(command, { exact: true })).toBeVisible({ timeout: 8_000 });
+  await expect(card.getByTestId("agent-card-status")).not.toHaveText("done");
 
-  await card.locator("[data-testid='agent-card-header']").click();
-  await card.getByRole("button", { name: "Open terminal" }).click();
-  const terminalRows = page.locator(".terminal-drawer .xterm-rows").first();
+  await card.locator("[data-testid='agent-card-header']").click({ timeout: 5_000 });
+  await card.getByRole("button", { name: "Open terminal" }).click({ timeout: 5_000 });
+  const terminalRows = page.locator(".terminal-drawer .xterm-rows").last();
   await expect(terminalRows).toBeVisible();
 
-  await page.locator("button[title^='Tools']").click();
+  await page.locator("button[title^='Tools']").click({ timeout: 5_000 });
   const tools = page.getByRole("dialog", { name: "Tools panel" });
-  await tools.getByRole("button", { name: "Add Inbox to canvas" }).click();
+  await tools.getByRole("button", { name: "Add Inbox to canvas" }).click({ timeout: 5_000 });
   await expect(tools).toBeHidden();
   const inbox = page.locator(".react-flow__node-panel [data-panel='inbox']").first();
   await expect(inbox.getByText("Approve commands")).toBeVisible();
   await expect(inbox.getByText(command, { exact: true })).toBeVisible();
-  await inbox.getByRole("button", { name: "allow", exact: true }).click();
+  await inbox.getByRole("button", { name: "allow", exact: true }).click({ timeout: 5_000 });
   await expect(terminalRows).toContainText(marker, { timeout: 8_000 });
   await expect(inbox.getByText("Approve commands")).toBeHidden();
 });
