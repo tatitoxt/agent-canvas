@@ -1247,6 +1247,17 @@ test("Files first open places Explorer in the visible canvas after a large pan",
   expect(rect!.x + rect!.width).toBeLessThanOrEqual(1280);
   expect(rect!.y).toBeGreaterThanOrEqual(0);
   expect(rect!.y + rect!.height).toBeLessThanOrEqual(720);
+
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  await page.mouse.move(120, start.y, { steps: 8 });
+  await page.mouse.up();
+  await page.locator("button[title='Files — open the workspace file explorer']").click();
+  await expect.poll(async () => {
+    const focused = await explorer.boundingBox();
+    return focused && focused.x >= 0 && focused.x + focused.width <= 1280
+      && focused.y >= 0 && focused.y + focused.height <= 720;
+  }).toBe(true);
 });
 
 test("bottom GitHub shortcut opens the connected repository pull requests panel", async ({ page }) => {
