@@ -178,6 +178,7 @@ function Board() {
   const attention = useBoard((s) => s.attention);
   const webNodes = useBoard((s) => s.webNodes);
   const webNodeSizes = useBoard((s) => s.webNodeSizes);
+  const orchSizes = useBoard((s) => s.orchSizes);
   const orchestrators = useBoard((s) => s.orchestrators);
   const shapes = useBoard((s) => s.shapes);
   const moveShape = useBoard((s) => s.moveShape);
@@ -626,6 +627,7 @@ function Board() {
         type: "orchestrator" as const,
       deletable: false,
         position: positions[id] ?? { x: 420, y: 80 },
+        style: { width: orchSizes[`${activeBoard}:${id}`]?.w ?? 292, height: orchSizes[`${activeBoard}:${id}`]?.h ?? 190 },
         className: motionClassFor(id).trim() || undefined,
         data: {
           kind: "orchestrator" as const,
@@ -688,7 +690,7 @@ function Board() {
     return useMock
       ? [...initialNodes, ...shapeNs, ...mdNs, ...webNs, ...live, ...orchNs, ...panelNs, ...termNs]
       : [...wsNodes, ...shapeNs, ...mdNs, ...webNs, ...live, ...orchNs, ...panelNs, ...termNs];
-  }, [agents, positions, connected, workspaces, workspaceSizes, approvals, attention, activeBoard, webNodes, webNodeSizes, orchestrators, liveEdges, shapes, mdNodes, mdNodeSizes, panelNodes, termNodes, cardZ, agentSizes, gatherMotion]);
+  }, [agents, positions, connected, workspaces, workspaceSizes, approvals, attention, activeBoard, webNodes, webNodeSizes, orchSizes, orchestrators, liveEdges, shapes, mdNodes, mdNodeSizes, panelNodes, termNodes, cardZ, agentSizes, gatherMotion]);
 
   // First-run canvas: connected to the daemon and not a single card on this
   // board — no agents, workspaces, panels, notes or shapes. Offline/demo never

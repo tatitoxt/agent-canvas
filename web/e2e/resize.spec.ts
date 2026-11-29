@@ -190,3 +190,69 @@ test("empty-pane drag still pans the canvas", async ({ page }) => {
   expect(Math.abs(after.x - before.x)).toBeLessThanOrEqual(2);
   expect(Math.abs(after.w - before.w)).toBeLessThanOrEqual(2);
 });
+
+test("orchestrator card resizes from edge and corner, persists across reload", async ({ page }) => {
+  test.setTimeout(60_000);
+  await boot(page);
+  // NavRail orchestrators bubble → New orchestrator.
+  await page.locator("button[title*='Orchestrators']").first().click();
+  await page.locator("text=New orchestrator").first().click();
+  const card = page.locator(".react-flow__node-orchestrator").first();
+  await expect(card).toBeVisible({ timeout: 8_000 });
+  const orchId = (await card.getAttribute("data-id"))!;
+  const key = `main:${orchId}`;
+  const sizes = () =>
+    page.evaluate((k) => JSON.parse(localStorage.getItem("cv-orchsizes") ?? "{}")[k], key) as Promise<{ w: number; h: number } | undefined>;
+
+  // Select the card — the invisible perimeter affordance only mounts then.
+  await card.click({ position: { x: 60, y: 16 }, force: true });
+  await expect(card.locator(".react-flow__resize-control.handle.bottom.right")).toBeAttached();
+  await page.waitForTimeout(700);
+
+  // Edge: right strip grows the width only.
+  const edge = card.locator(".react-flow__resize-control.line.right");
+  const eb = await edge.boundingBox();
+  await page.mouse.move(eb!.x + eb!.width / 2, eb!.y + eb!.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(eb!.x + eb!.width / 2 + 60, eb!.y + eb!.height / 2, { steps: 8 });
+  await page.mouse.up();
+  await expect.poll(async () => (await sizes())?.w ?? 0, { timeout: 5_000 }).toBeGreaterThan(292 + 20);
+  const afterEdge = (await sizes())!;
+  expect(afterEdge.h, "edge resize leaves height at the default").toBeLessThanOrEqual(200);
+
+  // Corner: top-left grows both and moves the origin up-left.
+  const posBefore = await page.evaluate((id) => {
+    const el = document.querySelector(`.react-flow__node[data-id="${id}"]`) as HTMLElement;
+    return { x: el.getBoundingClientRect().x, y: el.getBoundingClientRect().y };
+  }, orchId);
+  const corner = card.locator(".react-flow__resize-control.handle.top.left");
+  const cb = await corner.boundingBox();
+  await page.mouse.move(cb!.x + cb!.width / 2, cb!.y + cb!.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(cb!.x + cb!.width / 2 - 50, cb!.y + cb!.height / 2 - 35, { steps: 8 });
+  await page.mouse.up();
+  await expect.poll(async () => (await sizes())?.h ?? 0, { timeout: 5_000 }).toBeGreaterThan(afterEdge.h + 10);
+  const afterCorner = (await sizes())!;
+  expect(afterCorner.w).toBeGreaterThan(afterEdge.w + 10);
+  const posAfter = await page.evaluate((id) => {
+    const el = document.querySelector(`.react-flow__node[data-id="${id}"]`) as HTMLElement;
+    return { x: el.getBoundingClientRect().x, y: el.getBoundingClientRect().y };
+  }, orchId);
+  expect(posAfter.x, "top-left corner resize pulls the origin left").toBeLessThan(posBefore.x - 10);
+  expect(posAfter.y, "top-left corner resize pulls the origin up").toBeLessThan(posBefore.y - 5);
+
+  // Persisted: reload remounts the deck at the resized dimensions.
+  await page.reload();
+  await expect(page.locator(".react-flow")).toBeVisible({ timeout: 15_000 });
+  const card2 = page.locator(".react-flow__node-orchestrator").first();
+  await expect(card2).toBeVisible({ timeout: 8_000 });
+  await expect.poll(async () => (await sizes())?.w ?? 0).toBe(afterCorner.w);
+  await expect.poll(async () => (await sizes())?.h ?? 0).toBe(afterCorner.h);
+  const box = await card2.boundingBox();
+  const scale = await page.locator(".react-flow__viewport").evaluate((el) => {
+    const m = (el as HTMLElement).style.transform.match(/scale\(([\d.]+)\)/);
+    return m ? parseFloat(m[1]) : 1;
+  });
+  expect(box!.width / scale, "remounted width matches the persisted size").toBeCloseTo(afterCorner.w, -1);
+  expect(box!.height / scale, "remounted height matches the persisted size").toBeCloseTo(afterCorner.h, -1);
+});

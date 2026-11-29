@@ -460,6 +460,10 @@ type BoardState = {
   /** Per-page canvas window dimensions, keyed by board and web node id. */
   webNodeSizes: Record<string, { w: number; h: number }>;
   resizeWebNode: (id: string, w: number, h: number, persist?: boolean, boardId?: string, pos?: { x: number; y: number }) => void;
+  /** Orchestrator card dimensions, keyed by board and orchestrator id —
+   * the canvas resizes every window, command decks included. */
+  orchSizes: Record<string, { w: number; h: number }>;
+  resizeOrchestrator: (id: string, w: number, h: number, persist?: boolean, boardId?: string, pos?: { x: number; y: number }) => void;
   /** UI theme — swaps the seed tokens; glass derives via color-mix. */
   theme: string;
   setTheme: (t: string) => void;
@@ -849,6 +853,15 @@ export const useBoard = create<BoardState>((set, get) => ({
     const next = { ...get().webNodeSizes, [`${boardId}:${id}`]: { w: Math.max(320, w), h: Math.max(220, h) } };
     if (persist) localStorage.setItem("cv-webnodesizes", JSON.stringify(next));
     set({ webNodeSizes: next, ...(pos ? { positions: { ...get().positions, [id]: pos } } : {}) });
+    if (persist && pos) client?.moveNode(id, pos.x, pos.y);
+  },
+  orchSizes: (() => {
+    try { return JSON.parse(localStorage.getItem("cv-orchsizes") ?? "{}"); } catch { return {}; }
+  })(),
+  resizeOrchestrator: (id, w, h, persist = true, boardId = get().activeBoard, pos) => {
+    const next = { ...get().orchSizes, [`${boardId}:${id}`]: { w: Math.max(292, w), h: Math.max(190, h) } };
+    if (persist) localStorage.setItem("cv-orchsizes", JSON.stringify(next));
+    set({ orchSizes: next, ...(pos ? { positions: { ...get().positions, [id]: pos } } : {}) });
     if (persist && pos) client?.moveNode(id, pos.x, pos.y);
   },
   notes: {},
