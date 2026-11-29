@@ -1227,6 +1227,7 @@ test("bottom Files opens the repo explorer while Obsidian stays a separate tool"
 
 test("bottom GitHub shortcut opens the connected repository pull requests panel", async ({ page }) => {
   await boot(page);
+  await page.setViewportSize({ width: 1024, height: 768 });
   await page.route("**/api/github/repos/canvas-e2e/sample/pulls?*", async (route) => {
     await route.fulfill({
       status: 200,
@@ -1238,6 +1239,11 @@ test("bottom GitHub shortcut opens the connected repository pull requests panel"
   });
   const shortcut = page.getByRole("button", { name: "Pull requests" });
   await expect(shortcut).toBeVisible();
+  const shortcutDock = await page.locator(".cv-bottom-dock-actions").boundingBox();
+  const dex = await page.locator("[title^='Ask Dex']").boundingBox();
+  expect(shortcutDock).not.toBeNull();
+  expect(dex).not.toBeNull();
+  expect(shortcutDock!.x + shortcutDock!.width).toBeLessThanOrEqual(dex!.x);
   await shortcut.click();
   const panel = page.locator(".react-flow__node-panel [data-panel='prs']").first();
   await expect(panel).toBeVisible();
