@@ -3274,13 +3274,19 @@ export const useBoard = create<BoardState>((set, get) => ({
         reply(`no artifact "${q}" with contents`);
         return;
       }
-      void import("../lib/share").then(async ({ shareArtifactPdf }) => {
-        const url = await shareArtifactPdf(hit.title.replace(/^PDF — /, ""), hit.text ?? "");
-        if (url) {
-          void navigator.clipboard.writeText(url).catch(() => {});
-          reply(`published "${hit.title}" → ${url} (copied — live while the app runs)`);
-        } else {
-          reply("publish failed — neither the daemon nor the native share server answered");
+      void import("../lib/share").then(async ({ shareArtifactPdf, ShareCapacityError }) => {
+        try {
+          const url = await shareArtifactPdf(hit.title.replace(/^PDF — /, ""), hit.text ?? "");
+          if (url) {
+            void navigator.clipboard.writeText(url).catch(() => {});
+            reply(`published "${hit.title}" → ${url} (copied — live while the app runs)`);
+          } else {
+            reply("publish failed — neither the daemon nor the native share server answered");
+          }
+        } catch (error) {
+          reply(error instanceof ShareCapacityError
+            ? "share storage is full — restart Canvas to clear temporary links"
+            : "publish failed — neither the daemon nor the native share server answered");
         }
       });
       return;
