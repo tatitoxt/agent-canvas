@@ -3050,7 +3050,7 @@ async fn auth_middleware(
     }
 }
 
-fn api_router(state: Arc<AppState>) -> Router<AppState> {
+fn api_router(state: Arc<AppState>) -> Router<Arc<AppState>> {
     Router::new()
         .route("/health", get(health))
         .route("/export", get(export_state))
