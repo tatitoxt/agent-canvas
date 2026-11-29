@@ -18,14 +18,14 @@ const ReadingView = lazy(() =>
 
 /** Each artifact kind gets its own symbol + muted color (Deska-style
  * deliverable templates). */
-const KINDS: Record<string, { mark: string; color: string }> = {
-  report: { mark: "▤", color: "#7ba3cf" },
-  plan: { mark: "☰", color: "#c2a15e" },
-  diff: { mark: "±", color: "#9a7fd4" },
-  log: { mark: "▦", color: "#86817a" },
-  image: { mark: "▩", color: "#7ba389" },
-  note: { mark: "✎", color: "var(--cv-accent)" },
-  pdf: { mark: "⎙", color: "#c96b6b" },
+const KINDS: Record<string, { icon: string; color: string }> = {
+  report: { icon: "digest", color: "#7ba3cf" },
+  plan: { icon: "tasks", color: "#c2a15e" },
+  diff: { icon: "code", color: "#9a7fd4" },
+  log: { icon: "history", color: "#86817a" },
+  image: { icon: "shot", color: "#7ba389" },
+  note: { icon: "notes", color: "var(--cv-accent)" },
+  pdf: { icon: "pdf", color: "#c96b6b" },
 };
 const kindMeta = (k: string) => KINDS[k] ?? KINDS.note;
 
@@ -302,11 +302,11 @@ export function ArtifactsPanel() {
           <button
             className="cv-mini-btn"
             style={{ padding: "3px 11px", color: "var(--cv-ink)" }}
-            disabled={!canvasId || !draftScope || hydratedScope !== draftScope}
+            disabled={!draftReady}
             title={
-              !canvasId
+              !draftScope
                 ? "Waiting for the canvas database identity"
-                : hydratedScope !== draftScope
+                : !draftReady
                   ? "Loading this board's artifact draft"
                   : "Create an artifact"
             }
@@ -347,7 +347,7 @@ export function ArtifactsPanel() {
             >
               {Object.keys(KINDS).map((k) => (
                 <option key={k} value={k}>
-                  {KINDS[k].mark} {k}
+                  {k}
                 </option>
               ))}
             </select>
@@ -496,7 +496,7 @@ export function ArtifactsPanel() {
                   border: `1px solid color-mix(in srgb, ${meta.color} 30%, transparent)`,
                 }}
               >
-                {meta.mark}
+                <Icon name={meta.icon} size={13} color={meta.color} />
               </span>
               <div
                 role="button"
