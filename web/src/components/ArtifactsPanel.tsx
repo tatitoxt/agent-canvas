@@ -118,7 +118,13 @@ export function ArtifactsPanel() {
   const [expanded, setExpanded] = useState<string | null>(null);
 
   function updateDraft(update: (current: ArtifactDraft) => ArtifactDraft) {
-    writeDraft(draftScope, update(getDraft(draftScope)));
+    const next = update(getDraft(draftScope));
+    writeDraft(draftScope, next);
+    // Persist in the input event itself. A passive effect can run after a fast
+    // board switch unmounts this panel, losing the last characters of a draft.
+    if (hydratedScope === draftScope) {
+      try { localStorage.setItem(storedDraftKey(draftScope), JSON.stringify(next)); } catch { /* storage may be unavailable */ }
+    }
   }
 
   useEffect(() => {

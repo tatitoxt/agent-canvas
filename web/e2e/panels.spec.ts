@@ -1743,6 +1743,12 @@ test("Artifacts drafts stay isolated while switching between board spaces", asyn
   const mainBody = `main-only draft ${Date.now()}`;
   await mainPanel.getByPlaceholder("title").fill(mainTitle);
   await mainPanel.getByPlaceholder("contents (optional)").fill(mainBody);
+  const mainDraftKey = await page.evaluate(() =>
+    Object.keys(localStorage).find((key) => key.startsWith("cv-artifact-draft:") && key.endsWith(":main")) ?? null,
+  );
+  expect(mainDraftKey).toBeTruthy();
+  await expect.poll(() => page.evaluate((key) => JSON.parse(localStorage.getItem(key!) ?? "{}"), mainDraftKey))
+    .toMatchObject({ title: mainTitle, text: mainBody });
 
   const spaces = page.locator("nav.glass").filter({ hasText: "Spaces" });
   const boardName = `Draft isolation ${Date.now()}`;
@@ -1766,6 +1772,18 @@ test("Artifacts drafts stay isolated while switching between board spaces", asyn
   const reviewBody = `review-only draft ${Date.now()}`;
   await reviewPanel.getByPlaceholder("title").fill(reviewTitle);
   await reviewPanel.getByPlaceholder("contents (optional)").fill(reviewBody);
+  const reviewDraftKey = await page.evaluate(
+    (mainKey) => {
+      const activeBoard = new URLSearchParams(location.search).get("board");
+      return Object.keys(localStorage).find(
+        (key) => key.startsWith("cv-artifact-draft:") && key.endsWith(`:${activeBoard}`) && key !== mainKey,
+      ) ?? null;
+    },
+    mainDraftKey,
+  );
+  expect(reviewDraftKey).toBeTruthy();
+  await expect.poll(() => page.evaluate((key) => JSON.parse(localStorage.getItem(key!) ?? "{}"), reviewDraftKey))
+    .toMatchObject({ title: reviewTitle, text: reviewBody });
 
   await spaces.locator("button[data-board-tab='main']").click();
   await expect.poll(() => new URL(page.url()).searchParams.get("board")).toBe("main");
@@ -2058,7 +2076,7 @@ test("panel card drags to a new position", async ({ page }) => {
   const start = { x: handle!.x + Math.min(80, handle!.width / 2), y: handle!.y + handle!.height / 2 };
   await page.mouse.move(start.x, start.y);
   await page.mouse.down();
-  await page.mouse.move(box.x + box.width / 2 + 14, box.y + 22, { steps: 2 });
+  await page.mouse.move(start.x + 14, start.y + 10, { steps: 2 });
   await expect(node.locator(":scope > .glass-panel")).toHaveCSS("animation-name", "cv-card-grab");
   await page.mouse.move(start.x + 140, start.y + 40, { steps: 14 });
   await page.mouse.up();
