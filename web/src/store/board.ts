@@ -3278,8 +3278,16 @@ export const useBoard = create<BoardState>((set, get) => ({
         try {
           const url = await shareArtifactPdf(hit.title.replace(/^PDF — /, ""), hit.text ?? "");
           if (url) {
-            void navigator.clipboard.writeText(url).catch(() => {});
-            reply(`published "${hit.title}" → ${url} (copied — live while the app runs)`);
+            let copied = false;
+            try {
+              if (navigator.clipboard?.writeText) {
+                await navigator.clipboard.writeText(url);
+                copied = true;
+              }
+            } catch {
+              // The link is still useful when clipboard access is unavailable.
+            }
+            reply(`published "${hit.title}" → ${url} (${copied ? "copied — " : ""}live while the app runs)`);
           } else {
             reply("publish failed — neither the daemon nor the native share server answered");
           }

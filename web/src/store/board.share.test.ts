@@ -42,4 +42,17 @@ describe("thread share commands", () => {
       });
     });
   });
+
+  it("still returns a published link when clipboard access is unavailable", async () => {
+    mocks.shareArtifactPdf.mockResolvedValue("http://127.0.0.1:50123/share/test");
+
+    useBoard.getState().threadSend("publish quarterly report");
+
+    await vi.waitFor(() => {
+      expect(useBoard.getState().threadLog.at(-1)).toEqual({
+        role: "thread",
+        text: "published \"Quarterly report\" → http://127.0.0.1:50123/share/test (live while the app runs)",
+      });
+    });
+  });
 });
