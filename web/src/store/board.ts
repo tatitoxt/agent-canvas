@@ -509,6 +509,13 @@ type BoardState = {
   ptyBuffers: Record<string, Uint8Array>;
   /** Last known PTY size per agent (daemon default 80×24). */
   ptySize: Record<string, { cols: number; rows: number }>;
+  /** Resizes queued while the socket was down. The client queues them
+   * per-socket, but reconnect REPLACES the client — mirroring them here is
+   * what lets the next client's first snapshot flush them to the PTYs that
+   * are still alive. Input keystrokes are never mirrored: re-typing offline
+   * keystrokes into a shell that kept running would be worse than dropping
+   * them. */
+  offlinePtyResizes: Record<string, { cols: number; rows: number }>;
   connect: (token: string) => void;
   setActiveBoard: (boardId: string) => void;
   createBoard: (name: string) => void;
@@ -903,6 +910,7 @@ export const useBoard = create<BoardState>((set, get) => ({
   ptyListeners: {},
   ptyBuffers: {},
   ptySize: {},
+  offlinePtyResizes: {},
   sessionUse: {},
   acctLedger: loadLedger(),
 
@@ -1384,6 +1392,20 @@ export const useBoard = create<BoardState>((set, get) => ({
               artifacts,
               ...(tnTouched ? { termNodes } : {}),
             });
+            // Flush resizes queued while the socket was down — but only into
+            // PTYs the daemon still has alive; entries for dead or exited
+            // agents die with the queue. The socket is open by definition
+            // (this snapshot arrived over it), so resize() sends immediately.
+            const queuedResizes = get().offlinePtyResizes;
+            if (Object.keys(queuedResizes).length > 0) {
+              const liveAgents = new Set(
+                msg.agents.filter((a) => a.status !== "exited").map((a) => a.agent_id),
+              );
+              for (const [agentId, size] of Object.entries(queuedResizes)) {
+                if (liveAgents.has(agentId)) client?.resize(agentId, size.cols, size.rows);
+              }
+              set({ offlinePtyResizes: {} });
+            }
             // Deep link: ?board=<id> opens straight into that board once
             // the snapshot has landed (name or id both accepted).
             const want = new URLSearchParams(location.search).get("board");
@@ -3405,6 +3427,9 @@ export const useBoard = create<BoardState>((set, get) => ({
   sendInput: (agentId, bytes) => client?.ptyInput(agentId, bytes),
   resizePty: (agentId, cols, rows) => {
     set({ ptySize: { ...get().ptySize, [agentId]: { cols, rows } } });
+    if (!get().connected) {
+      set({ offlinePtyResizes: { ...get().offlinePtyResizes, [agentId]: { cols, rows } } });
+    }
     client?.resize(agentId, cols, rows);
   },
 
