@@ -6,7 +6,7 @@
 use anyhow::Result;
 use axum::{
     extract::{
-        ws::{Message, WebSocket},
+        ws::{close_code, CloseFrame, Message, WebSocket},
         Query, State, WebSocketUpgrade,
     },
     http::{header, StatusCode},
@@ -20,7 +20,7 @@ use canvasd::agent::{
     sensitive_line, worktree_branch, AgentManager,
 };
 use canvasd::chain::{command_cli, substitute_cli};
-use canvasd::control::{generate_token, loop_to_snapshot, token_eq, uuid_like};
+use canvasd::control::{generate_token, loop_to_snapshot, token_eq, uuid_like, WsIngressLimiter};
 use canvasd::protocol;
 use canvasd::store;
 use protocol::{decode_pty_frame, encode_pty_frame, AgentStatus, ClientMsg, ServerMsg};
@@ -976,6 +976,7 @@ async fn ws_handler(
 
 async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>) {
     let mut rx = state.events.subscribe();
+    let mut ingress = WsIngressLimiter::new();
     info!("websocket client connected");
 
     // Replay board state first: one shared snapshot builder serves canvasd,
@@ -1056,9 +1057,25 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>) {
             },
             msg = socket.recv() => match msg {
                 Some(Ok(Message::Text(text))) => {
+                    if !ingress.allow_control(text.len()) {
+                        let close = CloseFrame {
+                            code: close_code::POLICY,
+                            reason: "control input rate exceeded".into(),
+                        };
+                        let _ = socket.send(Message::Close(Some(close))).await;
+                        break;
+                    }
                     handle_client_msg(&text, &state, &send_control);
                 }
                 Some(Ok(Message::Binary(frame))) => {
+                    if !ingress.allow_pty(frame.len()) {
+                        let close = CloseFrame {
+                            code: close_code::POLICY,
+                            reason: "terminal input rate exceeded".into(),
+                        };
+                        let _ = socket.send(Message::Close(Some(close))).await;
+                        break;
+                    }
                     // [id_len][agent_id][payload] — client typing into a PTY.
                     if let Some((id, payload)) = decode_pty_frame(&frame) {
                         let _ = gated_write(&state, id, payload);

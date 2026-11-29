@@ -171,6 +171,25 @@ fn node_rename_hits_agents_and_workspaces() {
 }
 
 #[test]
+fn sqlite_store_keeps_sql_shaped_user_text_as_data() {
+    let dir = temp_repo("sql-data");
+    let store = Store::open(&dir).unwrap();
+    store
+        .agent_spawned("a1", "first", "bash", "/tmp/wt1", None, "auto", None, None)
+        .unwrap();
+    store
+        .agent_spawned("a2", "second", "bash", "/tmp/wt2", None, "auto", None, None)
+        .unwrap();
+
+    let payload = "renamed' OR 1=1 --";
+    assert!(store.node_renamed("a1", payload).unwrap());
+
+    let agents = store.agents_snapshot().unwrap();
+    assert_eq!(agents.iter().find(|a| a.0 == "a1").unwrap().1, payload);
+    assert_eq!(agents.iter().find(|a| a.0 == "a2").unwrap().1, "second");
+}
+
+#[test]
 fn delegation_lifecycle() {
     let dir = temp_repo("deleg");
     let store = Store::open(&dir).unwrap();

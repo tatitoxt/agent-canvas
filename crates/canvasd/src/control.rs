@@ -15,7 +15,7 @@ use crate::store::{self, Store};
 use anyhow::Result;
 use axum::{
     extract::{
-        ws::{Message, WebSocket},
+        ws::{close_code, CloseFrame, Message, WebSocket},
         Query, State, WebSocketUpgrade,
     },
     http::StatusCode,
@@ -29,6 +29,107 @@ use serde::Deserialize;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Mutex;
+use std::time::Instant;
+
+const WS_CONTROL_BURST_MESSAGES: f64 = 120.0;
+const WS_CONTROL_MESSAGES_PER_SECOND: f64 = 10.0;
+const WS_CONTROL_BURST_BYTES: f64 = 8.0 * 1024.0 * 1024.0;
+const WS_CONTROL_BYTES_PER_SECOND: f64 = 2.0 * 1024.0 * 1024.0;
+const WS_PTY_BURST_BYTES: f64 = 8.0 * 1024.0 * 1024.0;
+const WS_PTY_BYTES_PER_SECOND: f64 = 1024.0 * 1024.0;
+
+struct TokenBucket {
+    tokens: f64,
+    capacity: f64,
+    refill_per_second: f64,
+    last_refill: Instant,
+}
+
+impl TokenBucket {
+    fn new(capacity: f64, refill_per_second: f64, now: Instant) -> Self {
+        Self {
+            tokens: capacity,
+            capacity,
+            refill_per_second,
+            last_refill: now,
+        }
+    }
+
+    fn take(&mut self, amount: f64, now: Instant) -> bool {
+        self.refill(now);
+        if self.tokens < amount {
+            return false;
+        }
+        self.tokens -= amount;
+        true
+    }
+
+    fn refill(&mut self, now: Instant) {
+        let elapsed = now.duration_since(self.last_refill).as_secs_f64();
+        self.tokens = (self.tokens + elapsed * self.refill_per_second).min(self.capacity);
+        self.last_refill = now;
+    }
+}
+
+/// Per-connection input quotas. Control commands and PTY data have separate
+/// budgets so a large terminal paste cannot starve canvas actions, while the
+/// full 8 MiB WebSocket frame cap remains available as a one-frame burst.
+pub struct WsIngressLimiter {
+    control_messages: TokenBucket,
+    control_bytes: TokenBucket,
+    pty_bytes: TokenBucket,
+}
+
+impl WsIngressLimiter {
+    pub fn new() -> Self {
+        Self::at(Instant::now())
+    }
+
+    fn at(now: Instant) -> Self {
+        Self {
+            control_messages: TokenBucket::new(
+                WS_CONTROL_BURST_MESSAGES,
+                WS_CONTROL_MESSAGES_PER_SECOND,
+                now,
+            ),
+            control_bytes: TokenBucket::new(
+                WS_CONTROL_BURST_BYTES,
+                WS_CONTROL_BYTES_PER_SECOND,
+                now,
+            ),
+            pty_bytes: TokenBucket::new(WS_PTY_BURST_BYTES, WS_PTY_BYTES_PER_SECOND, now),
+        }
+    }
+
+    pub fn allow_control(&mut self, bytes: usize) -> bool {
+        self.allow_control_at(bytes, Instant::now())
+    }
+
+    pub fn allow_pty(&mut self, bytes: usize) -> bool {
+        self.allow_pty_at(bytes, Instant::now())
+    }
+
+    fn allow_control_at(&mut self, bytes: usize, now: Instant) -> bool {
+        self.control_messages.refill(now);
+        self.control_bytes.refill(now);
+        if self.control_messages.tokens < 1.0 || self.control_bytes.tokens < bytes as f64 {
+            return false;
+        }
+        self.control_messages.tokens -= 1.0;
+        self.control_bytes.tokens -= bytes as f64;
+        true
+    }
+
+    fn allow_pty_at(&mut self, bytes: usize, now: Instant) -> bool {
+        self.pty_bytes.take(bytes as f64, now)
+    }
+}
+
+impl Default for WsIngressLimiter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 /// Constant-time token compare — avoids early-exit leaks on the auth path.
 pub fn token_eq(a: &str, b: &str) -> bool {
@@ -488,6 +589,7 @@ async fn handle_socket(
     // client disconnects, a quiet task parked on broadcast.recv would otherwise
     // leak for the lifetime of the process.
     let (mut sender, mut receiver) = socket.split();
+    let mut ingress = WsIngressLimiter::new();
     loop {
         tokio::select! {
             control = control_rx.recv() => match control {
@@ -517,9 +619,25 @@ async fn handle_socket(
             },
             msg = receiver.next() => match msg {
                 Some(Ok(Message::Text(text))) => {
+                    if !ingress.allow_control(text.len()) {
+                        let close = CloseFrame {
+                            code: close_code::POLICY,
+                            reason: "control input rate exceeded".into(),
+                        };
+                        let _ = sender.send(Message::Close(Some(close))).await;
+                        break;
+                    }
                     handle_client_msg(&text, &state, &identity);
                 }
                 Some(Ok(Message::Binary(frame))) => {
+                    if !ingress.allow_pty(frame.len()) {
+                        let close = CloseFrame {
+                            code: close_code::POLICY,
+                            reason: "terminal input rate exceeded".into(),
+                        };
+                        let _ = sender.send(Message::Close(Some(close))).await;
+                        break;
+                    }
                     // [id_len][agent_id][payload] — client typing into a PTY.
                     if let Some((id, payload)) = protocol::decode_pty_frame(&frame) {
                         let _ = state.orchestrator.gated_write(id, payload);
@@ -1094,6 +1212,31 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn websocket_control_input_is_limited_per_connection_and_refills() {
+        let now = Instant::now();
+        let mut limiter = WsIngressLimiter::at(now);
+
+        for _ in 0..WS_CONTROL_BURST_MESSAGES as usize {
+            assert!(limiter.allow_control_at(32, now));
+        }
+        assert!(!limiter.allow_control_at(32, now));
+        assert!(limiter.allow_control_at(32, now + Duration::from_millis(100)));
+    }
+
+    #[test]
+    fn websocket_pty_and_control_budgets_are_separate_with_full_frame_burst() {
+        let now = Instant::now();
+        let mut limiter = WsIngressLimiter::at(now);
+        let max_frame = 8 * 1024 * 1024;
+
+        assert!(limiter.allow_pty_at(max_frame, now));
+        assert!(!limiter.allow_pty_at(1, now));
+        assert!(limiter.allow_control_at(64, now));
+        assert!(limiter.allow_pty_at(1024 * 1024, now + Duration::from_secs(1)));
+    }
 
     #[test]
     fn token_compare_is_exact_and_constant_shape() {

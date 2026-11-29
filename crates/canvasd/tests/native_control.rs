@@ -374,3 +374,31 @@ async fn control_socket_rejects_a_bad_token_before_upgrade() {
     let url = format!("ws://127.0.0.1:{}/ws?token=wrong", server.port);
     assert!(tokio_tungstenite::connect_async(url).await.is_err());
 }
+
+#[tokio::test]
+async fn control_socket_closes_a_bursty_control_flood_with_policy_code() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::{protocol::frame::coding::CloseCode, Message};
+
+    let server = ControlServer::start().await;
+    let url = format!("ws://127.0.0.1:{}/ws?token={}", server.port, server.token);
+    let (mut socket, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+    let snapshot = socket.next().await.unwrap().unwrap();
+    assert!(matches!(snapshot, Message::Text(_)));
+
+    for _ in 0..160 {
+        socket.send(Message::Text("not-json".into())).await.unwrap();
+    }
+
+    let close_code = tokio::time::timeout(Duration::from_secs(2), async {
+        while let Some(Ok(message)) = socket.next().await {
+            if let Message::Close(Some(frame)) = message {
+                return Some(frame.code);
+            }
+        }
+        None
+    })
+    .await
+    .expect("rate-limited socket should close promptly");
+    assert_eq!(close_code, Some(CloseCode::Policy));
+}
