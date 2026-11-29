@@ -1078,7 +1078,17 @@ test("opening Artifacts before the first snapshot preserves the saved canvas dra
             if (!handler) return;
             socket.addEventListener("message", (event) => {
               if (typeof event.data === "string" && JSON.parse(event.data).type === "snapshot") {
-                setTimeout(() => handler(event), 700);
+                // Hold the initial snapshot until the test has opened the
+                // panel and asserted its pending state. A fixed delay races
+                // page startup on slower CI runners.
+                (window as any).__heldCanvasSnapshot = event;
+                (window as any).__releaseCanvasSnapshot = () => {
+                  const held = (window as any).__heldCanvasSnapshot as MessageEvent | undefined;
+                  if (!held) return false;
+                  (window as any).__heldCanvasSnapshot = undefined;
+                  handler(held);
+                  return true;
+                };
                 return;
               }
               handler(event);
@@ -1096,6 +1106,8 @@ test("opening Artifacts before the first snapshot preserves the saved canvas dra
   const panel = page.locator(".react-flow__node-panel [data-panel='artifacts']").first();
   await panel.getByRole("button", { name: "+ new" }).click();
   await expect(panel.getByPlaceholder("title")).toBeDisabled();
+  await expect.poll(() => page.evaluate(() => typeof (window as any).__releaseCanvasSnapshot)).toBe("function");
+  expect(await page.evaluate(() => (window as any).__releaseCanvasSnapshot())).toBe(true);
   await expect(panel.getByPlaceholder("title")).toHaveValue(title, { timeout: 8_000 });
   await expect(panel.getByPlaceholder("contents (optional)")).toHaveValue(body);
   await expect(panel.getByPlaceholder("title")).toBeEnabled();
@@ -1408,29 +1420,24 @@ test("panel chrome minimizes, restores, and closes with accessible controls", as
   await dock.getByRole("button", { name: "Add Inbox to canvas" }).click();
   const panel = page.locator(".react-flow__node-panel").filter({ has: page.locator("[data-panel='inbox']") }).first();
   await expect(panel).toBeVisible();
-  // Panel chrome reveals once the card is selected — click first, then the
-  // keyboard flow operates the now-visible controls.
-  await panel.click({ position: { x: 60, y: 14 } });
+  // Activate native titlebar controls by keyboard even before the chrome has
+  // been revealed by selection.
   const minimize = panel.getByRole("button", { name: "Minimize panel" });
-  await minimize.focus();
-  await page.keyboard.press("Enter");
+  await minimize.press("Enter");
   await expect(panel.locator(".nodrag.nowheel")).toBeHidden();
   const expand = panel.getByRole("button", { name: "Expand panel" });
-  await expand.focus();
-  await page.keyboard.press("Enter");
+  await expand.press("Enter");
   await expect(panel.locator(".nodrag.nowheel")).toBeVisible();
   const original = await panel.boundingBox();
   const maximize = panel.getByRole("button", { name: "Maximize panel" });
-  await maximize.focus();
-  await page.keyboard.press("Enter");
+  await maximize.press("Enter");
   await expect(panel.getByRole("button", { name: "Restore panel size" })).toBeVisible();
   await expect.poll(async () => {
     const rect = await panel.boundingBox();
     return rect!.width * rect!.height;
   }).toBeGreaterThan(original!.width * original!.height * 2);
   const restore = panel.getByRole("button", { name: "Restore panel size" });
-  await restore.focus();
-  await page.keyboard.press("Enter");
+  await restore.press("Enter");
   await expect(panel.getByRole("button", { name: "Maximize panel" })).toBeVisible();
   await expect.poll(async () => {
     const rect = await panel.boundingBox();
@@ -1439,7 +1446,8 @@ test("panel chrome minimizes, restores, and closes with accessible controls", as
   const restored = await panel.boundingBox();
   expect(Math.abs(restored!.width - original!.width)).toBeLessThan(3);
   expect(Math.abs(restored!.height - original!.height)).toBeLessThan(3);
-  await panel.getByRole("button", { name: "Close panel" }).click();
+  const close = panel.getByRole("button", { name: "Close panel" });
+  await close.press("Enter");
   await expect(panel).toBeHidden();
 });
 
@@ -1495,6 +1503,8 @@ test("panel card drags to a new position", async ({ page }) => {
   const box = before!;
   await page.mouse.move(box.x + box.width / 2, box.y + 12);
   await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2 + 14, box.y + 22, { steps: 2 });
+  await expect(node.locator(":scope > .glass-panel")).toHaveCSS("animation-name", "cv-card-grab");
   await page.mouse.move(box.x + box.width / 2 + 140, box.y + 100, { steps: 12 });
   await page.mouse.up();
   await page.waitForTimeout(600);
