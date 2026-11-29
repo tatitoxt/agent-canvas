@@ -6,9 +6,11 @@ use canvasd::agent::AgentManager;
 use canvasd::control;
 use canvasd::orchestrate::{tokio_task_spawner, Orchestrator};
 use canvasd::store::Store;
+use futures_util::{SinkExt, StreamExt};
 use std::process::Output;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tokio_tungstenite::tungstenite::Message;
 
 fn init_repo(path: &std::path::Path) {
     std::process::Command::new("git")
@@ -447,4 +449,48 @@ async fn control_socket_rejects_a_bad_token_before_upgrade() {
     let server = ControlServer::start().await;
     let url = format!("ws://127.0.0.1:{}/ws?token=wrong", server.port);
     assert!(tokio_tungstenite::connect_async(url).await.is_err());
+}
+
+#[tokio::test]
+async fn control_socket_closes_when_authenticated_json_flood_exceeds_budget() {
+    let server = ControlServer::start().await;
+    let url = format!("ws://127.0.0.1:{}/ws?token={}", server.port, server.token);
+    let (mut socket, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+
+    // Consume the initial snapshot so the receive loop below observes the
+    // close caused by the ingress budget rather than handshake state.
+    let snapshot = tokio::time::timeout(Duration::from_secs(2), socket.next())
+        .await
+        .expect("control snapshot timed out")
+        .expect("socket closed before snapshot")
+        .expect("snapshot frame failed");
+    assert!(matches!(snapshot, Message::Text(_)));
+
+    // Unknown command frames are parsed but have no state-changing effect.
+    // A burst well beyond the configured 60-frame allowance must close this
+    // connection rather than letting a single authenticated client flood it.
+    for _ in 0..128 {
+        if socket
+            .send(Message::Text(r#"{"cmd":"not_a_command"}"#.into()))
+            .await
+            .is_err()
+        {
+            break;
+        }
+    }
+
+    let closed = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            match socket.next().await {
+                Some(Ok(Message::Close(_))) | Some(Err(_)) | None => return true,
+                Some(Ok(_)) => continue,
+            }
+        }
+    })
+    .await
+    .unwrap_or(false);
+    assert!(
+        closed,
+        "socket remained open after an authenticated JSON flood"
+    );
 }
