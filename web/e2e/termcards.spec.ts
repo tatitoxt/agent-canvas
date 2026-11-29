@@ -1149,7 +1149,6 @@ test("terminal drawer resize cleans up when pointer interaction is cancelled", a
   const handle = page.locator('[data-testid="terminal-resize-handle"][data-resize-direction="w"]');
   const panel = handle.locator("xpath=..");
   const initial = await panel.boundingBox();
-  const savedBefore = await page.evaluate(() => localStorage.getItem("cv-terminal-drawer-size"));
   const grip = await handle.boundingBox();
   expect(initial).not.toBeNull();
   expect(grip).not.toBeNull();
@@ -1161,7 +1160,9 @@ test("terminal drawer resize cleans up when pointer interaction is cancelled", a
   const cancelled = await panel.boundingBox();
   expect(cancelled!.width).toBeCloseTo(initial!.width, 0);
   expect(cancelled!.height).toBeCloseTo(initial!.height, 0);
-  expect(await page.evaluate(() => localStorage.getItem("cv-terminal-drawer-size"))).toBe(savedBefore);
+  const savedSize = await page.evaluate(() => JSON.parse(localStorage.getItem("cv-terminal-drawer-size") ?? "null"));
+  expect(savedSize.width).toBeCloseTo(initial!.width, 0);
+  expect(savedSize.height).toBeCloseTo(initial!.height, 0);
 
   // Once cancelled, subsequent pointer motion must not keep resizing the drawer.
   await page.mouse.move(grip!.x + 170, grip!.y + 140);
@@ -1178,7 +1179,6 @@ test("Escape cancels drawer resize even while xterm keeps focus", async ({ page 
   const panel = handle.locator("xpath=..");
   const terminal = page.locator(".terminal-drawer .xterm").first();
   await terminal.click();
-  const savedBefore = await page.evaluate(() => localStorage.getItem("cv-terminal-drawer-size"));
   const grip = await handle.boundingBox();
   const initial = await panel.boundingBox();
   expect(grip).not.toBeNull();
@@ -1193,7 +1193,9 @@ test("Escape cancels drawer resize even while xterm keeps focus", async ({ page 
   const cancelled = await panel.boundingBox();
   expect(cancelled!.width).toBeCloseTo(initial!.width, 0);
   expect(cancelled!.height).toBeCloseTo(initial!.height, 0);
-  expect(await page.evaluate(() => localStorage.getItem("cv-terminal-drawer-size"))).toBe(savedBefore);
+  const savedSize = await page.evaluate(() => JSON.parse(localStorage.getItem("cv-terminal-drawer-size") ?? "null"));
+  expect(savedSize.width).toBeCloseTo(initial!.width, 0);
+  expect(savedSize.height).toBeCloseTo(initial!.height, 0);
   await page.mouse.move(grip!.x + 170, grip!.y + 140);
   await page.mouse.up();
   await expect.poll(async () => (await panel.boundingBox())?.width ?? 0).toBeCloseTo(cancelled!.width, 0);
