@@ -155,6 +155,33 @@ fn boards_rename_delete_rules() {
 }
 
 #[test]
+fn sqlite_store_keeps_sql_shaped_user_text_as_data() {
+    let dir = temp_repo("sql-input");
+    let store = Store::open(&dir).unwrap();
+    let hostile = "x'); DROP TABLE boards; --";
+
+    store.board_created("b1", hostile).unwrap();
+    store
+        .note_upsert("n1", "main", "todo", hostile, 0, None)
+        .unwrap();
+
+    assert!(store
+        .boards_snapshot()
+        .unwrap()
+        .iter()
+        .any(|(id, name)| id == "b1" && name == hostile));
+    assert_eq!(store.notes_snapshot("main").unwrap()[0].3, hostile);
+
+    // The injected-looking string remained plain text and the schema survived.
+    store.board_created("b2", "still available").unwrap();
+    assert!(store
+        .boards_snapshot()
+        .unwrap()
+        .iter()
+        .any(|(id, _)| id == "b2"));
+}
+
+#[test]
 fn node_rename_hits_agents_and_workspaces() {
     let dir = temp_repo("rename");
     let store = Store::open(&dir).unwrap();
