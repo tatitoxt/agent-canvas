@@ -388,11 +388,15 @@ function SourceEditor({ path, text, onDraft }: { path: string; text: string; onD
   const sessionPath = useRef(path);
   useEffect(() => {
     if (sessionPath.current !== path) {
-      // Switching notes starts a new editing session.
+      // Switching notes starts a new editing session. The preview must
+      // follow even when the user never typed here — otherwise it keeps
+      // showing the previous note's discarded draft (splitDraft is keyed
+      // by path and matches again as soon as the user navigates back).
       sessionPath.current = path;
       editBase.current = text;
       setDraft(text);
       setSaved(text);
+      onDraft?.(text);
       setSuggest(null);
       setConflict(false);
       return;
