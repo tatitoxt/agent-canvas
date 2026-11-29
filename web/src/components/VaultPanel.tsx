@@ -403,6 +403,7 @@ function SourceEditor({ path, text, onDraft }: { path: string; text: string; onD
       editBase.current = text;
       setDraft(text);
       setSaved(text);
+      onDraft?.(text);
       return;
     }
     // Dirty editor + a file that changed outside this session: keep the
@@ -411,6 +412,8 @@ function SourceEditor({ path, text, onDraft }: { path: string; text: string; onD
     setConflict(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [path, text]);
+  useEffect(() => { onDraft?.(text); /* mount: re-assert this session as the preview source */ // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const dirty = draft !== saved;
 
   const saveDraft = () => {
@@ -641,14 +644,9 @@ export function VaultPanel() {
     return () => window.clearInterval(timer);
   }, [view, vaultFile?.path, vaultRead]);
   const [splitDraft, setSplitDraft] = useState<{ path: string; text: string } | null>(null);
-  // A re-read that disagrees with the cached draft means the file changed
-  // outside the editor (or a save roundtrip landed) — the draft is no
-  // longer a safe preview source, drop it instead of showing stale text.
-  const vaultText = useBoard((st) => st.vaultFile?.text);
-  useEffect(() => {
-    setSplitDraft((d) => (d && d.text !== vaultText ? null : d));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [vaultText]);
+  // The split preview is fed exclusively by the live editor via onDraft
+  // (keystrokes, session resets, conflict resolutions). Dropping it on
+  // vault reads here would desync the preview from the draft mid-conflict.
   const [genOpen, setGenOpen] = useState(false);
   const [newNote, setNewNote] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
