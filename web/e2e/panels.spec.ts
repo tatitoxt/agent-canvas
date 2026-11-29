@@ -1928,7 +1928,7 @@ test("panel chrome minimizes, restores, and closes with accessible controls", as
   await expand.press("Enter");
   await expect(expand).toBeVisible();
   await expand.focus();
-  await page.keyboard.press("Enter");
+  await page.keyboard.press("Space");
   await expect(panel.locator(".nodrag.nowheel")).toBeVisible();
   const original = await panel.boundingBox();
   const maximize = panel.getByRole("button", { name: "Maximize panel" });
