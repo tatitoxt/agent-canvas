@@ -732,6 +732,7 @@ async fn handle_socket(
     // client disconnects, a quiet task parked on broadcast.recv would otherwise
     // leak for the lifetime of the process.
     let (mut sender, mut receiver) = socket.split();
+    let mut ingress = crate::websocket_limits::WsIngressLimiter::default();
     loop {
         tokio::select! {
             control = control_rx.recv() => match control {
@@ -769,9 +770,17 @@ async fn handle_socket(
             },
             msg = receiver.next() => match msg {
                 Some(Ok(Message::Text(text))) => {
+                    if !ingress.admit_control(text.len()) {
+                        tracing::warn!("closing native control socket that exceeded its control ingress budget");
+                        break;
+                    }
                     handle_client_msg(&text, &state, &identity);
                 }
                 Some(Ok(Message::Binary(frame))) => {
+                    if !ingress.admit_pty(frame.len()) {
+                        tracing::warn!("closing native control socket that exceeded its PTY ingress budget");
+                        break;
+                    }
                     // [id_len][agent_id][payload] — client typing into a PTY.
                     if let Some((id, payload)) = protocol::decode_pty_frame(&frame) {
                         if agent_target_allowed(&identity, id) {

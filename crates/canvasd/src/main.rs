@@ -1221,6 +1221,7 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>) {
     let send_control = |msg: ServerMsg| {
         let _ = state.events.send(Event::Control(msg));
     };
+    let mut ingress = canvasd::websocket_limits::WsIngressLimiter::default();
 
     loop {
         tokio::select! {
@@ -1234,9 +1235,17 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>) {
             },
             msg = socket.recv() => match msg {
                 Some(Ok(Message::Text(text))) => {
+                    if !ingress.admit_control(text.len()) {
+                        warn!("closing WebSocket client that exceeded its control ingress budget");
+                        break;
+                    }
                     handle_client_msg(&text, &state, &send_control);
                 }
                 Some(Ok(Message::Binary(frame))) => {
+                    if !ingress.admit_pty(frame.len()) {
+                        warn!("closing WebSocket client that exceeded its PTY ingress budget");
+                        break;
+                    }
                     // [id_len][agent_id][payload] — client typing into a PTY.
                     if let Some((id, payload)) = decode_pty_frame(&frame) {
                         let _ = gated_write(&state, id, payload);

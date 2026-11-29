@@ -14,3 +14,4 @@ pub mod protocol;
 pub mod share;
 pub mod store;
 pub mod vault;
+pub mod websocket_limits;
