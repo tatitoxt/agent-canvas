@@ -1,0 +1,156 @@
+import { describe, expect, it, vi, afterEach } from "vitest";
+import { useBoard } from "./board";
+
+/** Two-socket reconnect regression: a resize queued while the socket is
+ * down must survive the client replacement and flush into the PTYs the
+ * daemon reports alive in the first snapshot of the NEXT socket — and only
+ * those. Covers the loss reviewed in PR #109 where pendingPtyResizes lived
+ * inside the discarded client. */
+
+class MockWS {
+  static instances: MockWS[] = [];
+  static readonly CONNECTING = 0;
+  static readonly OPEN = 1;
+  static readonly CLOSING = 2;
+  static readonly CLOSED = 3;
+  readonly CONNECTING = 0;
+  readonly OPEN = 1;
+  readonly CLOSING = 2;
+  readonly CLOSED = 3;
+  readyState = 0;
+  sent: unknown[] = [];
+  binaryType = "";
+  onmessage: ((ev: { data: unknown }) => void) | null = null;
+  onopen: (() => void) | null = null;
+  onclose: (() => void) | null = null;
+  private listeners: Record<string, Array<() => void>> = {};
+
+  constructor(public url: string) {
+    MockWS.instances.push(this);
+  }
+  send(data: unknown) {
+    this.sent.push(data);
+  }
+  addEventListener(type: string, cb: () => void) {
+    (this.listeners[type] ??= []).push(cb);
+  }
+  removeEventListener() {}
+  open() {
+    this.readyState = 1;
+    this.onopen?.();
+    (this.listeners["open"] ?? []).forEach((cb) => cb());
+  }
+  close() {
+    this.readyState = 3;
+    this.onclose?.();
+  }
+  control(msg: object) {
+    this.onmessage?.({ data: JSON.stringify(msg) });
+  }
+}
+
+const flush = () => new Promise((r) => setTimeout(r, 0));
+
+const snapshotMsg = (agents: Array<Record<string, unknown>>) => ({
+  type: "snapshot",
+  agents: agents.map((a) => ({
+    name: "t",
+    command: "bash",
+    permission: "auto",
+    status: "running",
+    workspace_id: null,
+    board_id: "main",
+    output_bytes: 0,
+    ...a,
+  })),
+  accounts: [],
+  artifacts: [],
+  notes: [],
+  workspaces: [],
+  automations: [],
+  loops: [],
+  boards: [],
+  layout: {},
+  approvals: {},
+});
+
+describe("offline PTY resize survives client replacement", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    localStorage.clear();
+  });
+
+  it("flushes the latest offline resize only into live PTYs after reconnect", async () => {
+    vi.stubGlobal("WebSocket", MockWS);
+    useBoard.setState({ connected: false, offlinePtyResizes: {}, ptySize: {}, agents: {} });
+
+    // Socket A: connect and come online.
+    useBoard.getState().connect("test-token");
+    const socketA = MockWS.instances[0];
+    socketA.open();
+    await flush();
+    expect(useBoard.getState().connected).toBe(true);
+
+    // Socket A dies — the board drops the client and goes offline.
+    socketA.close();
+    await flush();
+    expect(useBoard.getState().connected).toBe(false);
+
+    // Offline resizes: agent-live gets two (only the newest may survive),
+    // agent-dead gets one.
+    useBoard.getState().resizePty("agent-live", 100, 30);
+    useBoard.getState().resizePty("agent-live", 120, 40);
+    useBoard.getState().resizePty("agent-dead", 88, 22);
+    expect(useBoard.getState().offlinePtyResizes).toEqual({
+      "agent-live": { cols: 120, rows: 40 },
+      "agent-dead": { cols: 88, rows: 22 },
+    });
+
+    // Reconnect: a brand-new client on a brand-new socket. The old client's
+    // per-socket queue died with it — only the board-level mirror survives.
+    useBoard.getState().connect("test-token");
+    expect(MockWS.instances).toHaveLength(2);
+    const socketB = MockWS.instances[1];
+    socketB.open();
+    await flush();
+
+    // First snapshot: agent-live is running, agent-dead is gone, and an
+    // exited agent must not get resizes either.
+    socketB.control(
+      snapshotMsg([
+        { agent_id: "agent-live", status: "running" },
+        { agent_id: "agent-exited", status: "exited" },
+      ]),
+    );
+    await flush();
+
+    const resizes = socketB.sent
+      .map((d) => (typeof d === "string" ? JSON.parse(d) : null))
+      .filter((m) => m?.cmd === "pty_resize");
+    expect(resizes).toEqual([{ cmd: "pty_resize", agent_id: "agent-live", cols: 120, rows: 40 }]);
+    expect(useBoard.getState().offlinePtyResizes).toEqual({});
+
+    // No keystrokes are ever replayed — the flush sends resize commands only.
+    const binarySent = socketB.sent.filter((d) => typeof d !== "string");
+    expect(binarySent).toEqual([]);
+  });
+
+  it("does not queue resizes while connected — they go straight to the socket", async () => {
+    vi.stubGlobal("WebSocket", MockWS);
+    // The module-level client survives across tests — close the previous
+    // test's socket first so connect() builds a fresh one here.
+    MockWS.instances[MockWS.instances.length - 1]?.close();
+    useBoard.setState({ connected: false, offlinePtyResizes: {}, ptySize: {}, agents: {} });
+    useBoard.getState().connect("test-token");
+    const socket = MockWS.instances[MockWS.instances.length - 1];
+    socket.open();
+    await flush();
+
+    useBoard.getState().resizePty("agent-x", 90, 25);
+    expect(useBoard.getState().offlinePtyResizes).toEqual({});
+    const resizes = socket.sent
+      .map((d) => (typeof d === "string" ? JSON.parse(d) : null))
+      .filter((m) => m?.cmd === "pty_resize");
+    expect(resizes).toEqual([{ cmd: "pty_resize", agent_id: "agent-x", cols: 90, rows: 25 }]);
+  });
+});
