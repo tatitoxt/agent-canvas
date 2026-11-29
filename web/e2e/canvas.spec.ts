@@ -125,11 +125,17 @@ test("Add to Board pins the active Obsidian note as a live canvas window", async
   const source = page.locator(".react-flow__node-panel [data-panel='vault'] textarea").last();
   await expect(source).toBeVisible();
   await expect(source).toHaveValue(new RegExp(`^# ${name}`));
-  await source.fill(`# ${name}\n\n**Live formatted note** with [[Missing target]].`);
-  const save = page.getByRole("button", { name: /save to vault/ });
+  const edited = `# ${name}\n\n**Live formatted note** with [[Missing target]].`;
+  await source.fill(edited);
+  // Note creation and the vault listing/read are asynchronous. Confirm the
+  // editor retained the user's draft before looking for its dirty-only Save.
+  await expect(source).toHaveValue(edited);
+  const vaultPanel = page.locator(".react-flow__node-panel [data-panel='vault']");
+  await expect(vaultPanel.getByText("unsaved changes")).toBeVisible();
+  const save = vaultPanel.getByRole("button", { name: /save to vault/ });
   await expect(save).toBeEnabled();
   await save.click();
-  await expect(page.getByRole("button", { name: "saved" })).toBeVisible();
+  await expect(vaultPanel.getByRole("button", { name: "saved" })).toBeVisible();
   const add = page.locator("button", { hasText: "Add to Board" }).first();
   await expect(add).toBeVisible({ timeout: 8_000 });
   await add.click();
