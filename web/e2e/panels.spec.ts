@@ -1701,7 +1701,8 @@ test("Artifacts drafts stay isolated while switching between board spaces", asyn
   const boardInput = spaces.locator("input[placeholder='+']");
   await boardInput.fill(boardName);
   await boardInput.press("Enter");
-  const board = spaces.locator("button[data-board-tab]").filter({ hasText: boardName });
+  // Board tiles render only the initial, while the full name lives in title.
+  const board = spaces.locator(`button[data-board-tab][title^='${boardName}']`);
   await expect(board).toBeVisible({ timeout: 8_000 });
   const boardId = await board.getAttribute("data-board-tab");
   expect(boardId).toBeTruthy();
