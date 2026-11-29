@@ -1364,6 +1364,22 @@ test("mobile bottom dock stays clear of the spawn and group control band", async
   expect(shortDex!.y + shortDex!.height).toBeLessThanOrEqual(480);
 });
 
+test("short landscape spawn choices stay clickable above the dock", async ({ page }) => {
+  await boot(page);
+  await page.setViewportSize({ width: 600, height: 375 });
+
+  const spawn = page.getByTestId("spawn-bar");
+  const newTask = page.getByRole("button", { name: "New task" });
+  await newTask.click();
+  const claude = spawn.getByRole("button", { name: "Claude Code" });
+  const claudeBox = await claude.boundingBox();
+  expect(claudeBox).not.toBeNull();
+  expect(claudeBox!.y + claudeBox!.height).toBeLessThanOrEqual(375);
+  await claude.click();
+  await expect(claude).toHaveAttribute("title", /selected/);
+
+});
+
 test("bottom dock titles identify shortcuts without moving adjacent targets", async ({ page }) => {
   await boot(page);
   await page.setViewportSize({ width: 1024, height: 768 });

@@ -1432,6 +1432,7 @@ function Board() {
       <NoticePill />
       {sel.length >= 2 && !chromeHidden && (
         <button
+          data-testid="group-windows"
           className="glass"
           style={{
             position: "absolute",

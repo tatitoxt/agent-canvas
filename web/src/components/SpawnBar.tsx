@@ -88,7 +88,9 @@ export function SpawnBar() {
         left: "50%",
         bottom: 64,
         transform: "translateX(-50%)",
-        zIndex: 15,
+        // The open picker must sit above the mobile shortcuts and Dex pill so
+        // its first row remains tappable on short landscape screens.
+        zIndex: open ? 40 : 15,
         display: "flex",
         flexDirection: "column",
         alignItems: "center",
