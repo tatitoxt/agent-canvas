@@ -78,7 +78,15 @@ pub fn content_disposition(title: &str) -> String {
 }
 
 fn content_disposition_mode(title: &str, mode: &str) -> String {
-    let name = title.replace('"', "");
+    // The filename lands in a response header value: quotes could break
+    // out of the quoted-string, and CR/LF/control bytes are how response
+    // splitting injects whole extra headers. Both classes are stripped —
+    // a hostile share title must never shape the response beyond its
+    // intended filename.
+    let name: String = title
+        .chars()
+        .filter(|c| *c != '"' && !c.is_control())
+        .collect();
     if mode == "attachment" {
         // A download must keep the uploader's real filename: appending
         // `.pdf` to `report.html` would produce `report.html.pdf`, lying
@@ -226,6 +234,53 @@ mod tests {
             let (ctype, disp) = serve_as("report", mime);
             assert_eq!(ctype, mime, "{mime}");
             assert!(disp.starts_with(disp_prefix), "{mime}: {disp}");
+        }
+    }
+
+    #[test]
+    fn hostile_titles_cannot_inject_response_headers() {
+        // Regression: CR/LF in a title is response-splitting fuel — a
+        // title like "x\r\nSet-Cookie: evil" must come out with no
+        // control bytes at all, in both inline and attachment modes.
+        let hostile = "report\r\nSet-Cookie: session=evil\r\n\0x";
+        for mime in ["application/pdf", "text/html"] {
+            let (_, disp) = serve_as(hostile, mime);
+            assert!(
+                !disp.chars().any(|c| c.is_control()),
+                "control byte survived in {disp:?}"
+            );
+            // "Set-Cookie:" may survive as inert filename text — without
+            // CR/LF it can never become an actual header line. Exactly
+            // the two structural quotes of filename="..." may exist.
+            assert_eq!(
+                disp.matches('"').count(),
+                2,
+                "extra quote in {disp:?} — filename broke out"
+            );
+        }
+    }
+
+    #[test]
+    fn disposition_is_always_a_valid_http_header_value() {
+        // The route hands this string straight to axum as a header value;
+        // proof-style check across adversarial inputs that the output
+        // stays inside legal header bytes (visible ASCII + space).
+        for title in [
+            "normal",
+            "\r\n\r\n injected",
+            "tab\tbyte",
+            "\u{7f}del\u{1b}esc",
+            "semi;colon\\backslash",
+        ] {
+            for mime in ["application/pdf", "image/svg+xml", "text/html"] {
+                let (ctype, disp) = serve_as(title, mime);
+                for v in [ctype, disp] {
+                    assert!(
+                        v.bytes().all(|b| b == b'\t' || (0x20..0x7f).contains(&b)),
+                        "illegal header byte in {v:?}"
+                    );
+                }
+            }
         }
     }
 
