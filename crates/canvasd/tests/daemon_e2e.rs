@@ -176,6 +176,39 @@ async fn rejects_bad_token() {
 }
 
 #[tokio::test]
+async fn main_socket_closes_a_bursty_control_flood_with_policy_code() {
+    use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+
+    let d = Daemon::start();
+    let (mut ws, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .unwrap();
+    let snapshot = next_ctrl(&mut ws, Duration::from_secs(2))
+        .await
+        .expect("main socket should send its initial snapshot");
+    assert_eq!(
+        snapshot.get("type").and_then(Value::as_str),
+        Some("snapshot")
+    );
+
+    for _ in 0..160 {
+        ws.send(Message::Text("not-json".into())).await.unwrap();
+    }
+
+    let close_code = tokio::time::timeout(Duration::from_secs(2), async {
+        while let Some(Ok(message)) = ws.next().await {
+            if let Message::Close(Some(frame)) = message {
+                return Some(frame.code);
+            }
+        }
+        None
+    })
+    .await
+    .expect("rate-limited socket should close promptly");
+    assert_eq!(close_code, Some(CloseCode::Policy));
+}
+
+#[tokio::test]
 async fn end_to_end_agent_lifecycle() {
     let d = Daemon::start();
     let (mut ws, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
