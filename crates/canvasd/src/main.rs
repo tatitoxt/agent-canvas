@@ -3023,13 +3023,16 @@ fn public_share_rate_limit_rejection(
             .is_some_and(|seen| now.duration_since(seen) < WINDOW)
     });
     if !peers.contains_key(&peer_ip) && peers.len() >= MAX_PUBLIC_SHARE_RATE_LIMIT_PEERS {
-        if let Some(oldest) = peers
-            .iter()
-            .min_by_key(|(_, bucket)| bucket.last_seen.unwrap_or(now))
-            .map(|(ip, _)| *ip)
-        {
-            peers.remove(&oldest);
-        }
+        // Preserve every active window. Under address churn, fail closed for
+        // new peers instead of evicting an active bucket and resetting quota.
+        return Some(
+            (
+                StatusCode::TOO_MANY_REQUESTS,
+                [(header::RETRY_AFTER, WINDOW.as_secs().to_string())],
+                "public share rate limiter is at capacity",
+            )
+                .into_response(),
+        );
     }
     let bucket = peers.entry(peer_ip).or_default();
     bucket.last_seen = Some(now);
@@ -3737,13 +3740,25 @@ mod vault_write_asset_sandbox_tests {
             StatusCode::TOO_MANY_REQUESTS
         );
 
-        // Source-address churn cannot grow the limiter's memory without bound.
+        // Source-address churn cannot grow the limiter's memory without bound
+        // or evict/reset a peer whose window is still active.
         for address in 0..(MAX_PUBLIC_SHARE_RATE_LIMIT_PEERS as u32 + 32) {
             let ip = std::net::IpAddr::V4(std::net::Ipv4Addr::from(address.to_be_bytes()));
             let _ = public_share_rate_limit_rejection(&state, ip);
         }
-        assert!(
-            state.public_share_requests.lock().unwrap().len() <= MAX_PUBLIC_SHARE_RATE_LIMIT_PEERS
+        let peers = state.public_share_requests.lock().unwrap();
+        assert_eq!(peers.len(), MAX_PUBLIC_SHARE_RATE_LIMIT_PEERS);
+        assert!(peers.contains_key(&first));
+        assert!(peers.contains_key(&second));
+        drop(peers);
+        // A fresh address gets a retryable response until active windows age
+        // out, rather than evicting an existing peer's quota.
+        let new_peer = std::net::IpAddr::V4(std::net::Ipv4Addr::new(203, 0, 113, 99));
+        assert_eq!(
+            public_share_rate_limit_rejection(&state, new_peer)
+                .unwrap()
+                .status(),
+            StatusCode::TOO_MANY_REQUESTS
         );
     }
 
