@@ -462,10 +462,10 @@ body,
   outline: 1.5px solid var(--cv-accent) !important;
   outline-offset: 0;
   border-radius: 12px;
-  /* Put the selected node's resize handles above floating canvas rails.
-     A local handle z-index cannot escape the node's React Flow stacking
-     context, so the selected node itself must win hit testing. */
-  z-index: 30 !important;
+  /* Keep selected-node resize handles above canvas rails without discarding
+     the shared card order. A fixed z-index made old selected cards cover
+     newly opened windows. */
+  z-index: max(30, var(--cv-node-stack-order, 0)) !important;
 }
 
 /* Drag pickup — keep the card readable under the pointer while the wrapper

@@ -68,6 +68,48 @@ async function boot(page: import("@playwright/test").Page) {
   return { port, token, vault, repo };
 }
 
+test("opening a panel raises it above a previously selected high-z card", async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem("cv-panelnodes", JSON.stringify({ main: {
+      "panel-settings": { panel: "settings", x: 420, y: 100, w: 420, h: 500 },
+    } }));
+    localStorage.setItem("cv-cardz", JSON.stringify({ "panel-settings": 60 }));
+  });
+  await boot(page);
+  const old = page.locator('.react-flow__node-panel[data-id="panel-settings"]');
+  await expect(old).toBeVisible();
+  await old.click({ position: { x: 70, y: 18 } });
+  await expect(old).toHaveClass(/selected/);
+  await page.getByRole("button", { name: /Inbox/ }).click();
+  const inbox = page.locator('.react-flow__node-panel[data-id="panel-inbox"]');
+  await expect(inbox).toBeVisible();
+  await expect.poll(async () => inbox.evaluate((el) => getComputedStyle(el).zIndex)).not.toBe("30");
+  const addedZ = await inbox.evaluate((el) => Number(getComputedStyle(el).zIndex));
+  const oldZ = await old.evaluate((el) => Number(getComputedStyle(el).zIndex));
+  expect(addedZ).toBeGreaterThan(oldZ);
+  await expect(inbox.getByText("Needs you")).toBeVisible();
+});
+
+test("Rename region focuses its label so Backspace edits text instead of deleting the region", async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem("cv-shapes", JSON.stringify({ main: {
+      "shape-rename-e2e": { id: "shape-rename-e2e", kind: "rect", x: 180, y: 140, w: 420, h: 300, color: "#e8b25a", text: "Keep this region", group: true },
+    } }));
+  });
+  await boot(page);
+  const region = page.locator('.react-flow__node-shape[data-id="shape-rename-e2e"]');
+  await expect(region).toBeVisible();
+  await region.click({ button: "right", position: { x: 100, y: 80 } });
+  await page.getByRole("button", { name: "Rename region" }).click();
+  const label = region.locator("input");
+  await expect(label).toBeFocused();
+  await expect(label).toHaveAttribute("value", "Keep this region");
+  await label.press("Backspace");
+  await expect(region).toBeVisible();
+  await expect(label).toHaveValue("");
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("cv-shapes") ?? "{}").main?.["shape-rename-e2e"]?.text)).toBe("");
+});
+
 test("restoring a minimized maximized panel keeps its hitbox collapsed and restores its prior height", async ({ page }) => {
   await boot(page);
   await page.locator("button[title='Settings']").click();

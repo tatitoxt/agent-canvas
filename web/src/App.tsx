@@ -721,9 +721,13 @@ function Board() {
           }
         : n,
     );
-    return useMock
+    const nodes: Node<BoardNodeData>[] = useMock
       ? [...demoNs, ...shapeNs, ...mdNs, ...webNs, ...live, ...orchNs, ...panelNs, ...termNs]
       : [...wsNodes, ...shapeNs, ...mdNs, ...webNs, ...live, ...orchNs, ...panelNs, ...termNs];
+    return nodes.map((node) => {
+      const style = { ...node.style, "--cv-node-stack-order": node.zIndex ?? 0 } as React.CSSProperties & { [key: `--${string}`]: string | number };
+      return { ...node, style };
+    });
   }, [agents, positions, connected, workspaces, workspaceSizes, approvals, attention, activeBoard, webNodes, webNodeSizes, orchSizes, orchestrators, liveEdges, shapes, mdNodes, mdNodeSizes, panelNodes, termNodes, cardZ, agentSizes, gatherMotion]);
 
   // First-run canvas: connected to the daemon and not a single card on this
@@ -1514,7 +1518,15 @@ function Board() {
           onMouseLeave={() => setShapeMenu(null)}
         >
           {[
-            { icon: "draw", label: "Rename region", fn: () => useBoard.getState().requestFocus(shapeMenu.id) },
+            { icon: "draw", label: "Rename region", fn: () => {
+              const id = shapeMenu.id;
+              useBoard.getState().requestFocus(id);
+              requestAnimationFrame(() => {
+                const input = document.querySelector<HTMLInputElement>(`.react-flow__node-shape[data-id="${CSS.escape(id)}"] input`);
+                input?.focus();
+                input?.select();
+              });
+            } },
             { icon: "x", label: "Dissolve region", fn: () => useBoard.getState().deleteShape(shapeMenu.id) },
           ].map((r) => (
             <button
