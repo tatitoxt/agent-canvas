@@ -935,7 +935,7 @@ export const OrchestratorNode = memo(function OrchestratorNode({
         </button>
       </div>
 
-      <div style={{ padding: "9px 12px 12px", flex: 1, overflowY: "auto", minHeight: 0 }}>
+      <div className="nowheel" style={{ padding: "9px 12px 12px", flex: 1, overflowY: "auto", minHeight: 0 }}>
         {wiring ? (
           <div style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-accent)", marginBottom: 8 }}>
             click agent cards to wire them — done when finished
