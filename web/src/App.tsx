@@ -306,23 +306,24 @@ function Board() {
   const focusNode = useBoard((s) => s.focusNode);
   const focusSelection = useRef<(id: string) => void>(() => {});
   useEffect(() => {
-    if (focusNode) {
-      // Retry a few frames: a just-created panel node may take a tick to
-      // register, and fitView on a missing node falls back to fitting all.
-      let tries = 8;
-      const attempt = () => {
-        const n = getNodes().find((x) => x.id === focusNode.id);
-        if (n) {
-          // Focus activates the canvas window too. A previously selected node
-          // otherwise keeps its elevated hit-test layer over a new panel.
-          focusSelection.current(focusNode.id);
-          fitView({ nodes: [n], padding: 0.25, maxZoom: 1.2, duration: 300 });
-        }
-        else if (--tries > 0) setTimeout(attempt, 40);
-      };
-      const t = setTimeout(attempt, 40);
-      return () => clearTimeout(t);
-    }
+    if (!focusNode) return;
+    // New canvas nodes are normally present by the time this effect runs.
+    // Select immediately so a delayed timer cannot reset React Flow's node
+    // state in the middle of a pointer drag/resize that starts as soon as the
+    // card appears. Retry on animation frames only if the node has not mounted.
+    let tries = 8;
+    let frame = 0;
+    const attempt = () => {
+      const n = getNodes().find((x) => x.id === focusNode.id);
+      if (n) {
+        focusSelection.current(focusNode.id);
+        fitView({ nodes: [n], padding: 0.25, maxZoom: 1.2, duration: 300 });
+      } else if (--tries > 0) {
+        frame = requestAnimationFrame(attempt);
+      }
+    };
+    attempt();
+    return () => cancelAnimationFrame(frame);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusNode, getNodes, fitView]);
   const [delegateFrom, setDelegateFrom] = useState<{ from: string; at: { x: number; y: number } } | null>(null);
@@ -1007,23 +1008,23 @@ function Board() {
     // to be.
     const tracked = activeDrags.current.has(node.id);
     for (const n of dragged) activeDrags.current.delete(n.id);
-    if (!tracked) {
-      setDragGhost(null);
-      return;
-    }
     // Deska-style: dropping a card on a board tab moves it there.
     setDragGhost(null);
     const pt =
       "changedTouches" in event && event.changedTouches.length
         ? event.changedTouches[0]
         : (event as MouseEvent);
-    // The dragged card itself is under the cursor at drop time — walk the
-    // stack past every .react-flow__node until something else is hit.
-    const target = document
-      .elementsFromPoint(pt.clientX, pt.clientY)
-      .filter((el) => !el.closest(".react-flow__node"))
-      .map((el) => el.closest("[data-board-tab]")?.getAttribute("data-board-tab"))
-      .find(Boolean);
+    // Resolve the board tab geometrically instead of relying on the browser's
+    // hit-test stack: selected React Flow nodes can sit above the tab's DOM
+    // layer while a card is being dragged, even though the tab is the intended
+    // drop target. Tabs are small, non-overlapping targets, so rect containment
+    // is deterministic and independent of stacking contexts.
+    const target = Array.from(document.querySelectorAll<HTMLElement>("[data-board-tab]"))
+      .find((tab) => {
+        const r = tab.getBoundingClientRect();
+        return pt.clientX >= r.left && pt.clientX <= r.right && pt.clientY >= r.top && pt.clientY <= r.bottom;
+      })
+      ?.getAttribute("data-board-tab");
     if (target) {
       // A group drop moves every dragged card to the tab — moving only
       // the grabbed one splits the group across boards.
@@ -1048,6 +1049,11 @@ function Board() {
       }
       if (movedAny) return;
     }
+    // A drag the blur rescue already committed must not write back when
+    // React Flow's zombie drag completes on a later mouseup. The board-tab
+    // drop above is handled first because it remains an explicit destination
+    // even if the browser momentarily dropped the active drag bookkeeping.
+    if (!tracked) return;
     // Snap is opt-in (settings → alignment snap, default off): when off
     // the drop lands exactly where the pointer lets go.
     const s0 = useBoard.getState().snapAlign ? snapFor(node) : { dx: 0, dy: 0 };

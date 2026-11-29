@@ -1145,6 +1145,7 @@ test("Add Artifacts to canvas closes Tools and mounts the interactive artifact l
   await expect(card).toBeVisible();
   await expect(card.locator("textarea")).toHaveValue(body);
   await card.click({ position: { x: 80, y: 20 } });
+  await expect(card).toHaveClass(/selected/);
   const grip = card.locator(".react-flow__resize-control.line.right");
   await expect(grip).toBeAttached();
   await expect(grip).toHaveCSS("opacity", "0");
@@ -1166,6 +1167,7 @@ test("Add Artifacts to canvas closes Tools and mounts the interactive artifact l
     return all.main?.[id] ?? null;
   }, shapeId);
   expect(original).not.toBeNull();
+  expect(original!.x + original!.width).toBeLessThanOrEqual(await page.evaluate(() => window.innerWidth - 60));
   const handlePoint = await page.evaluate((id) => {
     const node = document.querySelector(`.react-flow__node-shape[data-id="${id}"]`);
     const zone = node?.querySelector<HTMLElement>(".react-flow__resize-control.line.right");

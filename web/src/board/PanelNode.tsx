@@ -61,6 +61,7 @@ export const PanelNode = memo(function PanelNode({ id, selected }: NodeProps) {
         }
       />
       <div
+        data-panel-drag-handle
         style={{
           display: "flex",
           alignItems: "center",

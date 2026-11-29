@@ -5,6 +5,8 @@ import { edgePoint, obstacleRects, rectsOverlap, segmentHitsRect, type Pt, type 
 
 const CARD_W = 250;
 const CARD_H = 150;
+const BOARD_PIN_W = 380;
+const BOARD_PIN_H = 240;
 
 /** Pick a drop spot (screen px) whose anchor cable crosses nothing. */
 export function cleanPinSpot(anchor: string | undefined): Pt {
@@ -17,12 +19,15 @@ export function cleanPinSpot(anchor: string | undefined): Pt {
   const bounds = {
     left: 76,
     top: 104,
-    right: iw - 184,
-    bottom: ih - 132,
+    // `fitView` can scale the pinned window up to 1.2× after creation.
+    // Reserve room for that scale increase and a visible right-edge resize
+    // gesture, so the invisible handle does not land at the viewport edge.
+    right: iw - 240,
+    bottom: ih - 92,
   };
-  const clampCard = (p: Pt): Pt => ({
-    x: Math.max(bounds.left, Math.min(p.x, bounds.right - CARD_W)),
-    y: Math.max(bounds.top, Math.min(p.y, bounds.bottom - CARD_H)),
+  const clampPin = (p: Pt): Pt => ({
+    x: Math.max(bounds.left, Math.min(p.x, bounds.right - BOARD_PIN_W)),
+    y: Math.max(bounds.top, Math.min(p.y, bounds.bottom - BOARD_PIN_H)),
   });
   const cands: Pt[] = [];
   if (panel) {
@@ -31,7 +36,7 @@ export function cleanPinSpot(anchor: string | undefined): Pt {
     cands.push(
       { x: pr.right + 48, y: pr.top + 12 },
       { x: pr.right + 48, y: pr.top + pr.height / 2 },
-      { x: pr.right + 48, y: pr.bottom - CARD_H - 12 },
+      { x: pr.right + 48, y: pr.bottom - BOARD_PIN_H - 12 },
       { x: pr.left + pr.width / 2, y: pr.bottom + 40 },
     );
   }
@@ -43,14 +48,18 @@ export function cleanPinSpot(anchor: string | undefined): Pt {
     { x: iw * 0.45, y: ih * 0.7 },
     { x: iw * 0.62, y: ih * 0.8 },
   );
-  const safeCands = cands.map(clampCard);
+  const safeCands = cands.map(clampPin);
   if (!panel) return safeCands[4];
   const pr = panel.getBoundingClientRect();
   const panelRect: Rect = { x: pr.left, y: pr.top, w: pr.width, h: pr.height };
   const panelC = { x: panelRect.x + panelRect.w / 2, y: panelRect.y + panelRect.h / 2 };
-  const obstacles = obstacleRects([`[data-panel="${anchor}"]`]);
+  const chromeRects = Array.from(document.querySelectorAll<HTMLElement>("nav.glass"))
+    .map((el) => el.getBoundingClientRect())
+    .filter((r) => r.width > 0 && r.height > 0)
+    .map((r): Rect => ({ x: r.left, y: r.top, w: r.width, h: r.height }));
+  const obstacles = [...obstacleRects([`[data-panel="${anchor}"]`]), ...chromeRects];
   for (const c of safeCands) {
-    const card: Rect = { x: c.x, y: c.y, w: CARD_W, h: CARD_H };
+    const card: Rect = { x: c.x, y: c.y, w: BOARD_PIN_W, h: BOARD_PIN_H };
     // card itself must sit on free canvas — never under/ontop another node
     if (obstacles.some((o) => rectsOverlap(card, o, 6))) continue;
     const a = edgePoint(card, panelC);
@@ -59,7 +68,7 @@ export function cleanPinSpot(anchor: string | undefined): Pt {
   }
   // nothing fully clean: take the first spot where at least the CARD is free
   for (const c of safeCands) {
-    const card: Rect = { x: c.x, y: c.y, w: CARD_W, h: CARD_H };
+    const card: Rect = { x: c.x, y: c.y, w: BOARD_PIN_W, h: BOARD_PIN_H };
     if (!obstacles.some((o) => rectsOverlap(card, o, 6))) return c;
   }
   return safeCands[0];

@@ -185,7 +185,7 @@ test("panels mount as canvas nodes and close again", async ({ page }) => {
 
 test("dragging a panel onto a Spaces tab moves it there and persists", async ({ page }) => {
   await boot(page);
-  const spaces = page.locator("nav.glass").filter({ hasText: "Spaces" });
+  const spaces = page.locator("nav.glass").filter({ has: page.locator("[data-board-tab]") }).first();
   const boardName = `e2e-drop-${Date.now()}`;
   await spaces.locator("button[title='New board']").click();
   const rename = spaces.locator("input[placeholder='+']");
@@ -203,7 +203,7 @@ test("dragging a panel onto a Spaces tab moves it there and persists", async ({ 
   await expect(panel).toBeVisible({ timeout: 8_000 });
   const panelId = await panel.getAttribute("data-id");
   expect(panelId).toBeTruthy();
-  const header = panel.locator(".glass-panel > div").first();
+  const header = panel.locator("[data-panel-drag-handle]");
   const headerBox = await header.boundingBox();
   const targetBox = await destination.boundingBox();
   expect(headerBox).not.toBeNull();
