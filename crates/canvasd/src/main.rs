@@ -57,6 +57,11 @@ struct AppState {
     shares: ShareMap,
     /// A small per-daemon sliding window for authenticated share creation.
     share_requests: Arc<std::sync::Mutex<std::collections::VecDeque<std::time::Instant>>>,
+    /// Bounds authenticated non-GitHub API traffic across endpoints for the
+    /// lifetime of this single-user daemon. Shares and GitHub have own caps.
+    api_requests: Arc<std::sync::Mutex<std::collections::VecDeque<std::time::Instant>>>,
+    /// Bounds slower outbound GitHub CLI/curl proxy requests separately.
+    github_requests: Arc<std::sync::Mutex<std::collections::VecDeque<std::time::Instant>>>,
     /// Bounds concurrent authenticated PTY/control WebSocket clients.
     ws_slots: ControlWsSlots,
     /// Canonicalized roots file operations may touch — the board repo
@@ -2937,27 +2942,54 @@ async fn auth_middleware(
         .map(|v| token_eq(v, &format!("Bearer {}", state.token)))
         .unwrap_or(false);
     if ok {
+        let path = req.uri().path();
+        // Shares and GitHub requests have separate budgets because share
+        // publication decodes bodies and GitHub calls may block on upstream.
+        let limited = if path == "/api/share" {
+            share_rate_limit_rejection(&state)
+        } else if path == "/api/github" || path.starts_with("/api/github/") {
+            github_rate_limit_rejection(&state)
+        } else {
+            api_rate_limit_rejection(&state)
+        };
+        if let Some(response) = limited {
+            return response;
+        }
         next.run(req).await
     } else {
         (StatusCode::UNAUTHORIZED, "invalid session token").into_response()
     }
 }
 
-/// Bound expensive authenticated artifact decoding/publication bursts.
-/// The daemon is a single-user local service, so one process-wide window is
-/// more reliable than trusting client-supplied forwarding headers.
+/// Bound authenticated API request bursts without trusting forwarding
+/// headers: canvasd is a single-user local service and currently has no proxy.
+fn api_rate_limit_rejection(state: &AppState) -> Option<axum::response::Response> {
+    rate_limit_rejection(&state.api_requests, 600, "API request")
+}
+
+fn github_rate_limit_rejection(state: &AppState) -> Option<axum::response::Response> {
+    rate_limit_rejection(&state.github_requests, 120, "GitHub proxy request")
+}
+
 fn share_rate_limit_rejection(state: &AppState) -> Option<axum::response::Response> {
-    const LIMIT: usize = 30;
+    rate_limit_rejection(&state.share_requests, 30, "share creation")
+}
+
+fn rate_limit_rejection(
+    bucket: &std::sync::Mutex<std::collections::VecDeque<std::time::Instant>>,
+    limit: usize,
+    label: &str,
+) -> Option<axum::response::Response> {
     const WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
     let now = std::time::Instant::now();
-    let mut requests = state.share_requests.lock().unwrap();
+    let mut requests = bucket.lock().unwrap();
     while requests
         .front()
         .is_some_and(|at| now.duration_since(*at) >= WINDOW)
     {
         requests.pop_front();
     }
-    if requests.len() >= LIMIT {
+    if requests.len() >= limit {
         let retry_after = requests
             .front()
             .map(|at| {
@@ -2971,7 +3003,7 @@ fn share_rate_limit_rejection(state: &AppState) -> Option<axum::response::Respon
             (
                 StatusCode::TOO_MANY_REQUESTS,
                 [(header::RETRY_AFTER, retry_after.to_string())],
-                "share creation rate limit exceeded",
+                format!("{label} rate limit exceeded"),
             )
                 .into_response(),
         );
@@ -3107,6 +3139,8 @@ async fn main() -> Result<()> {
         pending_inputs: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         shares: Arc::new(std::sync::Mutex::new(canvasd::share::ShareStore::default())),
         share_requests: Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
+        api_requests: Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
+        github_requests: Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
         ws_slots: new_control_ws_slots(),
         allowed_roots: std::sync::Arc::new(std::sync::Mutex::new(allowed_roots)),
     });
@@ -3517,11 +3551,40 @@ mod vault_write_asset_sandbox_tests {
             pending_inputs: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             shares: Arc::new(std::sync::Mutex::new(canvasd::share::ShareStore::default())),
             share_requests: Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
+            api_requests: Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
+            github_requests: Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
             ws_slots: new_control_ws_slots(),
             allowed_roots: Arc::new(std::sync::Mutex::new(vec![
                 std::fs::canonicalize(repo).unwrap()
             ])),
         })
+    }
+
+    #[test]
+    fn authenticated_api_rate_limit_returns_retry_after() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = state_for_repo(tmp.path());
+        for _ in 0..600 {
+            assert!(api_rate_limit_rejection(&state).is_none());
+        }
+        let response = api_rate_limit_rejection(&state).expect("limit should reject request");
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert!(response.headers().contains_key(header::RETRY_AFTER));
+    }
+
+    #[test]
+    fn rate_limit_buckets_are_independent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = state_for_repo(tmp.path());
+        for _ in 0..30 {
+            assert!(share_rate_limit_rejection(&state).is_none());
+        }
+        assert_eq!(
+            share_rate_limit_rejection(&state).unwrap().status(),
+            StatusCode::TOO_MANY_REQUESTS
+        );
+        assert!(rate_limit_rejection(&state.api_requests, 600, "API request").is_none());
+        assert!(github_rate_limit_rejection(&state).is_none());
     }
 
     #[tokio::test]

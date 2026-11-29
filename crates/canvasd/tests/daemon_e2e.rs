@@ -340,6 +340,41 @@ async fn share_creation_is_rate_limited_with_retry_after() {
 }
 
 #[tokio::test]
+async fn authenticated_api_requests_are_rate_limited_after_authentication() {
+    let d = Daemon::start();
+    let auth = format!("Bearer {}", d.token);
+    for attempt in 1..=600 {
+        let res = raw_http(
+            d.port,
+            "GET",
+            "/api/export",
+            &[("Authorization", auth.as_str())],
+            b"",
+        )
+        .await;
+        assert!(res.starts_with("HTTP/1.1 200"), "request {attempt}: {res}");
+    }
+
+    // Unauthorized traffic must not consume the authenticated caller's quota.
+    let rejected = raw_http(d.port, "GET", "/api/export", &[], b"").await;
+    assert!(rejected.starts_with("HTTP/1.1 401"), "got: {rejected}");
+
+    let res = raw_http(
+        d.port,
+        "GET",
+        "/api/export",
+        &[("Authorization", auth.as_str())],
+        b"",
+    )
+    .await;
+    assert!(res.starts_with("HTTP/1.1 429"), "got: {res}");
+    assert!(
+        res.to_ascii_lowercase().contains("retry-after:"),
+        "client needs a retry delay: {res}"
+    );
+}
+
+#[tokio::test]
 async fn end_to_end_agent_lifecycle() {
     let d = Daemon::start();
     let (mut ws, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
