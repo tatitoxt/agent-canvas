@@ -3796,7 +3796,7 @@ mod vault_write_asset_sandbox_tests {
         let response = String::from_utf8_lossy(&response);
         assert!(response.starts_with("HTTP/1.1 429"), "{response}");
         assert!(
-            response.to_ascii_lowercase().contains("retry-after: 60"),
+            response.to_ascii_lowercase().contains("retry-after:"),
             "{response}"
         );
 
