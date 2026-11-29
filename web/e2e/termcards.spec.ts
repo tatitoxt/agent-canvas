@@ -718,6 +718,22 @@ test("global search finds PTY transcript output and opens the matching terminal"
   await expect(page.locator(".terminal-drawer .xterm-rows")).toContainText("global-transcript-search");
 });
 
+test("global search falls back to agent names and explains empty results", async ({ page }) => {
+  await boot(page);
+  await spawnTerm(page);
+  await page.locator(".react-flow__pane").first().click({ position: { x: 10, y: 90 } });
+  await page.keyboard.press("Control+f");
+  const search = page.getByPlaceholder("search agent transcripts…");
+  await expect(search).toBeVisible();
+
+  await search.fill("Terminal");
+  await expect(search.locator("xpath=..").getByRole("button").first()).toBeVisible();
+  await search.fill("no-agent-or-transcript-can-match-this-phrase");
+  await expect(page.getByText("no matches in live transcripts")).toBeVisible();
+  await search.press("Escape");
+  await expect(search).toHaveCount(0);
+});
+
 test("popped-out terminal keeps accepting shell input", async ({ page }) => {
   await boot(page);
   await spawnTerm(page);
