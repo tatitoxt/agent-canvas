@@ -11,6 +11,7 @@ const PANEL_ITEMS = [
   { key: "inbox", icon: "inbox", label: "Inbox", hint: "tasks and agent requests" },
   { key: "sc", icon: "git", label: "Source Control", hint: "branches, changed files and push" },
   { key: "prs", icon: "github", label: "Pull requests", hint: "review and merge requests" },
+  { key: "files", icon: "files", label: "Files", hint: "browse and preview workspace files" },
   { key: "explorer", icon: "explorer", label: "Explorer", hint: "browse repository files and preview code" },
   { key: "vault", icon: "vault", label: "Obsidian", hint: "browse and edit your live vault" },
   { key: "tickets", icon: "ticket", label: "Dex Tickets", hint: "delegations and task outcomes" },

@@ -88,6 +88,8 @@ export type ServerMsg =
   | { type: "vault_file"; path: string; text: string }
   | { type: "vault_peeked"; path: string; text: string }
   | { type: "vault_asset_data"; path: string; mime: string; data: string }
+  | { type: "vault_asset_saved"; request_id: string | null; path: string }
+  | { type: "vault_asset_failed"; request_id: string | null; message: string }
   | { type: "vault_hits"; dir: string; query: string; hits: { path: string; line: number; text: string }[] }
   | { type: "vault_graph"; dir: string; nodes: string[]; edges: [string, string][] }
   | { type: "vault_discovered"; vaults: { name: string; path: string }[] }
@@ -177,6 +179,9 @@ export class CanvasClient {
   private handlers: Handlers;
   private offlineTerminalNoticeShown = false;
   private pendingPtyResizes = new Map<string, { cols: number; rows: number }>();
+  private pendingVaultAssets = new Map<string, { resolve: (path: string) => void; reject: (error: Error) => void; timeout: number }>();
+  private vaultAssetTokens = 7.5 * 1024 * 1024;
+  private vaultAssetTokenAt = performance.now();
 
   constructor(token: string, handlers: Handlers) {
     this.handlers = handlers;
@@ -189,7 +194,23 @@ export class CanvasClient {
     this.ws.binaryType = "arraybuffer";
     this.ws.onmessage = (ev) => {
       if (typeof ev.data === "string") {
-        this.handlers.onControl(JSON.parse(ev.data) as ServerMsg);
+        const msg = JSON.parse(ev.data) as ServerMsg;
+        if (msg.type === "vault_asset_saved" && msg.request_id) {
+          const pending = this.pendingVaultAssets.get(msg.request_id);
+          if (pending) {
+            clearTimeout(pending.timeout);
+            this.pendingVaultAssets.delete(msg.request_id);
+            pending.resolve(msg.path);
+          }
+        } else if (msg.type === "vault_asset_failed" && msg.request_id) {
+          const pending = this.pendingVaultAssets.get(msg.request_id);
+          if (pending) {
+            clearTimeout(pending.timeout);
+            this.pendingVaultAssets.delete(msg.request_id);
+            pending.reject(new Error(msg.message));
+          }
+        }
+        this.handlers.onControl(msg);
       } else {
         const buf = new Uint8Array(ev.data as ArrayBuffer);
         const len = buf[0];
@@ -204,7 +225,14 @@ export class CanvasClient {
       }
       this.pendingPtyResizes.clear();
     };
-    this.ws.onclose = () => this.handlers.onClose?.();
+    this.ws.onclose = () => {
+      for (const [id, pending] of this.pendingVaultAssets) {
+        clearTimeout(pending.timeout);
+        pending.reject(new Error("Connection closed before the attachment was confirmed."));
+        this.pendingVaultAssets.delete(id);
+      }
+      this.handlers.onClose?.();
+    };
   }
 
   private reportTerminalOffline() {
@@ -289,8 +317,41 @@ export class CanvasClient {
     this.send({ cmd: "vault_write", dir, path, text });
   }
 
-  vaultWriteAsset(dir: string, path: string, data: string) {
-    this.send({ cmd: "vault_write_asset", dir, path, data });
+  private async waitForVaultAssetBudget(frameBytes: number) {
+    const burst = 7.5 * 1024 * 1024; // keep headroom under canvasd's 8 MiB control burst
+    const refillPerMs = (2 * 1024 * 1024) / 1000;
+    if (frameBytes > burst) throw new Error("Attachment frame exceeds the browser upload limit.");
+    while (true) {
+      const now = performance.now();
+      this.vaultAssetTokens = Math.min(burst, this.vaultAssetTokens + (now - this.vaultAssetTokenAt) * refillPerMs);
+      this.vaultAssetTokenAt = now;
+      if (this.vaultAssetTokens >= frameBytes) {
+        this.vaultAssetTokens -= frameBytes;
+        return;
+      }
+      await new Promise((resolve) => window.setTimeout(resolve, Math.ceil((frameBytes - this.vaultAssetTokens) / refillPerMs)));
+    }
+  }
+
+  async vaultWriteAsset(dir: string, path: string, data: string): Promise<string> {
+    const requestId = globalThis.crypto?.randomUUID?.() ?? `asset-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const frame = JSON.stringify({ cmd: "vault_write_asset", dir, path, data, request_id: requestId });
+    await this.waitForVaultAssetBudget(new TextEncoder().encode(frame).byteLength);
+    if (this.ws.readyState !== WebSocket.OPEN) throw new Error("Connection closed before the attachment could be sent.");
+    return new Promise<string>((resolve, reject) => {
+      const timeout = window.setTimeout(() => {
+        this.pendingVaultAssets.delete(requestId);
+        reject(new Error("Timed out waiting for the vault to confirm this attachment."));
+      }, 60_000);
+      this.pendingVaultAssets.set(requestId, { resolve, reject, timeout });
+      try {
+        this.ws.send(frame);
+      } catch (error) {
+        clearTimeout(timeout);
+        this.pendingVaultAssets.delete(requestId);
+        reject(error instanceof Error ? error : new Error(String(error)));
+      }
+    });
   }
 
   vaultDelete(dir: string, path: string) {

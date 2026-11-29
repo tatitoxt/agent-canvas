@@ -73,6 +73,30 @@ async function addObsidianPanel(page: import("@playwright/test").Page) {
   await tools.getByRole("button", { name: "Add Obsidian to canvas" }).click();
 }
 
+test("bottom dock shortcuts keep fixed targets, open Files separately, and expose GitHub PRs", async ({ page }) => {
+  await boot(page);
+  const filesButton = page.getByTestId("dock-files");
+  const boundsBefore = await filesButton.boundingBox();
+  expect(boundsBefore).not.toBeNull();
+  await filesButton.hover();
+  await expect(filesButton).toHaveAttribute("title", "Files — browse files in the current workspace");
+  await expect(filesButton.locator(".cv-bottom-dock-label")).toBeHidden();
+  const boundsHover = await filesButton.boundingBox();
+  expect(boundsHover!.width).toBe(boundsBefore!.width);
+  expect(boundsHover!.height).toBe(boundsBefore!.height);
+  await filesButton.click();
+  await expect(page.locator('.react-flow__node-panel > .glass-panel[data-panel="files"]')).toBeVisible();
+  await expect(page.locator('.react-flow__node-panel [data-panel="vault"]')).toHaveCount(0);
+
+  const codeButton = page.getByTestId("dock-code-editor");
+  const codeBounds = await codeButton.boundingBox();
+  await codeButton.hover();
+  const codeHoverBounds = await codeButton.boundingBox();
+  expect(codeHoverBounds!.width).toBe(codeBounds!.width);
+  await page.getByTestId("dock-pull-requests").click();
+  await expect(page.locator('.react-flow__node-panel [data-panel="prs"]').first()).toBeVisible();
+});
+
 test("Paper theme switches the canvas to a readable warm light palette and persists", async ({ page }) => {
   await boot(page);
   await page.locator("button[title='Settings']").click();
@@ -611,6 +635,31 @@ test("Add Obsidian to canvas closes Tools and mounts the live vault explorer", a
   await expect(vaultPanel.getByText("Vault Explorer")).toBeVisible();
   await expect(page.locator(".react-flow__node-panel").first()).toHaveCSS("width", /460px/);
   expect(vault).toContain("canvas-e2e-vault-");
+});
+
+test("vault attachment drops pace large frames and report each saved file", async ({ page }) => {
+  const { vault } = await boot(page);
+  await addObsidianPanel(page);
+  const panel = page.locator(".react-flow__node-panel [data-panel='vault']").first();
+  await expect(panel).toBeVisible();
+  const names = ["e2e-large-attachment-a.bin", "e2e-large-attachment-b.bin"];
+  for (const name of names) rmSync(resolve(vault, name), { force: true });
+
+  await panel.getByTestId("vault-file-dropzone").evaluate((target, fileNames) => {
+    const transfer = new DataTransfer();
+    for (const name of fileNames) {
+      transfer.items.add(new File([new Uint8Array(4 * 1024 * 1024).fill(0x5a)], name, { type: "application/octet-stream" }));
+    }
+    target.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: transfer }));
+  }, names);
+
+  await expect(page.getByText("2 attachments saved", { exact: false })).toBeVisible({ timeout: 20_000 });
+  for (const name of names) {
+    await expect.poll(() => existsSync(resolve(vault, name))).toBe(true);
+    expect(readFileSync(resolve(vault, name)).byteLength).toBe(4 * 1024 * 1024);
+  }
+  await expect(page.getByTestId("daemon-status")).toHaveAttribute("aria-label", "Canvas daemon connected");
+  for (const name of names) rmSync(resolve(vault, name), { force: true });
 });
 
 test("pinned Obsidian note edits and saves back to the real vault", async ({ page }) => {
@@ -1205,12 +1254,12 @@ test("panel chrome minimizes, restores, and closes with accessible controls", as
   await expect(panel).toBeHidden();
 });
 
-test("bottom Files opens the repo explorer while Obsidian stays a separate tool", async ({ page }) => {
+test("bottom Files opens its own workspace browser while Code editor and Obsidian stay separate", async ({ page }) => {
   await boot(page);
   const filesButton = page.locator("button[title='Files — browse files in the current workspace']");
   await expect(filesButton).toBeVisible();
   await filesButton.click();
-  await expect(page.locator(".react-flow__node-panel [data-panel='explorer']").first()).toBeVisible();
+  await expect(page.locator(".react-flow__node-panel [data-panel='files']").first()).toBeVisible();
   await expect(page.locator(".react-flow__node-panel [data-panel='vault']")).toHaveCount(0);
   const toolsButton = page.locator("button[title^='Tools —']");
   await toolsButton.click();
@@ -1222,10 +1271,11 @@ test("bottom Files opens the repo explorer while Obsidian stays a separate tool"
   await expect(dock.getByRole("button", { name: "Add Obsidian to canvas" })).toBeVisible();
   await page.locator("button[title='Code editor — open the workspace file tree and code viewer']").click();
   await expect(page.locator(".react-flow__node-panel [data-panel='explorer']")).toHaveCount(1);
+  await expect(page.locator(".react-flow__node-panel [data-panel='files']")).toHaveCount(1);
   await expect(page.getByLabel("1 open code editor")).toBeVisible();
 });
 
-test("Files first open places Explorer in the visible canvas after a large pan", async ({ page }) => {
+test("Files first open places its window in the visible canvas after a large pan", async ({ page }) => {
   await boot(page);
   const start = { x: 940, y: 460 };
   const isPane = await page.evaluate(({ x, y }) => {
@@ -1239,9 +1289,9 @@ test("Files first open places Explorer in the visible canvas after a large pan",
   await page.mouse.up();
 
   await page.locator("button[title='Files — browse files in the current workspace']").click();
-  const explorer = page.locator(".react-flow__node-panel [data-panel='explorer']").first();
-  await expect(explorer).toBeVisible();
-  const rect = await explorer.boundingBox();
+  const files = page.locator(".react-flow__node-panel [data-panel='files']").first();
+  await expect(files).toBeVisible();
+  const rect = await files.boundingBox();
   expect(rect).not.toBeNull();
   expect(rect!.x).toBeGreaterThanOrEqual(0);
   expect(rect!.x + rect!.width).toBeLessThanOrEqual(1280);
@@ -1254,7 +1304,7 @@ test("Files first open places Explorer in the visible canvas after a large pan",
   await page.mouse.up();
   await page.locator("button[title='Files — browse files in the current workspace']").click();
   await expect.poll(async () => {
-    const focused = await explorer.boundingBox();
+    const focused = await files.boundingBox();
     return focused && focused.x >= 0 && focused.x + focused.width <= 1280
       && focused.y >= 0 && focused.y + focused.height <= 720;
   }).toBe(true);
@@ -1423,7 +1473,7 @@ test("bottom dock titles identify shortcuts without moving adjacent targets", as
   await expect(files).toHaveAttribute("aria-label", "Files");
   await expect(files.locator(".cv-bottom-dock-label")).toBeHidden();
   await files.click();
-  await expect(page.locator(".react-flow__node-panel [data-panel='explorer']").first()).toBeVisible();
+  await expect(page.locator(".react-flow__node-panel [data-panel='files']").first()).toBeVisible();
 
   const editorBox = await editor.boundingBox();
   const terminalBox = await terminal.boundingBox();

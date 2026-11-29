@@ -2164,15 +2164,20 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                 }
             }
         }
-        ClientMsg::VaultWriteAsset { dir, path, data } => {
+        ClientMsg::VaultWriteAsset {
+            dir,
+            path,
+            data,
+            request_id,
+        } => {
             if dir.is_empty() {
-                send_control(ServerMsg::Error {
-                    agent_id: None,
+                send_control(ServerMsg::VaultAssetFailed {
+                    request_id,
                     message: "vault write-asset refused: no vault dir".to_string(),
                 });
             } else if path.is_empty() || path.ends_with('/') {
-                send_control(ServerMsg::Error {
-                    agent_id: None,
+                send_control(ServerMsg::VaultAssetFailed {
+                    request_id,
                     message: format!("vault write-asset refused: {path}"),
                 });
             } else {
@@ -2185,12 +2190,12 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                 let file = vault_sandbox_resolve(state, &dir, &path);
                 let root = vault_sandbox_dir(state, &dir);
                 match (file, root) {
-                    (Err(e), _) => send_control(ServerMsg::Error {
-                        agent_id: None,
+                    (Err(e), _) => send_control(ServerMsg::VaultAssetFailed {
+                        request_id,
                         message: e,
                     }),
-                    (_, Err(e)) => send_control(ServerMsg::Error {
-                        agent_id: None,
+                    (_, Err(e)) => send_control(ServerMsg::VaultAssetFailed {
+                        request_id,
                         message: e,
                     }),
                     (Ok(file), Ok(root)) if file == root => {
@@ -2199,8 +2204,8 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                         // root directory itself; treating that as a file would make
                         // the dedupe parent the vault's PARENT and invent names like
                         // `vault-2` outside the sandbox.
-                        send_control(ServerMsg::Error {
-                            agent_id: None,
+                        send_control(ServerMsg::VaultAssetFailed {
+                            request_id,
                             message: format!("vault write-asset refused: {path}"),
                         });
                     }
@@ -2210,7 +2215,7 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                                 // Never clobber: foo.png → foo-2.png. symlink_metadata
                                 // (not exists()) so a dangling symlink also counts as
                                 // taken — writing through it would escape the vault.
-                                let result = (|| -> Result<(), String> {
+                                let result = (|| -> Result<String, String> {
                                     // Never clobber: foo.png → foo-2.png. Open with
                                     // create_new (O_EXCL) per candidate — atomic, so
                                     // concurrent drops can't race a check-then-write
@@ -2231,7 +2236,7 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                                         .unwrap_or_default();
                                     let parent =
                                         file.parent().map(|p| p.to_path_buf()).unwrap_or_default();
-                                    let mut wrote = false;
+                                    let mut saved_path = None;
                                     for cand in std::iter::once(file.clone()).chain(
                                         (2..100).map(|i| parent.join(format!("{stem}-{i}{ext}"))),
                                     ) {
@@ -2280,7 +2285,12 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                                                     let _ = std::fs::remove_file(&cand); // our empty reservation
                                                     return Err(e.to_string());
                                                 }
-                                                wrote = true;
+                                                saved_path = Some(
+                                                    cand.strip_prefix(&root)
+                                                        .unwrap_or(&cand)
+                                                        .to_string_lossy()
+                                                        .replace('\\', "/"),
+                                                );
                                                 break;
                                             }
                                             Err(e)
@@ -2292,25 +2302,26 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                                             Err(e) => return Err(e.to_string()),
                                         }
                                     }
-                                    if !wrote {
-                                        return Err(format!("no free name for {path}"));
-                                    }
-                                    Ok(())
+                                    saved_path.ok_or_else(|| format!("no free name for {path}"))
                                 })();
                                 match result {
-                                    Ok(()) => {
+                                    Ok(saved_path) => {
                                         let mut entries = vault_list_entries(&root);
                                         entries.truncate(2000);
                                         send_control(ServerMsg::VaultListing { dir, entries });
+                                        send_control(ServerMsg::VaultAssetSaved {
+                                            request_id,
+                                            path: saved_path,
+                                        });
                                     }
-                                    Err(e) => send_control(ServerMsg::Error {
-                                        agent_id: None,
+                                    Err(e) => send_control(ServerMsg::VaultAssetFailed {
+                                        request_id,
                                         message: format!("vault write-asset failed: {e}"),
                                     }),
                                 }
                             }
-                            _ => send_control(ServerMsg::Error {
-                                agent_id: None,
+                            _ => send_control(ServerMsg::VaultAssetFailed {
+                                request_id,
                                 message: format!("vault write-asset refused: {path}"),
                             }),
                         }
@@ -3487,6 +3498,7 @@ mod vault_write_asset_sandbox_tests {
             .iter()
             .filter_map(|m| match m {
                 ServerMsg::Error { message, .. } => Some(message.as_str()),
+                ServerMsg::VaultAssetFailed { message, .. } => Some(message.as_str()),
                 _ => None,
             })
             .collect()

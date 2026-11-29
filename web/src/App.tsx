@@ -353,14 +353,14 @@ function Board() {
   }, [nav, screenToFlowPosition]);
   const openFiles = useCallback(() => {
     const board = useBoard.getState();
-    const id = "panel-explorer";
+    const id = "panel-files";
     if (board.panelNodes[board.activeBoard]?.[id]) {
       board.requestFocus(id);
     } else {
-      const def = PANEL_DEFS.explorer;
+      const def = PANEL_DEFS.files;
       const x = Math.max(16, (window.innerWidth - def.w) / 2);
       const y = Math.max(96, Math.min(160, window.innerHeight * 0.18));
-      board.openPanelNode("explorer", screenToFlowPosition({ x, y }), { w: def.w, h: def.h });
+      board.openPanelNode("files", screenToFlowPosition({ x, y }), { w: def.w, h: def.h });
     }
     // Files is an open/focus action, never the rail's close-on-second-click toggle.
   }, [screenToFlowPosition]);

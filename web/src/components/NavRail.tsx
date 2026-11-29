@@ -313,6 +313,7 @@ export const NavRail = memo(function NavRail({ active, onSelect }: { active: str
   const railRef = useRef<HTMLDivElement>(null);
   const tools: { icon?: string; img?: string; label: string; hint: string; onClick: () => void; key?: string; color?: string; fact?: string; badgeN?: number }[] = [
     { icon: "git", label: "Source Control", hint: `worktrees, push an agent's branch${gitAgents.length ? ` — ${gitAgents.length} live` : ""}`, onClick: () => onSelect("sc"), key: "sc", badgeN: gitAgents.length },
+    { icon: "files", label: "Files", hint: "browse and preview workspace files", onClick: () => onSelect("files"), key: "files" },
     { img: "/obsidian.svg", label: "Obsidian", hint: "your real vault — 'obsidian <note>' in Dex writes to it", onClick: () => onSelect("vault"), key: "vault", color: "#8B5CF6" },
     ...(repoUrl ? [
       { icon: "github", label: "Pull requests", hint: "live list from the repo's GitHub", onClick: () => onSelect("prs"), key: "prs", fact: ghCounts.prs != null ? `${ghCounts.prs} open` : undefined },
@@ -662,6 +663,7 @@ export const BottomDock = memo(function BottomDock({ active, onSelect, onOpenFil
             className="cv-dock-shortcut"
             title="Files — browse files in the current workspace"
             aria-label="Files"
+            data-testid="dock-files"
             onClick={onOpenFiles}
             style={{ ...btn(false), borderRadius: 999 }}
           >
@@ -672,6 +674,7 @@ export const BottomDock = memo(function BottomDock({ active, onSelect, onOpenFil
             className="cv-dock-shortcut"
             title="Terminal — spawn a plain shell"
             aria-label="Terminal"
+            data-testid="dock-terminal"
             onClick={() => useBoard.getState().spawn("Terminal", "bash")}
             style={{ ...btn(false), borderRadius: 999 }}
           >
@@ -683,6 +686,7 @@ export const BottomDock = memo(function BottomDock({ active, onSelect, onOpenFil
             className="cv-dock-shortcut"
             title="Code editor — open the workspace file tree and code viewer"
             aria-label="Code editor"
+            data-testid="dock-code-editor"
             onClick={() => onSelect("explorer")}
             style={{ ...btn(active === "explorer"), borderRadius: 999 }}
           >
@@ -694,6 +698,7 @@ export const BottomDock = memo(function BottomDock({ active, onSelect, onOpenFil
             className="cv-dock-shortcut"
             title="Pull requests — review the connected GitHub repository"
             aria-label="Pull requests"
+            data-testid="dock-pull-requests"
             onClick={() => onSelect("prs")}
             style={{ ...btn(active === "prs"), borderRadius: 999 }}
           >

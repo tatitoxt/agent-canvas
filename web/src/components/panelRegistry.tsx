@@ -61,6 +61,7 @@ const HistoryPanel = lazyPanel(async () => ({ default: (await import("./HistoryP
 const SourceControlPanel = lazyPanel(async () => ({ default: (await import("./SourceControlPanel")).SourceControlPanel }));
 const DevTicketsPanel = lazyPanel(async () => ({ default: (await import("./DevTicketsPanel")).DevTicketsPanel }));
 const RepoExplorerPanel = lazyPanel(async () => ({ default: (await import("./RepoExplorerPanel")).RepoExplorerPanel }));
+const FilesPanel = lazyPanel(async () => ({ default: (await import("./FilesPanel")).FilesPanel }));
 
 function InboxNode() {
   const ctx = usePanelActions();
@@ -99,4 +100,5 @@ export const PANEL_DEFS: Record<string, PanelDef> = {
   sc: { ...PANEL_META.sc, render: () => <SourceControlPanel /> },
   tickets: { ...PANEL_META.tickets, render: () => <DevTicketsPanel /> },
   explorer: { ...PANEL_META.explorer, render: () => <RepoExplorerPanel /> },
+  files: { ...PANEL_META.files, render: () => <FilesPanel /> },
 };

@@ -154,6 +154,8 @@ pub enum ClientMsg {
         dir: String,
         path: String,
         data: String,
+        #[serde(default)]
+        request_id: Option<String>,
     },
     /// Delete a markdown file from the vault (root-scoped, .md only).
     VaultDelete {
@@ -627,6 +629,16 @@ pub enum ServerMsg {
         path: String,
         mime: String,
         data: String,
+    },
+    /// Correlated acknowledgement for a completed binary attachment write.
+    VaultAssetSaved {
+        request_id: Option<String>,
+        path: String,
+    },
+    /// Correlated failure for a rejected binary attachment write.
+    VaultAssetFailed {
+        request_id: Option<String>,
+        message: String,
     },
     /// Vault search hits (VaultSearch answer).
     VaultHits {

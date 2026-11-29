@@ -992,6 +992,7 @@ export function VaultPanel() {
         </div>
       )}
       <div
+        data-testid="vault-file-dropzone"
         onDragOver={(e) => {
           if (e.dataTransfer.types.includes("Files")) {
             e.preventDefault();
@@ -1011,21 +1012,37 @@ export function VaultPanel() {
           // Capture the destination now — reading it inside the FileReader
           // callback would follow a vault switch mid-read.
           const dropDir = useBoard.getState().vaultDir;
-          for (const f of files) {
-            // ws mode caps a message at 8 MiB → 5 MiB file ≈ 6.7 MiB base64.
-            // The desktop shell has no socket: it takes the full 8 MiB.
-            const cap = isTauri() ? 8 : 5;
-            if (f.size > cap * 1024 * 1024) {
-              notify(`skipped ${f.name} — over the ${cap} MB vault limit`);
-              continue;
+          void (async () => {
+            const saved: string[] = [];
+            const failed: string[] = [];
+            for (const f of files) {
+              // Browser control frames carry base64, so cap the decoded file
+              // at 5 MiB; the encoded JSON frame then stays below 8 MiB.
+              const cap = isTauri() ? 8 : 5;
+              if (f.size > cap * 1024 * 1024) {
+                failed.push(`${f.name} (over ${cap} MB)`);
+                continue;
+              }
+              try {
+                const dataUrl = await new Promise<string>((resolve, reject) => {
+                  const reader = new FileReader();
+                  reader.onerror = () => reject(reader.error ?? new Error("Could not read file."));
+                  reader.onload = () => resolve(String(reader.result ?? ""));
+                  reader.readAsDataURL(f);
+                });
+                const base64 = dataUrl.split(",")[1] ?? "";
+                if (!base64) throw new Error("File data was empty.");
+                saved.push(await vaultWriteAsset(f.name, base64, dropDir));
+              } catch (error) {
+                const reason = error instanceof Error ? error.message : String(error);
+                failed.push(`${f.name} (${reason})`);
+              }
             }
-            const rd = new FileReader();
-            rd.onload = () => {
-              const b64 = String(rd.result ?? "").split(",")[1] ?? "";
-              if (b64) vaultWriteAsset(f.name, b64, dropDir);
-            };
-            rd.readAsDataURL(f);
-          }
+            const parts = [];
+            if (saved.length) parts.push(`${saved.length} attachment${saved.length === 1 ? "" : "s"} saved`);
+            if (failed.length) parts.push(`failed: ${failed.join(", ")}`);
+            if (parts.length) notify(parts.join(" · "));
+          })();
         }}
         style={{ flex: 1, overflowY: "auto", outline: dropOn ? "1.5px dashed var(--cv-accent)" : "none", outlineOffset: -4, borderRadius: 8 }}
       >

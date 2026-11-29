@@ -1228,7 +1228,7 @@ mod tests {
         let (id, out_rx, exit_rx) = spawn_cat(&mgr, &repo);
         // Let `cat` exec and block on stdin before we freeze it.
         std::thread::sleep(Duration::from_millis(500));
-        assert_eq!(mgr.suspend_many(&[id.clone()]), 1);
+        assert_eq!(mgr.suspend_many(std::slice::from_ref(&id)), 1);
 
         // 256 KiB is far beyond the kernel PTY input buffer (~4-64 KiB), so
         // a direct write_all would stall until the child drains — and the
@@ -1271,7 +1271,7 @@ mod tests {
             // MUST still return — before the fix it waited on the same
             // agents-map lock.
             let t = Instant::now();
-            let n = mgr.resume_many(&[id.clone()]);
+            let n = mgr.resume_many(std::slice::from_ref(&id));
             assert_eq!(n, 1);
             assert!(
                 t.elapsed() < Duration::from_secs(2),

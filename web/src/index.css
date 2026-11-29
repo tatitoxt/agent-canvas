@@ -885,6 +885,12 @@ button.cv-card-close:hover,
   transform: none !important;
   transition: background var(--cv-motion-fast) var(--cv-ease-out), color var(--cv-motion-fast) var(--cv-ease-out) !important;
 }
+.cv-bottom-dock-actions > button.cv-dock-shortcut .cv-bottom-dock-label {
+  display: none !important;
+  inline-size: 0 !important;
+  opacity: 0 !important;
+  animation: none !important;
+}
 .cv-bottom-dock-actions > button.cv-dock-shortcut:hover,
 .cv-bottom-dock-actions > button.cv-dock-shortcut:focus-visible {
   z-index: 2;
