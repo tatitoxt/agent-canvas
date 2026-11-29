@@ -31,7 +31,7 @@ async function forgetAllAgents() {
   let ws;
   try {
     ws = new WebSocket(`ws://127.0.0.1:${port}/ws?token=${token}`);
-    const agents = await new Promise((res) => {
+    const snapshot = await new Promise((res) => {
       const timer = setTimeout(() => res(null), 5_000);
       ws.onmessage = (ev) => {
         if (typeof ev.data !== "string") return;
@@ -39,15 +39,14 @@ async function forgetAllAgents() {
           const msg = JSON.parse(ev.data);
           if (msg.type === "snapshot") {
             clearTimeout(timer);
-            res(msg.agents ?? []);
+            res({ agents: msg.agents ?? [], boards: msg.boards ?? [], workspaces: msg.workspaces ?? [] });
           }
         } catch { /* partial frame */ }
       };
       ws.onerror = () => { clearTimeout(timer); res(null); };
     });
-    if (!agents || agents.length === 0) return;
     const pending = new Set();
-    for (const a of agents) {
+    for (const a of snapshot?.agents ?? []) {
       if (ws.readyState === WebSocket.OPEN) {
         pending.add(a.agent_id);
         ws.send(JSON.stringify({ cmd: "confirm_destructive", agent_id: a.agent_id, action: "forget" }));
@@ -72,6 +71,62 @@ async function forgetAllAgents() {
       };
       if (pending.size === 0) { clearTimeout(timer); res(); }
     });
+
+    // Workspace records also live in the shared daemon database. Forgetting
+    // their agents first makes ordinary test-created workspaces deletable.
+    const workspaces = snapshot?.workspaces ?? [];
+    if (workspaces.length > 0 && ws.readyState === WebSocket.OPEN) {
+      const pendingWorkspaces = new Set(workspaces.map((workspace) => workspace.workspace_id));
+      await new Promise((res) => {
+        const timer = setTimeout(res, 3_000);
+        ws.onmessage = (ev) => {
+          if (typeof ev.data !== "string") return;
+          try {
+            const msg = JSON.parse(ev.data);
+            if (msg.type === "workspace_deleted" && pendingWorkspaces.delete(msg.workspace_id)) {
+              if (pendingWorkspaces.size === 0) { clearTimeout(timer); res(); }
+            } else if (msg.type === "error" && pendingWorkspaces.size > 0) {
+              pendingWorkspaces.clear();
+              clearTimeout(timer);
+              res();
+            }
+          } catch { /* partial frame */ }
+        };
+        for (const workspaceId of pendingWorkspaces) {
+          ws.send(JSON.stringify({ cmd: "delete_workspace", workspace_id: workspaceId }));
+        }
+      });
+    }
+
+    // Boards are shared by the suite's one daemon. Tests create temporary
+    // Spaces, so remove empty ones after agents are forgotten; otherwise
+    // tabs accumulate and make later canvas navigation/layout stateful.
+    const boards = (snapshot?.boards ?? []).filter((board) => board.board_id !== "main");
+    if (boards.length > 0 && ws.readyState === WebSocket.OPEN) {
+      const pendingBoards = new Set(boards.map((board) => board.board_id));
+      await new Promise((res) => {
+        const timer = setTimeout(res, 3_000);
+        ws.onmessage = (ev) => {
+          if (typeof ev.data !== "string") return;
+          try {
+            const msg = JSON.parse(ev.data);
+            if (msg.type === "board_deleted" && pendingBoards.delete(msg.board_id)) {
+              if (pendingBoards.size === 0) { clearTimeout(timer); res(); }
+            } else if (msg.type === "error" && pendingBoards.size > 0) {
+              // A board that still owns a workspace is intentionally kept;
+              // the daemon rejects its deletion and the next suite run starts
+              // with a fresh temporary database.
+              pendingBoards.clear();
+              clearTimeout(timer);
+              res();
+            }
+          } catch { /* partial frame */ }
+        };
+        for (const boardId of pendingBoards) {
+          ws.send(JSON.stringify({ cmd: "delete_board", board_id: boardId }));
+        }
+      });
+    }
   } catch { /* cleanup never fails a test */ } finally {
     try { ws?.close(); } catch { /* gone */ }
   }

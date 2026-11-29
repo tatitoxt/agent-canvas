@@ -2050,17 +2050,22 @@ test("panel card drags to a new position", async ({ page }) => {
   const node = page.locator(".react-flow__node-panel").first();
   await expect(node).toBeVisible({ timeout: 8_000 });
   const before = await node.boundingBox();
-  // Start from the center of the title bar, below the invisible resize strip.
-  const box = before!;
-  await page.mouse.move(box.x + box.width / 2, box.y + 20);
+  // Drag from the actual titlebar target, clear of the invisible resize strip
+  // and the panel chrome buttons. Deriving the point from the handle avoids
+  // assuming the panel's screen-space titlebar height at every zoom level.
+  const handle = await node.locator("[data-panel-drag-handle]").boundingBox();
+  expect(handle).not.toBeNull();
+  const start = { x: handle!.x + Math.min(80, handle!.width / 2), y: handle!.y + handle!.height / 2 };
+  await page.mouse.move(start.x, start.y);
   await page.mouse.down();
   await page.mouse.move(box.x + box.width / 2 + 14, box.y + 22, { steps: 2 });
   await expect(node.locator(":scope > .glass-panel")).toHaveCSS("animation-name", "cv-card-grab");
-  await page.mouse.move(box.x + box.width / 2 + 140, box.y + 100, { steps: 12 });
+  await page.mouse.move(start.x + 140, start.y + 40, { steps: 14 });
   await page.mouse.up();
-  await page.waitForTimeout(600);
-  const after = await node.boundingBox();
-  expect(Math.abs(after!.x - before!.x)).toBeGreaterThan(40);
+  await expect.poll(async () => {
+    const after = await node.boundingBox();
+    return Math.abs(after!.x - before!.x);
+  }).toBeGreaterThan(40);
 });
 
 test("alignment snap aligns card edges only when enabled and survives reload", async ({ page }) => {
