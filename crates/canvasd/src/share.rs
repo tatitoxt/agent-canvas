@@ -74,11 +74,60 @@ pub fn normalize_mime(mime: &str) -> String {
 /// a trailing dot for titles already ending in `.pdf`; this is the
 /// intended form of the same logic.)
 pub fn content_disposition(title: &str) -> String {
+    content_disposition_mode(title, "inline")
+}
+
+fn content_disposition_mode(title: &str, mode: &str) -> String {
     let name = title.replace('"', "");
     if name.ends_with(".pdf") {
-        format!("inline; filename=\"{name}\"")
+        format!("{mode}; filename=\"{name}\"")
     } else {
-        format!("inline; filename=\"{name}.pdf\"")
+        format!("{mode}; filename=\"{name}.pdf\"")
+    }
+}
+
+/// Mime types a browser renders without executing attacker-controlled
+/// active content. Everything else — `text/html`, `image/svg+xml`,
+/// `*xml*` types browsers can be coerced into running, unknown types —
+/// must become a download, because a share link is opened by phones and
+/// other machines on the LAN: a page executing on the daemon's origin
+/// can drive the whole board (spawn agents = arbitrary commands on the
+/// host) with a token lifted out of any agent PTY, and the viewer's
+/// browser becomes a pivot into their own network. PDF readers, static
+/// images and plain text carry no such capability.
+pub fn inline_safe(mime: &str) -> bool {
+    let base = mime
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    matches!(
+        base.as_str(),
+        "application/pdf"
+            | "image/png"
+            | "image/jpeg"
+            | "image/gif"
+            | "image/webp"
+            | "image/avif"
+            | "image/bmp"
+            | "image/x-icon"
+            | "text/plain"
+    )
+}
+
+/// How the bytes must be served: `(content_type, content_disposition)`.
+/// Safe types render inline with their own mime; anything else degrades
+/// to an octet-stream attachment — the viewer can still download exactly
+/// what was shared, it just never executes in the daemon's origin.
+pub fn serve_as(title: &str, mime: &str) -> (String, String) {
+    if inline_safe(mime) {
+        (mime.to_string(), content_disposition(title))
+    } else {
+        (
+            "application/octet-stream".to_string(),
+            content_disposition_mode(title, "attachment"),
+        )
     }
 }
 
@@ -137,5 +186,49 @@ mod tests {
             content_disposition("evil\"name"),
             "inline; filename=\"evilname.pdf\""
         );
+    }
+
+    #[test]
+    fn active_content_never_serves_inline() {
+        for evil in [
+            "text/html",
+            "text/html; charset=utf-8",
+            "image/svg+xml",
+            "application/xhtml+xml",
+            "text/xml",
+            "application/xml",
+            "TEXT/HTML",
+        ] {
+            let (ctype, disp) = serve_as("evil", evil);
+            assert_eq!(ctype, "application/octet-stream", "{evil}");
+            assert!(disp.starts_with("attachment;"), "{evil}: {disp}");
+        }
+    }
+
+    #[test]
+    fn passive_types_keep_inline_preview_with_own_mime() {
+        for (mime, disp_prefix) in [
+            ("application/pdf", "inline;"),
+            ("image/png", "inline;"),
+            ("image/jpeg", "inline;"),
+            ("image/gif", "inline;"),
+            ("image/webp", "inline;"),
+            ("text/plain", "inline;"),
+            ("application/pdf; charset=binary", "inline;"),
+        ] {
+            let (ctype, disp) = serve_as("report", mime);
+            assert_eq!(ctype, mime, "{mime}");
+            assert!(disp.starts_with(disp_prefix), "{mime}: {disp}");
+        }
+    }
+
+    #[test]
+    fn attachment_filename_survives_the_downgrade() {
+        // The save dialog still proposes a sensible filename when the
+        // active share degrades to a download.
+        let (_, disp) = serve_as("digest", "text/html");
+        assert_eq!(disp, "attachment; filename=\"digest.pdf\"");
+        let (_, disp_pdf) = serve_as("digest.pdf", "image/svg+xml");
+        assert_eq!(disp_pdf, "attachment; filename=\"digest.pdf\"");
     }
 }
