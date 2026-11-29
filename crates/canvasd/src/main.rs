@@ -38,6 +38,7 @@ type AgentId = String;
 type ShareMap = Arc<std::sync::Mutex<canvasd::share::ShareStore>>;
 
 const PUBLIC_SHARE_REQUESTS_PER_MINUTE: usize = 30;
+const WS_AUTH_FAILURES_PER_MINUTE: usize = 20;
 const MAX_PUBLIC_SHARE_RATE_LIMIT_PEERS: usize = 1024;
 
 #[derive(Default)]
@@ -72,6 +73,8 @@ struct AppState {
     /// Per-peer bound on unauthenticated capability reads (up to 8 MiB each).
     /// The peer map is capped so source-IP churn cannot grow memory forever.
     public_share_requests: PublicShareRateLimiter,
+    /// Bounds failed WebSocket token attempts independently per peer.
+    ws_auth_failures: PublicShareRateLimiter,
     /// Bounds authenticated non-GitHub API traffic across endpoints for the
     /// lifetime of this single-user daemon. Shares and GitHub have own caps.
     api_requests: Arc<std::sync::Mutex<std::collections::VecDeque<std::time::Instant>>>,
@@ -1013,9 +1016,13 @@ fn spawn_agent(
 async fn ws_handler(
     ws: WebSocketUpgrade,
     Query(q): Query<WsQuery>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     State(state): State<Arc<AppState>>,
 ) -> impl IntoResponse {
     if !token_eq(&q.token, &state.token) {
+        if let Some(response) = failed_ws_auth_rate_limit_rejection(&state, peer.ip()) {
+            return response;
+        }
         return (StatusCode::UNAUTHORIZED, "invalid session token").into_response();
     }
     let permit = match try_control_ws_slot(&state.ws_slots, ControlIdentity::Operator) {
@@ -3011,10 +3018,38 @@ fn public_share_rate_limit_rejection(
     state: &AppState,
     peer_ip: std::net::IpAddr,
 ) -> Option<axum::response::Response> {
+    peer_rate_limit_rejection(
+        &state.public_share_requests,
+        peer_ip,
+        PUBLIC_SHARE_REQUESTS_PER_MINUTE,
+        "public share download",
+        "public share rate limiter is at capacity",
+    )
+}
+
+fn failed_ws_auth_rate_limit_rejection(
+    state: &AppState,
+    peer_ip: std::net::IpAddr,
+) -> Option<axum::response::Response> {
+    peer_rate_limit_rejection(
+        &state.ws_auth_failures,
+        peer_ip,
+        WS_AUTH_FAILURES_PER_MINUTE,
+        "WebSocket authentication",
+        "WebSocket authentication rate limiter is at capacity",
+    )
+}
+
+fn peer_rate_limit_rejection(
+    limiter: &PublicShareRateLimiter,
+    peer_ip: std::net::IpAddr,
+    limit: usize,
+    label: &str,
+    capacity_message: &str,
+) -> Option<axum::response::Response> {
     const WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
     let now = std::time::Instant::now();
-    let mut peers = state
-        .public_share_requests
+    let mut peers = limiter
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     peers.retain(|_, bucket| {
@@ -3029,19 +3064,14 @@ fn public_share_rate_limit_rejection(
             (
                 StatusCode::TOO_MANY_REQUESTS,
                 [(header::RETRY_AFTER, WINDOW.as_secs().to_string())],
-                "public share rate limiter is at capacity",
+                capacity_message,
             )
                 .into_response(),
         );
     }
     let bucket = peers.entry(peer_ip).or_default();
     bucket.last_seen = Some(now);
-    rate_limit_queue_rejection(
-        &mut bucket.requests,
-        now,
-        PUBLIC_SHARE_REQUESTS_PER_MINUTE,
-        "public share download",
-    )
+    rate_limit_queue_rejection(&mut bucket.requests, now, limit, label)
 }
 
 fn rate_limit_rejection(
@@ -3222,6 +3252,7 @@ async fn main() -> Result<()> {
         shares: Arc::new(std::sync::Mutex::new(canvasd::share::ShareStore::default())),
         share_requests: Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
         public_share_requests: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+        ws_auth_failures: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         api_requests: Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
         github_requests: Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
         ws_slots: new_control_ws_slots(),
@@ -3641,6 +3672,7 @@ mod vault_write_asset_sandbox_tests {
             public_share_requests: Arc::new(
                 std::sync::Mutex::new(std::collections::HashMap::new()),
             ),
+            ws_auth_failures: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             api_requests: Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
             github_requests: Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
             ws_slots: new_control_ws_slots(),
@@ -3776,7 +3808,11 @@ mod vault_write_asset_sandbox_tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
+            let _ = axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await;
         });
 
         let error = tokio_tungstenite::connect_async(format!("ws://{address}/ws?token=test"))
@@ -3788,6 +3824,64 @@ mod vault_write_asset_sandbox_tests {
         };
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(response.headers()[header::RETRY_AFTER], "1");
+
+        server.abort();
+        let _ = server.await;
+    }
+
+    #[tokio::test]
+    async fn invalid_websocket_tokens_are_rate_limited_before_upgrade() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let state = state_for_repo(&repo);
+        let app = Router::new()
+            .route("/ws", get(ws_handler))
+            .with_state(state.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await;
+        });
+
+        for _ in 0..WS_AUTH_FAILURES_PER_MINUTE {
+            let error =
+                tokio_tungstenite::connect_async(format!("ws://{address}/ws?token=invalid"))
+                    .await
+                    .expect_err("an invalid token must be rejected before WebSocket upgrade");
+            let response = match error {
+                tokio_tungstenite::tungstenite::Error::Http(response) => response,
+                other => panic!("expected HTTP rejection, got {other}"),
+            };
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        }
+
+        let error = tokio_tungstenite::connect_async(format!("ws://{address}/ws?token=invalid"))
+            .await
+            .expect_err("the next invalid handshake must be rate limited");
+        let response = match error {
+            tokio_tungstenite::tungstenite::Error::Http(response) => response,
+            other => panic!("expected HTTP rejection, got {other}"),
+        };
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert!(response.headers().contains_key(header::RETRY_AFTER));
+
+        let first_peer = std::net::IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 10));
+        let second_peer = std::net::IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 11));
+        for _ in 0..WS_AUTH_FAILURES_PER_MINUTE {
+            assert!(failed_ws_auth_rate_limit_rejection(&state, first_peer).is_none());
+        }
+        assert_eq!(
+            failed_ws_auth_rate_limit_rejection(&state, first_peer)
+                .unwrap()
+                .status(),
+            StatusCode::TOO_MANY_REQUESTS
+        );
+        assert!(failed_ws_auth_rate_limit_rejection(&state, second_peer).is_none());
 
         server.abort();
         let _ = server.await;
