@@ -75,5 +75,8 @@ export function downloadPdf(title: string, md: string) {
   a.href = URL.createObjectURL(blob);
   a.download = `${title.replace(/[^\w-]+/g, "-").slice(0, 60) || "doc"}.pdf`;
   a.click();
-  URL.revokeObjectURL(a.href);
+  // Browser download dispatch happens asynchronously; same-task revocation
+  // races that handoff, especially in WebKit.
+  const objectUrl = a.href;
+  window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1_000);
 }

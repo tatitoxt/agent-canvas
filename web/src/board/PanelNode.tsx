@@ -41,7 +41,7 @@ export const PanelNode = memo(function PanelNode({ id, selected }: NodeProps) {
       }}
       style={{
         width: "100%",
-        height: "100%",
+        height: n.collapsed ? 34 : "100%",
         borderRadius: 12,
         display: "flex",
         flexDirection: "column",
@@ -50,7 +50,7 @@ export const PanelNode = memo(function PanelNode({ id, selected }: NodeProps) {
       }}
     >
       <NodeResizer
-        isVisible={selected}
+        isVisible={selected && !n.collapsed}
         minWidth={def.minW ?? 240}
         minHeight={def.minH ?? 180}
         handleClassName="cv-node-resize-handle"
