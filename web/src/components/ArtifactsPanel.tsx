@@ -296,7 +296,14 @@ export function ArtifactsPanel() {
           <button
             className="cv-mini-btn"
             style={{ padding: "3px 11px", color: "var(--cv-ink)" }}
-            title="Create an artifact"
+            disabled={!canvasId || !draftScope || hydratedScope !== draftScope}
+            title={
+              !canvasId
+                ? "Waiting for the canvas database identity"
+                : hydratedScope !== draftScope
+                  ? "Loading this board's artifact draft"
+                  : "Create an artifact"
+            }
             onClick={() => setCreating((c) => !c)}
           >
             + new

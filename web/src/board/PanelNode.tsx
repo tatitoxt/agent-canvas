@@ -66,21 +66,15 @@ export const PanelNode = memo(function PanelNode({ id, selected }: NodeProps) {
           display: "flex",
           alignItems: "center",
           gap: 7,
-          padding: "6px 8px 6px 11px",
+          height: 34,
+          minHeight: 34,
+          boxSizing: "border-box",
+          padding: "0 8px 0 11px",
           borderBottom: "1px solid var(--cv-glass-edge)",
           flexShrink: 0,
           cursor: "grab",
         }}
         onDoubleClick={() => useBoard.getState().collapsePanelNode(id)}
-        onPointerDown={(e) => {
-          const target = e.target as HTMLElement;
-          // The invisible top-edge resize strip overlaps the first few pixels
-          // of the title bar. Let the titlebar win hit testing so the visible
-          // window affordance remains draggable on a narrow/high-zoom card.
-          if (target.closest("button, a, input, select, textarea, .cv-node-resize-line, .cv-node-resize-handle")) {
-            e.stopPropagation();
-          }
-        }}
       >
         {def.img ? (
           <img src={def.img} alt="" width={14} height={14} style={{ display: "block" }} />

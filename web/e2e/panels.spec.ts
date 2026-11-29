@@ -2050,9 +2050,9 @@ test("panel card drags to a new position", async ({ page }) => {
   const node = page.locator(".react-flow__node-panel").first();
   await expect(node).toBeVisible({ timeout: 8_000 });
   const before = await node.boundingBox();
-  // Drag by the panel header/chrome area (top strip of the card).
+  // Start from the center of the title bar, below the invisible resize strip.
   const box = before!;
-  await page.mouse.move(box.x + box.width / 2, box.y + 12);
+  await page.mouse.move(box.x + box.width / 2, box.y + 20);
   await page.mouse.down();
   await page.mouse.move(box.x + box.width / 2 + 14, box.y + 22, { steps: 2 });
   await expect(node.locator(":scope > .glass-panel")).toHaveCSS("animation-name", "cv-card-grab");
