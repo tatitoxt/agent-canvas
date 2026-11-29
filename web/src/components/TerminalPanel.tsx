@@ -197,26 +197,30 @@ export const TerminalPanel = memo(function TerminalPanel({ agentId, name, index 
       };
       setSize(nextSize);
     };
-    const cleanup = () => {
+    const finish = (commit: boolean) => {
       if (resizeRef.current === resize) resizeRef.current = null;
       window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", cleanup);
-      window.removeEventListener("pointercancel", cleanup);
-      window.removeEventListener("blur", cleanup);
+      window.removeEventListener("pointerup", onPointerUp);
+      window.removeEventListener("pointercancel", cancel);
+      window.removeEventListener("blur", cancel);
       window.removeEventListener("keydown", onKeyDown, true);
-      try { localStorage.setItem(TERMINAL_SIZE_KEY, JSON.stringify(nextSize)); } catch { /* noop */ }
+      const finalSize = commit ? nextSize : { width: resize.width, height: resize.height };
+      setSize(finalSize);
+      try { localStorage.setItem(TERMINAL_SIZE_KEY, JSON.stringify(finalSize)); } catch { /* noop */ }
     };
+    const onPointerUp = () => finish(true);
+    const cancel = () => finish(false);
     const onKeyDown = (ev: KeyboardEvent) => {
       if (ev.key !== "Escape") return;
       ev.preventDefault();
       ev.stopPropagation();
-      cleanup();
+      cancel();
     };
-    resize.cleanup = cleanup;
+    resize.cleanup = cancel;
     window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", cleanup);
-    window.addEventListener("pointercancel", cleanup);
-    window.addEventListener("blur", cleanup);
+    window.addEventListener("pointerup", onPointerUp);
+    window.addEventListener("pointercancel", cancel);
+    window.addEventListener("blur", cancel);
     window.addEventListener("keydown", onKeyDown, true);
   };
 

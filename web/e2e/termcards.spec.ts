@@ -1065,7 +1065,11 @@ test("terminal drawer resize cleans up when pointer interaction is cancelled", a
   await page.mouse.move(grip!.x + 72, grip!.y + 52);
   await page.evaluate(() => window.dispatchEvent(new PointerEvent("pointercancel", { bubbles: true })));
   const cancelled = await panel.boundingBox();
-  expect(cancelled!.width).toBeGreaterThan(initial!.width + 30);
+  expect(cancelled!.width).toBeCloseTo(initial!.width, 0);
+  expect(cancelled!.height).toBeCloseTo(initial!.height, 0);
+  const savedSize = await page.evaluate(() => JSON.parse(localStorage.getItem("cv-terminal-drawer-size") ?? "null"));
+  expect(savedSize.width).toBeCloseTo(initial!.width, 0);
+  expect(savedSize.height).toBeCloseTo(initial!.height, 0);
 
   // Once cancelled, subsequent pointer motion must not keep resizing the drawer.
   await page.mouse.move(grip!.x + 170, grip!.y + 140);
@@ -1090,8 +1094,15 @@ test("Escape cancels drawer resize even while xterm keeps focus", async ({ page 
   await page.mouse.move(grip!.x + 2, grip!.y + 2);
   await page.mouse.down();
   await page.mouse.move(grip!.x + 72, grip!.y + 52);
+  const preview = await panel.boundingBox();
+  expect(preview!.width).toBeGreaterThan(initial!.width + 30);
   await page.keyboard.press("Escape");
   const cancelled = await panel.boundingBox();
+  expect(cancelled!.width).toBeCloseTo(initial!.width, 0);
+  expect(cancelled!.height).toBeCloseTo(initial!.height, 0);
+  const savedSize = await page.evaluate(() => JSON.parse(localStorage.getItem("cv-terminal-drawer-size") ?? "null"));
+  expect(savedSize.width).toBeCloseTo(initial!.width, 0);
+  expect(savedSize.height).toBeCloseTo(initial!.height, 0);
   await page.mouse.move(grip!.x + 170, grip!.y + 140);
   await page.mouse.up();
   await expect.poll(async () => (await panel.boundingBox())?.width ?? 0).toBeCloseTo(cancelled!.width, 0);
