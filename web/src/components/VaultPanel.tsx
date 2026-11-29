@@ -597,13 +597,24 @@ export function VaultPanel() {
     return () => clearTimeout(t);
   }, [filter, vaultDir, vaultSearch]);
   const [view, setView] = useState<"reading" | "source" | "split" | "graph">("reading");
+  const [renaming, setRenaming] = useState(false);
+  const [renName, setRenName] = useState("");
+  const renameCommit = useRef(false);
   // Keep the reading pane in sync with edits made in Obsidian itself. Pause
   // polling while Source/Split is active so an in-progress draft stays local.
   useEffect(() => {
-    if (!vaultFile || view !== "reading") return;
-    const timer = window.setInterval(() => vaultRead(vaultFile.path), 1800);
+    // Keep the title input mounted while the user renames/moves a note. A
+    // background read replaces vaultFile on every poll and can otherwise
+    // interrupt the focused draft before Enter/blur commits it.
+    if (!vaultFile || view !== "reading" || renaming) return;
+    const timer = window.setInterval(() => {
+      // Vault panels share the selected-file store. Any other panel instance
+      // can otherwise refresh that file while this instance has a rename
+      // input mounted, detaching the focused draft during typing.
+      if (!document.querySelector("[data-vault-rename-input]")) vaultRead(vaultFile.path);
+    }, 1800);
     return () => window.clearInterval(timer);
-  }, [view, vaultFile?.path, vaultRead]);
+  }, [view, vaultFile?.path, vaultRead, renaming]);
   const [splitDraft, setSplitDraft] = useState<{ path: string; text: string } | null>(null);
   // A re-read that disagrees with the cached draft means the file changed
   // outside the editor (or a save roundtrip landed) — the draft is no
@@ -626,9 +637,6 @@ export function VaultPanel() {
   const [armedDel, setArmedDel] = useState<string | null>(null);
   const [ctxMenu, setCtxMenu] = useState<{ path: string; x: number; y: number } | null>(null);
   const [dropOn, setDropOn] = useState(false);
-  const [renaming, setRenaming] = useState(false);
-  const [renName, setRenName] = useState("");
-  const renameCommit = useRef(false);
   const [graphScope, setGraphScope] = useState<"local" | "vault">("local");
   const [outlineOpen, setOutlineOpen] = useState(false);
   const [backlinksOpen, setBacklinksOpen] = useState(false);
@@ -1210,6 +1218,7 @@ export function VaultPanel() {
             {renaming ? (
               <input
                 autoFocus
+                data-vault-rename-input
                 value={renName}
                 onChange={(e) => setRenName(e.target.value)}
                 onKeyDown={(e) => {

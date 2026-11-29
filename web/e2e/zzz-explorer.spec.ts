@@ -60,7 +60,12 @@ test("Add Explorer to canvas mounts a live repository file browser", async ({ pa
   await expect(code.getByText("1", { exact: true })).toBeVisible();
   await explorerNode.getByRole("button", { name: "Edit README.md" }).click();
   const editor = explorerNode.getByRole("textbox", { name: "Edit contents of README.md" });
+  await expect(explorerNode.getByRole("status", { name: "Line 1, column 1; Markdown" })).toBeVisible();
+  await editor.focus();
+  await editor.press("Tab");
+  await expect(editor).toHaveValue("  # e2e scratch repo\n");
   await editor.fill("# Edited in Canvas\n\nSaved to the repository.\n");
+  await expect(explorerNode.getByRole("status", { name: "Line 4, column 1; Markdown" })).toBeVisible();
   await explorerNode.getByRole("button", { name: "Save" }).click();
   await expect(explorerNode.getByLabel("Contents of README.md")).toContainText("Saved to the repository.");
   await expect.poll(() => readFileSync(resolve(repo, "README.md"), "utf8"), { timeout: 5_000 }).toContain("Saved to the repository.");
@@ -80,7 +85,7 @@ test("Add Explorer to canvas mounts a live repository file browser", async ({ pa
   await editor.fill("# A stale local draft\n");
   writeFileSync(resolve(repo, "README.md"), "# Edited outside Canvas\n");
   await explorerNode.getByRole("button", { name: "Save" }).click();
-  await expect(explorerNode.getByRole("status")).toHaveText("CONFLICT");
+  await expect(explorerNode.getByText("CONFLICT", { exact: true })).toBeVisible();
   await expect(explorerNode.getByText("This file changed on disk. Reload it before saving your draft.")).toBeVisible();
   await explorerNode.getByRole("button", { name: "Reload" }).click();
   await expect(explorerNode.getByLabel("Contents of README.md")).toContainText("Edited outside Canvas");

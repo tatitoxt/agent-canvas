@@ -839,6 +839,9 @@ test("Obsidian creates, opens, renames, and trashes a note from Files", async ({
   await title.click({ timeout: 2_000 });
   const rename = reader.locator("input").first();
   await expect(rename).toBeVisible();
+  // Wait beyond the VaultPanel refresh cadence so a background poll cannot
+  // detach the rename draft while the user is typing.
+  await page.waitForTimeout(2_100);
   await rename.fill(`${noteName}-renamed`);
   // The board can re-render the secondary reader while the rename is being
   // committed. `fill()` leaves this input focused, so press Enter through
