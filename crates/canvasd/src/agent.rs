@@ -1399,29 +1399,35 @@ mod tests {
 
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         let mut received = Vec::new();
-        let mut saw_marker = false;
-        loop {
+        let mut process_exited = false;
+        while std::time::Instant::now() < deadline {
             let Some((output_id, bytes)) = out_rx.blocking_recv() else {
                 break;
             };
             assert_eq!(output_id, id);
             received.extend_from_slice(&bytes);
-            if received
-                .windows(marker.len())
-                .any(|window| window == marker)
-            {
-                saw_marker = true;
-                break;
+            match exit_rx.try_recv() {
+                Ok(output_id) => {
+                    assert_eq!(output_id, id);
+                    process_exited = true;
+                }
+                Err(mpsc::error::TryRecvError::Disconnected) => break,
+                Err(mpsc::error::TryRecvError::Empty) => {}
             }
-            if std::time::Instant::now() >= deadline {
+            if process_exited && out_rx.is_empty() {
                 break;
             }
         }
         assert!(
-            saw_marker,
+            received
+                .windows(marker.len())
+                .any(|window| window == marker),
             "the final output marker must survive bounded-queue backpressure"
         );
-        assert_eq!(exit_rx.blocking_recv().as_deref(), Some(id.as_str()));
+        assert!(
+            process_exited,
+            "producer must exit after emitting the marker"
+        );
         assert!(
             out_rx.max_capacity() <= PTY_OUTPUT_QUEUE_CAPACITY,
             "the queue capacity must remain bounded"
