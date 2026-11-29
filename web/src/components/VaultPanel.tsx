@@ -428,6 +428,9 @@ function SourceEditor({ path, text, onDraft }: { path: string; text: string; onD
     setDraft(text);
     setSaved(text);
     onDraft?.(text);
+    // Suggestions carry offsets into the discarded draft — accepting one
+    // now would splice a link into the wrong position of the vault copy.
+    setSuggest(null);
     setConflict(false);
   };
 
