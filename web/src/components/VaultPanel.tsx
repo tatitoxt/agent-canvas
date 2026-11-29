@@ -736,6 +736,7 @@ export function VaultPanel() {
   const [dropOn, setDropOn] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [renName, setRenName] = useState("");
+  const renNameRef = useRef("");
   const renameCommit = useRef(false);
   const [graphScope, setGraphScope] = useState<"local" | "vault">("local");
   const [outlineOpen, setOutlineOpen] = useState(false);
@@ -832,7 +833,10 @@ export function VaultPanel() {
   const commitRename = () => {
     if (renameCommit.current) return;
     renameCommit.current = true;
-    const rawName = renName.trim().replace(/\.md$/i, "");
+    // A blur may commit while React is still reconciling the controlled input
+    // update. Keep the latest keystrokes in a ref so the blur handler cannot
+    // commit the previous render's title under load.
+    const rawName = renNameRef.current.trim().replace(/\.md$/i, "");
     const name = rawName.replace(/[\\:*?"<>|]/g, "-");
     // Sanitization is for an explicit rename only. Merely focusing and
     // blurring an untouched title (which may contain valid platform-specific
@@ -1298,7 +1302,10 @@ export function VaultPanel() {
               <input
                 autoFocus
                 value={renName}
-                onChange={(e) => setRenName(e.target.value)}
+                onChange={(e) => {
+                  renNameRef.current = e.target.value;
+                  setRenName(e.target.value);
+                }}
                 onKeyDown={(e) => {
                   if (e.key === "Escape") { renameCommit.current = true; setRenaming(false); }
                   if (e.key === "Enter") { e.preventDefault(); commitRename(); }
@@ -1309,7 +1316,13 @@ export function VaultPanel() {
             ) : (
               <span
                 title="click to rename / move (use folder/name)"
-                onClick={() => { renameCommit.current = false; setRenName(vaultFile.path.replace(/\.md$/, "")); setRenaming(true); }}
+                onClick={() => {
+                  const currentName = vaultFile.path.replace(/\.md$/, "");
+                  renameCommit.current = false;
+                  renNameRef.current = currentName;
+                  setRenName(currentName);
+                  setRenaming(true);
+                }}
                 style={{ flex: "1 1 120px", minWidth: 96, fontSize: "var(--cv-text-xxs)", fontWeight: 500, color: "var(--cv-ink-faint)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", cursor: "text" }}
               >
                 {vaultFile.path.replace(/\.md$/, "").split("/").join(" › ")}

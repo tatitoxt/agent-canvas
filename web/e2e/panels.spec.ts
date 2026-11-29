@@ -911,11 +911,9 @@ test("Obsidian creates, opens, renames, and trashes a note from Files", async ({
   const rename = reader.locator("input").first();
   await expect(rename).toBeVisible();
   await rename.fill(`${noteName}-renamed`);
-  await expect(rename).toBeFocused();
-  // The board can re-render the secondary reader while the rename is being
-  // committed. `fill()` leaves this input focused, so press Enter through
-  // the page key path and wait on the protocol effect instead of resolving
-  // the input locator again during the commit render.
+  // A blur can commit and unmount the editor during a board rerender. Enter
+  // through the page path, then verify the actual daemon command and file
+  // effect instead of asserting transient focus on that editor.
   await page.keyboard.press("Enter");
   await expect.poll(() => sentFrames.some((frame) => frame.includes('"cmd":"vault_rename"')), { timeout: 3_000 }).toBe(true);
 
@@ -1093,17 +1091,22 @@ test("Add Artifacts to canvas closes Tools and mounts the interactive artifact l
     const all = JSON.parse(localStorage.getItem("cv-shapes") ?? "{}");
     return all.main?.[id] ?? null;
   }, shapeId);
-  const handle = await grip.boundingBox();
   expect(original).not.toBeNull();
-  expect(handle).not.toBeNull();
-  const handleIsHitTarget = await page.evaluate(({ x, y }) => {
+  const handlePoint = await page.evaluate((id) => {
+    const node = document.querySelector(`.react-flow__node-shape[data-id="${id}"]`);
+    const zone = node?.querySelector<HTMLElement>(".react-flow__resize-control.line.right");
+    if (!zone) return null;
+    const rect = zone.getBoundingClientRect();
+    const x = rect.x + rect.width / 2;
+    const y = rect.y + rect.height / 2;
     const target = document.elementFromPoint(x, y);
-    return !!target?.closest(".react-flow__resize-control.line.right");
-  }, { x: handle!.x + handle!.width / 2, y: handle!.y + handle!.height / 2 });
-  expect(handleIsHitTarget, "the invisible right-edge resize zone must receive the pointer").toBe(true);
-  await page.mouse.move(handle!.x + handle!.width / 2, handle!.y + handle!.height / 2);
+    return { x, y, isHitTarget: !!target?.closest(".react-flow__resize-control.line.right"), target: target?.className ?? "none" };
+  }, shapeId);
+  expect(handlePoint, "the invisible right-edge resize zone should exist").not.toBeNull();
+  expect(handlePoint!.isHitTarget, `resize target received ${handlePoint!.target}`).toBe(true);
+  await page.mouse.move(handlePoint!.x, handlePoint!.y);
   await page.mouse.down();
-  await page.mouse.move(handle!.x + handle!.width / 2 + 50, handle!.y + handle!.height / 2, { steps: 6 });
+  await page.mouse.move(handlePoint!.x + 50, handlePoint!.y, { steps: 6 });
   await page.mouse.up();
   const afterRightShape = await page.evaluate((id) => {
     const all = JSON.parse(localStorage.getItem("cv-shapes") ?? "{}");

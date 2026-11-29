@@ -99,17 +99,27 @@ test("terminal window can be dragged on canvas and persists after reload", async
   await expect(header).toBeVisible();
   const termBox = await term.boundingBox();
   expect(termBox).toBeTruthy();
+  const readStoredPosition = () => page.evaluate((id) => {
+    const all = JSON.parse(localStorage.getItem("cv-termnodes") ?? "{}");
+    return all.main?.[`term-${id}`] as { x: number; y: number } | undefined;
+  }, agentId!);
+  const beforeStored = await readStoredPosition();
+  expect(beforeStored).toBeDefined();
   const headerBox = await header.boundingBox();
   expect(headerBox).toBeTruthy();
   const exposed = await page.evaluate((box) => {
     for (let y = box.y + 1; y < box.y + box.height - 1; y += 2) {
       for (let x = box.x + 1; x < box.x + box.width - 1; x += 4) {
-        if (document.elementFromPoint(x, y)?.closest(".cv-term-drag-handle")) return { x, y };
+        const target = document.elementFromPoint(x, y);
+        if (
+          target?.closest(".cv-term-drag-handle") &&
+          !target.closest("button, input, select, .nodrag")
+        ) return { x, y };
       }
     }
     return null;
   }, headerBox!);
-  expect(exposed, "terminal header should have an exposed draggable point").not.toBeNull();
+  expect(exposed, "terminal header should have an exposed, draggable point").not.toBeNull();
   const startX = exposed!.x;
   const startY = exposed!.y;
   const before = termBox!.x;
@@ -117,17 +127,22 @@ test("terminal window can be dragged on canvas and persists after reload", async
   await page.mouse.move(startX, startY);
   await page.mouse.down();
   await page.mouse.move(startX + deltaX, startY + 60, { steps: 5 });
-  await expect(term).toHaveClass(/dragging/);
   await page.mouse.up();
-  await expect.poll(async () => (await term.boundingBox())?.x ?? before).toBeGreaterThan(before + 30);
-
-  const stored = await page.evaluate((id) => {
-    const all = JSON.parse(localStorage.getItem("cv-termnodes") ?? "{}");
-    return all.main?.[`term-${id}`];
-  }, agentId!);
+  const currentX = () => term.boundingBox().then((box) => box?.x ?? before);
+  if (deltaX > 0) await expect.poll(currentX).toBeGreaterThan(before + 30);
+  else await expect.poll(currentX).toBeLessThan(before - 30);
+  await expect.poll(async () => {
+    const stored = await readStoredPosition();
+    return stored && Math.hypot(stored.x - beforeStored!.x, stored.y - beforeStored!.y);
+  }).toBeGreaterThan(20);
+  const stored = await readStoredPosition();
   expect(stored).toBeDefined();
+  const movedTransform = await term.evaluate((node) => getComputedStyle(node).transform);
   await page.reload();
-  await expect(page.locator(`.react-flow__node-term[data-id='term-${agentId}']`)).toBeVisible({ timeout: 8_000 });
+  const restored = page.locator(`.react-flow__node-term[data-id='term-${agentId}']`);
+  await expect(restored).toBeVisible({ timeout: 8_000 });
+  await expect.poll(() => restored.evaluate((node) => getComputedStyle(node).transform)).toBe(movedTransform);
+  await expect.poll(readStoredPosition).toEqual(stored);
 });
 
 test("double-click pops the terminal out in-place as a canvas card", async ({ page }) => {
