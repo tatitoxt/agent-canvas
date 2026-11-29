@@ -533,6 +533,7 @@ fn agent_may_receive(orchestrator: &Orchestrator, agent_id: &str, msg: &ServerMs
         ServerMsg::Spawned {
             agent_id: child, ..
         } => agent_owns_delegated_agent(orchestrator, agent_id, child),
+        ServerMsg::ArtifactCreated { artifact } => artifact.agent_id.as_deref() == Some(agent_id),
         ServerMsg::Status {
             agent_id: target, ..
         }
@@ -1083,7 +1084,7 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
                             allow_unpersisted_parent: false,
                         })
                         .map(|_| ()),
-                    None,
+                    Some(caller.clone()),
                 )
             } else {
                 report(
@@ -1118,6 +1119,10 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
                     "delegate parent does not match the authenticated agent",
                 );
             } else {
+                let error_target = match identity {
+                    ControlIdentity::Operator => None,
+                    ControlIdentity::Agent(caller) => Some(caller.clone()),
+                };
                 report(
                     orchestrator,
                     orchestrator
@@ -1135,7 +1140,7 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
                             allow_unpersisted_parent: matches!(identity, ControlIdentity::Operator),
                         })
                         .map(|_| ()),
-                    None,
+                    error_target,
                 )
             }
         }
@@ -1175,7 +1180,7 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
                     .ok()
                     .flatten()
                     .unwrap_or_else(|| "main".to_string());
-                if board_id.as_deref().unwrap_or("main") != own_board {
+                if board_id.as_deref().is_some_and(|board| board != own_board) {
                     orchestrator.emit_error(
                         Some(caller.clone()),
                         "agent token may only create artifacts on its own board",
@@ -1187,7 +1192,7 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
                     orchestrator
                         .artifact_create(board_id, agent_id, kind, title, path, text)
                         .map(|_| ()),
-                    None,
+                    Some(caller.clone()),
                 )
             } else {
                 report(
@@ -1718,6 +1723,31 @@ mod tests {
                 board_id: Some("main".to_string()),
                 fallback_from: None,
                 worktree: None,
+            }
+        ));
+        let artifact = |agent_id: &str| protocol::SnapshotArtifact {
+            artifact_id: "art-1".to_string(),
+            board_id: "main".to_string(),
+            agent_id: Some(agent_id.to_string()),
+            agent_name: None,
+            kind: "report".to_string(),
+            title: "report".to_string(),
+            path: None,
+            text: None,
+            created_at: String::new(),
+        };
+        assert!(agent_may_receive(
+            &orchestrator,
+            "agent-self",
+            &ServerMsg::ArtifactCreated {
+                artifact: artifact("agent-self")
+            }
+        ));
+        assert!(!agent_may_receive(
+            &orchestrator,
+            "agent-self",
+            &ServerMsg::ArtifactCreated {
+                artifact: artifact("agent-other")
             }
         ));
         assert!(agent_may_receive(

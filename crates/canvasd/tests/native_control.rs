@@ -187,6 +187,81 @@ async fn canvasctl_roundtrips_snapshot_artifact_spawn_delegate_and_result() {
         .iter()
         .any(|a| a.0 == parent));
 
+    // Agent artifacts default to the authenticated agent's board, and the
+    // scoped socket must return the ArtifactCreated acknowledgment to canvasctl.
+    server
+        .orchestrator
+        .store
+        .board_created("review", "Review")
+        .unwrap();
+    assert!(server
+        .orchestrator
+        .store
+        .node_moved_to_board(&parent, "review")
+        .unwrap());
+    let parent_token = server.auth.issue_agent_token(&parent);
+    let scoped_artifact = server
+        .ctl_with_token(
+            &[
+                "artifact",
+                "--kind",
+                "report",
+                "--title",
+                "agent scoped artifact",
+                "--text",
+                "created on Review",
+            ],
+            Some(&parent),
+            &parent_token,
+        )
+        .await;
+    assert!(
+        scoped_artifact.status.success(),
+        "agent artifact failed: {}",
+        String::from_utf8_lossy(&scoped_artifact.stderr)
+    );
+    assert!(server
+        .orchestrator
+        .store
+        .artifacts_snapshot()
+        .unwrap()
+        .iter()
+        .any(|row| row.1 == "review" && row.2.as_deref() == Some(parent.as_str())));
+
+    // Validation errors from agent-authenticated spawn/delegate must reach the
+    // caller instead of being filtered and turning into a client timeout.
+    let invalid_spawn = server
+        .ctl_with_token(
+            &[
+                "spawn", "--name", "invalid", "--cmd", "env", "--cwd", "/tmp",
+            ],
+            Some(&parent),
+            &parent_token,
+        )
+        .await;
+    assert!(!invalid_spawn.status.success());
+    assert!(!String::from_utf8_lossy(&invalid_spawn.stderr).contains("timeout waiting"));
+
+    let invalid_delegate = server
+        .ctl_with_token(
+            &[
+                "delegate",
+                "--name",
+                "invalid",
+                "--cli",
+                "env",
+                "--task",
+                "invalid cwd check",
+                "--cwd",
+                "/tmp",
+            ],
+            Some(&parent),
+            &parent_token,
+        )
+        .await;
+    assert!(!invalid_delegate.status.success());
+    assert!(!String::from_utf8_lossy(&invalid_delegate.stderr).contains("timeout waiting"));
+
     // Delegate from inside that parent identity. The delegation edge and the
     // child spawn both traverse the control protocol.
     let delegated = server
@@ -226,7 +301,6 @@ async fn canvasctl_roundtrips_snapshot_artifact_spawn_delegate_and_result() {
     // A credential issued for the parent can delegate as that parent, but
     // cannot claim a different CANVAS_AGENT_ID. The negative command must fail
     // before any child is spawned.
-    let parent_token = server.auth.issue_agent_token(&parent);
     let scoped = server
         .ctl_with_token(
             &[
