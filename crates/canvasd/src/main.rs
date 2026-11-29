@@ -7,7 +7,7 @@ use anyhow::Result;
 use axum::{
     extract::{
         ws::{Message, WebSocket},
-        Query, State, WebSocketUpgrade,
+        ConnectInfo, Query, State, WebSocketUpgrade,
     },
     http::{header, StatusCode},
     response::IntoResponse,
@@ -37,6 +37,18 @@ type AgentId = String;
 /// Published artifacts: share id → (title, mime, bytes).
 type ShareMap = Arc<std::sync::Mutex<canvasd::share::ShareStore>>;
 
+const PUBLIC_SHARE_REQUESTS_PER_MINUTE: usize = 30;
+const MAX_PUBLIC_SHARE_RATE_LIMIT_PEERS: usize = 1024;
+
+#[derive(Default)]
+struct PeerRateBucket {
+    requests: std::collections::VecDeque<std::time::Instant>,
+    last_seen: Option<std::time::Instant>,
+}
+
+type PublicShareRateLimiter =
+    Arc<std::sync::Mutex<std::collections::HashMap<std::net::IpAddr, PeerRateBucket>>>;
+
 #[derive(Clone)]
 struct AppState {
     token: String,
@@ -57,9 +69,9 @@ struct AppState {
     shares: ShareMap,
     /// A small per-daemon sliding window for authenticated share creation.
     share_requests: Arc<std::sync::Mutex<std::collections::VecDeque<std::time::Instant>>>,
-    /// Bound unauthenticated reads of public capability links, which may
-    /// return an artifact as large as 8 MiB.
-    public_share_requests: Arc<std::sync::Mutex<std::collections::VecDeque<std::time::Instant>>>,
+    /// Per-peer bound on unauthenticated capability reads (up to 8 MiB each).
+    /// The peer map is capped so source-IP churn cannot grow memory forever.
+    public_share_requests: PublicShareRateLimiter,
     /// Bounds authenticated non-GitHub API traffic across endpoints for the
     /// lifetime of this single-user daemon. Shares and GitHub have own caps.
     api_requests: Arc<std::sync::Mutex<std::collections::VecDeque<std::time::Instant>>>,
@@ -451,6 +463,7 @@ async fn export_state(State(state): State<Arc<AppState>>) -> impl IntoResponse {
 async fn share_get(
     State(state): State<Arc<AppState>>,
     axum::extract::Path(id): axum::extract::Path<String>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
 ) -> axum::response::Response {
     if !state.shares.lock().unwrap().contains(&id) {
         return (
@@ -459,7 +472,7 @@ async fn share_get(
         )
             .into_response();
     }
-    if let Some(response) = public_share_rate_limit_rejection(&state) {
+    if let Some(response) = public_share_rate_limit_rejection(&state, peer.ip()) {
         return response;
     }
     let doc = state.shares.lock().unwrap().get(&id);
@@ -2993,8 +3006,38 @@ fn share_rate_limit_rejection(state: &AppState) -> Option<axum::response::Respon
     rate_limit_rejection(&state.share_requests, 30, "share creation")
 }
 
-fn public_share_rate_limit_rejection(state: &AppState) -> Option<axum::response::Response> {
-    rate_limit_rejection(&state.public_share_requests, 30, "public share download")
+fn public_share_rate_limit_rejection(
+    state: &AppState,
+    peer_ip: std::net::IpAddr,
+) -> Option<axum::response::Response> {
+    const WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
+    let now = std::time::Instant::now();
+    let mut peers = state
+        .public_share_requests
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    peers.retain(|_, bucket| {
+        bucket
+            .last_seen
+            .is_some_and(|seen| now.duration_since(seen) < WINDOW)
+    });
+    if !peers.contains_key(&peer_ip) && peers.len() >= MAX_PUBLIC_SHARE_RATE_LIMIT_PEERS {
+        if let Some(oldest) = peers
+            .iter()
+            .min_by_key(|(_, bucket)| bucket.last_seen.unwrap_or(now))
+            .map(|(ip, _)| *ip)
+        {
+            peers.remove(&oldest);
+        }
+    }
+    let bucket = peers.entry(peer_ip).or_default();
+    bucket.last_seen = Some(now);
+    rate_limit_queue_rejection(
+        &mut bucket.requests,
+        now,
+        PUBLIC_SHARE_REQUESTS_PER_MINUTE,
+        "public share download",
+    )
 }
 
 fn rate_limit_rejection(
@@ -3002,13 +3045,22 @@ fn rate_limit_rejection(
     limit: usize,
     label: &str,
 ) -> Option<axum::response::Response> {
-    const WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
     let now = std::time::Instant::now();
     // A poisoned quota bucket must not turn every later request into a panic.
     // Keep the limiter available using the last consistent queue state.
     let mut requests = bucket
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    rate_limit_queue_rejection(&mut requests, now, limit, label)
+}
+
+fn rate_limit_queue_rejection(
+    requests: &mut std::collections::VecDeque<std::time::Instant>,
+    now: std::time::Instant,
+    limit: usize,
+    label: &str,
+) -> Option<axum::response::Response> {
+    const WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
     while requests
         .front()
         .is_some_and(|at| now.duration_since(*at) >= WINDOW)
@@ -3165,7 +3217,7 @@ async fn main() -> Result<()> {
         pending_inputs: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         shares: Arc::new(std::sync::Mutex::new(canvasd::share::ShareStore::default())),
         share_requests: Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
-        public_share_requests: Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
+        public_share_requests: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         api_requests: Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
         github_requests: Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
         ws_slots: new_control_ws_slots(),
@@ -3447,7 +3499,11 @@ async fn main() -> Result<()> {
     info!(%addr, "canvasd listening");
     println!("CANVASD_TOKEN={token}");
 
-    axum::serve(listener, app).await?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .await?;
     Ok(())
 }
 
@@ -3578,9 +3634,9 @@ mod vault_write_asset_sandbox_tests {
             pending_inputs: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             shares: Arc::new(std::sync::Mutex::new(canvasd::share::ShareStore::default())),
             share_requests: Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
-            public_share_requests: Arc::new(std::sync::Mutex::new(
-                std::collections::VecDeque::new(),
-            )),
+            public_share_requests: Arc::new(
+                std::sync::Mutex::new(std::collections::HashMap::new()),
+            ),
             api_requests: Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
             github_requests: Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
             ws_slots: new_control_ws_slots(),
@@ -3649,6 +3705,44 @@ mod vault_write_asset_sandbox_tests {
                 .unwrap()
                 .status(),
             StatusCode::TOO_MANY_REQUESTS
+        );
+    }
+
+    #[test]
+    fn public_share_download_quota_is_per_peer_and_bounded() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = state_for_repo(tmp.path());
+        let first = std::net::IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 10));
+        let second = std::net::IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 11));
+
+        for _ in 0..PUBLIC_SHARE_REQUESTS_PER_MINUTE {
+            assert!(public_share_rate_limit_rejection(&state, first).is_none());
+        }
+        assert_eq!(
+            public_share_rate_limit_rejection(&state, first)
+                .unwrap()
+                .status(),
+            StatusCode::TOO_MANY_REQUESTS
+        );
+        // One peer exhausting its own allowance leaves another peer's quota
+        // untouched.
+        for _ in 0..PUBLIC_SHARE_REQUESTS_PER_MINUTE {
+            assert!(public_share_rate_limit_rejection(&state, second).is_none());
+        }
+        assert_eq!(
+            public_share_rate_limit_rejection(&state, second)
+                .unwrap()
+                .status(),
+            StatusCode::TOO_MANY_REQUESTS
+        );
+
+        // Source-address churn cannot grow the limiter's memory without bound.
+        for address in 0..(MAX_PUBLIC_SHARE_RATE_LIMIT_PEERS as u32 + 32) {
+            let ip = std::net::IpAddr::V4(std::net::Ipv4Addr::from(address.to_be_bytes()));
+            let _ = public_share_rate_limit_rejection(&state, ip);
+        }
+        assert!(
+            state.public_share_requests.lock().unwrap().len() <= MAX_PUBLIC_SHARE_RATE_LIMIT_PEERS
         );
     }
 
