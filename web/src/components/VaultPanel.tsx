@@ -813,7 +813,13 @@ export function VaultPanel() {
     const name = newName.trim().replace(/\.md$/i, "").replace(/[\\:*?"<>|]/g, "-");
     if (!name || !vaultDir) return;
     vaultWrite(`${name}.md`, `# ${name.split("/").pop()}\n`);
-    setTimeout(() => vaultList(vaultDir), 150);
+    // A created note should open immediately, like creating a note in
+    // Obsidian. Refresh the tree first, then select the new file so actions
+    // such as Source, Add to Board and backlinks apply to the note just made.
+    setTimeout(() => {
+      vaultList(vaultDir);
+      vaultRead(`${name}.md`);
+    }, 150);
     setNewNote(false); setNewName("");
     notify(`created ${name}.md`);
   };
