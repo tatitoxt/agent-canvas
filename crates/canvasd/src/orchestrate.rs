@@ -8,7 +8,9 @@
 //! the native shell, and the native control socket can all subscribe to the
 //! same control/PTY event streams and drive the same operations.
 
-use crate::agent::{canvas_result_line, dirty_file_count, sensitive_line, AgentManager};
+use crate::agent::{
+    canvas_result_line, dirty_file_count, sensitive_line, AgentManager, PTY_OUTPUT_QUEUE_CAPACITY,
+};
 use crate::chain::{chain_for_spawn, command_cli, substitute_cli};
 use crate::protocol::{self, AgentStatus, ServerMsg};
 use crate::store::Store;
@@ -280,7 +282,7 @@ impl Orchestrator {
         chain_override: Option<Vec<String>>,
         automation: Option<(u64, bool)>,
     ) -> Result<(String, Option<String>, RegistrationGate), String> {
-        let (out_tx, mut out_rx) = mpsc::unbounded_channel::<(String, Vec<u8>)>();
+        let (out_tx, mut out_rx) = mpsc::channel::<(String, Vec<u8>)>(PTY_OUTPUT_QUEUE_CAPACITY);
         let (exit_tx, mut exit_rx) = mpsc::unbounded_channel::<String>();
         // The exit watcher waits on this gate before processing any exit —
         // the PTY reader can report a death before spawn even returns, and

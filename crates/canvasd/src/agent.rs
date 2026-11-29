@@ -54,6 +54,11 @@ impl Drop for PendingPtyWrite {
     }
 }
 
+/// Bound queued PTY output per live agent to about 1 MiB (128 × 8 KiB).
+/// If the consumer falls behind, the PTY reader thread applies backpressure
+/// instead of letting terminal output grow an unbounded heap queue.
+pub const PTY_OUTPUT_QUEUE_CAPACITY: usize = 128;
+
 pub struct Agent {
     #[allow(dead_code)]
     pub id: AgentId,
@@ -542,7 +547,7 @@ impl AgentManager {
         cwd: &str,
         repo_root: &Path,
         permission: &str,
-        out_tx: mpsc::UnboundedSender<(AgentId, Vec<u8>)>,
+        out_tx: mpsc::Sender<(AgentId, Vec<u8>)>,
         exit_tx: mpsc::UnboundedSender<AgentId>,
         pty_env: &[(String, String)],
     ) -> Result<AgentId> {
@@ -680,8 +685,11 @@ impl AgentManager {
                             }
                         }
                         append_transcript(&transcript_path, &buf[..n]);
+                        // This is a dedicated OS reader thread, not a Tokio
+                        // worker. Backpressure bounds queued output while
+                        // preserving every PTY byte and its original order.
                         if out_tx
-                            .send((id_for_reader.clone(), buf[..n].to_vec()))
+                            .blocking_send((id_for_reader.clone(), buf[..n].to_vec()))
                             .is_err()
                         {
                             break;
@@ -1241,7 +1249,7 @@ mod tests {
             .clone()
             .try_acquire_many_owned(MAX_LIVE_AGENTS as u32)
             .unwrap();
-        let (out_tx, _out_rx) = mpsc::unbounded_channel();
+        let (out_tx, _out_rx) = mpsc::channel(PTY_OUTPUT_QUEUE_CAPACITY);
         let (exit_tx, _exit_rx) = mpsc::unbounded_channel();
         let error = mgr
             .spawn(
@@ -1331,10 +1339,10 @@ mod tests {
         repo: &Path,
     ) -> (
         AgentId,
-        mpsc::UnboundedReceiver<(AgentId, Vec<u8>)>,
+        mpsc::Receiver<(AgentId, Vec<u8>)>,
         mpsc::UnboundedReceiver<AgentId>,
     ) {
-        let (out_tx, out_rx) = mpsc::unbounded_channel();
+        let (out_tx, out_rx) = mpsc::channel(PTY_OUTPUT_QUEUE_CAPACITY);
         let (exit_tx, exit_rx) = mpsc::unbounded_channel();
         let id = mgr
             .spawn("Terminal", "cat", ".", repo, "full", out_tx, exit_tx, &[])
@@ -1363,6 +1371,56 @@ mod tests {
         assert_eq!(mgr.live_slots.available_permits(), MAX_LIVE_AGENTS);
 
         drop(out_rx);
+        std::fs::remove_dir_all(&repo).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bounded_pty_output_queue_applies_backpressure_without_dropping_bytes() {
+        let repo = git_temp_root();
+        assert!(git(&["init"], &repo).status.success());
+        ensure_initial_commit(&repo);
+        let mgr = AgentManager::new();
+        let (out_tx, mut out_rx) = mpsc::channel(1);
+        let (exit_tx, mut exit_rx) = mpsc::unbounded_channel();
+        let marker = b"PTY_FINAL_MARKER";
+        let id = mgr
+            .spawn(
+                "bounded-output",
+                "head -c 200000 /dev/zero; printf 'PTY_FINAL_MARKER'",
+                ".",
+                &repo,
+                "full",
+                out_tx,
+                exit_tx,
+                &[],
+            )
+            .unwrap();
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut received = Vec::new();
+        while !received
+            .windows(marker.len())
+            .any(|window| window == marker)
+            && std::time::Instant::now() < deadline
+        {
+            let Some((output_id, bytes)) = out_rx.blocking_recv() else {
+                break;
+            };
+            assert_eq!(output_id, id);
+            received.extend_from_slice(&bytes);
+        }
+        assert!(
+            received
+                .windows(marker.len())
+                .any(|window| window == marker),
+            "the final output marker must survive bounded-queue backpressure"
+        );
+        assert_eq!(exit_rx.blocking_recv().as_deref(), Some(id.as_str()));
+        assert!(
+            out_rx.max_capacity() <= PTY_OUTPUT_QUEUE_CAPACITY,
+            "the queue capacity must remain bounded"
+        );
         std::fs::remove_dir_all(&repo).unwrap();
     }
 
