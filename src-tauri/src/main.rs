@@ -2757,21 +2757,25 @@ fn system_proc_runner(
             .spawn()
             .ok()?;
         let mut stdout = child.stdout.take()?;
-        let read = async {
-            let mut bytes = Vec::with_capacity(8192);
-            let mut limited = (&mut stdout).take((GITHUB_PROXY_MAX_BODY_BYTES + 1) as u64);
-            limited.read_to_end(&mut bytes).await.ok()?;
-            Some(bytes)
-        };
         let result = tokio::time::timeout(GITHUB_PROXY_TIMEOUT, async {
-            let (body, status) = tokio::join!(read, child.wait());
-            Some((status.ok()?, body?))
+            let body = {
+                let mut bytes = Vec::with_capacity(8192);
+                let mut limited = (&mut stdout).take((GITHUB_PROXY_MAX_BODY_BYTES + 1) as u64);
+                limited.read_to_end(&mut bytes).await.ok()?;
+                bytes
+            };
+            if body.len() > GITHUB_PROXY_MAX_BODY_BYTES {
+                // Returning drops the child immediately (kill_on_drop), so an
+                // oversized response cannot leave its writer blocked on the pipe.
+                return None;
+            }
+            let status = child.wait().await.ok()?;
+            Some((status.success(), body))
         })
         .await
         .ok()
         .flatten();
-        let (status, body) = result?;
-        (body.len() <= GITHUB_PROXY_MAX_BODY_BYTES).then_some((status.success(), body))
+        result
     })
 }
 
@@ -2929,6 +2933,22 @@ mod github_proxy_tests {
         )
         .await;
         assert!(result.is_none(), "oversized output must be rejected");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn native_process_runner_kills_oversized_output_before_full_pipe_stalls() {
+        let started = std::time::Instant::now();
+        let result = system_proc_runner(
+            "head".into(),
+            vec!["-c".into(), "16777216".into(), "/dev/zero".into()],
+        )
+        .await;
+        assert!(result.is_none(), "oversized output must be rejected");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "oversized child should be killed promptly instead of waiting for the timeout"
+        );
     }
 
     #[cfg(unix)]

@@ -394,21 +394,25 @@ async fn bounded_process_output(
         .spawn()
         .ok()?;
     let mut stdout = child.stdout.take()?;
-    let read = async {
-        let mut bytes = Vec::with_capacity(8192);
-        let mut limited = (&mut stdout).take((max_bytes + 1) as u64);
-        limited.read_to_end(&mut bytes).await.ok()?;
-        Some(bytes)
-    };
     let result = tokio::time::timeout(timeout, async {
-        let (body, status) = tokio::join!(read, child.wait());
-        Some((status.ok()?, body?))
+        let body = {
+            let mut bytes = Vec::with_capacity(8192);
+            let mut limited = (&mut stdout).take((max_bytes + 1) as u64);
+            limited.read_to_end(&mut bytes).await.ok()?;
+            bytes
+        };
+        if body.len() > max_bytes {
+            // Returning drops the child immediately (kill_on_drop), so an
+            // oversized response cannot leave its writer blocked on the pipe.
+            return None;
+        }
+        let status = child.wait().await.ok()?;
+        Some((status.success(), body))
     })
     .await
     .ok()
     .flatten();
-    let (status, body) = result?;
-    (body.len() <= max_bytes).then_some((status.success(), body))
+    result
 }
 
 async fn github_proxy(
@@ -469,6 +473,23 @@ mod github_proxy_process_bounds_tests {
         )
         .await;
         assert!(result.is_none(), "oversized output must be rejected");
+    }
+
+    #[tokio::test]
+    async fn oversized_process_is_killed_before_a_full_pipe_stalls_it() {
+        let started = std::time::Instant::now();
+        let result = bounded_process_output(
+            "sh",
+            &["-c".into(), "head -c 1048576 /dev/zero".into()],
+            8,
+            Duration::from_secs(5),
+        )
+        .await;
+        assert!(result.is_none(), "oversized output must be rejected");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "oversized child should be killed promptly instead of waiting for the timeout"
+        );
     }
 
     #[tokio::test]
