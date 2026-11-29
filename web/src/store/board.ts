@@ -1907,7 +1907,17 @@ export const useBoard = create<BoardState>((set, get) => ({
     // Deska's maximize: fill the viewport; click again and the card goes
     // back to exactly the rect it floated at before.
     const m = n.maximized
-      ? { ...n, maximized: false, ...(n.prevRect ?? {}) }
+      ? {
+          ...n,
+          maximized: false,
+          ...(n.prevRect ?? {}),
+          // A panel may be minimized while maximized. Restore its saved
+          // position/width, but keep both the canvas hitbox and visible
+          // chrome collapsed; the saved expanded height becomes expandH.
+          ...(n.collapsed
+            ? { h: 34, expandH: n.prevRect?.h ?? n.expandH ?? n.h }
+            : {}),
+        }
       : {
           ...n,
           maximized: true,

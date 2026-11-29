@@ -68,6 +68,31 @@ async function boot(page: import("@playwright/test").Page) {
   return { port, token, vault, repo };
 }
 
+test("restoring a minimized maximized panel keeps its hitbox collapsed and restores its prior height", async ({ page }) => {
+  await boot(page);
+  await page.locator("button[title='Settings']").click();
+  const panel = page.locator(".react-flow__node-panel").filter({ has: page.locator("[data-panel='settings']") }).first();
+  await expect(panel).toBeVisible({ timeout: 8_000 });
+  const panelId = await panel.getAttribute("data-id");
+  expect(panelId).toBeTruthy();
+  const expandedHeight = await page.evaluate((id) => {
+    const state = JSON.parse(localStorage.getItem("cv-panelnodes") ?? "{}");
+    return state.main[id].h;
+  }, panelId);
+
+  await panel.locator(".glass-panel > div").first().click();
+  await panel.getByRole("button", { name: "Maximize panel" }).click();
+  await expect(panel.getByRole("button", { name: "Restore panel size" })).toBeVisible();
+  await panel.getByRole("button", { name: "Minimize panel" }).click();
+  await expect.poll(() => panel.evaluate((el) => el.getBoundingClientRect().height)).toBe(34);
+
+  await panel.getByRole("button", { name: "Restore panel size" }).click();
+  await expect.poll(() => panel.evaluate((el) => el.getBoundingClientRect().height)).toBe(34);
+  await expect(panel.getByRole("button", { name: "Expand panel" })).toBeVisible();
+  await panel.getByRole("button", { name: "Expand panel" }).click();
+  await expect.poll(() => panel.evaluate((el) => Math.round(el.getBoundingClientRect().height))).toBe(expandedHeight);
+});
+
 test("Paper theme switches the canvas to a readable warm light palette and persists", async ({ page }) => {
   await boot(page);
   await page.locator("button[title='Settings']").click();
