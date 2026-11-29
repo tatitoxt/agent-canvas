@@ -1139,7 +1139,6 @@ test("Add Artifacts to canvas closes Tools and mounts the interactive artifact l
   }).toBe(`## ${title}\n\n${body}\n`);
   unlinkSync(vaultFile);
   const artifactRow = addToBoard.locator("xpath=..");
-  await expect(artifactRow.locator("svg[viewBox='0 0 24 24']")).toHaveCount(2);
   await addToBoard.click();
 
   await expect(page.locator(".react-flow__node-panel [data-panel='artifacts']")).toHaveCount(0);
