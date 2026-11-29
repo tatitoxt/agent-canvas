@@ -3045,7 +3045,7 @@ fn peer_rate_limit_rejection(
     peer_ip: std::net::IpAddr,
     limit: usize,
     label: &str,
-    capacity_message: &str,
+    capacity_message: &'static str,
 ) -> Option<axum::response::Response> {
     const WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
     let now = std::time::Instant::now();
