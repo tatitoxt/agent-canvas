@@ -1255,6 +1255,8 @@ test("bottom dock tooltips reveal names without changing button targets", async 
   await boot(page);
   await page.setViewportSize({ width: 1024, height: 768 });
   const terminal = page.locator(".cv-bottom-dock-actions button[title^='Terminal']");
+  const files = page.locator(".cv-bottom-dock-actions button[title^='Files']");
+  const editor = page.locator(".cv-bottom-dock-actions button[title^='Code Editor']");
   const label = terminal.locator(".cv-bottom-dock-label");
   await terminal.scrollIntoViewIfNeeded();
   const before = await terminal.boundingBox();
@@ -1265,6 +1267,20 @@ test("bottom dock tooltips reveal names without changing button targets", async 
     const after = await terminal.boundingBox();
     return before && after && Math.abs(before.x - after.x) < 0.5 && Math.abs(before.width - after.width) < 0.5;
   }).toBe(true);
+  const filesBox = await files.boundingBox();
+  await page.mouse.move(filesBox!.x + filesBox!.width / 2, filesBox!.y + filesBox!.height / 2);
+  await expect(files).toBeVisible();
+  await expect(files.locator(".cv-bottom-dock-label")).toBeHidden();
+  await files.click();
+  await expect(page.locator(".react-flow__node-panel [data-panel='explorer']").first()).toBeVisible();
+
+  const editorBox = await editor.boundingBox();
+  const terminalBox = await terminal.boundingBox();
+  await page.mouse.move(editorBox!.x + editorBox!.width / 2, editorBox!.y + editorBox!.height / 2);
+  await page.mouse.move(terminalBox!.x + terminalBox!.width / 2, terminalBox!.y + terminalBox!.height / 2);
+  await expect(terminal).toBeVisible();
+  await terminal.click();
+  await expect(page.locator(".agent-card").last()).toBeVisible({ timeout: 8_000 });
   await page.locator(".react-flow__pane").first().hover({ position: { x: 200, y: 200 } });
   await expect(label).toBeHidden();
 });
