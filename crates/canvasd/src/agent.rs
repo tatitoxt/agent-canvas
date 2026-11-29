@@ -1428,7 +1428,10 @@ mod tests {
             }
         }
 
-        assert!(process_exited, "producer must exit after emitting the marker");
+        assert!(
+            process_exited,
+            "producer must exit after emitting the marker"
+        );
         assert_eq!(
             received.len(),
             ZERO_BYTES + marker.len(),
