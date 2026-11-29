@@ -587,7 +587,7 @@ export const RightRail = memo(function RightRail() {
 /** Bottom dock — the wide Dex pill sits dead-center at the bottom of
  * the screen. A 3-column grid keeps it exactly on the 50% axis:
  * create on its left, the small round inbox on its right. */
-export const BottomDock = memo(function BottomDock({ active, onSelect }: { active: string; onSelect: (key: string) => void }) {
+export const BottomDock = memo(function BottomDock({ active, onSelect, onOpenFiles }: { active: string; onSelect: (key: string) => void; onOpenFiles: () => void }) {
   const activeBoard = useBoard((s) => s.activeBoard);
   const agents = useBoard((s) => s.agents);
   const panelNodes = useBoard((s) => s.panelNodes);
@@ -658,7 +658,7 @@ export const BottomDock = memo(function BottomDock({ active, onSelect }: { activ
           </button>
           <button
             title="Files — open the workspace file explorer"
-            onClick={() => useBoard.getState().openExplorer()}
+            onClick={onOpenFiles}
             style={{ ...btn(active === "explorer"), borderRadius: 999 }}
           >
             <Icon name="files" size={16} />
@@ -698,7 +698,7 @@ export const BottomDock = memo(function BottomDock({ active, onSelect }: { activ
       {/* ── dead center · Dex (a real input — Enter sends) ── */}
       <div style={{ justifySelf: "center", pointerEvents: "auto" }}>
         <div
-          className="glass"
+          className="glass cv-bottom-dock-dex"
           title="Ask Dex — command the board in plain words"
           style={{
             display: "flex",

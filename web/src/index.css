@@ -867,7 +867,7 @@ button.cv-card-close:hover,
   align-items: center;
   justify-content: center;
   gap: 0;
-  overflow: hidden;
+  overflow: visible;
   transition: background var(--cv-motion-fast) var(--cv-ease-out), color var(--cv-motion-fast) var(--cv-ease-out);
 }
 .cv-bottom-dock-label {
@@ -897,6 +897,13 @@ button.cv-card-close:hover,
   line-height: 1.35;
   white-space: normal;
   pointer-events: none;
+}
+@media (max-width: 640px) {
+  .cv-bottom-dock-dex {
+    width: min(320px, max(96px, calc(100vw - 230px))) !important;
+    min-width: 0 !important;
+    gap: 4px !important;
+  }
 }
 /* ---------- topbar fusion — Deska-style convergence choreography.
    Invariants:

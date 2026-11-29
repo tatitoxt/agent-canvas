@@ -1225,6 +1225,30 @@ test("bottom Files opens the repo explorer while Obsidian stays a separate tool"
   await expect(page.getByLabel("1 open code editor")).toBeVisible();
 });
 
+test("Files first open places Explorer in the visible canvas after a large pan", async ({ page }) => {
+  await boot(page);
+  const start = { x: 940, y: 460 };
+  const isPane = await page.evaluate(({ x, y }) => {
+    const el = document.elementFromPoint(x, y);
+    return !!el?.closest(".react-flow__pane");
+  }, start);
+  expect(isPane).toBe(true);
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  await page.mouse.move(120, start.y, { steps: 8 });
+  await page.mouse.up();
+
+  await page.locator("button[title='Files — open the workspace file explorer']").click();
+  const explorer = page.locator(".react-flow__node-panel [data-panel='explorer']").first();
+  await expect(explorer).toBeVisible();
+  const rect = await explorer.boundingBox();
+  expect(rect).not.toBeNull();
+  expect(rect!.x).toBeGreaterThanOrEqual(0);
+  expect(rect!.x + rect!.width).toBeLessThanOrEqual(1280);
+  expect(rect!.y).toBeGreaterThanOrEqual(0);
+  expect(rect!.y + rect!.height).toBeLessThanOrEqual(720);
+});
+
 test("bottom GitHub shortcut opens the connected repository pull requests panel", async ({ page }) => {
   await boot(page);
   await page.setViewportSize({ width: 1024, height: 768 });
@@ -1244,6 +1268,17 @@ test("bottom GitHub shortcut opens the connected repository pull requests panel"
   expect(shortcutDock).not.toBeNull();
   expect(dex).not.toBeNull();
   expect(shortcutDock!.x + shortcutDock!.width).toBeLessThanOrEqual(dex!.x);
+  await page.setViewportSize({ width: 490, height: 768 });
+  const narrowDock = await page.locator(".cv-bottom-dock-actions").boundingBox();
+  const narrowDex = await page.locator("[title^='Ask Dex']").boundingBox();
+  const thread = await page.locator("button[title='Open the Dex thread']").boundingBox();
+  expect(narrowDock).not.toBeNull();
+  expect(narrowDex).not.toBeNull();
+  expect(thread).not.toBeNull();
+  expect(narrowDock!.x + narrowDock!.width).toBeLessThanOrEqual(narrowDex!.x);
+  expect(narrowDex!.x).toBeGreaterThanOrEqual(0);
+  expect(narrowDex!.x + narrowDex!.width).toBeLessThanOrEqual(490);
+  expect(thread!.x + thread!.width).toBeLessThanOrEqual(490);
   await shortcut.click();
   const panel = page.locator(".react-flow__node-panel [data-panel='prs']").first();
   await expect(panel).toBeVisible();
@@ -1263,6 +1298,20 @@ test("bottom dock tooltips reveal names without changing button targets", async 
   await terminal.hover();
   await expect(label).toBeHidden();
   await expect(terminal).toHaveAttribute("title", "Terminal — spawn a plain shell");
+  const hoverTooltip = await terminal.evaluate((el) => ({
+    overflow: getComputedStyle(el).overflow,
+    content: getComputedStyle(el, "::after").content,
+    parentOverflow: getComputedStyle(el.parentElement!).overflow,
+  }));
+  expect(hoverTooltip.overflow).toBe("visible");
+  expect(hoverTooltip.content).toContain("Terminal");
+  expect(hoverTooltip.parentOverflow).not.toBe("hidden");
+  await page.mouse.move(0, 0);
+  await terminal.focus();
+  await page.keyboard.press("Tab");
+  const keyboardTarget = page.locator(".cv-bottom-dock-actions > button:focus-visible");
+  await expect(keyboardTarget).toBeVisible();
+  await expect.poll(() => keyboardTarget.evaluate((el) => getComputedStyle(el, "::after").content)).toContain("Code Editor");
   await expect.poll(async () => {
     const after = await terminal.boundingBox();
     return before && after && Math.abs(before.x - after.x) < 0.5 && Math.abs(before.width - after.width) < 0.5;
