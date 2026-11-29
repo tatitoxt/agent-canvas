@@ -837,6 +837,8 @@ export const OrchestratorNode = memo(function OrchestratorNode({
       style={{
         width: "100%",
         height: "100%",
+        minWidth: 0,
+        minHeight: 0,
         padding: 0,
         overflow: "hidden",
         display: "flex",
@@ -865,6 +867,7 @@ export const OrchestratorNode = memo(function OrchestratorNode({
           alignItems: "center",
           gap: 9,
           padding: "10px 12px",
+          flex: "none",
           borderBottom: "1px solid var(--cv-glass-edge)",
           background:
             "linear-gradient(180deg, color-mix(in srgb, var(--cv-accent) 6%, transparent), transparent)",

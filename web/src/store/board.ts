@@ -2682,6 +2682,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       workspaces,
       workspaceSizes,
       orchestrators,
+      orchSizes,
     } = get();
     const wired = new Set(Object.values(edges).flatMap((e) => [e.from, e.to]));
     // A card is "loose" when its center isn't already inside a group frame.
@@ -2826,7 +2827,8 @@ export const useBoard = create<BoardState>((set, get) => ({
     for (const [id, o] of Object.entries(orchestrators)) {
       if (o.board !== activeBoard) continue;
       const p = positions[id] ?? { x: 420, y: 80 };
-      const measured = measureNode(id, 292, 190);
+      const size = orchSizes[`${activeBoard}:${id}`];
+      const measured = measureNode(id, size?.w ?? 292, size?.h ?? 190);
       addObstacle(p.x, p.y, measured.w, measured.h);
     }
     for (const [id, n] of Object.entries(panelNodes[activeBoard] ?? {})) {
