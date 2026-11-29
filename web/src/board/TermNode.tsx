@@ -57,6 +57,7 @@ export const TermNode = memo(function TermNode({ id, selected, width }: NodeProp
         }
       />
       <div
+        className="cv-term-drag-handle"
         style={{
           display: "flex",
           alignItems: "center",

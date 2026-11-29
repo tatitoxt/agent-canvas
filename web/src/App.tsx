@@ -694,6 +694,7 @@ function Board() {
         draggable: !n.locked,
         zIndex: cardZ[id] ?? 0,
         className: motionClassFor(id).trim() || undefined,
+        dragHandle: ".cv-term-drag-handle",
         data: { kind: "term" as const, id },
       }),
     );
@@ -976,7 +977,14 @@ function Board() {
     // Multi-select drags move every selected card — track them all, or a
     // blur rescue (and the sync effect's in-flight trust) covers only the
     // primary card and the rest snap back mid-drag.
-    for (const n of nodes?.length ? nodes : [node]) activeDrags.current.add(n.id);
+    for (const n of nodes?.length ? nodes : [node]) {
+      activeDrags.current.add(n.id);
+      // Any canvas window grabbed by the user rises above overlapping cards;
+      // the source agent and its popped-out terminal otherwise retain ties at z=0.
+      if (["agent", "workspace", "shape", "panel", "term", "web", "md"].includes(n.type ?? "")) {
+        useBoard.getState().bringCardToFront(n.id);
+      }
+    }
   };
 
   const onNodeDragStop: OnNodeDrag = (event, node, nodes) => {

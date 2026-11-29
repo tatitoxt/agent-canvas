@@ -70,6 +70,66 @@ test("click on an agent card selects it — no drawer duplicate appears", async 
   expect(await page.locator(".xterm").count()).toBe(0);
 });
 
+test("terminal window can be dragged on canvas and persists after reload", async ({ page }) => {
+  await boot(page);
+  await page.locator("button[title='Terminal — spawn a plain shell']").first().click();
+  const agent = page.locator(".react-flow__node-agent").first();
+  await expect(agent).toBeVisible({ timeout: 8_000 });
+  const agentId = await agent.getAttribute("data-id");
+  await agent.dblclick({ position: { x: 30, y: 12 } });
+  const term = page.locator(`.react-flow__node-term[data-id='term-${agentId}']`);
+  await expect(term).toBeVisible({ timeout: 8_000 });
+
+  // The pop-out terminal overlaps its source agent. Move that card with a
+  // normal pointer drag so the terminal header is genuinely exposed before
+  // testing its own drag affordance.
+  const agentBox = await agent.boundingBox();
+  expect(agentBox).toBeTruthy();
+  const agentStart = { x: agentBox!.x + 42, y: agentBox!.y + 13 };
+  await expect.poll(() => page.evaluate(({ x, y }) =>
+    !!document.elementFromPoint(x, y)?.closest(".react-flow__node-agent"), agentStart,
+  )).toBe(true);
+  await page.mouse.move(agentStart.x, agentStart.y);
+  await page.mouse.down();
+  await page.mouse.move(agentStart.x - 360, agentStart.y + 180, { steps: 8 });
+  await expect(agent).toHaveClass(/dragging/);
+  await page.mouse.up();
+
+  const header = page.locator(".cv-term-drag-handle");
+  await expect(header).toBeVisible();
+  const termBox = await term.boundingBox();
+  expect(termBox).toBeTruthy();
+  const headerBox = await header.boundingBox();
+  expect(headerBox).toBeTruthy();
+  const exposed = await page.evaluate((box) => {
+    for (let y = box.y + 1; y < box.y + box.height - 1; y += 2) {
+      for (let x = box.x + 1; x < box.x + box.width - 1; x += 4) {
+        if (document.elementFromPoint(x, y)?.closest(".cv-term-drag-handle")) return { x, y };
+      }
+    }
+    return null;
+  }, headerBox!);
+  expect(exposed, "terminal header should have an exposed draggable point").not.toBeNull();
+  const startX = exposed!.x;
+  const startY = exposed!.y;
+  const before = termBox!.x;
+  const deltaX = before + 80 < 1440 ? 80 : -80;
+  await page.mouse.move(startX, startY);
+  await page.mouse.down();
+  await page.mouse.move(startX + deltaX, startY + 60, { steps: 5 });
+  await expect(term).toHaveClass(/dragging/);
+  await page.mouse.up();
+  await expect.poll(async () => (await term.boundingBox())?.x ?? before).toBeGreaterThan(before + 30);
+
+  const stored = await page.evaluate((id) => {
+    const all = JSON.parse(localStorage.getItem("cv-termnodes") ?? "{}");
+    return all.main?.[`term-${id}`];
+  }, agentId!);
+  expect(stored).toBeDefined();
+  await page.reload();
+  await expect(page.locator(`.react-flow__node-term[data-id='term-${agentId}']`)).toBeVisible({ timeout: 8_000 });
+});
+
 test("double-click pops the terminal out in-place as a canvas card", async ({ page }) => {
   await boot(page);
   await spawnTerm(page);

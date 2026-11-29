@@ -23,6 +23,9 @@ const railColRight: React.CSSProperties = {
 };
 
 const bubble: React.CSSProperties = {
+  // The rail container ignores pointer events so the canvas remains usable
+  // between controls. Re-enable hit testing on the bubbles themselves.
+  pointerEvents: "auto",
   display: "flex",
   flexDirection: "column",
   alignItems: "center",
