@@ -1383,6 +1383,7 @@ mod tests {
         let mgr = AgentManager::new();
         let (out_tx, mut out_rx) = mpsc::channel(1);
         let (exit_tx, mut exit_rx) = mpsc::unbounded_channel();
+        const ZERO_BYTES: usize = 200_000;
         let marker = b"PTY_FINAL_MARKER";
         let id = mgr
             .spawn(
@@ -1398,36 +1399,46 @@ mod tests {
             .unwrap();
 
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-        let mut received = Vec::new();
+        let mut received = Vec::with_capacity(ZERO_BYTES + marker.len());
         let mut process_exited = false;
-        while std::time::Instant::now() < deadline {
-            let Some((output_id, bytes)) = out_rx.blocking_recv() else {
-                break;
-            };
-            assert_eq!(output_id, id);
-            received.extend_from_slice(&bytes);
-            match exit_rx.try_recv() {
-                Ok(output_id) => {
-                    assert_eq!(output_id, id);
-                    process_exited = true;
+        loop {
+            if !process_exited {
+                match exit_rx.try_recv() {
+                    Ok(output_id) => {
+                        assert_eq!(output_id, id);
+                        process_exited = true;
+                    }
+                    Err(mpsc::error::TryRecvError::Disconnected) => break,
+                    Err(mpsc::error::TryRecvError::Empty) => {}
                 }
-                Err(mpsc::error::TryRecvError::Disconnected) => break,
-                Err(mpsc::error::TryRecvError::Empty) => {}
             }
             if process_exited && out_rx.is_empty() {
                 break;
             }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "PTY output or process exit timed out under bounded backpressure"
+            );
+            match out_rx.blocking_recv() {
+                Some((output_id, bytes)) => {
+                    assert_eq!(output_id, id);
+                    received.extend_from_slice(&bytes);
+                }
+                None => break,
+            }
         }
-        assert!(
-            received
-                .windows(marker.len())
-                .any(|window| window == marker),
-            "the final output marker must survive bounded-queue backpressure"
+
+        assert!(process_exited, "producer must exit after emitting the marker");
+        assert_eq!(
+            received.len(),
+            ZERO_BYTES + marker.len(),
+            "all output bytes must be delivered exactly once"
         );
         assert!(
-            process_exited,
-            "producer must exit after emitting the marker"
+            received[..ZERO_BYTES].iter().all(|byte| *byte == 0),
+            "bulk output bytes must retain their content and ordering"
         );
+        assert_eq!(&received[ZERO_BYTES..], marker);
         assert!(
             out_rx.max_capacity() <= PTY_OUTPUT_QUEUE_CAPACITY,
             "the queue capacity must remain bounded"
