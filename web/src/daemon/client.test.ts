@@ -76,4 +76,51 @@ describe("CanvasClient PTY transport errors", () => {
       rows: 44,
     });
   });
+
+  it("queues control actions during connection startup and flushes them in order", () => {
+    vi.stubGlobal("WebSocket", MockWebSocket);
+    const { client, errors } = createClient();
+
+    client.vaultWrite("/vault", "new-note.md", "# New note\n");
+    client.vaultList("/vault");
+    expect(MockWebSocket.instance.send).not.toHaveBeenCalled();
+    expect(errors).toEqual([]);
+
+    MockWebSocket.instance.readyState = MockWebSocket.OPEN;
+    MockWebSocket.instance.onopen?.();
+    expect(MockWebSocket.instance.send.mock.calls.map(([message]) => JSON.parse(message as string))).toEqual([
+      { cmd: "vault_write", dir: "/vault", path: "new-note.md", text: "# New note\n" },
+      { cmd: "vault_list", dir: "/vault" },
+    ]);
+  });
+
+  it("reports and discards queued control actions if the connection closes before opening", () => {
+    vi.stubGlobal("WebSocket", MockWebSocket);
+    const { client, errors } = createClient();
+
+    client.vaultWrite("/vault", "new-note.md", "# New note\n");
+    MockWebSocket.instance.readyState = MockWebSocket.CLOSED;
+    MockWebSocket.instance.onclose?.();
+
+    expect(errors).toEqual([
+      "Daemon connection is offline. This action was not sent; reconnect and retry.",
+    ]);
+    MockWebSocket.instance.readyState = MockWebSocket.OPEN;
+    MockWebSocket.instance.onopen?.();
+    expect(MockWebSocket.instance.send).not.toHaveBeenCalled();
+  });
+
+  it("reports a control action attempted after the socket is already closed", () => {
+    vi.stubGlobal("WebSocket", MockWebSocket);
+    const { client, errors } = createClient();
+    MockWebSocket.instance.readyState = MockWebSocket.CLOSED;
+
+    client.vaultWrite("/vault", "new-note.md", "# New note\n");
+    client.vaultList("/vault");
+
+    expect(errors).toEqual([
+      "Daemon connection is offline. This action was not sent; reconnect and retry.",
+    ]);
+    expect(MockWebSocket.instance.send).not.toHaveBeenCalled();
+  });
 });

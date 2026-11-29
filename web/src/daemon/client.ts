@@ -177,7 +177,13 @@ export class CanvasClient {
   private ws: WebSocket;
   private handlers: Handlers;
   private offlineTerminalNoticeShown = false;
+  private offlineControlNoticeShown = false;
   private pendingPtyResizes = new Map<string, { cols: number; rows: number }>();
+  private pendingControlMessages: string[] = [];
+  private pendingControlBytes = 0;
+
+  private static readonly MAX_PENDING_CONTROL_MESSAGES = 128;
+  private static readonly MAX_PENDING_CONTROL_BYTES = 1024 * 1024;
 
   constructor(token: string, handlers: Handlers) {
     this.handlers = handlers;
@@ -200,12 +206,23 @@ export class CanvasClient {
     };
     this.ws.onopen = () => {
       this.offlineTerminalNoticeShown = false;
+      this.offlineControlNoticeShown = false;
+      for (const message of this.pendingControlMessages) this.ws.send(message);
+      this.pendingControlMessages = [];
+      this.pendingControlBytes = 0;
       for (const [agentId, size] of this.pendingPtyResizes) {
         this.ws.send(JSON.stringify({ cmd: "pty_resize", agent_id: agentId, ...size }));
       }
       this.pendingPtyResizes.clear();
     };
-    this.ws.onclose = () => this.handlers.onClose?.();
+    this.ws.onclose = () => {
+      if (this.pendingControlMessages.length > 0) {
+        this.pendingControlMessages = [];
+        this.pendingControlBytes = 0;
+        this.reportControlOffline();
+      }
+      this.handlers.onClose?.();
+    };
   }
 
   private reportTerminalOffline() {
@@ -215,9 +232,32 @@ export class CanvasClient {
   }
 
   private send(msg: object): boolean {
-    if (this.ws.readyState !== WebSocket.OPEN) return false;
-    this.ws.send(JSON.stringify(msg));
-    return true;
+    const serialized = JSON.stringify(msg);
+    if (this.ws.readyState === WebSocket.OPEN) {
+      this.ws.send(serialized);
+      return true;
+    }
+    if (this.ws.readyState === WebSocket.CONNECTING) {
+      const bytes = new TextEncoder().encode(serialized).byteLength;
+      if (
+        this.pendingControlMessages.length >= CanvasClient.MAX_PENDING_CONTROL_MESSAGES ||
+        this.pendingControlBytes + bytes > CanvasClient.MAX_PENDING_CONTROL_BYTES
+      ) {
+        this.handlers.onError?.("The daemon is still connecting and its action queue is full. Retry when the board is online.");
+        return false;
+      }
+      this.pendingControlMessages.push(serialized);
+      this.pendingControlBytes += bytes;
+      return true;
+    }
+    this.reportControlOffline();
+    return false;
+  }
+
+  private reportControlOffline() {
+    if (this.offlineControlNoticeShown) return;
+    this.offlineControlNoticeShown = true;
+    this.handlers.onError?.("Daemon connection is offline. This action was not sent; reconnect and retry.");
   }
 
   private sendBinary(agentId: string, bytes: Uint8Array) {
