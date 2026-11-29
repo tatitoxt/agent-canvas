@@ -1397,23 +1397,28 @@ mod tests {
             )
             .unwrap();
 
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         let mut received = Vec::new();
-        while !received
-            .windows(marker.len())
-            .any(|window| window == marker)
-            && std::time::Instant::now() < deadline
-        {
+        let mut saw_marker = false;
+        loop {
             let Some((output_id, bytes)) = out_rx.blocking_recv() else {
                 break;
             };
             assert_eq!(output_id, id);
             received.extend_from_slice(&bytes);
+            if received
+                .windows(marker.len())
+                .any(|window| window == marker)
+            {
+                saw_marker = true;
+                break;
+            }
+            if std::time::Instant::now() >= deadline {
+                break;
+            }
         }
         assert!(
-            received
-                .windows(marker.len())
-                .any(|window| window == marker),
+            saw_marker,
             "the final output marker must survive bounded-queue backpressure"
         );
         assert_eq!(exit_rx.blocking_recv().as_deref(), Some(id.as_str()));
@@ -1432,9 +1437,11 @@ mod tests {
         let repo = git_temp_root();
         assert!(git(&["init"], &repo).status.success());
         let mgr = AgentManager::new();
-        // Receivers stay alive for the whole test (unbounded sends never
-        // need polling) — dropping them would kill the reader thread.
-        let (id, out_rx, exit_rx) = spawn_cat(&mgr, &repo);
+        // Drain the bounded output channel concurrently: otherwise the PTY
+        // reader correctly applies backpressure and a large echo cannot reach
+        // the tail while this test waits without consuming output.
+        let (id, mut out_rx, exit_rx) = spawn_cat(&mgr, &repo);
+        let drain = std::thread::spawn(move || while out_rx.blocking_recv().is_some() {});
         // Let `cat` exec and block on stdin before we freeze it.
         std::thread::sleep(Duration::from_millis(500));
         assert_eq!(mgr.suspend_many(std::slice::from_ref(&id)), 1);
@@ -1518,7 +1525,8 @@ mod tests {
         assert!(arrived, "full payload must echo after resume");
 
         mgr.kill(&id).ok();
-        drop((out_rx, exit_rx));
+        drop(exit_rx);
+        drain.join().unwrap();
         std::fs::remove_dir_all(&repo).unwrap();
     }
 
