@@ -4,7 +4,7 @@ import { useBoard } from "../store/board";
 import { useNodeId, useReactFlow } from "@xyflow/react";
 import { cleanPinSpot } from "./PinBtn";
 import { downloadPdf } from "../lib/pdf";
-import { shareArtifactPdf } from "../lib/share";
+import { ShareCapacityError, shareArtifactPdf } from "../lib/share";
 import { buildDoc, buildAskDoc } from "../lib/boardDocs";
 import { GeneratePdfMenu } from "./GeneratePdfMenu";
 import { Icon } from "./icons";
@@ -569,10 +569,18 @@ export function ArtifactsPanel() {
                     placeItems: "center",
                   }}
                   onClick={async () => {
-                    const url = await shareArtifactPdf(a.title.replace(/^PDF — /, ""), a.text ?? "");
-                    if (url) {
-                      await navigator.clipboard.writeText(url).catch(() => {});
-                      setShared((m) => ({ ...m, [a.artifact_id]: url }));
+                    try {
+                      const url = await shareArtifactPdf(a.title.replace(/^PDF — /, ""), a.text ?? "");
+                      if (url) {
+                        await navigator.clipboard.writeText(url).catch(() => {});
+                        setShared((m) => ({ ...m, [a.artifact_id]: url }));
+                      } else {
+                        notify("Could not publish this artifact link.");
+                      }
+                    } catch (error) {
+                      notify(error instanceof ShareCapacityError
+                        ? "Share storage is full. Restart Canvas to clear temporary links."
+                        : "Could not publish this artifact link.");
                     }
                   }}
                 >

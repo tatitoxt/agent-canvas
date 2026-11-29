@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const tauriMocks = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: tauriMocks.invoke }));
 
-import { shareArtifactPdf } from "./share";
+import { ShareCapacityError, shareArtifactPdf } from "./share";
 
 function enterTauri() {
   Object.defineProperty(window, "__TAURI_INTERNALS__", {
@@ -45,6 +45,12 @@ describe("shareArtifactPdf transport selection", () => {
     expect(await shareArtifactPdf("t", "x")).toBeNull();
   });
 
+  it("surfaces the native share capacity error", async () => {
+    enterTauri();
+    tauriMocks.invoke.mockRejectedValue("share capacity reached");
+    await expect(shareArtifactPdf("t", "x")).rejects.toBeInstanceOf(ShareCapacityError);
+  });
+
   it("posts to the daemon /api/share outside Tauri and resolves the relative URL against the origin", async () => {
     const fetchMock = vi.fn().mockResolvedValue({
       ok: true,
@@ -65,5 +71,10 @@ describe("shareArtifactPdf transport selection", () => {
   it("returns null outside Tauri when the daemon is unreachable", async () => {
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("failed to fetch")));
     expect(await shareArtifactPdf("t", "x")).toBeNull();
+  });
+
+  it("surfaces the daemon share capacity response", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: false, status: 507 }));
+    await expect(shareArtifactPdf("t", "x")).rejects.toBeInstanceOf(ShareCapacityError);
   });
 });

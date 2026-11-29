@@ -5,7 +5,10 @@
 //! by either runtime behaves identically in the browser.
 
 use base64::Engine;
-use std::collections::HashMap;
+use std::{
+    collections::HashMap,
+    hash::{DefaultHasher, Hash, Hasher},
+};
 
 /// Published bytes are capped — shares are artifacts, not file transfer.
 pub const MAX_SHARE_BYTES: usize = 8 * 1024 * 1024;
@@ -31,6 +34,7 @@ pub enum StoreError {
 #[derive(Default)]
 pub struct ShareStore {
     entries: HashMap<String, ShareRecord>,
+    fingerprints: HashMap<u64, Vec<String>>,
     bytes: usize,
 }
 
@@ -41,20 +45,44 @@ impl ShareStore {
         mime: &str,
         body: Vec<u8>,
     ) -> Result<String, StoreError> {
+        let title = normalize_title(title);
+        let mime = normalize_mime(mime);
+        let mut hasher = DefaultHasher::new();
+        title.hash(&mut hasher);
+        mime.hash(&mut hasher);
+        body.hash(&mut hasher);
+        let fingerprint = hasher.finish();
+
+        if let Some(ids) = self.fingerprints.get(&fingerprint) {
+            for id in ids {
+                if self
+                    .entries
+                    .get(id)
+                    .is_some_and(|(old_title, old_mime, old_body)| {
+                        old_title == &title && old_mime == &mime && old_body == &body
+                    })
+                {
+                    return Ok(id.clone());
+                }
+            }
+        }
+
         if self.entries.len() >= MAX_SHARE_COUNT
             || self.bytes.saturating_add(body.len()) > MAX_TOTAL_SHARE_BYTES
         {
             return Err(StoreError::CapacityReached);
         }
 
-        let title = normalize_title(title);
-        let mime = normalize_mime(mime);
         loop {
             let id = new_share_id();
             if let std::collections::hash_map::Entry::Vacant(entry) = self.entries.entry(id.clone())
             {
                 self.bytes += body.len();
                 entry.insert((title, mime, body));
+                self.fingerprints
+                    .entry(fingerprint)
+                    .or_default()
+                    .push(id.clone());
                 return Ok(id);
             }
         }
@@ -179,9 +207,9 @@ mod tests {
         );
 
         let mut by_count = ShareStore::default();
-        for _ in 0..MAX_SHARE_COUNT {
+        for i in 0..MAX_SHARE_COUNT {
             by_count
-                .publish("small", "application/pdf", Vec::new())
+                .publish("small", "application/pdf", vec![i as u8])
                 .unwrap();
         }
         assert_eq!(by_count.len(), MAX_SHARE_COUNT);
@@ -189,6 +217,29 @@ mod tests {
             by_count.publish("overflow", "application/pdf", Vec::new()),
             Err(StoreError::CapacityReached)
         );
+    }
+
+    #[test]
+    fn identical_publications_reuse_the_existing_capability_without_using_quota() {
+        let mut shares = ShareStore::default();
+        let first = shares
+            .publish("report", "application/pdf", b"same pdf".to_vec())
+            .unwrap();
+        let repeated = shares
+            .publish("report", "application/pdf", b"same pdf".to_vec())
+            .unwrap();
+        assert_eq!(repeated, first);
+        assert_eq!(shares.len(), 1);
+
+        let changed_title = shares
+            .publish("renamed report", "application/pdf", b"same pdf".to_vec())
+            .unwrap();
+        let changed_body = shares
+            .publish("report", "application/pdf", b"updated pdf".to_vec())
+            .unwrap();
+        assert_ne!(changed_title, first);
+        assert_ne!(changed_body, first);
+        assert_eq!(shares.len(), 3);
     }
 
     #[test]

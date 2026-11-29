@@ -11,6 +11,19 @@ export function daemonBase(): string {
 
 const DAEMON = daemonBase();
 
+export class ShareCapacityError extends Error {
+  constructor() {
+    super("share capacity reached");
+    this.name = "ShareCapacityError";
+  }
+}
+
+function isCapacityError(error: unknown): boolean {
+  return error instanceof Error
+    ? error.message.toLowerCase().includes("share capacity reached")
+    : String(error).toLowerCase().includes("share capacity reached");
+}
+
 function toB64(bytes: Uint8Array): string {
   let s = "";
   for (let i = 0; i < bytes.length; i += 0x8000) {
@@ -28,7 +41,7 @@ function token(): string {
  * Daemon shell: POST /api/share, served by canvasd. Native shell: the
  * share_create command publishes onto the app's embedded localhost server
  * and answers with the absolute URL (there is no web origin to resolve a
- * relative one against). */
+ * relative one against). A full bounded store throws ShareCapacityError. */
 export async function shareArtifactPdf(title: string, md: string): Promise<string | null> {
   const pdf = buildPdf(title, mdToLines(md));
   if (isTauri()) {
@@ -39,7 +52,8 @@ export async function shareArtifactPdf(title: string, md: string): Promise<strin
         b64: toB64(pdf),
       });
       return out.url;
-    } catch {
+    } catch (error) {
+      if (isCapacityError(error)) throw new ShareCapacityError();
       return null;
     }
   }
@@ -52,10 +66,12 @@ export async function shareArtifactPdf(title: string, md: string): Promise<strin
       },
       body: JSON.stringify({ title, mime: "application/pdf", b64: toB64(pdf) }),
     });
+    if (res.status === 507) throw new ShareCapacityError();
     if (!res.ok) return null;
     const { url } = (await res.json()) as { url: string };
     return `${DAEMON}${url}`;
-  } catch {
+  } catch (error) {
+    if (isCapacityError(error)) throw new ShareCapacityError();
     return null;
   }
 }
