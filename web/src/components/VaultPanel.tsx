@@ -403,22 +403,21 @@ function SourceEditor({ path, text, onDraft }: { path: string; text: string; onD
       setConflict(false);
       return;
     }
-    if (inFlight.current !== null) {
-      if (text === inFlight.current) {
-        // The daemon echoed exactly the bytes we sent — the write landed.
-        // Only NOW is it saved: editBase advances and the conflict clears.
-        inFlight.current = null;
-        editBase.current = text;
-        setSaved(text);
-        setSaveState("idle");
-        setConflict(false);
-        notify(`saved → ${path}`);
-      }
-      // Any other text while a save is in flight is ambiguous (a superseded
-      // echo or a real external write within the same second) — hold
-      // judgment until the ack or the timeout settles it.
+    if (inFlight.current !== null && text === inFlight.current) {
+      // The daemon echoed exactly the bytes we sent — the write landed.
+      // Only NOW is it saved: editBase advances and the conflict clears.
+      inFlight.current = null;
+      editBase.current = text;
+      setSaved(text);
+      setSaveState("idle");
+      setConflict(false);
+      notify(`saved → ${path}`);
       return;
     }
+    // Saving is single-flight, so any other text — even mid-flight — is an
+    // external write and must be reconciled now. Ignoring it would hide the
+    // newer edit forever if the ack never arrives, and the next save would
+    // overwrite it without a conflict warning.
     if (text === editBase.current) return;
     if (draft !== saved && text === draft) {
       // Late echo of a save whose timeout already fired (or a retry that
