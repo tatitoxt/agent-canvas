@@ -96,6 +96,11 @@ impl ShareStore {
     pub fn len(&self) -> usize {
         self.entries.len()
     }
+
+    #[cfg(test)]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
 }
 
 /// Unguessable share id: 32 hex chars of a v4 UUID (128 bits). The id is
@@ -197,10 +202,12 @@ mod tests {
 
     #[test]
     fn share_store_caps_total_bytes_and_entry_count() {
-        let mut by_bytes = ShareStore::default();
+        let mut by_bytes = ShareStore {
+            bytes: MAX_TOTAL_SHARE_BYTES,
+            ..ShareStore::default()
+        };
         // Exercise the boundary without allocating another 64 MiB in the
         // test process; production entries reach the same accounting path.
-        by_bytes.bytes = MAX_TOTAL_SHARE_BYTES;
         assert_eq!(
             by_bytes.publish("extra", "application/pdf", vec![0]),
             Err(StoreError::CapacityReached)

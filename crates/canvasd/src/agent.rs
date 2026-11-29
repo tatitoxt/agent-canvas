@@ -13,7 +13,7 @@ use std::{
         Arc, Mutex,
     },
 };
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Semaphore};
 use tracing::info;
 
 pub type AgentId = String;
@@ -264,12 +264,19 @@ type AgentEnvHook = Arc<dyn Fn(&str) -> Vec<(String, String)> + Send + Sync>;
 
 pub struct AgentManager {
     agents: Mutex<HashMap<AgentId, Agent>>,
+    /// Admission control for OS processes/PTYS. A permit stays with the
+    /// reader thread and is released as soon as the child PTY exits.
+    live_slots: Arc<Semaphore>,
     automation_meta: Mutex<HashMap<AgentId, AutoMeta>>,
     transcript_dir: Mutex<PathBuf>,
     extra_env: Mutex<HashMap<String, String>>,
     path_entries: Mutex<Vec<PathBuf>>,
     agent_env_hook: Mutex<Option<AgentEnvHook>>,
 }
+
+/// A single desktop can comfortably orchestrate dozens of agents; the hard
+/// ceiling prevents accidental or token-driven process exhaustion.
+pub const MAX_LIVE_AGENTS: usize = 32;
 
 /// Cap transcripts at ~1MB; when exceeded keep the newest 512KB.
 const TRANSCRIPT_CAP: u64 = 1_048_576;
@@ -473,6 +480,7 @@ impl AgentManager {
     pub fn new() -> Self {
         Self {
             agents: Mutex::new(HashMap::new()),
+            live_slots: Arc::new(Semaphore::new(MAX_LIVE_AGENTS)),
             automation_meta: Mutex::new(HashMap::new()),
             transcript_dir: Mutex::new(
                 std::env::current_dir()
@@ -538,6 +546,11 @@ impl AgentManager {
         exit_tx: mpsc::UnboundedSender<AgentId>,
         pty_env: &[(String, String)],
     ) -> Result<AgentId> {
+        let live_slot = self
+            .live_slots
+            .clone()
+            .try_acquire_owned()
+            .context("maximum number of live agents reached")?;
         let rel = sanitize_relpath(cwd)?;
         let id = uuid_like();
         let worktree = ensure_worktree(repo_root, &id, name)?;
@@ -641,12 +654,16 @@ impl AgentManager {
         let id_for_reader = id.clone();
         let transcript_dir = self.transcript_dir.lock().unwrap().clone();
         std::thread::spawn(move || {
+            let mut live_slot = Some(live_slot);
             let mut buf = [0u8; 8192];
             let _ = std::fs::create_dir_all(&transcript_dir);
             let transcript_path = transcript_dir.join(format!("{}.bin", id_for_reader));
             loop {
                 match reader.read(&mut buf) {
                     Ok(0) | Err(_) => {
+                        // Release before notifying the fallback watcher so a
+                        // replacement can claim the just-freed capacity.
+                        drop(live_slot.take());
                         let _ = exit_tx.send(id_for_reader.clone());
                         break;
                     }
@@ -1216,6 +1233,33 @@ mod tests {
         assert!(sanitize_relpath("src/lib").is_ok());
     }
 
+    #[test]
+    fn process_admission_rejects_spawns_when_the_live_agent_cap_is_full() {
+        let mgr = AgentManager::new();
+        let full = mgr
+            .live_slots
+            .clone()
+            .try_acquire_many_owned(MAX_LIVE_AGENTS as u32)
+            .unwrap();
+        let (out_tx, _out_rx) = mpsc::unbounded_channel();
+        let (exit_tx, _exit_rx) = mpsc::unbounded_channel();
+        let error = mgr
+            .spawn(
+                "blocked",
+                "sh",
+                ".",
+                Path::new("/unused"),
+                "supervised",
+                out_tx,
+                exit_tx,
+                &[],
+            )
+            .unwrap_err();
+        assert!(error.to_string().contains("maximum number of live agents"));
+        drop(full);
+        assert_eq!(mgr.live_slots.available_permits(), MAX_LIVE_AGENTS);
+    }
+
     fn git_temp_root() -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "canvas-agent-test-{}",
@@ -1300,6 +1344,30 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn live_process_slot_is_released_when_the_pty_exits() {
+        let repo = git_temp_root();
+        assert!(git(&["init"], &repo).status.success());
+        ensure_initial_commit(&repo);
+        let mgr = AgentManager::new();
+        let (id, out_rx, mut exit_rx) = spawn_cat(&mgr, &repo);
+        assert_eq!(mgr.live_slots.available_permits(), MAX_LIVE_AGENTS - 1);
+
+        mgr.kill(&id).unwrap();
+        assert_eq!(exit_rx.blocking_recv().as_deref(), Some(id.as_str()));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while mgr.live_slots.available_permits() != MAX_LIVE_AGENTS
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(mgr.live_slots.available_permits(), MAX_LIVE_AGENTS);
+
+        drop(out_rx);
+        std::fs::remove_dir_all(&repo).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn large_write_never_blocks_resume() {
         use std::time::{Duration, Instant};
 
@@ -1311,7 +1379,7 @@ mod tests {
         let (id, out_rx, exit_rx) = spawn_cat(&mgr, &repo);
         // Let `cat` exec and block on stdin before we freeze it.
         std::thread::sleep(Duration::from_millis(500));
-        assert_eq!(mgr.suspend_many(&[id.clone()]), 1);
+        assert_eq!(mgr.suspend_many(std::slice::from_ref(&id)), 1);
 
         // 256 KiB is far beyond the kernel PTY input buffer (~4-64 KiB), so
         // a direct write_all would stall until the child drains — and the
@@ -1354,7 +1422,7 @@ mod tests {
             // MUST still return — before the fix it waited on the same
             // agents-map lock.
             let t = Instant::now();
-            let n = mgr.resume_many(&[id.clone()]);
+            let n = mgr.resume_many(std::slice::from_ref(&id));
             assert_eq!(n, 1);
             assert!(
                 t.elapsed() < Duration::from_secs(2),

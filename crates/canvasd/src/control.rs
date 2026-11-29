@@ -18,7 +18,7 @@ use axum::{
         ws::{Message, WebSocket},
         Query, State, WebSocketUpgrade,
     },
-    http::StatusCode,
+    http::{header, StatusCode},
     response::IntoResponse,
     routing::get,
     Router,
@@ -28,7 +28,22 @@ use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+
+/// Maximum simultaneous authenticated control sockets per server instance.
+pub const MAX_CONTROL_WS_CONNECTIONS: usize = 64;
+
+pub fn new_control_ws_slots() -> Arc<Semaphore> {
+    Arc::new(Semaphore::new(MAX_CONTROL_WS_CONNECTIONS))
+}
+
+pub fn try_control_ws_slot(slots: &Arc<Semaphore>) -> Result<OwnedSemaphorePermit, StatusCode> {
+    slots
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
+}
 
 /// Constant-time token compare — avoids early-exit leaks on the auth path.
 pub fn token_eq(a: &str, b: &str) -> bool {
@@ -392,6 +407,7 @@ pub fn snapshot_message(
 struct ControlSocketState {
     orchestrator: Orchestrator,
     auth: ControlAuth,
+    ws_slots: Arc<Semaphore>,
 }
 
 #[derive(Deserialize)]
@@ -413,7 +429,11 @@ pub fn router(orchestrator: Orchestrator, token: String) -> Router {
 pub fn router_with_auth(orchestrator: Orchestrator, auth: ControlAuth) -> Router {
     Router::new()
         .route("/ws", get(ws_handler))
-        .with_state(ControlSocketState { orchestrator, auth })
+        .with_state(ControlSocketState {
+            orchestrator,
+            auth,
+            ws_slots: new_control_ws_slots(),
+        })
 }
 
 async fn ws_handler(
@@ -424,11 +444,25 @@ async fn ws_handler(
     let Some(identity) = state.auth.identity(&q.token) else {
         return (StatusCode::UNAUTHORIZED, "invalid session token").into_response();
     };
+    let permit = match try_control_ws_slot(&state.ws_slots) {
+        Ok(permit) => permit,
+        Err(status) => {
+            return (
+                status,
+                [(header::RETRY_AFTER, "1")],
+                "too many active control connections",
+            )
+                .into_response();
+        }
+    };
     ws.max_message_size(8 * 1024 * 1024)
         // Keep frame == message cap: some browsers (Firefox) send ws payloads
         // as a single frame, so a smaller frame cap rejects valid uploads.
         .max_frame_size(8 * 1024 * 1024)
-        .on_upgrade(move |socket| handle_socket(socket, state, identity))
+        .on_upgrade(move |socket| async move {
+            let _permit = permit;
+            handle_socket(socket, state, identity).await;
+        })
 }
 
 fn snapshot_for(state: &ControlSocketState, identity: &ControlIdentity) -> Result<ServerMsg> {
@@ -1814,6 +1848,7 @@ mod tests {
         let state = ControlSocketState {
             orchestrator: orchestrator.clone(),
             auth: ControlAuth::new("operator-token".to_string()),
+            ws_slots: new_control_ws_slots(),
         };
         let identity = ControlIdentity::Agent("agent-self".to_string());
         let messages = [
@@ -1871,6 +1906,7 @@ mod tests {
         let state = ControlSocketState {
             orchestrator: orchestrator.clone(),
             auth: ControlAuth::new("operator-token".to_string()),
+            ws_slots: new_control_ws_slots(),
         };
         let identity = ControlIdentity::Agent("agent-self".to_string());
         let messages = [
@@ -1936,6 +1972,7 @@ mod tests {
         let state = ControlSocketState {
             orchestrator: orchestrator.clone(),
             auth,
+            ws_slots: new_control_ws_slots(),
         };
         let mut rx = orchestrator.subscribe_control();
         for msg in [
@@ -1999,5 +2036,17 @@ mod tests {
         assert_eq!(a.len(), 64);
         assert!(a.chars().all(|c| c.is_ascii_hexdigit()));
         assert_ne!(a, b);
+    }
+
+    #[test]
+    fn websocket_admission_releases_capacity_when_a_client_disconnects() {
+        let slots = Arc::new(Semaphore::new(1));
+        let permit = try_control_ws_slot(&slots).unwrap();
+        assert!(matches!(
+            try_control_ws_slot(&slots),
+            Err(StatusCode::SERVICE_UNAVAILABLE)
+        ));
+        drop(permit);
+        assert!(try_control_ws_slot(&slots).is_ok());
     }
 }

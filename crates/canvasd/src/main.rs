@@ -20,13 +20,16 @@ use canvasd::agent::{
     sensitive_line, worktree_branch, AgentManager,
 };
 use canvasd::chain::{command_cli, substitute_cli};
-use canvasd::control::{generate_token, loop_to_snapshot, token_eq, uuid_like};
+use canvasd::control::{
+    generate_token, loop_to_snapshot, new_control_ws_slots, token_eq, try_control_ws_slot,
+    uuid_like,
+};
 use canvasd::protocol;
 use canvasd::store;
 use protocol::{decode_pty_frame, encode_pty_frame, AgentStatus, ClientMsg, ServerMsg};
 use serde::{Deserialize, Serialize};
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::{broadcast, mpsc, Semaphore};
 use tracing::{info, warn};
 
 type AgentId = String;
@@ -54,6 +57,8 @@ struct AppState {
     shares: ShareMap,
     /// A small per-daemon sliding window for authenticated share creation.
     share_requests: Arc<std::sync::Mutex<std::collections::VecDeque<std::time::Instant>>>,
+    /// Bounds concurrent authenticated PTY/control WebSocket clients.
+    ws_slots: Arc<Semaphore>,
     /// Canonicalized roots file operations may touch — the board repo
     /// plus anything listed in the user config `allowed-roots` file.
     /// Mutex because mounting a vault from the UI appends at runtime.
@@ -984,11 +989,25 @@ async fn ws_handler(
     if !token_eq(&q.token, &state.token) {
         return (StatusCode::UNAUTHORIZED, "invalid session token").into_response();
     }
+    let permit = match try_control_ws_slot(&state.ws_slots) {
+        Ok(permit) => permit,
+        Err(status) => {
+            return (
+                status,
+                [(header::RETRY_AFTER, "1")],
+                "too many active control connections",
+            )
+                .into_response();
+        }
+    };
     ws.max_message_size(8 * 1024 * 1024)
         // Keep frame == message cap: some browsers (Firefox) send ws payloads
         // as a single frame, so a smaller frame cap rejects valid uploads.
         .max_frame_size(8 * 1024 * 1024)
-        .on_upgrade(move |socket| handle_socket(socket, state))
+        .on_upgrade(move |socket| async move {
+            let _permit = permit;
+            handle_socket(socket, state).await;
+        })
 }
 
 async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>) {
@@ -3088,6 +3107,7 @@ async fn main() -> Result<()> {
         pending_inputs: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         shares: Arc::new(std::sync::Mutex::new(canvasd::share::ShareStore::default())),
         share_requests: Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
+        ws_slots: new_control_ws_slots(),
         allowed_roots: std::sync::Arc::new(std::sync::Mutex::new(allowed_roots)),
     });
 
@@ -3497,10 +3517,41 @@ mod vault_write_asset_sandbox_tests {
             pending_inputs: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             shares: Arc::new(std::sync::Mutex::new(canvasd::share::ShareStore::default())),
             share_requests: Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
+            ws_slots: new_control_ws_slots(),
             allowed_roots: Arc::new(std::sync::Mutex::new(vec![
                 std::fs::canonicalize(repo).unwrap()
             ])),
         })
+    }
+
+    #[tokio::test]
+    async fn full_websocket_capacity_returns_retryable_service_unavailable() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let mut state = state_for_repo(&repo);
+        Arc::get_mut(&mut state).unwrap().ws_slots = Arc::new(Semaphore::new(0));
+        let app = Router::new()
+            .route("/ws", get(ws_handler))
+            .with_state(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let error = tokio_tungstenite::connect_async(format!("ws://{address}/ws?token=test"))
+            .await
+            .expect_err("the saturated socket gate must reject before upgrade");
+        let response = match error {
+            tokio_tungstenite::tungstenite::Error::Http(response) => response,
+            other => panic!("expected HTTP rejection, got {other}"),
+        };
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(response.headers()[header::RETRY_AFTER], "1");
+
+        server.abort();
+        let _ = server.await;
     }
 
     /// A vault two levels below the temp root: `../../etc/passwd` from it
