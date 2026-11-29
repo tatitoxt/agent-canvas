@@ -1677,6 +1677,11 @@ test("Artifacts draft stays with its canvas database across a Dex handoff and re
 
 test("Artifacts drafts stay isolated while switching between board spaces", async ({ page }) => {
   await boot(page);
+  await expect(page.getByTestId("daemon-status")).toHaveAttribute(
+    "aria-label",
+    "Canvas daemon connected",
+    { timeout: 10_000 },
+  );
   const openArtifacts = async () => {
     await page.locator("button[title^='Tools —']").click();
     await page.getByRole("dialog", { name: "Tools panel" }).getByRole("button", { name: "Add Artifacts to canvas" }).click();
