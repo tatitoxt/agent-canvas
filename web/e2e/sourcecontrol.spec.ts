@@ -8,6 +8,7 @@ const stack = () => JSON.parse(readFileSync(resolve(import.meta.dirname, ".e2e-s
 
 test("Source Control pushes a workspace agent branch to its remote", async ({ page }) => {
   const { port, token, vault } = stack();
+  const workspaceName = `Source Control fixture ${Date.now()}`;
   const repo = mkdtempSync(join(tmpdir(), "canvas-e2e-source-control-repo-"));
   const remote = mkdtempSync(join(tmpdir(), "canvas-e2e-source-control-remote-"));
   execFileSync("git", ["init", "--bare", "-q"], { cwd: remote });
@@ -24,14 +25,14 @@ test("Source Control pushes a workspace agent branch to its remote", async ({ pa
   await expect(page.locator(".react-flow")).toBeVisible({ timeout: 15_000 });
 
   await page.locator("button[title='Workspaces']").click();
-  await page.getByPlaceholder("+ workspace name").fill("Source Control fixture");
+  await page.getByPlaceholder("+ workspace name").fill(workspaceName);
   await page.getByPlaceholder("repo path (~/repos/my-app)").fill(repo);
   await page.getByPlaceholder("repo path (~/repos/my-app)").press("Enter");
-  await expect(page.locator(".react-flow__node-workspace").filter({ hasText: "Source Control fixture" })).toBeVisible();
+  await expect(page.locator(".react-flow__node-workspace").filter({ hasText: workspaceName })).toBeVisible();
 
   await page.locator("button[title^='New task']").first().click();
   await page.locator("button[title='Terminal']").click();
-  await page.locator("select[title^='spawn inside this workspace']").selectOption({ label: "Source Control fixture" });
+  await page.locator("select[title^='spawn inside this workspace']").selectOption({ label: workspaceName });
   await page.locator("button", { hasText: "+ spawn" }).last().click();
 
   const agent = page.locator(".react-flow__node-agent").filter({ hasText: "bash" }).last();
@@ -55,7 +56,7 @@ test("Source Control pushes a workspace agent branch to its remote", async ({ pa
   await expect(panel.getByText("No worktrees in flight")).toBeHidden();
   const branch = (await panel.locator("span[title]").first().getAttribute("title"))!;
   expect(branch).toBeTruthy();
-  await panel.getByRole("button", { name: `push ${branch}` }).click();
+  await panel.locator(`button[title="push ${branch}"]`).click();
   await expect(page.getByText(/^pushed —/)).toBeVisible({ timeout: 10_000 });
 
   await expect.poll(() => {

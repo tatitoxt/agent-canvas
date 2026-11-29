@@ -31,10 +31,7 @@ test("workspace can be resized by dragging its invisible edge and dimensions sur
 
   const workspace = page.locator(".react-flow__node-workspace").filter({ hasText: "Resizable workspace" }).first();
   await expect(workspace).toBeVisible({ timeout: 8_000 });
-  await page.evaluate(() => {
-    const node = document.querySelector<HTMLElement>(".react-flow__node-workspace");
-    node?.click();
-  });
+  await workspace.click({ position: { x: 24, y: 16 } });
   await expect(workspace).toHaveClass(/selected/);
   const handle = workspace.locator(".react-flow__resize-control.handle.bottom.right");
   await expect(handle).toBeVisible();
