@@ -106,3 +106,43 @@ test("vault panel editor keeps dirty draft on external save, flags conflict, res
   await expect(editor).toHaveValue(new RegExp(`pinned third edit ${uniq}`), { timeout: 8_000 });
   await expect(panel.getByRole("status").filter({ hasText: "changed outside" })).toHaveCount(0);
 });
+
+test("offline save never masquerades as saved — draft survives for retry after reconnect", async ({ page }) => {
+  await page.addInitScript(() => {
+    const NativeWebSocket = window.WebSocket;
+    const sockets: WebSocket[] = [];
+    Object.defineProperty(window, "__canvasSockets", { value: sockets });
+    window.WebSocket = new Proxy(NativeWebSocket, {
+      construct(target, args) {
+        const socket = Reflect.construct(target, args) as WebSocket;
+        sockets.push(socket);
+        return socket;
+      },
+    });
+  });
+  const uniq = Math.random().toString(36).slice(2, 10);
+  const note = `OfflineSave ${uniq}`;
+  const { vault } = stack();
+  writeFileSync(resolve(vault, `${note}.md`), `# ${note}\n\noriginal line.\n`);
+  await boot(page);
+
+  const panel = await openVaultPanelSource(page, note);
+  const editor = panel.locator("textarea").first();
+  await expect(editor).toBeVisible({ timeout: 8_000 });
+  await editor.fill(`# ${note}\n\noffline draft ${uniq}\n`);
+
+  // Drop the connection, then save: the write would vanish into a dead
+  // socket, so the editor must refuse it and keep the draft dirty.
+  await page.evaluate(() => (window as any).__canvasSockets[0].close());
+  await expect(page.getByTestId("daemon-status")).toHaveAttribute("aria-label", /offline|demo/i, { timeout: 10_000 });
+  await panel.getByRole("button", { name: /save to vault/ }).click();
+  await expect(panel.getByRole("alert")).toContainText("draft is untouched", { timeout: 6_000 });
+  await expect(editor).toHaveValue(new RegExp(`offline draft ${uniq}`));
+  expect(readFileSync(resolve(vault, `${note}.md`), "utf8")).not.toContain(`offline draft ${uniq}`);
+
+  // Reconnect (the board auto-reconnects) and retry — now the ack lands.
+  await expect(page.getByTestId("daemon-status")).toHaveAttribute("aria-label", "Canvas daemon connected", { timeout: 15_000 });
+  await panel.getByRole("button", { name: /save to vault/ }).click();
+  await expect.poll(() => readFileSync(resolve(vault, `${note}.md`), "utf8"), { timeout: 8_000 }).toContain(`offline draft ${uniq}`);
+  await expect(panel.getByRole("button", { name: "saved" })).toBeVisible({ timeout: 8_000 });
+});

@@ -394,6 +394,8 @@ function SourceEditor({ path, text, onDraft }: { path: string; text: string; onD
       // by path and matches again as soon as the user navigates back).
       sessionPath.current = path;
       editBase.current = text;
+      inFlight.current = null;
+      setSaveState("idle");
       setDraft(text);
       setSaved(text);
       onDraft?.(text);
@@ -401,7 +403,33 @@ function SourceEditor({ path, text, onDraft }: { path: string; text: string; onD
       setConflict(false);
       return;
     }
+    if (inFlight.current !== null) {
+      if (text === inFlight.current) {
+        // The daemon echoed exactly the bytes we sent — the write landed.
+        // Only NOW is it saved: editBase advances and the conflict clears.
+        inFlight.current = null;
+        editBase.current = text;
+        setSaved(text);
+        setSaveState("idle");
+        setConflict(false);
+        notify(`saved → ${path}`);
+      }
+      // Any other text while a save is in flight is ambiguous (a superseded
+      // echo or a real external write within the same second) — hold
+      // judgment until the ack or the timeout settles it.
+      return;
+    }
     if (text === editBase.current) return;
+    if (draft !== saved && text === draft) {
+      // Late echo of a save whose timeout already fired (or a retry that
+      // landed): the file now holds exactly the draft — nothing to lose by
+      // confirming it, and it must NOT read as a conflict.
+      editBase.current = text;
+      setSaved(text);
+      setSaveState("idle");
+      setConflict(false);
+      return;
+    }
     if (draft === saved) {
       // Clean editor follows the file — nothing of ours to lose.
       editBase.current = text;
@@ -420,13 +448,39 @@ function SourceEditor({ path, text, onDraft }: { path: string; text: string; onD
   }, []);
   const dirty = draft !== saved;
 
+  // Saves are fire-and-forget on every transport — the only proof the write
+  // landed is the daemon's vault_file echo carrying exactly the bytes sent.
+  // Until that echo arrives the draft stays dirty (and the conflict, if any,
+  // stays flagged), so an offline or failed write never masquerades as saved.
+  const [saveState, setSaveState] = useState<"idle" | "saving" | "failed">("idle");
+  const inFlight = useRef<string | null>(null);
+  const connected = useBoard((st) => st.connected);
+
   const saveDraft = () => {
+    if (saveState === "saving") return;
+    if (!connected) {
+      // The write would vanish silently into a dead socket — keep everything
+      // exactly as it is so the draft survives for a retry after reconnect.
+      setSaveState("failed");
+      notify("offline — the draft is untouched; reconnect and save again");
+      return;
+    }
+    inFlight.current = draft;
+    setSaveState("saving");
     vaultWrite(path, draft);
-    setSaved(draft);
-    editBase.current = draft;
-    setConflict(false);
-    notify(`saved → ${path}`);
   };
+
+  // A save that never gets acknowledged (socket died mid-write, daemon
+  // error) must not spin forever: after a few seconds surface the failure.
+  // The draft is still dirty at that point, so retrying is always safe.
+  useEffect(() => {
+    if (saveState !== "saving") return;
+    const t = window.setTimeout(() => {
+      inFlight.current = null;
+      setSaveState((st) => (st === "saving" ? "failed" : st));
+    }, 6_000);
+    return () => window.clearTimeout(t);
+  }, [saveState]);
   const adoptVaultCopy = () => {
     editBase.current = text;
     setDraft(text);
@@ -481,7 +535,7 @@ function SourceEditor({ path, text, onDraft }: { path: string; text: string; onD
             e.preventDefault();
             // A conflicted draft needs an explicit choice in the conflict
             // bar — a reflexive ⌘S must not silently overwrite the other copy.
-            if (!conflict) saveDraft();
+            if (!conflict && saveState !== "saving") saveDraft();
           }
         }}
         spellCheck={false}
@@ -544,17 +598,22 @@ function SourceEditor({ path, text, onDraft }: { path: string; text: string; onD
       <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 6 }}>
         <button
           onClick={saveDraft}
-          disabled={!dirty || conflict}
+          disabled={!dirty || conflict || saveState === "saving"}
           style={{
-            padding: "3px 12px", borderRadius: 10, fontSize: "var(--cv-text-xxs)", cursor: dirty && !conflict ? "pointer" : "default",
+            padding: "3px 12px", borderRadius: 10, fontSize: "var(--cv-text-xxs)", cursor: dirty && !conflict && saveState !== "saving" ? "pointer" : "default",
             border: "1px solid var(--cv-glass-edge)",
             background: dirty && !conflict ? "rgba(255,196,66,.2)" : "var(--cv-glass-hi)",
             color: dirty && !conflict ? "var(--cv-amber)" : "var(--cv-ink-faint)",
           }}
         >
-          {dirty ? "save to vault ⌘S" : "saved"}
+          {saveState === "saving" ? "saving…" : dirty ? "save to vault ⌘S" : "saved"}
         </button>
-        {dirty && !conflict && <span style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)" }}>unsaved changes</span>}
+        {saveState === "failed" && (
+          <span role="alert" style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-blocked)" }}>
+            save didn&apos;t reach the vault — your draft is untouched, retry when online
+          </span>
+        )}
+        {dirty && !conflict && saveState !== "failed" && <span style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)" }}>unsaved changes</span>}
       </div>
     </div>
   );
