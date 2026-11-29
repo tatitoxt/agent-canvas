@@ -35,12 +35,13 @@ test("dragging a card gives tactile pickup feedback and respects reduced motion"
     await expect(node).toHaveClass(/dragging/);
     return surface.evaluate((el) => {
       const style = getComputedStyle(el);
-      return { animationName: style.animationName, scale: style.scale };
+      return { animationName: style.animationName, scale: style.scale, opacity: Number(style.opacity) };
     });
   };
 
   const pickup = await dragAndReadAnimation();
   expect(pickup.animationName).toBe("cv-node-pickup");
+  expect(pickup.opacity).toBeGreaterThan(0.8);
   await expect.poll(async () =>
     Number.parseFloat(await surface.evaluate((el) => getComputedStyle(el).scale)),
   ).toBeGreaterThan(1);
