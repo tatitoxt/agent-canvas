@@ -771,6 +771,40 @@ fn unsupported(orchestrator: &Orchestrator, cmd: &str) {
     );
 }
 
+fn agent_target_allowed(identity: &ControlIdentity, target: &str) -> bool {
+    match identity {
+        ControlIdentity::Operator => true,
+        ControlIdentity::Agent(agent_id) => agent_id == target,
+    }
+}
+
+fn require_agent_target(
+    orchestrator: &Orchestrator,
+    identity: &ControlIdentity,
+    target: &str,
+) -> bool {
+    if agent_target_allowed(identity, target) {
+        return true;
+    }
+    orchestrator.emit_error(
+        Some(target.to_string()),
+        "agent token may only access its own agent data",
+    );
+    false
+}
+
+fn require_operator(
+    orchestrator: &Orchestrator,
+    identity: &ControlIdentity,
+    command: &str,
+) -> bool {
+    if matches!(identity, ControlIdentity::Operator) {
+        return true;
+    }
+    orchestrator.emit_error(None, format!("{command} requires operator identity"));
+    false
+}
+
 /// Handle one JSON control frame. The implemented surface is deliberately
 /// the orchestration/core board subset an in-PTY agent needs; heavy UI file
 /// browsers and daemon scheduling surfaces stay on their existing native or
@@ -910,11 +944,15 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
             artifact_delete(orchestrator, artifact_id),
             None,
         ),
-        ClientMsg::CreateBoard { name } => report(
-            orchestrator,
-            create_board(orchestrator, name).map(|_| ()),
-            None,
-        ),
+        ClientMsg::CreateBoard { name } => {
+            if require_operator(orchestrator, identity, "create_board") {
+                report(
+                    orchestrator,
+                    create_board(orchestrator, name).map(|_| ()),
+                    None,
+                )
+            }
+        }
         ClientMsg::MoveToBoard { node_id, board_id } => report(
             orchestrator,
             move_to_board(orchestrator, node_id, board_id),
@@ -929,10 +967,14 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
             None,
         ),
         ClientMsg::DeleteBoard { board_id } => {
-            report(orchestrator, delete_board(orchestrator, board_id), None)
+            if require_operator(orchestrator, identity, "delete_board") {
+                report(orchestrator, delete_board(orchestrator, board_id), None)
+            }
         }
         ClientMsg::DeleteDelegation { edge_id } => {
-            report(orchestrator, delete_delegation(orchestrator, edge_id), None)
+            if require_operator(orchestrator, identity, "delete_delegation") {
+                report(orchestrator, delete_delegation(orchestrator, edge_id), None)
+            }
         }
         ClientMsg::NoteUpsert {
             note_id,
@@ -947,7 +989,9 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
             None,
         ),
         ClientMsg::NoteDelete { note_id } => {
-            report(orchestrator, note_delete(orchestrator, note_id), None)
+            if require_operator(orchestrator, identity, "note_delete") {
+                report(orchestrator, note_delete(orchestrator, note_id), None)
+            }
         }
         ClientMsg::SetPermission {
             agent_id,
@@ -970,15 +1014,22 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
         ClientMsg::SetAgentChain {
             workspace_id,
             chain,
-        } => report(
-            orchestrator,
-            orchestrator
-                .store
-                .set_workspace_chain(&workspace_id, &chain)
-                .map_err(|e| e.to_string()),
-            None,
-        ),
+        } => {
+            if require_operator(orchestrator, identity, "set_agent_chain") {
+                report(
+                    orchestrator,
+                    orchestrator
+                        .store
+                        .set_workspace_chain(&workspace_id, &chain)
+                        .map_err(|e| e.to_string()),
+                    None,
+                )
+            }
+        }
         ClientMsg::PtyInput { agent_id, data } => {
+            if !require_agent_target(orchestrator, identity, &agent_id) {
+                return;
+            }
             let decoded = base64::engine::general_purpose::STANDARD
                 .decode(&data)
                 .map_err(|e| format!("bad base64: {e}"));
@@ -996,6 +1047,9 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
             cols,
             rows,
         } => {
+            if !require_agent_target(orchestrator, identity, &agent_id) {
+                return;
+            }
             let id = agent_id.clone();
             report(
                 orchestrator,
@@ -1024,22 +1078,37 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
                 .map_err(|e| e.to_string()),
             None,
         ),
-        ClientMsg::MemoryRead { node_id } => memory_read(orchestrator, node_id),
-        ClientMsg::MemoryWrite { node_id, text } => report(
-            orchestrator,
-            memory_write(orchestrator, node_id, text),
-            None,
-        ),
+        ClientMsg::MemoryRead { node_id } => {
+            if require_agent_target(orchestrator, identity, &node_id) {
+                memory_read(orchestrator, node_id)
+            }
+        }
+        ClientMsg::MemoryWrite { node_id, text } => {
+            if require_agent_target(orchestrator, identity, &node_id) {
+                report(
+                    orchestrator,
+                    memory_write(orchestrator, node_id, text),
+                    None,
+                )
+            }
+        }
         ClientMsg::Transcript { agent_id } => {
-            let id = agent_id.clone();
-            report(orchestrator, transcript(orchestrator, agent_id), Some(id))
+            if require_agent_target(orchestrator, identity, &agent_id) {
+                let id = agent_id.clone();
+                report(orchestrator, transcript(orchestrator, agent_id), Some(id))
+            }
         }
         ClientMsg::DiffDetail { agent_id } => {
-            let id = agent_id.clone();
-            report(orchestrator, diff_detail(orchestrator, agent_id), Some(id))
+            if require_agent_target(orchestrator, identity, &agent_id) {
+                let id = agent_id.clone();
+                report(orchestrator, diff_detail(orchestrator, agent_id), Some(id))
+            }
         }
         ClientMsg::Digest => digest(orchestrator),
         ClientMsg::PauseAll { board_id } => {
+            if !require_operator(orchestrator, identity, "pause_all") {
+                return;
+            }
             let board = board_id.unwrap_or_else(|| "main".to_string());
             let n = orchestrator
                 .agents
@@ -1047,6 +1116,9 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
             orchestrator.emit_notice(format!("paused {n} agents"));
         }
         ClientMsg::ResumeAll { board_id } => {
+            if !require_operator(orchestrator, identity, "resume_all") {
+                return;
+            }
             let board = board_id.unwrap_or_else(|| "main".to_string());
             let n = orchestrator
                 .agents
@@ -1116,6 +1188,97 @@ mod tests {
             Some(ControlIdentity::Agent("agent-1".to_string()))
         );
         assert_eq!(auth.identity("other"), None);
+    }
+
+    #[test]
+    fn agent_target_scope_allows_operator_and_only_the_authenticated_agent() {
+        let agent = ControlIdentity::Agent("agent-1".to_string());
+        assert!(agent_target_allowed(&ControlIdentity::Operator, "agent-2"));
+        assert!(agent_target_allowed(&agent, "agent-1"));
+        assert!(!agent_target_allowed(&agent, "agent-2"));
+    }
+
+    #[test]
+    fn agent_token_cannot_read_or_control_another_agents_private_state() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = std::sync::Arc::new(Store::open(&tmp.path().join("c.db")).unwrap());
+        let orchestrator = Orchestrator::new(
+            store,
+            std::sync::Arc::new(crate::agent::AgentManager::new()),
+            tmp.path().to_path_buf(),
+            crate::orchestrate::tokio_task_spawner(),
+        );
+        let state = ControlSocketState {
+            orchestrator: orchestrator.clone(),
+            auth: ControlAuth::new("operator-token".to_string()),
+        };
+        let identity = ControlIdentity::Agent("agent-self".to_string());
+        let messages = [
+            serde_json::json!({"cmd":"pty_input","agent_id":"agent-other","data":"ZWNobyBoaWphY2s="}),
+            serde_json::json!({"cmd":"pty_resize","agent_id":"agent-other","cols":120,"rows":40}),
+            serde_json::json!({"cmd":"transcript","agent_id":"agent-other"}),
+            serde_json::json!({"cmd":"diff_detail","agent_id":"agent-other"}),
+            serde_json::json!({"cmd":"memory_read","node_id":"agent-other"}),
+            serde_json::json!({"cmd":"memory_write","node_id":"agent-other","text":"overwritten"}),
+        ];
+
+        for message in messages {
+            let mut rx = orchestrator.subscribe_control();
+            handle_client_msg(&message.to_string(), &state, &identity);
+            match rx.try_recv() {
+                Ok(ServerMsg::Error { message, .. }) => assert!(
+                    message.contains("agent token may only access its own agent data"),
+                    "unexpected authorization response: {message}"
+                ),
+                other => panic!("expected cross-agent authorization error, got {other:?}"),
+            }
+        }
+
+        assert!(!orchestrator.memory_path("agent-other").exists());
+    }
+
+    #[test]
+    fn agent_token_cannot_mutate_global_board_or_control_state() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = std::sync::Arc::new(Store::open(&tmp.path().join("c.db")).unwrap());
+        let orchestrator = Orchestrator::new(
+            store,
+            std::sync::Arc::new(crate::agent::AgentManager::new()),
+            tmp.path().to_path_buf(),
+            crate::orchestrate::tokio_task_spawner(),
+        );
+        let state = ControlSocketState {
+            orchestrator: orchestrator.clone(),
+            auth: ControlAuth::new("operator-token".to_string()),
+        };
+        let identity = ControlIdentity::Agent("agent-self".to_string());
+        let messages = [
+            serde_json::json!({"cmd":"create_board","name":"unauthorized"}),
+            serde_json::json!({"cmd":"delete_board","board_id":"main"}),
+            serde_json::json!({"cmd":"delete_delegation","edge_id":"edge-other"}),
+            serde_json::json!({"cmd":"note_delete","note_id":"note-other"}),
+            serde_json::json!({"cmd":"set_agent_chain","workspace_id":"workspace-other","chain":["claude"]}),
+            serde_json::json!({"cmd":"pause_all","board_id":"main"}),
+            serde_json::json!({"cmd":"resume_all","board_id":"main"}),
+        ];
+
+        for message in messages {
+            let mut rx = orchestrator.subscribe_control();
+            handle_client_msg(&message.to_string(), &state, &identity);
+            match rx.try_recv() {
+                Ok(ServerMsg::Error { message, .. }) => assert!(
+                    message.contains("requires operator identity"),
+                    "unexpected authorization response: {message}"
+                ),
+                other => panic!("expected operator authorization error, got {other:?}"),
+            }
+        }
+
+        assert_eq!(
+            orchestrator.store.boards_snapshot().unwrap(),
+            vec![("main".to_string(), "Main".to_string())]
+        );
+        assert!(orchestrator.store.all_notes().unwrap().is_empty());
     }
 
     #[test]
