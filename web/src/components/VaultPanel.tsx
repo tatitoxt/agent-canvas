@@ -457,6 +457,7 @@ function SourceEditor({ path, text, onDraft }: { path: string; text: string; onD
 
   const saveDraft = () => {
     if (saveState === "saving") return;
+    if (draft === saved) return; // nothing to write — and a no-change echo would never retrigger the sync effect
     if (!connected) {
       // The write would vanish silently into a dead socket — keep everything
       // exactly as it is so the draft survives for a retry after reconnect.
