@@ -3004,7 +3004,11 @@ fn rate_limit_rejection(
 ) -> Option<axum::response::Response> {
     const WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
     let now = std::time::Instant::now();
-    let mut requests = bucket.lock().unwrap();
+    // A poisoned quota bucket must not turn every later request into a panic.
+    // Keep the limiter available using the last consistent queue state.
+    let mut requests = bucket
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     while requests
         .front()
         .is_some_and(|at| now.duration_since(*at) >= WINDOW)
@@ -3596,6 +3600,21 @@ mod vault_write_asset_sandbox_tests {
         let response = api_rate_limit_rejection(&state).expect("limit should reject request");
         assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
         assert!(response.headers().contains_key(header::RETRY_AFTER));
+    }
+
+    #[test]
+    fn rate_limit_recovers_a_poisoned_bucket() {
+        let bucket = std::sync::Mutex::new(std::collections::VecDeque::new());
+        let poisoned = std::panic::catch_unwind(|| {
+            let _guard = bucket.lock().unwrap();
+            panic!("simulate panic while quota bucket is locked");
+        });
+        assert!(poisoned.is_err());
+
+        assert!(rate_limit_rejection(&bucket, 1, "test").is_none());
+        let response = rate_limit_rejection(&bucket, 1, "test")
+            .expect("the recovered bucket should still enforce its limit");
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
     }
 
     #[test]
