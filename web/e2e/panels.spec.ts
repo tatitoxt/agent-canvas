@@ -1364,42 +1364,43 @@ test("mobile bottom dock stays clear of the spawn and group control band", async
   expect(shortDex!.y + shortDex!.height).toBeLessThanOrEqual(480);
 });
 
-test("bottom dock tooltips reveal names without changing button targets", async ({ page }) => {
+test("bottom dock titles identify shortcuts without moving adjacent targets", async ({ page }) => {
   await boot(page);
   await page.setViewportSize({ width: 1024, height: 768 });
   const terminal = page.locator(".cv-bottom-dock-actions button[title^='Terminal']");
   const files = page.locator(".cv-bottom-dock-actions button[title^='Files']");
   const editor = page.locator(".cv-bottom-dock-actions button[title^='Code editor']");
-  const label = terminal.locator(".cv-bottom-dock-label");
   await terminal.scrollIntoViewIfNeeded();
-  const before = await terminal.boundingBox();
-  await terminal.hover();
-  await expect(label).toBeHidden();
+  const buttons = [
+    page.locator(".cv-bottom-dock-actions button[title^='New task']"),
+    files,
+    terminal,
+    editor,
+  ];
+  const before = await Promise.all(buttons.map((button) => button.boundingBox()));
+  expect(before.every(Boolean)).toBe(true);
   await expect(terminal).toHaveAttribute("title", "Terminal — spawn a plain shell");
   await expect(terminal).toHaveAttribute("aria-label", "Terminal");
   await expect(terminal).toHaveCSS("width", "32px");
-  await expect.poll(() => terminal.evaluate((el) => getComputedStyle(el, "::after").opacity)).toBe("1");
-  const tooltipStyle = await terminal.evaluate((el) => ({
-    content: getComputedStyle(el, "::after").content,
-    opacity: getComputedStyle(el, "::after").opacity,
-  }));
-  expect(tooltipStyle.content).toBe('"Terminal"');
-  expect(tooltipStyle.opacity).toBe("1");
-  const hoverGeometry = await terminal.evaluate((el) => {
-    const rect = el.getBoundingClientRect();
-    return { width: rect.width, height: rect.height, label: getComputedStyle(el.querySelector(".cv-bottom-dock-label")!).display };
-  });
-  expect(hoverGeometry).toEqual({ width: 32, height: 32, label: "none" });
+  await expect(terminal.locator(".cv-bottom-dock-label")).toBeHidden();
+  expect(await terminal.evaluate((el) => getComputedStyle(el, "::after").content)).toBe("none");
+  for (const button of [files, editor]) {
+    await button.hover();
+    await expect(button.locator(".cv-bottom-dock-label")).toBeHidden();
+    await expect(button).toHaveCSS("width", "32px");
+  }
+  await files.hover();
+  const after = await Promise.all(buttons.map((button) => button.boundingBox()));
+  for (let i = 0; i < before.length; i++) {
+    expect(after[i]!.x).toBeCloseTo(before[i]!.x, 1);
+    expect(after[i]!.width).toBe(before[i]!.width);
+  }
   await page.mouse.move(0, 0);
   await terminal.focus();
   await page.keyboard.press("Tab");
   const keyboardTarget = page.locator(".cv-bottom-dock-actions > button:focus-visible");
   await expect(keyboardTarget).toBeVisible();
   await expect(keyboardTarget).toHaveAttribute("title", /Code editor/);
-  await expect.poll(async () => {
-    const after = await terminal.boundingBox();
-    return before && after && Math.abs(before.x - after.x) < 0.5 && Math.abs(before.width - after.width) < 0.5;
-  }).toBe(true);
   const filesBox = await files.boundingBox();
   await page.mouse.move(filesBox!.x + filesBox!.width / 2, filesBox!.y + filesBox!.height / 2);
   await expect(files).toBeVisible();
@@ -1425,7 +1426,7 @@ test("bottom dock tooltips reveal names without changing button targets", async 
   await terminal.click();
   await expect(page.locator(".agent-card").last()).toBeVisible({ timeout: 8_000 });
   await page.locator(".react-flow__pane").first().hover({ position: { x: 200, y: 200 } });
-  await expect(label).toBeHidden();
+  await expect(terminal.locator(".cv-bottom-dock-label")).toBeHidden();
 });
 
 test("double-click empty canvas opens the spawn chooser (spawn-at-click)", async ({ page }) => {

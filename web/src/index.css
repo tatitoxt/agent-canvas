@@ -889,38 +889,8 @@ button.cv-card-close:hover,
 .cv-bottom-dock-actions > button.cv-dock-shortcut:focus-visible {
   z-index: 2;
 }
-.cv-bottom-dock-actions > button.cv-dock-shortcut::after {
-  content: attr(aria-label);
-  position: absolute;
-  left: 50%;
-  bottom: calc(100% + 9px);
-  z-index: 60;
-  width: max-content;
-  max-width: 220px;
-  padding: 6px 9px;
-  border: 1px solid var(--cv-glass-edge);
-  border-radius: 8px;
-  background: var(--cv-glass);
-  color: var(--cv-ink);
-  box-shadow: var(--cv-shadow-pill);
-  backdrop-filter: blur(var(--cv-blur)) saturate(1.15);
-  -webkit-backdrop-filter: blur(var(--cv-blur)) saturate(1.15);
-  font-size: var(--cv-text-xxs);
-  font-weight: 500;
-  line-height: 1.35;
-  white-space: nowrap;
-  opacity: 0;
-  pointer-events: none;
-  transform: translate(-50%, 3px);
-  transition: opacity 100ms ease, transform 100ms ease;
-}
-.cv-bottom-dock-actions > button.cv-dock-shortcut:hover::after,
-.cv-bottom-dock-actions > button.cv-dock-shortcut:focus-visible::after {
-  opacity: 1;
-  transform: translate(-50%, 0);
-}
 /* Keep shortcut targets fixed. Native title tooltips identify each action
-   without adding an animated label or a pseudo-element over adjacent icons. */
+   without a second tooltip layer or an animated label over adjacent icons. */
 @media (max-width: 640px) {
   .cv-bottom-dock-shortcuts-wrap {
     position: fixed !important;
