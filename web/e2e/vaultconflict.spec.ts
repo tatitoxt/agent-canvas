@@ -27,8 +27,8 @@ async function openVaultPanelSource(page: import("@playwright/test").Page, note:
   await expect(fileRow).toBeVisible({ timeout: 10_000 });
   await fileRow.click();
   const reader = page.locator(".react-flow__node-panel [data-panel='vault']").filter({ hasText: note }).last();
-  await expect(reader.getByRole("button", { name: "Source", exact: true })).toBeVisible();
-  await reader.getByRole("button", { name: "Source", exact: true }).click();
+  await expect(reader.getByRole("button", { name: "Split", exact: true })).toBeVisible();
+  await reader.getByRole("button", { name: "Split", exact: true }).click();
   return reader;
 }
 
@@ -73,6 +73,8 @@ test("vault panel editor keeps dirty draft on external save, flags conflict, res
   // Conflict surfaces: draft preserved, save blocked, explicit choices shown.
   await expect(panel.getByRole("status")).toContainText("changed outside this editor", { timeout: 8_000 });
   await expect(editor).toHaveValue(new RegExp(`vault panel draft ${uniq}`));
+  // Split preview must keep mirroring the draft, not the vault copy.
+  await expect(panel.getByText(`vault panel draft ${uniq}`, { exact: true })).toBeVisible();
   await expect(panel.getByRole("button", { name: /save to vault/ })).toBeDisabled();
 
   // Reflexive Ctrl+S must NOT overwrite the other copy either.
@@ -95,6 +97,7 @@ test("vault panel editor keeps dirty draft on external save, flags conflict, res
   await panel.getByRole("button", { name: "use vault copy" }).click();
   await expect(editor).toHaveValue(new RegExp(`pinned second edit ${uniq}`));
   await expect(editor).not.toHaveValue(new RegExp(`second draft ${uniq}`));
+  await expect(panel.getByText(`pinned second edit ${uniq}`, { exact: true })).toBeVisible();
 
   // Clean editor follows external changes silently again (no false conflict).
   await pinned.getByRole("button", { name: `Edit ${note}.md` }).click();
