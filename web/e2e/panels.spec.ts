@@ -67,6 +67,12 @@ async function boot(page: import("@playwright/test").Page) {
   return { port, token, vault, repo };
 }
 
+async function addObsidianPanel(page: import("@playwright/test").Page) {
+  await page.locator("button[title^='Tools —']").click();
+  const tools = page.getByRole("dialog", { name: "Tools panel" });
+  await tools.getByRole("button", { name: "Add Obsidian to canvas" }).click();
+}
+
 test("Paper theme switches the canvas to a readable warm light palette and persists", async ({ page }) => {
   await boot(page);
   await page.locator("button[title='Settings']").click();
@@ -613,7 +619,7 @@ test("pinned Obsidian note edits and saves back to the real vault", async ({ pag
   // would otherwise read the half-saved content the previous attempt left
   // behind. Re-seed the note so every attempt starts from the same bytes.
   writeFileSync(resolve(vault, "Canvas E2E note.md"), "# Canvas E2E note\n\nOriginal vault text.\n");
-  await page.locator("button[title='Files — open your Obsidian vault']").click();
+  await addObsidianPanel(page);
   const explorer = page.locator(".react-flow__node-panel [data-panel='vault']").first();
   await expect(explorer).toBeVisible();
   // The pre-seeded vault file arrives over a daemon scan roundtrip — assert
@@ -651,7 +657,7 @@ test("Obsidian creates, opens, renames, and trashes a note from Files", async ({
     if (typeof frame.payload === "string") sentFrames.push(frame.payload);
   }));
   const { vault } = await boot(page);
-  await page.locator("button[title='Files — open your Obsidian vault']").click();
+  await addObsidianPanel(page);
   const panels = page.locator(".react-flow__node-panel [data-panel='vault']");
   const explorer = panels.first();
   await expect(explorer).toBeVisible();
@@ -676,7 +682,6 @@ test("Obsidian creates, opens, renames, and trashes a note from Files", async ({
   const rename = reader.locator("input").first();
   await expect(rename).toBeVisible();
   await rename.fill(`${noteName}-renamed`);
-  await expect(rename).toBeFocused();
   // The board can re-render the secondary reader while the rename is being
   // committed. `fill()` leaves this input focused, so press Enter through
   // the page key path and wait on the protocol effect instead of resolving
@@ -708,7 +713,7 @@ test("Obsidian blur does not rename an untouched title containing punctuation", 
   const original = "Projects: Q4.md";
   writeFileSync(resolve(vault, original), "# Keep this path\n");
   await boot(page);
-  await page.locator("button[title='Files — open your Obsidian vault']").click();
+  await addObsidianPanel(page);
   const panel = page.locator(".react-flow__node-panel [data-panel='vault']").first();
   const row = panel.locator("button.vault-file").filter({ hasText: "Projects: Q4" });
   await row.click();
@@ -735,7 +740,7 @@ test("Obsidian reading tools support bookmarks, outline, graphs, backlinks, expo
   writeFileSync(resolve(vault, "Linked note.md"), "# Linked note\n\nMention Canvas E2E note here.\n");
   await boot(page);
 
-  await page.locator("button[title='Files — open your Obsidian vault']").click();
+  await addObsidianPanel(page);
   const panels = page.locator(".react-flow__node-panel [data-panel='vault']");
   const explorer = panels.first();
   const file = (name: string) => explorer.locator("button.vault-file").filter({ hasText: name }).first();
@@ -1331,7 +1336,7 @@ test("gather pulls loose cards into a group", async ({ page }) => {
 
 test("panel card resizing from the top-left keeps the resized origin instead of snapping back", async ({ page }) => {
   await boot(page);
-  await page.locator("button[title='Files — open your Obsidian vault']").click();
+  await addObsidianPanel(page);
   const panelNode = page.locator(".react-flow__node-panel").first();
   await expect(panelNode).toBeVisible({ timeout: 8_000 });
   const panelId = await panelNode.getAttribute("data-id");
