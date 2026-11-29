@@ -385,7 +385,7 @@ async fn bounded_process_output(
     max_bytes: usize,
     timeout: std::time::Duration,
 ) -> Option<(bool, Vec<u8>)> {
-    use tokio::process::Stdio;
+    use std::process::Stdio;
     let mut child = tokio::process::Command::new(cmd)
         .args(args)
         .stdout(Stdio::piped())

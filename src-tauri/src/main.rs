@@ -2748,7 +2748,7 @@ fn system_proc_runner(
     args: Vec<String>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ProcResult> + Send>> {
     Box::pin(async move {
-        use tokio::process::Stdio;
+        use std::process::Stdio;
         let mut child = tokio::process::Command::new(cmd)
             .args(&args)
             .stdout(Stdio::piped())
