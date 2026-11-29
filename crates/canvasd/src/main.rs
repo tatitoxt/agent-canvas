@@ -404,11 +404,15 @@ async fn share_create(
     let id = canvasd::share::new_share_id();
     let title = canvasd::share::normalize_title(&input.title);
     let mime = canvasd::share::normalize_mime(&input.mime);
-    state
-        .shares
-        .lock()
-        .unwrap()
-        .insert(id.clone(), (title, mime, body));
+    let mut shares = state.shares.lock().unwrap();
+    let stored_bytes = shares
+        .values()
+        .map(|(_, _, bytes)| bytes.len())
+        .fold(0usize, usize::saturating_add);
+    if !canvasd::share::can_store_share(shares.len(), stored_bytes, body.len()) {
+        return (StatusCode::TOO_MANY_REQUESTS, "share storage limit reached").into_response();
+    }
+    shares.insert(id.clone(), (title, mime, body));
     Json(serde_json::json!({ "id": id, "url": format!("/share/{id}") })).into_response()
 }
 

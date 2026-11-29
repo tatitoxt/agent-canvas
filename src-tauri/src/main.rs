@@ -3016,7 +3016,15 @@ fn share_create(
         .share_port
         .ok_or_else(|| "share server unavailable — restart the app".to_string())?;
     let id = canvasd::share::new_share_id();
-    state.shares.lock().unwrap().insert(
+    let mut shares = state.shares.lock().unwrap();
+    let stored_bytes = shares
+        .values()
+        .map(|(_, _, bytes)| bytes.len())
+        .fold(0usize, usize::saturating_add);
+    if !canvasd::share::can_store_share(shares.len(), stored_bytes, body.len()) {
+        return Err("share storage limit reached".to_string());
+    }
+    shares.insert(
         id.clone(),
         (
             canvasd::share::normalize_title(&title),

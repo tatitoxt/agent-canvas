@@ -1543,7 +1543,7 @@ test("short landscape spawn choices stay clickable above the dock", async ({ pag
 
 });
 
-test("bottom dock titles identify shortcuts without moving adjacent targets", async ({ page }) => {
+test("bottom dock shortcut names remain overlays and targets do not move", async ({ page }) => {
   await boot(page);
   await page.setViewportSize({ width: 1024, height: 768 });
   const terminal = page.locator(".cv-bottom-dock-actions button[title^='Terminal']");
@@ -1562,9 +1562,16 @@ test("bottom dock titles identify shortcuts without moving adjacent targets", as
   await expect(terminal).toHaveAttribute("aria-label", "Terminal");
   await expect(terminal).toHaveCSS("width", "32px");
   await expect(terminal.locator(".cv-bottom-dock-label")).toBeHidden();
-  expect(await terminal.evaluate((el) => getComputedStyle(el, "::after").content)).toBe("none");
+  const terminalTooltip = terminal.locator(".cv-dock-tooltip");
+  await expect(terminalTooltip).toHaveText("Terminal");
+  await expect(terminalTooltip).toBeHidden();
+  await terminal.hover();
+  await expect(terminalTooltip).toBeVisible();
+  await expect(terminalTooltip).toHaveCSS("position", "absolute");
   for (const button of [files, editor]) {
     await button.hover();
+    await expect(button.locator(".cv-dock-tooltip")).toHaveText(button === files ? "Files" : "Code editor");
+    await expect(button.locator(".cv-dock-tooltip")).toBeVisible();
     await expect(button.locator(".cv-bottom-dock-label")).toBeHidden();
     await expect(button).toHaveCSS("width", "32px");
   }
@@ -1592,10 +1599,12 @@ test("bottom dock titles identify shortcuts without moving adjacent targets", as
   const terminalBox = await terminal.boundingBox();
   await page.mouse.move(editorBox!.x + editorBox!.width / 2, editorBox!.y + editorBox!.height / 2, { steps: 10 });
   await expect(editor.locator(".cv-bottom-dock-label")).toBeHidden();
+  await expect(editor.locator(".cv-dock-tooltip")).toBeVisible();
   const editorHover = await editor.boundingBox();
   expect(editorHover!.width).toBe(editorBox!.width);
   await page.mouse.move(terminalBox!.x + terminalBox!.width / 2, terminalBox!.y + terminalBox!.height / 2, { steps: 10 });
   await expect(terminal).toBeVisible();
+  await expect(terminalTooltip).toBeVisible();
   const terminalHover = await terminal.boundingBox();
   expect(terminalHover!.width).toBe(terminalBox!.width);
   const filesAfterTraversal = await files.boundingBox();
