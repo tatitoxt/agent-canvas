@@ -997,6 +997,32 @@ test("artifact creation remains available when an older daemon omits canvas iden
   await panel.getByPlaceholder("contents (optional)").fill("created without canvas_id");
   await panel.getByRole("button", { name: "create" }).click();
   await expect(panel.getByText(title, { exact: true })).toBeVisible({ timeout: 8_000 });
+
+  // Two split Artifacts cards share one reactive legacy draft source. Opening
+  // or updating the second card must not write its stale blank copy over it.
+  const draftTitle = `Shared legacy draft ${Date.now()}`;
+  const draftBody = `shared body ${Date.now()}`;
+  const card = panel.locator("xpath=ancestor::div[contains(@class,'react-flow__node-panel')]");
+  await card.click({ button: "right", position: { x: 260, y: 120 } });
+  await page.getByRole("button", { name: "Split Right" }).click();
+  const artifactCards = page.locator(".react-flow__node[data-id^='panel-artifacts']");
+  await expect(artifactCards).toHaveCount(2);
+  const [firstId, secondId] = await artifactCards.evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-id")!));
+  const firstCard = page.locator(`.react-flow__node[data-id="${firstId}"]`);
+  const secondCard = page.locator(`.react-flow__node[data-id="${secondId}"]`);
+  const first = firstCard.locator("[data-panel='artifacts']").first();
+  await first.getByRole("button", { name: "+ new" }).click();
+  await first.getByPlaceholder("title").fill(draftTitle);
+  await first.getByPlaceholder("contents (optional)").fill(draftBody);
+  const second = secondCard.locator("[data-panel='artifacts']").first();
+  await second.getByRole("button", { name: "+ new" }).click();
+  await expect(second.getByPlaceholder("title")).toHaveValue(draftTitle);
+  await expect(second.getByPlaceholder("contents (optional)")).toHaveValue(draftBody);
+  const updatedBody = `${draftBody} updated in the split card`;
+  await second.getByPlaceholder("contents (optional)").fill(updatedBody);
+  await expect(first.getByPlaceholder("contents (optional)")).toHaveValue(updatedBody);
+  await second.getByRole("button", { name: "create" }).click();
+  await expect(first.getByText(draftTitle, { exact: true })).toBeVisible({ timeout: 8_000 });
 });
 
 test("offline artifact creation keeps the form and draft until the user retries", async ({ page }) => {
@@ -1073,6 +1099,69 @@ test("opening Artifacts before the first snapshot preserves the saved canvas dra
   await expect(panel.getByPlaceholder("title")).toHaveValue(title, { timeout: 8_000 });
   await expect(panel.getByPlaceholder("contents (optional)")).toHaveValue(body);
   await expect(panel.getByPlaceholder("title")).toBeEnabled();
+});
+
+test("offline draft remains recoverable after reconnect without replacing the canvas draft", async ({ page }) => {
+  const { port, token } = stack();
+  const snapshot = await new Promise<any>((resolve, reject) => {
+    const socket = new WebSocket(`ws://127.0.0.1:${port}/ws?token=${token}`);
+    const timeout = setTimeout(() => { socket.close(); reject(new Error("snapshot timed out")); }, 5_000);
+    socket.onmessage = (event) => {
+      if (typeof event.data !== "string") return;
+      const message = JSON.parse(event.data);
+      if (message.type === "snapshot") { clearTimeout(timeout); socket.close(); resolve(message); }
+    };
+  });
+  const savedTitle = `Canvas saved draft ${Date.now()}`;
+  const offlineTitle = `Recovered offline ${Date.now()}`;
+  const offlineBody = `offline text ${Date.now()}`;
+  await page.addInitScript(({ canvasId, savedTitle: title }) => {
+    localStorage.setItem(`cv-artifact-draft:${encodeURIComponent(canvasId)}:main`, JSON.stringify({ kind: "note", title, text: "keep this canvas draft" }));
+    const NativeWebSocket = window.WebSocket;
+    let connections = 0;
+    window.WebSocket = new Proxy(NativeWebSocket, {
+      construct(target, args) {
+        const socket = Reflect.construct(target, args) as WebSocket;
+        const connection = ++connections;
+        if (connection === 1) (window as any).__legacyCanvasSocket = socket;
+        let onmessage: ((event: MessageEvent) => void) | null = null;
+        Object.defineProperty(socket, "onmessage", {
+          configurable: true,
+          get: () => onmessage,
+          set: (handler: ((event: MessageEvent) => void) | null) => {
+            onmessage = handler;
+            if (!handler) return;
+            socket.addEventListener("message", (event) => {
+              if (connection === 1 && typeof event.data === "string") {
+                const message = JSON.parse(event.data);
+                if (message.type === "snapshot") delete message.canvas_id;
+                handler(new MessageEvent("message", { data: JSON.stringify(message) }));
+                return;
+              }
+              handler(event);
+            });
+          },
+        });
+        return socket;
+      },
+    });
+  }, { canvasId: snapshot.canvas_id, savedTitle });
+  await boot(page);
+  await page.waitForFunction(() => Boolean((window as any).__legacyCanvasSocket));
+  await page.locator("button[title^='Tools —']").click();
+  const dock = page.getByRole("dialog", { name: "Tools panel" });
+  await dock.getByRole("button", { name: "Add Artifacts to canvas" }).click();
+  const panel = page.locator(".react-flow__node-panel [data-panel='artifacts']").first();
+  await panel.getByRole("button", { name: "+ new" }).click();
+  await expect(panel.getByPlaceholder("title")).toBeEnabled();
+  await panel.getByPlaceholder("title").fill(offlineTitle);
+  await panel.getByPlaceholder("contents (optional)").fill(offlineBody);
+  await page.evaluate(() => (window as any).__legacyCanvasSocket.close());
+  await expect(panel.getByText("Offline draft available")).toBeVisible({ timeout: 10_000 });
+  await expect(panel.getByPlaceholder("title")).toHaveValue(savedTitle);
+  await panel.getByRole("button", { name: "Create on this board" }).click();
+  await expect(panel.getByText(offlineTitle, { exact: true })).toBeVisible({ timeout: 8_000 });
+  await expect(panel.getByPlaceholder("title")).toHaveValue(savedTitle);
 });
 
 test("Artifacts actions save to Obsidian, publish, download PDFs, and delete", async ({ page }) => {

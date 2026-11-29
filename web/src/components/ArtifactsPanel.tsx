@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { panelRoot } from "./panelChrome";
 import { useBoard } from "../store/board";
-import { useReactFlow } from "@xyflow/react";
+import { useNodeId, useReactFlow } from "@xyflow/react";
 import { cleanPinSpot } from "./PinBtn";
 import { downloadPdf } from "../lib/pdf";
 import { shareArtifactPdf } from "../lib/share";
@@ -23,14 +23,16 @@ const KINDS: Record<string, { mark: string; color: string }> = {
 };
 const kindMeta = (k: string) => KINDS[k] ?? KINDS.note;
 
-type ArtifactDraft = { creating: boolean; kind: string; title: string; text: string };
-const emptyDraft = (): ArtifactDraft => ({ creating: false, kind: "note", title: "", text: "" });
-const legacyDrafts = new Map<string, ArtifactDraft>();
+type ArtifactDraft = { creating?: boolean; kind: string; title: string; text: string };
+const EMPTY_DRAFT: ArtifactDraft = Object.freeze({ kind: "note", title: "", text: "" });
+const artifactDrafts = new Map<string, ArtifactDraft>();
+const hydratedDraftScopes = new Set<string>();
+const draftListeners = new Map<string, Set<() => void>>();
 const daemonEndpoint = new URLSearchParams(location.search).get("daemon") ?? location.host;
 function loadArtifactDraft(key: string): ArtifactDraft {
   try {
     const raw = localStorage.getItem(key);
-    if (!raw) return emptyDraft();
+    if (!raw) return EMPTY_DRAFT;
     const value = JSON.parse(raw) as Partial<ArtifactDraft>;
     return {
       creating: value.creating === true,
@@ -39,9 +41,27 @@ function loadArtifactDraft(key: string): ArtifactDraft {
       text: typeof value.text === "string" ? value.text : "",
     };
   } catch {
-    return emptyDraft();
+    return EMPTY_DRAFT;
   }
 }
+function subscribeDraft(scope: string, listener: () => void) {
+  const listeners = draftListeners.get(scope) ?? new Set<() => void>();
+  listeners.add(listener);
+  draftListeners.set(scope, listeners);
+  return () => {
+    listeners.delete(listener);
+    if (!listeners.size) draftListeners.delete(scope);
+  };
+}
+function getDraft(scope: string) { return artifactDrafts.get(scope) ?? EMPTY_DRAFT; }
+function writeDraft(scope: string, draft: ArtifactDraft) {
+  artifactDrafts.set(scope, draft);
+  draftListeners.get(scope)?.forEach((listener) => listener());
+}
+function storedDraftKey(scope: string) {
+  return scope.startsWith("legacy:") ? `cv-artifact-draft:${scope}` : scope;
+}
+function recoveryStorageKey(scope: string) { return `cv-artifact-recovery:${scope}`; }
 
 const SUGGESTIONS: { icon: string; color: string; label: string; dex: string }[] = [
   { icon: "canvas", color: "#7ba3cf", label: "Design a landing page for my app", dex: "spawn codex to design a landing page for my app" },
@@ -66,16 +86,23 @@ export function ArtifactsPanel() {
   const notify = useBoard((s) => s.notify);
   const { screenToFlowPosition } = useReactFlow();
   const boardId = activeBoard ?? "main";
+  const panelNodeId = useNodeId() ?? "artifacts";
   const draftScope = canvasId
     ? artifactDraftStorageKey(canvasId, boardId)
     : legacyArtifactDraftScope(daemonEndpoint, boardId);
-  const [draft, setDraft] = useState<ArtifactDraft>(emptyDraft);
+  const formVisibilityKey = `cv-artifact-form:${draftScope}:${panelNodeId}`;
+  const draft = useSyncExternalStore(
+    (listener) => subscribeDraft(draftScope, listener),
+    () => getDraft(draftScope),
+    () => getDraft(draftScope),
+  );
+  const [creating, setCreating] = useState(() => {
+    try { return localStorage.getItem(formVisibilityKey) === "true"; } catch { return false; }
+  });
   const [hydratedScope, setHydratedScope] = useState<string | null>(null);
-  const draftsByScope = useRef(new Map<string, ArtifactDraft>());
   const currentScope = useRef<string | null>(null);
-  const { creating, kind, title, text } = draft;
-  const setCreating = (value: boolean | ((current: boolean) => boolean)) =>
-    updateDraft((current) => ({ ...current, creating: typeof value === "function" ? value(current.creating) : value }));
+  const [recoveryScope, setRecoveryScope] = useState<string | null>(null);
+  const { kind, title, text } = draft;
   const setKind = (kind: string) => updateDraft((current) => ({ ...current, kind }));
   const setTitle = (title: string) => updateDraft((current) => ({ ...current, title }));
   const setText = (text: string) => updateDraft((current) => ({ ...current, text }));
@@ -84,38 +111,67 @@ export function ArtifactsPanel() {
   const [genOpen, setGenOpen] = useState(false);
 
   function updateDraft(update: (current: ArtifactDraft) => ArtifactDraft) {
-    setDraft((current) => {
-      const next = update(current);
-      if (!canvasId) legacyDrafts.set(draftScope, next);
-      return next;
-    });
+    writeDraft(draftScope, update(getDraft(draftScope)));
   }
 
   useEffect(() => {
-    if (!canvasId || hydratedScope !== draftScope) return;
-    try { localStorage.setItem(draftScope, JSON.stringify(draft)); } catch { /* storage may be unavailable */ }
-  }, [canvasId, draftScope, draft, hydratedScope]);
+    try { localStorage.setItem(formVisibilityKey, String(creating)); } catch { /* storage may be unavailable */ }
+  }, [creating, formVisibilityKey]);
+
+  useEffect(() => {
+    if (hydratedScope !== draftScope) return;
+    try { localStorage.setItem(storedDraftKey(draftScope), JSON.stringify(draft)); } catch { /* storage may be unavailable */ }
+  }, [draftScope, draft, hydratedScope]);
 
   useEffect(() => {
     if (currentScope.current === draftScope) return;
     const previousScope = currentScope.current;
-    if (previousScope?.startsWith("legacy:") && previousScope !== draftScope) {
-      legacyDrafts.set(previousScope, draft);
-    } else if (previousScope && previousScope !== draftScope) {
-      draftsByScope.current.set(previousScope, draft);
+    if (previousScope?.startsWith("legacy:") && !draftScope.startsWith("legacy:")) {
+      const previousDraft = getDraft(previousScope);
+      if (previousDraft.title.trim() || previousDraft.text.trim()) {
+        setRecoveryScope(previousScope);
+        try { localStorage.setItem(recoveryStorageKey(draftScope), previousScope); } catch { /* storage may be unavailable */ }
+      }
     }
     currentScope.current = draftScope;
 
-    const inMemoryDraft = draftsByScope.current.get(draftScope);
-    const nextDraft = draftScope.startsWith("legacy:")
-      ? legacyDrafts.get(draftScope) ?? emptyDraft()
-      : inMemoryDraft ?? loadArtifactDraft(draftScope);
-    draftsByScope.current.set(draftScope, nextDraft);
-    // Opening the form while the first snapshot is pending is only a UI
-    // choice. Keep that choice but hydrate the saved canvas contents.
-    setDraft({ ...nextDraft, creating: draft.creating || nextDraft.creating });
+    if (!hydratedDraftScopes.has(draftScope)) {
+      const nextDraft = artifactDrafts.has(draftScope)
+        ? getDraft(draftScope)
+        : loadArtifactDraft(storedDraftKey(draftScope));
+      writeDraft(draftScope, nextDraft);
+      hydratedDraftScopes.add(draftScope);
+    }
+    if (!draftScope.startsWith("legacy:")) {
+      try {
+        const savedRecovery = localStorage.getItem(recoveryStorageKey(draftScope));
+        if (savedRecovery) {
+          if (!hydratedDraftScopes.has(savedRecovery)) {
+            writeDraft(savedRecovery, loadArtifactDraft(storedDraftKey(savedRecovery)));
+            hydratedDraftScopes.add(savedRecovery);
+          }
+          setRecoveryScope(savedRecovery);
+        }
+      } catch { /* recovery pointer may be unavailable */ }
+    }
     setHydratedScope(draftScope);
-  }, [boardId, canvasId, draft, draftScope]);
+  }, [boardId, canvasId, draftScope]);
+
+  const recoveryDraft = recoveryScope ? getDraft(recoveryScope) : EMPTY_DRAFT;
+  const recoverOfflineDraft = async () => {
+    if (!recoveryScope || (!recoveryDraft.title.trim() && !recoveryDraft.text.trim())) return;
+    const recoveredTitle = recoveryDraft.title.trim() || "Recovered artifact draft";
+    const accepted = await artifactCreate(recoveryDraft.kind, recoveredTitle, undefined, recoveryDraft.text || undefined);
+    if (!accepted) {
+      notify("Offline artifact draft is still available here.");
+      return;
+    }
+    writeDraft(recoveryScope, EMPTY_DRAFT);
+    try { localStorage.setItem(storedDraftKey(recoveryScope), JSON.stringify(EMPTY_DRAFT)); } catch { /* storage may be unavailable */ }
+    try { localStorage.removeItem(recoveryStorageKey(draftScope)); } catch { /* storage may be unavailable */ }
+    setRecoveryScope(null);
+    notify("Offline artifact draft added to this board.");
+  };
 
   // Generate-PDF lives here too (not only in the vault panel): same
   // templates, same "ask for anything", saved straight into this list.
@@ -218,13 +274,27 @@ export function ArtifactsPanel() {
         </span>
       </div>
 
+      {recoveryScope && connected && (recoveryDraft.title.trim() || recoveryDraft.text.trim()) && (
+        <div role="status" style={{ margin: "0 12px 8px", padding: "9px 12px", borderRadius: 12, border: "1px solid color-mix(in srgb, var(--cv-accent) 38%, transparent)", background: "color-mix(in srgb, var(--cv-accent) 8%, transparent)", display: "flex", alignItems: "center", gap: 10 }}>
+          <div style={{ flex: 1, minWidth: 0, fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)" }}>
+            <strong style={{ color: "var(--cv-ink)" }}>Offline draft available</strong>
+            <div style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+              {recoveryDraft.title || recoveryDraft.text.slice(0, 100) || "Untitled artifact"}
+            </div>
+          </div>
+          <button className="cv-mini-btn" onClick={() => void recoverOfflineDraft()}>
+            Create on this board
+          </button>
+        </div>
+      )}
+
       {creating && (
         <div className="glass" style={{ margin: "0 12px 8px", padding: "10px 12px" }}>
           <div style={{ display: "flex", gap: 6, marginBottom: 6 }}>
             <select
               value={kind}
               onChange={(e) => setKind(e.target.value)}
-              disabled={snapshotPending}
+              disabled={snapshotPending || hydratedScope !== draftScope}
               style={{ background: "var(--cv-glass-hi)", border: "1px solid var(--cv-glass-edge)", borderRadius: 999, padding: "5px 10px", fontSize: "var(--cv-text-xs)", color: "var(--cv-ink)", outline: "none" }}
             >
               {Object.keys(KINDS).map((k) => (
@@ -236,7 +306,7 @@ export function ArtifactsPanel() {
             <input
               value={title}
               onChange={(e) => setTitle(e.target.value)}
-              disabled={snapshotPending}
+              disabled={snapshotPending || hydratedScope !== draftScope}
               placeholder="title"
               style={{ flex: 1, minWidth: 0, background: "var(--cv-glass-hi)", border: "1px solid var(--cv-glass-edge)", borderRadius: 999, padding: "5px 12px", fontSize: "var(--cv-text-xs)", color: "var(--cv-ink)", outline: "none" }}
             />
@@ -244,13 +314,13 @@ export function ArtifactsPanel() {
           <textarea
             value={text}
             onChange={(e) => setText(e.target.value)}
-            disabled={snapshotPending}
+            disabled={snapshotPending || hydratedScope !== draftScope}
             placeholder="contents (optional)"
             style={{ width: "100%", boxSizing: "border-box", minHeight: 56, background: "var(--cv-glass-hi)", border: "1px solid var(--cv-glass-edge)", borderRadius: 12, padding: "7px 10px", fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink)", outline: "none", resize: "vertical" }}
           />
           <button
             className="cv-mini-btn"
-            disabled={snapshotPending}
+            disabled={snapshotPending || hydratedScope !== draftScope}
             style={{ marginTop: 6, padding: "5px 14px", color: "var(--cv-accent)" }}
             onClick={async () => {
               if (!title.trim()) return;
@@ -263,7 +333,8 @@ export function ArtifactsPanel() {
                 }
                 return;
               }
-              updateDraft((current) => ({ ...current, title: "", text: "", creating: false }));
+              updateDraft((current) => ({ ...current, title: "", text: "" }));
+              setCreating(false);
             }}
           >
             create
