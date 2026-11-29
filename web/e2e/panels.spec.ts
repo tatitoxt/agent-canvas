@@ -172,6 +172,41 @@ test("Files and Code editor keep independent workspace listings and Files recove
   rmSync(repoB, { recursive: true, force: true });
 });
 
+test("Files and Code editor tolerate prototype-named relative repository paths before listings arrive", async ({ page }) => {
+  const { port, token, vault } = stack();
+  await page.addInitScript((v) => localStorage.setItem("cv-vault-dir", v), vault);
+  await page.goto(`http://127.0.0.1:${port}/?token=${token}`);
+  await expect(page.locator(".react-flow")).toBeVisible({ timeout: 15_000 });
+
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  const workspacePanelButton = page.locator("button[title='Workspaces']");
+  await workspacePanelButton.click();
+  await page.getByPlaceholder("+ workspace name").fill("Prototype Path Workspace");
+  await page.getByPlaceholder("repo path (~/repos/my-app)").fill("constructor");
+  await page.getByPlaceholder("repo path (~/repos/my-app)").press("Enter");
+  await expect(page.locator(".react-flow__node-workspace").filter({ hasText: "Prototype Path Workspace" })).toBeVisible({ timeout: 8_000 });
+
+  await page.getByTestId("dock-files").click();
+  const files = page.locator('.react-flow__node-panel [data-panel="files"]').first();
+  await expect(files).toBeVisible();
+  await files.getByLabel("Workspace files location").selectOption("constructor");
+  await expect(files.getByLabel("File preview")).toBeVisible();
+
+  await page.getByTestId("dock-code-editor").click();
+  const explorer = page.locator('.react-flow__node-panel [data-panel="explorer"]').first();
+  await expect(explorer).toBeVisible();
+  await explorer.locator("select").selectOption("constructor");
+  await expect(explorer.getByText("Choose a file to preview")).toBeVisible();
+  expect(errors.filter((message) => message.includes("filter is not a function"))).toEqual([]);
+
+  const workspace = page.locator(".react-flow__node-workspace").filter({ hasText: "Prototype Path Workspace" }).first();
+  await workspace.evaluate((node) => node.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 300, clientY: 300, button: 2 })));
+  await page.getByRole("button", { name: "delete workspace" }).click();
+  await page.getByRole("button", { name: "confirm delete?" }).click();
+  await expect(workspace).toHaveCount(0);
+});
+
 test("Paper theme switches the canvas to a readable warm light palette and persists", async ({ page }) => {
   await boot(page);
   await page.locator("button[title='Settings']").click();

@@ -19,7 +19,7 @@ export function RepoExplorerPanel() {
     if (explorerDir) setDir(explorerDir);
   }, [explorerDir]);
   const [sel, setSel] = useState<string | null>(null);
-  const entries = entriesByDir[dir] ?? [];
+  const entries = Object.hasOwn(entriesByDir, dir) ? entriesByDir[dir] : [];
   const file = sel ? cachedFiles[`${dir}\u0000${sel}`] ?? null : null;
   const [filter, setFilter] = useState("");
   const [editing, setEditing] = useState(false);

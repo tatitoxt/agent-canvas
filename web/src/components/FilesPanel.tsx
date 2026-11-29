@@ -16,7 +16,7 @@ export function FilesPanel() {
   const [dir, setDir] = useState(repos[0] ?? "");
   const [selected, setSelected] = useState<string | null>(null);
   const [filter, setFilter] = useState("");
-  const entries = entriesByDir[dir] ?? [];
+  const entries = Object.hasOwn(entriesByDir, dir) ? entriesByDir[dir] : [];
   const file = selected ? cachedFiles[`${dir}\u0000${selected}`] : undefined;
 
   useEffect(() => {
