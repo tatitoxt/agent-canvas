@@ -923,6 +923,45 @@ async fn share_and_export_roundtrip_over_http() {
     assert!(res.contains("\"boards\""), "got: {res}");
 }
 
+#[tokio::test]
+async fn share_http_rejects_publication_when_runtime_budget_is_full() {
+    let d = Daemon::start();
+    let auth = format!("Bearer {}", d.token);
+    let payload =
+        json!({"title":"e2e digest","mime":"application/pdf","b64":"JVBERi1lMmUtYnl0ZXM="})
+            .to_string();
+    let headers = [
+        ("Authorization", auth.as_str()),
+        ("Content-Type", "application/json"),
+    ];
+    {
+        let response = raw_http(d.port, "POST", "/api/share", &headers, payload.as_bytes()).await;
+        assert!(
+            response.starts_with("HTTP/1.1 200"),
+            "first share failed: {response}"
+        );
+    }
+    // Fill the process-local entry-count budget using small PDFs. Share cache
+    // is intentionally in-memory, so the route should reject with a clear 429.
+    for index in 1..canvasd::share::MAX_SHARED_ARTIFACTS {
+        let body = json!({"title":format!("e2e {index}"),"mime":"application/pdf","b64":"JVBERi1lMmUtYnl0ZXM="}).to_string();
+        let response = raw_http(d.port, "POST", "/api/share", &headers, body.as_bytes()).await;
+        assert!(
+            response.starts_with("HTTP/1.1 200"),
+            "share {index} failed: {response}"
+        );
+    }
+    let response = raw_http(d.port, "POST", "/api/share", &headers, payload.as_bytes()).await;
+    assert!(
+        response.starts_with("HTTP/1.1 429"),
+        "capacity response should be 429: {response}"
+    );
+    assert!(
+        response.contains("share storage limit reached"),
+        "capacity message missing: {response}"
+    );
+}
+
 /// Install fake CLIs the PTY's login shell resolves first: ~/.bash_profile
 /// runs after /etc/profile, so this prepend survives path_helper-style
 /// PATH reordering. Each entry is (cli name, script body).

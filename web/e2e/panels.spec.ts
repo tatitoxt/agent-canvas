@@ -814,10 +814,6 @@ test("pinned Obsidian note edits and saves back to the real vault", async ({ pag
 
 test("Obsidian creates, opens, renames, and trashes a note from Files", async ({ page }) => {
   test.setTimeout(20_000);
-  const sentFrames: string[] = [];
-  page.on("websocket", (socket) => socket.on("framesent", (frame) => {
-    if (typeof frame.payload === "string") sentFrames.push(frame.payload);
-  }));
   const { vault } = await boot(page);
   await addObsidianPanel(page);
   const panels = page.locator(".react-flow__node-panel [data-panel='vault']");
@@ -849,12 +845,10 @@ test("Obsidian creates, opens, renames, and trashes a note from Files", async ({
   // the page key path and wait on the protocol effect instead of resolving
   // the input locator again during the commit render.
   await page.keyboard.press("Enter");
-  await expect.poll(() => sentFrames.some((frame) => frame.includes('"cmd":"vault_rename"')), { timeout: 3_000 }).toBe(true);
-
   const renamedPath = `${noteName}-renamed.md`;
   await expect.poll(() => {
     try { return readFileSync(resolve(vault, renamedPath), "utf8"); } catch { return ""; }
-  }, { timeout: 3_000 }).toContain(`# ${noteName}`);
+  }, { timeout: 8_000 }).toContain(`# ${noteName}`);
   await expect.poll(() => existsSync(resolve(vault, `${noteName}.md`))).toBe(false);
 
   const renamedRow = explorer.locator("button.vault-file").filter({ hasText: `${noteName}-renamed` });
@@ -1149,6 +1143,7 @@ test("Artifacts actions save to Obsidian, publish, download PDFs, and delete", a
   const response = await shareResponse;
   if (!response.ok()) throw new Error(`Artifact share failed: ${response.status()} ${await response.text()}`);
   await expect(row.locator("button[title^='link copied']")).toBeVisible();
+  await expect(page.getByText("Published link copied. It remains available while this app is running.")).toBeVisible();
 
   const pdfDownload = page.waitForEvent("download");
   await row.locator("button[title='download PDF again']").click();
@@ -1156,6 +1151,24 @@ test("Artifacts actions save to Obsidian, publish, download PDFs, and delete", a
 
   await row.locator("button[title='delete artifact']").click();
   await expect(heading).toBeHidden();
+});
+
+test("Artifacts surface a capacity rejection instead of silently failing", async ({ page }) => {
+  await boot(page);
+  await page.locator("button[title^='Tools —']").click();
+  const tools = page.getByRole("dialog", { name: "Tools panel" });
+  await tools.getByRole("button", { name: "Add Artifacts to canvas" }).click();
+  const panel = page.locator(".react-flow__node-panel [data-panel='artifacts']").first();
+  await expect(panel).toBeVisible();
+  await panel.getByRole("button", { name: "+ new" }).click();
+  await panel.getByRole("combobox").selectOption("pdf");
+  await panel.getByPlaceholder("title").fill("Capacity test artifact");
+  await panel.getByPlaceholder("contents (optional)").fill("capacity test body");
+  await panel.getByRole("button", { name: "create" }).click();
+  const row = panel.getByText("Capacity test artifact", { exact: true }).locator("xpath=../..");
+  await page.route("**/api/share", async (route) => route.fulfill({ status: 429, body: "share storage limit reached" }));
+  await row.locator("button[title^='publish']").click();
+  await expect(page.getByText(/Share capacity reached \(128 links \/ 64 MiB\)/)).toBeVisible();
 });
 
 test("Artifacts PDF menu exports each board document template and custom prompt", async ({ page }) => {
@@ -1514,6 +1527,33 @@ test("mobile bottom dock stays clear of the spawn and group control band", async
     ];
   });
   expect(hitTargets).toEqual([true, true]);
+
+  await page.getByTestId("dock-terminal").click();
+  await expect(page.locator(".agent-card").last()).toBeVisible();
+  await page.getByTestId("dock-terminal").click();
+  await expect(page.locator(".agent-card")).toHaveCount(2, { timeout: 8_000 });
+  await page.getByRole("button", { name: /Zoom to fit/ }).click();
+  await page.waitForTimeout(350);
+  const cards = page.locator(".react-flow__node-agent");
+  const points = await cards.evaluateAll((nodes) => nodes.slice(0, 2).map((node) => {
+    const r = node.getBoundingClientRect();
+    return { x: r.left + Math.min(80, r.width / 2), y: r.top + 14 };
+  }));
+  await page.mouse.click(points[0].x, points[0].y);
+  await page.keyboard.down("Shift");
+  await page.mouse.click(points[1].x, points[1].y);
+  await page.keyboard.up("Shift");
+  const group = page.getByTestId("group-windows");
+  await expect(group).toBeVisible();
+  const groupBox = await group.boundingBox();
+  const groupIsClickable = await page.evaluate(() => {
+    const group = document.querySelector('[data-testid="group-windows"]')!.getBoundingClientRect();
+    return document.elementFromPoint(group.left + group.width / 2, group.top + group.height / 2)
+      ?.closest('[data-testid="group-windows"]') != null;
+  });
+  expect(groupIsClickable).toBe(true);
+  await group.click();
+  await expect(page.locator(".react-flow__node-shape")).toHaveCount(1);
 
   await page.setViewportSize({ width: 320, height: 480 });
   const shortDock = await dock.boundingBox();

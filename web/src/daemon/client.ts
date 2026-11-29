@@ -350,8 +350,36 @@ export class CanvasClient {
       const frame = JSON.stringify({ cmd: "vault_write_asset", dir, path, data });
       await this.waitForVaultAssetBudget(new TextEncoder().encode(frame).byteLength);
       if (this.ws.readyState !== WebSocket.OPEN) throw new Error("Connection closed before the attachment could be sent.");
-      this.ws.send(frame);
-      return { path, confirmed: false };
+      return new Promise<VaultAssetWriteResult>((resolve, reject) => {
+        const onMessage = (ev: MessageEvent) => {
+          if (typeof ev.data !== "string") return;
+          let msg: ServerMsg;
+          try { msg = JSON.parse(ev.data) as ServerMsg; } catch { return; }
+          if (msg.type === "error" && msg.message.startsWith("vault write-asset failed:")) {
+            cleanup();
+            reject(new Error(msg.message));
+            return;
+          }
+          if (msg.type === "vault_asset_saved" && !msg.request_id) {
+            cleanup();
+            resolve({ path: msg.path, confirmed: true });
+          }
+        };
+        const cleanup = () => {
+          clearTimeout(timeout);
+          this.ws.removeEventListener("message", onMessage);
+        };
+        const timeout = window.setTimeout(() => {
+          cleanup();
+          resolve({ path, confirmed: false });
+        }, 1_500);
+        this.ws.addEventListener("message", onMessage);
+        try { this.ws.send(frame); }
+        catch (error) {
+          cleanup();
+          reject(error instanceof Error ? error : new Error(String(error)));
+        }
+      });
     }
     const requestId = globalThis.crypto?.randomUUID?.() ?? `asset-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     const frame = JSON.stringify({ cmd: "vault_write_asset", dir, path, data, request_id: requestId });

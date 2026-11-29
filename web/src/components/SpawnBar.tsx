@@ -86,7 +86,7 @@ export function SpawnBar() {
       style={{
         position: "absolute",
         left: "50%",
-        bottom: 64,
+        bottom: "var(--cv-control-clearance, 64px)",
         transform: "translateX(-50%)",
         // The open picker must sit above the mobile shortcuts and Dex pill so
         // its first row remains tappable on short landscape screens.

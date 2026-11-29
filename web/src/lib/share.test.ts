@@ -39,10 +39,10 @@ describe("shareArtifactPdf transport selection", () => {
     expect(url).toBe("http://127.0.0.1:50123/share/0123456789abcdef");
   });
 
-  it("returns null inside Tauri when the command rejects", async () => {
+  it("preserves a native publish rejection for the caller", async () => {
     enterTauri();
     tauriMocks.invoke.mockRejectedValue("share server unavailable — restart the app");
-    expect(await shareArtifactPdf("t", "x")).toBeNull();
+    await expect(shareArtifactPdf("t", "x")).rejects.toThrow("share server unavailable — restart the app");
   });
 
   it("posts to the daemon /api/share outside Tauri and resolves the relative URL against the origin", async () => {
@@ -62,8 +62,13 @@ describe("shareArtifactPdf transport selection", () => {
     expect(url).toBe(`${location.origin}/share/abc`);
   });
 
-  it("returns null outside Tauri when the daemon is unreachable", async () => {
+  it("reports daemon HTTP errors to the caller", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: false, status: 429, text: () => Promise.resolve("share storage limit reached") }));
+    await expect(shareArtifactPdf("t", "x")).rejects.toThrow("share storage limit reached");
+  });
+
+  it("preserves daemon network failures for the caller", async () => {
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("failed to fetch")));
-    expect(await shareArtifactPdf("t", "x")).toBeNull();
+    await expect(shareArtifactPdf("t", "x")).rejects.toThrow("failed to fetch");
   });
 });

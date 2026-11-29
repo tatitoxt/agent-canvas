@@ -1499,7 +1499,7 @@ export const useBoard = create<BoardState>((set, get) => ({
             break;
           }
           case "error":
-            get().notify(`error — ${msg.message}`);
+            get().notify(msg.message.startsWith("vault write-asset failed:") ? msg.message : `error — ${msg.message}`);
             console.error("[canvasd]", msg.message);
             break;
           default:
@@ -3204,12 +3204,15 @@ export const useBoard = create<BoardState>((set, get) => ({
         return;
       }
       void import("../lib/share").then(async ({ shareArtifactPdf }) => {
-        const url = await shareArtifactPdf(hit.title.replace(/^PDF — /, ""), hit.text ?? "");
-        if (url) {
+        try {
+          const url = await shareArtifactPdf(hit.title.replace(/^PDF — /, ""), hit.text ?? "");
           void navigator.clipboard.writeText(url).catch(() => {});
           reply(`published "${hit.title}" → ${url} (copied — live while the app runs)`);
-        } else {
-          reply("publish failed — neither the daemon nor the native share server answered");
+        } catch (error) {
+          const detail = error instanceof Error ? error.message : String(error);
+          reply(detail.includes("share storage limit")
+            ? "publish capacity reached (128 links / 64 MiB); restarting releases capacity but invalidates existing links"
+            : `publish failed: ${detail}`);
         }
       });
       return;

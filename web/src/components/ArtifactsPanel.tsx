@@ -406,10 +406,16 @@ export function ArtifactsPanel() {
                     placeItems: "center",
                   }}
                   onClick={async () => {
-                    const url = await shareArtifactPdf(a.title.replace(/^PDF — /, ""), a.text ?? "");
-                    if (url) {
+                    try {
+                      const url = await shareArtifactPdf(a.title.replace(/^PDF — /, ""), a.text ?? "");
                       await navigator.clipboard.writeText(url).catch(() => {});
                       setShared((m) => ({ ...m, [a.artifact_id]: url }));
+                      notify("Published link copied. It remains available while this app is running.");
+                    } catch (error) {
+                      const detail = error instanceof Error ? error.message : String(error);
+                      notify(detail.includes("share storage limit")
+                        ? "Share capacity reached (128 links / 64 MiB). Restarting releases it and invalidates existing share links."
+                        : `Could not publish artifact: ${detail}`);
                     }
                   }}
                 >

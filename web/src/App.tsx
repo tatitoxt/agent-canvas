@@ -1438,7 +1438,7 @@ function Board() {
             position: "absolute",
             left: "50%",
             transform: "translateX(-50%)",
-            bottom: 64,
+            bottom: "var(--cv-control-clearance, 64px)",
             zIndex: 21,
             display: "flex",
             alignItems: "center",

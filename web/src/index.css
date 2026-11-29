@@ -926,10 +926,11 @@ button.cv-card-close:hover,
   .cv-dock-tooltip { display: none; }
 }
 @media (max-width: 640px) {
+  :root { --cv-control-clearance: 142px; }
   .cv-bottom-dock-shortcuts-wrap {
     position: fixed !important;
     left: 50% !important;
-    top: 72px;
+    top: 56px !important;
     bottom: auto !important;
     transform: translateX(-50%);
     justify-self: auto !important;
@@ -938,7 +939,7 @@ button.cv-card-close:hover,
   .cv-bottom-dock-dex-wrap {
     position: fixed !important;
     left: 50% !important;
-    top: 120px;
+    top: 120px !important;
     bottom: auto !important;
     transform: translateX(-50%);
     justify-self: auto !important;
@@ -948,10 +949,7 @@ button.cv-card-close:hover,
     width: min(320px, calc(100vw - 24px)) !important;
     min-width: 0 !important;
     gap: 8px !important;
-    margin-top: 0;
     box-sizing: border-box;
-    margin-left: auto;
-    margin-right: auto;
   }
   .cv-bottom-dock-dex input {
     min-width: 96px !important;
@@ -968,12 +966,7 @@ button.cv-card-close:hover,
   }
 }
 @media (max-width: 640px) and (max-height: 560px) {
-  .cv-bottom-dock-shortcuts-wrap {
-    top: 56px;
-  }
-  .cv-bottom-dock-dex-wrap {
-    top: 100px;
-  }
+  :root { --cv-control-clearance: 142px; }
 }
 /* ---------- topbar fusion — Deska-style convergence choreography.
    Invariants:
