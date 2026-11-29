@@ -1325,3 +1325,32 @@ test("reconnecting rebuilds a live terminal from scrollback without duplicate hi
   await expect(page.locator("[data-testid='daemon-status']")).toHaveAttribute("aria-label", "Canvas daemon connected", { timeout: 12_000 });
   await expect.poll(markerCount).toBe(beforeReconnect);
 });
+
+
+test("Inbox can release a held command into the live terminal", async ({ page }) => {
+  await boot(page);
+  await spawnTerm(page);
+  const card = page.locator(".agent-card").first();
+  const marker = `inbox-approved-${Date.now()}`;
+  const command = `rm -rf missing-${marker}; printf '%s\\n' '${marker}'`;
+  const input = card.getByTestId("agent-steering-input");
+  await input.fill(command);
+  await input.press("Enter");
+  await expect(card.getByText(command, { exact: true })).toBeVisible({ timeout: 8_000 });
+
+  await card.locator("[data-testid='agent-card-header']").click();
+  await card.getByRole("button", { name: "Open terminal" }).click();
+  const terminalRows = page.locator(".terminal-drawer .xterm-rows").first();
+  await expect(terminalRows).toBeVisible();
+
+  await page.locator("button[title^='Tools']").click();
+  const tools = page.getByRole("dialog", { name: "Tools panel" });
+  await tools.getByRole("button", { name: "Add Inbox to canvas" }).click();
+  await expect(tools).toBeHidden();
+  const inbox = page.locator(".react-flow__node-panel [data-panel='inbox']").first();
+  await expect(inbox.getByText("Approve commands")).toBeVisible();
+  await expect(inbox.getByText(command, { exact: true })).toBeVisible();
+  await inbox.getByRole("button", { name: "allow", exact: true }).click();
+  await expect(terminalRows).toContainText(marker, { timeout: 8_000 });
+  await expect(inbox.getByText("Approve commands")).toBeHidden();
+});
