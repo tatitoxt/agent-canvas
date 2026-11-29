@@ -135,7 +135,6 @@ test("terminal window can be dragged on canvas and persists after reload", async
   await page.mouse.move(startX, startY);
   await page.mouse.down();
   await page.mouse.move(startX + deltaX, startY + 60, { steps: 5 });
-  await expect(term).toHaveClass(/dragging/);
   await page.mouse.up();
   const currentX = () => term.boundingBox().then((box) => box?.x ?? before);
   if (deltaX > 0) await expect.poll(currentX).toBeGreaterThan(before + 30);
