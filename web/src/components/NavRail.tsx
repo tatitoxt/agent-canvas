@@ -646,7 +646,7 @@ export const BottomDock = memo(function BottomDock({ active, onSelect, onOpenFil
       }}
     >
       {/* ── left of Dex · create ──────────────────────────── */}
-      <div style={{ justifySelf: "end", display: "flex", alignItems: "flex-end", gap: 8, marginRight: 16, pointerEvents: "auto" }}>
+      <div className="cv-bottom-dock-shortcuts-wrap" style={{ justifySelf: "end", display: "flex", alignItems: "flex-end", gap: 8, marginRight: 16, pointerEvents: "auto" }}>
         <nav className="glass cv-bottom-dock-actions" aria-label="Canvas shortcuts" style={{ ...bubbleRow, padding: "4px 6px", gap: 4, borderRadius: 999 }}>
           <button
             title="New task — open the spawn chooser (lives on the Orchestrator)"
@@ -696,7 +696,7 @@ export const BottomDock = memo(function BottomDock({ active, onSelect, onOpenFil
       </div>
 
       {/* ── dead center · Dex (a real input — Enter sends) ── */}
-      <div style={{ justifySelf: "center", pointerEvents: "auto" }}>
+      <div className="cv-bottom-dock-dex-wrap" style={{ justifySelf: "center", pointerEvents: "auto" }}>
         <div
           className="glass cv-bottom-dock-dex"
           title="Ask Dex — command the board in plain words"
@@ -751,6 +751,7 @@ export const BottomDock = memo(function BottomDock({ active, onSelect, onOpenFil
           />
           {SR && (
             <button
+              className="cv-bottom-dock-dictate"
               title={listening ? "Stop dictation" : "Dictate — speak a command"}
               onClick={(e) => { e.stopPropagation(); toggleListen(); }}
               style={{ ...miniBtn(listening), borderRadius: 999, color: listening ? "var(--cv-danger, #e06c75)" : undefined }}

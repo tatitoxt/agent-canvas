@@ -899,10 +899,38 @@ button.cv-card-close:hover,
   pointer-events: none;
 }
 @media (max-width: 640px) {
+  .cv-bottom-dock-shortcuts-wrap {
+    grid-column: 2;
+    grid-row: 1;
+    justify-self: center !important;
+    margin: 0 !important;
+  }
+  .cv-bottom-dock-dex-wrap {
+    grid-column: 2;
+    grid-row: 2;
+    width: 100%;
+  }
   .cv-bottom-dock-dex {
-    width: min(320px, max(96px, calc(100vw - 230px))) !important;
+    width: min(320px, calc(100vw - 24px)) !important;
     min-width: 0 !important;
+    gap: 8px !important;
+    margin-top: 8px;
+    box-sizing: border-box;
+    margin-left: auto;
+    margin-right: auto;
+  }
+  .cv-bottom-dock-dex input {
+    min-width: 96px !important;
+  }
+}
+@media (max-width: 360px) {
+  .cv-bottom-dock-dex {
+    padding-left: 10px !important;
+    padding-right: 6px !important;
     gap: 4px !important;
+  }
+  .cv-bottom-dock-dictate {
+    display: none !important;
   }
 }
 /* ---------- topbar fusion — Deska-style convergence choreography.

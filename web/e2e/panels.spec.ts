@@ -1286,7 +1286,7 @@ test("bottom GitHub shortcut opens the connected repository pull requests panel"
   expect(narrowDock).not.toBeNull();
   expect(narrowDex).not.toBeNull();
   expect(thread).not.toBeNull();
-  expect(narrowDock!.x + narrowDock!.width).toBeLessThanOrEqual(narrowDex!.x);
+  expect(narrowDock!.y + narrowDock!.height).toBeLessThanOrEqual(narrowDex!.y);
   expect(narrowDex!.x).toBeGreaterThanOrEqual(0);
   expect(narrowDex!.x + narrowDex!.width).toBeLessThanOrEqual(490);
   expect(thread!.x + thread!.width).toBeLessThanOrEqual(490);
@@ -1295,6 +1295,37 @@ test("bottom GitHub shortcut opens the connected repository pull requests panel"
   await expect(panel).toBeVisible();
   await expect(panel).toContainText("Dock polish");
   await expect(panel).toContainText("#42");
+});
+
+test("Dex command input stays usable at 320px when speech recognition is available", async ({ page }) => {
+  await page.addInitScript(() => {
+    class MockSpeechRecognition {
+      continuous = false;
+      interimResults = false;
+      onresult: ((event: unknown) => void) | null = null;
+      onend: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      start() {}
+      stop() { this.onend?.(); }
+    }
+    Object.defineProperty(window, "SpeechRecognition", { configurable: true, value: MockSpeechRecognition });
+  });
+  await boot(page);
+  await page.setViewportSize({ width: 320, height: 700 });
+
+  const dex = page.locator(".cv-bottom-dock-dex");
+  const input = dex.getByRole("textbox", { name: "Ask Dex…" });
+  const bounds = await dex.boundingBox();
+  const inputBounds = await input.boundingBox();
+  expect(bounds).not.toBeNull();
+  expect(inputBounds).not.toBeNull();
+  expect(bounds!.x).toBeGreaterThanOrEqual(0);
+  expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(320);
+  expect(inputBounds!.width).toBeGreaterThanOrEqual(96);
+  await expect(dex.getByRole("button", { name: /Dictate/ })).toBeHidden();
+  await expect(dex.getByRole("button", { name: "Open the Dex thread" })).toBeVisible();
+  await input.fill("check mobile input");
+  await expect(input).toHaveValue("check mobile input");
 });
 
 test("bottom dock tooltips reveal names without changing button targets", async ({ page }) => {
