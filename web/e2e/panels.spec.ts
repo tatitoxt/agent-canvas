@@ -1675,6 +1675,56 @@ test("Artifacts draft stays with its canvas database across a Dex handoff and re
   expect(draftKeys[0]).toMatch(/^cv-artifact-draft:[^:]+:main$/);
 });
 
+test("Artifacts drafts stay isolated while switching between board spaces", async ({ page }) => {
+  await boot(page);
+  const openArtifacts = async () => {
+    await page.locator("button[title^='Tools —']").click();
+    await page.getByRole("dialog", { name: "Tools panel" }).getByRole("button", { name: "Add Artifacts to canvas" }).click();
+    return page.locator(".react-flow__node-panel [data-panel='artifacts']").first();
+  };
+
+  const mainPanel = await openArtifacts();
+  await mainPanel.getByRole("button", { name: "+ new" }).click();
+  const mainTitle = `Main draft ${Date.now()}`;
+  const mainBody = `main-only draft ${Date.now()}`;
+  await mainPanel.getByPlaceholder("title").fill(mainTitle);
+  await mainPanel.getByPlaceholder("contents (optional)").fill(mainBody);
+
+  const spaces = page.locator("nav.glass").filter({ hasText: "Spaces" });
+  const boardName = `Draft isolation ${Date.now()}`;
+  await spaces.locator("button[title='New board']").click();
+  const boardInput = spaces.locator("input[placeholder='+']");
+  await boardInput.fill(boardName);
+  await boardInput.press("Enter");
+  const board = spaces.locator("button[data-board-tab]").filter({ hasText: boardName });
+  await expect(board).toBeVisible({ timeout: 8_000 });
+  const boardId = await board.getAttribute("data-board-tab");
+  expect(boardId).toBeTruthy();
+  await board.click();
+  await expect.poll(() => new URL(page.url()).searchParams.get("board")).toBe(boardId);
+
+  const reviewPanel = await openArtifacts();
+  await reviewPanel.getByRole("button", { name: "+ new" }).click();
+  await expect(reviewPanel.getByPlaceholder("title")).toHaveValue("");
+  await expect(reviewPanel.getByPlaceholder("contents (optional)")).toHaveValue("");
+  const reviewTitle = `Review draft ${Date.now()}`;
+  const reviewBody = `review-only draft ${Date.now()}`;
+  await reviewPanel.getByPlaceholder("title").fill(reviewTitle);
+  await reviewPanel.getByPlaceholder("contents (optional)").fill(reviewBody);
+
+  await spaces.locator("button[data-board-tab='main']").click();
+  await expect.poll(() => new URL(page.url()).searchParams.get("board")).toBe("main");
+  const restoredMain = page.locator(".react-flow__node-panel [data-panel='artifacts']").first();
+  await expect(restoredMain.getByPlaceholder("title")).toHaveValue(mainTitle);
+  await expect(restoredMain.getByPlaceholder("contents (optional)")).toHaveValue(mainBody);
+
+  await board.click();
+  await expect.poll(() => new URL(page.url()).searchParams.get("board")).toBe(boardId);
+  const restoredReview = page.locator(".react-flow__node-panel [data-panel='artifacts']").first();
+  await expect(restoredReview.getByPlaceholder("title")).toHaveValue(reviewTitle);
+  await expect(restoredReview.getByPlaceholder("contents (optional)")).toHaveValue(reviewBody);
+});
+
 test("web preview windows resize and keep their dimensions after reload", async ({ page }) => {
   await page.route("https://example.com/**", (route) => route.fulfill({
     status: 200,
