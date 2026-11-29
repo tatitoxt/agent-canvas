@@ -212,6 +212,24 @@ body,
   }
 }
 
+/* …and one quick settle on release: the card drops back from its held lift
+   with a small counter-tilt, then rests. Applied by AgentNode for the beat
+   after React Flow removes .dragging — pickup ends held at scale 1.01, so
+   the release starts there and the motion reads continuous. */
+@keyframes cv-node-release {
+  0% { rotate: 0deg; scale: 1.01; }
+  42% { rotate: 0.22deg; scale: 0.998; }
+  100% { rotate: 0deg; scale: 1; }
+}
+.cv-node-release {
+  animation: cv-node-release 170ms var(--cv-ease-out) both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .cv-node-release {
+    animation: none;
+  }
+}
+
 .glass-pill {
   background: var(--cv-glass-header);
   backdrop-filter: blur(var(--cv-blur-topbar)) saturate(1.1);
