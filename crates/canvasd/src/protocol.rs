@@ -451,6 +451,12 @@ pub enum ServerMsg {
         agent_id: Option<String>,
         message: String,
     },
+    /// Progress/acknowledgement notices that are not errors — e.g. pause/resume
+    /// results. Success must never travel the error channel: a red "error"
+    /// toast for a successful action trains users to ignore real errors.
+    Info {
+        message: String,
+    },
     Delegation {
         edge_id: String,
         from: String,

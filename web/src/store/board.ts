@@ -1465,6 +1465,9 @@ export const useBoard = create<BoardState>((set, get) => ({
             get().notify(`error — ${msg.message}`);
             console.error("[canvasd]", msg.message);
             break;
+          case "info":
+            get().notify(msg.message);
+            break;
           default:
             break;
         }
