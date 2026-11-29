@@ -82,6 +82,7 @@ export function SpawnBar() {
   return (
     <div
       ref={wrap}
+      data-testid="spawn-bar"
       style={{
         position: "absolute",
         left: "50%",

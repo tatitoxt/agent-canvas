@@ -1328,6 +1328,42 @@ test("Dex command input stays usable at 320px when speech recognition is availab
   await expect(input).toHaveValue("check mobile input");
 });
 
+test("mobile bottom dock stays clear of the spawn and group control band", async ({ page }) => {
+  await boot(page);
+  await page.setViewportSize({ width: 490, height: 768 });
+  const dock = page.locator(".cv-bottom-dock-actions");
+  const dex = page.locator(".cv-bottom-dock-dex");
+  const spawn = page.getByTestId("spawn-bar");
+  const dockRect = await dock.boundingBox();
+  const dexRect = await dex.boundingBox();
+  const spawnRect = await spawn.boundingBox();
+  expect(dockRect).not.toBeNull();
+  expect(dexRect).not.toBeNull();
+  expect(spawnRect).not.toBeNull();
+  expect(dockRect!.y + dockRect!.height).toBeLessThan(dexRect!.y);
+  expect(dexRect!.y + dexRect!.height).toBeLessThan(spawnRect!.y);
+  const hitTargets = await page.evaluate(() => {
+    const dock = document.querySelector(".cv-bottom-dock-actions")!.getBoundingClientRect();
+    const dex = document.querySelector(".cv-bottom-dock-dex")!.getBoundingClientRect();
+    return [
+      document.elementFromPoint(dock.left + dock.width / 2, dock.top + dock.height / 2)?.closest(".cv-bottom-dock-actions") != null,
+      document.elementFromPoint(dex.left + dex.width / 2, dex.top + dex.height / 2)?.closest(".cv-bottom-dock-dex") != null,
+    ];
+  });
+  expect(hitTargets).toEqual([true, true]);
+
+  await page.setViewportSize({ width: 320, height: 480 });
+  const shortDock = await dock.boundingBox();
+  const shortDex = await dex.boundingBox();
+  const shortSpawn = await spawn.boundingBox();
+  expect(shortDock).not.toBeNull();
+  expect(shortDex).not.toBeNull();
+  expect(shortSpawn).not.toBeNull();
+  expect(shortDock!.y).toBeGreaterThanOrEqual(0);
+  expect(shortDex!.y + shortDex!.height).toBeLessThan(shortSpawn!.y);
+  expect(shortDex!.y + shortDex!.height).toBeLessThanOrEqual(480);
+});
+
 test("bottom dock tooltips reveal names without changing button targets", async ({ page }) => {
   await boot(page);
   await page.setViewportSize({ width: 1024, height: 768 });
@@ -1340,20 +1376,17 @@ test("bottom dock tooltips reveal names without changing button targets", async 
   await terminal.hover();
   await expect(label).toBeHidden();
   await expect(terminal).toHaveAttribute("title", "Terminal — spawn a plain shell");
-  const hoverTooltip = await terminal.evaluate((el) => ({
-    overflow: getComputedStyle(el).overflow,
-    content: getComputedStyle(el, "::after").content,
-    parentOverflow: getComputedStyle(el.parentElement!).overflow,
-  }));
-  expect(hoverTooltip.overflow).toBe("visible");
-  expect(hoverTooltip.content).toContain("Terminal");
-  expect(hoverTooltip.parentOverflow).not.toBe("hidden");
+  const hoverGeometry = await terminal.evaluate((el) => {
+    const rect = el.getBoundingClientRect();
+    return { width: rect.width, height: rect.height, label: getComputedStyle(el.querySelector(".cv-bottom-dock-label")!).display };
+  });
+  expect(hoverGeometry).toEqual({ width: 32, height: 32, label: "none" });
   await page.mouse.move(0, 0);
   await terminal.focus();
   await page.keyboard.press("Tab");
   const keyboardTarget = page.locator(".cv-bottom-dock-actions > button:focus-visible");
   await expect(keyboardTarget).toBeVisible();
-  await expect.poll(() => keyboardTarget.evaluate((el) => getComputedStyle(el, "::after").content)).toContain("Code Editor");
+  await expect(keyboardTarget).toHaveAttribute("title", /Code Editor/);
   await expect.poll(async () => {
     const after = await terminal.boundingBox();
     return before && after && Math.abs(before.x - after.x) < 0.5 && Math.abs(before.width - after.width) < 0.5;
@@ -1367,9 +1400,14 @@ test("bottom dock tooltips reveal names without changing button targets", async 
 
   const editorBox = await editor.boundingBox();
   const terminalBox = await terminal.boundingBox();
-  await page.mouse.move(editorBox!.x + editorBox!.width / 2, editorBox!.y + editorBox!.height / 2);
-  await page.mouse.move(terminalBox!.x + terminalBox!.width / 2, terminalBox!.y + terminalBox!.height / 2);
+  await page.mouse.move(editorBox!.x + editorBox!.width / 2, editorBox!.y + editorBox!.height / 2, { steps: 10 });
+  await expect(editor.locator(".cv-bottom-dock-label")).toBeHidden();
+  const editorHover = await editor.boundingBox();
+  expect(editorHover!.width).toBe(editorBox!.width);
+  await page.mouse.move(terminalBox!.x + terminalBox!.width / 2, terminalBox!.y + terminalBox!.height / 2, { steps: 10 });
   await expect(terminal).toBeVisible();
+  const terminalHover = await terminal.boundingBox();
+  expect(terminalHover!.width).toBe(terminalBox!.width);
   await terminal.click();
   await expect(page.locator(".agent-card").last()).toBeVisible({ timeout: 8_000 });
   await page.locator(".react-flow__pane").first().hover({ position: { x: 200, y: 200 } });
