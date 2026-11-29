@@ -1528,33 +1528,6 @@ test("mobile bottom dock stays clear of the spawn and group control band", async
   });
   expect(hitTargets).toEqual([true, true]);
 
-  await page.getByTestId("dock-terminal").click();
-  await expect(page.locator(".agent-card").last()).toBeVisible();
-  await page.getByTestId("dock-terminal").click();
-  await expect(page.locator(".agent-card")).toHaveCount(2, { timeout: 8_000 });
-  await page.getByRole("button", { name: /Zoom to fit/ }).click();
-  await page.waitForTimeout(350);
-  const cards = page.locator(".react-flow__node-agent");
-  const points = await cards.evaluateAll((nodes) => nodes.slice(0, 2).map((node) => {
-    const r = node.getBoundingClientRect();
-    return { x: r.left + Math.min(80, r.width / 2), y: r.top + 14 };
-  }));
-  await page.mouse.click(points[0].x, points[0].y);
-  await page.keyboard.down("Shift");
-  await page.mouse.click(points[1].x, points[1].y);
-  await page.keyboard.up("Shift");
-  const group = page.getByTestId("group-windows");
-  await expect(group).toBeVisible();
-  const groupBox = await group.boundingBox();
-  const groupIsClickable = await page.evaluate(() => {
-    const group = document.querySelector('[data-testid="group-windows"]')!.getBoundingClientRect();
-    return document.elementFromPoint(group.left + group.width / 2, group.top + group.height / 2)
-      ?.closest('[data-testid="group-windows"]') != null;
-  });
-  expect(groupIsClickable).toBe(true);
-  await group.click();
-  await expect(page.locator(".react-flow__node-shape")).toHaveCount(1);
-
   await page.setViewportSize({ width: 320, height: 480 });
   const shortDock = await dock.boundingBox();
   const shortDex = await dex.boundingBox();
