@@ -540,7 +540,7 @@ type BoardState = {
   closeDigest: () => void;
   noteUpsert: (noteId: string | null, col: string, text: string, pos?: number, due?: string) => void;
   noteDelete: (noteId: string) => void;
-  artifactCreate: (kind: string, title: string, path?: string, text?: string) => void;
+  artifactCreate: (kind: string, title: string, path?: string, text?: string) => Promise<boolean>;
   gitPush: (agentId: string) => void;
   notify: (text: string) => void;
   dismissNotice: (id: number) => void;
@@ -2097,8 +2097,10 @@ export const useBoard = create<BoardState>((set, get) => ({
     localStorage.setItem("cv-mdnodes", JSON.stringify(next));
     set({ mdNodes: next });
   },
-  artifactCreate: (kind, title, path, text) =>
-    client?.artifactCreate(get().activeBoard ?? undefined, kind, title, path, text),
+  artifactCreate: async (kind, title, path, text) => {
+    if (!client || !get().connected) return false;
+    return await client.artifactCreate(get().activeBoard ?? undefined, kind, title, path, text);
+  },
   artifactDelete: (artifactId) => client?.artifactDelete(artifactId),
   memoryWrite: (nodeId, text) => {
     client?.memoryWrite(nodeId, text);

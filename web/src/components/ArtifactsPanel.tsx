@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { panelRoot } from "./panelChrome";
 import { useBoard } from "../store/board";
 import { useReactFlow } from "@xyflow/react";
@@ -25,6 +25,7 @@ const kindMeta = (k: string) => KINDS[k] ?? KINDS.note;
 
 type ArtifactDraft = { creating: boolean; kind: string; title: string; text: string };
 const emptyDraft = (): ArtifactDraft => ({ creating: false, kind: "note", title: "", text: "" });
+const legacyDraftScope = (boardId: string) => `legacy:${encodeURIComponent(boardId)}`;
 function loadArtifactDraft(key: string): ArtifactDraft {
   try {
     const raw = localStorage.getItem(key);
@@ -49,6 +50,7 @@ const SUGGESTIONS: { icon: string; color: string; label: string; dex: string }[]
 
 export function ArtifactsPanel() {
   const artifacts = useBoard((s) => s.artifacts);
+  const connected = useBoard((s) => s.connected);
   const activeBoard = useBoard((s) => s.activeBoard);
   const canvasId = useBoard((s) => s.canvasId);
   const artifactCreate = useBoard((s) => s.artifactCreate);
@@ -62,39 +64,64 @@ export function ArtifactsPanel() {
   const notify = useBoard((s) => s.notify);
   const { screenToFlowPosition } = useReactFlow();
   const boardId = activeBoard ?? "main";
-  const draftScope = canvasId ? artifactDraftStorageKey(canvasId, boardId) : null;
+  const draftScope = canvasId ? artifactDraftStorageKey(canvasId, boardId) : legacyDraftScope(boardId);
   const [draft, setDraft] = useState<ArtifactDraft>(emptyDraft);
   const [hydratedScope, setHydratedScope] = useState<string | null>(null);
+  const draftsByScope = useRef(new Map<string, ArtifactDraft>());
+  const editedScopes = useRef(new Set<string>());
+  const currentScope = useRef<string | null>(null);
+  const pendingCreate = useRef(false);
   const { creating, kind, title, text } = draft;
   const setCreating = (value: boolean | ((current: boolean) => boolean)) =>
-    setDraft((current) => ({ ...current, creating: typeof value === "function" ? value(current.creating) : value }));
-  const setKind = (kind: string) => setDraft((current) => ({ ...current, kind }));
-  const setTitle = (title: string) => setDraft((current) => ({ ...current, title }));
-  const setText = (text: string) => setDraft((current) => ({ ...current, text }));
+    updateDraft((current) => ({ ...current, creating: typeof value === "function" ? value(current.creating) : value }));
+  const setKind = (kind: string) => updateDraft((current) => ({ ...current, kind }));
+  const setTitle = (title: string) => updateDraft((current) => ({ ...current, title }));
+  const setText = (text: string) => updateDraft((current) => ({ ...current, text }));
   const [query, setQuery] = useState("");
   const [shared, setShared] = useState<Record<string, string>>({});
   const [genOpen, setGenOpen] = useState(false);
 
+  function updateDraft(update: (current: ArtifactDraft) => ArtifactDraft) {
+    editedScopes.current.add(currentScope.current ?? legacyDraftScope(boardId));
+    setDraft((current) => update(current));
+  }
+
   useEffect(() => {
-    if (!draftScope || hydratedScope !== draftScope) return;
+    if (hydratedScope !== draftScope) return;
     try { localStorage.setItem(draftScope, JSON.stringify(draft)); } catch { /* storage may be unavailable */ }
   }, [draftScope, draft, hydratedScope]);
 
   useEffect(() => {
-    if (!draftScope) {
-      // Older daemons may not include a canvas identity in their snapshot.
-      // Artifact creation still works there; only cross-session draft
-      // persistence depends on that identity. Drop any prior scoped draft so
-      // it cannot leak into the unidentified canvas.
-      setHydratedScope(null);
-      setDraft(emptyDraft());
-      return;
-    }
-    if (hydratedScope === draftScope) return;
-    setHydratedScope(null);
-    setDraft(loadArtifactDraft(draftScope));
+    if (currentScope.current === draftScope) return;
+    const previousScope = currentScope.current ?? legacyDraftScope(boardId);
+    const hadEditedBeforeScopeChange = editedScopes.current.has(previousScope);
+    if (previousScope !== draftScope) draftsByScope.current.set(previousScope, draft);
+    currentScope.current = draftScope;
+
+    const enteredDuringInitialSync =
+      previousScope === legacyDraftScope(boardId) &&
+      draftScope !== previousScope &&
+      hadEditedBeforeScopeChange;
+    const inMemoryDraft = draftsByScope.current.get(draftScope);
+    const nextDraft = enteredDuringInitialSync
+      ? draft
+      : inMemoryDraft ?? loadArtifactDraft(draftScope);
+    draftsByScope.current.set(draftScope, nextDraft);
+    setDraft(nextDraft);
     setHydratedScope(draftScope);
-  }, [draftScope, hydratedScope]);
+  }, [boardId, canvasId, draft, draftScope]);
+
+  useEffect(() => {
+    if (!connected || !pendingCreate.current) return;
+    const pending = draft;
+    if (!pending.title.trim()) return;
+    void artifactCreate(pending.kind, pending.title.trim(), undefined, pending.text || undefined).then((accepted) => {
+      if (!accepted) return;
+      pendingCreate.current = false;
+      setDraft((current) => ({ ...current, title: "", text: "", creating: false }));
+      notify("Artifact draft sent after reconnecting.");
+    });
+  }, [artifactCreate, connected, draft, notify]);
 
   // Generate-PDF lives here too (not only in the vault panel): same
   // templates, same "ask for anything", saved straight into this list.
@@ -227,12 +254,19 @@ export function ArtifactsPanel() {
           <button
             className="cv-mini-btn"
             style={{ marginTop: 6, padding: "5px 14px", color: "var(--cv-accent)" }}
-            onClick={() => {
+            onClick={async () => {
               if (!title.trim()) return;
-              artifactCreate(kind, title.trim(), undefined, text || undefined);
-              setTitle("");
-              setText("");
-              setCreating(false);
+              const accepted = await artifactCreate(kind, title.trim(), undefined, text || undefined);
+              if (!accepted) {
+                if (!connected) {
+                  pendingCreate.current = true;
+                  notify("Artifact saved as a draft. It will be sent when the daemon reconnects.");
+                } else {
+                  notify("Artifact could not be sent. Your draft is still here.");
+                }
+                return;
+              }
+              setDraft((current) => ({ ...current, title: "", text: "", creating: false }));
             }}
           >
             create
