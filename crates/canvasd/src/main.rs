@@ -734,7 +734,8 @@ fn spawn_agent(
     chain_override: Option<Vec<String>>,
     automation: Option<(u64, bool)>,
 ) -> Result<(String, Option<String>, RegistrationGate)> {
-    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<(String, Vec<u8>)>();
+    let (out_tx, mut out_rx) =
+        mpsc::channel::<(String, Vec<u8>)>(canvasd::agent::PTY_OUTPUT_QUEUE_CAPACITY);
     let (exit_tx, mut exit_rx) = mpsc::unbounded_channel::<String>();
     // The exit watcher waits on this gate before processing any exit —
     // the PTY reader can report a death before spawn even returns, and
