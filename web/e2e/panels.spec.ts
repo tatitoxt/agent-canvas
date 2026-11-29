@@ -84,13 +84,15 @@ test("restoring a minimized maximized panel keeps its hitbox collapsed and resto
   await panel.getByRole("button", { name: "Maximize panel" }).click();
   await expect(panel.getByRole("button", { name: "Restore panel size" })).toBeVisible();
   await panel.getByRole("button", { name: "Minimize panel" }).click();
-  await expect.poll(() => panel.evaluate((el) => el.getBoundingClientRect().height)).toBe(34);
+  // getBoundingClientRect includes React Flow's canvas zoom transform; offsetHeight
+  // measures the node's logical layout size and stays stable across zoom levels.
+  await expect.poll(() => panel.evaluate((el) => el.offsetHeight)).toBe(34);
 
   await panel.getByRole("button", { name: "Restore panel size" }).click();
-  await expect.poll(() => panel.evaluate((el) => el.getBoundingClientRect().height)).toBe(34);
+  await expect.poll(() => panel.evaluate((el) => el.offsetHeight)).toBe(34);
   await expect(panel.getByRole("button", { name: "Expand panel" })).toBeVisible();
   await panel.getByRole("button", { name: "Expand panel" }).click();
-  await expect.poll(() => panel.evaluate((el) => Math.round(el.getBoundingClientRect().height))).toBe(expandedHeight);
+  await expect.poll(() => panel.evaluate((el) => el.offsetHeight)).toBe(expandedHeight);
 });
 
 test("Paper theme switches the canvas to a readable warm light palette and persists", async ({ page }) => {
