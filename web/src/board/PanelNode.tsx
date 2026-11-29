@@ -73,7 +73,13 @@ export const PanelNode = memo(function PanelNode({ id, selected }: NodeProps) {
         }}
         onDoubleClick={() => useBoard.getState().collapsePanelNode(id)}
         onPointerDown={(e) => {
-          if ((e.target as HTMLElement).closest("button, a, input, select, textarea")) e.stopPropagation();
+          const target = e.target as HTMLElement;
+          // The invisible top-edge resize strip overlaps the first few pixels
+          // of the title bar. Let the titlebar win hit testing so the visible
+          // window affordance remains draggable on a narrow/high-zoom card.
+          if (target.closest("button, a, input, select, textarea, .cv-node-resize-line, .cv-node-resize-handle")) {
+            e.stopPropagation();
+          }
         }}
       >
         {def.img ? (
