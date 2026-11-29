@@ -2943,21 +2943,28 @@ async fn auth_middleware(
         .unwrap_or(false);
     if ok {
         let path = req.uri().path();
-        // Shares and GitHub requests have separate budgets because share
-        // publication decodes bodies and GitHub calls may block on upstream.
-        let limited = if path == "/api/share" {
-            share_rate_limit_rejection(&state)
-        } else if path == "/api/github" || path.starts_with("/api/github/") {
-            github_rate_limit_rejection(&state)
-        } else {
-            api_rate_limit_rejection(&state)
-        };
-        if let Some(response) = limited {
+        if let Some(response) = api_rate_limit_rejection_for_path(&state, path) {
             return response;
         }
         next.run(req).await
     } else {
         (StatusCode::UNAUTHORIZED, "invalid session token").into_response()
+    }
+}
+
+/// Axum's middleware on the nested `/api` router sees paths after the `/api`
+/// prefix is stripped (for example, `/share` and `/github/repos/...`). Share
+/// creation is limited in its handler so it does not consume another bucket.
+fn api_rate_limit_rejection_for_path(
+    state: &AppState,
+    path: &str,
+) -> Option<axum::response::Response> {
+    if path == "/share" {
+        None
+    } else if path == "/github" || path.starts_with("/github/") {
+        github_rate_limit_rejection(state)
+    } else {
+        api_rate_limit_rejection(state)
     }
 }
 
@@ -3576,6 +3583,30 @@ mod vault_write_asset_sandbox_tests {
     fn rate_limit_buckets_are_independent() {
         let tmp = tempfile::tempdir().unwrap();
         let state = state_for_repo(tmp.path());
+        // The nested `/api` router strips its prefix before auth middleware.
+        for _ in 0..600 {
+            assert!(api_rate_limit_rejection_for_path(&state, "/export").is_none());
+        }
+        assert!(api_rate_limit_rejection_for_path(&state, "/export").is_some());
+
+        // GitHub uses its lower independent cap; the actual path visible to
+        // middleware is `/github/...`, not `/api/github/...`.
+        for _ in 0..120 {
+            assert!(api_rate_limit_rejection_for_path(&state, "/github/repos/x").is_none());
+        }
+        assert_eq!(
+            api_rate_limit_rejection_for_path(&state, "/github/repos/x")
+                .unwrap()
+                .status(),
+            StatusCode::TOO_MANY_REQUESTS
+        );
+        assert!(api_rate_limit_rejection_for_path(&state, "/export").is_some());
+
+        // `/share` is excluded from middleware because share_create applies
+        // its own 30/minute bucket. The route must not use API/GitHub quota.
+        for _ in 0..1_000 {
+            assert!(api_rate_limit_rejection_for_path(&state, "/share").is_none());
+        }
         for _ in 0..30 {
             assert!(share_rate_limit_rejection(&state).is_none());
         }
@@ -3583,8 +3614,6 @@ mod vault_write_asset_sandbox_tests {
             share_rate_limit_rejection(&state).unwrap().status(),
             StatusCode::TOO_MANY_REQUESTS
         );
-        assert!(rate_limit_rejection(&state.api_requests, 600, "API request").is_none());
-        assert!(github_rate_limit_rejection(&state).is_none());
     }
 
     #[tokio::test]
