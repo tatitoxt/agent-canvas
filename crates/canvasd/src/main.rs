@@ -52,6 +52,8 @@ struct AppState {
     /// Published artifacts: share id → (title, mime, bytes). Served at
     /// /share/{id} without auth — the 128-bit id is the capability.
     shares: ShareMap,
+    /// A small per-daemon sliding window for authenticated share creation.
+    share_requests: Arc<std::sync::Mutex<std::collections::VecDeque<std::time::Instant>>>,
     /// Canonicalized roots file operations may touch — the board repo
     /// plus anything listed in the user config `allowed-roots` file.
     /// Mutex because mounting a vault from the UI appends at runtime.
@@ -401,6 +403,9 @@ async fn share_create(
     State(state): State<Arc<AppState>>,
     Json(input): Json<ShareIn>,
 ) -> axum::response::Response {
+    if let Some(response) = share_rate_limit_rejection(&state) {
+        return response;
+    }
     let body = match canvasd::share::decode_body(&input.b64) {
         Ok(b) => b,
         Err(canvasd::share::DecodeError::TooLarge) => {
@@ -2919,6 +2924,43 @@ async fn auth_middleware(
     }
 }
 
+/// Bound expensive authenticated artifact decoding/publication bursts.
+/// The daemon is a single-user local service, so one process-wide window is
+/// more reliable than trusting client-supplied forwarding headers.
+fn share_rate_limit_rejection(state: &AppState) -> Option<axum::response::Response> {
+    const LIMIT: usize = 30;
+    const WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
+    let now = std::time::Instant::now();
+    let mut requests = state.share_requests.lock().unwrap();
+    while requests
+        .front()
+        .is_some_and(|at| now.duration_since(*at) >= WINDOW)
+    {
+        requests.pop_front();
+    }
+    if requests.len() >= LIMIT {
+        let retry_after = requests
+            .front()
+            .map(|at| {
+                WINDOW
+                    .saturating_sub(now.duration_since(*at))
+                    .as_secs()
+                    .max(1)
+            })
+            .unwrap_or(1);
+        return Some(
+            (
+                StatusCode::TOO_MANY_REQUESTS,
+                [(header::RETRY_AFTER, retry_after.to_string())],
+                "share creation rate limit exceeded",
+            )
+                .into_response(),
+        );
+    }
+    requests.push_back(now);
+    None
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
@@ -3045,6 +3087,7 @@ async fn main() -> Result<()> {
         )),
         pending_inputs: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         shares: Arc::new(std::sync::Mutex::new(canvasd::share::ShareStore::default())),
+        share_requests: Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
         allowed_roots: std::sync::Arc::new(std::sync::Mutex::new(allowed_roots)),
     });
 
@@ -3453,6 +3496,7 @@ mod vault_write_asset_sandbox_tests {
             pending_fallbacks: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             pending_inputs: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             shares: Arc::new(std::sync::Mutex::new(canvasd::share::ShareStore::default())),
+            share_requests: Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
             allowed_roots: Arc::new(std::sync::Mutex::new(vec![
                 std::fs::canonicalize(repo).unwrap()
             ])),

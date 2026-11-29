@@ -300,6 +300,46 @@ async fn cors_does_not_grant_arbitrary_websites_access_to_the_daemon() {
 }
 
 #[tokio::test]
+async fn share_creation_is_rate_limited_with_retry_after() {
+    let d = Daemon::start();
+    let auth = format!("Bearer {}", d.token);
+    let payload = json!({"title":"rate-limit","mime":"text/plain","b64":"b2s="}).to_string();
+    for attempt in 1..=30 {
+        let res = raw_http(
+            d.port,
+            "POST",
+            "/api/share",
+            &[
+                ("Authorization", auth.as_str()),
+                ("Content-Type", "application/json"),
+            ],
+            payload.as_bytes(),
+        )
+        .await;
+        assert!(
+            res.starts_with("HTTP/1.1 200"),
+            "request {attempt} should remain below the 30/minute cap: {res}"
+        );
+    }
+    let res = raw_http(
+        d.port,
+        "POST",
+        "/api/share",
+        &[
+            ("Authorization", auth.as_str()),
+            ("Content-Type", "application/json"),
+        ],
+        payload.as_bytes(),
+    )
+    .await;
+    assert!(res.starts_with("HTTP/1.1 429"), "got: {res}");
+    assert!(
+        res.to_ascii_lowercase().contains("retry-after:"),
+        "client needs a retry delay: {res}"
+    );
+}
+
+#[tokio::test]
 async fn end_to_end_agent_lifecycle() {
     let d = Daemon::start();
     let (mut ws, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
