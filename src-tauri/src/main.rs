@@ -25,7 +25,7 @@ use tracing::warn;
 
 /// Published artifacts: share id → (title, mime, bytes). Same shape as the
 /// daemon's — one contract, two serving runtimes.
-type ShareMap = Arc<Mutex<HashMap<String, (String, String, Vec<u8>)>>>;
+type ShareMap = Arc<Mutex<canvasd::share::ShareStore>>;
 
 struct CanvasState {
     agents: Arc<AgentManager>,
@@ -2914,7 +2914,7 @@ async fn share_server_get(
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> axum::response::Response {
     use axum::response::IntoResponse;
-    let doc = state.shares.lock().unwrap().get(&id).cloned();
+    let doc = state.shares.lock().unwrap().get(&id);
     match doc {
         Some((title, mime, body)) => (
             [
@@ -3031,15 +3031,12 @@ fn share_create(
     let port = state
         .share_port
         .ok_or_else(|| "share server unavailable — restart the app".to_string())?;
-    let id = canvasd::share::new_share_id();
-    state.shares.lock().unwrap().insert(
-        id.clone(),
-        (
-            canvasd::share::normalize_title(&title),
-            canvasd::share::normalize_mime(&mime),
-            body,
-        ),
-    );
+    let id = state
+        .shares
+        .lock()
+        .unwrap()
+        .publish(&title, &mime, body)
+        .map_err(|canvasd::share::StoreError::CapacityReached| "share capacity reached")?;
     Ok(ShareCreated {
         url: format!("http://127.0.0.1:{port}/share/{id}"),
         id,
@@ -3065,7 +3062,7 @@ mod share_server_tests {
     fn fixture() -> (ShareServerState, ShareMap, tempfile::TempDir) {
         let tmp = tempfile::tempdir().unwrap();
         let store = Arc::new(Store::open(tmp.path()).unwrap());
-        let shares: ShareMap = Arc::new(Mutex::new(std::collections::HashMap::new()));
+        let shares: ShareMap = Arc::new(Mutex::new(canvasd::share::ShareStore::default()));
         let state = ShareServerState {
             shares: shares.clone(),
             store,
@@ -3076,15 +3073,12 @@ mod share_server_tests {
     #[tokio::test]
     async fn serves_stored_bytes_with_mime_and_pdf_disposition() {
         let (state, shares, _tmp) = fixture();
-        shares.lock().unwrap().insert(
-            "abcdef0123456789".to_string(),
-            (
-                "digest".to_string(),
-                "application/pdf".to_string(),
-                b"%PDF".to_vec(),
-            ),
-        );
-        let response = share_server_get(AxumState(state), Path("abcdef0123456789".to_string()))
+        let id = shares
+            .lock()
+            .unwrap()
+            .publish("digest", "application/pdf", b"%PDF".to_vec())
+            .unwrap();
+        let response = share_server_get(AxumState(state), Path(id))
             .await
             .into_response();
         assert_eq!(response.status(), axum::http::StatusCode::OK);
@@ -3174,14 +3168,11 @@ mod share_server_tests {
     #[tokio::test]
     async fn share_routes_roundtrip_over_a_real_socket() {
         let (state, shares, _tmp) = fixture();
-        shares.lock().unwrap().insert(
-            "0123456789abcdef".to_string(),
-            (
-                "digest".to_string(),
-                "application/pdf".to_string(),
-                b"%PDF-1.4".to_vec(),
-            ),
-        );
+        let id = shares
+            .lock()
+            .unwrap()
+            .publish("digest", "application/pdf", b"%PDF-1.4".to_vec())
+            .unwrap();
         let router = super::share_router(state.shares.clone(), state.store.clone());
         let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0u16))
             .await
@@ -3192,7 +3183,7 @@ mod share_server_tests {
         });
 
         // The share link itself: exact bytes, mime, inline disposition.
-        let res = raw_get(port, "/share/0123456789abcdef").await;
+        let res = raw_get(port, &format!("/share/{id}")).await;
         assert!(res.starts_with("HTTP/1.1 200"), "got: {res}");
         assert!(res.contains("content-type: application/pdf"));
         assert!(res.contains("content-disposition: inline; filename=\"digest.pdf\""));
@@ -3212,14 +3203,11 @@ mod share_server_tests {
     #[tokio::test]
     async fn embedded_router_mounts_share_and_control_socket_together() {
         let (state, shares, tmp) = fixture();
-        shares.lock().unwrap().insert(
-            "0123456789abcdef".to_string(),
-            (
-                "digest".to_string(),
-                "application/pdf".to_string(),
-                b"%PDF-1.4".to_vec(),
-            ),
-        );
+        let id = shares
+            .lock()
+            .unwrap()
+            .publish("digest", "application/pdf", b"%PDF-1.4".to_vec())
+            .unwrap();
         let agents = Arc::new(canvasd::agent::AgentManager::new());
         agents.set_transcript_dir(tmp.path().join(".canvas").join("transcripts"));
         let orchestrator = canvasd::orchestrate::Orchestrator::new(
@@ -3243,7 +3231,7 @@ mod share_server_tests {
         });
 
         // The public share route survived the merge.
-        let res = raw_get(port, "/share/0123456789abcdef").await;
+        let res = raw_get(port, &format!("/share/{id}")).await;
         assert!(res.starts_with("HTTP/1.1 200"), "got: {res}");
         // And /ws exists on the same port, gated before the upgrade. Without
         // the merge this path would be a router 404 rather than an auth 401.
@@ -3575,7 +3563,7 @@ fn main() {
             // share_create can build absolute URLs and PTYs can receive the
             // real control port. Ephemeral only: the daemon owns 4242, and a
             // fixed port here would make coexisting runtimes fight over it.
-            let shares: ShareMap = Arc::new(Mutex::new(HashMap::new()));
+            let shares: ShareMap = Arc::new(Mutex::new(canvasd::share::ShareStore::default()));
             let (share_listener, share_port) =
                 match std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0u16))
                     .and_then(|listener| listener.local_addr().map(|addr| (listener, addr.port())))

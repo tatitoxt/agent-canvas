@@ -5,15 +5,75 @@
 //! by either runtime behaves identically in the browser.
 
 use base64::Engine;
+use std::collections::HashMap;
 
 /// Published bytes are capped — shares are artifacts, not file transfer.
 pub const MAX_SHARE_BYTES: usize = 8 * 1024 * 1024;
+/// Bound the total bytes held by a running app. Links remain live for the
+/// lifetime of the app, but one client cannot make that lifetime consume
+/// unbounded memory by publishing repeatedly.
+pub const MAX_TOTAL_SHARE_BYTES: usize = 64 * 1024 * 1024;
+/// Bound metadata overhead even when clients publish many tiny artifacts.
+pub const MAX_SHARE_COUNT: usize = 128;
+const MAX_SHARE_TITLE_CHARS: usize = 160;
+const MAX_SHARE_MIME_BYTES: usize = 127;
 
-/// Unguessable share id: 16 hex chars of a v4 uuid (64 bits). The id is
-/// the capability — the serving endpoint is unauthenticated by design, so
-/// the entropy here is the whole access-control story.
+type ShareRecord = (String, String, Vec<u8>);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StoreError {
+    CapacityReached,
+}
+
+/// In-memory capability links shared by the daemon and native shell. The
+/// map has process lifetime, so both aggregate bytes and item count are
+/// capped in addition to the per-artifact decode limit.
+#[derive(Default)]
+pub struct ShareStore {
+    entries: HashMap<String, ShareRecord>,
+    bytes: usize,
+}
+
+impl ShareStore {
+    pub fn publish(
+        &mut self,
+        title: &str,
+        mime: &str,
+        body: Vec<u8>,
+    ) -> Result<String, StoreError> {
+        if self.entries.len() >= MAX_SHARE_COUNT
+            || self.bytes.saturating_add(body.len()) > MAX_TOTAL_SHARE_BYTES
+        {
+            return Err(StoreError::CapacityReached);
+        }
+
+        let title = normalize_title(title);
+        let mime = normalize_mime(mime);
+        loop {
+            let id = new_share_id();
+            if let std::collections::hash_map::Entry::Vacant(entry) = self.entries.entry(id.clone())
+            {
+                self.bytes += body.len();
+                entry.insert((title, mime, body));
+                return Ok(id);
+            }
+        }
+    }
+
+    pub fn get(&self, id: &str) -> Option<ShareRecord> {
+        self.entries.get(id).cloned()
+    }
+
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+}
+
+/// Unguessable share id: 32 hex chars of a v4 UUID (128 bits). The id is
+/// the capability — the serving endpoint is unauthenticated by design.
 pub fn new_share_id() -> String {
-    uuid::Uuid::new_v4().simple().to_string()[..16].to_string()
+    uuid::Uuid::new_v4().simple().to_string()
 }
 
 /// Why a share body was rejected — the daemon maps these to distinct HTTP
@@ -52,15 +112,27 @@ pub fn decode_body(b64: &str) -> Result<Vec<u8>, DecodeError> {
 /// Empty titles publish as "artifact" — the filename in the browser tab
 /// still reads sensibly when the caller had nothing better.
 pub fn normalize_title(title: &str) -> String {
-    if title.trim().is_empty() {
+    let safe: String = title
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control() && *c != '"')
+        .map(|c| if matches!(c, '/' | '\\') { '_' } else { c })
+        .take(MAX_SHARE_TITLE_CHARS)
+        .collect();
+    if safe.trim().is_empty() {
         "artifact".to_string()
     } else {
-        title.to_string()
+        safe
     }
 }
 
 pub fn normalize_mime(mime: &str) -> String {
-    if mime.trim().is_empty() {
+    let valid = !mime.is_empty()
+        && mime.len() <= MAX_SHARE_MIME_BYTES
+        && mime.is_ascii()
+        && mime.bytes().all(|b| (0x20..=0x7e).contains(&b))
+        && mime.contains('/');
+    if !valid {
         "application/octet-stream".to_string()
     } else {
         mime.to_string()
@@ -87,12 +159,36 @@ mod tests {
     use super::*;
 
     #[test]
-    fn share_ids_are_16_hex_chars_and_unique() {
+    fn share_ids_are_128_bit_hex_and_unique() {
         let a = new_share_id();
         let b = new_share_id();
-        assert_eq!(a.len(), 16);
+        assert_eq!(a.len(), 32);
         assert!(a.chars().all(|c| c.is_ascii_hexdigit()));
         assert_ne!(a, b);
+    }
+
+    #[test]
+    fn share_store_caps_total_bytes_and_entry_count() {
+        let mut by_bytes = ShareStore::default();
+        // Exercise the boundary without allocating another 64 MiB in the
+        // test process; production entries reach the same accounting path.
+        by_bytes.bytes = MAX_TOTAL_SHARE_BYTES;
+        assert_eq!(
+            by_bytes.publish("extra", "application/pdf", vec![0]),
+            Err(StoreError::CapacityReached)
+        );
+
+        let mut by_count = ShareStore::default();
+        for _ in 0..MAX_SHARE_COUNT {
+            by_count
+                .publish("small", "application/pdf", Vec::new())
+                .unwrap();
+        }
+        assert_eq!(by_count.len(), MAX_SHARE_COUNT);
+        assert_eq!(
+            by_count.publish("overflow", "application/pdf", Vec::new()),
+            Err(StoreError::CapacityReached)
+        );
     }
 
     #[test]
@@ -119,6 +215,22 @@ mod tests {
         assert_eq!(normalize_title("digest"), "digest");
         assert_eq!(normalize_mime(""), "application/octet-stream");
         assert_eq!(normalize_mime("application/pdf"), "application/pdf");
+    }
+
+    #[test]
+    fn share_headers_reject_control_characters_and_path_like_titles() {
+        assert_eq!(
+            normalize_title("../weekly\\digest\r\nX-Evil: yes"),
+            ".._weekly_digestX-Evil: yes"
+        );
+        assert_eq!(
+            normalize_mime("application/pdf\r\nX-Evil: yes"),
+            "application/octet-stream"
+        );
+        assert_eq!(normalize_mime("text/📄"), "application/octet-stream");
+        assert!(
+            normalize_title(&"x".repeat(MAX_SHARE_TITLE_CHARS + 1)).len() <= MAX_SHARE_TITLE_CHARS
+        );
     }
 
     #[test]

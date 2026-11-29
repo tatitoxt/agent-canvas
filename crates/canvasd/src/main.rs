@@ -32,7 +32,7 @@ use tracing::{info, warn};
 type AgentId = String;
 
 /// Published artifacts: share id → (title, mime, bytes).
-type ShareMap = Arc<std::sync::Mutex<std::collections::HashMap<String, (String, String, Vec<u8>)>>>;
+type ShareMap = Arc<std::sync::Mutex<canvasd::share::ShareStore>>;
 
 #[derive(Clone)]
 struct AppState {
@@ -410,14 +410,17 @@ async fn share_create(
             return (StatusCode::BAD_REQUEST, "bad base64").into_response()
         }
     };
-    let id = canvasd::share::new_share_id();
-    let title = canvasd::share::normalize_title(&input.title);
-    let mime = canvasd::share::normalize_mime(&input.mime);
-    state
+    let id = match state
         .shares
         .lock()
         .unwrap()
-        .insert(id.clone(), (title, mime, body));
+        .publish(&input.title, &input.mime, body)
+    {
+        Ok(id) => id,
+        Err(canvasd::share::StoreError::CapacityReached) => {
+            return (StatusCode::INSUFFICIENT_STORAGE, "share capacity reached").into_response()
+        }
+    };
     Json(serde_json::json!({ "id": id, "url": format!("/share/{id}") })).into_response()
 }
 
@@ -434,7 +437,7 @@ async fn share_get(
     State(state): State<Arc<AppState>>,
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> axum::response::Response {
-    let doc = state.shares.lock().unwrap().get(&id).cloned();
+    let doc = state.shares.lock().unwrap().get(&id);
     match doc {
         Some((title, mime, body)) => (
             [
@@ -3041,7 +3044,7 @@ async fn main() -> Result<()> {
             std::collections::HashMap::new(),
         )),
         pending_inputs: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
-        shares: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+        shares: Arc::new(std::sync::Mutex::new(canvasd::share::ShareStore::default())),
         allowed_roots: std::sync::Arc::new(std::sync::Mutex::new(allowed_roots)),
     });
 
@@ -3440,7 +3443,7 @@ mod vault_write_asset_sandbox_tests {
             pending_results: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             pending_fallbacks: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             pending_inputs: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
-            shares: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            shares: Arc::new(std::sync::Mutex::new(canvasd::share::ShareStore::default())),
             allowed_roots: Arc::new(std::sync::Mutex::new(vec![
                 std::fs::canonicalize(repo).unwrap()
             ])),
