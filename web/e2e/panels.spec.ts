@@ -1220,6 +1220,26 @@ test("bottom Files opens the repo explorer while Obsidian stays a separate tool"
   await expect(page.getByLabel("1 open code editor")).toBeVisible();
 });
 
+test("bottom GitHub shortcut opens the connected repository pull requests panel", async ({ page }) => {
+  await boot(page);
+  await page.route("**/api/github/repos/canvas-e2e/sample/pulls?*", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify([
+        { number: 42, title: "Dock polish", state: "open", draft: false, user: { login: "fausto" }, head: { ref: "ui/dock" }, base: { ref: "main" }, updated_at: new Date().toISOString(), html_url: "https://github.com/canvas-e2e/sample/pull/42" },
+      ]),
+    });
+  });
+  const shortcut = page.getByRole("button", { name: "Pull requests" });
+  await expect(shortcut).toBeVisible();
+  await shortcut.click();
+  const panel = page.locator(".react-flow__node-panel [data-panel='prs']").first();
+  await expect(panel).toBeVisible();
+  await expect(panel).toContainText("Dock polish");
+  await expect(panel).toContainText("#42");
+});
+
 test("bottom dock tooltips reveal names without changing button targets", async ({ page }) => {
   await boot(page);
   await page.setViewportSize({ width: 1024, height: 768 });

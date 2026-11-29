@@ -682,6 +682,15 @@ export const BottomDock = memo(function BottomDock({ active, onSelect }: { activ
             {editorCount > 0 && <span aria-label={`${editorCount} open code editor${editorCount === 1 ? "" : "s"}`} style={{ ...badge("var(--cv-glass-hi)"), color: "var(--cv-ink)" }}>{editorCount}</span>}
             <span className="cv-bottom-dock-label">Code editor</span>
           </button>
+          <button
+            title="Pull requests — review the connected GitHub repository"
+            aria-label="Pull requests"
+            onClick={() => onSelect("prs")}
+            style={{ ...btn(active === "prs"), borderRadius: 999 }}
+          >
+            <Icon name="github" size={15} />
+            <span className="cv-bottom-dock-label">Pull requests</span>
+          </button>
 
         </nav>
       </div>
