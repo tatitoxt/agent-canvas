@@ -1056,12 +1056,6 @@ test("two canvas clients keep one live PTY attached while either client resizes"
   await expect(firstTerminal).toBeVisible();
   await expect(secondTerminal).toBeVisible();
 
-  // Leave room around the second drawer so both grow and shrink drags can
-  // move freely without being clipped by the browser viewport.
-  await secondPage.addStyleTag({ content: `
-    .terminal-drawer { left: 0 !important; bottom: auto !important; top: 100px !important; }
-  ` });
-
   const readPtySize = async (clientPage: import("@playwright/test").Page, terminal: import("@playwright/test").Locator, marker: string) => {
     await terminal.click();
     await clientPage.keyboard.type(`printf '\\n${marker}\\n'; stty size; printf '%s\\n' '${marker}-end'`);
@@ -1102,10 +1096,10 @@ test("two canvas clients keep one live PTY attached while either client resizes"
     await secondPage.mouse.up();
     const width = expect.poll(async () => (await panel.boundingBox())?.width ?? 0);
     const height = expect.poll(async () => (await panel.boundingBox())?.height ?? 0);
-    if (dx < 0) await width.toBeLessThan(before!.width - Math.max(20, Math.abs(dx) * 0.55));
-    else await width.toBeGreaterThan(before!.width + Math.max(20, dx * 0.55));
-    if (dy < 0) await height.toBeLessThan(before!.height - Math.max(15, Math.abs(dy) * 0.55));
-    else await height.toBeGreaterThan(before!.height + Math.max(15, dy * 0.55));
+    if (dx > 0) await width.toBeLessThan(before!.width - Math.max(20, Math.abs(dx) * 0.55));
+    else await width.toBeGreaterThan(before!.width + Math.max(20, Math.abs(dx) * 0.55));
+    if (dy > 0) await height.toBeLessThan(before!.height - Math.max(15, Math.abs(dy) * 0.55));
+    else await height.toBeGreaterThan(before!.height + Math.max(15, Math.abs(dy) * 0.55));
   };
 
   // Wait for both FitAddons to settle and choose a baseline after initial
@@ -1152,23 +1146,22 @@ test("terminal drawer resize cleans up when pointer interaction is cancelled", a
   await boot(page);
   await spawnTerm(page);
   await openDrawer(page);
-  const handle = page.locator('[data-testid="terminal-resize-handle"][data-resize-direction="nw"]');
+  const handle = page.locator('[data-testid="terminal-resize-handle"][data-resize-direction="w"]');
   const panel = handle.locator("xpath=..");
   const initial = await panel.boundingBox();
+  const savedBefore = await page.evaluate(() => localStorage.getItem("cv-terminal-drawer-size"));
   const grip = await handle.boundingBox();
   expect(initial).not.toBeNull();
   expect(grip).not.toBeNull();
 
-  await page.mouse.move(grip!.x + 2, grip!.y + 2);
+  await page.mouse.move(grip!.x + grip!.width / 2, grip!.y + grip!.height / 2);
   await page.mouse.down();
-  await page.mouse.move(grip!.x - 72, grip!.y - 52);
+  await page.mouse.move(grip!.x + grip!.width / 2 - 72, grip!.y + grip!.height / 2);
   await page.evaluate(() => window.dispatchEvent(new PointerEvent("pointercancel", { bubbles: true })));
   const cancelled = await panel.boundingBox();
   expect(cancelled!.width).toBeCloseTo(initial!.width, 0);
   expect(cancelled!.height).toBeCloseTo(initial!.height, 0);
-  const savedSize = await page.evaluate(() => JSON.parse(localStorage.getItem("cv-terminal-drawer-size") ?? "null"));
-  expect(savedSize.width).toBeCloseTo(initial!.width, 0);
-  expect(savedSize.height).toBeCloseTo(initial!.height, 0);
+  expect(await page.evaluate(() => localStorage.getItem("cv-terminal-drawer-size"))).toBe(savedBefore);
 
   // Once cancelled, subsequent pointer motion must not keep resizing the drawer.
   await page.mouse.move(grip!.x + 170, grip!.y + 140);
@@ -1181,27 +1174,26 @@ test("Escape cancels drawer resize even while xterm keeps focus", async ({ page 
   await boot(page);
   await spawnTerm(page);
   await openDrawer(page);
-  const handle = page.locator('[data-testid="terminal-resize-handle"][data-resize-direction="nw"]');
+  const handle = page.locator('[data-testid="terminal-resize-handle"][data-resize-direction="w"]');
   const panel = handle.locator("xpath=..");
   const terminal = page.locator(".terminal-drawer .xterm").first();
   await terminal.click();
+  const savedBefore = await page.evaluate(() => localStorage.getItem("cv-terminal-drawer-size"));
   const grip = await handle.boundingBox();
   const initial = await panel.boundingBox();
   expect(grip).not.toBeNull();
   expect(initial).not.toBeNull();
 
-  await page.mouse.move(grip!.x + 2, grip!.y + 2);
+  await page.mouse.move(grip!.x + grip!.width / 2, grip!.y + grip!.height / 2);
   await page.mouse.down();
-  await page.mouse.move(grip!.x - 72, grip!.y - 52);
+  await page.mouse.move(grip!.x + grip!.width / 2 - 72, grip!.y + grip!.height / 2, { steps: 6 });
   const preview = await panel.boundingBox();
   expect(preview!.width).toBeGreaterThan(initial!.width + 30);
   await page.keyboard.press("Escape");
   const cancelled = await panel.boundingBox();
   expect(cancelled!.width).toBeCloseTo(initial!.width, 0);
   expect(cancelled!.height).toBeCloseTo(initial!.height, 0);
-  const savedSize = await page.evaluate(() => JSON.parse(localStorage.getItem("cv-terminal-drawer-size") ?? "null"));
-  expect(savedSize.width).toBeCloseTo(initial!.width, 0);
-  expect(savedSize.height).toBeCloseTo(initial!.height, 0);
+  expect(await page.evaluate(() => localStorage.getItem("cv-terminal-drawer-size"))).toBe(savedBefore);
   await page.mouse.move(grip!.x + 170, grip!.y + 140);
   await page.mouse.up();
   await expect.poll(async () => (await panel.boundingBox())?.width ?? 0).toBeCloseTo(cancelled!.width, 0);
