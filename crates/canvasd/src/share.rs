@@ -79,6 +79,13 @@ pub fn content_disposition(title: &str) -> String {
 
 fn content_disposition_mode(title: &str, mode: &str) -> String {
     let name = title.replace('"', "");
+    if mode == "attachment" {
+        // A download must keep the uploader's real filename: appending
+        // `.pdf` to `report.html` would produce `report.html.pdf`, lying
+        // about what the bytes are. The `.pdf` convention below is only
+        // for inline previews, where shares are PDFs in practice.
+        return format!("attachment; filename=\"{name}\"");
+    }
     if name.ends_with(".pdf") {
         format!("{mode}; filename=\"{name}\"")
     } else {
@@ -223,11 +230,21 @@ mod tests {
     }
 
     #[test]
+    fn attachment_never_gains_a_fake_pdf_extension() {
+        // Regression: an active download named report.html must not
+        // become report.html.pdf — the download keeps its real name.
+        let (_, disp) = serve_as("report.html", "text/html");
+        assert_eq!(disp, "attachment; filename=\"report.html\"");
+        let (_, disp_svg) = serve_as("icon.svg", "image/svg+xml");
+        assert_eq!(disp_svg, "attachment; filename=\"icon.svg\"");
+    }
+
+    #[test]
     fn attachment_filename_survives_the_downgrade() {
         // The save dialog still proposes a sensible filename when the
         // active share degrades to a download.
         let (_, disp) = serve_as("digest", "text/html");
-        assert_eq!(disp, "attachment; filename=\"digest.pdf\"");
+        assert_eq!(disp, "attachment; filename=\"digest\"");
         let (_, disp_pdf) = serve_as("digest.pdf", "image/svg+xml");
         assert_eq!(disp_pdf, "attachment; filename=\"digest.pdf\"");
     }
