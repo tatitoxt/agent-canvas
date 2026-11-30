@@ -57,6 +57,10 @@ export default function CodeEditorSurface({
           indentUnit.of("  "),
           ...(languageSupport ? [languageSupport] : []),
           Prec.highest(keymap.of([
+            // On Linux, CodeMirror's Mod-s matcher may also match a shifted
+            // key event. Keep Ctrl/Cmd+Shift+S from triggering a save (or
+            // browser Save As); the plain Mod-s binding below remains save.
+            { key: "Mod-Shift-s", run: () => true },
             { key: "Tab", run: (editor) => {
               if (editor.state.selection.ranges.some((range) => !range.empty)) return indentMore(editor);
               const range = editor.state.selection.main;
