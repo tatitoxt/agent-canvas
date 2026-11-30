@@ -33,9 +33,9 @@ test("offline demo mounts without a React update loop", async ({ page }) => {
   expect(Math.abs(meta!.y - identity!.y)).toBeLessThan(6);
   // Keep role, state, and provider as one compact left-aligned capsule. The
   // badge must not be pushed to the far edge by a flex spacer.
-  expect(status!.x).toBeGreaterThanOrEqual(identity!.x + identity!.width - 1);
-  expect(cli!.x - (status!.x + status!.width)).toBeLessThan(20);
-  expect(cliLabel!.x - (status!.x + status!.width)).toBeLessThan(28);
+  expect(status!.x - (identity!.x + identity!.width)).toBeLessThanOrEqual(4);
+  expect(cli!.x - (status!.x + status!.width)).toBeLessThan(8);
+  expect(cliLabel!.x - (status!.x + status!.width)).toBeLessThan(18);
   for (const [id, role, state, provider] of [
     ["a1", "builder", "running", "Claude Code"],
     ["a2", "tests", "waiting", "Codex"],
@@ -50,8 +50,8 @@ test("offline demo mounts without a React update loop", async ({ page }) => {
     const terminalCli = await terminal.getByTestId("agent-card-cli").boundingBox();
     const terminalCliLabel = await terminal.getByTestId("agent-card-cli").locator("span").boundingBox();
     expect(Math.abs(terminalStatus!.y - terminalIdentity!.y)).toBeLessThan(6);
-    expect(terminalCli!.x - (terminalStatus!.x + terminalStatus!.width)).toBeLessThan(20);
-    expect(terminalCliLabel!.x - (terminalStatus!.x + terminalStatus!.width)).toBeLessThan(28);
+    expect(terminalCli!.x - (terminalStatus!.x + terminalStatus!.width)).toBeLessThan(8);
+    expect(terminalCliLabel!.x - (terminalStatus!.x + terminalStatus!.width)).toBeLessThan(18);
   }
   // Even at the minimum card width, identity, role, state, and provider stay
   // together in one left-aligned strip instead of hiding role/model metadata.
@@ -68,7 +68,7 @@ test("offline demo mounts without a React update loop", async ({ page }) => {
   const narrowStatus = await narrow.getByTestId("agent-card-status").boundingBox();
   const narrowCli = await narrow.getByTestId("agent-card-cli").boundingBox();
   expect(Math.abs(narrowStatus!.y - narrowIdentity!.y)).toBeLessThan(6);
-  expect(narrowCli!.x - (narrowStatus!.x + narrowStatus!.width)).toBeLessThan(28);
+  expect(narrowCli!.x - (narrowStatus!.x + narrowStatus!.width)).toBeLessThan(8);
   const cards = await page.locator(".react-flow__node-agent").evaluateAll((nodes) =>
     nodes.map((node) => {
       const r = node.getBoundingClientRect();
