@@ -33,6 +33,7 @@ import { NoticePill } from "./components/NoticePill";
 
 import { Topbar } from "./components/Topbar";
 import { isTauri } from "./daemon/tauriClient";
+import { registerLiveAgentCloseGuard } from "./daemon/liveAgentCloseGuard";
 import { TermNode } from "./board/TermNode";
 import { AGENT_CARD_GAP, DEFAULT_AGENT_CARD_SIZE, getAgentSpawnPositions, useBoard } from "./store/board";
 import { minimapNodeColor } from "./board/minimap";
@@ -445,6 +446,35 @@ function Board() {
     useBoard.getState().connect("");
     const t = localStorage.getItem("cv-theme") ?? "obsidian";
     document.documentElement.dataset.theme = t;
+  }, []);
+  useEffect(() => {
+    if (!isTauri()) return;
+    let mounted = true;
+    let unlisten: (() => void) | undefined;
+    void import("@tauri-apps/api/window").then(({ getCurrentWindow }) => {
+      if (!mounted) return;
+      const currentWindow = getCurrentWindow();
+      return registerLiveAgentCloseGuard({
+        subscribe: (handler) => currentWindow.onCloseRequested(handler),
+        getAgentStatuses: () => Object.values(useBoard.getState().agents).map((agent) => agent.status),
+        confirmClose: async (activeCount) => {
+          const { confirm } = await import("@tauri-apps/plugin-dialog");
+          return confirm(
+            `You have ${activeCount} active agent terminal${activeCount === 1 ? "" : "s"}. Live sessions cannot be restored after Canvas restarts; transcripts and workspace files remain on disk. Close Canvas anyway?`,
+            { title: "Active agent sessions", kind: "warning", okLabel: "Close Canvas", cancelLabel: "Keep open" },
+          );
+        },
+        close: () => currentWindow.close(),
+      });
+    }).then((stop) => {
+      if (typeof stop !== "function") return;
+      if (mounted) unlisten = stop;
+      else stop();
+    }).catch((error) => console.error("Could not install the active-agent close warning:", error));
+    return () => {
+      mounted = false;
+      unlisten?.();
+    };
   }, []);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
