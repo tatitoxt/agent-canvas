@@ -862,8 +862,8 @@ fn repo_write(
 #[cfg(test)]
 mod repo_explorer_tests {
     use super::{
-        expand_home_path, read_repo_file, repo_tree_entries, resolve_registered_repo_dir,
-        uri_component, write_repo_file,
+        expand_home_path, existing_default_vault, read_repo_file, repo_tree_entries,
+        resolve_registered_repo_dir, uri_component, write_repo_file,
     };
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -958,6 +958,33 @@ mod repo_explorer_tests {
             expand_home_path("relative/worktree"),
             PathBuf::from("relative/worktree")
         );
+    }
+
+    #[test]
+    fn default_vault_prefers_known_documents_and_falls_back_to_home() {
+        let root = temp_root();
+        let home = root.join("profile");
+        let redirected_documents = root.join("OneDrive").join("Documents");
+        std::fs::create_dir_all(home.join("Documents").join("Orkelya-Memory")).unwrap();
+        std::fs::create_dir_all(redirected_documents.join("Orkelya-Memory")).unwrap();
+        assert_eq!(
+            existing_default_vault(&home, Some(&redirected_documents)),
+            Some(redirected_documents.join("Orkelya-Memory"))
+        );
+
+        std::fs::remove_dir_all(redirected_documents.join("Orkelya-Memory")).unwrap();
+        assert_eq!(
+            existing_default_vault(&home, Some(&redirected_documents)),
+            Some(home.join("Documents").join("Orkelya-Memory"))
+        );
+        std::fs::remove_dir_all(home.join("Documents")).unwrap();
+        assert_eq!(
+            existing_default_vault(&home, Some(&redirected_documents)),
+            Some(redirected_documents.clone())
+        );
+        std::fs::remove_dir_all(root.join("OneDrive")).unwrap();
+        assert_eq!(existing_default_vault(&home, Some(&redirected_documents)), Some(home));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(windows)]
@@ -1071,18 +1098,35 @@ fn vault_links(text: &str) -> Vec<String> {
     out
 }
 
-/// Default vault to auto-mount on first run: ~/Documents/Orkelya-Memory
-/// when it exists, else ~/Documents, else the home dir.
+/// Default vault to auto-mount on first run: Orkelya-Memory under the
+/// known Documents folder, then Documents, then the user's home directory.
 #[tauri::command]
 fn default_vault_dir() -> Option<String> {
-    let home = std::env::var("HOME").ok()?;
-    [
-        format!("{home}/Documents/Orkelya-Memory"),
-        format!("{home}/Documents"),
-        home,
-    ]
-    .into_iter()
-    .find(|cand| PathBuf::from(cand.as_str()).is_dir())
+    let home = canvasd::paths::home_dir()?;
+    let documents = canvasd::paths::documents_dir();
+    existing_default_vault(&home, documents.as_deref())
+        .map(|path| path.to_string_lossy().into_owned())
+}
+
+fn existing_default_vault(home: &Path, known_documents: Option<&Path>) -> Option<PathBuf> {
+    let mut documents = Vec::new();
+    if let Some(path) = known_documents {
+        documents.push(path.to_path_buf());
+    }
+    let home_documents = home.join("Documents");
+    if !documents.contains(&home_documents) {
+        documents.push(home_documents);
+    }
+
+    let vaults: Vec<_> = documents
+        .iter()
+        .map(|path| path.join("Orkelya-Memory"))
+        .collect();
+    let candidates = vaults
+        .into_iter()
+        .chain(documents)
+        .chain(std::iter::once(home.to_path_buf()));
+    candidates.into_iter().find(|path| path.is_dir())
 }
 
 #[tauri::command]
