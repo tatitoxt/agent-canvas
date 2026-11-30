@@ -175,7 +175,6 @@ test("pop out creates a canvas term card; put back returns it to the drawer", as
   const popBtn = page.locator("button[title='pop out onto the canvas as a card']").first();
   await expect(popBtn).toBeVisible({ timeout: 5_000 });
   await popBtn.click();
-  await page.waitForTimeout(900);
   const termCard = page.locator(".react-flow__node-term").first();
   await expect(termCard).toBeVisible({ timeout: 5_000 });
   const original = await termCard.boundingBox();
@@ -196,8 +195,7 @@ test("pop out creates a canvas term card; put back returns it to the drawer", as
   // strip left of the title selects without triggering a control.
   await termCard.click({ position: { x: 200, y: 15 } });
   await termCard.locator("button[title*='Put back']").first().click();
-  await page.waitForTimeout(700);
-  expect(await page.locator(".react-flow__node-term").count()).toBe(0);
+  await expect(page.locator(".react-flow__node-term")).toHaveCount(0);
 });
 
 test("shift+click multi-select selects two nodes", async ({ page }) => {

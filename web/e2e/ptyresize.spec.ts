@@ -33,9 +33,8 @@ test("offline drawer resize is applied to the real PTY after reconnect", async (
   });
   await boot(page);
   await page.locator("button[title='Terminal — spawn a plain shell']").first().click();
-  await page.waitForTimeout(1500);
   const card = page.locator(".agent-card").last();
-  await expect(card).toBeVisible();
+  await expect(card).toBeVisible({ timeout: 10_000 });
   await card.locator("[data-testid='agent-card-header']").click();
   await card.getByRole("button", { name: "Open terminal" }).click();
   const drawer = page.locator(".terminal-drawer").first();

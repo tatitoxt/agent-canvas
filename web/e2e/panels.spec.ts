@@ -1881,7 +1881,10 @@ test("panel card drags to a new position", async ({ page }) => {
   expect(grabAnimation).toBe("cv-card-grab");
   await page.mouse.up();
   await expect(node).not.toHaveClass(/dragging/);
-  await page.waitForTimeout(600);
+  await expect.poll(async () => {
+    const rect = await node.boundingBox();
+    return rect && Math.abs(rect.x - before!.x) > 40;
+  }).toBe(true);
   const after = await node.boundingBox();
   expect(Math.abs(after!.x - before!.x)).toBeGreaterThan(40);
 
