@@ -209,6 +209,52 @@ async fn main_socket_closes_a_bursty_control_flood_with_policy_code() {
 }
 
 #[tokio::test]
+async fn authenticated_websocket_connections_share_one_control_budget() {
+    use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+
+    let d = Daemon::start();
+    let (mut first, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .unwrap();
+    let (mut second, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .unwrap();
+    for ws in [&mut first, &mut second] {
+        let snapshot = next_ctrl(ws, Duration::from_secs(2))
+            .await
+            .expect("each authenticated socket should receive a snapshot");
+        assert_eq!(snapshot["type"], "snapshot");
+    }
+
+    // Consume the full burst on one connection and wait for each daemon
+    // response so the next assertion cannot race server-side processing.
+    for _ in 0..120 {
+        first.send(Message::Text("not-json".into())).await.unwrap();
+        let response = next_ctrl(&mut first, Duration::from_secs(2))
+            .await
+            .expect("malformed input should receive an error");
+        assert!(response["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("bad message"));
+    }
+
+    // A second valid-token socket cannot reset or multiply the process quota.
+    second.send(Message::Text("not-json".into())).await.unwrap();
+    let close_code = tokio::time::timeout(Duration::from_secs(2), async {
+        while let Some(Ok(message)) = second.next().await {
+            if let Message::Close(Some(frame)) = message {
+                return Some(frame.code);
+            }
+        }
+        None
+    })
+    .await
+    .expect("shared-budget socket should close promptly");
+    assert_eq!(close_code, Some(CloseCode::Policy));
+}
+
+#[tokio::test]
 async fn end_to_end_agent_lifecycle() {
     let d = Daemon::start();
     let (mut ws, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))

@@ -28,7 +28,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const WS_CONTROL_BURST_MESSAGES: f64 = 120.0;
@@ -71,13 +71,45 @@ impl TokenBucket {
     }
 }
 
-/// Per-connection input quotas. Control commands and PTY data have separate
-/// budgets so a large terminal paste cannot starve canvas actions, while the
-/// full 8 MiB WebSocket frame cap remains available as a one-frame burst.
+/// Shared daemon-wide input quotas. Control commands and PTY data have
+/// separate budgets so a large terminal paste cannot starve canvas actions,
+/// while the full 8 MiB WebSocket frame cap remains available as a one-frame
+/// burst. Sharing the buckets prevents additional authenticated sockets from
+/// multiplying the process's input budget.
 pub struct WsIngressLimiter {
     control_messages: TokenBucket,
     control_bytes: TokenBucket,
     pty_bytes: TokenBucket,
+}
+
+/// Cloneable handle used by every authenticated WebSocket in this daemon.
+#[derive(Clone)]
+pub struct SharedWsIngressLimiter(Arc<Mutex<WsIngressLimiter>>);
+
+impl SharedWsIngressLimiter {
+    pub fn new() -> Self {
+        Self(Arc::new(Mutex::new(WsIngressLimiter::new())))
+    }
+
+    pub fn allow_control(&self, bytes: usize) -> bool {
+        self.0
+            .lock()
+            .map(|mut limiter| limiter.allow_control(bytes))
+            .unwrap_or(false)
+    }
+
+    pub fn allow_pty(&self, bytes: usize) -> bool {
+        self.0
+            .lock()
+            .map(|mut limiter| limiter.allow_pty(bytes))
+            .unwrap_or(false)
+    }
+}
+
+impl Default for SharedWsIngressLimiter {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl WsIngressLimiter {
@@ -1236,7 +1268,7 @@ mod tests {
     use std::time::Duration;
 
     #[test]
-    fn websocket_control_input_is_limited_per_connection_and_refills() {
+    fn websocket_control_input_is_limited_per_bucket_and_refills() {
         let now = Instant::now();
         let mut limiter = WsIngressLimiter::at(now);
 
@@ -1245,6 +1277,42 @@ mod tests {
         }
         assert!(!limiter.allow_control_at(32, now));
         assert!(limiter.allow_control_at(32, now + Duration::from_millis(100)));
+    }
+
+    #[test]
+    fn shared_websocket_quota_cannot_be_multiplied_by_cloning_connections() {
+        let now = Instant::now();
+        let shared = SharedWsIngressLimiter(Arc::new(Mutex::new(WsIngressLimiter::at(now))));
+        let first_connection = shared.clone();
+        let second_connection = shared.clone();
+
+        for _ in 0..WS_CONTROL_BURST_MESSAGES as usize {
+            assert!(first_connection.0.lock().unwrap().allow_control_at(32, now));
+        }
+        assert!(!second_connection
+            .0
+            .lock()
+            .unwrap()
+            .allow_control_at(32, now));
+        assert!(second_connection
+            .0
+            .lock()
+            .unwrap()
+            .allow_control_at(32, now + Duration::from_millis(100)));
+
+        let pty_quota = SharedWsIngressLimiter(Arc::new(Mutex::new(WsIngressLimiter::at(now))));
+        let first_connection = pty_quota.clone();
+        let second_connection = pty_quota.clone();
+        let frame = 1024 * 1024;
+        for _ in 0..8 {
+            assert!(first_connection.0.lock().unwrap().allow_pty_at(frame, now));
+        }
+        assert!(!second_connection.0.lock().unwrap().allow_pty_at(frame, now));
+        assert!(second_connection
+            .0
+            .lock()
+            .unwrap()
+            .allow_pty_at(frame, now + Duration::from_secs(1)));
     }
 
     #[test]

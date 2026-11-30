@@ -20,7 +20,9 @@ use canvasd::agent::{
     sensitive_line, worktree_branch, AgentManager,
 };
 use canvasd::chain::{command_cli, substitute_cli};
-use canvasd::control::{generate_token, loop_to_snapshot, token_eq, uuid_like, WsIngressLimiter};
+use canvasd::control::{
+    generate_token, loop_to_snapshot, token_eq, uuid_like, SharedWsIngressLimiter,
+};
 use canvasd::protocol;
 use canvasd::store;
 use protocol::{decode_pty_frame, encode_pty_frame, AgentStatus, ClientMsg, ServerMsg};
@@ -38,6 +40,7 @@ type ShareMap = Arc<std::sync::Mutex<std::collections::HashMap<String, (String, 
 struct AppState {
     token: String,
     events: broadcast::Sender<Event>,
+    ws_ingress: SharedWsIngressLimiter,
     agents: Arc<AgentManager>,
     store: Arc<store::Store>,
     repo_root: PathBuf,
@@ -980,7 +983,6 @@ async fn ws_handler(
 
 async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>) {
     let mut rx = state.events.subscribe();
-    let mut ingress = WsIngressLimiter::new();
     info!("websocket client connected");
 
     // Replay board state first: one shared snapshot builder serves canvasd,
@@ -1061,14 +1063,14 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>) {
             },
             msg = socket.recv() => match msg {
                 Some(Ok(Message::Text(text))) => {
-                    if !ingress.allow_control(text.len()) {
+                    if !state.ws_ingress.allow_control(text.len()) {
                         close_rate_limited_socket(&mut socket, "control input rate exceeded").await;
                         break;
                     }
                     handle_client_msg(&text, &state, &send_control);
                 }
                 Some(Ok(Message::Binary(frame))) => {
-                    if !ingress.allow_pty(frame.len()) {
+                    if !state.ws_ingress.allow_pty(frame.len()) {
                         close_rate_limited_socket(&mut socket, "terminal input rate exceeded").await;
                         break;
                     }
@@ -3064,6 +3066,7 @@ async fn main() -> Result<()> {
     let state = Arc::new(AppState {
         token: token.clone(),
         events,
+        ws_ingress: SharedWsIngressLimiter::new(),
         agents,
         store,
         repo_root,
@@ -3465,6 +3468,7 @@ mod vault_write_asset_sandbox_tests {
         Arc::new(AppState {
             token: "test".into(),
             events,
+            ws_ingress: SharedWsIngressLimiter::new(),
             agents: Arc::new(AgentManager::new()),
             store: Arc::new(store::Store::open(repo).unwrap()),
             repo_root: repo.to_path_buf(),
