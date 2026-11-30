@@ -1212,17 +1212,23 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
         ClientMsg::Digest => digest(orchestrator),
         ClientMsg::PauseAll { board_id } => {
             let board = board_id.unwrap_or_else(|| "main".to_string());
-            let n = orchestrator
+            let result = orchestrator
                 .agents
                 .suspend_many(&live_targets(orchestrator, &board));
-            orchestrator.emit_error(None, format!("paused {n} agents"));
+            match result {
+                Ok(n) => orchestrator.emit_error(None, format!("paused {n} agents")),
+                Err(error) => orchestrator.emit_error(None, error),
+            }
         }
         ClientMsg::ResumeAll { board_id } => {
             let board = board_id.unwrap_or_else(|| "main".to_string());
-            let n = orchestrator
+            let result = orchestrator
                 .agents
                 .resume_many(&live_targets(orchestrator, &board));
-            orchestrator.emit_error(None, format!("resumed {n} agents"));
+            match result {
+                Ok(n) => orchestrator.emit_error(None, format!("resumed {n} agents")),
+                Err(error) => orchestrator.emit_error(None, error),
+            }
         }
 
         // Deliberately out of the native control-socket v1 scope. These are

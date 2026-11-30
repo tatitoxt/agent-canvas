@@ -187,11 +187,15 @@ export class TauriCanvasClient {
   }
 
   pauseAll(boardId?: string) {
-    void invoke("pause_all", { boardId: boardId ?? null }).catch(console.error);
+    void invoke("pause_all", { boardId: boardId ?? null }).catch((error) =>
+      this.reportFailure("pause_all", error),
+    );
   }
 
   resumeAll(boardId?: string) {
-    void invoke("resume_all", { boardId: boardId ?? null }).catch(console.error);
+    void invoke("resume_all", { boardId: boardId ?? null }).catch((error) =>
+      this.reportFailure("resume_all", error),
+    );
   }
 
   runAutomation(automationId: string) {

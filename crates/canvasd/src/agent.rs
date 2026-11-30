@@ -622,19 +622,34 @@ impl AgentManager {
     }
 
     /// Suspend/resume a set of live agents (pause-all on a board).
-    /// Returns how many were actually signalled.
-    pub fn suspend_many(&self, ids: &[String]) -> usize {
+    /// Returns how many were actually signalled, or an error when the platform
+    /// cannot suspend the targeted agent processes.
+    pub fn suspend_many(&self, ids: &[String]) -> Result<usize, String> {
         let agents = self.agents.lock().unwrap();
-        ids.iter()
+        if let Some(error) =
+            pause_resume_support_error(cfg!(windows), ids.iter().any(|id| agents.contains_key(id)))
+        {
+            return Err(error.into());
+        }
+        let count = ids
+            .iter()
             .filter(|id| agents.get(*id).map(|a| a.suspend()).unwrap_or(false))
-            .count()
+            .count();
+        Ok(count)
     }
 
-    pub fn resume_many(&self, ids: &[String]) -> usize {
+    pub fn resume_many(&self, ids: &[String]) -> Result<usize, String> {
         let agents = self.agents.lock().unwrap();
-        ids.iter()
+        if let Some(error) =
+            pause_resume_support_error(cfg!(windows), ids.iter().any(|id| agents.contains_key(id)))
+        {
+            return Err(error.into());
+        }
+        let count = ids
+            .iter()
             .filter(|id| agents.get(*id).map(|a| a.resume()).unwrap_or(false))
-            .count()
+            .count();
+        Ok(count)
     }
 
     /// Kill is gated: callers must have received an explicit ConfirmDestructive
@@ -782,6 +797,10 @@ impl AgentManager {
             .get(id)
             .map(|a| String::from_utf8_lossy(&a.tail.lock().unwrap()).to_string())
     }
+}
+
+fn pause_resume_support_error(windows: bool, has_agent_targets: bool) -> Option<&'static str> {
+    (windows && has_agent_targets).then_some("Pause and resume are not supported on Windows yet")
 }
 
 /// Last non-empty PTY line with ANSI sequences stripped — the one-line
@@ -1021,6 +1040,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn pause_resume_reports_platform_limit_only_for_live_windows_agents() {
+        assert_eq!(
+            pause_resume_support_error(true, true),
+            Some("Pause and resume are not supported on Windows yet")
+        );
+        assert_eq!(pause_resume_support_error(true, false), None);
+        assert_eq!(pause_resume_support_error(false, true), None);
+    }
+
+    #[test]
     fn registered_path_entry_is_prepended_after_the_exe_dir() {
         let extra = PathBuf::from("/tmp/canvas-test-shim-dir");
         let path = path_with_exe_dir(std::slice::from_ref(&extra)).unwrap();
@@ -1228,7 +1257,7 @@ mod tests {
         let (id, out_rx, exit_rx) = spawn_cat(&mgr, &repo);
         // Let `cat` exec and block on stdin before we freeze it.
         std::thread::sleep(Duration::from_millis(500));
-        assert_eq!(mgr.suspend_many(std::slice::from_ref(&id)), 1);
+        assert_eq!(mgr.suspend_many(std::slice::from_ref(&id)).unwrap(), 1);
 
         // 256 KiB is far beyond the kernel PTY input buffer (~4-64 KiB), so
         // a direct write_all would stall until the child drains — and the
@@ -1271,7 +1300,7 @@ mod tests {
             // MUST still return — before the fix it waited on the same
             // agents-map lock.
             let t = Instant::now();
-            let n = mgr.resume_many(std::slice::from_ref(&id));
+            let n = mgr.resume_many(std::slice::from_ref(&id)).unwrap();
             assert_eq!(n, 1);
             assert!(
                 t.elapsed() < Duration::from_secs(2),

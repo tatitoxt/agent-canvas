@@ -111,6 +111,28 @@ describe("Tauri PTY startup replay", () => {
     expect(errors[0]).toBe("no such workspace");
   });
 
+  it.each([
+    ["pause_all", "pauseAll"],
+    ["resume_all", "resumeAll"],
+  ] as const)("surfaces a rejected %s invoke through onError", async (command, method) => {
+    tauriMocks.listen.mockImplementation(async () => () => {});
+    tauriMocks.invoke.mockImplementation((cmd: string) => {
+      if (cmd === "snapshot") return Promise.resolve({ type: "snapshot" });
+      if (cmd === command) return Promise.reject("Pause and resume are not supported on Windows yet");
+      return Promise.resolve(null);
+    });
+    const errors: string[] = [];
+    const client = new TauriCanvasClient({
+      onControl: () => {},
+      onPty: () => {},
+      onError: (message) => errors.push(message),
+    });
+
+    client[method]("main");
+    await vi.waitFor(() => expect(errors).toEqual(["Pause and resume are not supported on Windows yet"]));
+    expect(tauriMocks.invoke).toHaveBeenCalledWith(command, { boardId: "main" });
+  });
+
   it("surfaces a rejected PTY resize invoke through onError", async () => {
     tauriMocks.listen.mockImplementation(async () => () => {});
     tauriMocks.invoke.mockImplementation((cmd: string) => {
