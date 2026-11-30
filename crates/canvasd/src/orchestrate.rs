@@ -1107,7 +1107,7 @@ mod resume_tests {
         }
         assert_eq!(
             std::fs::read_to_string(&args_path).unwrap().trim(),
-            "mini --continue"
+            "--mini --continue"
         );
         assert_eq!(store.agents_snapshot().unwrap()[0].0, resumed_id);
         assert_eq!(store.agents_snapshot().unwrap()[0].4, "idle");

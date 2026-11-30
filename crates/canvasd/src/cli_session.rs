@@ -41,7 +41,7 @@ pub fn prepare_session(command: &str) -> Option<PreparedSession> {
 pub fn resume_command(command: &str) -> Option<&'static str> {
     match command.trim() {
         // OpenCode documents this as its interactive TUI continuation path.
-        "opencode" => Some("opencode mini --continue"),
+        "opencode" => Some("opencode --mini --continue"),
         _ => None,
     }
 }
@@ -61,7 +61,7 @@ pub fn resume_session_command(
                 .filter(|id| uuid::Uuid::parse_str(id).is_ok())
                 .map(|id| format!("claude --resume {id}")),
             ("opencode", "continue-latest") if command.trim() == "opencode" => {
-                Some("opencode mini --continue".to_string())
+                Some("opencode --mini --continue".to_string())
             }
             _ => None,
         };
@@ -75,10 +75,13 @@ mod tests {
 
     #[test]
     fn recognizes_only_exact_supported_opencode_command() {
-        assert_eq!(resume_command("opencode"), Some("opencode mini --continue"));
+        assert_eq!(
+            resume_command("opencode"),
+            Some("opencode --mini --continue")
+        );
         assert_eq!(
             resume_command(" opencode "),
-            Some("opencode mini --continue")
+            Some("opencode --mini --continue")
         );
         assert_eq!(resume_command("opencode --model x"), None);
         assert_eq!(resume_command("cd repo && opencode"), None);
