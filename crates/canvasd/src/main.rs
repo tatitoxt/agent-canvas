@@ -2711,17 +2711,46 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
             let text = std::fs::read_to_string(&path).unwrap_or_default();
             send_control(ServerMsg::Memory { node_id, text });
         }
-        ClientMsg::MemoryWrite { node_id, text } => {
+        ClientMsg::MemoryWrite {
+            node_id,
+            text,
+            request_id,
+        } => {
             let path = memory_path(state, &node_id);
             if let Some(p) = path.parent() {
                 let _ = std::fs::create_dir_all(p);
             }
             match std::fs::write(&path, &text) {
-                Ok(()) => send_control(ServerMsg::Memory { node_id, text }),
-                Err(e) => send_control(ServerMsg::Error {
-                    agent_id: None,
-                    message: e.to_string(),
-                }),
+                Ok(()) => {
+                    send_control(ServerMsg::Memory {
+                        node_id: node_id.clone(),
+                        text,
+                    });
+                    if let Some(request_id) = request_id {
+                        send_control(ServerMsg::MemoryWriteResult {
+                            request_id,
+                            node_id,
+                            success: true,
+                            error: None,
+                        });
+                    }
+                }
+                Err(e) => {
+                    let message = e.to_string();
+                    if let Some(request_id) = request_id {
+                        send_control(ServerMsg::MemoryWriteResult {
+                            request_id,
+                            node_id,
+                            success: false,
+                            error: Some(message),
+                        });
+                    } else {
+                        send_control(ServerMsg::Error {
+                            agent_id: None,
+                            message,
+                        });
+                    }
+                }
             }
         }
         ClientMsg::DeleteWorkspace { workspace_id } => {

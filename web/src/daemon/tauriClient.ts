@@ -319,8 +319,8 @@ export class TauriCanvasClient {
       .catch(console.error);
   }
 
-  memoryWrite(nodeId: string, text: string) {
-    void invoke("memory_write", { nodeId, text }).catch(console.error);
+  memoryWrite(nodeId: string, text: string): Promise<void> {
+    return invoke("memory_write", { nodeId, text });
   }
 
   createAccount(cli: string, label: string, env?: string) {

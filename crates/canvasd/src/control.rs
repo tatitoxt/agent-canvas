@@ -414,7 +414,10 @@ pub fn snapshot_message(
         .collect();
 
     Ok(ServerMsg::Snapshot {
-        features: vec!["vault_asset_ack".to_string()],
+        features: vec![
+            "vault_asset_ack".to_string(),
+            "memory_write_ack".to_string(),
+        ],
         canvas_id: store.canvas_id().to_string(),
         boards: store
             .boards_snapshot()
@@ -1196,11 +1199,27 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
             None,
         ),
         ClientMsg::MemoryRead { node_id } => memory_read(orchestrator, node_id),
-        ClientMsg::MemoryWrite { node_id, text } => report(
-            orchestrator,
-            memory_write(orchestrator, node_id, text),
-            None,
-        ),
+        ClientMsg::MemoryWrite {
+            node_id,
+            text,
+            request_id,
+        } => {
+            let result = memory_write(orchestrator, node_id.clone(), text);
+            if let Some(request_id) = request_id {
+                let (success, error) = match result {
+                    Ok(()) => (true, None),
+                    Err(error) => (false, Some(error)),
+                };
+                orchestrator.emit_control(ServerMsg::MemoryWriteResult {
+                    request_id,
+                    node_id,
+                    success,
+                    error,
+                });
+            } else {
+                report(orchestrator, result, None);
+            }
+        }
         ClientMsg::Transcript { agent_id } => {
             let id = agent_id.clone();
             report(orchestrator, transcript(orchestrator, agent_id), Some(id))

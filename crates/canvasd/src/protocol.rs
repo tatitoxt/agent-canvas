@@ -219,6 +219,8 @@ pub enum ClientMsg {
     MemoryWrite {
         node_id: String,
         text: String,
+        #[serde(default)]
+        request_id: Option<String>,
     },
     /// Delete a workspace — refused while it holds live agents; dead
     /// agents are detached and stay on the canvas.
@@ -570,6 +572,13 @@ pub enum ServerMsg {
     Memory {
         node_id: String,
         text: String,
+    },
+    /// Correlated result for a MemoryWrite that carries a request id.
+    MemoryWriteResult {
+        request_id: String,
+        node_id: String,
+        success: bool,
+        error: Option<String>,
     },
     /// Session digest markdown (Digest answer).
     SessionDigest {

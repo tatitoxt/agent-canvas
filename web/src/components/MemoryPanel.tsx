@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { panelRoot } from "./panelChrome";
 import { useBoard } from "../store/board";
 
@@ -13,6 +13,13 @@ export function MemoryPanel() {
   const [scope, setScope] = useState("main");
   const [draft, setDraft] = useState("");
   const [dirty, setDirty] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [saveFailed, setSaveFailed] = useState(false);
+  const [saveConfirmed, setSaveConfirmed] = useState(false);
+  const draftRef = useRef(draft);
+  const scopeRef = useRef(scope);
+  draftRef.current = draft;
+  scopeRef.current = scope;
 
   useEffect(() => {
     memoryRead(scope);
@@ -43,20 +50,36 @@ export function MemoryPanel() {
         <button
           className="cv-mini-btn"
           style={{ padding: "3px 11px", color: dirty ? "var(--cv-accent)" : "var(--cv-ink-dim)" }}
-          disabled={!dirty}
-          onClick={() => {
-            memoryWrite(scope, draft);
-            setDirty(false);
+          disabled={!dirty || saving}
+          onClick={async () => {
+            const targetScope = scope;
+            const text = draft;
+            setSaving(true);
+            setSaveFailed(false);
+            const saved = await memoryWrite(targetScope, text);
+            if (scopeRef.current === targetScope) {
+              if (saved && draftRef.current === text) setDirty(false);
+              setSaveFailed(!saved);
+              setSaveConfirmed(saved && draftRef.current === text);
+              setSaving(false);
+            }
           }}
         >
-          save
+          {saving ? "saving…" : "save"}
         </button>
+        <span role="status" style={{ fontSize: "var(--cv-text-xxs)", color: saveFailed ? "var(--cv-blocked)" : "var(--cv-ink-dim)" }}>
+          {saveFailed ? "not saved — retry" : saveConfirmed ? "saved" : ""}
+        </span>
       </div>
       <select
         value={scope}
         onChange={(e) => {
+          scopeRef.current = e.target.value;
           setScope(e.target.value);
           setDirty(false);
+          setSaving(false);
+          setSaveFailed(false);
+          setSaveConfirmed(false);
         }}
         style={{
           margin: "0 4px 8px",
@@ -79,8 +102,11 @@ export function MemoryPanel() {
       <textarea
         value={draft}
         onChange={(e) => {
+          draftRef.current = e.target.value;
           setDraft(e.target.value);
           setDirty(true);
+          setSaveFailed(false);
+          setSaveConfirmed(false);
         }}
         placeholder="Notes every agent in this scope should remember — injected as CANVAS_MEMORY."
         spellCheck={false}

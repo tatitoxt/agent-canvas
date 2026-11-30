@@ -119,3 +119,55 @@ describe("CanvasClient vault attachment protocol compatibility", () => {
     await expect(saved).resolves.toEqual({ path: "image.png", confirmed: true });
   });
 });
+
+describe("CanvasClient project memory acknowledgements", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  function createClient() {
+    const messages: unknown[] = [];
+    const handlers: Handlers = { onControl: (message) => messages.push(message), onPty: () => {} };
+    const client = new CanvasClient("test-token", handlers);
+    const socket = MockWebSocket.instance;
+    socket.readyState = MockWebSocket.OPEN;
+    return { client, socket, messages };
+  }
+
+  it("resolves only after the daemon confirms the matching memory write", async () => {
+    vi.stubGlobal("WebSocket", MockWebSocket);
+    const { client, socket, messages } = createClient();
+    socket.onmessage?.({ data: JSON.stringify({ type: "snapshot", features: ["memory_write_ack"] }) } as MessageEvent);
+
+    const saved = client.memoryWrite("workspace-a", "remember this");
+    const request = JSON.parse(socket.send.mock.calls[0][0] as string) as { request_id: string };
+    expect(request.request_id).toBeTruthy();
+    socket.onmessage?.({ data: JSON.stringify({ type: "memory", node_id: "workspace-a", text: "remember this" }) } as MessageEvent);
+    socket.onmessage?.({ data: JSON.stringify({ type: "memory_write_result", request_id: request.request_id, node_id: "workspace-a", success: true, error: null }) } as MessageEvent);
+
+    await expect(saved).resolves.toBeUndefined();
+    expect(messages).toContainEqual({ type: "memory", node_id: "workspace-a", text: "remember this" });
+  });
+
+  it("rejects a failed write with the daemon's reason", async () => {
+    vi.stubGlobal("WebSocket", MockWebSocket);
+    const { client, socket } = createClient();
+    socket.onmessage?.({ data: JSON.stringify({ type: "snapshot", features: ["memory_write_ack"] }) } as MessageEvent);
+
+    const saved = client.memoryWrite("workspace-a", "remember this");
+    const request = JSON.parse(socket.send.mock.calls[0][0] as string) as { request_id: string };
+    socket.onmessage?.({ data: JSON.stringify({ type: "memory_write_result", request_id: request.request_id, node_id: "workspace-a", success: false, error: "permission denied" }) } as MessageEvent);
+
+    await expect(saved).rejects.toThrow("permission denied");
+  });
+
+  it("uses the legacy Memory response when connected to an older daemon", async () => {
+    vi.stubGlobal("WebSocket", MockWebSocket);
+    const { client, socket } = createClient();
+    socket.onmessage?.({ data: JSON.stringify({ type: "snapshot", features: [] }) } as MessageEvent);
+
+    const saved = client.memoryWrite("workspace-a", "legacy memory");
+    socket.onmessage?.({ data: JSON.stringify({ type: "memory", node_id: "workspace-a", text: "legacy memory" }) } as MessageEvent);
+    await expect(saved).resolves.toBeUndefined();
+  });
+});

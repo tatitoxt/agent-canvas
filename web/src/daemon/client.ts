@@ -75,6 +75,7 @@ export type ServerMsg =
   | { type: "account_created"; account_id: string; cli: string; label: string; env?: string | null }
   | { type: "account_deleted"; account_id: string }
   | { type: "memory"; node_id: string; text: string }
+  | { type: "memory_write_result"; request_id: string; node_id: string; success: boolean; error?: string | null }
   | { type: "session_digest"; text: string }
   | { type: "note_upserted"; note: SnapshotNote }
   | { type: "note_deleted"; note_id: string }
@@ -185,7 +186,9 @@ export class CanvasClient {
   private offlineTerminalNoticeShown = false;
   private pendingPtyResizes = new Map<string, { cols: number; rows: number }>();
   private pendingVaultAssets = new Map<string, { resolve: (result: VaultAssetWriteResult) => void; reject: (error: Error) => void; timeout: number }>();
+  private pendingMemoryWrites = new Map<string, { nodeId: string; text: string; resolve: () => void; reject: (error: Error) => void; timeout: number }>();
   private supportsVaultAssetAck = false;
+  private supportsMemoryWriteAck = false;
   private vaultAssetTokens = 7.5 * 1024 * 1024;
   private vaultAssetTokenAt = performance.now();
 
@@ -203,6 +206,7 @@ export class CanvasClient {
         const msg = JSON.parse(ev.data) as ServerMsg;
         if (msg.type === "snapshot") {
           this.supportsVaultAssetAck = msg.features?.includes("vault_asset_ack") ?? false;
+          this.supportsMemoryWriteAck = msg.features?.includes("memory_write_ack") ?? false;
         }
         if (msg.type === "vault_asset_saved" && msg.request_id) {
           const pending = this.pendingVaultAssets.get(msg.request_id);
@@ -217,6 +221,23 @@ export class CanvasClient {
             clearTimeout(pending.timeout);
             this.pendingVaultAssets.delete(msg.request_id);
             pending.reject(new Error(msg.message));
+          }
+        }
+        if (msg.type === "memory_write_result") {
+          const pending = this.pendingMemoryWrites.get(msg.request_id);
+          if (pending) {
+            clearTimeout(pending.timeout);
+            this.pendingMemoryWrites.delete(msg.request_id);
+            if (msg.success) pending.resolve();
+            else pending.reject(new Error(msg.error || "Memory could not be saved."));
+          }
+        } else if (msg.type === "memory" && !this.supportsMemoryWriteAck) {
+          for (const [requestId, pending] of this.pendingMemoryWrites) {
+            if (pending.nodeId === msg.node_id && pending.text === msg.text) {
+              clearTimeout(pending.timeout);
+              this.pendingMemoryWrites.delete(requestId);
+              pending.resolve();
+            }
           }
         }
         this.handlers.onControl(msg);
@@ -239,6 +260,11 @@ export class CanvasClient {
         clearTimeout(pending.timeout);
         pending.reject(new Error("Connection closed before the attachment was confirmed."));
         this.pendingVaultAssets.delete(id);
+      }
+      for (const [id, pending] of this.pendingMemoryWrites) {
+        clearTimeout(pending.timeout);
+        pending.reject(new Error("Connection closed before project memory was confirmed."));
+        this.pendingMemoryWrites.delete(id);
       }
       this.handlers.onClose?.();
     };
@@ -469,8 +495,25 @@ export class CanvasClient {
     this.send({ cmd: "memory_read", node_id: nodeId });
   }
 
-  memoryWrite(nodeId: string, text: string) {
-    this.send({ cmd: "memory_write", node_id: nodeId, text });
+  memoryWrite(nodeId: string, text: string): Promise<void> {
+    if (this.ws.readyState !== WebSocket.OPEN) {
+      return Promise.reject(new Error("Canvas is offline; project memory was not saved."));
+    }
+    const requestId = globalThis.crypto?.randomUUID?.() ?? `memory-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    return new Promise<void>((resolve, reject) => {
+      const timeout = window.setTimeout(() => {
+        this.pendingMemoryWrites.delete(requestId);
+        reject(new Error("Timed out waiting for project memory to be saved."));
+      }, 10_000);
+      this.pendingMemoryWrites.set(requestId, { nodeId, text, resolve, reject, timeout });
+      try {
+        this.ws.send(JSON.stringify({ cmd: "memory_write", node_id: nodeId, text, request_id: requestId }));
+      } catch (error) {
+        clearTimeout(timeout);
+        this.pendingMemoryWrites.delete(requestId);
+        reject(error instanceof Error ? error : new Error(String(error)));
+      }
+    });
   }
 
   createAccount(cli: string, label: string, env?: string) {

@@ -535,7 +535,7 @@ type BoardState = {
   createAccount: (cli: string, label: string, env?: string) => void;
   deleteAccount: (accountId: string) => void;
   memoryRead: (nodeId: string) => void;
-  memoryWrite: (nodeId: string, text: string) => void;
+  memoryWrite: (nodeId: string, text: string) => Promise<boolean>;
   digestNow: () => void;
   closeDigest: () => void;
   noteUpsert: (noteId: string | null, col: string, text: string, pos?: number, due?: string) => void;
@@ -2116,9 +2116,20 @@ export const useBoard = create<BoardState>((set, get) => ({
   artifactCreate: (kind, title, path, text) =>
     client?.artifactCreate(get().activeBoard ?? undefined, kind, title, path, text),
   artifactDelete: (artifactId) => client?.artifactDelete(artifactId),
-  memoryWrite: (nodeId, text) => {
-    client?.memoryWrite(nodeId, text);
-    set((st) => ({ memories: { ...st.memories, [nodeId]: text } }));
+  memoryWrite: async (nodeId, text) => {
+    if (!client) {
+      get().notify("error — Canvas is offline; project memory was not saved.");
+      return false;
+    }
+    try {
+      await client.memoryWrite(nodeId, text);
+      set((st) => ({ memories: { ...st.memories, [nodeId]: text } }));
+      return true;
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      get().notify(`error — project memory was not saved: ${detail}`);
+      return false;
+    }
   },
 
   createWorkspace: (name, repo) => client?.createWorkspace(name, repo, get().activeBoard),

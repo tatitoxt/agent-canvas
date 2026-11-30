@@ -1,5 +1,5 @@
 import { test, expect } from "./fixtures.mjs";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { execSync } from "node:child_process";
 import { resolve } from "node:path";
@@ -945,6 +945,7 @@ test("Memory panel saves and reloads shared repo context", async ({ page }) => {
   const note = "# Canvas E2E memory\n\nKeep this repo's release PR reviewable.\n";
   await editor.fill(note);
   await memory.getByRole("button", { name: "save" }).click();
+  await expect(memory.getByRole("status")).toHaveText("saved");
   await expect.poll(() => {
     try { return readFileSync(resolve(repo, ".canvas/memory.md"), "utf8"); } catch { return ""; }
   }).toBe(note);
@@ -954,6 +955,26 @@ test("Memory panel saves and reloads shared repo context", async ({ page }) => {
   await page.reload();
   const restored = page.locator(".react-flow__node-panel [data-panel='memory'] textarea").first();
   await expect(restored).toHaveValue(note, { timeout: 8_000 });
+});
+
+test("Memory panel keeps the draft when the daemon rejects a save", async ({ page }) => {
+  const { repo } = await boot(page);
+  const memoryPath = resolve(repo, ".canvas/memory.md");
+  rmSync(memoryPath, { recursive: true, force: true });
+  mkdirSync(memoryPath, { recursive: true });
+
+  await page.locator("button[title^='Tools —']").click();
+  const dock = page.getByRole("dialog", { name: "Tools panel" });
+  await dock.getByRole("button", { name: "Add Memory to canvas" }).click();
+  const memory = page.locator(".react-flow__node-panel [data-panel='memory']").first();
+  const editor = memory.getByPlaceholder(/Notes every agent in this scope should remember/);
+  const note = "Keep this draft after a failed write.";
+  await editor.fill(note);
+  await memory.getByRole("button", { name: "save" }).click();
+
+  await expect(memory.getByRole("status")).toHaveText("not saved — retry");
+  await expect(editor).toHaveValue(note);
+  await expect(memory.getByRole("button", { name: "save" })).toBeEnabled();
 });
 
 test("Add Obsidian to canvas closes Tools and mounts the live vault explorer", async ({ page }) => {
