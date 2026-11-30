@@ -27,10 +27,10 @@ test("gather grids into view and undo restores positions + drops the frame", asy
   await expect(page.locator(".react-flow")).toBeVisible({ timeout: 15_000 });
   await expect(page.locator(".react-flow__node-panel")).toHaveCount(4, { timeout: 8_000 });
   await page.locator("button[title*='Gather']").first().click();
-  await page.waitForTimeout(1000);
-  const gathered = await page.evaluate(() => ({
-    panels: JSON.parse(localStorage.getItem("cv-panelnodes") ?? "{}").main,
-  }));
+  const readPanels = () => page.evaluate(() => JSON.parse(localStorage.getItem("cv-panelnodes") ?? "{}").main);
+  await expect.poll(readPanels).not.toEqual(scattered.panelNodes.main);
+  await expect(page.locator(".react-flow__node-shape")).toHaveCount(1, { timeout: 4_000 });
+  const gathered = { panels: await readPanels() };
   const frames = await page.locator(".react-flow__node-shape").count();
   console.log("G2 scattered:", JSON.stringify(scattered), "gathered:", JSON.stringify(gathered), "frames:", frames);
   expect(frames).toBeGreaterThan(0);
@@ -68,11 +68,11 @@ test("gather grids into view and undo restores positions + drops the frame", asy
   const undoBtn = page.locator("button[title*='Undo grouping']").first();
   await expect(undoBtn).toBeVisible({ timeout: 4_000 });
   await undoBtn.click();
-  await page.waitForTimeout(900);
-  const restored = await page.evaluate(() => ({
-    panels: JSON.parse(localStorage.getItem("cv-panelnodes") ?? "{}").main,
-  }));
-  const framesAfter = await page.locator(".react-flow__node-shape").count();
+  await expect.poll(readPanels).toEqual(scattered.panelNodes.main);
+  const restored = { panels: await readPanels() };
+  const frameNodes = page.locator(".react-flow__node-shape");
+  await expect(frameNodes).toHaveCount(0);
+  const framesAfter = await frameNodes.count();
   console.log("G2 restored:", JSON.stringify(restored), "framesAfter:", framesAfter);
   expect(framesAfter).toBe(0);
   for (const id of Object.keys(scattered.panelNodes.main)) {
