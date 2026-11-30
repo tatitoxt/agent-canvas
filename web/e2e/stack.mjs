@@ -3,7 +3,7 @@
 import { spawn } from "node:child_process";
 import { mkdtempSync, writeFileSync, readFileSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { delimiter, join, resolve } from "node:path";
 import { execSync } from "node:child_process";
 
 const STATE = resolve(import.meta.dirname, ".e2e-stack.json");
@@ -21,6 +21,11 @@ export async function startStack() {
   execSync("git add -A && git commit -qm init", { cwd: repo });
   const vault = mkdtempSync(join(tmpdir(), "canvas-e2e-vault-"));
   const home = mkdtempSync(join(tmpdir(), "canvas-e2e-home-"));
+  const cliBin = join(home, "bin");
+  mkdirSync(cliBin, { recursive: true });
+  // Fake Claude CLI for provider-session E2E. It records no credentials and
+  // stays alive beyond the daemon's early-exit fallback window.
+  writeFileSync(join(cliBin, "claude"), "#!/bin/sh\nprintf '%s\\n' \"$*\"\nprintf 'fake Claude session\\n'\nsleep 6\n", { mode: 0o755 });
   writeFileSync(join(vault, "Canvas E2E note.md"), "# Canvas E2E note\n\nOriginal vault text.\n");
   // Keep the daemon's persistent state and Vault allowlist out of the real
   // user profile. Each run starts with no restored sessions or user settings.
@@ -38,6 +43,7 @@ export async function startStack() {
     env: {
       ...process.env,
       HOME: home,
+      PATH: `${cliBin}${delimiter}${process.env.PATH ?? ""}`,
       XDG_CONFIG_HOME: join(home, ".config"),
       CANVAS_REPO: repo,
       // Let the daemon bind an OS-assigned ephemeral port. It prints the
