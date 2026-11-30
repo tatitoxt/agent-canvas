@@ -50,6 +50,18 @@ pub fn prepare_session(command: &str) -> Option<PreparedSession> {
                 strategy: "continue-last-in-cwd".to_string(),
             },
         }),
+        // Gemini CLI scopes automatic sessions to the current project. Each
+        // Canvas agent has a stable worktree, isolating `latest` per node.
+        "gemini" => Some(PreparedSession {
+            launch_command: "gemini".to_string(),
+            display_command: "gemini".to_string(),
+            descriptor: SessionDescriptor {
+                provider: "gemini-cli".to_string(),
+                adapter_version: 1,
+                session_id: None,
+                strategy: "continue-latest-in-cwd".to_string(),
+            },
+        }),
         _ => None,
     }
 }
@@ -60,6 +72,7 @@ pub fn resume_command(command: &str) -> Option<&'static str> {
         // OpenCode documents this as its interactive TUI continuation path.
         "opencode" => Some("opencode --mini --continue"),
         "codex" => Some("codex resume --last"),
+        "gemini" => Some("gemini --resume latest"),
         _ => None,
     }
 }
@@ -85,6 +98,11 @@ pub fn resume_session_command(
                 if command.trim() == "codex" && session.session_id.is_none() =>
             {
                 Some("codex resume --last".to_string())
+            }
+            ("gemini-cli", "continue-latest-in-cwd")
+                if command.trim() == "gemini" && session.session_id.is_none() =>
+            {
+                Some("gemini --resume latest".to_string())
             }
             _ => None,
         };
@@ -112,6 +130,10 @@ mod tests {
         assert_eq!(resume_command(" codex "), Some("codex resume --last"));
         assert_eq!(resume_command("codex --model x"), None);
         assert_eq!(resume_command("cd repo && codex"), None);
+        assert_eq!(resume_command("gemini"), Some("gemini --resume latest"));
+        assert_eq!(resume_command(" gemini "), Some("gemini --resume latest"));
+        assert_eq!(resume_command("gemini --model x"), None);
+        assert_eq!(resume_command("cd repo && gemini"), None);
         assert_eq!(resume_command("claude"), None);
         assert_eq!(resume_command("bash"), None);
     }
@@ -141,6 +163,35 @@ mod tests {
         assert!(
             resume_session_command("codex --model gpt-6.2", Some(&prepared.descriptor)).is_none()
         );
+    }
+
+    #[test]
+    fn binds_exact_gemini_command_to_latest_session_in_its_worktree() {
+        assert!(prepare_session("gemini --model gemini-2.5-pro").is_none());
+        let prepared = prepare_session("gemini").unwrap();
+        assert_eq!(prepared.launch_command, "gemini");
+        assert_eq!(prepared.display_command, "gemini");
+        assert_eq!(prepared.descriptor.provider, "gemini-cli");
+        assert_eq!(prepared.descriptor.adapter_version, 1);
+        assert_eq!(prepared.descriptor.session_id, None);
+        assert_eq!(prepared.descriptor.strategy, "continue-latest-in-cwd");
+        assert_eq!(
+            resume_session_command("gemini", Some(&prepared.descriptor)),
+            Some("gemini --resume latest".to_string())
+        );
+        assert!(resume_session_command(
+            "gemini",
+            Some(&SessionDescriptor {
+                session_id: Some("unexpected-id".into()),
+                ..prepared.descriptor.clone()
+            })
+        )
+        .is_none());
+        assert!(resume_session_command(
+            "gemini --model gemini-2.5-pro",
+            Some(&prepared.descriptor)
+        )
+        .is_none());
     }
 
     #[test]

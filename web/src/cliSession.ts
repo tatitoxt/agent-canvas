@@ -23,5 +23,13 @@ export function canContinueProviderConversation(
       session.session_id == null
     );
   }
+  if (exactCommand === "gemini") {
+    return (
+      session?.provider === "gemini-cli" &&
+      session.adapter_version === 1 &&
+      session.strategy === "continue-latest-in-cwd" &&
+      session.session_id == null
+    );
+  }
   return false;
 }

@@ -29,6 +29,8 @@ export async function startStack() {
   // Fake Codex CLI for resume UI E2E. Exposes argv in the saved PTY transcript
   // while staying alive long enough to avoid the daemon's fallback window.
   writeFileSync(join(cliBin, "codex"), "#!/bin/sh\nprintf 'fake Codex invocation: %s\\n' \"$*\"\nsleep 6\n", { mode: 0o755 });
+  // Fake Gemini CLI for continuation UI E2E.
+  writeFileSync(join(cliBin, "gemini"), "#!/bin/sh\nprintf 'fake Gemini invocation: %s\\n' \"$*\"\nprintf 'fake Gemini cwd: %s\\n' \"$PWD\"\nsleep 6\n", { mode: 0o755 });
   writeFileSync(join(vault, "Canvas E2E note.md"), "# Canvas E2E note\n\nOriginal vault text.\n");
   // Keep the daemon's persistent state and Vault allowlist out of the real
   // user profile. Each run starts with no restored sessions or user settings.

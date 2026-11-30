@@ -2,12 +2,20 @@ import { describe, expect, it } from "vitest";
 import { canContinueProviderConversation } from "./cliSession";
 
 describe("canContinueProviderConversation", () => {
-  it("allows known Codex, Claude, and OpenCode continuation adapters", () => {
+  it("allows known Codex, Gemini, Claude, and OpenCode continuation adapters", () => {
     expect(
       canContinueProviderConversation("codex", {
         provider: "codex",
         adapter_version: 1,
         strategy: "continue-last-in-cwd",
+        session_id: null,
+      }),
+    ).toBe(true);
+    expect(
+      canContinueProviderConversation("gemini", {
+        provider: "gemini-cli",
+        adapter_version: 1,
+        strategy: "continue-latest-in-cwd",
         session_id: null,
       }),
     ).toBe(true);
@@ -41,5 +49,15 @@ describe("canContinueProviderConversation", () => {
     ).toBe(false);
     expect(canContinueProviderConversation("codex --model x", undefined)).toBe(false);
     expect(canContinueProviderConversation("cd repo && codex", undefined)).toBe(false);
+    expect(canContinueProviderConversation("gemini", undefined)).toBe(false);
+    expect(canContinueProviderConversation("gemini --model x", undefined)).toBe(false);
+    expect(
+      canContinueProviderConversation("gemini", {
+        provider: "gemini-cli",
+        adapter_version: 1,
+        strategy: "continue-latest-in-cwd",
+        session_id: "unexpected-id",
+      }),
+    ).toBe(false);
   });
 });

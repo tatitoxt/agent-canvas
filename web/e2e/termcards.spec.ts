@@ -1,5 +1,5 @@
 import { test, expect } from "./fixtures.mjs";
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import WebSocket from "ws";
 
@@ -855,6 +855,69 @@ test("exited Codex node continues its conversation in the same worktree", async 
     expect(starts[1].worktree).toBe(initial.worktree);
     await expect(drawer.locator(".xterm-rows")).toContainText(
       "fake Codex invocation: resume --last",
+      { timeout: 8_000 },
+    );
+  } finally {
+    socket.close();
+  }
+});
+
+test("exited Gemini node continues its conversation in the same worktree", async ({ page }) => {
+  const { port, token } = await boot(page);
+  const socket = new WebSocket(`ws://127.0.0.1:${port}/ws?token=${token}`);
+  const messages: Record<string, any>[] = [];
+  socket.on("message", (raw) => {
+    try { messages.push(JSON.parse(raw.toString())); } catch { /* binary PTY frames */ }
+  });
+  await new Promise<void>((resolveOpen, reject) => {
+    socket.once("open", resolveOpen);
+    socket.once("error", reject);
+  });
+  const name = `gemini-resume-e2e-${Date.now()}`;
+  socket.send(JSON.stringify({
+    cmd: "spawn_agent",
+    name,
+    command: "gemini",
+    cwd: ".",
+    permission: "supervised",
+    workspace_id: null,
+    board_id: null,
+    account_id: null,
+    initial_input: null,
+  }));
+  try {
+    await expect.poll(() => messages.find((m) => m.type === "spawned" && m.name === name), { timeout: 8_000 }).toBeTruthy();
+    const initial = messages.find((m) => m.type === "spawned" && m.name === name)!;
+    expect(initial.session).toMatchObject({
+      provider: "gemini-cli",
+      adapter_version: 1,
+      strategy: "continue-latest-in-cwd",
+      session_id: null,
+    });
+    await expect.poll(() => messages.some((m) => m.type === "status" && m.agent_id === initial.agent_id && m.status === "exited"), { timeout: 12_000 }).toBe(true);
+
+    const card = page.locator(".agent-card").filter({ hasText: name });
+    await expect(card).toBeVisible({ timeout: 8_000 });
+    await card.locator("[data-testid='agent-card-header']").click();
+    await card.getByRole("button", { name: "Open terminal" }).click();
+    const drawer = page.locator(".terminal-drawer").first();
+    await expect(drawer.getByRole("button", { name: "continue" })).toBeVisible({ timeout: 5_000 });
+    await drawer.hover();
+    await drawer.getByRole("button", { name: "continue" }).click();
+
+    await expect.poll(
+      () => messages.filter((m) => m.type === "spawned" && m.agent_id === initial.agent_id).length,
+      { timeout: 8_000 },
+    ).toBeGreaterThanOrEqual(2);
+    const starts = messages.filter((m) => m.type === "spawned" && m.agent_id === initial.agent_id);
+    expect(starts[1].command).toBe("gemini");
+    expect(starts[1].worktree).toBe(initial.worktree);
+    await expect(drawer.locator(".xterm-rows")).toContainText(
+      "fake Gemini invocation: --resume latest",
+      { timeout: 8_000 },
+    );
+    await expect(drawer.locator(".xterm-rows")).toContainText(
+      `fake Gemini cwd: ${realpathSync(initial.worktree)}`,
       { timeout: 8_000 },
     );
   } finally {
