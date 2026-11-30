@@ -993,7 +993,7 @@ test("typed memory cards persist by repo scope independently from memory.md", as
   await memory.getByLabel("Memory content").fill("Keep this change on a reviewable PR branch.");
   await memory.getByRole("button", { name: "save card" }).click();
   await expect(memory.getByRole("status")).toHaveText("saved");
-  await expect(memory.getByText("Release guard")).toBeVisible();
+  await expect(memory.getByText("Release guard", { exact: true })).toBeVisible();
   await memory.getByRole("button", { name: "Place on board" }).click();
   const placed = page.locator(".react-flow__node-shape").filter({ hasText: "Gotchas · Release guard" });
   await expect(placed).toBeVisible();
@@ -1002,7 +1002,7 @@ test("typed memory cards persist by repo scope independently from memory.md", as
 
   await page.reload();
   const restored = page.locator(".react-flow__node-panel [data-panel='memory']").first();
-  await expect(restored.getByText("Release guard")).toBeVisible({ timeout: 8_000 });
+  await expect(restored.getByText("Release guard", { exact: true })).toBeVisible({ timeout: 8_000 });
   await expect(restored.getByText("Keep this change on a reviewable PR branch.")).toBeVisible();
   const restoredPin = page.locator(".react-flow__node-shape").filter({ hasText: "Gotchas · Release guard" });
   await expect(restoredPin.locator(".cv-memory-pin-body")).toHaveText("Keep this change on a reviewable PR branch.");
@@ -1014,10 +1014,11 @@ test("typed memory cards persist by repo scope independently from memory.md", as
   await expect(restored.getByRole("status")).toHaveText("saved");
   const updatedPin = page.locator(".react-flow__node-shape").filter({ hasText: "Gotchas · Updated release guard" });
   await expect(updatedPin.locator(".cv-memory-pin-body")).toHaveText("Updated in the memory panel; reflected live on the board.");
+  await restored.getByRole("button", { name: "Close panel" }).click();
   await updatedPin.getByRole("button", { name: "append this note to your Obsidian vault" }).click();
   await expect.poll(() => {
     try { return readFileSync(resolve(vault, "Canvas/Gotchas · Updated release guard.md"), "utf8"); } catch { return ""; }
-  }).toContain("Updated in the memory panel; reflected live on the board.");
+  }, { timeout: 8_000 }).toContain("Updated in the memory panel; reflected live on the board.");
 });
 
 test("typed memory Push waits for confirmation before sending bytes to a connected CLI", async ({ page }) => {

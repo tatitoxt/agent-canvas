@@ -13,6 +13,39 @@ async function boot(page: import("@playwright/test").Page) {
   return { port, token, vault };
 }
 
+test("typed memory card pin appends its live content to the registered Obsidian vault", async ({ page }) => {
+  const { vault } = await boot(page);
+  await page.evaluate((dir) => localStorage.setItem("cv-vault-dir", dir), vault);
+  await page.reload();
+  await expect(page.locator(".react-flow")).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByTestId("daemon-status")).toHaveAttribute("aria-label", "Canvas daemon connected", { timeout: 10_000 });
+  await page.locator("button[title^='Tools —']").click();
+  const vaultTools = page.getByRole("dialog", { name: "Tools panel" });
+  await vaultTools.getByRole("button", { name: "Add Obsidian to canvas" }).click();
+  const vaultPanel = page.locator(".react-flow__node-panel [data-panel='vault']").first();
+  await expect(vaultPanel.getByText("Canvas E2E note", { exact: true })).toBeVisible({ timeout: 8_000 });
+  const toolsButton = page.locator("button[title^='Tools —']");
+  await toolsButton.click();
+  const tools = page.getByRole("dialog", { name: "Tools panel" });
+  await tools.getByRole("button", { name: "Add Memory to canvas" }).click();
+  const memory = page.locator(".react-flow__node-panel [data-panel='memory']").last();
+  await memory.getByLabel("Memory category").selectOption("Gotchas");
+  await memory.getByLabel("Optional title").fill("Obsidian export E2E");
+  await memory.getByLabel("Memory content").fill("Exported from the connected terminal-card E2E.");
+  await memory.getByRole("button", { name: "save card" }).click();
+  await expect(memory.getByRole("status")).toHaveText("saved");
+  await memory.getByRole("button", { name: "Place on board" }).click();
+  const pin = page.locator(".react-flow__node-shape").filter({ hasText: "Gotchas · Obsidian export E2E" });
+  await expect(pin).toBeVisible();
+  await memory.getByRole("button", { name: "Close panel" }).click();
+  const exportButton = pin.getByRole("button", { name: "append this note to your Obsidian vault" });
+  await expect(exportButton).toBeVisible();
+  await exportButton.click({ timeout: 4_000 });
+  await expect.poll(() => {
+    try { return readFileSync(resolve(vault, "Canvas/Gotchas · Obsidian export E2E.md"), "utf8"); } catch { return ""; }
+  }).toContain("Exported from the connected terminal-card E2E.");
+});
+
 async function spawnTerm(page: import("@playwright/test").Page) {
   const cards = page.locator(".agent-card");
   const previous = await cards.count();
@@ -365,6 +398,46 @@ test("terminal accepts shell input and renders PTY output", async ({ page }) => 
   await page.keyboard.type("printf 'terminal-e2e-ok\\n'");
   await page.keyboard.press("Enter");
   await expect(page.locator(".xterm-rows")).toContainText("terminal-e2e-ok", { timeout: 8_000 });
+});
+
+test("multiline terminal paste waits for explicit confirmation", async ({ page }) => {
+  await boot(page);
+  await spawnTerm(page);
+  await openDrawer(page);
+  const terminal = page.locator(".terminal-drawer .xterm").first();
+  const textarea = terminal.locator("textarea.xterm-helper-textarea");
+  await terminal.click();
+
+  const dispatchPaste = () => textarea.evaluate((el) => {
+    const clipboard = new DataTransfer();
+    clipboard.setData("text/plain", "printf 'guarded-paste-one\\n'\nprintf 'guarded-paste-two\\n'\n");
+    el.dispatchEvent(new ClipboardEvent("paste", { clipboardData: clipboard, bubbles: true, cancelable: true }));
+  });
+
+  await dispatchPaste();
+  const confirmation = page.getByTestId("terminal-paste-confirmation");
+  await expect(confirmation).toBeVisible();
+  await expect(confirmation).toContainText("Paste 2 lines into terminal?");
+  await expect(confirmation.getByTestId("terminal-paste-preview")).toContainText("guarded-paste-one");
+  await expect(confirmation.getByRole("button", { name: "Cancel terminal paste" })).toBeFocused();
+  await expect(page.locator(".terminal-drawer .xterm-rows")).not.toContainText("guarded-paste-one");
+
+  await page.keyboard.press("Escape");
+  await expect(confirmation).toHaveCount(0);
+  await expect(page.locator(".terminal-drawer .xterm-rows")).not.toContainText("guarded-paste-one");
+
+  await terminal.click();
+  await dispatchPaste();
+  await confirmation.getByRole("button", { name: "Cancel terminal paste" }).click();
+  await expect(confirmation).toHaveCount(0);
+  await expect(page.locator(".terminal-drawer .xterm-rows")).not.toContainText("guarded-paste-one");
+
+  await terminal.click();
+  await dispatchPaste();
+  await page.getByRole("button", { name: "Paste into terminal" }).click();
+  const rows = page.locator(".terminal-drawer .xterm-rows");
+  await expect(rows).toContainText("guarded-paste-one", { timeout: 8_000 });
+  await expect(rows).toContainText("guarded-paste-two", { timeout: 8_000 });
 });
 
 test("Tools Pause all suspends PTY commands until Resume all", async ({ page }) => {

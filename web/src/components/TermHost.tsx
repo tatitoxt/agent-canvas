@@ -8,6 +8,7 @@ import { PtyWriteBuffer } from "../board/ptyWriteBuffer";
 import { observeNearViewport } from "../lib/nearViewport";
 import { countRender } from "../lib/renderProbe";
 import { PtyResizeCoalescer } from "./ptyResizeCoalescer";
+import { requiresPasteConfirmation, terminalPasteLineCount } from "../board/terminalPasteGuard";
 
 /** The xterm core shared by the bottom drawer (TerminalPanel) and the
  * canvas terminal card (TermNode): mounts the emulator, replays the
@@ -58,11 +59,17 @@ export const TermHost = memo(function TermHost({ agentId }: { agentId: string })
   // In-terminal find — a mini bar over the buffer (next/prev, Enter=next).
   const [findOpen, setFindOpen] = useState(false);
   const [findQ, setFindQ] = useState("");
+  const [pendingPaste, setPendingPaste] = useState<string | null>(null);
   const findInputRef = useRef<HTMLInputElement>(null);
+  const cancelPasteRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     if (findOpen) findInputRef.current?.focus();
   }, [findOpen]);
+
+  useEffect(() => {
+    if (pendingPaste !== null) cancelPasteRef.current?.focus();
+  }, [pendingPaste]);
 
   // Keep terminal shortcuts scoped to this pane. In particular, Cmd/Ctrl+F
   // should search scrollback without sending control characters to a TUI.
@@ -135,6 +142,16 @@ export const TermHost = memo(function TermHost({ agentId }: { agentId: string })
       requestTranscript(agentId);
     }
     const alive = () => useBoard.getState().agents[agentId]?.status !== "exited";
+    const onPaste = (event: ClipboardEvent) => {
+      const text = event.clipboardData?.getData("text/plain") ?? "";
+      if (!alive() || !requiresPasteConfirmation(text)) return;
+      // A multiline paste can submit several shell commands at once. Hold it
+      // before xterm handles the browser event and require an explicit choice.
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      setPendingPaste(text);
+    };
+    hostRef.current!.addEventListener("paste", onPaste, true);
     const sub = term.onData((d) => {
       if (alive()) sendInput(agentId, new TextEncoder().encode(d));
     });
@@ -159,6 +176,7 @@ export const TermHost = memo(function TermHost({ agentId }: { agentId: string })
 
     return () => {
       stopObservingVisibility();
+      hostRef.current?.removeEventListener("paste", onPaste, true);
       sub.dispose();
       oscHandlers.forEach((h) => h.dispose());
       detachPty(agentId, onBytes);
@@ -259,6 +277,88 @@ export const TermHost = memo(function TermHost({ agentId }: { agentId: string })
           >
             ✕
           </button>
+        </div>
+      )}
+      {pendingPaste !== null && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby={`terminal-paste-title-${agentId}`}
+          data-testid="terminal-paste-confirmation"
+          className="nodrag"
+          onKeyDown={(event) => {
+            if (event.key === "Escape") {
+              event.preventDefault();
+              setPendingPaste(null);
+              termRef.current?.focus();
+            }
+          }}
+          style={{
+            position: "absolute",
+            inset: "auto 10px 10px",
+            zIndex: 8,
+            padding: "10px 12px",
+            borderRadius: 10,
+            border: "1px solid var(--cv-glass-edge)",
+            background: "rgba(18,18,20,0.97)",
+            boxShadow: "0 8px 28px rgba(0,0,0,0.45)",
+            color: "var(--cv-ink)",
+            fontSize: "var(--cv-text-xxs)",
+          }}
+        >
+          <div id={`terminal-paste-title-${agentId}`} style={{ fontWeight: 600 }}>
+            Paste {terminalPasteLineCount(pendingPaste)} lines into terminal?
+          </div>
+          <div style={{ color: "var(--cv-ink-dim)", marginTop: 3 }}>
+            A multiline paste may run several commands. Review it before sending.
+          </div>
+          <pre
+            aria-label="Paste preview"
+            data-testid="terminal-paste-preview"
+            style={{
+              maxHeight: 96,
+              overflow: "auto",
+              whiteSpace: "pre-wrap",
+              overflowWrap: "anywhere",
+              margin: "8px 0 0",
+              padding: "6px 8px",
+              borderRadius: 6,
+              background: "rgba(0,0,0,0.28)",
+              color: "var(--cv-ink)",
+              fontFamily: "var(--cv-font-mono)",
+            }}
+          >
+            {pendingPaste.length > 1200 ? `${pendingPaste.slice(0, 1200)}\n… (truncated)` : pendingPaste}
+          </pre>
+          <div style={{ display: "flex", justifyContent: "flex-end", gap: 6, marginTop: 8 }}>
+            <button
+              ref={cancelPasteRef}
+              type="button"
+              aria-label="Cancel terminal paste"
+              onClick={() => {
+                setPendingPaste(null);
+                termRef.current?.focus();
+              }}
+              style={{ border: "1px solid var(--cv-glass-edge)", borderRadius: 6, padding: "4px 9px", background: "transparent", color: "var(--cv-ink)", cursor: "pointer" }}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              aria-label="Paste into terminal"
+              onClick={() => {
+                const text = pendingPaste;
+                setPendingPaste(null);
+                if (useBoard.getState().agents[agentId]?.status !== "exited") {
+                  termRef.current?.paste(text);
+                }
+                termRef.current?.focus();
+              }}
+              style={{ border: "1px solid var(--cv-accent)", borderRadius: 6, padding: "4px 9px", background: "color-mix(in srgb, var(--cv-accent) 18%, transparent)", color: "var(--cv-ink)", cursor: "pointer" }}
+            >
+              Paste anyway
+            </button>
+          </div>
         </div>
       )}
       <div ref={hostRef} className="min-h-0 min-w-0 flex-1" style={{ minWidth: 0 }} />
