@@ -124,6 +124,36 @@ fn agent_lifecycle_roundtrip() {
 }
 
 #[test]
+fn restarting_agent_preserves_identity_command_and_worktree() {
+    let dir = temp_repo("agent-restart");
+    let store = Store::open(&dir).unwrap();
+    store
+        .agent_spawned(
+            "resume-id",
+            "worker",
+            "opencode",
+            ".canvas-worktrees/resume-id",
+            None,
+            "auto",
+            None,
+            None,
+        )
+        .unwrap();
+    store.agent_status("resume-id", "exited").unwrap();
+
+    store.agent_resume_started("resume-id").unwrap();
+    assert!(store.agent_resume_started("resume-id").is_err());
+    store.agent_restarted("resume-id").unwrap();
+    let rows = store.agents_snapshot().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].0, "resume-id");
+    assert_eq!(rows[0].1, "worker");
+    assert_eq!(rows[0].2, "opencode");
+    assert_eq!(rows[0].3, ".canvas-worktrees/resume-id");
+    assert_eq!(rows[0].4, "idle");
+}
+
+#[test]
 fn boards_rename_delete_rules() {
     let dir = temp_repo("boards");
     let store = Store::open(&dir).unwrap();

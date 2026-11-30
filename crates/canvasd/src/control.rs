@@ -1007,6 +1007,13 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
                 None,
             )
         }
+        ClientMsg::ResumeAgent { agent_id } => {
+            if matches!(identity, ControlIdentity::Agent(_)) {
+                orchestrator.emit_error(Some(agent_id), "resume_agent requires operator identity");
+            } else if let Err(error) = orchestrator.resume_existing_agent(&agent_id) {
+                orchestrator.emit_error(Some(agent_id), error);
+            }
+        }
         ClientMsg::Delegate {
             from,
             name,

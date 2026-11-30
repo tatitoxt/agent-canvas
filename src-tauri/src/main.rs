@@ -117,6 +117,11 @@ fn spawn_agent(
 }
 
 #[tauri::command]
+fn resume_agent(state: State<'_, CanvasState>, agent_id: String) -> Result<String, String> {
+    state.orchestrator.resume_existing_agent(&agent_id)
+}
+
+#[tauri::command]
 fn create_board(
     app: AppHandle,
     state: State<'_, CanvasState>,
@@ -3882,6 +3887,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             spawn_agent,
+            resume_agent,
             create_board,
             create_account,
             delete_account,

@@ -274,6 +274,36 @@ impl Orchestrator {
         chain_override: Option<Vec<String>>,
         automation: Option<(u64, bool)>,
     ) -> Result<(String, Option<String>, RegistrationGate), String> {
+        self.spawn_internal(
+            None,
+            name,
+            command,
+            cwd,
+            workspace_id,
+            permission,
+            board_id,
+            account_id,
+            initial_input,
+            chain_override,
+            automation,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_internal(
+        &self,
+        existing_id: Option<&str>,
+        name: &str,
+        command: &str,
+        cwd: &str,
+        workspace_id: Option<&str>,
+        permission: &str,
+        board_id: Option<&str>,
+        account_id: Option<&str>,
+        initial_input: Option<&str>,
+        chain_override: Option<Vec<String>>,
+        automation: Option<(u64, bool)>,
+    ) -> Result<(String, Option<String>, RegistrationGate), String> {
         let (out_tx, mut out_rx) = mpsc::unbounded_channel::<(String, Vec<u8>)>();
         let (exit_tx, mut exit_rx) = mpsc::unbounded_channel::<String>();
         // The exit watcher waits on this gate before processing any exit —
@@ -504,16 +534,31 @@ impl Orchestrator {
         let mut remaining: Vec<String> = chain.iter().skip(1).cloned().collect();
         let mut cmd_attempt = command.to_string();
         let id = loop {
-            match self.agents.spawn(
-                name,
-                &cmd_attempt,
-                cwd,
-                &repo_root,
-                permission,
-                out_tx.clone(),
-                exit_tx.clone(),
-                &pty_env,
-            ) {
+            let spawned = if let Some(existing_id) = existing_id {
+                self.agents.spawn_with_id(
+                    existing_id,
+                    name,
+                    &cmd_attempt,
+                    cwd,
+                    &repo_root,
+                    permission,
+                    out_tx.clone(),
+                    exit_tx.clone(),
+                    &pty_env,
+                )
+            } else {
+                self.agents.spawn(
+                    name,
+                    &cmd_attempt,
+                    cwd,
+                    &repo_root,
+                    permission,
+                    out_tx.clone(),
+                    exit_tx.clone(),
+                    &pty_env,
+                )
+            };
+            match spawned {
                 Ok(id) => break id,
                 Err(e) => {
                     if let Some(next) = remaining.first().cloned() {
@@ -558,19 +603,80 @@ impl Orchestrator {
         let board = board_id
             .map(|b| b.to_string())
             .or_else(|| workspace_id.and_then(|w| self.store.workspace_board(w).ok().flatten()));
-        if let Err(e) = self.store.agent_spawned(
-            &id,
-            name,
-            command,
-            &format!(".canvas-worktrees/{id}"),
-            workspace_id,
-            permission,
-            board.as_deref(),
-            account_id,
-        ) {
+        let persist = if existing_id.is_some() {
+            self.store.agent_restarted(&id)
+        } else {
+            self.store.agent_spawned(
+                &id,
+                name,
+                command,
+                &format!(".canvas-worktrees/{id}"),
+                workspace_id,
+                permission,
+                board.as_deref(),
+                account_id,
+            )
+        };
+        if let Err(e) = persist {
             tracing::warn!(error = %e, "failed to persist agent");
         }
         Ok((id, board, ready_tx))
+    }
+
+    /// Explicitly continue a persisted provider conversation while preserving
+    /// the canvas node and worktree identity.
+    pub fn resume_existing_agent(&self, agent_id: &str) -> Result<String, String> {
+        let row = self
+            .store
+            .agents_snapshot()
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .find(|row| row.0 == agent_id)
+            .ok_or_else(|| "agent session not found".to_string())?;
+        if row.4 != "exited" {
+            return Err("only an exited agent can be resumed".into());
+        }
+        let command = crate::cli_session::resume_command(&row.2)
+            .ok_or_else(|| "conversation resume is not supported for this command".to_string())?;
+        self.store
+            .agent_resume_started(agent_id)
+            .map_err(|e| e.to_string())?;
+        let resumed = self.spawn_internal(
+            Some(&row.0),
+            &row.1,
+            command,
+            ".",
+            row.5.as_deref(),
+            &row.6,
+            row.7.as_deref(),
+            row.8.as_deref(),
+            None,
+            Some(vec![command.into()]),
+            None,
+        );
+        let (id, board, ready) = match resumed {
+            Ok(value) => value,
+            Err(error) => {
+                let _ = self.store.agent_resume_failed(agent_id);
+                return Err(error);
+            }
+        };
+        let worktree = self
+            .agents
+            .worktree(&id)
+            .map(|p| p.to_string_lossy().to_string());
+        self.emit_control(ServerMsg::Spawned {
+            agent_id: id.clone(),
+            name: row.1,
+            command: row.2,
+            permission: row.6,
+            workspace_id: row.5,
+            board_id: board.or(row.7),
+            fallback_from: None,
+            worktree,
+        });
+        let _ = ready.send(());
+        Ok(id)
     }
 
     /// Normal node spawn: low-level spawn + quick-request injection + Spawned event.

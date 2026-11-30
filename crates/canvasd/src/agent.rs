@@ -457,8 +457,41 @@ impl AgentManager {
         exit_tx: mpsc::UnboundedSender<AgentId>,
         pty_env: &[(String, String)],
     ) -> Result<AgentId> {
-        let rel = sanitize_relpath(cwd)?;
         let id = uuid_like();
+        self.spawn_with_id(
+            &id, name, command, cwd, repo_root, permission, out_tx, exit_tx, pty_env,
+        )
+    }
+
+    /// Spawn a new PTY for a previously persisted agent identity. The caller
+    /// must explicitly authorize resume and ensure no process is live for it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_with_id(
+        &self,
+        id: &str,
+        name: &str,
+        command: &str,
+        cwd: &str,
+        repo_root: &Path,
+        permission: &str,
+        out_tx: mpsc::UnboundedSender<(AgentId, Vec<u8>)>,
+        exit_tx: mpsc::UnboundedSender<AgentId>,
+        pty_env: &[(String, String)],
+    ) -> Result<AgentId> {
+        let rel = sanitize_relpath(cwd)?;
+        {
+            let mut agents = self.agents.lock().unwrap();
+            if let Some(previous) = agents.get(id) {
+                if previous.is_alive() {
+                    anyhow::bail!("agent process is already active");
+                }
+                // Exited PTYs remain in the manager for their transcript and
+                // status card. Replace that stale handle only after confirming
+                // the child is gone; the durable transcript remains on disk.
+                agents.remove(id);
+            }
+        }
+        let id = id.to_string();
         let worktree = ensure_worktree(repo_root, &id, name)?;
         let spawn_dir = worktree.join(&rel);
 
@@ -553,15 +586,18 @@ impl AgentManager {
 
         let agent_id = id.clone();
         let last_output_at = Arc::new(Mutex::new(std::time::Instant::now()));
-        let tail = Arc::new(Mutex::new(Vec::new()));
+        let transcript_dir = self.transcript_dir.lock().unwrap().clone();
+        let transcript_path = transcript_dir.join(format!("{id}.bin"));
+        let restored_tail = std::fs::read(&transcript_path)
+            .map(|data| data[data.len().saturating_sub(65_536)..].to_vec())
+            .unwrap_or_default();
+        let tail = Arc::new(Mutex::new(restored_tail));
         let last_for_reader = last_output_at.clone();
         let tail_for_reader = tail.clone();
         let id_for_reader = id.clone();
-        let transcript_dir = self.transcript_dir.lock().unwrap().clone();
         std::thread::spawn(move || {
             let mut buf = [0u8; 8192];
             let _ = std::fs::create_dir_all(&transcript_dir);
-            let transcript_path = transcript_dir.join(format!("{}.bin", id_for_reader));
             loop {
                 match reader.read(&mut buf) {
                     Ok(0) | Err(_) => {

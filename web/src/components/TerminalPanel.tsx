@@ -30,6 +30,7 @@ type Props = { agentId: string; name: string; index?: number; onClose: (agentId:
 export const TerminalPanel = memo(function TerminalPanel({ agentId, name, index = 0, onClose }: Props) {
   const [confirmingKill, setConfirmingKill] = useState(false);
   const kill = useBoard((s) => s.kill);
+  const resumeAgent = useBoard((s) => s.resumeAgent);
   const [pos, setPos] = useState(DEFAULT_POS);
   const dragRef = useRef<{ dx: number; dy: number; cleanup?: () => void } | null>(null);
   const [size, setSize] = useState(() => {
@@ -483,6 +484,17 @@ export const TerminalPanel = memo(function TerminalPanel({ agentId, name, index 
               </button>
             </>
           ) : (
+            agent?.status === "exited" && (agent.command ?? "").trim() === "opencode" && (
+              <button
+                className="text-[10px] text-[var(--cv-accent)] hover:text-[var(--cv-ink)]"
+                title="continue this OpenCode conversation in the same worktree"
+                onClick={() => resumeAgent(agentId)}
+              >
+                continue
+              </button>
+            )
+          )}
+          {confirmingKill ? null : (
             <button
               className="text-[10px] text-[var(--cv-ink-dim)] hover:text-[var(--cv-blocked)]"
               onClick={() => setConfirmingKill(true)}

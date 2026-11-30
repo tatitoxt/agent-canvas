@@ -29,6 +29,11 @@ pub enum ClientMsg {
         #[serde(default)]
         initial_input: Option<String>,
     },
+    /// Explicitly continue a provider conversation for an exited agent when
+    /// a verified adapter exists. The node/worktree identity is preserved.
+    ResumeAgent {
+        agent_id: String,
+    },
     /// Create a workspace container — user-defined project groupings that
     /// coexist spatially on the same canvas.
     CreateWorkspace {

@@ -312,6 +312,10 @@ export class CanvasClient {
     this.send({ cmd: "spawn_agent", name, command, cwd, workspace_id: workspaceId ?? null, permission: permission ?? null, board_id: boardId ?? null, account_id: accountId ?? null, initial_input: initialInput ?? null });
   }
 
+  resumeAgent(agentId: string) {
+    this.send({ cmd: "resume_agent", agent_id: agentId });
+  }
+
   studioDoc() {
     this.send({ cmd: "studio_doc" });
   }

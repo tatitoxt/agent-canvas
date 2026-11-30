@@ -579,6 +579,35 @@ impl Store {
         Ok(())
     }
 
+    /// Mark an exited, persisted agent ready for an explicit conversation
+    /// resume while retaining its node identity and worktree association.
+    pub fn agent_restarted(&self, id: &str) -> Result<()> {
+        let changed = self.conn.lock().unwrap().execute(
+            "UPDATE agents SET status = 'idle', exited_at = NULL WHERE id = ?1",
+            [id],
+        )?;
+        anyhow::ensure!(changed == 1, "no such agent");
+        Ok(())
+    }
+
+    /// Atomically claim an exited agent for an explicit resume request.
+    pub fn agent_resume_started(&self, id: &str) -> Result<()> {
+        let changed = self.conn.lock().unwrap().execute(
+            "UPDATE agents SET status = 'starting' WHERE id = ?1 AND status = 'exited'",
+            [id],
+        )?;
+        anyhow::ensure!(changed == 1, "agent is no longer available to resume");
+        Ok(())
+    }
+
+    pub fn agent_resume_failed(&self, id: &str) -> Result<()> {
+        self.conn.lock().unwrap().execute(
+            "UPDATE agents SET status = 'exited' WHERE id = ?1 AND status = 'starting'",
+            [id],
+        )?;
+        Ok(())
+    }
+
     #[allow(dead_code)]
     pub fn delegation_created(&self, id: &str, from: &str, to: &str, task: &str) -> Result<()> {
         self.conn.lock().unwrap().execute(

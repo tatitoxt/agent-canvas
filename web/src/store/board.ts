@@ -534,6 +534,7 @@ type BoardState = {
   diffTexts: Record<string, string>;
   requestDiff: (agentId: string) => void;
   spawn: (name: string, command: string, workspaceId?: string, permission?: string, accountId?: string, initialInput?: string) => void;
+  resumeAgent: (agentId: string) => void;
   createAccount: (cli: string, label: string, env?: string) => void;
   deleteAccount: (accountId: string) => void;
   memoryRead: (nodeId: string) => void;
@@ -1618,6 +1619,11 @@ export const useBoard = create<BoardState>((set, get) => ({
     if (acct) pendingAccts.set(name, acct.label);
     else pendingAccts.delete(name);
     client.spawnAgent(name, command, ".", workspaceId, permission, get().activeBoard, accountId, initialInput);
+  },
+
+  resumeAgent: (agentId) => {
+    if (!client) { get().notify("daemon offline — can't resume this conversation"); return; }
+    client.resumeAgent(agentId);
   },
 
   createAccount: (cli, label, env) => client?.createAccount(cli, label, env),

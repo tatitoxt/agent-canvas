@@ -691,6 +691,37 @@ fn spawn_agent(
     chain_override: Option<Vec<String>>,
     automation: Option<(u64, bool)>,
 ) -> Result<(String, Option<String>, RegistrationGate)> {
+    spawn_agent_inner(
+        state,
+        None,
+        name,
+        command,
+        cwd,
+        workspace_id,
+        permission,
+        board_id,
+        account_id,
+        initial_input,
+        chain_override,
+        automation,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_agent_inner(
+    state: &Arc<AppState>,
+    existing_id: Option<&str>,
+    name: &str,
+    command: &str,
+    cwd: &str,
+    workspace_id: Option<&str>,
+    permission: &str,
+    board_id: Option<&str>,
+    account_id: Option<&str>,
+    initial_input: Option<&str>,
+    chain_override: Option<Vec<String>>,
+    automation: Option<(u64, bool)>,
+) -> Result<(String, Option<String>, RegistrationGate)> {
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<(String, Vec<u8>)>();
     let (exit_tx, mut exit_rx) = mpsc::unbounded_channel::<String>();
     // The exit watcher waits on this gate before processing any exit —
@@ -897,16 +928,31 @@ fn spawn_agent(
     let mut remaining: Vec<String> = chain.iter().skip(1).cloned().collect();
     let mut cmd_attempt = command.to_string();
     let id = loop {
-        match state.agents.spawn(
-            name,
-            &cmd_attempt,
-            cwd,
-            &repo_root,
-            permission,
-            out_tx.clone(),
-            exit_tx.clone(),
-            &pty_env,
-        ) {
+        let spawn_result = if let Some(existing_id) = existing_id {
+            state.agents.spawn_with_id(
+                existing_id,
+                name,
+                &cmd_attempt,
+                cwd,
+                &repo_root,
+                permission,
+                out_tx.clone(),
+                exit_tx.clone(),
+                &pty_env,
+            )
+        } else {
+            state.agents.spawn(
+                name,
+                &cmd_attempt,
+                cwd,
+                &repo_root,
+                permission,
+                out_tx.clone(),
+                exit_tx.clone(),
+                &pty_env,
+            )
+        };
+        match spawn_result {
             Ok(id) => break id,
             Err(e) => {
                 if let Some(next) = remaining.first().cloned() {
@@ -951,16 +997,21 @@ fn spawn_agent(
     let board = board_id
         .map(|b| b.to_string())
         .or_else(|| workspace_id.and_then(|w| state.store.workspace_board(w).ok().flatten()));
-    if let Err(e) = state.store.agent_spawned(
-        &id,
-        name,
-        command,
-        &format!(".canvas-worktrees/{id}"),
-        workspace_id,
-        permission,
-        board.as_deref(),
-        account_id,
-    ) {
+    let persist_result = if existing_id.is_some() {
+        state.store.agent_restarted(&id)
+    } else {
+        state.store.agent_spawned(
+            &id,
+            name,
+            command,
+            &format!(".canvas-worktrees/{id}"),
+            workspace_id,
+            permission,
+            board.as_deref(),
+            account_id,
+        )
+    };
+    if let Err(e) = persist_result {
         warn!(error = %e, "failed to persist agent");
     }
     Ok((id, board, ready_tx))
@@ -1302,6 +1353,80 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                 Err(e) => send_control(ServerMsg::Error {
                     agent_id: None,
                     message: e.to_string(),
+                }),
+            }
+        }
+        ClientMsg::ResumeAgent { agent_id } => {
+            let row = state
+                .store
+                .agents_snapshot()
+                .ok()
+                .and_then(|rows| rows.into_iter().find(|row| row.0 == agent_id));
+            let Some(row) = row else {
+                send_control(ServerMsg::Error {
+                    agent_id: Some(agent_id),
+                    message: "agent session not found".into(),
+                });
+                return;
+            };
+            if row.4 != "exited" {
+                send_control(ServerMsg::Error {
+                    agent_id: Some(agent_id),
+                    message: "only an exited agent can be resumed".into(),
+                });
+                return;
+            }
+            let Some(resume_command) = canvasd::cli_session::resume_command(&row.2) else {
+                send_control(ServerMsg::Error {
+                    agent_id: Some(agent_id),
+                    message: "conversation resume is not supported for this command".into(),
+                });
+                return;
+            };
+            if let Err(error) = state.store.agent_resume_started(&agent_id) {
+                send_control(ServerMsg::Error {
+                    agent_id: Some(agent_id),
+                    message: error.to_string(),
+                });
+                return;
+            }
+            match spawn_agent_inner(
+                state,
+                Some(&row.0),
+                &row.1,
+                resume_command,
+                ".",
+                row.5.as_deref(),
+                &row.6,
+                row.7.as_deref(),
+                row.8.as_deref(),
+                None,
+                Some(vec![resume_command.into()]),
+                None,
+            ) {
+                Ok((id, board, ready)) => {
+                    let _ = ready.send(());
+                    let worktree = state
+                        .agents
+                        .worktree(&id)
+                        .map(|p| p.to_string_lossy().to_string());
+                    send_control(ServerMsg::Spawned {
+                        agent_id: id,
+                        name: row.1,
+                        command: row.2,
+                        permission: row.6,
+                        workspace_id: row.5,
+                        board_id: board.or(row.7),
+                        fallback_from: None,
+                        worktree,
+                    });
+                }
+                Err(error) => send_control(ServerMsg::Error {
+                    agent_id: Some(agent_id.clone()),
+                    message: {
+                        let _ = state.store.agent_resume_failed(&agent_id);
+                        error.to_string()
+                    },
                 }),
             }
         }
