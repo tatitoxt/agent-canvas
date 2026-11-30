@@ -4,6 +4,18 @@ import { resolve } from "node:path";
 
 const stack = () => JSON.parse(readFileSync(resolve(import.meta.dirname, ".e2e-stack.json"), "utf8"));
 
+test.afterEach(async ({ page }) => {
+  const workspace = page.locator(".react-flow__node-workspace").filter({ hasText: "E2E Repo" }).first();
+  if (await workspace.count()) {
+    await workspace.evaluate((node) => node.dispatchEvent(new MouseEvent("contextmenu", {
+      bubbles: true, cancelable: true, clientX: 300, clientY: 300, button: 2,
+    })));
+    await page.getByRole("button", { name: "delete workspace" }).click();
+    await page.getByRole("button", { name: "confirm delete?" }).click();
+    await expect(workspace).toHaveCount(0);
+  }
+});
+
 test("Add Explorer to canvas mounts a live repository file browser", async ({ page }) => {
   const { port, token, vault, repo } = stack();
   // The scratch repo is shared for the whole suite run and this test edits its
@@ -15,8 +27,9 @@ test("Add Explorer to canvas mounts a live repository file browser", async ({ pa
   await page.addInitScript((v) => localStorage.setItem("cv-vault-dir", v), vault);
   await page.goto(`http://127.0.0.1:${port}/?token=${token}`);
   await expect(page.locator(".react-flow")).toBeVisible({ timeout: 15_000 });
-  // This creates a workspace in the shared E2E daemon, so this spec is named
-  // to run last; it cannot affect the state assumed by the other specs.
+  // Create a real workspace so the repository explorer uses the same
+  // registered-repository path as production. afterEach removes it, keeping
+  // this spec independent of the suite's execution order.
   await page.locator("button[title^='Tools —']").click();
   const tools = page.getByRole("dialog", { name: "Tools panel" });
   await tools.getByRole("button", { name: "New workspace" }).click();
