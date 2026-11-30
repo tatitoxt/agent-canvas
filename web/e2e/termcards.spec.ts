@@ -34,7 +34,8 @@ test("typed memory card pin appends its live content to the registered Obsidian 
   await memory.getByLabel("Memory content").fill("Exported from the connected terminal-card E2E.");
   await memory.getByRole("button", { name: "save card" }).click();
   await expect(memory.getByRole("status")).toHaveText("saved");
-  await memory.getByRole("button", { name: "Place on board" }).click();
+  const savedCard = memory.locator("article").filter({ hasText: "Obsidian export E2E" });
+  await savedCard.getByRole("button", { name: "Place on board" }).click();
   const pin = page.locator(".react-flow__node-shape").filter({ hasText: "Gotchas · Obsidian export E2E" });
   await expect(pin).toBeVisible();
   await memory.getByRole("button", { name: "Close panel" }).click();

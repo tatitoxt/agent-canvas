@@ -350,7 +350,7 @@ export const TermHost = memo(function TermHost({ agentId }: { agentId: string })
                 const text = pendingPaste;
                 setPendingPaste(null);
                 if (useBoard.getState().agents[agentId]?.status !== "exited") {
-                  termRef.current?.paste(text);
+                  useBoard.getState().sendInput(agentId, new TextEncoder().encode(text));
                 }
                 termRef.current?.focus();
               }}
