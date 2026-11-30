@@ -71,6 +71,7 @@ function MemoryCardsPanel({ scope }: { scope: string }) {
   const memoryCards = useBoard((s) => s.memoryCards);
   const memoryCardsRead = useBoard((s) => s.memoryCardsRead);
   const memoryCardsWrite = useBoard((s) => s.memoryCardsWrite);
+  const pinCard = useBoard((s) => s.pinCard);
   const sendInput = useBoard((s) => s.sendInput);
   const notify = useBoard((s) => s.notify);
   const [category, setCategory] = useState<string>("Context");
@@ -167,6 +168,15 @@ function MemoryCardsPanel({ scope }: { scope: string }) {
               </div>
             </div>}
             <div style={{ display: "flex", gap: 5, justifyContent: "flex-end" }}>
+              <button
+                className="cv-mini-btn"
+                onClick={() => {
+                  const heading = card.title.trim() || card.category;
+                  pinCard(`${card.category} · ${heading}`, card.content, "#a98af0", `memory:${scope}:${card.card_id}`);
+                  notify("Memory snapshot placed on the canvas.");
+                }}
+                title="Place a snapshot of this memory on the canvas"
+              >Place on board</button>
               <button className="cv-mini-btn" onClick={() => edit(card)}>edit</button>
               <button className="cv-mini-btn" disabled={!selected.length} title={!selected.length ? "Select a live console while editing this card" : undefined} onClick={() => push(card)}>Push</button>
               <button className="cv-mini-btn" onClick={() => void remove(card.card_id)}>delete</button>
