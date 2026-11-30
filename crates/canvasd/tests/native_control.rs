@@ -10,6 +10,34 @@ use std::process::Output;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+async fn wait_for(
+    ws: &mut tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+    predicate: impl Fn(&serde_json::Value) -> bool,
+) -> serde_json::Value {
+    use futures_util::StreamExt;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        assert!(
+            !left.is_zero(),
+            "timed out waiting for native control reply"
+        );
+        let msg = tokio::time::timeout(left, ws.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        if let tokio_tungstenite::tungstenite::Message::Text(text) = msg {
+            let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+            if predicate(&value) {
+                return value;
+            }
+        }
+    }
+}
+
 fn init_repo(path: &std::path::Path) {
     std::process::Command::new("git")
         .args(["init", "-q"])
@@ -366,6 +394,41 @@ async fn canvasctl_roundtrips_snapshot_artifact_spawn_delegate_and_result() {
 
     // Leave no interactive parent shell behind for the test runner.
     let _ = server.orchestrator.confirm_destructive(&parent, "kill");
+}
+
+#[tokio::test]
+async fn memory_roundtrips_to_the_board_repo_file_without_spawning_an_agent() {
+    use futures_util::SinkExt;
+    let server = ControlServer::start().await;
+    let text = "# Shared context\n\nKeep the release branch reviewable.\n";
+    let mut ws = tokio_tungstenite::connect_async(format!(
+        "ws://127.0.0.1:{}/ws?token={}",
+        server.port, server.token
+    ))
+    .await
+    .unwrap()
+    .0;
+    let snapshot = wait_for(&mut ws, |v| v["type"] == "snapshot").await;
+    assert_eq!(snapshot["type"], "snapshot");
+    ws.send(tokio_tungstenite::tungstenite::Message::text(
+        serde_json::json!({ "cmd": "memory_write", "node_id": "main", "text": text }).to_string(),
+    ))
+    .await
+    .unwrap();
+    let written = wait_for(&mut ws, |v| v["type"] == "memory").await;
+    assert_eq!(written["node_id"], "main");
+    assert_eq!(written["text"], text);
+    assert_eq!(
+        std::fs::read_to_string(server._repo.path().join(".canvas/memory.md")).unwrap(),
+        text
+    );
+    ws.send(tokio_tungstenite::tungstenite::Message::text(
+        serde_json::json!({ "cmd": "memory_read", "node_id": "main" }).to_string(),
+    ))
+    .await
+    .unwrap();
+    let read = wait_for(&mut ws, |v| v["type"] == "memory").await;
+    assert_eq!(read["text"], text);
 }
 
 #[tokio::test]

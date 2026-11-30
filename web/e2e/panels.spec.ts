@@ -933,6 +933,29 @@ test("Add to canvas closes Tools and mounts a live Inbox panel", async ({ page }
   await expect(page.locator(".react-flow__node-panel [data-panel='inbox']").first()).toBeVisible();
 });
 
+test("Memory panel saves and reloads shared repo context", async ({ page }) => {
+  const { repo } = await boot(page);
+  await page.locator("button[title^='Tools —']").click();
+  const dock = page.getByRole("dialog", { name: "Tools panel" });
+  await expect(dock).toBeVisible();
+  await dock.getByRole("button", { name: "Add Memory to canvas" }).click();
+  const memory = page.locator(".react-flow__node-panel [data-panel='memory']").first();
+  await expect(memory).toBeVisible();
+  const editor = memory.getByPlaceholder(/Notes every agent in this scope should remember/);
+  const note = "# Canvas E2E memory\n\nKeep this repo's release PR reviewable.\n";
+  await editor.fill(note);
+  await memory.getByRole("button", { name: "save" }).click();
+  await expect.poll(() => {
+    try { return readFileSync(resolve(repo, ".canvas/memory.md"), "utf8"); } catch { return ""; }
+  }).toBe(note);
+
+  // A fresh panel read must display the file-backed value, not just the draft.
+  await memory.locator("textarea").fill("temporary unsaved draft");
+  await page.reload();
+  const restored = page.locator(".react-flow__node-panel [data-panel='memory'] textarea").first();
+  await expect(restored).toHaveValue(note, { timeout: 8_000 });
+});
+
 test("Add Obsidian to canvas closes Tools and mounts the live vault explorer", async ({ page }) => {
   const { vault } = await boot(page);
   await page.locator("button[title^='Tools —']").click();
