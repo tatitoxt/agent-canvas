@@ -58,19 +58,28 @@ export const ShapeNode = memo(function ShapeNode({ id, data, selected, width, he
   const deleteShape = useBoard((st) => st.deleteShape);
   const vaultDir = useBoard((st) => st.vaultDir);
   const vaultAppend = useBoard((st) => st.vaultAppend);
+  const memoryCards = useBoard((st) => st.memoryCards);
   const notify = useBoard((st) => st.notify);
   const leaving = useBoard((st) => Boolean(st.leavingShapes[id]));
   const isSticky = s.kind === "sticky";
   const isGroup = s.kind === "rect" && s.group;
+  const memoryAnchor = s.anchor?.startsWith("memory:") ? s.anchor.split(":") : [];
+  const linkedMemory = memoryAnchor.length >= 3
+    ? memoryCards[memoryAnchor[1]]?.find((card) => card.card_id === memoryAnchor.slice(2).join(":"))
+    : undefined;
+  const pinTitle = linkedMemory
+    ? `${linkedMemory.category} · ${linkedMemory.title.trim() || linkedMemory.category}`
+    : s.title ?? "pinned";
+  const pinBody = linkedMemory?.content ?? s.text;
 
   const saveToVault = () => {
     if (!vaultDir) {
       notify("open a vault first — Library → Obsidian");
       return;
     }
-    const title = (s.title ?? "pinned").trim() || "pinned";
+    const title = pinTitle.trim() || "pinned";
     const safe = title.replace(/[\\/:*?"<>|]/g, "-").slice(0, 60) || "note";
-    vaultAppend(`Canvas/${safe}.md`, `## ${title}\n\n${s.text ?? ""}\n`);
+    vaultAppend(`Canvas/${safe}.md`, `## ${title}\n\n${pinBody ?? ""}\n`);
     notify(`saved to vault → Canvas/${safe}.md`);
   };
 
@@ -114,7 +123,7 @@ export const ShapeNode = memo(function ShapeNode({ id, data, selected, width, he
           }}
         >
           <span style={{ width: 6, height: 6, borderRadius: 2, background: s.color, flexShrink: 0 }} />
-          <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1 }}>{s.title ?? "pinned"}</span>
+          <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1 }}>{pinTitle}</span>
           <button
             className="nodrag"
             onClick={saveToVault}
@@ -128,24 +137,30 @@ export const ShapeNode = memo(function ShapeNode({ id, data, selected, width, he
             <img src="/obsidian.svg" alt="" width={11} height={11} style={{ opacity: vaultDir ? 1 : 0.5 }} />
           </button>
         </div>
-        <textarea
-          className="nodrag"
-          value={s.text}
-          onChange={(e) => updateShape(id, { text: e.target.value })}
-          placeholder="…"
-          style={{
-            flex: 1,
-            padding: "10px 14px",
-            background: "transparent",
-            border: "none",
-            outline: "none",
-            resize: "none",
-            fontSize: "var(--cv-text-sm)",
-            lineHeight: 1.55,
-            fontFamily: "inherit",
-            color: "var(--cv-ink)",
-          }}
-        />
+        {linkedMemory ? (
+          <div className="nodrag cv-memory-pin-body" style={{ flex: 1, padding: "10px 14px", overflow: "auto", whiteSpace: "pre-wrap", overflowWrap: "anywhere", fontSize: "var(--cv-text-sm)", lineHeight: 1.55, color: "var(--cv-ink)" }}>
+            {linkedMemory.content}
+          </div>
+        ) : (
+          <textarea
+            className="nodrag"
+            value={s.text}
+            onChange={(e) => updateShape(id, { text: e.target.value })}
+            placeholder="…"
+            style={{
+              flex: 1,
+              padding: "10px 14px",
+              background: "transparent",
+              border: "none",
+              outline: "none",
+              resize: "none",
+              fontSize: "var(--cv-text-sm)",
+              lineHeight: 1.55,
+              fontFamily: "inherit",
+              color: "var(--cv-ink)",
+            }}
+          />
+        )}
         {selected && (
           <button
             className="nodrag cv-card-btn cv-card-close"

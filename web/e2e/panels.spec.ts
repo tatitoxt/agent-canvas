@@ -997,7 +997,7 @@ test("typed memory cards persist by repo scope independently from memory.md", as
   await memory.getByRole("button", { name: "Place on board" }).click();
   const placed = page.locator(".react-flow__node-shape").filter({ hasText: "Gotchas · Release guard" });
   await expect(placed).toBeVisible();
-  await expect(placed.locator("textarea")).toHaveValue("Keep this change on a reviewable PR branch.");
+  await expect(placed.locator(".cv-memory-pin-body")).toHaveText("Keep this change on a reviewable PR branch.");
   expect(existsSync(resolve(repo, ".canvas/memory.md"))).toBe(false);
 
   await page.reload();
@@ -1005,7 +1005,15 @@ test("typed memory cards persist by repo scope independently from memory.md", as
   await expect(restored.getByText("Release guard")).toBeVisible({ timeout: 8_000 });
   await expect(restored.getByText("Keep this change on a reviewable PR branch.")).toBeVisible();
   const restoredPin = page.locator(".react-flow__node-shape").filter({ hasText: "Gotchas · Release guard" });
-  await expect(restoredPin.locator("textarea")).toHaveValue("Keep this change on a reviewable PR branch.");
+  await expect(restoredPin.locator(".cv-memory-pin-body")).toHaveText("Keep this change on a reviewable PR branch.");
+  const restoredCard = restored.locator("article").filter({ hasText: "Release guard" });
+  await restoredCard.getByRole("button", { name: "edit" }).click();
+  await restored.getByLabel("Optional title").fill("Updated release guard");
+  await restored.getByLabel("Memory content").fill("Updated in the memory panel; reflected live on the board.");
+  await restored.getByRole("button", { name: "update card" }).click();
+  await expect(restored.getByRole("status")).toHaveText("saved");
+  const updatedPin = page.locator(".react-flow__node-shape").filter({ hasText: "Gotchas · Updated release guard" });
+  await expect(updatedPin.locator(".cv-memory-pin-body")).toHaveText("Updated in the memory panel; reflected live on the board.");
 });
 
 test("typed memory Push waits for confirmation before sending bytes to a connected CLI", async ({ page }) => {
