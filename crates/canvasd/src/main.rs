@@ -1463,6 +1463,84 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                 }),
             }
         }
+        ClientMsg::FreshAgentSession { agent_id } => {
+            let row = state
+                .store
+                .agents_snapshot()
+                .ok()
+                .and_then(|rows| rows.into_iter().find(|row| row.0 == agent_id));
+            let Some(row) = row else {
+                send_control(ServerMsg::Error {
+                    agent_id: Some(agent_id),
+                    message: "agent session not found".into(),
+                });
+                return;
+            };
+            if row.4 != "exited" {
+                send_control(ServerMsg::Error {
+                    agent_id: Some(agent_id),
+                    message: "only an exited agent can start a fresh session".into(),
+                });
+                return;
+            }
+            let Some(prepared) = canvasd::cli_session::prepare_session(&row.2) else {
+                send_control(ServerMsg::Error {
+                    agent_id: Some(agent_id),
+                    message: "fresh sessions are not supported for this command".into(),
+                });
+                return;
+            };
+            if let Err(error) = state.store.agent_resume_started(&agent_id) {
+                send_control(ServerMsg::Error {
+                    agent_id: Some(agent_id),
+                    message: error.to_string(),
+                });
+                return;
+            }
+            match spawn_agent_inner(
+                state,
+                Some(&row.0),
+                &row.1,
+                &prepared.launch_command,
+                ".",
+                row.5.as_deref(),
+                &row.6,
+                row.7.as_deref(),
+                row.8.as_deref(),
+                None,
+                Some(vec![prepared.launch_command.clone()]),
+                None,
+            ) {
+                Ok((id, board, ready)) => {
+                    if let Err(error) = state.store.set_agent_session(&id, &prepared.descriptor) {
+                        warn!(%error, "failed to persist fresh provider session descriptor");
+                    }
+                    let _ = ready.send(());
+                    let worktree = state
+                        .agents
+                        .worktree(&id)
+                        .map(|p| p.to_string_lossy().to_string());
+                    send_control(ServerMsg::Spawned {
+                        agent_id: id,
+                        name: row.1,
+                        command: row.2,
+                        permission: row.6,
+                        workspace_id: row.5,
+                        board_id: board.or(row.7),
+                        fallback_from: None,
+                        worktree,
+                        session: Some(prepared.descriptor),
+                    });
+                }
+                Err(error) => {
+                    let _ = state.store.agent_resume_failed(&agent_id);
+                    send_control(ServerMsg::Error {
+                        agent_id: Some(agent_id),
+                        message: error.to_string(),
+                    });
+                }
+            }
+        }
         ClientMsg::Delegate {
             from,
             name,

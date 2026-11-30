@@ -709,6 +709,66 @@ impl Orchestrator {
         Ok(id)
     }
 
+    /// Start a new Claude conversation in the same node/worktree. The stored
+    /// provider identity is replaced only after the PTY spawn succeeds.
+    pub fn fresh_agent_session(&self, agent_id: &str) -> Result<String, String> {
+        let row = self
+            .store
+            .agents_snapshot()
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .find(|row| row.0 == agent_id)
+            .ok_or_else(|| "agent session not found".to_string())?;
+        if row.4 != "exited" {
+            return Err("only an exited agent can start a fresh session".into());
+        }
+        let prepared = crate::cli_session::prepare_session(&row.2)
+            .ok_or_else(|| "fresh sessions are not supported for this command".to_string())?;
+        self.store
+            .agent_resume_started(agent_id)
+            .map_err(|e| e.to_string())?;
+        let resumed = self.spawn_internal(
+            Some(&row.0),
+            &row.1,
+            &prepared.launch_command,
+            ".",
+            row.5.as_deref(),
+            &row.6,
+            row.7.as_deref(),
+            row.8.as_deref(),
+            None,
+            Some(vec![prepared.launch_command.clone()]),
+            None,
+        );
+        let (id, board, ready) = match resumed {
+            Ok(value) => value,
+            Err(error) => {
+                let _ = self.store.agent_resume_failed(agent_id);
+                return Err(error);
+            }
+        };
+        if let Err(error) = self.store.set_agent_session(&id, &prepared.descriptor) {
+            tracing::warn!(%error, "failed to persist fresh provider session descriptor");
+        }
+        let worktree = self
+            .agents
+            .worktree(&id)
+            .map(|p| p.to_string_lossy().to_string());
+        self.emit_control(ServerMsg::Spawned {
+            agent_id: id.clone(),
+            name: row.1,
+            command: row.2,
+            permission: row.6,
+            workspace_id: row.5,
+            board_id: board.or(row.7),
+            fallback_from: None,
+            worktree,
+            session: Some(prepared.descriptor),
+        });
+        let _ = ready.send(());
+        Ok(id)
+    }
+
     /// Normal node spawn: low-level spawn + quick-request injection + Spawned event.
     pub fn spawn_node(&self, params: SpawnParams) -> Result<String, String> {
         let level = protocol::normalize_permission(params.permission.as_deref());
@@ -1092,7 +1152,7 @@ mod resume_tests {
         std::fs::create_dir_all(&shim_dir).unwrap();
         let args_path = temp.path().join("claude-args.txt");
         let shim = shim_dir.join("claude");
-        std::fs::write(&shim, "#!/bin/sh\nprintf '%s\\n' \"$*\" > \"$CANVAS_TEST_ARGS\"\nprintf 'simulated Claude session\\n'\nsleep 30\n").unwrap();
+        std::fs::write(&shim, "#!/bin/sh\nprintf '%s\\n' \"$*\" > \"$CANVAS_TEST_ARGS\"\nif [ \"$1\" = \"--resume\" ]; then printf 'Error: session ID not found\\n'; exit 1; fi\nprintf 'simulated fresh Claude session\\n'\nsleep 30\n").unwrap();
         std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
 
         let store = Arc::new(Store::open(&root).unwrap());
@@ -1140,25 +1200,48 @@ mod resume_tests {
             store.agent_session(&resumed_id).unwrap(),
             Some(descriptor.clone())
         );
-        assert!(
-            String::from_utf8_lossy(&agents.scrollback(&resumed_id).unwrap())
-                .contains("prior Claude transcript")
-        );
         for _ in 0..100 {
-            if args_path.exists() {
+            if args_path.exists() && store.agents_snapshot().unwrap()[0].4 == "exited" {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+        assert_eq!(store.agents_snapshot().unwrap()[0].4, "exited");
         let id = descriptor.session_id.unwrap();
         assert_eq!(
             std::fs::read_to_string(&args_path).unwrap().trim(),
             format!("--resume {id}")
         );
+        let stale_transcript =
+            String::from_utf8_lossy(&agents.scrollback(&resumed_id).unwrap()).to_string();
+        assert!(stale_transcript.contains("prior Claude transcript"));
+        assert!(stale_transcript.contains("session ID not found"));
+        let fresh_id = orchestrator
+            .fresh_agent_session("claude-stable-id")
+            .unwrap();
+        assert_eq!(fresh_id, resumed_id);
+        let fresh_session = store.agent_session(&fresh_id).unwrap().unwrap();
+        let fresh_provider_id = fresh_session.session_id.unwrap();
+        assert_ne!(fresh_provider_id, id);
+        for _ in 0..100 {
+            let args = std::fs::read_to_string(&args_path).unwrap_or_default();
+            if args.contains(&fresh_provider_id) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
         assert_eq!(
-            agents.worktree(&resumed_id).unwrap(),
+            std::fs::read_to_string(&args_path).unwrap().trim(),
+            format!("--session-id {fresh_provider_id}")
+        );
+        assert_eq!(
+            agents.worktree(&fresh_id).unwrap(),
             root.join(".canvas-worktrees/claude-stable-id")
         );
-        agents.kill(&resumed_id).unwrap();
+        assert!(
+            String::from_utf8_lossy(&agents.scrollback(&fresh_id).unwrap())
+                .contains("prior Claude transcript")
+        );
+        agents.kill(&fresh_id).unwrap();
     }
 }

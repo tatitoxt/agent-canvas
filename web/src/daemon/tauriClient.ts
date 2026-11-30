@@ -99,6 +99,9 @@ export class TauriCanvasClient {
   resumeAgent(agentId: string) {
     void invoke("resume_agent", { agentId }).catch((e) => this.reportFailure("resume_agent", e));
   }
+  freshAgentSession(agentId: string) {
+    void invoke("fresh_agent_session", { agentId }).catch((e) => this.reportFailure("fresh_agent_session", e));
+  }
 
   createWorkspace(name: string, repo: string, boardId?: string) {
     void invoke("create_workspace", { name, repo, boardId: boardId ?? null }).catch(console.error);

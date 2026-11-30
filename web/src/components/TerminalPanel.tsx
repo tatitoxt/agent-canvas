@@ -31,6 +31,7 @@ export const TerminalPanel = memo(function TerminalPanel({ agentId, name, index 
   const [confirmingKill, setConfirmingKill] = useState(false);
   const kill = useBoard((s) => s.kill);
   const resumeAgent = useBoard((s) => s.resumeAgent);
+  const freshAgentSession = useBoard((s) => s.freshAgentSession);
   const [pos, setPos] = useState(DEFAULT_POS);
   const dragRef = useRef<{ dx: number; dy: number; cleanup?: () => void } | null>(null);
   const [size, setSize] = useState(() => {
@@ -505,6 +506,15 @@ export const TerminalPanel = memo(function TerminalPanel({ agentId, name, index 
               onClick={() => setConfirmingKill(true)}
             >
               kill
+            </button>
+          )}
+          {agent?.status === "exited" && (agent.command ?? "").trim() === "claude" && (
+            <button
+              className="text-[10px] text-[var(--cv-accent)] hover:text-[var(--cv-ink)]"
+              title="start a new Claude conversation in this worktree; the saved transcript stays available"
+              onClick={() => freshAgentSession(agentId)}
+            >
+              new session
             </button>
           )}
           <button className="text-xs text-[var(--cv-ink-dim)]" onClick={() => onClose(agentId)}>

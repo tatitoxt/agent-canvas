@@ -323,6 +323,9 @@ export class CanvasClient {
   resumeAgent(agentId: string) {
     this.send({ cmd: "resume_agent", agent_id: agentId });
   }
+  freshAgentSession(agentId: string) {
+    this.send({ cmd: "fresh_agent_session", agent_id: agentId });
+  }
 
   studioDoc() {
     this.send({ cmd: "studio_doc" });

@@ -34,6 +34,11 @@ pub enum ClientMsg {
     ResumeAgent {
         agent_id: String,
     },
+    /// Start a new provider conversation in the same exited agent node and
+    /// worktree, leaving its captured transcript intact.
+    FreshAgentSession {
+        agent_id: String,
+    },
     /// Create a workspace container — user-defined project groupings that
     /// coexist spatially on the same canvas.
     CreateWorkspace {

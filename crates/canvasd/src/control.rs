@@ -1015,6 +1015,16 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
                 orchestrator.emit_error(Some(agent_id), error);
             }
         }
+        ClientMsg::FreshAgentSession { agent_id } => {
+            if matches!(identity, ControlIdentity::Agent(_)) {
+                orchestrator.emit_error(
+                    Some(agent_id),
+                    "fresh_agent_session requires operator identity",
+                );
+            } else if let Err(error) = orchestrator.fresh_agent_session(&agent_id) {
+                orchestrator.emit_error(Some(agent_id), error);
+            }
+        }
         ClientMsg::Delegate {
             from,
             name,

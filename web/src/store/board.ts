@@ -536,6 +536,7 @@ type BoardState = {
   requestDiff: (agentId: string) => void;
   spawn: (name: string, command: string, workspaceId?: string, permission?: string, accountId?: string, initialInput?: string) => void;
   resumeAgent: (agentId: string) => void;
+  freshAgentSession: (agentId: string) => void;
   createAccount: (cli: string, label: string, env?: string) => void;
   deleteAccount: (accountId: string) => void;
   memoryRead: (nodeId: string) => void;
@@ -1627,6 +1628,10 @@ export const useBoard = create<BoardState>((set, get) => ({
   resumeAgent: (agentId) => {
     if (!client) { get().notify("daemon offline — can't resume this conversation"); return; }
     client.resumeAgent(agentId);
+  },
+  freshAgentSession: (agentId) => {
+    if (!client) { get().notify("daemon offline — can't start a fresh conversation"); return; }
+    client.freshAgentSession(agentId);
   },
 
   createAccount: (cli, label, env) => client?.createAccount(cli, label, env),
