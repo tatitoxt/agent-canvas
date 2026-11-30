@@ -160,6 +160,23 @@ test("Files and Code editor keep independent workspace listings and Files recove
   await page.goto(`http://127.0.0.1:${port}/?token=${token}`);
   await expect(page.locator(".react-flow")).toBeVisible({ timeout: 15_000 });
 
+  // Failed CI attempts can leave shared-daemon workspaces behind before the
+  // normal end-of-test cleanup runs. Clear named fixtures first so retries
+  // never reopen a previous attempt's repository after page.reload().
+  const clearFileWorkspaceFixtures = async () => {
+    for (const name of ["Files Beta", "Files Alpha"]) {
+      const matches = page.locator(".react-flow__node-workspace").filter({ hasText: name });
+      while (await matches.count()) {
+        const workspace = matches.first();
+        await workspace.evaluate((node) => node.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 300, clientY: 300, button: 2 })));
+        await page.getByRole("button", { name: "delete workspace" }).click();
+        await page.getByRole("button", { name: "confirm delete?" }).click();
+        await expect(workspace).toHaveCount(0);
+      }
+    }
+  };
+  await clearFileWorkspaceFixtures();
+
   const workspacePanelButton = page.locator("button[title='Workspaces']");
   const addWorkspace = async (name: string, repo: string) => {
     await workspacePanelButton.click();
@@ -238,6 +255,10 @@ test("Files and Code editor keep independent workspace listings and Files recove
   await page.reload();
   await expect(page.locator(".react-flow")).toBeVisible({ timeout: 15_000 });
   const recoveredExplorer = page.locator('.react-flow__node-panel [data-panel="explorer"]').first();
+  // Workspace rows can outlive a failed prior attempt in the shared daemon;
+  // explicitly reopen this attempt's repository before looking for its draft.
+  await recoveredExplorer.locator("select").selectOption(repoA);
+  await expect(recoveredExplorer.locator("select")).toHaveValue(repoA);
   await expect(recoveredExplorer.getByRole("button", { name: "second-a.ts" })).toBeVisible({ timeout: 8_000 });
   await recoveredExplorer.getByRole("button", { name: "second-a.ts" }).click();
   await recoveredExplorer.getByRole("button", { name: "Edit second-a.ts" }).click();
@@ -258,6 +279,7 @@ test("Files and Code editor keep independent workspace listings and Files recove
   await recoveredExplorer.getByRole("button", { name: "Save merged draft" }).click();
   await expect(recoveredExplorer.getByLabel("Contents of second-a.ts")).toContainText("export const recovered = true;");
   await expect(recoveredExplorer.getByLabel("Contents of second-a.ts")).toContainText("export const external = 1;");
+  await expect(recoveredExplorer.getByRole("button", { name: "Edit second-a.ts" })).toBeVisible();
   await recoveredExplorer.getByRole("button", { name: "only-a.txt" }).click();
   await expect(recoveredExplorer.getByRole("tab", { name: "only-a.txt" })).toBeVisible();
   const explorerAfterRecovery = recoveredExplorer;
