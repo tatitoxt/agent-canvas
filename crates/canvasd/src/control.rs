@@ -29,7 +29,7 @@ use serde::Deserialize;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Mutex;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 const WS_CONTROL_BURST_MESSAGES: f64 = 120.0;
 const WS_CONTROL_MESSAGES_PER_SECOND: f64 = 10.0;
@@ -625,7 +625,17 @@ async fn handle_socket(
                             code: close_code::POLICY,
                             reason: "control input rate exceeded".into(),
                         };
-                        let _ = sender.send(Message::Close(Some(close))).await;
+                        if sender.send(Message::Close(Some(close))).await.is_ok() {
+                            let _ = tokio::time::timeout(Duration::from_millis(300), async {
+                                while let Some(message) = receiver.next().await {
+                                    match message {
+                                        Ok(Message::Close(_)) | Err(_) => break,
+                                        Ok(_) => continue,
+                                    }
+                                }
+                            })
+                            .await;
+                        }
                         break;
                     }
                     handle_client_msg(&text, &state, &identity);
@@ -636,7 +646,17 @@ async fn handle_socket(
                             code: close_code::POLICY,
                             reason: "terminal input rate exceeded".into(),
                         };
-                        let _ = sender.send(Message::Close(Some(close))).await;
+                        if sender.send(Message::Close(Some(close))).await.is_ok() {
+                            let _ = tokio::time::timeout(Duration::from_millis(300), async {
+                                while let Some(message) = receiver.next().await {
+                                    match message {
+                                        Ok(Message::Close(_)) | Err(_) => break,
+                                        Ok(_) => continue,
+                                    }
+                                }
+                            })
+                            .await;
+                        }
                         break;
                     }
                     // [id_len][agent_id][payload] — client typing into a PTY.
