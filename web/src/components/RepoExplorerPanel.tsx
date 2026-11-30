@@ -5,6 +5,33 @@ import { languageForPath } from "./codeLanguage";
 
 const CodeEditorSurface = lazy(() => import("./CodeEditorSurface"));
 
+type LocalCodeDraft = { version: 1; draft: string; baseText: string };
+const localDraftKey = (dir: string, path: string) => `cv-code-draft:${JSON.stringify([dir, path])}`;
+function readLocalDraft(dir: string, path: string): LocalCodeDraft | null {
+  try {
+    const value = localStorage.getItem(localDraftKey(dir, path));
+    if (!value) return null;
+    const parsed: unknown = JSON.parse(value);
+    if (!parsed || typeof parsed !== "object") return null;
+    const candidate = parsed as Partial<LocalCodeDraft>;
+    return candidate.version === 1 && typeof candidate.draft === "string" && typeof candidate.baseText === "string"
+      ? candidate as LocalCodeDraft
+      : null;
+  } catch {
+    return null;
+  }
+}
+function writeLocalDraft(dir: string, path: string, draft: string, baseText: string) {
+  try {
+    localStorage.setItem(localDraftKey(dir, path), JSON.stringify({ version: 1, draft, baseText } satisfies LocalCodeDraft));
+  } catch {
+    // Editing remains available if browser storage is unavailable or full.
+  }
+}
+function clearLocalDraft(dir: string, path: string) {
+  try { localStorage.removeItem(localDraftKey(dir, path)); } catch { /* storage may be unavailable */ }
+}
+
 /** Code editor with a workspace file tree and independent open-file tabs. */
 export function RepoExplorerPanel() {
   const workspaces = useBoard((s) => s.workspaces);
@@ -27,6 +54,7 @@ export function RepoExplorerPanel() {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
   const [baseText, setBaseText] = useState("");
+  const [recoveredDraft, setRecoveredDraft] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState("");
   const [navigationNotice, setNavigationNotice] = useState("");
@@ -63,6 +91,8 @@ export function RepoExplorerPanel() {
       setEditing(false);
       setSaveError("");
       setBaseText(file.text);
+      clearLocalDraft(dir, file.path);
+      setRecoveredDraft(false);
       const pending = pendingNavigation;
       setPendingNavigation(null);
       if (pending?.kind === "select") selectFile(pending.path);
@@ -79,10 +109,24 @@ export function RepoExplorerPanel() {
     }
   }, [notice, saving]);
 
+  useEffect(() => {
+    if (!editing || !file) return;
+    if (draft === baseText) clearLocalDraft(dir, file.path);
+  }, [editing, draft, baseText, dir, file]);
+
   const beginEdit = () => {
     if (!file) return;
-    setDraft(file.text);
-    setBaseText(file.text);
+    const saved = readLocalDraft(dir, file.path);
+    if (saved && saved.draft !== file.text) {
+      setDraft(saved.draft);
+      setBaseText(saved.baseText);
+      setRecoveredDraft(true);
+    } else {
+      setDraft(file.text);
+      setBaseText(file.text);
+      setRecoveredDraft(false);
+      if (saved) clearLocalDraft(dir, file.path);
+    }
     setSaveError("");
     setNavigationNotice("");
     setEditing(true);
@@ -116,7 +160,9 @@ export function RepoExplorerPanel() {
   const discardAndContinue = () => {
     const pending = pendingNavigation;
     if (!pending) return;
+    if (file) clearLocalDraft(dir, file.path);
     setDraft(file?.text ?? draft);
+    setRecoveredDraft(false);
     setPendingNavigation(null);
     continueWithoutSaving(pending);
   };
@@ -293,13 +339,13 @@ export function RepoExplorerPanel() {
                 ) : (
                   <>
                     <span role="status" style={{ color: saveError ? "var(--cv-blocked)" : saving ? "var(--cv-waiting)" : "var(--cv-ink-faint)", fontSize: "var(--cv-text-xxs)" }}>
-                      {saveError ? (saveError.includes("changed on disk") ? "CONFLICT" : "ERROR") : saving ? "SAVING" : draft === baseText ? "SAVED" : "UNSAVED"}
+                      {saveError ? (saveError.includes("changed on disk") ? "CONFLICT" : "ERROR") : saving ? "SAVING" : recoveredDraft && draft !== baseText ? "RECOVERED" : draft === baseText ? "SAVED" : "UNSAVED"}
                     </span>
                     {navigationNotice && <span role="status" style={{ color: "var(--cv-waiting)", fontSize: "var(--cv-text-xxs)", maxWidth: 180, whiteSpace: "normal" }}>{navigationNotice}</span>}
                     {saveError && <span style={{ color: "var(--cv-blocked)", fontSize: "var(--cv-text-xxs)", maxWidth: 180, whiteSpace: "normal" }}>{saveError.includes("changed on disk") ? "This file changed on disk. Reload it before saving your draft." : saveError}</span>}
-                    {saveError && <button className="nodrag" onClick={() => { setEditing(false); setSaveError(""); repoRead(dir, file.path); }} style={editorButton}>Reload</button>}
+                    {saveError && <button className="nodrag" onClick={() => { clearLocalDraft(dir, file.path); setRecoveredDraft(false); setEditing(false); setSaveError(""); repoRead(dir, file.path); }} style={editorButton}>Reload</button>}
                     <button className="nodrag" onClick={save} disabled={saving || draft === baseText || !!saveError} style={editorButton}>Save</button>
-                    <button className="nodrag" onClick={() => { setDraft(file.text); setEditing(false); setSaveError(""); }} style={editorButton}>Cancel</button>
+                    <button className="nodrag" onClick={() => { clearLocalDraft(dir, file.path); setDraft(file.text); setRecoveredDraft(false); setEditing(false); setSaveError(""); }} style={editorButton}>Cancel</button>
                   </>
                 )}
               </div>
@@ -310,7 +356,10 @@ export function RepoExplorerPanel() {
                   path={file.path}
                   language={languageForPath(file.path)}
                   value={draft}
-                  onChange={setDraft}
+                  onChange={(value) => {
+                    setDraft(value);
+                    if (file) writeLocalDraft(dir, file.path, value, baseText);
+                  }}
                   onSave={save}
                 />
               </Suspense>
