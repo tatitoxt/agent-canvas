@@ -360,7 +360,7 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
         style={{
           display: "flex",
           alignItems: "center",
-          gap: tightHeader ? 7 : 8,
+          gap: tightHeader ? 4 : 5,
           minWidth: 0,
           padding: tightHeader ? "8px 10px 7px" : "9px 12px 8px",
           flex: "none",
@@ -384,7 +384,7 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
         </span>
         <div
           data-testid="agent-card-identity"
-          style={{ display: "flex", alignItems: "baseline", gap: 6, flex: "0 1 auto", minWidth: 0 }}
+          style={{ display: "flex", alignItems: "baseline", gap: 3, flex: "0 1 auto", minWidth: 0 }}
         >
           <div
             data-testid="agent-card-title"
@@ -416,6 +416,13 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
             </span>
           )}
           <span
+            data-testid="agent-card-model"
+            style={{ display: "inline-flex", alignItems: "center", flex: "0 1 auto", minWidth: 0, maxWidth: tightHeader ? 72 : 112, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)" }}
+            title="Model"
+          >
+            <FooterModel agentId={data.id} />
+          </span>
+          <span
             data-testid="agent-card-cli"
             style={{
               display: "inline-flex",
@@ -440,7 +447,7 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
             <span data-testid="agent-card-cli-label" style={{ overflow: "hidden", textOverflow: "ellipsis", minWidth: 0 }}>{meta.label}</span>
           </span>
         </div>
-        <CardChrome style={{ flex: "none", gap: tightHeader ? 1 : 4 }}>
+        <CardChrome style={{ flex: "none", gap: tightHeader ? 1 : 4, marginLeft: "auto" }}>
           <CardChromeButton
             icon="terminal"
             title="Open terminal"
@@ -737,10 +744,9 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
             ⇄ handoff
           </button>
         )}
-        <span style={{ marginLeft: "auto", fontFamily: "var(--cv-font-mono)" }}>
+        <span style={{ marginLeft: "auto", fontFamily: "var(--cv-font-mono)", display: "inline-flex", alignItems: "center", gap: 4 }}>
           <FooterElapsed agentId={data.id} />
           <FooterSize agentId={data.id} />
-          <FooterModel agentId={data.id} />
         </span>
       </div>
       </div>
