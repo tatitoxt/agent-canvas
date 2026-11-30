@@ -34,6 +34,8 @@ pub struct Agent {
     writer_tx: std::sync::mpsc::Sender<Vec<u8>>,
     master: Mutex<Box<dyn portable_pty::MasterPty + Send>>,
     child: Mutex<Box<dyn Child + Send + Sync>>,
+    #[cfg(unix)]
+    process_group_leader: Option<u32>,
     /// Last PTY activity + rolling tail for status derivation. Shared with
     /// the reader thread via Arc so output updates land on the live agent.
     pub last_output_at: Arc<Mutex<std::time::Instant>>,
@@ -123,7 +125,27 @@ impl Agent {
     }
 
     pub fn kill(&self) {
+        #[cfg(windows)]
+        if let Some(pid) = self.child.lock().unwrap().process_id() {
+            if let Err(error) = kill_windows_process_tree(pid) {
+                tracing::warn!(pid, %error, "failed to terminate agent process tree");
+            }
+        }
+
         let _ = self.child.lock().unwrap().kill();
+
+        #[cfg(unix)]
+        if let Some(pgid) = self.process_group_leader {
+            // portable-pty starts each PTY in its own session/process group.
+            // Kill the group so commands launched by the CLI do not outlive it.
+            let result = unsafe { libc::kill(-(pgid as libc::pid_t), libc::SIGKILL) };
+            if result != 0 {
+                let error = std::io::Error::last_os_error();
+                if error.raw_os_error() != Some(libc::ESRCH) {
+                    tracing::warn!(pgid, %error, "failed to terminate agent process group");
+                }
+            }
+        }
     }
 
     /// SIGSTOP/SIGCONT the PTY child — Symvibe's "pause all": output
@@ -166,6 +188,25 @@ impl Agent {
     pub fn is_alive(&self) -> bool {
         matches!(self.child.lock().unwrap().try_wait(), Ok(None))
     }
+}
+
+#[cfg(windows)]
+fn kill_windows_process_tree(pid: u32) -> Result<()> {
+    let system_root = std::env::var_os("SystemRoot")
+        .context("SystemRoot is unavailable; cannot locate taskkill.exe")?;
+    let taskkill = PathBuf::from(system_root)
+        .join("System32")
+        .join("taskkill.exe");
+    let output = std::process::Command::new(taskkill)
+        .args(["/PID", &pid.to_string(), "/T", "/F"])
+        .output()
+        .context("failed to start taskkill.exe")?;
+    anyhow::ensure!(
+        output.status.success(),
+        "taskkill.exe failed: {}",
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    Ok(())
 }
 
 /// Automation run policy attached to a spawned agent (Deska-style
@@ -565,6 +606,8 @@ impl AgentManager {
 
         let child = pair.slave.spawn_command(cmd)?;
         drop(pair.slave);
+        #[cfg(unix)]
+        let process_group_leader = pair.master.process_group_leader().map(|pid| pid as u32);
 
         let mut reader = pair.master.try_clone_reader()?;
         let writer = pair.master.take_writer()?;
@@ -637,6 +680,8 @@ impl AgentManager {
             writer_tx,
             master: Mutex::new(pair.master),
             child: Mutex::new(child),
+            #[cfg(unix)]
+            process_group_leader,
             last_output_at,
             tail,
         };
@@ -1278,6 +1323,134 @@ mod tests {
             .spawn("Terminal", "cat", ".", repo, "full", out_tx, exit_tx, &[])
             .unwrap();
         (id, out_rx, exit_rx)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn kill_terminates_descendants_in_the_pty_process_group() {
+        use std::time::{Duration, Instant};
+
+        let repo = git_temp_root();
+        assert!(git(&["init"], &repo).status.success());
+        let pid_file = repo.join("descendant.pid");
+        let command = format!(
+            "sh -c 'trap \"\" HUP; sleep 60 & echo $! > \"{}\"; wait'",
+            pid_file.display()
+        );
+        let mgr = AgentManager::new();
+        let (out_tx, out_rx) = mpsc::unbounded_channel();
+        let (exit_tx, exit_rx) = mpsc::unbounded_channel();
+        let id = mgr
+            .spawn(
+                "Kill-tree",
+                &command,
+                ".",
+                &repo,
+                "full",
+                out_tx,
+                exit_tx,
+                &[],
+            )
+            .unwrap();
+        let _keep_receivers_alive = (out_rx, exit_rx);
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !pid_file.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        let child_pid: i32 = std::fs::read_to_string(&pid_file)
+            .expect("agent should write descendant PID")
+            .trim()
+            .parse()
+            .unwrap();
+
+        mgr.kill(&id).unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let status = std::process::Command::new("ps")
+                .args(["-o", "stat=", "-p", &child_pid.to_string()])
+                .output()
+                .unwrap();
+            let state = String::from_utf8_lossy(&status.stdout).trim().to_string();
+            if state.is_empty() || state.starts_with('Z') {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "descendant {child_pid} still alive: {state}"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        std::fs::remove_dir_all(&repo).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn kill_terminates_descendants_on_windows() {
+        use std::time::{Duration, Instant};
+
+        let repo = git_temp_root();
+        assert!(git(&["init"], &repo).status.success());
+        let pid_file = repo.join("descendant.pid");
+        let script = repo.join("spawn-child.ps1");
+        std::fs::write(
+            &script,
+            "$child = Start-Process -FilePath $env:ComSpec -ArgumentList '/c','ping -t 127.0.0.1 > nul' -PassThru; Set-Content -Path $env:CANVAS_TEST_CHILD_PID -Value $child.Id; while ($true) { Start-Sleep -Seconds 1 }",
+        )
+        .unwrap();
+        let command = format!(
+            "powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"{}\"",
+            script.display()
+        );
+        let mgr = AgentManager::new();
+        let (out_tx, out_rx) = mpsc::unbounded_channel();
+        let (exit_tx, exit_rx) = mpsc::unbounded_channel();
+        let id = mgr
+            .spawn_with_id(
+                "windows-kill-tree-test",
+                "Kill-tree",
+                &command,
+                ".",
+                &repo,
+                "full",
+                out_tx,
+                exit_tx,
+                &[(
+                    "CANVAS_TEST_CHILD_PID".into(),
+                    pid_file.to_string_lossy().into_owned(),
+                )],
+            )
+            .unwrap();
+        let _keep_receivers_alive = (out_rx, exit_rx);
+
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !pid_file.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let child_pid = std::fs::read_to_string(&pid_file)
+            .expect("agent should write descendant PID")
+            .trim()
+            .to_string();
+        mgr.kill(&id).unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let output = std::process::Command::new("tasklist.exe")
+                .args(["/FI", &format!("PID eq {child_pid}"), "/FO", "CSV", "/NH"])
+                .output()
+                .unwrap();
+            let listing = String::from_utf8_lossy(&output.stdout);
+            if !listing.contains(&format!("\"{child_pid}\"")) {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "descendant {child_pid} still running"
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        std::fs::remove_dir_all(&repo).unwrap();
     }
 
     #[cfg(unix)]
