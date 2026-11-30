@@ -533,12 +533,7 @@ fn write_repo_file(root: &PathBuf, path: &str, text: &str, base_text: &str) -> R
 }
 
 fn expand_home_path(path: &str) -> PathBuf {
-    if path == "~" || path.starts_with("~/") {
-        if let Ok(home) = std::env::var("HOME") {
-            return PathBuf::from(home).join(path.strip_prefix("~/").unwrap_or(""));
-        }
-    }
-    PathBuf::from(path)
+    canvasd::paths::expand_tilde(path)
 }
 
 #[cfg(not(windows))]
@@ -954,7 +949,7 @@ mod repo_explorer_tests {
 
     #[test]
     fn expands_home_workspace_paths_and_keeps_relative_paths_relative() {
-        let home = std::env::var("HOME").unwrap();
+        let home = canvasd::paths::home_dir().expect("user home directory");
         assert_eq!(
             expand_home_path("~/projects/demo"),
             PathBuf::from(home).join("projects/demo")
@@ -962,6 +957,16 @@ mod repo_explorer_tests {
         assert_eq!(
             expand_home_path("relative/worktree"),
             PathBuf::from("relative/worktree")
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn expands_backslash_home_workspace_paths_on_windows() {
+        let home = canvasd::paths::home_dir().expect("user profile directory");
+        assert_eq!(
+            expand_home_path("~\\projects\\demo"),
+            home.join("projects").join("demo")
         );
     }
 
