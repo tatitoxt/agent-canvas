@@ -7,6 +7,7 @@ import { join, resolve } from "node:path";
 import { execSync } from "node:child_process";
 
 const STATE = resolve(import.meta.dirname, ".e2e-stack.json");
+let stackProcess;
 
 export async function startStack() {
   const repo = mkdtempSync(join(tmpdir(), "canvas-e2e-repo-"));
@@ -46,6 +47,7 @@ export async function startStack() {
     },
     stdio: ["ignore", "pipe", "inherit"],
   });
+  stackProcess = proc;
   const token = await new Promise((res, rej) => {
     let buf = "";
     const timer = setTimeout(() => rej(new Error(`canvasd never printed its token; got: ${buf}`)), 20_000);
@@ -65,10 +67,48 @@ export async function startStack() {
 export async function stopStack() {
   try {
     const { pid, repo, vault, home } = JSON.parse(readFileSync(STATE, "utf8"));
-    try { process.kill(pid, "SIGTERM"); } catch { /* already gone */ }
+    const proc = stackProcess;
+    if (proc && proc.exitCode === null) {
+      const exited = new Promise((resolveExit) => proc.once("exit", resolveExit));
+      if (!proc.killed) proc.kill("SIGTERM");
+      let timer;
+      try {
+        await Promise.race([
+          exited,
+          new Promise((_, reject) => {
+            timer = setTimeout(
+              () => reject(new Error(`canvasd process ${pid} did not stop after SIGTERM`)),
+              5_000,
+            );
+          }),
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
+    } else {
+      try { process.kill(pid, "SIGTERM"); } catch { /* process already exited */ }
+      const deadline = Date.now() + 5_000;
+      while (Date.now() < deadline) {
+        try {
+          process.kill(pid, 0);
+          await new Promise((resolveWait) => setTimeout(resolveWait, 50));
+        } catch {
+          break;
+        }
+      }
+      try {
+        process.kill(pid, 0);
+        throw new Error(`canvasd process ${pid} did not stop after SIGTERM`);
+      } catch (error) {
+        if (error?.message?.includes("did not stop")) throw error;
+      }
+    }
     for (const path of [repo, vault, home]) if (path) rmSync(path, { recursive: true, force: true });
     rmSync(STATE, { force: true });
-  } catch { /* no state file */ }
+    stackProcess = undefined;
+  } catch (error) {
+    if (existsSync(STATE)) throw error;
+  }
 }
 
 export function stackInfo() {
