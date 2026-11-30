@@ -862,7 +862,7 @@ fn repo_write(
 #[cfg(test)]
 mod repo_explorer_tests {
     use super::{
-        expand_home_path, existing_default_vault, read_repo_file, repo_tree_entries,
+        existing_default_vault, expand_home_path, read_repo_file, repo_tree_entries,
         resolve_registered_repo_dir, uri_component, write_repo_file,
     };
     use std::path::{Path, PathBuf};
@@ -983,7 +983,10 @@ mod repo_explorer_tests {
             Some(redirected_documents.clone())
         );
         std::fs::remove_dir_all(root.join("OneDrive")).unwrap();
-        assert_eq!(existing_default_vault(&home, Some(&redirected_documents)), Some(home));
+        assert_eq!(
+            existing_default_vault(&home, Some(&redirected_documents)),
+            Some(home)
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 
