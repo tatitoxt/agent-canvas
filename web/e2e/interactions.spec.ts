@@ -80,9 +80,13 @@ test("pin to the screen docks a panel at the right edge, visible and persisted",
   //    boot viewport the dock math targets screen x = innerWidth - w - 20,
   //    y = 20 — allow slack for zoom drift, but it must sit in the
   //    top-right quadrant hugging the edge.
+  const vw = await page.evaluate(() => window.innerWidth);
+  await expect.poll(async () => {
+    const box = await panel.boundingBox();
+    return box && box.x + box.width > vw - 120 && box.y < 160;
+  }, { timeout: 5_000 }).toBe(true);
   const box = await panel.boundingBox();
   expect(box).not.toBeNull();
-  const vw = await page.evaluate(() => window.innerWidth);
   expect(box!.x + box!.width).toBeGreaterThan(vw - 120);
   expect(box!.y).toBeLessThan(160);
   await expect(panel).toBeVisible();

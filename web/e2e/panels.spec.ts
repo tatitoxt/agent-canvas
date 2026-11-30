@@ -1550,17 +1550,23 @@ test("panel chrome minimizes, restores, and closes with accessible controls", as
   // keyboard flow operates the now-visible controls.
   await panel.click({ position: { x: 60, y: 14 } });
   const minimize = panel.getByRole("button", { name: "Minimize panel" });
+  await expect(minimize).toBeVisible();
   await minimize.focus();
-  await page.keyboard.press("Enter");
+  await expect(minimize).toBeFocused();
+  await minimize.press("Enter");
   await expect(panel.locator(".nodrag.nowheel")).toBeHidden();
+  await panel.hover({ position: { x: 60, y: 14 } });
   const expand = panel.getByRole("button", { name: "Expand panel" });
+  await expect(expand).toBeVisible();
   await expand.focus();
-  await page.keyboard.press("Enter");
+  await expect(expand).toBeFocused();
+  await expand.press("Enter");
   await expect(panel.locator(".nodrag.nowheel")).toBeVisible();
   const original = await panel.boundingBox();
   const maximize = panel.getByRole("button", { name: "Maximize panel" });
   await maximize.focus();
-  await page.keyboard.press("Enter");
+  await expect(maximize).toBeFocused();
+  await maximize.press("Enter");
   await expect(panel.getByRole("button", { name: "Restore panel size" })).toBeVisible();
   await expect.poll(async () => {
     const rect = await panel.boundingBox();
@@ -1568,7 +1574,8 @@ test("panel chrome minimizes, restores, and closes with accessible controls", as
   }).toBeGreaterThan(original!.width * original!.height * 2);
   const restore = panel.getByRole("button", { name: "Restore panel size" });
   await restore.focus();
-  await page.keyboard.press("Enter");
+  await expect(restore).toBeFocused();
+  await restore.press("Enter");
   await expect(panel.getByRole("button", { name: "Maximize panel" })).toBeVisible();
   await expect.poll(async () => {
     const rect = await panel.boundingBox();
