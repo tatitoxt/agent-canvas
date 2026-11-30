@@ -402,7 +402,7 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
         </div>
         <div
           data-testid="agent-card-meta"
-          style={{ display: "flex", alignItems: "center", gap: tightHeader ? 6 : 7, flex: "1 0 auto", minWidth: 0, overflow: "hidden" }}
+          style={{ display: "inline-flex", alignItems: "center", gap: tightHeader ? 4 : 5, flex: "0 1 auto", minWidth: 0, overflow: "hidden" }}
         >
           <span
             data-testid="agent-card-status"
@@ -421,8 +421,7 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
             style={{
               display: "inline-flex",
               alignItems: "center",
-              gap: 4,
-              marginLeft: "auto",
+              gap: 3,
               minWidth: 0,
               flex: "0 1 auto",
               overflow: "hidden",

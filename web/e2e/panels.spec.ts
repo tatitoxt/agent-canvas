@@ -25,9 +25,15 @@ test("offline demo mounts without a React update loop", async ({ page }) => {
   await expect(card.getByTestId("agent-steering-input")).toHaveCount(0);
   const identity = await card.getByTestId("agent-card-identity").boundingBox();
   const meta = await card.getByTestId("agent-card-meta").boundingBox();
+  const status = await card.getByTestId("agent-card-status").boundingBox();
+  const cli = await card.getByTestId("agent-card-cli").boundingBox();
   // Single-line header: title, role, status and cli share one row — meta must
   // sit on the SAME line as identity, not below it.
   expect(Math.abs(meta!.y - identity!.y)).toBeLessThan(6);
+  // Keep role, state, and provider as one compact left-aligned capsule. The
+  // badge must not be pushed to the far edge by a flex spacer.
+  expect(status!.x).toBeGreaterThanOrEqual(identity!.x + identity!.width - 1);
+  expect(cli!.x - (status!.x + status!.width)).toBeLessThan(20);
   const cards = await page.locator(".react-flow__node-agent").evaluateAll((nodes) =>
     nodes.map((node) => {
       const r = node.getBoundingClientRect();
