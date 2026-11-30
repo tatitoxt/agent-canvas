@@ -5,7 +5,6 @@
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader};
-use std::net::TcpListener;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 use tokio_tungstenite::tungstenite::Message;
@@ -25,11 +24,6 @@ struct Daemon {
 impl Daemon {
     /// Boot canvasd on an ephemeral port inside a fresh git repo.
     fn start() -> Self {
-        let port = TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
         static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let repo = std::env::temp_dir().join(format!(
             "canvasd-e2e-{}-{}",
@@ -82,7 +76,7 @@ impl Daemon {
         );
 
         let mut child = Command::new(env!("CARGO_BIN_EXE_canvasd"))
-            .env("CANVASD_PORT", port.to_string())
+            .env("CANVASD_PORT", "0")
             .env("CANVAS_REPO", &repo)
             .env("HOME", &home)
             // Keep user-config resolution inside the temp home too: on a
@@ -96,15 +90,25 @@ impl Daemon {
         let stdout = child.stdout.take().unwrap();
         let mut lines = BufReader::new(stdout).lines();
         let mut token = String::new();
-        // Token is printed on stdout at startup: `CANVASD_TOKEN=<hex>`.
+        let mut port = 0;
+        // Startup prints the actual bound port and session token. Port 0
+        // delegates race-free ephemeral selection to the daemon's listener.
         for _ in 0..50 {
             let line = lines.next().unwrap().unwrap();
             if let Some(t) = line.strip_prefix("CANVASD_TOKEN=") {
                 token = t.trim().to_string();
+            } else if let Some(p) = line.strip_prefix("CANVASD_PORT=") {
+                port = p
+                    .trim()
+                    .parse()
+                    .expect("canvasd printed a valid bound port");
+            }
+            if !token.is_empty() && port != 0 {
                 break;
             }
         }
         assert!(!token.is_empty(), "canvasd never printed its session token");
+        assert_ne!(port, 0, "canvasd never printed its bound port");
         Self {
             child,
             port,

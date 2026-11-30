@@ -3121,13 +3121,22 @@ async fn main() -> Result<()> {
     }
     let app = app.with_state(state.clone());
 
-    let port: u16 = std::env::var("CANVASD_PORT")
+    let requested_port: u16 = std::env::var("CANVASD_PORT")
         .ok()
         .and_then(|p| p.parse().ok())
         .unwrap_or(4242);
+    let host: std::net::IpAddr = std::env::var("CANVASD_HOST")
+        .ok()
+        .and_then(|h| h.parse().ok())
+        .unwrap_or(std::net::IpAddr::from([127, 0, 0, 1]));
+    let requested_addr = SocketAddr::from((host, requested_port));
+    let listener = tokio::net::TcpListener::bind(requested_addr).await?;
+    let addr = listener.local_addr()?;
     // Agents orchestrate the board themselves via canvasctl — the daemon
     // hands each PTY the address and token it needs to call home.
-    state.agents.set_env("CANVAS_PORT", &port.to_string());
+    state
+        .agents
+        .set_env("CANVAS_PORT", &addr.port().to_string());
     state.agents.set_env("CANVAS_TOKEN", &token);
     // Status ticker: re-derive every agent's status each second and emit a
     // Status event only when it changed (CLI-agnostic until real hooks land).
@@ -3337,13 +3346,8 @@ async fn main() -> Result<()> {
         });
     }
 
-    let host: std::net::IpAddr = std::env::var("CANVASD_HOST")
-        .ok()
-        .and_then(|h| h.parse().ok())
-        .unwrap_or(std::net::IpAddr::from([127, 0, 0, 1]));
-    let addr = SocketAddr::from((host, port));
-    let listener = tokio::net::TcpListener::bind(addr).await?;
     info!(%addr, "canvasd listening");
+    println!("CANVASD_PORT={}", addr.port());
     println!("CANVASD_TOKEN={token}");
 
     axum::serve(listener, app).await?;

@@ -29,7 +29,6 @@ export async function startStack() {
   const arFile = join(arDir, "allowed-roots");
   writeFileSync(arFile, vault + "\n");
 
-  const port = 4300 + Math.floor(Math.random() * 400);
   const bin = resolve(import.meta.dirname, "../../target/debug/canvasd");
   if (!existsSync(bin)) throw new Error("canvasd binary missing — run `cargo build -p canvasd` first");
   const dist = resolve(import.meta.dirname, "../dist");
@@ -41,20 +40,30 @@ export async function startStack() {
       HOME: home,
       XDG_CONFIG_HOME: join(home, ".config"),
       CANVAS_REPO: repo,
-      CANVASD_PORT: String(port),
+      // Let the daemon bind an OS-assigned ephemeral port. It prints the
+      // actual port after binding, avoiding a probe-then-bind race.
+      CANVASD_PORT: "0",
       CANVASD_HOST: "127.0.0.1",
       CANVASD_WEB_DIR: dist,
     },
     stdio: ["ignore", "pipe", "inherit"],
   });
   stackProcess = proc;
-  const token = await new Promise((res, rej) => {
+  const { port, token } = await new Promise((res, rej) => {
     let buf = "";
+    let boundPort = 0;
+    let sessionToken = "";
     const timer = setTimeout(() => rej(new Error(`canvasd never printed its token; got: ${buf}`)), 20_000);
     proc.stdout.on("data", (d) => {
       buf += d.toString();
-      const m = buf.match(/CANVASD_TOKEN=([0-9a-f]+)/);
-      if (m) { clearTimeout(timer); res(m[1]); }
+      const portMatch = buf.match(/CANVASD_PORT=(\d+)/);
+      const tokenMatch = buf.match(/CANVASD_TOKEN=([0-9a-f]+)/);
+      if (portMatch) boundPort = Number(portMatch[1]);
+      if (tokenMatch) sessionToken = tokenMatch[1];
+      if (boundPort > 0 && sessionToken) {
+        clearTimeout(timer);
+        res({ port: boundPort, token: sessionToken });
+      }
     });
     proc.on("exit", () => { clearTimeout(timer); rej(new Error(`canvasd exited early; got: ${buf}`)); });
   });
