@@ -1572,6 +1572,7 @@ test("panel chrome minimizes, restores, and closes with accessible controls", as
   // Panel chrome reveals once the card is selected — click first, then the
   // keyboard flow operates the now-visible controls.
   await panel.click({ position: { x: 60, y: 14 } });
+  await expect(panel).toHaveClass(/selected/);
   const minimize = panel.getByRole("button", { name: "Minimize panel" });
   await expect(minimize).toBeVisible();
   await minimize.focus();
