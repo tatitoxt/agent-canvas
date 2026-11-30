@@ -982,7 +982,7 @@ test("Memory panel keeps the draft when the daemon rejects a save", async ({ pag
 });
 
 test("typed memory cards persist by repo scope independently from memory.md", async ({ page }) => {
-  const { repo } = await boot(page);
+  const { repo, vault } = await boot(page);
   rmSync(resolve(repo, ".canvas/memory.md"), { recursive: true, force: true });
   await page.locator("button[title^='Tools —']").click();
   const dock = page.getByRole("dialog", { name: "Tools panel" });
@@ -1014,6 +1014,10 @@ test("typed memory cards persist by repo scope independently from memory.md", as
   await expect(restored.getByRole("status")).toHaveText("saved");
   const updatedPin = page.locator(".react-flow__node-shape").filter({ hasText: "Gotchas · Updated release guard" });
   await expect(updatedPin.locator(".cv-memory-pin-body")).toHaveText("Updated in the memory panel; reflected live on the board.");
+  await updatedPin.getByRole("button", { name: "append this note to your Obsidian vault" }).click();
+  await expect.poll(() => {
+    try { return readFileSync(resolve(vault, "Canvas/Gotchas · Updated release guard.md"), "utf8"); } catch { return ""; }
+  }).toContain("Updated in the memory panel; reflected live on the board.");
 });
 
 test("typed memory Push waits for confirmation before sending bytes to a connected CLI", async ({ page }) => {
