@@ -69,14 +69,23 @@ test("Add Explorer to canvas mounts a live repository file browser", async ({ pa
   await expect(code.getByText("1", { exact: true })).toBeVisible();
   await explorerNode.getByRole("button", { name: "Edit README.md" }).click();
   const editor = explorerNode.getByRole("textbox", { name: "Edit contents of README.md" });
+  const modKey = process.platform === "darwin" ? "Meta" : "Control";
   await expect(explorerNode.getByRole("status", { name: "Line 1, column 1; Markdown" })).toBeVisible();
+  await editor.press(`${modKey}+f`);
+  await expect(explorerNode.locator(".cm-search")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(editor).toBeVisible();
   await editor.focus();
   await editor.press("Tab");
   await expect(explorerNode.getByRole("status", { name: "Line 1, column 3; Markdown" })).toBeVisible();
   await editor.press("Shift+Tab");
   await expect(explorerNode.getByRole("button", { name: "Cancel" })).toBeFocused();
   await editor.focus();
-  await editor.press("Control+Shift+s");
+  const [screenshot] = await Promise.all([
+    page.waitForEvent("download"),
+    editor.press("Control+Shift+s"),
+  ]);
+  expect(screenshot.suggestedFilename()).toMatch(/^canvas-.*\.png$/);
   await expect.poll(() => readFileSync(resolve(repo, "README.md"), "utf8")).toBe("# e2e scratch repo\n");
   await editor.focus();
   await editor.fill("# Edited in Canvas\n\nSaved to the repository.\n");
@@ -88,6 +97,9 @@ test("Add Explorer to canvas mounts a live repository file browser", async ({ pa
   // A dirty draft must never be retargeted to a newly selected file.
   await explorerNode.getByRole("button", { name: "Edit README.md" }).click();
   await editor.fill("# An unsaved draft that belongs only to README\n");
+  await editor.press("Escape");
+  await expect(editor).toBeVisible();
+  await expect(editor).toHaveText("# An unsaved draft that belongs only to README\n");
   await filter.fill("");
   const other = explorerNode.getByRole("button", { name: "OTHER.md" });
   await other.click();
@@ -111,10 +123,11 @@ test("Add Explorer to canvas mounts a live repository file browser", async ({ pa
   await explorerNode.getByRole("button", { name: "CRLF.txt" }).click();
   await explorerNode.getByRole("button", { name: "Edit CRLF.txt" }).click();
   const crlfEditor = explorerNode.getByRole("textbox", { name: "Edit contents of CRLF.txt" });
-  await crlfEditor.locator(".cm-line").nth(1).click({ position: { x: 1, y: 8 } });
+  await crlfEditor.locator(".cm-line").nth(1).click({ position: { x: 1, y: 8 }, modifiers: [modKey] });
+  await crlfEditor.press("Tab");
   await crlfEditor.press("Tab");
   await explorerNode.getByRole("button", { name: "Save" }).click();
-  await expect.poll(() => readFileSync(resolve(repo, "CRLF.txt"), "utf8")).toBe("alpha\r\n  beta\r\n");
+  await expect.poll(() => readFileSync(resolve(repo, "CRLF.txt"), "utf8")).toBe("    alpha\r\n    beta\r\n");
 
   // TypeScript syntax is parsed in the lazy-loaded editor chunk.
   await filter.fill("SYNTAX");

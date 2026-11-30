@@ -267,7 +267,6 @@ export function RepoExplorerPanel() {
                   value={draft}
                   onChange={setDraft}
                   onSave={save}
-                  onCancel={() => { setDraft(file.text); setEditing(false); setSaveError(""); }}
                 />
               </Suspense>
             ) : (

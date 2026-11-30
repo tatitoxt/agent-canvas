@@ -23,25 +23,21 @@ export default function CodeEditorSurface({
   value,
   onChange,
   onSave,
-  onCancel,
 }: {
   path: string;
   language: string;
   value: string;
   onChange: (value: string) => void;
   onSave: () => void;
-  onCancel: () => void;
 }) {
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
   const onChangeRef = useRef(onChange);
   const onSaveRef = useRef(onSave);
-  const onCancelRef = useRef(onCancel);
   const [cursor, setCursor] = useState({ line: 1, column: 1 });
 
   onChangeRef.current = onChange;
   onSaveRef.current = onSave;
-  onCancelRef.current = onCancel;
 
   useEffect(() => {
     let cancelled = false;
@@ -63,24 +59,14 @@ export default function CodeEditorSurface({
               // run; plain Ctrl/Cmd+S still reaches the save binding below.
               if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === "s") {
                 event.preventDefault();
-                event.stopPropagation();
                 return true;
               }
               return false;
             },
           })),
           Prec.highest(keymap.of([
-            { key: "Tab", run: (editor) => {
-              if (editor.state.selection.ranges.some((range) => !range.empty)) return indentMore(editor);
-              const range = editor.state.selection.main;
-              const line = editor.state.doc.lineAt(range.head);
-              const column = range.head - line.from;
-              const spaces = 2 - (column % 2);
-              editor.dispatch({ changes: { from: range.from, to: range.to, insert: " ".repeat(spaces) }, selection: { anchor: range.head + spaces }, userEvent: "input.indent" });
-              return true;
-            } },
+            { key: "Tab", run: (editor) => indentMore(editor) },
             { key: "Mod-s", run: () => { onSaveRef.current(); return true; } },
-            { key: "Escape", run: () => { onCancelRef.current(); return true; } },
           ])),
           EditorView.contentAttributes.of({
             role: "textbox",

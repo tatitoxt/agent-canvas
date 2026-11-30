@@ -448,6 +448,11 @@ function Board() {
   }, []);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const inCodeEditor = !!target?.closest?.(".cm-editor");
+      if (inCodeEditor && (e.metaKey || e.ctrlKey) && (
+        e.key.toLowerCase() === "f" || (e.shiftKey && e.key.toLowerCase() === "k")
+      )) return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setPalette((p) => !p);
