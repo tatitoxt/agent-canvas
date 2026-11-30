@@ -465,6 +465,19 @@ body,
 }
 .react-flow__node.dragging > * {
   opacity: 0.2 !important;
+  /* A short grab response makes the card feel picked up. Keep this on the
+     card surface, never the React Flow wrapper, so pointer tracking stays
+     direct and the node's position transform remains untouched. */
+  animation: cv-card-grab 180ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  transform-origin: center;
+  transform-box: border-box;
+  rotate: 0deg;
+}
+@keyframes cv-card-grab {
+  0% { rotate: 0deg; }
+  35% { rotate: -0.35deg; }
+  70% { rotate: 0.22deg; }
+  100% { rotate: 0deg; }
 }
 .edge-delegated .react-flow__edge-path {
   stroke-dasharray: 5 5;
@@ -649,6 +662,9 @@ button.cv-card-close:hover,
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .react-flow__node.dragging > * {
+    animation: none;
+  }
   .cv-group-frame,
   .cv-group-frame-out {
     animation: none;

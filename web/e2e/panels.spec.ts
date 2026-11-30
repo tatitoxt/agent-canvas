@@ -1668,10 +1668,23 @@ test("panel card drags to a new position", async ({ page }) => {
   await page.mouse.move(box.x + box.width / 2, box.y + 12);
   await page.mouse.down();
   await page.mouse.move(box.x + box.width / 2 + 140, box.y + 100, { steps: 12 });
+  await expect(node).toHaveClass(/dragging/);
+  const grabAnimation = await node.evaluate((el) => getComputedStyle(el.firstElementChild as Element).animationName);
+  expect(grabAnimation).toBe("cv-card-grab");
   await page.mouse.up();
+  await expect(node).not.toHaveClass(/dragging/);
   await page.waitForTimeout(600);
   const after = await node.boundingBox();
   expect(Math.abs(after!.x - before!.x)).toBeGreaterThan(40);
+
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.mouse.move(after!.x + after!.width / 2, after!.y + 12);
+  await page.mouse.down();
+  await page.mouse.move(after!.x + after!.width / 2 + 80, after!.y + 60, { steps: 6 });
+  await expect(node).toHaveClass(/dragging/);
+  const reducedMotionAnimation = await node.evaluate((el) => getComputedStyle(el.firstElementChild as Element).animationName);
+  expect(reducedMotionAnimation).toBe("none");
+  await page.mouse.up();
 });
 
 test("gather pulls loose cards into a group", async ({ page }) => {
