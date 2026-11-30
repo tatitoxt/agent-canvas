@@ -45,18 +45,28 @@ impl Daemon {
         std::fs::create_dir_all(&home).unwrap();
         let _ = std::fs::remove_dir_all(&repo);
         std::fs::create_dir_all(&repo).unwrap();
-        Command::new("git")
+        let git_init = Command::new("git")
             .args(["init", "-q"])
             .current_dir(&repo)
             .output()
-            .unwrap();
+            .expect("run git init");
+        assert!(
+            git_init.status.success(),
+            "git init failed: {}",
+            String::from_utf8_lossy(&git_init.stderr)
+        );
         std::fs::write(repo.join("seed.txt"), "seed").unwrap();
-        Command::new("git")
+        let git_add = Command::new("git")
             .args(["add", "."])
             .current_dir(&repo)
             .output()
-            .unwrap();
-        Command::new("git")
+            .expect("run git add");
+        assert!(
+            git_add.status.success(),
+            "git add failed: {}",
+            String::from_utf8_lossy(&git_add.stderr)
+        );
+        let git_commit = Command::new("git")
             .args(["commit", "-qm", "seed"])
             .current_dir(&repo)
             .env("GIT_AUTHOR_NAME", "e2e")
@@ -64,7 +74,12 @@ impl Daemon {
             .env("GIT_COMMITTER_NAME", "e2e")
             .env("GIT_COMMITTER_EMAIL", "e2e@canvas")
             .output()
-            .unwrap();
+            .expect("run git commit");
+        assert!(
+            git_commit.status.success(),
+            "git commit failed: {}",
+            String::from_utf8_lossy(&git_commit.stderr)
+        );
 
         let mut child = Command::new(env!("CARGO_BIN_EXE_canvasd"))
             .env("CANVASD_PORT", port.to_string())
@@ -107,6 +122,7 @@ impl Daemon {
 impl Drop for Daemon {
     fn drop(&mut self) {
         let _ = self.child.kill();
+        let _ = self.child.wait();
         let _ = std::fs::remove_dir_all(&self.repo);
         let _ = std::fs::remove_dir_all(&self.home);
     }
