@@ -10,6 +10,8 @@ test("Add Explorer to canvas mounts a live repository file browser", async ({ pa
   // files on purpose; reset them so a retry never inherits a poisoned tree.
   writeFileSync(resolve(repo, "README.md"), "# e2e scratch repo\n");
   writeFileSync(resolve(repo, "OTHER.md"), "# another file with different contents\n");
+  writeFileSync(resolve(repo, "CRLF.txt"), "alpha\r\nbeta\r\n");
+  writeFileSync(resolve(repo, "SYNTAX.ts"), `const answer: number = 42;\nconst veryLongVariableName = "${"x".repeat(400)}";\n`);
   await page.addInitScript((v) => localStorage.setItem("cv-vault-dir", v), vault);
   await page.goto(`http://127.0.0.1:${port}/?token=${token}`);
   await expect(page.locator(".react-flow")).toBeVisible({ timeout: 15_000 });
@@ -30,7 +32,10 @@ test("Add Explorer to canvas mounts a live repository file browser", async ({ pa
   const explorerNode = page.locator(".react-flow__node[data-id='panel-explorer']");
   await expect(explorerNode).toBeVisible();
   await expect(explorerNode.getByText("Choose a file to preview")).toBeVisible();
-  const initialSize = await explorerNode.boundingBox();
+  const initialNodeSize = await page.evaluate(() => {
+    const nodes = JSON.parse(localStorage.getItem("cv-panelnodes") ?? "{}");
+    return nodes.main?.["panel-explorer"] ?? { w: 480, h: 480 };
+  });
   await explorerNode.click({ position: { x: 32, y: 16 } });
   const resizeHandle = explorerNode.locator(".react-flow__resize-control.handle.bottom.right");
   await expect(resizeHandle).toBeVisible();
@@ -42,12 +47,12 @@ test("Add Explorer to canvas mounts a live repository file browser", async ({ pa
   await expect.poll(async () => page.evaluate(() => {
     const nodes = JSON.parse(localStorage.getItem("cv-panelnodes") ?? "{}");
     return nodes.main?.["panel-explorer"]?.w ?? 0;
-  })).toBeGreaterThan(initialSize!.width);
+  })).toBeGreaterThan(initialNodeSize.w);
   const persistedHeight = await page.evaluate(() => {
     const nodes = JSON.parse(localStorage.getItem("cv-panelnodes") ?? "{}");
     return nodes.main?.["panel-explorer"]?.h ?? 0;
   });
-  expect(persistedHeight).toBeGreaterThan(initialSize!.height);
+  expect(persistedHeight).toBeGreaterThan(initialNodeSize.h);
   await explorerNode.locator("select").selectOption(repo);
   const filter = explorerNode.getByRole("searchbox", { name: "Filter repository files" });
   await filter.fill("does-not-exist");
@@ -65,6 +70,12 @@ test("Add Explorer to canvas mounts a live repository file browser", async ({ pa
   await editor.focus();
   await editor.press("Tab");
   await expect(explorerNode.getByRole("status", { name: "Line 1, column 3; Markdown" })).toBeVisible();
+  await editor.press("Shift+Tab");
+  await expect(explorerNode.getByRole("button", { name: "Cancel" })).toBeFocused();
+  await editor.focus();
+  await editor.press("Control+Shift+s");
+  await expect.poll(() => readFileSync(resolve(repo, "README.md"), "utf8")).toBe("# e2e scratch repo\n");
+  await editor.focus();
   await editor.fill("# Edited in Canvas\n\nSaved to the repository.\n");
   await expect(explorerNode.getByRole("status", { name: "Line 4, column 1; Markdown" })).toBeVisible();
   await explorerNode.getByRole("button", { name: "Save" }).click();
@@ -90,4 +101,32 @@ test("Add Explorer to canvas mounts a live repository file browser", async ({ pa
   await expect(explorerNode.getByText("This file changed on disk. Reload it before saving your draft.")).toBeVisible();
   await explorerNode.getByRole("button", { name: "Reload" }).click();
   await expect(explorerNode.getByLabel("Contents of README.md")).toContainText("Edited outside Canvas");
+
+  // CodeMirror normalizes CRLF internally; edits still save at the right
+  // offset and preserve the file's original line-ending convention.
+  await filter.fill("CRLF");
+  await explorerNode.getByRole("button", { name: "CRLF.txt" }).click();
+  await explorerNode.getByRole("button", { name: "Edit CRLF.txt" }).click();
+  const crlfEditor = explorerNode.getByRole("textbox", { name: "Edit contents of CRLF.txt" });
+  await crlfEditor.locator(".cm-line").nth(1).click({ position: { x: 1, y: 8 } });
+  await crlfEditor.press("Tab");
+  await explorerNode.getByRole("button", { name: "Save" }).click();
+  await expect.poll(() => readFileSync(resolve(repo, "CRLF.txt"), "utf8")).toBe("alpha\r\n  beta\r\n");
+
+  // TypeScript syntax is parsed in the lazy-loaded editor chunk.
+  await filter.fill("SYNTAX");
+  await explorerNode.getByRole("button", { name: "SYNTAX.ts" }).click();
+  const longPreview = explorerNode.getByLabel("Contents of SYNTAX.ts");
+  await expect(longPreview).toBeVisible();
+  const previewScroll = await longPreview.evaluate((el) => ({ scrollWidth: el.scrollWidth, clientWidth: el.clientWidth }));
+  expect(previewScroll.scrollWidth).toBeGreaterThan(previewScroll.clientWidth);
+  const titlePath = explorerNode.locator("[title='SYNTAX.ts']");
+  await expect(titlePath.nth(1)).toBeVisible();
+  await explorerNode.getByRole("button", { name: "Edit SYNTAX.ts" }).click();
+  const syntaxEditor = explorerNode.getByRole("textbox", { name: "Edit contents of SYNTAX.ts" });
+  await expect(syntaxEditor.locator(".cm-line span").filter({ hasText: /^const$/ }).first()).toBeVisible();
+  const codePane = explorerNode.locator(".cv-code-editor");
+  const scrollWidth = await codePane.locator(".cm-scroller").evaluate((el) => el.scrollWidth);
+  const clientWidth = await codePane.locator(".cm-scroller").evaluate((el) => el.clientWidth);
+  expect(scrollWidth).toBeGreaterThan(clientWidth);
 });

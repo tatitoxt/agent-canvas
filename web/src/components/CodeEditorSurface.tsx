@@ -1,10 +1,21 @@
 import { useEffect, useRef, useState } from "react";
 import { basicSetup, EditorView } from "codemirror";
 import { indentMore } from "@codemirror/commands";
-import { indentUnit } from "@codemirror/language";
+import { HighlightStyle, indentUnit, syntaxHighlighting } from "@codemirror/language";
 import { Prec } from "@codemirror/state";
 import { keymap } from "@codemirror/view";
+import { tags } from "@lezer/highlight";
 import { loadLanguageForPath } from "./codeLanguage";
+
+const canvasHighlight = HighlightStyle.define([
+  { tag: tags.keyword, color: "var(--cv-accent)" },
+  { tag: [tags.string, tags.special(tags.string)], color: "var(--cv-working)" },
+  { tag: [tags.number, tags.bool, tags.null], color: "var(--cv-minimap-node-note)" },
+  { tag: tags.comment, color: "var(--cv-ink-faint)", fontStyle: "italic" },
+  { tag: [tags.typeName, tags.className], color: "var(--cv-minimap-node-panel)" },
+  { tag: [tags.propertyName, tags.variableName], color: "var(--cv-ink)" },
+  { tag: [tags.operator, tags.punctuation], color: "var(--cv-ink-dim)" },
+]);
 
 export default function CodeEditorSurface({
   path,
@@ -42,6 +53,7 @@ export default function CodeEditorSurface({
         parent,
         extensions: [
           basicSetup,
+          syntaxHighlighting(canvasHighlight),
           indentUnit.of("  "),
           ...(languageSupport ? [languageSupport] : []),
           Prec.highest(keymap.of([
@@ -79,13 +91,6 @@ export default function CodeEditorSurface({
             ".cm-activeLineGutter": { color: "var(--cv-ink)" },
             ".cm-content": { caretColor: "var(--cv-accent)" },
             ".cm-cursor, .cm-dropCursor": { borderLeftColor: "var(--cv-accent)" },
-            ".cm-keyword": { color: "var(--cv-accent)" },
-            ".cm-string, .cm-attributeValue": { color: "var(--cv-working)" },
-            ".cm-number, .cm-bool": { color: "var(--cv-minimap-node-note)" },
-            ".cm-comment": { color: "var(--cv-ink-faint)", fontStyle: "italic" },
-            ".cm-typeName, .cm-className": { color: "var(--cv-minimap-node-panel)" },
-            ".cm-propertyName, .cm-variableName": { color: "var(--cv-ink)" },
-            ".cm-operator, .cm-punctuation": { color: "var(--cv-ink-dim)" },
           }, { dark: true }),
         ],
       });

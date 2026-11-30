@@ -104,7 +104,7 @@ export function RepoExplorerPanel() {
 
   return (
     <div style={{ ...panelRoot, flexDirection: "row", minHeight: 0 }}>
-      <div style={{ width: "42%", borderRight: "1px solid var(--cv-glass-edge)", display: "flex", flexDirection: "column", minHeight: 0 }}>
+      <div style={{ flex: "0 0 42%", borderRight: "1px solid var(--cv-glass-edge)", display: "flex", flexDirection: "column", minWidth: 0, minHeight: 0 }}>
         <select
           value={dir}
           onChange={(e) => setDir(e.target.value)}
@@ -166,19 +166,19 @@ export function RepoExplorerPanel() {
           ))}
         </div>
       </div>
-              <div style={{ flex: 1, display: "flex", flexDirection: "column", overflow: "hidden", minWidth: 0, minHeight: 0, background: "color-mix(in srgb, var(--cv-base) 42%, transparent)" }}>
+      <div style={{ flex: "1 1 0", width: 0, display: "flex", flexDirection: "column", overflow: "hidden", minWidth: 0, minHeight: 0, background: "color-mix(in srgb, var(--cv-base) 42%, transparent)" }}>
         {file ? (
           <>
             <div style={{
-              position: "sticky", top: 0, zIndex: 1, minWidth: "max-content",
+              position: "sticky", top: 0, zIndex: 1, width: "100%", boxSizing: "border-box", minWidth: 0,
               padding: "9px 12px 8px", borderBottom: "1px solid var(--cv-glass-edge)",
               background: "color-mix(in srgb, var(--cv-base) 94%, transparent)",
               backdropFilter: "blur(12px)",
             }}>
-              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
                 <div style={{ minWidth: 0, flex: 1 }}>
                   <div style={{ fontSize: "var(--cv-text-xs)", fontWeight: 600, color: "var(--cv-ink)" }}>{base(file.path)}</div>
-                  <div title={file.path} style={{ marginTop: 3, fontSize: "var(--cv-text-xxs)", fontFamily: "monospace", color: "var(--cv-ink-faint)", whiteSpace: "nowrap" }}>{file.path}</div>
+                  <div title={file.path} style={{ marginTop: 3, overflow: "hidden", textOverflow: "ellipsis", fontSize: "var(--cv-text-xxs)", fontFamily: "monospace", color: "var(--cv-ink-faint)", whiteSpace: "nowrap" }}>{file.path}</div>
                 </div>
                 {!editing ? (
                   <button className="nodrag" onClick={beginEdit} aria-label={`Edit ${base(file.path)}`} style={editorButton}>Edit</button>
@@ -207,7 +207,7 @@ export function RepoExplorerPanel() {
                 />
               </Suspense>
             ) : (
-              <div aria-label={`Contents of ${file.path}`} style={{ flex: 1, overflow: "auto", minWidth: "max-content", padding: "9px 0 14px", fontFamily: "var(--cv-font-mono, monospace)", fontSize: "var(--cv-text-xxs)", lineHeight: 1.65, color: "var(--cv-ink)" }}>
+              <div aria-label={`Contents of ${file.path}`} style={{ flex: 1, width: "100%", boxSizing: "border-box", overflow: "auto", minWidth: 0, padding: "9px 0 14px", fontFamily: "var(--cv-font-mono, monospace)", fontSize: "var(--cv-text-xxs)", lineHeight: 1.65, color: "var(--cv-ink)" }}>
                 {file.text.split("\n").map((line, i) => (
                   <div key={i} style={{ display: "grid", gridTemplateColumns: "42px max-content", minHeight: "1.65em" }}>
                     <span aria-hidden="true" style={{ paddingRight: 10, textAlign: "right", color: "var(--cv-ink-faint)", userSelect: "none", borderRight: "1px solid var(--cv-glass-edge)", marginRight: 12 }}>{i + 1}</span>

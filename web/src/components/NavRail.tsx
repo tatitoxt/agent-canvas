@@ -658,7 +658,7 @@ export const BottomDock = memo(function BottomDock({ active, onSelect, onOpenFil
           >
             <Icon name="newtask" size={16} />
             <span className="cv-bottom-dock-label">New task</span>
-            <span className="cv-dock-tooltip" aria-hidden="true">New task</span>
+            <span className="cv-dock-tooltip" aria-hidden="true">New task — open the spawn chooser</span>
           </button>
           <button
             className="cv-dock-shortcut"
@@ -670,7 +670,7 @@ export const BottomDock = memo(function BottomDock({ active, onSelect, onOpenFil
           >
             <Icon name="files" size={16} />
             <span className="cv-bottom-dock-label">Files</span>
-            <span className="cv-dock-tooltip" aria-hidden="true">Files</span>
+            <span className="cv-dock-tooltip" aria-hidden="true">Files — browse files in the current workspace</span>
           </button>
           <button
             className="cv-dock-shortcut"
@@ -683,7 +683,7 @@ export const BottomDock = memo(function BottomDock({ active, onSelect, onOpenFil
             <Icon name="terminal" size={16} />
             {terminalCount > 0 && <span aria-label={`${terminalCount} open terminal${terminalCount === 1 ? "" : "s"}`} style={badge("var(--cv-accent)")}>{terminalCount}</span>}
             <span className="cv-bottom-dock-label">Terminal</span>
-            <span className="cv-dock-tooltip" aria-hidden="true">Terminal</span>
+            <span className="cv-dock-tooltip" aria-hidden="true">Terminal — spawn a plain shell</span>
           </button>
           <button
             className="cv-dock-shortcut"
@@ -696,7 +696,7 @@ export const BottomDock = memo(function BottomDock({ active, onSelect, onOpenFil
             <Icon name="code" size={16} />
             {editorCount > 0 && <span aria-label={`${editorCount} open code editor${editorCount === 1 ? "" : "s"}`} style={{ ...badge("var(--cv-glass-hi)"), color: "var(--cv-ink)" }}>{editorCount}</span>}
             <span className="cv-bottom-dock-label">Code editor</span>
-            <span className="cv-dock-tooltip" aria-hidden="true">Code editor</span>
+            <span className="cv-dock-tooltip" aria-hidden="true">Code editor — open the workspace file tree and code viewer</span>
           </button>
           <button
             className="cv-dock-shortcut"
@@ -708,7 +708,7 @@ export const BottomDock = memo(function BottomDock({ active, onSelect, onOpenFil
           >
             <Icon name="github" size={15} />
             <span className="cv-bottom-dock-label">Pull requests</span>
-            <span className="cv-dock-tooltip" aria-hidden="true">Pull requests</span>
+            <span className="cv-dock-tooltip" aria-hidden="true">Pull requests — review the connected GitHub repository</span>
           </button>
 
         </nav>

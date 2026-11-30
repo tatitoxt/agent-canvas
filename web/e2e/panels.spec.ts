@@ -1579,14 +1579,16 @@ test("bottom dock shortcut names remain overlays and targets do not move", async
   await expect(terminal).toHaveCSS("width", "32px");
   await expect(terminal.locator(".cv-bottom-dock-label")).toBeHidden();
   const terminalTooltip = terminal.locator(".cv-dock-tooltip");
-  await expect(terminalTooltip).toHaveText("Terminal");
+  await expect(terminalTooltip).toHaveText("Terminal — spawn a plain shell");
   await expect(terminalTooltip).toBeHidden();
   await terminal.hover();
   await expect(terminalTooltip).toBeVisible();
   await expect(terminalTooltip).toHaveCSS("position", "absolute");
   for (const button of [files, editor]) {
     await button.hover();
-    await expect(button.locator(".cv-dock-tooltip")).toHaveText(button === files ? "Files" : "Code editor");
+    await expect(button.locator(".cv-dock-tooltip")).toHaveText(button === files
+      ? "Files — browse files in the current workspace"
+      : "Code editor — open the workspace file tree and code viewer");
     await expect(button.locator(".cv-dock-tooltip")).toBeVisible();
     await expect(button.locator(".cv-bottom-dock-label")).toBeHidden();
     await expect(button).toHaveCSS("width", "32px");
@@ -1627,6 +1629,12 @@ test("bottom dock shortcut names remain overlays and targets do not move", async
   expect(filesAfterTraversal).not.toBeNull();
   expect(Math.abs(filesAfterTraversal!.x - filesBox!.x)).toBeLessThan(0.5);
   expect(filesAfterTraversal!.width).toBe(filesBox!.width);
+  await page.mouse.move(filesBox!.x + filesBox!.width / 2, filesBox!.y + filesBox!.height / 2, { steps: 8 });
+  await expect(files.locator(".cv-dock-tooltip")).toBeVisible();
+  await expect(files.locator(".cv-dock-tooltip")).toHaveText("Files — browse files in the current workspace");
+  const filesHover = await files.boundingBox();
+  expect(filesHover!.x).toBeCloseTo(filesBox!.x, 1);
+  expect(filesHover!.width).toBe(filesBox!.width);
   await terminal.click();
   await expect(page.locator(".agent-card").last()).toBeVisible({ timeout: 8_000 });
   await page.locator(".react-flow__pane").first().hover({ position: { x: 200, y: 200 } });
