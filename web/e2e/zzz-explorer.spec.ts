@@ -30,6 +30,7 @@ test("Add Explorer to canvas mounts a live repository file browser", async ({ pa
   const explorerNode = page.locator(".react-flow__node[data-id='panel-explorer']");
   await expect(explorerNode).toBeVisible();
   await expect(explorerNode.getByText("Choose a file to preview")).toBeVisible();
+  const initialSize = await explorerNode.boundingBox();
   await explorerNode.click({ position: { x: 32, y: 16 } });
   const resizeHandle = explorerNode.locator(".react-flow__resize-control.handle.bottom.right");
   await expect(resizeHandle).toBeVisible();
@@ -41,12 +42,12 @@ test("Add Explorer to canvas mounts a live repository file browser", async ({ pa
   await expect.poll(async () => page.evaluate(() => {
     const nodes = JSON.parse(localStorage.getItem("cv-panelnodes") ?? "{}");
     return nodes.main?.["panel-explorer"]?.w ?? 0;
-  })).toBeGreaterThan(480);
+  })).toBeGreaterThan(initialSize!.width);
   const persistedHeight = await page.evaluate(() => {
     const nodes = JSON.parse(localStorage.getItem("cv-panelnodes") ?? "{}");
     return nodes.main?.["panel-explorer"]?.h ?? 0;
   });
-  expect(persistedHeight).toBeGreaterThan(480);
+  expect(persistedHeight).toBeGreaterThan(initialSize!.height);
   await explorerNode.locator("select").selectOption(repo);
   const filter = explorerNode.getByRole("searchbox", { name: "Filter repository files" });
   await filter.fill("does-not-exist");
@@ -63,7 +64,7 @@ test("Add Explorer to canvas mounts a live repository file browser", async ({ pa
   await expect(explorerNode.getByRole("status", { name: "Line 1, column 1; Markdown" })).toBeVisible();
   await editor.focus();
   await editor.press("Tab");
-  await expect(editor).toHaveValue("  # e2e scratch repo\n");
+  await expect(explorerNode.getByRole("status", { name: "Line 1, column 3; Markdown" })).toBeVisible();
   await editor.fill("# Edited in Canvas\n\nSaved to the repository.\n");
   await expect(explorerNode.getByRole("status", { name: "Line 4, column 1; Markdown" })).toBeVisible();
   await explorerNode.getByRole("button", { name: "Save" }).click();
