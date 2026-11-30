@@ -152,6 +152,8 @@ test("Files and Code editor keep independent workspace listings and Files recove
   const repoB = makeRepo("canvas-files-b-", "only-b.txt", "beta workspace");
   writeFileSync(resolve(repoA, "second-a.ts"), "export const value = 42;\n");
   execSync("git add -A && git commit -qm add-second-file", { cwd: repoA });
+  writeFileSync(resolve(repoA, "shared.ts"), "alpha shared file\n");
+  writeFileSync(resolve(repoB, "shared.ts"), "beta shared file\n");
   await page.addInitScript((v) => localStorage.setItem("cv-vault-dir", v), vault);
   await page.goto(`http://127.0.0.1:${port}/?token=${token}`);
   await expect(page.locator(".react-flow")).toBeVisible({ timeout: 15_000 });
@@ -178,6 +180,15 @@ test("Files and Code editor keep independent workspace listings and Files recove
   await page.getByTestId("dock-code-editor").click();
   const explorer = page.locator('.react-flow__node-panel [data-panel="explorer"]').first();
   await expect(explorer).toBeVisible();
+  const betaDraftKey = `cv-code-draft:${JSON.stringify([repoB, "shared.ts"])}`;
+  await page.evaluate(({ key, value }) => sessionStorage.setItem(key, value), {
+    key: betaDraftKey,
+    value: JSON.stringify({ version: 1, draft: "beta draft to preserve\n", baseText: "beta shared file\n" }),
+  });
+  await explorer.locator("select").selectOption(repoB);
+  await expect(explorer.getByRole("button", { name: "shared.ts" })).toBeVisible();
+  await explorer.getByRole("button", { name: "shared.ts" }).click();
+  await expect(explorer.getByLabel("Contents of shared.ts")).toContainText("beta shared file");
   await explorer.locator("select").selectOption(repoA);
   await expect(explorer.getByRole("button", { name: "only-a.txt" })).toBeVisible({ timeout: 8_000 });
   await expect(explorer.getByRole("button", { name: "second-a.ts" })).toBeVisible();
@@ -186,6 +197,18 @@ test("Files and Code editor keep independent workspace listings and Files recove
   await explorer.getByRole("button", { name: "second-a.ts" }).click();
   await expect(explorer.getByRole("tab", { name: "only-a.txt" })).toBeVisible();
   await expect(explorer.getByRole("tab", { name: "second-a.ts" })).toHaveAttribute("aria-selected", "true");
+  await explorer.getByRole("button", { name: "shared.ts" }).click();
+  await expect(explorer.getByLabel("Contents of shared.ts")).toContainText("alpha shared file");
+  await explorer.getByRole("button", { name: "Edit shared.ts" }).click();
+  await explorer.locator("select").selectOption(repoB);
+  await expect(explorer.locator("select")).toHaveValue(repoB);
+  await expect.poll(() => page.evaluate((key) => sessionStorage.getItem(key), betaDraftKey)).toContain("beta draft to preserve");
+  await explorer.locator("select").selectOption(repoA);
+  await expect(explorer.locator("select")).toHaveValue(repoA);
+  await explorer.getByRole("button", { name: "only-a.txt" }).click();
+  await expect(explorer.getByRole("tab", { name: "only-a.txt" })).toBeVisible();
+  await expect(explorer.getByRole("button", { name: "second-a.ts" })).toBeVisible();
+  await explorer.getByRole("button", { name: "second-a.ts" }).click();
   await explorer.getByRole("tab", { name: "only-a.txt" }).click();
   await expect(explorer.getByLabel("Contents of only-a.txt")).toContainText("alpha workspace");
   await explorer.getByRole("tab", { name: "second-a.ts" }).click();
@@ -209,7 +232,7 @@ test("Files and Code editor keep independent workspace listings and Files recove
   await explorer.getByRole("textbox", { name: "Edit contents of second-a.ts" }).fill("export const recovered = true;\n");
   await expect(explorer.getByRole("tab", { name: /second-a\.ts.*Unsaved changes/ })).toBeVisible();
   const draftStorageKey = `cv-code-draft:${JSON.stringify([repoA, "second-a.ts"])}`;
-  await expect.poll(() => page.evaluate((key) => localStorage.getItem(key), draftStorageKey)).toContain("export const recovered = true;");
+  await expect.poll(() => page.evaluate((key) => sessionStorage.getItem(key), draftStorageKey)).toContain("export const recovered = true;");
   await page.reload();
   await expect(page.locator(".react-flow")).toBeVisible({ timeout: 15_000 });
   const recoveredExplorer = page.locator('.react-flow__node-panel [data-panel="explorer"]').first();
@@ -218,8 +241,14 @@ test("Files and Code editor keep independent workspace listings and Files recove
   await recoveredExplorer.getByRole("button", { name: "Edit second-a.ts" }).click();
   await expect(recoveredExplorer.getByRole("textbox", { name: "Edit contents of second-a.ts" })).toContainText("export const recovered = true;");
   await expect(recoveredExplorer.getByText("RECOVERED", { exact: true })).toBeVisible();
-  await recoveredExplorer.getByRole("button", { name: "Cancel" }).click();
-  await expect(recoveredExplorer.getByLabel("Contents of second-a.ts")).toContainText("export const value = 42;");
+  writeFileSync(resolve(repoA, "second-a.ts"), "export const changedOnDisk = true;\n");
+  await recoveredExplorer.getByRole("button", { name: "Save" }).click();
+  await expect(recoveredExplorer.getByText("CONFLICT", { exact: true })).toBeVisible();
+  await recoveredExplorer.getByRole("button", { name: "Reload" }).click();
+  await expect(recoveredExplorer.getByText("Disk version reloaded. Your draft is still here; review it before saving.")).toBeVisible();
+  await expect(recoveredExplorer.getByRole("textbox", { name: "Edit contents of second-a.ts" })).toContainText("export const recovered = true;");
+  await recoveredExplorer.getByRole("button", { name: "Save" }).click();
+  await expect(recoveredExplorer.getByLabel("Contents of second-a.ts")).toContainText("export const recovered = true;");
   await recoveredExplorer.getByRole("button", { name: "only-a.txt" }).click();
   await expect(recoveredExplorer.getByRole("tab", { name: "only-a.txt" })).toBeVisible();
   const explorerAfterRecovery = recoveredExplorer;
@@ -417,6 +446,7 @@ test("Settings alignment preference persists and exports to a portable JSON file
   const { port, vault } = stack();
   await page.addInitScript(() => {
     if (localStorage.getItem("cv-snap-align") === null) localStorage.setItem("cv-snap-align", "false");
+    sessionStorage.setItem("cv-code-draft:[\"/private/repo\",\"secret.ts\"]", JSON.stringify({ version: 1, draft: "secret unsaved source", baseText: "source" }));
   });
   await page.goto(`http://127.0.0.1:${port}/`);
   await expect(page.locator(".react-flow")).toBeVisible({ timeout: 10_000 });
@@ -436,6 +466,7 @@ test("Settings alignment preference persists and exports to a portable JSON file
   await download.saveAs(exportedPath);
   const exported = JSON.parse(readFileSync(exportedPath, "utf8"));
   expect(exported).toMatchObject({ app: "agent-canvas", v: 1, data: { "cv-snap-align": "true" } });
+  expect(Object.keys(exported.data).some((key) => key.startsWith("cv-code-draft:"))).toBe(false);
 
   await page.reload();
   await expect(page.locator(".react-flow")).toBeVisible({ timeout: 10_000 });

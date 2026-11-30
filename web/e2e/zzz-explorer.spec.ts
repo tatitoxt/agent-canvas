@@ -116,8 +116,11 @@ test("Add Explorer to canvas mounts a live repository file browser", async ({ pa
   writeFileSync(resolve(repo, "README.md"), "# Edited outside Canvas\n");
   await explorerNode.getByRole("button", { name: "Save" }).click();
   await expect(explorerNode.getByText("CONFLICT", { exact: true })).toBeVisible();
-  await expect(explorerNode.getByText("This file changed on disk. Reload it before saving your draft.")).toBeVisible();
+  await expect(explorerNode.getByText("This file changed on disk. Reload it, then review your draft before saving.")).toBeVisible();
   await explorerNode.getByRole("button", { name: "Reload" }).click();
+  await expect(explorerNode.getByText("Disk version reloaded. Your draft is still here; review it before saving.")).toBeVisible();
+  await expect(explorerNode.getByRole("textbox", { name: "Edit contents of README.md" })).toContainText("A stale local draft");
+  await explorerNode.getByRole("button", { name: "Cancel" }).click();
   await expect(explorerNode.getByLabel("Contents of README.md")).toContainText("Edited outside Canvas");
 
   // CodeMirror normalizes CRLF internally; edits still save at the right

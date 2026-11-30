@@ -9,7 +9,7 @@ type LocalCodeDraft = { version: 1; draft: string; baseText: string };
 const localDraftKey = (dir: string, path: string) => `cv-code-draft:${JSON.stringify([dir, path])}`;
 function readLocalDraft(dir: string, path: string): LocalCodeDraft | null {
   try {
-    const value = localStorage.getItem(localDraftKey(dir, path));
+    const value = sessionStorage.getItem(localDraftKey(dir, path));
     if (!value) return null;
     const parsed: unknown = JSON.parse(value);
     if (!parsed || typeof parsed !== "object") return null;
@@ -23,13 +23,13 @@ function readLocalDraft(dir: string, path: string): LocalCodeDraft | null {
 }
 function writeLocalDraft(dir: string, path: string, draft: string, baseText: string) {
   try {
-    localStorage.setItem(localDraftKey(dir, path), JSON.stringify({ version: 1, draft, baseText } satisfies LocalCodeDraft));
+    sessionStorage.setItem(localDraftKey(dir, path), JSON.stringify({ version: 1, draft, baseText } satisfies LocalCodeDraft));
   } catch {
     // Editing remains available if browser storage is unavailable or full.
   }
 }
 function clearLocalDraft(dir: string, path: string) {
-  try { localStorage.removeItem(localDraftKey(dir, path)); } catch { /* storage may be unavailable */ }
+  try { sessionStorage.removeItem(localDraftKey(dir, path)); } catch { /* storage may be unavailable */ }
 }
 
 /** Code editor with a workspace file tree and independent open-file tabs. */
@@ -54,12 +54,15 @@ export function RepoExplorerPanel() {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
   const [baseText, setBaseText] = useState("");
+  const [editingTarget, setEditingTarget] = useState<{ dir: string; path: string } | null>(null);
   const [recoveredDraft, setRecoveredDraft] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState("");
   const [navigationNotice, setNavigationNotice] = useState("");
   const [pendingNavigation, setPendingNavigation] = useState<{ kind: "select" | "close"; path: string } | null>(null);
   const [saveRequest, setSaveRequest] = useState<{ dir: string; path: string; text: string } | null>(null);
+  const [reloadRequest, setReloadRequest] = useState<{ dir: string; path: string; previousBase: string } | null>(null);
+  const [reloadNotice, setReloadNotice] = useState("");
   const hasUnsavedDraft = editing && draft !== baseText;
   const continueWithoutSaving = (pending: { kind: "select" | "close"; path: string }) => {
     if (pending.kind === "select") {
@@ -76,6 +79,7 @@ export function RepoExplorerPanel() {
       }
     }
     setEditing(false);
+    setEditingTarget(null);
     setSaveError("");
     setNavigationNotice("");
   };
@@ -109,7 +113,7 @@ export function RepoExplorerPanel() {
       setEditing(false);
       setSaveError("");
       setBaseText(file.text);
-      clearLocalDraft(dir, file.path);
+      clearLocalDraft(saveRequest.dir, saveRequest.path);
       setRecoveredDraft(false);
       const pending = pendingNavigation;
       setPendingNavigation(null);
@@ -123,6 +127,16 @@ export function RepoExplorerPanel() {
   }, [file, saving, editing, sel, draft, saveRequest, dir, pendingNavigation, continueWithoutSaving]);
 
   useEffect(() => {
+    if (!reloadRequest || !file || reloadRequest.dir !== dir || reloadRequest.path !== file.path || file.text === reloadRequest.previousBase) return;
+    setBaseText(file.text);
+    setSaveError("");
+    setReloadNotice("Disk version reloaded. Your draft is still here; review it before saving.");
+    setRecoveredDraft(true);
+    writeLocalDraft(dir, file.path, draft, file.text);
+    setReloadRequest(null);
+  }, [reloadRequest, file, dir, draft]);
+
+  useEffect(() => {
     if (notice?.startsWith("error —") && saving) {
       setSaving(false);
       setSaveError(notice.replace(/^error —\s*/, ""));
@@ -130,9 +144,9 @@ export function RepoExplorerPanel() {
   }, [notice, saving]);
 
   useEffect(() => {
-    if (!editing || !file) return;
-    if (draft === baseText) clearLocalDraft(dir, file.path);
-  }, [editing, draft, baseText, dir, file]);
+    if (!editing || !file || !editingTarget || editingTarget.dir !== dir || editingTarget.path !== file.path) return;
+    if (draft === baseText) clearLocalDraft(editingTarget.dir, editingTarget.path);
+  }, [editing, draft, baseText, dir, file, editingTarget]);
 
   const beginEdit = () => {
     if (!file) return;
@@ -149,6 +163,8 @@ export function RepoExplorerPanel() {
     }
     setSaveError("");
     setNavigationNotice("");
+    setReloadNotice("");
+    setEditingTarget({ dir, path: file.path });
     setEditing(true);
   };
   const save = () => {
@@ -162,7 +178,7 @@ export function RepoExplorerPanel() {
   const discardAndContinue = () => {
     const pending = pendingNavigation;
     if (!pending) return;
-    if (file) clearLocalDraft(dir, file.path);
+    if (editingTarget) clearLocalDraft(editingTarget.dir, editingTarget.path);
     setDraft(file?.text ?? draft);
     setRecoveredDraft(false);
     setPendingNavigation(null);
@@ -189,6 +205,7 @@ export function RepoExplorerPanel() {
     setNavigationNotice("");
     setOpenFiles((current) => current.includes(path) ? current : [...current, path]);
     setSel(path);
+    setEditingTarget(null);
     repoRead(dir, path);
   };
   const closeFile = (path: string) => {
@@ -204,6 +221,7 @@ export function RepoExplorerPanel() {
     const next = remaining[Math.max(0, openFiles.indexOf(path) - 1)] ?? remaining[0] ?? null;
     setSel(next);
     setEditing(false);
+    setEditingTarget(null);
     setSaveError("");
     setNavigationNotice("");
     if (next && !cachedFiles[`${dir}\u0000${next}`]) repoRead(dir, next);
@@ -217,6 +235,9 @@ export function RepoExplorerPanel() {
     if (dir) {
       setSel(null);
       setOpenFiles([]);
+      setEditing(false);
+      setEditingTarget(null);
+      setRecoveredDraft(false);
       repoTree(dir);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -344,10 +365,11 @@ export function RepoExplorerPanel() {
                       {saveError ? (saveError.includes("changed on disk") ? "CONFLICT" : "ERROR") : saving ? "SAVING" : recoveredDraft && draft !== baseText ? "RECOVERED" : draft === baseText ? "SAVED" : "UNSAVED"}
                     </span>
                     {navigationNotice && <span role="status" style={{ color: "var(--cv-waiting)", fontSize: "var(--cv-text-xxs)", maxWidth: 180, whiteSpace: "normal" }}>{navigationNotice}</span>}
-                    {saveError && <span style={{ color: "var(--cv-blocked)", fontSize: "var(--cv-text-xxs)", maxWidth: 180, whiteSpace: "normal" }}>{saveError.includes("changed on disk") ? "This file changed on disk. Reload it before saving your draft." : saveError}</span>}
-                    {saveError && <button className="nodrag" onClick={() => { clearLocalDraft(dir, file.path); setRecoveredDraft(false); setEditing(false); setSaveError(""); repoRead(dir, file.path); }} style={editorButton}>Reload</button>}
+                    {saveError && <span style={{ color: "var(--cv-blocked)", fontSize: "var(--cv-text-xxs)", maxWidth: 220, whiteSpace: "normal" }}>{saveError.includes("changed on disk") ? "This file changed on disk. Reload it, then review your draft before saving." : saveError}</span>}
+                    {reloadNotice && <span role="status" style={{ color: "var(--cv-waiting)", fontSize: "var(--cv-text-xxs)", maxWidth: 220, whiteSpace: "normal" }}>{reloadNotice}</span>}
+                    {saveError && <button className="nodrag" onClick={() => { if (!editingTarget) return; setReloadRequest({ ...editingTarget, previousBase: baseText }); setReloadNotice(""); repoRead(editingTarget.dir, editingTarget.path); }} style={editorButton}>Reload</button>}
                     <button className="nodrag" onClick={save} disabled={saving || draft === baseText || !!saveError} style={editorButton}>Save</button>
-                    <button className="nodrag" onClick={() => { clearLocalDraft(dir, file.path); setDraft(file.text); setRecoveredDraft(false); setEditing(false); setSaveError(""); }} style={editorButton}>Cancel</button>
+                    <button className="nodrag" onClick={() => { if (editingTarget) clearLocalDraft(editingTarget.dir, editingTarget.path); setDraft(file.text); setRecoveredDraft(false); setEditing(false); setEditingTarget(null); setSaveError(""); setReloadNotice(""); }} style={editorButton}>Cancel</button>
                   </>
                 )}
               </div>
@@ -360,7 +382,7 @@ export function RepoExplorerPanel() {
                   value={draft}
                   onChange={(value) => {
                     setDraft(value);
-                    if (file) writeLocalDraft(dir, file.path, value, baseText);
+                    if (editingTarget) writeLocalDraft(editingTarget.dir, editingTarget.path, value, baseText);
                   }}
                   onSave={save}
                 />
