@@ -3422,11 +3422,28 @@ export const useBoard = create<BoardState>((set, get) => ({
 
   sendInput: (agentId, bytes) => client?.ptyInput(agentId, bytes),
   resizePty: (agentId, cols, rows) => {
-    set({ ptySize: { ...get().ptySize, [agentId]: { cols, rows } } });
-    if (!get().connected) {
-      set({ offlinePtyResizes: { ...get().offlinePtyResizes, [agentId]: { cols, rows } } });
+    const state = get();
+    const ptySize = { ...state.ptySize, [agentId]: { cols, rows } };
+    if (state.connected && client) {
+      // A new socket becomes writable before its snapshot arrives. If the
+      // drawer is resized in that window, the live resize supersedes any
+      // older offline value or the snapshot handler would replay stale size
+      // after this newer command.
+      const offlinePtyResizes = { ...state.offlinePtyResizes };
+      delete offlinePtyResizes[agentId];
+      set({ ptySize, offlinePtyResizes });
+      client.resize(agentId, cols, rows);
+      return;
     }
-    client?.resize(agentId, cols, rows);
+    // Keep only the latest geometry while disconnected; don't send into a
+    // closing socket/client queue because the board-level copy owns replay.
+    set({
+      ptySize,
+      offlinePtyResizes: {
+        ...state.offlinePtyResizes,
+        [agentId]: { cols, rows },
+      },
+    });
   },
 
   requestTranscript: (agentId) => client?.transcript(agentId),

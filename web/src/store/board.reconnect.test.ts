@@ -114,6 +114,13 @@ describe("offline PTY resize survives client replacement", () => {
     socketB.open();
     await flush();
 
+    // The drawer can still be moving after the new socket opens but before
+    // its snapshot lands. This live size must supersede the older queued one.
+    useBoard.getState().resizePty("agent-live", 150, 50);
+    expect(useBoard.getState().offlinePtyResizes).toEqual({
+      "agent-dead": { cols: 88, rows: 22 },
+    });
+
     // First snapshot: agent-live is running, agent-dead is gone, and an
     // exited agent must not get resizes either.
     socketB.control(
@@ -127,7 +134,8 @@ describe("offline PTY resize survives client replacement", () => {
     const resizes = socketB.sent
       .map((d) => (typeof d === "string" ? JSON.parse(d) : null))
       .filter((m) => m?.cmd === "pty_resize");
-    expect(resizes).toEqual([{ cmd: "pty_resize", agent_id: "agent-live", cols: 120, rows: 40 }]);
+    expect(resizes).toEqual([{ cmd: "pty_resize", agent_id: "agent-live", cols: 150, rows: 50 }]);
+    expect(useBoard.getState().ptySize["agent-live"]).toEqual({ cols: 150, rows: 50 });
     expect(useBoard.getState().offlinePtyResizes).toEqual({});
 
     // No keystrokes are ever replayed — the flush sends resize commands only.
