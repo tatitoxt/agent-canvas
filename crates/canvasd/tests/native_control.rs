@@ -432,6 +432,70 @@ async fn memory_roundtrips_to_the_board_repo_file_without_spawning_an_agent() {
 }
 
 #[tokio::test]
+async fn spawned_shell_receives_the_scoped_canvas_memory_file() {
+    let server = ControlServer::start().await;
+    let shell = if cfg!(windows) { "cmd" } else { "bash" };
+    let spawned = server
+        .ctl(
+            &[
+                "spawn",
+                "--name",
+                "memory-env",
+                "--cmd",
+                shell,
+                "--cwd",
+                ".",
+                "--permission",
+                "auto",
+            ],
+            None,
+        )
+        .await;
+    assert!(
+        spawned.status.success(),
+        "spawn failed: {}",
+        String::from_utf8_lossy(&spawned.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&spawned.stdout);
+    let agent_id = stdout
+        .trim()
+        .strip_prefix("spawned ")
+        .unwrap_or_else(|| panic!("unexpected spawn output: {stdout}"));
+
+    let input: &[u8] = if cfg!(windows) {
+        b"echo MEMORY_PATH=%CANVAS_MEMORY% & if exist \"%CANVAS_MEMORY%\" echo MEMORY_FILE_EXISTS\r\n"
+    } else {
+        b"printf 'MEMORY_PATH=%s\\n' \"$CANVAS_MEMORY\"; test -f \"$CANVAS_MEMORY\" && echo MEMORY_FILE_EXISTS\n"
+    };
+    server.orchestrator.agents.write(agent_id, input).unwrap();
+
+    let expected_path = server._repo.path().join(".canvas").join("memory.md");
+    let expected_path = expected_path.to_string_lossy().to_string();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let output = server
+            .orchestrator
+            .agents
+            .scrollback(agent_id)
+            .map(|buf| String::from_utf8_lossy(&buf).to_string())
+            .unwrap_or_default();
+        if output.contains("MEMORY_FILE_EXISTS") {
+            assert!(
+                output.contains(&expected_path),
+                "shell did not receive the scoped memory path {expected_path:?}: {output:?}"
+            );
+            assert_eq!(std::fs::read_to_string(&expected_path).unwrap(), "");
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "shell did not confirm the injected CANVAS_MEMORY file; output: {output:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[tokio::test]
 async fn control_socket_rejects_a_bad_token_before_upgrade() {
     let server = ControlServer::start().await;
     let url = format!("ws://127.0.0.1:{}/ws?token=wrong", server.port);
