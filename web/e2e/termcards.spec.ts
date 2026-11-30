@@ -13,8 +13,11 @@ async function boot(page: import("@playwright/test").Page) {
 }
 
 async function spawnTerm(page: import("@playwright/test").Page) {
+  const cards = page.locator(".agent-card");
+  const previous = await cards.count();
   await page.locator("button[title='Terminal — spawn a plain shell']").first().click();
-  await page.waitForTimeout(1500);
+  await expect(cards).toHaveCount(previous + 1, { timeout: 8_000 });
+  await expect(cards.nth(previous)).toBeVisible();
 }
 
 async function openDrawer(page: import("@playwright/test").Page) {
@@ -202,15 +205,29 @@ test("shift+click multi-select selects two nodes", async ({ page }) => {
   await boot(page);
   await spawnTerm(page);
   await spawnTerm(page);
-  await page.waitForTimeout(1500);
   // A second card can intentionally continue below the current viewport when
   // there is no full-size free cell. Fit the board so the selection test
   // interacts with the real visible cards instead of a partially offscreen
   // node that a user would first bring into view.
   await page.getByRole("button", { name: /Zoom to fit/ }).click();
-  await page.waitForTimeout(350);
   const nodes = page.locator(".react-flow__node").filter({ has: page.locator("[title='Open terminal']") });
-  expect(await nodes.count()).toBeGreaterThanOrEqual(2);
+  await expect(nodes).toHaveCount(2);
+  // React Flow animates fitView. Wait for both rendered cards to stop moving
+  // before computing screen coordinates for the two shift-clicks.
+  let previousRects = "";
+  let stableSamples = 0;
+  await expect.poll(async () => {
+    const rects = await nodes.evaluateAll((els) => els.map((el) => {
+      const rect = el.getBoundingClientRect();
+      return [rect.x, rect.y, rect.width, rect.height].map((value) => Math.round(value)).join(",");
+    }).join("|"));
+    if (rects === previousRects) stableSamples += 1;
+    else {
+      previousRects = rects;
+      stableSamples = 0;
+    }
+    return stableSamples >= 2;
+  }, { timeout: 8_000 }).toBe(true);
   // Three layout facts make a blind click flaky here:
   //  1. Spawn positions carry a random offset, so the two cards can overlap —
   //     and shift+click TOGGLES selection, so two clicks on the same topmost
@@ -244,6 +261,8 @@ test("shift+click multi-select selects two nodes", async ({ page }) => {
     });
   const h0 = await nodes.nth(0).elementHandle();
   const h1 = await nodes.nth(1).elementHandle();
+  const pickable = async () => Boolean(await pickPoint(h0!) && await pickPoint(h1!));
+  await expect.poll(pickable, { timeout: 8_000 }).toBe(true);
   const p0 = await pickPoint(h0!);
   const p1 = await pickPoint(h1!);
   expect(p0, "a grabbable strip of the first card").toBeTruthy();
