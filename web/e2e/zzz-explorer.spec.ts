@@ -42,17 +42,20 @@ test("Add Explorer to canvas mounts a live repository file browser", async ({ pa
   const grip = await resizeHandle.boundingBox();
   await page.mouse.move(grip!.x + grip!.width / 2, grip!.y + grip!.height / 2);
   await page.mouse.down();
-  await page.mouse.move(grip!.x + grip!.width / 2 + 120, grip!.y + grip!.height / 2 + 80, { steps: 8 });
+  // The default Explorer is intentionally wider than the older 480px default.
+  // Shrink from its bottom-right corner so the test remains valid even when
+  // the starting node already fills most of the viewport.
+  await page.mouse.move(grip!.x + grip!.width / 2 - 120, grip!.y + grip!.height / 2 - 80, { steps: 8 });
   await page.mouse.up();
   await expect.poll(async () => page.evaluate(() => {
     const nodes = JSON.parse(localStorage.getItem("cv-panelnodes") ?? "{}");
     return nodes.main?.["panel-explorer"]?.w ?? 0;
-  })).toBeGreaterThan(initialNodeSize.w);
+  })).toBeLessThan(initialNodeSize.w);
   const persistedHeight = await page.evaluate(() => {
     const nodes = JSON.parse(localStorage.getItem("cv-panelnodes") ?? "{}");
     return nodes.main?.["panel-explorer"]?.h ?? 0;
   });
-  expect(persistedHeight).toBeGreaterThan(initialNodeSize.h);
+  expect(persistedHeight).toBeLessThan(initialNodeSize.h);
   await explorerNode.locator("select").selectOption(repo);
   const filter = explorerNode.getByRole("searchbox", { name: "Filter repository files" });
   await filter.fill("does-not-exist");
