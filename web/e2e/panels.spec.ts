@@ -23,6 +23,11 @@ test("offline demo mounts without a React update loop", async ({ page }) => {
   await expect(card.getByTestId("agent-card-status")).toContainText("running");
   await expect(card.getByTestId("agent-card-cli")).toContainText("Claude Code");
   await expect(card.getByTestId("agent-steering-input")).toHaveCount(0);
+  const aider = page.locator('.react-flow__node[data-id="b1"]');
+  const aiderMark = aider.getByTestId("agent-card-cli").locator('img[alt="aider"]');
+  await expect(aider.getByTestId("agent-card-cli")).toContainText("Aider");
+  await expect(aiderMark).toHaveAttribute("src", "/logos/aider.svg");
+  await expect.poll(() => aiderMark.evaluate((image) => (image as HTMLImageElement).complete && (image as HTMLImageElement).naturalWidth > 0)).toBe(true);
   const identity = await card.getByTestId("agent-card-identity").boundingBox();
   const meta = await card.getByTestId("agent-card-meta").boundingBox();
   const status = await card.getByTestId("agent-card-status").boundingBox();

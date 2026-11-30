@@ -23,7 +23,7 @@ import hermesSvgUrl from "../assets/hermes.svg";
 /** Raster/vector brand marks fetched from the vendors themselves
  * (GitHub org avatars, official favicons) — files in web/public/logos/. */
 const LOGO_FILES: Record<string, string> = {
-  aider: "/logos/aider.png",
+  aider: "/logos/aider.svg",
   kilocode: "/logos/kilocode.png",
   droid: "/logos/droid.png",
   goose: "/logos/goose.jpg",

@@ -39,7 +39,7 @@ const CLI_META: Record<string, { mark: string; label: string; color: string }> =
   codex: { mark: "◈", label: "Codex", color: "#3dd68c" },
   "gemini-cli": { mark: "✦", label: "Gemini CLI", color: "#4796e3" },
   gemini: { mark: "✦", label: "Gemini CLI", color: "#4796e3" },
-  aider: { mark: "▣", label: "Aider", color: "#f6b73c" },
+  aider: { mark: "▣", label: "Aider", color: "#14b014" },
   cursor: { mark: "◐", label: "Cursor", color: "#b48cff" },
   "cursor-agent": { mark: "◐", label: "Cursor", color: "#b48cff" },
   opencode: { mark: "❖", label: "OpenCode", color: "#34c77b" },
@@ -243,7 +243,9 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
     : wired
       ? "0 0 18px color-mix(in srgb, var(--cv-accent) 22%, transparent), var(--cv-card-shadow)"
       : undefined;
-  // The header is a single-line titlebar at every card size. As the card
+  // The header is a single-line titlebar at every card size. Identity, role,
+  // status, model, and provider stay packed from the left as one compact group.
+  // As the card
   // approaches its 320px minimum, secondary metadata drops before the state
   // or the window controls do — Deska keeps the status inline even when the
   // title collapses to "T…".
@@ -401,7 +403,7 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
         </div>
         <div
           data-testid="agent-card-meta"
-          style={{ display: "inline-flex", alignItems: "center", gap: 1, flex: "0 0 auto", minWidth: 0, overflow: "hidden" }}
+          style={{ display: "inline-flex", alignItems: "center", gap: 3, flex: "0 1 auto", minWidth: 0, overflow: "hidden" }}
         >
           <span
             data-testid="agent-card-status"
@@ -430,12 +432,13 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
               gap: 3,
               minWidth: tightHeader ? 12 : 0,
               flex: "0 1 auto",
+              marginLeft: 0,
               overflow: "hidden",
               fontSize: "var(--cv-text-xs)",
               fontWeight: 600,
               lineHeight: 1,
               whiteSpace: "nowrap",
-              padding: tightHeader ? "2.5px 3px" : "2.5px 6px 2.5px 5px",
+              padding: tightHeader ? "2.5px 2px" : "2.5px 4px 2.5px 3px",
               borderRadius: 999,
               color: meta.color,
               background: `color-mix(in srgb, ${meta.color} 12%, transparent)`,
