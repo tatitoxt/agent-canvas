@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useBoard } from "../store/board";
 import { panelRoot } from "./panelChrome";
 
-/** Workspace file browser. Code editing stays in Repo Explorer; Obsidian stays
+/** Workspace file browser. Code editing stays in Code Editor; Obsidian stays
  * in its own vault panel. This panel is deliberately a browse/preview surface. */
 export function FilesPanel() {
   const workspaces = useBoard((s) => s.workspaces);

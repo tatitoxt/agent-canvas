@@ -89,7 +89,7 @@ test("Add Explorer to canvas mounts a live repository file browser", async ({ pa
   const other = explorerNode.getByRole("button", { name: "OTHER.md" });
   await other.click();
   await expect(explorerNode.getByRole("textbox", { name: "Edit contents of README.md" })).toBeVisible();
-  await expect(explorerNode.getByText("Save or cancel this draft before opening another file.")).toBeVisible();
+  await expect(explorerNode.getByText("Save or discard this draft before switching files.")).toBeVisible();
   expect(readFileSync(resolve(repo, "OTHER.md"), "utf8")).toBe("# another file with different contents\n");
   await explorerNode.getByRole("button", { name: "Cancel" }).click();
 

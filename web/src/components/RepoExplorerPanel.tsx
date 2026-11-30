@@ -5,7 +5,7 @@ import { languageForPath } from "./codeLanguage";
 
 const CodeEditorSurface = lazy(() => import("./CodeEditorSurface"));
 
-/** Repository explorer and lightweight editor for registered workspaces. */
+/** Code editor with a workspace file tree and independent open-file tabs. */
 export function RepoExplorerPanel() {
   const workspaces = useBoard((s) => s.workspaces);
   const entriesByDir = useBoard((s) => s.repoEntriesByDir);
@@ -17,11 +17,8 @@ export function RepoExplorerPanel() {
   const explorerDir = useBoard((s) => s.explorerDir);
   const repos = [...new Set([...Object.values(workspaces).map((w) => w.repo), ...(explorerDir ? [explorerDir] : [])])];
   const [dir, setDir] = useState<string>(explorerDir ?? repos[0] ?? "");
-  // Per-agent file buttons aim the explorer at a worktree — follow them.
-  useEffect(() => {
-    if (explorerDir) setDir(explorerDir);
-  }, [explorerDir]);
   const [sel, setSel] = useState<string | null>(null);
+  const [openFiles, setOpenFiles] = useState<string[]>([]);
   const entries = Object.prototype.hasOwnProperty.call(entriesByDir, dir) ? entriesByDir[dir] : [];
   const file = sel ? cachedFiles[`${dir}\u0000${sel}`] ?? null : null;
   const [filter, setFilter] = useState("");
@@ -31,6 +28,18 @@ export function RepoExplorerPanel() {
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState("");
   const [saveRequest, setSaveRequest] = useState<{ dir: string; path: string; text: string } | null>(null);
+  const hasUnsavedDraft = editing && draft !== baseText;
+
+  // Per-agent file buttons aim the explorer at a worktree — follow them
+  // unless that would discard the active draft.
+  useEffect(() => {
+    if (!explorerDir || explorerDir === dir) return;
+    if (hasUnsavedDraft) {
+      setSaveError("Save or discard this draft before changing workspaces.");
+      return;
+    }
+    setDir(explorerDir);
+  }, [explorerDir, dir, hasUnsavedDraft]);
 
   useEffect(() => {
     if (!file) return;
@@ -68,14 +77,30 @@ export function RepoExplorerPanel() {
   };
   const selectFile = (path: string) => {
     if (saving) return;
-    if (editing && draft !== baseText) {
-      setSaveError("Save or cancel this draft before opening another file.");
+    if (hasUnsavedDraft) {
+      setSaveError("Save or discard this draft before switching files.");
       return;
     }
     setEditing(false);
     setSaveError("");
+    setOpenFiles((current) => current.includes(path) ? current : [...current, path]);
     setSel(path);
     repoRead(dir, path);
+  };
+  const closeFile = (path: string) => {
+    if (saving) return;
+    if (sel === path && hasUnsavedDraft) {
+      setSaveError("Save or discard this draft before closing this file.");
+      return;
+    }
+    const remaining = openFiles.filter((openPath) => openPath !== path);
+    setOpenFiles(remaining);
+    if (sel !== path) return;
+    const next = remaining[Math.max(0, openFiles.indexOf(path) - 1)] ?? remaining[0] ?? null;
+    setSel(next);
+    setEditing(false);
+    setSaveError("");
+    if (next && !cachedFiles[`${dir}\u0000${next}`]) repoRead(dir, next);
   };
 
   useEffect(() => {
@@ -85,6 +110,7 @@ export function RepoExplorerPanel() {
   useEffect(() => {
     if (dir) {
       setSel(null);
+      setOpenFiles([]);
       repoTree(dir);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -107,7 +133,13 @@ export function RepoExplorerPanel() {
       <div style={{ flex: "0 0 42%", borderRight: "1px solid var(--cv-glass-edge)", display: "flex", flexDirection: "column", minWidth: 0, minHeight: 0 }}>
         <select
           value={dir}
-          onChange={(e) => setDir(e.target.value)}
+          onChange={(e) => {
+            if (hasUnsavedDraft) {
+              setSaveError("Save or discard this draft before changing workspaces.");
+              return;
+            }
+            setDir(e.target.value);
+          }}
           style={{ margin: 6, fontSize: "var(--cv-text-xxs)", background: "transparent", color: "var(--cv-ink)", border: "1px solid var(--cv-glass-edge)", borderRadius: 6, padding: "3px 6px" }}
         >
           {repos.map((r) => (
@@ -167,6 +199,19 @@ export function RepoExplorerPanel() {
         </div>
       </div>
       <div style={{ flex: "1 1 0", width: 0, display: "flex", flexDirection: "column", overflow: "hidden", minWidth: 0, minHeight: 0, background: "color-mix(in srgb, var(--cv-base) 42%, transparent)" }}>
+        {openFiles.length > 0 && (
+          <div role="tablist" aria-label="Open code files" data-testid="code-editor-tabs" style={{ display: "flex", alignItems: "stretch", flex: "0 0 32px", minWidth: 0, overflowX: "auto", borderBottom: "1px solid var(--cv-glass-edge)", background: "color-mix(in srgb, var(--cv-base) 72%, transparent)" }}>
+            {openFiles.map((path) => {
+              const active = sel === path;
+              return (
+                <div key={path} role="presentation" style={{ display: "flex", alignItems: "center", flex: "0 0 auto", maxWidth: 190, borderRight: "1px solid var(--cv-glass-edge)", borderBottom: active ? "2px solid var(--cv-accent)" : "2px solid transparent", background: active ? "var(--cv-glass-hi)" : "transparent" }}>
+                  <button role="tab" aria-selected={active} title={path} onClick={() => selectFile(path)} style={{ minWidth: 0, maxWidth: 155, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", border: 0, background: "transparent", color: active ? "var(--cv-ink)" : "var(--cv-ink-faint)", padding: "0 9px", height: 30, cursor: "pointer", fontSize: "var(--cv-text-xxs)" }}>{base(path)}</button>
+                  <button type="button" aria-label={`Close ${base(path)}`} title={`Close ${path}`} onClick={() => closeFile(path)} style={{ display: "grid", placeItems: "center", width: 24, height: 24, marginRight: 3, border: 0, borderRadius: 5, background: "transparent", color: "var(--cv-ink-faint)", cursor: "pointer", fontSize: 14, lineHeight: 1 }}>×</button>
+                </div>
+              );
+            })}
+          </div>
+        )}
         {file ? (
           <>
             <div style={{
