@@ -396,7 +396,7 @@ pub fn snapshot_message(
                         .copied()
                         .unwrap_or(status.as_str())
                         .to_string(),
-                    agent_id: id,
+                    agent_id: id.clone(),
                     name,
                     command,
                     worktree,
@@ -408,6 +408,7 @@ pub fn snapshot_message(
                     files,
                     paths,
                     branch,
+                    session: store.agent_session(&id).ok().flatten(),
                 }
             },
         )

@@ -484,10 +484,15 @@ export const TerminalPanel = memo(function TerminalPanel({ agentId, name, index 
               </button>
             </>
           ) : (
-            agent?.status === "exited" && (agent.command ?? "").trim() === "opencode" && (
+            agent?.status === "exited" &&
+            ((agent.command ?? "").trim() === "opencode" ||
+              ((agent.command ?? "").trim() === "claude" &&
+                agent.session?.provider === "claude-code" &&
+                agent.session.strategy === "explicit-id" &&
+                !!agent.session.session_id)) && (
               <button
                 className="text-[10px] text-[var(--cv-accent)] hover:text-[var(--cv-ink)]"
-                title="continue this OpenCode conversation in the same worktree"
+                title="continue this provider conversation in the same worktree"
                 onClick={() => resumeAgent(agentId)}
               >
                 continue

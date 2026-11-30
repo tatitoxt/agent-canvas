@@ -2465,6 +2465,7 @@ fn run_automation_row(
             board_id: run_board,
             fallback_from: None,
             worktree: wt,
+            session: state.orchestrator.store.agent_session(&id).ok().flatten(),
         },
     );
     // Inject the saved prompt — the kernel PTY buffer holds it until the

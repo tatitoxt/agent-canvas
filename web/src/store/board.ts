@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { CanvasClient, type ServerMsg } from "../daemon/client";
+import { CanvasClient, type ServerMsg, type SessionDescriptor } from "../daemon/client";
 import { isTauri, TauriCanvasClient } from "../daemon/tauriClient";
 import type { AgentStatus } from "../board/types";
 import { PANEL_META } from "../components/panelMeta";
@@ -13,6 +13,7 @@ export type LiveAgent = {
   id: string;
   name: string;
   command?: string;
+  session?: SessionDescriptor | null;
   permission?: string;
   lastLine?: string;
   files?: number;
@@ -955,6 +956,7 @@ export const useBoard = create<BoardState>((set, get) => ({
                   seenAt: Date.now(),
                   account_label: pendingAccts.get(msg.name) ?? null,
                   worktree: msg.worktree ?? undefined,
+                  session: msg.session ?? null,
                 },
               },
             });
@@ -1302,6 +1304,7 @@ export const useBoard = create<BoardState>((set, get) => ({
                   board_id: a.board_id ?? "main",
                   account_label: a.account_label ?? null,
                   worktree: a.worktree || undefined,
+                  session: a.session ?? null,
                   output_bytes: a.output_bytes,
                   restored: true,
                   files: a.files ?? 0,

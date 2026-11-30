@@ -842,6 +842,7 @@ fn spawn_agent_inner(
                             board_id: new_board.or(fb.board_id.clone()),
                             fallback_from: Some(command_cli(&fb.command).to_string()),
                             worktree: wt,
+                            session: None,
                         }));
                     }
                 }
@@ -923,10 +924,19 @@ fn spawn_agent_inner(
     ));
     // Fallback chain: sync spawn failures (missing binary, bad exec) retry
     // with the next CLI; early PTY deaths retry from the exit watcher.
+    let prepared_session = if existing_id.is_none() {
+        canvasd::cli_session::prepare_session(command)
+    } else {
+        None
+    };
+    let launch_command = prepared_session
+        .as_ref()
+        .map(|prepared| prepared.launch_command.as_str())
+        .unwrap_or(command);
     let chain =
         chain_override.unwrap_or_else(|| chain_for(state, workspace_id, command_cli(command)));
     let mut remaining: Vec<String> = chain.iter().skip(1).cloned().collect();
-    let mut cmd_attempt = command.to_string();
+    let mut cmd_attempt = launch_command.to_string();
     let id = loop {
         let spawn_result = if let Some(existing_id) = existing_id {
             state.agents.spawn_with_id(
@@ -957,7 +967,13 @@ fn spawn_agent_inner(
             Err(e) => {
                 if let Some(next) = remaining.first().cloned() {
                     warn!(error = %e, cli = %command_cli(&cmd_attempt), fallback = %next, "spawn failed — trying fallback CLI");
-                    cmd_attempt = substitute_cli(&cmd_attempt, &next);
+                    cmd_attempt = substitute_cli(
+                        prepared_session
+                            .as_ref()
+                            .map(|_| command)
+                            .unwrap_or(&cmd_attempt),
+                        &next,
+                    );
                     remaining.remove(0);
                     continue;
                 }
@@ -978,7 +994,11 @@ fn spawn_agent_inner(
             FallbackState {
                 spawned_at: std::time::Instant::now(),
                 name: name.to_string(),
-                command: cmd_attempt.clone(),
+                command: if prepared_session.is_some() {
+                    command.to_string()
+                } else {
+                    cmd_attempt.clone()
+                },
                 cwd: cwd.to_string(),
                 workspace_id: workspace_id.map(str::to_string),
                 permission: permission.to_string(),
@@ -992,7 +1012,10 @@ fn spawn_agent_inner(
     }
     // The Spawned announcement carries the command that actually launched,
     // which may be a fallback substitute of the requested one.
-    let command = cmd_attempt.as_str();
+    let command = prepared_session
+        .as_ref()
+        .map(|prepared| prepared.display_command.as_str())
+        .unwrap_or(cmd_attempt.as_str());
     // Board: explicit, else the workspace's board, else 'main'.
     let board = board_id
         .map(|b| b.to_string())
@@ -1013,6 +1036,11 @@ fn spawn_agent_inner(
     };
     if let Err(e) = persist_result {
         warn!(error = %e, "failed to persist agent");
+    }
+    if let Some(prepared) = &prepared_session {
+        if let Err(e) = state.store.set_agent_session(&id, &prepared.descriptor) {
+            warn!(error = %e, "failed to persist provider session descriptor");
+        }
     }
     Ok((id, board, ready_tx))
 }
@@ -1340,7 +1368,7 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                         .worktree(&id)
                         .map(|p| p.to_string_lossy().to_string());
                     send_control(ServerMsg::Spawned {
-                        agent_id: id,
+                        agent_id: id.clone(),
                         name,
                         command,
                         permission: level.to_string(),
@@ -1348,6 +1376,7 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                         board_id: board,
                         fallback_from: None,
                         worktree: wt,
+                        session: state.store.agent_session(&id).ok().flatten(),
                     });
                 }
                 Err(e) => send_control(ServerMsg::Error {
@@ -1376,7 +1405,10 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                 });
                 return;
             }
-            let Some(resume_command) = canvasd::cli_session::resume_command(&row.2) else {
+            let session = state.store.agent_session(&agent_id).ok().flatten();
+            let Some(resume_command) =
+                canvasd::cli_session::resume_session_command(&row.2, session.as_ref())
+            else {
                 send_control(ServerMsg::Error {
                     agent_id: Some(agent_id),
                     message: "conversation resume is not supported for this command".into(),
@@ -1394,14 +1426,14 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                 state,
                 Some(&row.0),
                 &row.1,
-                resume_command,
+                &resume_command,
                 ".",
                 row.5.as_deref(),
                 &row.6,
                 row.7.as_deref(),
                 row.8.as_deref(),
                 None,
-                Some(vec![resume_command.into()]),
+                Some(vec![resume_command.clone()]),
                 None,
             ) {
                 Ok((id, board, ready)) => {
@@ -1419,6 +1451,7 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                         board_id: board.or(row.7),
                         fallback_from: None,
                         worktree,
+                        session,
                     });
                 }
                 Err(error) => send_control(ServerMsg::Error {
@@ -1506,6 +1539,7 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                         board_id: board,
                         fallback_from: None,
                         worktree: wt,
+                        session: state.store.agent_session(&id).ok().flatten(),
                     });
                     send_control(ServerMsg::Delegation {
                         edge_id,
@@ -3008,6 +3042,7 @@ fn run_automation_row(state: &Arc<AppState>, row: store::AutomationRow) {
                 board_id: run_board,
                 fallback_from: None,
                 worktree: wt,
+                session: state.store.agent_session(&agent_id).ok().flatten(),
             }));
             // Inject the saved prompt — the kernel PTY buffer holds it
             // until the CLI reads stdin, gated like operator input.

@@ -304,6 +304,15 @@ impl Orchestrator {
         chain_override: Option<Vec<String>>,
         automation: Option<(u64, bool)>,
     ) -> Result<(String, Option<String>, RegistrationGate), String> {
+        let prepared_session = if existing_id.is_none() {
+            crate::cli_session::prepare_session(command)
+        } else {
+            None
+        };
+        let launch_command = prepared_session
+            .as_ref()
+            .map(|prepared| prepared.launch_command.as_str())
+            .unwrap_or(command);
         let (out_tx, mut out_rx) = mpsc::unbounded_channel::<(String, Vec<u8>)>();
         let (exit_tx, mut exit_rx) = mpsc::unbounded_channel::<String>();
         // The exit watcher waits on this gate before processing any exit —
@@ -416,6 +425,7 @@ impl Orchestrator {
                                 board_id: new_board.or(fb.board_id.clone()),
                                 fallback_from: Some(command_cli(&fb.command).to_string()),
                                 worktree: wt,
+                                session: None,
                             });
                         }
                     }
@@ -532,7 +542,7 @@ impl Orchestrator {
         let chain =
             chain_override.unwrap_or_else(|| chain_for_spawn(configured, command_cli(command)));
         let mut remaining: Vec<String> = chain.iter().skip(1).cloned().collect();
-        let mut cmd_attempt = command.to_string();
+        let mut cmd_attempt = launch_command.to_string();
         let id = loop {
             let spawned = if let Some(existing_id) = existing_id {
                 self.agents.spawn_with_id(
@@ -563,7 +573,13 @@ impl Orchestrator {
                 Err(e) => {
                     if let Some(next) = remaining.first().cloned() {
                         tracing::warn!(error = %e, cli = %command_cli(&cmd_attempt), fallback = %next, "spawn failed — trying fallback CLI");
-                        cmd_attempt = substitute_cli(&cmd_attempt, &next);
+                        cmd_attempt = substitute_cli(
+                            prepared_session
+                                .as_ref()
+                                .map(|_| command)
+                                .unwrap_or(&cmd_attempt),
+                            &next,
+                        );
                         remaining.remove(0);
                         continue;
                     }
@@ -584,7 +600,11 @@ impl Orchestrator {
                 FallbackState {
                     spawned_at: std::time::Instant::now(),
                     name: name.to_string(),
-                    command: cmd_attempt.clone(),
+                    command: if prepared_session.is_some() {
+                        command.to_string()
+                    } else {
+                        cmd_attempt.clone()
+                    },
                     cwd: cwd.to_string(),
                     workspace_id: workspace_id.map(str::to_string),
                     permission: permission.to_string(),
@@ -598,7 +618,10 @@ impl Orchestrator {
         }
         // The persisted command is the one that actually launched, which may
         // be a fallback substitute of the requested one.
-        let command = cmd_attempt.as_str();
+        let command = prepared_session
+            .as_ref()
+            .map(|prepared| prepared.display_command.as_str())
+            .unwrap_or(cmd_attempt.as_str());
         // Board: explicit, else the workspace's board, else 'main'.
         let board = board_id
             .map(|b| b.to_string())
@@ -620,6 +643,11 @@ impl Orchestrator {
         if let Err(e) = persist {
             tracing::warn!(error = %e, "failed to persist agent");
         }
+        if let Some(prepared) = &prepared_session {
+            if let Err(e) = self.store.set_agent_session(&id, &prepared.descriptor) {
+                tracing::warn!(error = %e, "failed to persist provider session descriptor");
+            }
+        }
         Ok((id, board, ready_tx))
     }
 
@@ -636,7 +664,8 @@ impl Orchestrator {
         if row.4 != "exited" {
             return Err("only an exited agent can be resumed".into());
         }
-        let command = crate::cli_session::resume_command(&row.2)
+        let session = self.store.agent_session(agent_id).ok().flatten();
+        let command = crate::cli_session::resume_session_command(&row.2, session.as_ref())
             .ok_or_else(|| "conversation resume is not supported for this command".to_string())?;
         self.store
             .agent_resume_started(agent_id)
@@ -644,14 +673,14 @@ impl Orchestrator {
         let resumed = self.spawn_internal(
             Some(&row.0),
             &row.1,
-            command,
+            &command,
             ".",
             row.5.as_deref(),
             &row.6,
             row.7.as_deref(),
             row.8.as_deref(),
             None,
-            Some(vec![command.into()]),
+            Some(vec![command.clone()]),
             None,
         );
         let (id, board, ready) = match resumed {
@@ -674,6 +703,7 @@ impl Orchestrator {
             board_id: board.or(row.7),
             fallback_from: None,
             worktree,
+            session,
         });
         let _ = ready.send(());
         Ok(id)
@@ -728,6 +758,7 @@ impl Orchestrator {
             board_id: board,
             fallback_from: None,
             worktree: wt,
+            session: self.store.agent_session(&id).ok().flatten(),
         });
         Ok(id)
     }
@@ -800,6 +831,7 @@ impl Orchestrator {
             board_id: board,
             fallback_from: None,
             worktree: wt,
+            session: self.store.agent_session(&id).ok().flatten(),
         });
         self.emit_control(ServerMsg::Delegation {
             edge_id,
@@ -1019,6 +1051,114 @@ mod resume_tests {
         );
         assert_eq!(store.agents_snapshot().unwrap()[0].0, resumed_id);
         assert_eq!(store.agents_snapshot().unwrap()[0].4, "idle");
+        agents.kill(&resumed_id).unwrap();
+    }
+
+    #[tokio::test]
+    async fn resumes_claude_with_persisted_explicit_session_id() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        for args in [
+            vec!["init"],
+            vec!["config", "user.email", "canvas@test"],
+            vec!["config", "user.name", "Canvas Test"],
+        ] {
+            assert!(Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(args)
+                .status()
+                .unwrap()
+                .success());
+        }
+        std::fs::write(root.join("README.md"), "fixture\n").unwrap();
+        assert!(Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(["add", "README.md"])
+            .status()
+            .unwrap()
+            .success());
+        assert!(Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(["commit", "-m", "fixture"])
+            .status()
+            .unwrap()
+            .success());
+
+        let shim_dir = temp.path().join("bin");
+        std::fs::create_dir_all(&shim_dir).unwrap();
+        let args_path = temp.path().join("claude-args.txt");
+        let shim = shim_dir.join("claude");
+        std::fs::write(&shim, "#!/bin/sh\nprintf '%s\\n' \"$*\" > \"$CANVAS_TEST_ARGS\"\nprintf 'simulated Claude session\\n'\nsleep 30\n").unwrap();
+        std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let store = Arc::new(Store::open(&root).unwrap());
+        let descriptor = crate::cli_session::prepare_session("claude")
+            .unwrap()
+            .descriptor;
+        store
+            .agent_spawned(
+                "claude-stable-id",
+                "Claude",
+                "claude",
+                ".canvas-worktrees/claude-stable-id",
+                None,
+                "auto",
+                None,
+                None,
+            )
+            .unwrap();
+        store
+            .set_agent_session("claude-stable-id", &descriptor)
+            .unwrap();
+        store.agent_status("claude-stable-id", "exited").unwrap();
+        let agents = Arc::new(AgentManager::new());
+        agents.prepend_path_entry(&shim_dir);
+        agents.set_env("CANVAS_TEST_ARGS", args_path.to_string_lossy().as_ref());
+        let transcript_dir = root.join(".canvas/transcripts");
+        std::fs::create_dir_all(&transcript_dir).unwrap();
+        std::fs::write(
+            transcript_dir.join("claude-stable-id.bin"),
+            b"prior Claude transcript\n",
+        )
+        .unwrap();
+        agents.set_transcript_dir(&transcript_dir);
+        let orchestrator = Orchestrator::new(
+            store.clone(),
+            agents.clone(),
+            root.clone(),
+            tokio_task_spawner(),
+        );
+        let resumed_id = orchestrator
+            .resume_existing_agent("claude-stable-id")
+            .unwrap();
+        assert_eq!(resumed_id, "claude-stable-id");
+        assert_eq!(
+            store.agent_session(&resumed_id).unwrap(),
+            Some(descriptor.clone())
+        );
+        assert!(
+            String::from_utf8_lossy(&agents.scrollback(&resumed_id).unwrap())
+                .contains("prior Claude transcript")
+        );
+        for _ in 0..100 {
+            if args_path.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let id = descriptor.session_id.unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&args_path).unwrap().trim(),
+            format!("--resume {id}")
+        );
+        assert_eq!(
+            agents.worktree(&resumed_id).unwrap(),
+            root.join(".canvas-worktrees/claude-stable-id")
+        );
         agents.kill(&resumed_id).unwrap();
     }
 }

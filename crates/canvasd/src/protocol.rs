@@ -418,6 +418,8 @@ pub enum ServerMsg {
         /// live spawns need it too or the client only learns it on reconnect.
         #[serde(default)]
         worktree: Option<String>,
+        #[serde(default)]
+        session: Option<crate::cli_session::SessionDescriptor>,
     },
     Status {
         agent_id: String,
@@ -837,6 +839,8 @@ pub struct SnapshotAgent {
     pub files: u32,
     pub paths: Vec<String>,
     pub branch: String,
+    #[serde(default)]
+    pub session: Option<crate::cli_session::SessionDescriptor>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

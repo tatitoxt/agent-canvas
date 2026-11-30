@@ -1,6 +1,13 @@
 // Typed WebSocket client for canvasd.
 // Control frames: JSON text. PTY frames: binary [id_len][id][payload].
 
+export type SessionDescriptor = {
+  provider: string;
+  adapter_version: number;
+  session_id?: string | null;
+  strategy: string;
+};
+
 export type SnapshotAgent = {
   agent_id: string;
   name: string;
@@ -18,6 +25,7 @@ export type SnapshotAgent = {
   files?: number;
   paths?: string[];
   branch?: string;
+  session?: SessionDescriptor | null;
 };
 
 export type SnapshotArtifact = {
@@ -50,7 +58,7 @@ export type SnapshotAccount = {
 };
 
 export type ServerMsg =
-  | { type: "spawned"; agent_id: string; name: string; command?: string; permission?: string; workspace_id?: string | null; board_id?: string | null; fallback_from?: string | null; worktree?: string | null }
+  | { type: "spawned"; agent_id: string; name: string; command?: string; permission?: string; workspace_id?: string | null; board_id?: string | null; fallback_from?: string | null; worktree?: string | null; session?: SessionDescriptor | null }
   | { type: "workspace_created"; workspace_id: string; name: string; repo: string; board_id?: string | null }
   | { type: "board_created"; board_id: string; name: string }
   | { type: "board_moved"; node_id: string; board_id: string }

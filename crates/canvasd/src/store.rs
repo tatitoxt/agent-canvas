@@ -88,6 +88,43 @@ pub struct Store {
     canvas_id: String,
 }
 
+#[cfg(test)]
+mod session_tests {
+    use super::Store;
+    use crate::cli_session::prepare_session;
+    use std::path::PathBuf;
+
+    #[test]
+    fn provider_session_descriptor_survives_store_reopen() {
+        let root =
+            std::env::temp_dir().join(format!("canvas-session-store-{}", uuid::Uuid::new_v4()));
+        let descriptor = prepare_session("claude").unwrap().descriptor;
+        {
+            let store = Store::open(&root).unwrap();
+            store
+                .agent_spawned(
+                    "agent-1",
+                    "Claude",
+                    "claude",
+                    ".canvas-worktrees/agent-1",
+                    None,
+                    "supervised",
+                    None,
+                    None,
+                )
+                .unwrap();
+            store.set_agent_session("agent-1", &descriptor).unwrap();
+            assert_eq!(
+                store.agent_session("agent-1").unwrap(),
+                Some(descriptor.clone())
+            );
+        }
+        let reopened = Store::open(&root).unwrap();
+        assert_eq!(reopened.agent_session("agent-1").unwrap(), Some(descriptor));
+        let _ = std::fs::remove_dir_all(PathBuf::from(root));
+    }
+}
+
 impl Store {
     pub fn open(repo_root: &Path) -> Result<Self> {
         let dir = repo_root.join(".canvas");
@@ -103,6 +140,13 @@ impl Store {
                status TEXT NOT NULL DEFAULT 'idle',
                created_at TEXT NOT NULL DEFAULT (datetime('now')),
                exited_at TEXT
+             );
+             CREATE TABLE IF NOT EXISTS agent_sessions (
+               agent_id TEXT PRIMARY KEY,
+               provider TEXT NOT NULL,
+               adapter_version INTEGER NOT NULL,
+               session_id TEXT,
+               strategy TEXT NOT NULL
              );
              CREATE TABLE IF NOT EXISTS delegations (
                id TEXT PRIMARY KEY,
@@ -606,6 +650,32 @@ impl Store {
             [id],
         )?;
         Ok(())
+    }
+
+    pub fn set_agent_session(
+        &self,
+        id: &str,
+        session: &crate::cli_session::SessionDescriptor,
+    ) -> Result<()> {
+        self.conn.lock().unwrap().execute(
+            "INSERT INTO agent_sessions (agent_id, provider, adapter_version, session_id, strategy) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(agent_id) DO UPDATE SET provider=excluded.provider, adapter_version=excluded.adapter_version, session_id=excluded.session_id, strategy=excluded.strategy",
+            (id, &session.provider, session.adapter_version, session.session_id.as_deref(), &session.strategy),
+        )?;
+        Ok(())
+    }
+
+    pub fn agent_session(&self, id: &str) -> Result<Option<crate::cli_session::SessionDescriptor>> {
+        self.conn.lock().unwrap().query_row(
+            "SELECT provider, adapter_version, session_id, strategy FROM agent_sessions WHERE agent_id = ?1",
+            [id],
+            |row| Ok(crate::cli_session::SessionDescriptor {
+                provider: row.get(0)?,
+                adapter_version: row.get(1)?,
+                session_id: row.get(2)?,
+                strategy: row.get(3)?,
+            }),
+        ).optional().map_err(Into::into)
     }
 
     #[allow(dead_code)]
