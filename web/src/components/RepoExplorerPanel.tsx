@@ -30,6 +30,7 @@ export function RepoExplorerPanel() {
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState("");
   const [navigationNotice, setNavigationNotice] = useState("");
+  const [pendingNavigation, setPendingNavigation] = useState<{ kind: "select" | "close"; path: string } | null>(null);
   const [saveRequest, setSaveRequest] = useState<{ dir: string; path: string; text: string } | null>(null);
   const hasUnsavedDraft = editing && draft !== baseText;
 
@@ -62,10 +63,14 @@ export function RepoExplorerPanel() {
       setEditing(false);
       setSaveError("");
       setBaseText(file.text);
+      const pending = pendingNavigation;
+      setPendingNavigation(null);
+      if (pending?.kind === "select") selectFile(pending.path);
+      else if (pending?.kind === "close") closeFile(pending.path);
     } else if (!editing || file.path !== sel) {
       setBaseText(file.text);
     }
-  }, [file, saving, editing, sel, draft, saveRequest, dir]);
+  }, [file, saving, editing, sel, draft, saveRequest, dir, pendingNavigation]);
 
   useEffect(() => {
     if (notice?.startsWith("error —") && saving) {
@@ -90,10 +95,45 @@ export function RepoExplorerPanel() {
     setSaving(true);
     repoWrite(dir, file.path, serializedDraft, baseText);
   };
+  const continueWithoutSaving = (pending: { kind: "select" | "close"; path: string }) => {
+    if (pending.kind === "select") {
+      setOpenFiles((current) => current.includes(pending.path) ? current : [...current, pending.path]);
+      setSel(pending.path);
+      repoRead(dir, pending.path);
+    } else {
+      const remaining = openFiles.filter((openPath) => openPath !== pending.path);
+      setOpenFiles(remaining);
+      if (sel === pending.path) {
+        const next = remaining[Math.max(0, openFiles.indexOf(pending.path) - 1)] ?? remaining[0] ?? null;
+        setSel(next);
+        if (next && !cachedFiles[`${dir}\\u0000${next}`]) repoRead(dir, next);
+      }
+    }
+    setEditing(false);
+    setSaveError("");
+    setNavigationNotice("");
+  };
+  const discardAndContinue = () => {
+    const pending = pendingNavigation;
+    if (!pending) return;
+    setDraft(file?.text ?? draft);
+    setPendingNavigation(null);
+    continueWithoutSaving(pending);
+  };
+  const saveAndContinue = () => {
+    const pending = pendingNavigation;
+    if (!pending || !file || !editing || saving) return;
+    const serializedDraft = baseText.includes("\r\n") ? draft.replace(/\r?\n/g, "\r\n") : draft.replace(/\r\n/g, "\n");
+    const request = { dir, path: file.path, text: serializedDraft };
+    setSaveRequest(request);
+    setSaving(true);
+    repoWrite(dir, file.path, serializedDraft, baseText);
+  };
   const selectFile = (path: string) => {
     if (saving) return;
     if (hasUnsavedDraft) {
-      setNavigationNotice("Save or discard this draft before switching files.");
+      setPendingNavigation({ kind: "select", path });
+      setNavigationNotice("");
       return;
     }
     setEditing(false);
@@ -106,7 +146,8 @@ export function RepoExplorerPanel() {
   const closeFile = (path: string) => {
     if (saving) return;
     if (sel === path && hasUnsavedDraft) {
-      setNavigationNotice("Save or discard this draft before closing this file.");
+      setPendingNavigation({ kind: "close", path });
+      setNavigationNotice("");
       return;
     }
     const remaining = openFiles.filter((openPath) => openPath !== path);
@@ -221,9 +262,13 @@ export function RepoExplorerPanel() {
           <div role="tablist" aria-label="Open code files" data-testid="code-editor-tabs" style={{ display: "flex", alignItems: "stretch", flex: "0 0 32px", minWidth: 0, overflowX: "auto", borderBottom: "1px solid var(--cv-glass-edge)", background: "color-mix(in srgb, var(--cv-base) 72%, transparent)" }}>
             {openFiles.map((path) => {
               const active = sel === path;
+              const tabDirty = active && hasUnsavedDraft;
               return (
                 <div key={path} role="presentation" style={{ display: "flex", alignItems: "center", flex: "0 0 auto", maxWidth: 190, borderRight: "1px solid var(--cv-glass-edge)", borderBottom: active ? "2px solid var(--cv-accent)" : "2px solid transparent", background: active ? "var(--cv-glass-hi)" : "transparent" }}>
-                  <button role="tab" aria-selected={active} title={path} onClick={() => selectFile(path)} style={{ minWidth: 0, maxWidth: 155, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", border: 0, background: "transparent", color: active ? "var(--cv-ink)" : "var(--cv-ink-faint)", padding: "0 9px", height: 30, cursor: "pointer", fontSize: "var(--cv-text-xxs)" }}>{base(path)}</button>
+                  <button role="tab" aria-selected={active} title={path} onClick={() => selectFile(path)} style={{ display: "inline-flex", alignItems: "center", gap: 6, minWidth: 0, maxWidth: 155, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", border: 0, background: "transparent", color: active ? "var(--cv-ink)" : "var(--cv-ink-faint)", padding: "0 9px", height: 30, cursor: "pointer", fontSize: "var(--cv-text-xxs)" }}>
+                    <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{base(path)}</span>
+                    {tabDirty && <span aria-label="Unsaved changes" title="Unsaved changes" style={{ width: 6, height: 6, flex: "none", borderRadius: 99, background: "var(--cv-waiting)" }} />}
+                  </button>
                   <button type="button" aria-label={`Close ${base(path)}`} title={`Close ${path}`} onClick={() => closeFile(path)} style={{ display: "grid", placeItems: "center", width: 24, height: 24, marginRight: 3, border: 0, borderRadius: 5, background: "transparent", color: "var(--cv-ink-faint)", cursor: "pointer", fontSize: 14, lineHeight: 1 }}>×</button>
                 </div>
               );
@@ -277,6 +322,20 @@ export function RepoExplorerPanel() {
                     <code style={{ font: "inherit", whiteSpace: "pre", paddingRight: 16 }}>{line || " "}</code>
                   </div>
                 ))}
+              </div>
+            )}
+            {pendingNavigation && hasUnsavedDraft && (
+              <div role="alertdialog" aria-labelledby="pending-draft-title" aria-describedby="pending-draft-description" style={{ position: "absolute", inset: 0, zIndex: 8, display: "grid", placeItems: "center", padding: 18, background: "color-mix(in srgb, var(--cv-base) 70%, transparent)", backdropFilter: "blur(5px)" }}>
+                <div style={{ width: "min(360px, 100%)", padding: 18, border: "1px solid var(--cv-glass-edge)", borderRadius: 14, background: "var(--cv-panel, #17191d)", boxShadow: "var(--cv-card-shadow)", color: "var(--cv-ink)" }}>
+                  <div id="pending-draft-title" style={{ fontSize: "var(--cv-text-sm)", fontWeight: 650 }}>{pendingNavigation.kind === "close" ? "Close with unsaved changes?" : "Switch files with unsaved changes?"}</div>
+                  <div id="pending-draft-description" style={{ marginTop: 7, color: "var(--cv-ink-faint)", fontSize: "var(--cv-text-xs)", lineHeight: 1.5 }}>Your edits to <strong style={{ color: "var(--cv-ink)" }}>{base(file?.path ?? "this file")}</strong> are not saved.</div>
+                  {saveError && <div role="status" style={{ marginTop: 10, color: "var(--cv-blocked)", fontSize: "var(--cv-text-xxs)" }}>{saveError.includes("changed on disk") ? "This file changed on disk. Reload it before saving your draft." : saveError}</div>}
+                  <div style={{ display: "flex", justifyContent: "flex-end", flexWrap: "wrap", gap: 7, marginTop: 16 }}>
+                    <button className="nodrag" onClick={() => setPendingNavigation(null)} style={editorButton}>Keep editing</button>
+                    <button className="nodrag" onClick={discardAndContinue} style={editorButton}>Discard</button>
+                    <button className="nodrag" onClick={saveAndContinue} disabled={saving || !!saveError} style={{ ...editorButton, borderColor: "color-mix(in srgb, var(--cv-accent) 45%, var(--cv-glass-edge))" }}>{saving ? "Saving…" : "Save and continue"}</button>
+                  </div>
+                </div>
               </div>
             )}
           </>

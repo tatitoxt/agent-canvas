@@ -104,9 +104,12 @@ test("Add Explorer to canvas mounts a live repository file browser", async ({ pa
   const other = explorerNode.getByRole("button", { name: "OTHER.md" });
   await other.click();
   await expect(explorerNode.getByRole("textbox", { name: "Edit contents of README.md" })).toBeVisible();
-  await expect(explorerNode.getByText("Save or discard this draft before switching files.")).toBeVisible();
+  const draftDialog = explorerNode.getByRole("alertdialog", { name: "Switch files with unsaved changes?" });
+  await expect(draftDialog).toBeVisible();
   expect(readFileSync(resolve(repo, "OTHER.md"), "utf8")).toBe("# another file with different contents\n");
-  await explorerNode.getByRole("button", { name: "Cancel" }).click();
+  await draftDialog.getByRole("button", { name: "Discard" }).click();
+  await expect(explorerNode.getByLabel("Contents of OTHER.md")).toContainText("another file");
+  await explorerNode.getByRole("tab", { name: "README.md" }).click();
 
   await explorerNode.getByRole("button", { name: "Edit README.md" }).click();
   await editor.fill("# A stale local draft\n");
