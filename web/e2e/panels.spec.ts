@@ -234,6 +234,8 @@ test("Files and Code editor keep independent workspace listings and Files recove
   await closeDialog.getByRole("button", { name: "Save and continue" }).click();
   await expect(explorerAfterRecovery.getByRole("tab", { name: "second-a.ts" })).toHaveCount(0);
   await explorerAfterRecovery.getByRole("tab", { name: "only-a.txt" }).click();
+  await explorerAfterRecovery.getByRole("button", { name: "second-a.ts" }).click();
+  await expect(explorerAfterRecovery.getByRole("tab", { name: "second-a.ts" })).toBeVisible();
   await explorerAfterRecovery.getByRole("tab", { name: "second-a.ts" }).click();
   await expect(explorerAfterRecovery.getByLabel("Contents of second-a.ts")).toContainText("export const unsaved = true;");
   await explorerAfterRecovery.getByRole("button", { name: "Close only-a.txt" }).click();

@@ -61,6 +61,24 @@ export function RepoExplorerPanel() {
   const [pendingNavigation, setPendingNavigation] = useState<{ kind: "select" | "close"; path: string } | null>(null);
   const [saveRequest, setSaveRequest] = useState<{ dir: string; path: string; text: string } | null>(null);
   const hasUnsavedDraft = editing && draft !== baseText;
+  const continueWithoutSaving = (pending: { kind: "select" | "close"; path: string }) => {
+    if (pending.kind === "select") {
+      setOpenFiles((current) => current.includes(pending.path) ? current : [...current, pending.path]);
+      setSel(pending.path);
+      repoRead(dir, pending.path);
+    } else {
+      const remaining = openFiles.filter((openPath) => openPath !== pending.path);
+      setOpenFiles(remaining);
+      if (sel === pending.path) {
+        const next = remaining[Math.max(0, openFiles.indexOf(pending.path) - 1)] ?? remaining[0] ?? null;
+        setSel(next);
+        if (next && !cachedFiles[`${dir}\u0000${next}`]) repoRead(dir, next);
+      }
+    }
+    setEditing(false);
+    setSaveError("");
+    setNavigationNotice("");
+  };
 
   // Per-agent file buttons aim the explorer at a worktree — follow them
   // unless that would discard the active draft.
@@ -95,12 +113,14 @@ export function RepoExplorerPanel() {
       setRecoveredDraft(false);
       const pending = pendingNavigation;
       setPendingNavigation(null);
-      if (pending?.kind === "select") selectFile(pending.path);
-      else if (pending?.kind === "close") closeFile(pending.path);
+      // This is already an explicit Save and continue decision. Bypass the
+      // unsaved-draft guard in selectFile/closeFile, whose effect closure can
+      // still see the pre-save editing state until React commits these updates.
+      if (pending) continueWithoutSaving(pending);
     } else if (!editing || file.path !== sel) {
       setBaseText(file.text);
     }
-  }, [file, saving, editing, sel, draft, saveRequest, dir, pendingNavigation]);
+  }, [file, saving, editing, sel, draft, saveRequest, dir, pendingNavigation, continueWithoutSaving]);
 
   useEffect(() => {
     if (notice?.startsWith("error —") && saving) {
@@ -138,24 +158,6 @@ export function RepoExplorerPanel() {
     setSaveRequest(request);
     setSaving(true);
     repoWrite(dir, file.path, serializedDraft, baseText);
-  };
-  const continueWithoutSaving = (pending: { kind: "select" | "close"; path: string }) => {
-    if (pending.kind === "select") {
-      setOpenFiles((current) => current.includes(pending.path) ? current : [...current, pending.path]);
-      setSel(pending.path);
-      repoRead(dir, pending.path);
-    } else {
-      const remaining = openFiles.filter((openPath) => openPath !== pending.path);
-      setOpenFiles(remaining);
-      if (sel === pending.path) {
-        const next = remaining[Math.max(0, openFiles.indexOf(pending.path) - 1)] ?? remaining[0] ?? null;
-        setSel(next);
-        if (next && !cachedFiles[`${dir}\\u0000${next}`]) repoRead(dir, next);
-      }
-    }
-    setEditing(false);
-    setSaveError("");
-    setNavigationNotice("");
   };
   const discardAndContinue = () => {
     const pending = pendingNavigation;
