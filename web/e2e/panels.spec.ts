@@ -994,12 +994,18 @@ test("typed memory cards persist by repo scope independently from memory.md", as
   await memory.getByRole("button", { name: "save card" }).click();
   await expect(memory.getByRole("status")).toHaveText("saved");
   await expect(memory.getByText("Release guard")).toBeVisible();
+  await memory.getByRole("button", { name: "Place on board" }).click();
+  const placed = page.locator(".react-flow__node-shape").filter({ hasText: "Gotchas · Release guard" });
+  await expect(placed).toBeVisible();
+  await expect(placed.locator("textarea")).toHaveValue("Keep this change on a reviewable PR branch.");
   expect(existsSync(resolve(repo, ".canvas/memory.md"))).toBe(false);
 
   await page.reload();
   const restored = page.locator(".react-flow__node-panel [data-panel='memory']").first();
   await expect(restored.getByText("Release guard")).toBeVisible({ timeout: 8_000 });
   await expect(restored.getByText("Keep this change on a reviewable PR branch.")).toBeVisible();
+  const restoredPin = page.locator(".react-flow__node-shape").filter({ hasText: "Gotchas · Release guard" });
+  await expect(restoredPin.locator("textarea")).toHaveValue("Keep this change on a reviewable PR branch.");
 });
 
 test("typed memory Push waits for confirmation before sending bytes to a connected CLI", async ({ page }) => {
