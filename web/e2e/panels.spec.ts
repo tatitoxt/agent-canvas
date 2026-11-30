@@ -1030,20 +1030,25 @@ test("typed memory Push waits for confirmation before sending bytes to a connect
     };
   }), token);
   expect(agentId).toBeTruthy();
+  await page.evaluate((id) => localStorage.setItem("canvas:orchestrators", JSON.stringify({
+    "orch-memory-e2e": { name: "Memory team", board: "main", wired: [id] },
+  })), agentId);
+  await page.reload();
   await page.locator("button[title^='Tools —']").click();
   const dock = page.getByRole("dialog", { name: "Tools panel" });
   await dock.getByRole("button", { name: "Add Memory to canvas" }).click();
   const memory = page.locator(".react-flow__node-panel [data-panel='memory']").first();
-  await expect(memory.locator("label").filter({ hasText: "memory-cli" })).toBeVisible();
-  await memory.locator("label").filter({ hasText: "memory-cli" }).locator("input").check();
+  await expect(memory.locator("label").filter({ hasText: "Memory team · group (1)" })).toBeVisible();
+  await memory.locator("label").filter({ hasText: "Memory team · group (1)" }).locator("input").check();
   const payload = `Push confirmation ${Date.now()}`;
   await memory.getByLabel("Optional title").fill("Push test");
   await memory.getByLabel("Memory content").fill(payload);
   await memory.getByRole("button", { name: "save card" }).click();
   await expect(memory.getByRole("status")).toHaveText("saved");
   const card = memory.locator("article").filter({ hasText: "Push test" });
+  await expect(card.getByText("Connected: Memory team (1)")).toBeVisible();
   await card.getByRole("button", { name: "Place on board" }).click();
-  await expect(page.locator('.react-flow__edge[data-id^="memory-"]')).toHaveCount(1, { timeout: 3_000 });
+  await expect(page.locator('.react-flow__edge[data-id^="memory-"][data-id$="orch-memory-e2e"]')).toHaveCount(1, { timeout: 3_000 });
   await card.getByRole("button", { name: "Push" }).click();
   await expect(card.getByText(/Send this card once/)).toBeVisible();
   expect(ptyFrames.some((frame) => frame.toString("utf8").includes(payload))).toBe(false);

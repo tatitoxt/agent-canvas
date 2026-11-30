@@ -68,6 +68,8 @@ function MemoryFilePanel({ scope }: { scope: string }) {
 
 function MemoryCardsPanel({ scope }: { scope: string }) {
   const agents = useBoard((s) => s.agents);
+  const activeBoard = useBoard((s) => s.activeBoard);
+  const orchestrators = useBoard((s) => s.orchestrators);
   const memoryCards = useBoard((s) => s.memoryCards);
   const memoryCardsRead = useBoard((s) => s.memoryCardsRead);
   const memoryCardsWrite = useBoard((s) => s.memoryCardsWrite);
@@ -90,6 +92,18 @@ function MemoryCardsPanel({ scope }: { scope: string }) {
     if (scope === "all") return true;
     return scope === "main" ? !a.workspace_id : a.workspace_id === scope;
   });
+  const groups = Object.entries(orchestrators).filter(([, group]) =>
+    group.board === activeBoard && group.wired.some((id) => agentList.some((agent) => agent.id === id)),
+  );
+  const selectedFor = (card: SnapshotMemoryCard) => {
+    const direct = agentList.filter((agent) => card.targets.includes(agent.id));
+    const groupTargets = groups.filter(([id]) => card.targets.includes(`group:${id}`));
+    const members = groupTargets.flatMap(([, group]) => agentList.filter((agent) => group.wired.includes(agent.id)));
+    return {
+      agents: [...new Map([...direct, ...members].map((agent) => [agent.id, agent])).values()],
+      groups: groupTargets,
+    };
+  };
   useEffect(() => { memoryCardsRead(scope); }, [scope, memoryCardsRead]);
 
   const reset = () => { setEditingId(null); setCategory("Context"); setTitle(""); setContent(""); setTargets([]); setStatus(""); };
@@ -113,12 +127,12 @@ function MemoryCardsPanel({ scope }: { scope: string }) {
     setEditingId(card.card_id); setCategory(card.category); setTitle(card.title); setContent(card.content); setTargets(card.targets); setStatus("");
   };
   const push = (card: SnapshotMemoryCard) => {
-    const selected = agentList.filter((agent) => card.targets.includes(agent.id));
+    const { agents: selected } = selectedFor(card);
     if (!selected.length) { notify("Nothing active — choose one or more live consoles for this memory card."); return; }
     setPendingPush(card.card_id);
   };
   const confirmPush = (card: SnapshotMemoryCard) => {
-    const selected = agentList.filter((agent) => card.targets.includes(agent.id));
+    const { agents: selected } = selectedFor(card);
     const payload = `[Project memory · ${card.category}${card.title ? ` · ${card.title}` : ""}]\n${card.content}\n`;
     for (const agent of selected) sendInput(agent.id, new TextEncoder().encode(payload));
     setPendingPush(null);
@@ -142,6 +156,12 @@ function MemoryCardsPanel({ scope }: { scope: string }) {
             {agent.name}
           </label>
         )) : <span style={hintStyle}>No live consoles in this scope.</span>}
+        {groups.map(([id, group]) => (
+          <label key={`group:${id}`} style={{ ...targetLabelStyle, borderStyle: "dashed" }}>
+            <input type="checkbox" checked={targets.includes(`group:${id}`)} onChange={(e) => setTargets((old) => e.target.checked ? [...old, `group:${id}`] : old.filter((value) => value !== `group:${id}`))} />
+            {group.name} · group ({group.wired.filter((agentId) => agentList.some((agent) => agent.id === agentId)).length})
+          </label>
+        ))}
       </div>
       <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
         <button className="cv-mini-btn" disabled={saving || !content.trim()} onClick={save}>{saving ? "saving…" : editingId ? "update card" : "save card"}</button>
@@ -150,7 +170,7 @@ function MemoryCardsPanel({ scope }: { scope: string }) {
       </div>
       <div style={{ borderTop: "1px solid var(--cv-glass-edge)", paddingTop: 8, overflowY: "auto", minHeight: 0, flex: 1, display: "flex", flexDirection: "column", gap: 7 }}>
         {cards.length === 0 ? <div style={emptyStyle}>Nothing active. A memory card's Push would send nothing.</div> : cards.map((card) => {
-          const selected = agentList.filter((agent) => card.targets.includes(agent.id));
+          const { agents: selected, groups: selectedGroups } = selectedFor(card);
           const confirming = pendingPush === card.card_id;
           return <article key={card.card_id} style={cardStyle}>
             <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
@@ -158,7 +178,7 @@ function MemoryCardsPanel({ scope }: { scope: string }) {
               <strong style={{ fontSize: "var(--cv-text-xs)", color: "var(--cv-ink)" }}>{card.title || "Untitled memory"}</strong>
             </div>
             <div style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", fontSize: "var(--cv-text-xs)", color: "var(--cv-ink-dim)", maxHeight: 90, overflowY: "auto" }}>{card.content}</div>
-            <div style={hintStyle}>Connected: {selected.length ? selected.map((a) => a.name).join(", ") : "none active"}</div>
+            <div style={hintStyle}>Connected: {selectedGroups.map(([, group]) => `${group.name} (${group.wired.filter((id) => agentList.some((agent) => agent.id === id)).length})`).concat(agentList.filter((agent) => card.targets.includes(agent.id)).map((agent) => agent.name)).join(", ") || "none active"}</div>
             {confirming && <div style={confirmStyle}>
               <div style={hintStyle}>Send this card once to {selected.map((a) => a.name).join(", ") || "no active consoles"}?</div>
               <div style={{ whiteSpace: "pre-wrap", maxHeight: 76, overflow: "auto", fontSize: "var(--cv-text-xxs)" }}>{card.content}</div>

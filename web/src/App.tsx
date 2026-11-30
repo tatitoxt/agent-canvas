@@ -1149,10 +1149,16 @@ function Board() {
       const card = memoryCards[scope]?.find((item) => item.card_id === cardId);
       if (!card) return [];
       return card.targets
-        .map((agentId) => ({ agentId, targetNodeId: agents[agentId] ? agentId : `term-${agentId}` }))
-        .filter(({ targetNodeId }) => agents[targetNodeId] || termNodes[activeBoard]?.[targetNodeId])
-        .map(({ agentId, targetNodeId }) => ({
-          id: `memory-${shape.id}-${agentId}`,
+        .map((targetId) => {
+          const isGroup = targetId.startsWith("group:");
+          const targetNodeId = isGroup ? targetId.slice("group:".length) : agents[targetId] ? targetId : `term-${targetId}`;
+          return { targetId, targetNodeId, isGroup };
+        })
+        .filter(({ targetNodeId, isGroup }) => isGroup
+          ? orchestrators[targetNodeId]?.board === activeBoard
+          : agents[targetNodeId] || termNodes[activeBoard]?.[targetNodeId])
+        .map(({ targetId, targetNodeId }) => ({
+          id: `memory-${shape.id}-${targetId}`,
           source: shape.id,
           sourceHandle: "memory-out",
           target: targetNodeId,

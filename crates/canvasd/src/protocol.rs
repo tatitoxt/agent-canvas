@@ -846,7 +846,7 @@ pub fn validate_memory_card(card: &SnapshotMemoryCard, scope_id: &str) -> Result
             .iter()
             .any(|id| id.trim().is_empty() || id.len() > 128)
     {
-        return Err("memory card targets must contain at most 32 valid console ids".into());
+        return Err("memory card targets must contain at most 32 valid target ids".into());
     }
     Ok(())
 }
