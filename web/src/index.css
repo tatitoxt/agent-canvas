@@ -588,6 +588,11 @@ body,
   height: 24px !important;
   border-radius: var(--cv-radius-chrome) !important;
 }
+.agent-card .card-chrome button.compact,
+.cv-card-chrome button.compact {
+  width: 20px !important;
+  height: 20px !important;
+}
 /* Legacy one-off close buttons on notes/shapes keep their smaller footprint;
    canonical card chrome uses the 24px control above. */
 .cv-card-btn {

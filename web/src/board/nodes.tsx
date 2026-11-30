@@ -263,7 +263,6 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
   // mid-gesture the live measurement is the only correct height — the store
   // still holds the pre-resize value or nothing at all on the first resize.
   const explicitH = resizing ? (nodeHeight ?? customSize?.h) : customSize?.h;
-  const compactHeader = cardWidth < 410;
   const tightHeader = cardWidth < 350;
   if (collapsed) {
     // Deska's collapsed terminal — glyph tile + number in a small pill.
@@ -385,7 +384,7 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
         </span>
         <div
           data-testid="agent-card-identity"
-          style={{ display: "flex", alignItems: "baseline", gap: 7, flex: "0 1 auto", minWidth: 0 }}
+          style={{ display: "flex", alignItems: "baseline", gap: 6, flex: "0 1 auto", minWidth: 0 }}
         >
           <div
             data-testid="agent-card-title"
@@ -394,15 +393,15 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
           >
             {termTitle}
           </div>
-          {roleLabel && !compactHeader && (
-            <span data-testid="agent-card-role" style={{ fontSize: "var(--cv-text-xs)", fontWeight: 400, color: "var(--cv-ink-faint)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", maxWidth: 110, minWidth: 22, flex: "0 3 auto" }} title={data.name}>
+          {roleLabel && (
+            <span data-testid="agent-card-role" style={{ fontSize: "var(--cv-text-xs)", fontWeight: 400, color: "var(--cv-ink-faint)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", maxWidth: 84, minWidth: 18, flex: "0 3 auto" }} title={data.name}>
               {roleLabel}
             </span>
           )}
         </div>
         <div
           data-testid="agent-card-meta"
-          style={{ display: "inline-flex", alignItems: "center", gap: tightHeader ? 4 : 5, flex: "0 1 auto", minWidth: 0, overflow: "hidden" }}
+          style={{ display: "inline-flex", alignItems: "center", gap: tightHeader ? 3 : 4, flex: "0 1 auto", minWidth: 0, overflow: "hidden" }}
         >
           <span
             data-testid="agent-card-status"
@@ -411,7 +410,7 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
             <StatusBars color={statusColor} />
             {STATUS_LABEL[data.status]}
           </span>
-          {data.accountLabel && !compactHeader && (
+          {data.accountLabel && !tightHeader && (
             <span title="account" style={{ maxWidth: 104, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", borderLeft: "1px solid var(--cv-glass-edge)", paddingLeft: 7, fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)", flex: "0 1 auto", minWidth: 0 }}>
               @{data.accountLabel}
             </span>
@@ -422,14 +421,14 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
               display: "inline-flex",
               alignItems: "center",
               gap: 3,
-              minWidth: 0,
+              minWidth: tightHeader ? 12 : 0,
               flex: "0 1 auto",
               overflow: "hidden",
               fontSize: "var(--cv-text-xs)",
               fontWeight: 600,
               lineHeight: 1,
               whiteSpace: "nowrap",
-              padding: tightHeader ? "2.5px 4px" : "2.5px 7px 2.5px 5px",
+              padding: tightHeader ? "2.5px 3px" : "2.5px 6px 2.5px 5px",
               borderRadius: 999,
               color: meta.color,
               background: `color-mix(in srgb, ${meta.color} 12%, transparent)`,
@@ -438,23 +437,26 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
             title={meta.label}
           >
             <CliMark cli={data.cli} color={meta.color} size={11} />
-            {!tightHeader && <span style={{ overflow: "hidden", textOverflow: "ellipsis", minWidth: 0 }}>{meta.label}</span>}
+            <span data-testid="agent-card-cli-label" style={{ overflow: "hidden", textOverflow: "ellipsis", minWidth: 0 }}>{meta.label}</span>
           </span>
         </div>
-        <CardChrome style={{ flex: "none" }}>
+        <CardChrome style={{ flex: "none", gap: tightHeader ? 1 : 4 }}>
           <CardChromeButton
             icon="terminal"
             title="Open terminal"
+            className={tightHeader ? "compact" : ""}
             onClick={launchTerminal}
           />
           <CardChromeButton
             icon="collapse"
             title="collapse"
+            className={tightHeader ? "compact" : ""}
             onClick={() => setCollapsed((c) => !c)}
           />
           <CardChromeButton
             icon="close"
             title="kill"
+            className={tightHeader ? "compact" : ""}
             onClick={() => { if (data.id) useBoard.getState().kill(data.id); }}
           />
         </CardChrome>

@@ -27,6 +27,7 @@ test("offline demo mounts without a React update loop", async ({ page }) => {
   const meta = await card.getByTestId("agent-card-meta").boundingBox();
   const status = await card.getByTestId("agent-card-status").boundingBox();
   const cli = await card.getByTestId("agent-card-cli").boundingBox();
+  const cliLabel = await card.getByTestId("agent-card-cli").locator("span").boundingBox();
   // Single-line header: title, role, status and cli share one row — meta must
   // sit on the SAME line as identity, not below it.
   expect(Math.abs(meta!.y - identity!.y)).toBeLessThan(6);
@@ -34,6 +35,7 @@ test("offline demo mounts without a React update loop", async ({ page }) => {
   // badge must not be pushed to the far edge by a flex spacer.
   expect(status!.x).toBeGreaterThanOrEqual(identity!.x + identity!.width - 1);
   expect(cli!.x - (status!.x + status!.width)).toBeLessThan(20);
+  expect(cliLabel!.x - (status!.x + status!.width)).toBeLessThan(28);
   for (const [id, role, state, provider] of [
     ["a1", "builder", "running", "Claude Code"],
     ["a2", "tests", "waiting", "Codex"],
@@ -46,9 +48,27 @@ test("offline demo mounts without a React update loop", async ({ page }) => {
     const terminalIdentity = await terminal.getByTestId("agent-card-identity").boundingBox();
     const terminalStatus = await terminal.getByTestId("agent-card-status").boundingBox();
     const terminalCli = await terminal.getByTestId("agent-card-cli").boundingBox();
+    const terminalCliLabel = await terminal.getByTestId("agent-card-cli").locator("span").boundingBox();
     expect(Math.abs(terminalStatus!.y - terminalIdentity!.y)).toBeLessThan(6);
     expect(terminalCli!.x - (terminalStatus!.x + terminalStatus!.width)).toBeLessThan(20);
+    expect(terminalCliLabel!.x - (terminalStatus!.x + terminalStatus!.width)).toBeLessThan(28);
   }
+  // Even at the minimum card width, identity, role, state, and provider stay
+  // together in one left-aligned strip instead of hiding role/model metadata.
+  const narrow = page.locator('.react-flow__node[data-id="a3"]');
+  await expect(narrow.getByTestId("agent-card-role")).toHaveText("docs");
+  await expect(narrow.getByTestId("agent-card-status")).toContainText("done");
+  await expect(narrow.getByTestId("agent-card-cli")).toContainText("Gemini CLI");
+  await narrow.evaluate((node) => {
+    (node as HTMLElement).style.width = "340px";
+  });
+  await expect(narrow.getByTestId("agent-card-role")).toHaveText("docs");
+  await expect(narrow.getByTestId("agent-card-cli")).toContainText("Gemini CLI");
+  const narrowIdentity = await narrow.getByTestId("agent-card-identity").boundingBox();
+  const narrowStatus = await narrow.getByTestId("agent-card-status").boundingBox();
+  const narrowCli = await narrow.getByTestId("agent-card-cli").boundingBox();
+  expect(Math.abs(narrowStatus!.y - narrowIdentity!.y)).toBeLessThan(6);
+  expect(narrowCli!.x - (narrowStatus!.x + narrowStatus!.width)).toBeLessThan(28);
   const cards = await page.locator(".react-flow__node-agent").evaluateAll((nodes) =>
     nodes.map((node) => {
       const r = node.getBoundingClientRect();
@@ -179,7 +199,9 @@ test("Files and Code editor keep independent workspace listings and Files recove
   await explorer.getByRole("button", { name: "Close second-a.ts" }).click();
   await expect(explorer.getByText("Save or discard this draft before closing this file.")).toBeVisible();
   await expect(explorer.getByRole("tab", { name: "second-a.ts" })).toBeVisible();
-  await explorer.getByRole("button", { name: "Cancel" }).click();
+  await expect(explorer.getByRole("button", { name: "Save" })).toBeEnabled();
+  await explorer.getByRole("button", { name: "Save" }).click();
+  await expect(explorer.getByLabel("Contents of second-a.ts")).toContainText("export const unsaved = true;");
   await explorer.getByRole("tab", { name: "only-a.txt" }).click();
   await explorer.getByRole("button", { name: "Close only-a.txt" }).click();
   await expect(explorer.getByRole("tab", { name: "only-a.txt" })).toHaveCount(0);
@@ -196,6 +218,9 @@ test("Files and Code editor keep independent workspace listings and Files recove
   await terminalDrawer.getByTitle("files — open this agent's worktree in the repo explorer").click();
   await expect(files.getByLabel("Workspace files location")).toHaveValue(repoB);
   await expect(files.getByRole("button", { name: "only-b.txt" })).toBeVisible();
+  await explorer.locator("select").selectOption(repoA);
+  await expect(explorer.locator("select")).toHaveValue(repoA);
+  await expect(explorer.getByRole("button", { name: "only-a.txt" })).toBeVisible();
 
   const betaWorkspace = page.locator(".react-flow__node-workspace").filter({ hasText: "Files Beta" }).first();
   // Panels are draggable canvas windows and may overlap the workspace card;

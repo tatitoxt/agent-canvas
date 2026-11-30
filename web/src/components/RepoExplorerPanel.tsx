@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { useBoard } from "../store/board";
 import { panelRoot } from "./panelChrome";
 import { languageForPath } from "./codeLanguage";
@@ -27,17 +27,22 @@ export function RepoExplorerPanel() {
   const [baseText, setBaseText] = useState("");
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState("");
+  const [navigationNotice, setNavigationNotice] = useState("");
   const [saveRequest, setSaveRequest] = useState<{ dir: string; path: string; text: string } | null>(null);
   const hasUnsavedDraft = editing && draft !== baseText;
+  const lastExplorerTarget = useRef(explorerDir);
 
   // Per-agent file buttons aim the explorer at a worktree — follow them
   // unless that would discard the active draft.
   useEffect(() => {
-    if (!explorerDir || explorerDir === dir) return;
+    if (!explorerDir || explorerDir === lastExplorerTarget.current) return;
+    lastExplorerTarget.current = explorerDir;
+    if (explorerDir === dir) return;
     if (hasUnsavedDraft) {
-      setSaveError("Save or discard this draft before changing workspaces.");
+      setNavigationNotice("Save or discard this draft before changing workspaces.");
       return;
     }
+    setNavigationNotice("");
     setDir(explorerDir);
   }, [explorerDir, dir, hasUnsavedDraft]);
 
@@ -65,6 +70,7 @@ export function RepoExplorerPanel() {
     setDraft(file.text);
     setBaseText(file.text);
     setSaveError("");
+    setNavigationNotice("");
     setEditing(true);
   };
   const save = () => {
@@ -78,11 +84,12 @@ export function RepoExplorerPanel() {
   const selectFile = (path: string) => {
     if (saving) return;
     if (hasUnsavedDraft) {
-      setSaveError("Save or discard this draft before switching files.");
+      setNavigationNotice("Save or discard this draft before switching files.");
       return;
     }
     setEditing(false);
     setSaveError("");
+    setNavigationNotice("");
     setOpenFiles((current) => current.includes(path) ? current : [...current, path]);
     setSel(path);
     repoRead(dir, path);
@@ -90,7 +97,7 @@ export function RepoExplorerPanel() {
   const closeFile = (path: string) => {
     if (saving) return;
     if (sel === path && hasUnsavedDraft) {
-      setSaveError("Save or discard this draft before closing this file.");
+      setNavigationNotice("Save or discard this draft before closing this file.");
       return;
     }
     const remaining = openFiles.filter((openPath) => openPath !== path);
@@ -100,6 +107,7 @@ export function RepoExplorerPanel() {
     setSel(next);
     setEditing(false);
     setSaveError("");
+    setNavigationNotice("");
     if (next && !cachedFiles[`${dir}\u0000${next}`]) repoRead(dir, next);
   };
 
@@ -135,9 +143,10 @@ export function RepoExplorerPanel() {
           value={dir}
           onChange={(e) => {
             if (hasUnsavedDraft) {
-              setSaveError("Save or discard this draft before changing workspaces.");
+              setNavigationNotice("Save or discard this draft before changing workspaces.");
               return;
             }
+            setNavigationNotice("");
             setDir(e.target.value);
           }}
           style={{ margin: 6, fontSize: "var(--cv-text-xxs)", background: "transparent", color: "var(--cv-ink)", border: "1px solid var(--cv-glass-edge)", borderRadius: 6, padding: "3px 6px" }}
@@ -232,6 +241,7 @@ export function RepoExplorerPanel() {
                     <span role="status" style={{ color: saveError ? "var(--cv-blocked)" : saving ? "var(--cv-waiting)" : "var(--cv-ink-faint)", fontSize: "var(--cv-text-xxs)" }}>
                       {saveError ? (saveError.includes("changed on disk") ? "CONFLICT" : "ERROR") : saving ? "SAVING" : draft === baseText ? "SAVED" : "UNSAVED"}
                     </span>
+                    {navigationNotice && <span role="status" style={{ color: "var(--cv-waiting)", fontSize: "var(--cv-text-xxs)", maxWidth: 180, whiteSpace: "normal" }}>{navigationNotice}</span>}
                     {saveError && <span style={{ color: "var(--cv-blocked)", fontSize: "var(--cv-text-xxs)", maxWidth: 180, whiteSpace: "normal" }}>{saveError.includes("changed on disk") ? "This file changed on disk. Reload it before saving your draft." : saveError}</span>}
                     {saveError && <button className="nodrag" onClick={() => { setEditing(false); setSaveError(""); repoRead(dir, file.path); }} style={editorButton}>Reload</button>}
                     <button className="nodrag" onClick={save} disabled={saving || draft === baseText || !!saveError} style={editorButton}>Save</button>
