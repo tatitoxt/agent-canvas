@@ -454,6 +454,7 @@ type BoardState = {
    * Files and Code editor windows can browse different workspaces safely. */
   repoEntriesByDir: Record<string, string[]>;
   repoFiles: Record<string, { dir: string; path: string; text: string }>;
+  repoFileVersions: Record<string, number>;
   vaultFile: { path: string; text: string } | null;
   /** Latest vault full-text search hits. */
   vaultHits: { path: string; line: number; text: string }[];
@@ -847,6 +848,7 @@ export const useBoard = create<BoardState>((set, get) => ({
   vaultEntries: [],
   repoEntriesByDir: {},
   repoFiles: {},
+  repoFileVersions: {},
   vaultFile: null,
   vaultHits: [],
   vaultKnown: [],
@@ -1435,7 +1437,13 @@ export const useBoard = create<BoardState>((set, get) => ({
             }));
             break;
           case "repo_file":
-            set((s) => ({ repoFiles: { ...s.repoFiles, [`${msg.dir}\u0000${msg.path}`]: { dir: msg.dir, path: msg.path, text: msg.text } } }));
+            set((s) => {
+              const key = `${msg.dir}\u0000${msg.path}`;
+              return {
+                repoFiles: { ...s.repoFiles, [key]: { dir: msg.dir, path: msg.path, text: msg.text } },
+                repoFileVersions: { ...s.repoFileVersions, [key]: (s.repoFileVersions[key] ?? 0) + 1 },
+              };
+            });
             break;
           case "vault_hits":
             set({ vaultHits: msg.hits });

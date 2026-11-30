@@ -38,6 +38,7 @@ export function RepoExplorerPanel() {
   const entriesByDir = useBoard((s) => s.repoEntriesByDir);
   const cachedFiles = useBoard((s) => s.repoFiles);
   const repoTree = useBoard((s) => s.repoTree);
+  const repoFileVersions = useBoard((s) => s.repoFileVersions);
   const repoRead = useBoard((s) => s.repoRead);
   const repoWrite = useBoard((s) => s.repoWrite);
   const notice = useBoard((s) => s.notice);
@@ -49,20 +50,25 @@ export function RepoExplorerPanel() {
   const [sel, setSel] = useState<string | null>(null);
   const [openFiles, setOpenFiles] = useState<string[]>([]);
   const entries = Object.prototype.hasOwnProperty.call(entriesByDir, dir) ? entriesByDir[dir] : [];
-  const file = sel ? cachedFiles[`${dir}\u0000${sel}`] ?? null : null;
+  const fileKey = sel ? `${dir}\u0000${sel}` : "";
+  const file = sel ? cachedFiles[fileKey] ?? null : null;
+  const fileVersion = fileKey ? repoFileVersions[fileKey] ?? 0 : 0;
   const [filter, setFilter] = useState("");
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
   const [baseText, setBaseText] = useState("");
   const [editingTarget, setEditingTarget] = useState<{ dir: string; path: string } | null>(null);
+  const [editSessionId, setEditSessionId] = useState(0);
   const [recoveredDraft, setRecoveredDraft] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState("");
   const [navigationNotice, setNavigationNotice] = useState("");
   const [pendingNavigation, setPendingNavigation] = useState<{ kind: "select" | "close"; path: string } | null>(null);
   const [saveRequest, setSaveRequest] = useState<{ dir: string; path: string; text: string } | null>(null);
-  const [reloadRequest, setReloadRequest] = useState<{ dir: string; path: string; previousBase: string } | null>(null);
+  const [reloadRequest, setReloadRequest] = useState<{ dir: string; path: string; previousVersion: number; sessionId: number; isConflict: boolean } | null>(null);
   const [reloadNotice, setReloadNotice] = useState("");
+  const [reloadDiskText, setReloadDiskText] = useState<string | null>(null);
+  const [conflictResolution, setConflictResolution] = useState<"merged" | "overwrite" | null>(null);
   const hasUnsavedDraft = editing && draft !== baseText;
   const continueWithoutSaving = (pending: { kind: "select" | "close"; path: string }) => {
     if (pending.kind === "select") {
@@ -82,6 +88,9 @@ export function RepoExplorerPanel() {
     setEditingTarget(null);
     setSaveError("");
     setNavigationNotice("");
+    setReloadRequest(null);
+    setReloadDiskText(null);
+    setConflictResolution(null);
   };
 
   // Per-agent file buttons aim the explorer at a worktree — follow them
@@ -115,6 +124,9 @@ export function RepoExplorerPanel() {
       setBaseText(file.text);
       clearLocalDraft(saveRequest.dir, saveRequest.path);
       setRecoveredDraft(false);
+      setReloadRequest(null);
+      setReloadDiskText(null);
+      setConflictResolution(null);
       const pending = pendingNavigation;
       setPendingNavigation(null);
       // This is already an explicit Save and continue decision. Bypass the
@@ -127,14 +139,23 @@ export function RepoExplorerPanel() {
   }, [file, saving, editing, sel, draft, saveRequest, dir, pendingNavigation, continueWithoutSaving]);
 
   useEffect(() => {
-    if (!reloadRequest || !file || reloadRequest.dir !== dir || reloadRequest.path !== file.path || file.text === reloadRequest.previousBase) return;
+    if (!reloadRequest) return;
+    if (!editing || editSessionId !== reloadRequest.sessionId || !editingTarget || editingTarget.dir !== reloadRequest.dir || editingTarget.path !== reloadRequest.path) {
+      setReloadRequest(null);
+      return;
+    }
+    if (!file || reloadRequest.dir !== dir || reloadRequest.path !== file.path || fileVersion <= reloadRequest.previousVersion) return;
     setBaseText(file.text);
     setSaveError("");
-    setReloadNotice("Disk version reloaded. Your draft is still here; review it before saving.");
+    setReloadNotice(reloadRequest.isConflict
+      ? "Disk version reloaded. Review it beside your draft and merge or explicitly overwrite."
+      : "File reloaded. Your draft is still here; review it before saving.");
     setRecoveredDraft(true);
     writeLocalDraft(dir, file.path, draft, file.text);
+    setReloadDiskText(reloadRequest.isConflict ? file.text : null);
+    setConflictResolution(null);
     setReloadRequest(null);
-  }, [reloadRequest, file, dir, draft]);
+  }, [reloadRequest, file, fileVersion, dir, draft, editing, editSessionId, editingTarget]);
 
   useEffect(() => {
     if (notice?.startsWith("error —") && saving) {
@@ -164,11 +185,15 @@ export function RepoExplorerPanel() {
     setSaveError("");
     setNavigationNotice("");
     setReloadNotice("");
+    setReloadRequest(null);
+    setReloadDiskText(null);
+    setConflictResolution(null);
+    setEditSessionId((current) => current + 1);
     setEditingTarget({ dir, path: file.path });
     setEditing(true);
   };
   const save = () => {
-    if (!file || !editing || saving) return;
+    if (!file || !editing || saving || (reloadDiskText !== null && !conflictResolution)) return;
     const serializedDraft = baseText.includes("\r\n") ? draft.replace(/\r?\n/g, "\r\n") : draft.replace(/\r\n/g, "\n");
     const request = { dir, path: file.path, text: serializedDraft };
     setSaveRequest(request);
@@ -182,11 +207,14 @@ export function RepoExplorerPanel() {
     setDraft(file?.text ?? draft);
     setRecoveredDraft(false);
     setPendingNavigation(null);
+    setReloadRequest(null);
+    setReloadDiskText(null);
+    setConflictResolution(null);
     continueWithoutSaving(pending);
   };
   const saveAndContinue = () => {
     const pending = pendingNavigation;
-    if (!pending || !file || !editing || saving) return;
+    if (!pending || !file || !editing || saving || (reloadDiskText !== null && !conflictResolution)) return;
     const serializedDraft = baseText.includes("\r\n") ? draft.replace(/\r?\n/g, "\r\n") : draft.replace(/\r\n/g, "\n");
     const request = { dir, path: file.path, text: serializedDraft };
     setSaveRequest(request);
@@ -201,6 +229,9 @@ export function RepoExplorerPanel() {
       return;
     }
     setEditing(false);
+    setReloadRequest(null);
+    setReloadDiskText(null);
+    setConflictResolution(null);
     setSaveError("");
     setNavigationNotice("");
     setOpenFiles((current) => current.includes(path) ? current : [...current, path]);
@@ -224,6 +255,9 @@ export function RepoExplorerPanel() {
     setEditingTarget(null);
     setSaveError("");
     setNavigationNotice("");
+    setReloadRequest(null);
+    setReloadDiskText(null);
+    setConflictResolution(null);
     if (next && !cachedFiles[`${dir}\u0000${next}`]) repoRead(dir, next);
   };
 
@@ -238,6 +272,9 @@ export function RepoExplorerPanel() {
       setEditing(false);
       setEditingTarget(null);
       setRecoveredDraft(false);
+      setReloadRequest(null);
+      setReloadDiskText(null);
+      setConflictResolution(null);
       repoTree(dir);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -367,12 +404,28 @@ export function RepoExplorerPanel() {
                     {navigationNotice && <span role="status" style={{ color: "var(--cv-waiting)", fontSize: "var(--cv-text-xxs)", maxWidth: 180, whiteSpace: "normal" }}>{navigationNotice}</span>}
                     {saveError && <span style={{ color: "var(--cv-blocked)", fontSize: "var(--cv-text-xxs)", maxWidth: 220, whiteSpace: "normal" }}>{saveError.includes("changed on disk") ? "This file changed on disk. Reload it, then review your draft before saving." : saveError}</span>}
                     {reloadNotice && <span role="status" style={{ color: "var(--cv-waiting)", fontSize: "var(--cv-text-xxs)", maxWidth: 220, whiteSpace: "normal" }}>{reloadNotice}</span>}
-                    {saveError && <button className="nodrag" onClick={() => { if (!editingTarget) return; setReloadRequest({ ...editingTarget, previousBase: baseText }); setReloadNotice(""); repoRead(editingTarget.dir, editingTarget.path); }} style={editorButton}>Reload</button>}
-                    <button className="nodrag" onClick={save} disabled={saving || draft === baseText || !!saveError} style={editorButton}>Save</button>
-                    <button className="nodrag" onClick={() => { if (editingTarget) clearLocalDraft(editingTarget.dir, editingTarget.path); setDraft(file.text); setRecoveredDraft(false); setEditing(false); setEditingTarget(null); setSaveError(""); setReloadNotice(""); }} style={editorButton}>Cancel</button>
+                    {saveError && <button className="nodrag" onClick={() => { if (!editingTarget) return; setReloadRequest({ ...editingTarget, previousVersion: fileVersion, sessionId: editSessionId, isConflict: saveError.includes("changed on disk") }); setReloadNotice(""); repoRead(editingTarget.dir, editingTarget.path); }} style={editorButton}>Reload</button>}
+                    <button className="nodrag" onClick={save} disabled={saving || draft === baseText || !!saveError || (reloadDiskText !== null && !conflictResolution)} style={editorButton}>
+                      {conflictResolution === "overwrite" ? "Overwrite disk" : conflictResolution === "merged" && reloadDiskText !== null ? "Save merged draft" : "Save"}
+                    </button>
+                    <button className="nodrag" onClick={() => { if (editingTarget) clearLocalDraft(editingTarget.dir, editingTarget.path); setDraft(file.text); setRecoveredDraft(false); setEditing(false); setEditingTarget(null); setReloadRequest(null); setReloadDiskText(null); setConflictResolution(null); setSaveError(""); setReloadNotice(""); }} style={editorButton}>Cancel</button>
                   </>
                 )}
               </div>
+              {editing && reloadDiskText !== null && (
+                <div style={{ marginTop: 8, padding: 8, border: "1px solid var(--cv-waiting)", borderRadius: 8, background: "var(--cv-glass-hi)" }}>
+                  <div style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink)", marginBottom: 6 }}>Review the current disk version before saving your draft.</div>
+                  <details>
+                    <summary style={{ cursor: "pointer", fontSize: "var(--cv-text-xxs)", color: "var(--cv-waiting)" }}>Current disk version</summary>
+                    <pre aria-label="Disk version after reload" style={{ maxHeight: 120, overflow: "auto", whiteSpace: "pre-wrap", fontSize: "var(--cv-text-xxs)", fontFamily: "var(--cv-font-mono, monospace)" }}>{reloadDiskText}</pre>
+                  </details>
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 7 }}>
+                    <button className="nodrag" onClick={() => { setDraft(reloadDiskText); setConflictResolution("merged"); setRecoveredDraft(false); writeLocalDraft(dir, file.path, reloadDiskText, baseText); }} style={editorButton}>Use disk version</button>
+                    <button className="nodrag" onClick={() => setConflictResolution("merged")} style={editorButton}>Mark draft merged</button>
+                    <button className="nodrag" onClick={() => setConflictResolution("overwrite")} style={editorButton}>Allow overwrite</button>
+                  </div>
+                </div>
+              )}
             </div>
             {editing ? (
             <Suspense fallback={<div role="status" style={{ flex: 1, padding: 12, color: "var(--cv-ink-faint)", fontSize: "var(--cv-text-xxs)" }}>Loading editor…</div>}>
@@ -406,7 +459,7 @@ export function RepoExplorerPanel() {
                   <div style={{ display: "flex", justifyContent: "flex-end", flexWrap: "wrap", gap: 7, marginTop: 16 }}>
                     <button className="nodrag" onClick={() => setPendingNavigation(null)} style={editorButton}>Keep editing</button>
                     <button className="nodrag" onClick={discardAndContinue} style={editorButton}>Discard</button>
-                    <button className="nodrag" onClick={saveAndContinue} disabled={saving || !!saveError} style={{ ...editorButton, borderColor: "color-mix(in srgb, var(--cv-accent) 45%, var(--cv-glass-edge))" }}>{saving ? "Saving…" : "Save and continue"}</button>
+                    <button className="nodrag" onClick={saveAndContinue} disabled={saving || !!saveError || (reloadDiskText !== null && !conflictResolution)} style={{ ...editorButton, borderColor: "color-mix(in srgb, var(--cv-accent) 45%, var(--cv-glass-edge))" }}>{saving ? "Saving…" : "Save and continue"}</button>
                   </div>
                 </div>
               </div>
