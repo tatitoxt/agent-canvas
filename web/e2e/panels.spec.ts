@@ -217,6 +217,15 @@ test("Files and Code editor keep independent workspace listings and Files recove
   await terminalDrawer.getByTitle("files — open this agent's worktree in the repo explorer").click();
   await expect(files.getByLabel("Workspace files location")).toHaveValue(repoB);
   await expect(files.getByRole("button", { name: "only-b.txt" })).toBeVisible();
+  // After manually switching the editor to Beta, clicking the same Files
+  // action again must be treated as a fresh request and return to that terminal's worktree.
+  await expect(explorer.locator("select")).not.toHaveValue(repoB);
+  const worktreePath = await explorer.locator("select").inputValue();
+  await explorer.locator("select").selectOption(repoB);
+  await expect(explorer.locator("select")).toHaveValue(repoB);
+  await terminalDrawer.getByTitle("files — open this agent's worktree in the repo explorer").click();
+  await expect(explorer.locator("select")).toHaveValue(worktreePath);
+
   await explorer.locator("select").selectOption(repoA);
   await expect(explorer.locator("select")).toHaveValue(repoA);
   await expect(explorer.getByRole("button", { name: "only-a.txt" })).toBeVisible();
@@ -907,6 +916,7 @@ test("Obsidian creates, opens, renames, and trashes a note from Files", async ({
   await expect(reader.locator("#vh-0")).toContainText(noteName);
 
   const title = reader.locator("span[title='click to rename / move (use folder/name)']");
+  await expect(title).toBeVisible();
   await title.click({ timeout: 2_000 });
   const rename = reader.locator("input").first();
   await expect(rename).toBeVisible();

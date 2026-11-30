@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { useBoard } from "../store/board";
 import { panelRoot } from "./panelChrome";
 import { languageForPath } from "./codeLanguage";
@@ -15,6 +15,8 @@ export function RepoExplorerPanel() {
   const repoWrite = useBoard((s) => s.repoWrite);
   const notice = useBoard((s) => s.notice);
   const explorerDir = useBoard((s) => s.explorerDir);
+  const explorerRequest = useBoard((s) => s.explorerRequest);
+  const acknowledgeExplorerRequest = useBoard((s) => s.acknowledgeExplorerRequest);
   const repos = [...new Set([...Object.values(workspaces).map((w) => w.repo), ...(explorerDir ? [explorerDir] : [])])];
   const [dir, setDir] = useState<string>(explorerDir ?? repos[0] ?? "");
   const [sel, setSel] = useState<string | null>(null);
@@ -30,21 +32,28 @@ export function RepoExplorerPanel() {
   const [navigationNotice, setNavigationNotice] = useState("");
   const [saveRequest, setSaveRequest] = useState<{ dir: string; path: string; text: string } | null>(null);
   const hasUnsavedDraft = editing && draft !== baseText;
-  const lastExplorerTarget = useRef(explorerDir);
 
   // Per-agent file buttons aim the explorer at a worktree — follow them
   // unless that would discard the active draft.
   useEffect(() => {
-    if (!explorerDir || explorerDir === lastExplorerTarget.current) return;
-    lastExplorerTarget.current = explorerDir;
-    if (explorerDir === dir) return;
+    if (!explorerRequest) return;
+    if (!explorerRequest.dir) {
+      acknowledgeExplorerRequest(explorerRequest.id);
+      return;
+    }
+    if (explorerRequest.dir === dir) {
+      acknowledgeExplorerRequest(explorerRequest.id);
+      setNavigationNotice("");
+      return;
+    }
     if (hasUnsavedDraft) {
       setNavigationNotice("Save or discard this draft before changing workspaces.");
       return;
     }
+    acknowledgeExplorerRequest(explorerRequest.id);
     setNavigationNotice("");
-    setDir(explorerDir);
-  }, [explorerDir, dir, hasUnsavedDraft]);
+    setDir(explorerRequest.dir);
+  }, [explorerRequest, dir, hasUnsavedDraft, acknowledgeExplorerRequest]);
 
   useEffect(() => {
     if (!file) return;

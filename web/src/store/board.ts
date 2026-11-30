@@ -547,7 +547,12 @@ type BoardState = {
   repoTree: (dir: string) => void;
   /** Directory the repo explorer opens to — set by per-agent file buttons. */
   explorerDir: string | null;
+  /** Monotonic identity for each Files shortcut so repeated clicks can retarget
+   * the editor even when they point to the same worktree. */
+  explorerRequestSequence: number;
+  explorerRequest: { id: number; dir: string | null } | null;
   openExplorer: (dir?: string) => void;
+  acknowledgeExplorerRequest: (id: number) => void;
   repoRead: (dir: string, path: string) => void;
   repoWrite: (dir: string, path: string, text: string, baseText: string) => void;
   vaultRead: (path: string) => void;
@@ -1701,13 +1706,23 @@ export const useBoard = create<BoardState>((set, get) => ({
     client?.vaultList(dir);
   },
   explorerDir: null,
+  explorerRequestSequence: 0,
+  explorerRequest: null,
   openExplorer: (dir) => {
-    if (dir) set({ explorerDir: dir });
+    const requestId = get().explorerRequestSequence + 1;
+    set({
+      explorerRequestSequence: requestId,
+      ...(dir ? { explorerDir: dir } : {}),
+      explorerRequest: { id: requestId, dir: dir ?? null },
+    });
     const board = get().activeBoard;
     const exists = get().panelNodes[board]?.["panel-explorer"];
     if (exists) get().requestFocus("panel-explorer");
     else get().openPanelNode("explorer");
   },
+  acknowledgeExplorerRequest: (id) => set((state) =>
+    state.explorerRequest?.id === id ? { explorerRequest: null } : {},
+  ),
   repoTree: (dir) => {
     client?.repoTree(dir);
   },
