@@ -25,7 +25,7 @@ use canvasd::protocol;
 use canvasd::store;
 use protocol::{decode_pty_frame, encode_pty_frame, AgentStatus, ClientMsg, ServerMsg};
 use serde::{Deserialize, Serialize};
-use std::{net::SocketAddr, path::PathBuf, sync::Arc};
+use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 use tokio::sync::{broadcast, mpsc};
 use tracing::{info, warn};
 
@@ -1062,22 +1062,14 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>) {
             msg = socket.recv() => match msg {
                 Some(Ok(Message::Text(text))) => {
                     if !ingress.allow_control(text.len()) {
-                        let close = CloseFrame {
-                            code: close_code::POLICY,
-                            reason: "control input rate exceeded".into(),
-                        };
-                        let _ = socket.send(Message::Close(Some(close))).await;
+                        close_rate_limited_socket(&mut socket, "control input rate exceeded").await;
                         break;
                     }
                     handle_client_msg(&text, &state, &send_control);
                 }
                 Some(Ok(Message::Binary(frame))) => {
                     if !ingress.allow_pty(frame.len()) {
-                        let close = CloseFrame {
-                            code: close_code::POLICY,
-                            reason: "terminal input rate exceeded".into(),
-                        };
-                        let _ = socket.send(Message::Close(Some(close))).await;
+                        close_rate_limited_socket(&mut socket, "terminal input rate exceeded").await;
                         break;
                     }
                     // [id_len][agent_id][payload] — client typing into a PTY.
@@ -1092,6 +1084,31 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>) {
         }
     }
     info!("websocket client disconnected");
+}
+
+/// Send the policy close and keep the socket alive long enough to finish the
+/// WebSocket close handshake. Dropping it immediately after the close frame
+/// can race a client that has just sent a burst, turning the code into a bare
+/// TCP close under load.
+async fn close_rate_limited_socket(socket: &mut WebSocket, reason: &'static str) {
+    let close = CloseFrame {
+        code: close_code::POLICY,
+        reason: reason.into(),
+    };
+    if let Err(error) = socket.send(Message::Close(Some(close))).await {
+        warn!(%error, "failed to send WebSocket policy close");
+        return;
+    }
+
+    let _ = tokio::time::timeout(Duration::from_millis(300), async {
+        loop {
+            match socket.recv().await {
+                Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
+                Some(Ok(_)) => continue,
+            }
+        }
+    })
+    .await;
 }
 
 fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(ServerMsg)) {

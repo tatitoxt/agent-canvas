@@ -56,11 +56,20 @@ export default function CodeEditorSurface({
           syntaxHighlighting(canvasHighlight),
           indentUnit.of("  "),
           ...(languageSupport ? [languageSupport] : []),
+          Prec.highest(EditorView.domEventHandlers({
+            keydown: (event) => {
+              // CodeMirror's Mod-s key binding can treat Ctrl/Cmd+Shift+S as
+              // save on Linux. Intercept the shifted variant before keymaps
+              // run; plain Ctrl/Cmd+S still reaches the save binding below.
+              if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === "s") {
+                event.preventDefault();
+                event.stopPropagation();
+                return true;
+              }
+              return false;
+            },
+          })),
           Prec.highest(keymap.of([
-            // On Linux, CodeMirror's Mod-s matcher may also match a shifted
-            // key event. Keep Ctrl/Cmd+Shift+S from triggering a save (or
-            // browser Save As); the plain Mod-s binding below remains save.
-            { key: "Mod-Shift-s", run: () => true },
             { key: "Tab", run: (editor) => {
               if (editor.state.selection.ranges.some((range) => !range.empty)) return indentMore(editor);
               const range = editor.state.selection.main;
