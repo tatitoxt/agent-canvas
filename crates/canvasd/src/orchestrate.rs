@@ -1115,6 +1115,121 @@ mod resume_tests {
     }
 
     #[tokio::test]
+    async fn resumes_codex_in_same_node_worktree_with_saved_transcript() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        for args in [
+            vec!["init"],
+            vec!["config", "user.email", "canvas@test"],
+            vec!["config", "user.name", "Canvas Test"],
+        ] {
+            assert!(Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(args)
+                .status()
+                .unwrap()
+                .success());
+        }
+        std::fs::write(root.join("README.md"), "fixture\n").unwrap();
+        assert!(Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(["add", "README.md"])
+            .status()
+            .unwrap()
+            .success());
+        assert!(Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(["commit", "-m", "fixture"])
+            .status()
+            .unwrap()
+            .success());
+
+        let shim_dir = temp.path().join("bin");
+        std::fs::create_dir_all(&shim_dir).unwrap();
+        let args_path = temp.path().join("codex-args.txt");
+        let shim = shim_dir.join("codex");
+        std::fs::write(
+            &shim,
+            "#!/bin/sh\nprintf '%s|%s\\n' \"$*\" \"$PWD\" > \"$CANVAS_TEST_ARGS\"\nprintf 'simulated Codex continuation output\\n'\nsleep 30\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let prepared = crate::cli_session::prepare_session("codex").unwrap();
+        let store = Arc::new(Store::open(&root).unwrap());
+        store
+            .agent_spawned(
+                "codex-resume-stable-id",
+                "codex",
+                "codex",
+                ".canvas-worktrees/codex-resume-stable-id",
+                None,
+                "auto",
+                None,
+                None,
+            )
+            .unwrap();
+        store
+            .agent_status("codex-resume-stable-id", "exited")
+            .unwrap();
+        store
+            .set_agent_session("codex-resume-stable-id", &prepared.descriptor)
+            .unwrap();
+
+        let agents = Arc::new(AgentManager::new());
+        agents.prepend_path_entry(&shim_dir);
+        agents.set_env("CANVAS_TEST_ARGS", args_path.to_string_lossy().as_ref());
+        let transcript_dir = root.join(".canvas/transcripts");
+        std::fs::create_dir_all(&transcript_dir).unwrap();
+        std::fs::write(
+            transcript_dir.join("codex-resume-stable-id.bin"),
+            b"previous Codex conversation tail\n",
+        )
+        .unwrap();
+        agents.set_transcript_dir(&transcript_dir);
+        let orchestrator = Orchestrator::new(
+            store.clone(),
+            agents.clone(),
+            root.clone(),
+            tokio_task_spawner(),
+        );
+
+        let resumed_id = orchestrator
+            .resume_existing_agent("codex-resume-stable-id")
+            .unwrap();
+        assert_eq!(resumed_id, "codex-resume-stable-id");
+        let worktree = agents.worktree(&resumed_id).unwrap();
+        assert_eq!(
+            std::fs::canonicalize(&worktree).unwrap(),
+            std::fs::canonicalize(root.join(".canvas-worktrees/codex-resume-stable-id")).unwrap()
+        );
+        assert!(
+            String::from_utf8_lossy(&agents.scrollback(&resumed_id).unwrap())
+                .contains("previous Codex conversation tail")
+        );
+
+        for _ in 0..100 {
+            if args_path.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let invocation = std::fs::read_to_string(&args_path).unwrap();
+        let (args, cwd) = invocation.trim().split_once('|').unwrap();
+        assert_eq!(args, "resume --last");
+        assert_eq!(
+            std::fs::canonicalize(PathBuf::from(cwd)).unwrap(),
+            std::fs::canonicalize(worktree).unwrap()
+        );
+        assert_eq!(store.agents_snapshot().unwrap()[0].0, resumed_id);
+        agents.kill(&resumed_id).unwrap();
+    }
+
+    #[tokio::test]
     async fn resumes_claude_with_persisted_explicit_session_id() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("repo");

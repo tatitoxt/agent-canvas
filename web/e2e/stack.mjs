@@ -26,6 +26,9 @@ export async function startStack() {
   // Fake Claude CLI for provider-session E2E. It records no credentials and
   // stays alive beyond the daemon's early-exit fallback window.
   writeFileSync(join(cliBin, "claude"), "#!/bin/sh\nprintf '%s\\n' \"$*\"\nprintf 'fake Claude session\\n'\nsleep 6\n", { mode: 0o755 });
+  // Fake Codex CLI for resume UI E2E. Exposes argv in the saved PTY transcript
+  // while staying alive long enough to avoid the daemon's fallback window.
+  writeFileSync(join(cliBin, "codex"), "#!/bin/sh\nprintf 'fake Codex invocation: %s\\n' \"$*\"\nsleep 6\n", { mode: 0o755 });
   writeFileSync(join(vault, "Canvas E2E note.md"), "# Canvas E2E note\n\nOriginal vault text.\n");
   // Keep the daemon's persistent state and Vault allowlist out of the real
   // user profile. Each run starts with no restored sessions or user settings.

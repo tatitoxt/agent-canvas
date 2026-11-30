@@ -2,6 +2,7 @@ import { memo, useEffect, useRef, useState } from "react";
 
 import { LazyTermHost as TermHost } from "./LazyTermHost";
 import { useBoard } from "../store/board";
+import { canContinueProviderConversation } from "../cliSession";
 import { CliMark } from "./CliMark";
 import { announcedModel, STATUS_COLOR, STATUS_LABEL, StatusBars, cliMeta } from "../board/nodes";
 import type { AgentStatus } from "../board/types";
@@ -486,11 +487,7 @@ export const TerminalPanel = memo(function TerminalPanel({ agentId, name, index 
             </>
           ) : (
             agent?.status === "exited" &&
-            ((agent.command ?? "").trim() === "opencode" ||
-              ((agent.command ?? "").trim() === "claude" &&
-                agent.session?.provider === "claude-code" &&
-                agent.session.strategy === "explicit-id" &&
-                !!agent.session.session_id)) && (
+            canContinueProviderConversation(agent.command, agent.session) && (
               <button
                 className="text-[10px] text-[var(--cv-accent)] hover:text-[var(--cv-ink)]"
                 title="continue this provider conversation in the same worktree"

@@ -19,22 +19,39 @@ pub struct PreparedSession {
     pub descriptor: SessionDescriptor,
 }
 
-/// Bind exact Claude invocations to a host-generated session ID.
+/// Bind exact provider invocations to a host-generated ID or a documented
+/// provider continuation strategy.
 pub fn prepare_session(command: &str) -> Option<PreparedSession> {
-    if command.trim() != "claude" {
-        return None;
+    match command.trim() {
+        "claude" => {
+            let id = uuid::Uuid::new_v4().to_string();
+            Some(PreparedSession {
+                launch_command: format!("claude --session-id {id}"),
+                display_command: "claude".to_string(),
+                descriptor: SessionDescriptor {
+                    provider: "claude-code".to_string(),
+                    adapter_version: 1,
+                    session_id: Some(id),
+                    strategy: "explicit-id".to_string(),
+                },
+            })
+        }
+        // Codex writes session history under CODEX_HOME and filters --last
+        // by the current working directory. Each Canvas agent has a stable,
+        // dedicated worktree, so this resumes its latest conversation without
+        // allowing one board node to select another node's session.
+        "codex" => Some(PreparedSession {
+            launch_command: "codex".to_string(),
+            display_command: "codex".to_string(),
+            descriptor: SessionDescriptor {
+                provider: "codex".to_string(),
+                adapter_version: 1,
+                session_id: None,
+                strategy: "continue-last-in-cwd".to_string(),
+            },
+        }),
+        _ => None,
     }
-    let id = uuid::Uuid::new_v4().to_string();
-    Some(PreparedSession {
-        launch_command: format!("claude --session-id {id}"),
-        display_command: "claude".to_string(),
-        descriptor: SessionDescriptor {
-            provider: "claude-code".to_string(),
-            adapter_version: 1,
-            session_id: Some(id),
-            strategy: "explicit-id".to_string(),
-        },
-    })
 }
 
 /// Return the documented interactive resume command for a known invocation.
@@ -42,6 +59,7 @@ pub fn resume_command(command: &str) -> Option<&'static str> {
     match command.trim() {
         // OpenCode documents this as its interactive TUI continuation path.
         "opencode" => Some("opencode --mini --continue"),
+        "codex" => Some("codex resume --last"),
         _ => None,
     }
 }
@@ -63,6 +81,11 @@ pub fn resume_session_command(
             ("opencode", "continue-latest") if command.trim() == "opencode" => {
                 Some("opencode --mini --continue".to_string())
             }
+            ("codex", "continue-last-in-cwd")
+                if command.trim() == "codex" && session.session_id.is_none() =>
+            {
+                Some("codex resume --last".to_string())
+            }
             _ => None,
         };
     }
@@ -74,7 +97,7 @@ mod tests {
     use super::{prepare_session, resume_command, resume_session_command, SessionDescriptor};
 
     #[test]
-    fn recognizes_only_exact_supported_opencode_command() {
+    fn recognizes_only_exact_supported_commands() {
         assert_eq!(
             resume_command("opencode"),
             Some("opencode --mini --continue")
@@ -85,8 +108,39 @@ mod tests {
         );
         assert_eq!(resume_command("opencode --model x"), None);
         assert_eq!(resume_command("cd repo && opencode"), None);
+        assert_eq!(resume_command("codex"), Some("codex resume --last"));
+        assert_eq!(resume_command(" codex "), Some("codex resume --last"));
+        assert_eq!(resume_command("codex --model x"), None);
+        assert_eq!(resume_command("cd repo && codex"), None);
         assert_eq!(resume_command("claude"), None);
         assert_eq!(resume_command("bash"), None);
+    }
+
+    #[test]
+    fn binds_exact_codex_command_to_latest_session_in_its_worktree() {
+        assert!(prepare_session("codex --model gpt-6.2").is_none());
+        let prepared = prepare_session("codex").unwrap();
+        assert_eq!(prepared.launch_command, "codex");
+        assert_eq!(prepared.display_command, "codex");
+        assert_eq!(prepared.descriptor.provider, "codex");
+        assert_eq!(prepared.descriptor.adapter_version, 1);
+        assert_eq!(prepared.descriptor.session_id, None);
+        assert_eq!(prepared.descriptor.strategy, "continue-last-in-cwd");
+        assert_eq!(
+            resume_session_command("codex", Some(&prepared.descriptor)),
+            Some("codex resume --last".to_string())
+        );
+        assert!(resume_session_command(
+            "codex",
+            Some(&SessionDescriptor {
+                session_id: Some("unexpected-id".into()),
+                ..prepared.descriptor.clone()
+            })
+        )
+        .is_none());
+        assert!(
+            resume_session_command("codex --model gpt-6.2", Some(&prepared.descriptor)).is_none()
+        );
     }
 
     #[test]
