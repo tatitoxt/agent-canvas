@@ -102,6 +102,7 @@ export function ToolsMenu({
   const spawnOrchestrator = useBoard((s) => s.spawnOrchestrator);
   const pauseAll = useBoard((s) => s.pauseAll);
   const resumeAll = useBoard((s) => s.resumeAll);
+  const processSuspendSupported = useBoard((s) => s.processSuspendSupported);
   const gatherLoose = useBoard((s) => s.gatherLoose);
   const summaries = useBoard((s) => s.panelSummaries);
   const togglePanelSummaries = useBoard((s) => s.togglePanelSummaries);
@@ -120,12 +121,15 @@ export function ToolsMenu({
 
   const dismiss = () => { if (!pinned) setOpen(false); };
 
-  const item = (icon: string, label: string, onClick: () => void, hint?: string, on?: boolean, keepSub = false) => (
+  const item = (icon: string, label: string, onClick: () => void, hint?: string, on?: boolean, keepSub = false, disabled = false) => (
     <button
       key={label}
-      style={{ ...rowBtn, color: on ? "var(--cv-accent)" : "var(--cv-ink)" }}
+      disabled={disabled}
+      aria-disabled={disabled || undefined}
+      style={{ ...rowBtn, color: on ? "var(--cv-accent)" : "var(--cv-ink)", opacity: disabled ? 0.5 : 1, cursor: disabled ? "not-allowed" : "pointer" }}
       title={hint}
       onClick={() => {
+        if (disabled) return;
         onClick();
         if (!keepSub) setSub(null);
       }}
@@ -224,8 +228,8 @@ export function ToolsMenu({
             </div>
           )}
           {item("web", "Open a page", () => { setLauncherOpen(true); dismiss(); }, "web nodes on canvas")}
-          {item("pause", "Pause all", () => pauseAll(activeBoard), "Unix only — suspend all agent processes")}
-          {item("play", "Resume all", () => resumeAll(activeBoard), "Unix only — resume suspended agent processes")}
+          {item("pause", "Pause all", () => pauseAll(activeBoard), processSuspendSupported ? "Suspend all agent processes" : "Pause and resume are not supported on Windows yet", false, false, !processSuspendSupported)}
+          {item("play", "Resume all", () => resumeAll(activeBoard), processSuspendSupported ? "Resume suspended agent processes" : "Pause and resume are not supported on Windows yet", false, false, !processSuspendSupported)}
           {item("gather", "Gather loose windows", () => { gatherLoose(); dismiss(); }, "into a group")}
           {item("eye", "Panel summaries", () => togglePanelSummaries(), summaries ? "on" : "off", summaries)}
           <div className="cv-section-label" style={sectionLabel}>Capture</div>

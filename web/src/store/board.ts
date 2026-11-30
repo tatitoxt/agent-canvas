@@ -411,6 +411,8 @@ export const PERMISSION_LEVELS = [
 
 type BoardState = {
   connected: boolean;
+  /** Whether the connected daemon can freeze/resume PTY child processes. */
+  processSuspendSupported: boolean;
   agents: Record<string, LiveAgent>;
   /** Latest terminal activity line per agent. Kept outside `agents` so a busy
    * terminal does not rewrite every agent object — and with it every canvas node. */
@@ -830,6 +832,7 @@ const TOKEN = (import.meta.env.VITE_CANVAS_TOKEN as string | undefined) ??
 
 export const useBoard = create<BoardState>((set, get) => ({
   connected: false,
+  processSuspendSupported: !/^win/i.test(navigator.platform),
   agents: {},
   activityLines: {},
   boards: { main: "Main" },
@@ -1388,6 +1391,9 @@ export const useBoard = create<BoardState>((set, get) => ({
               approvals: msg.approvals ?? {},
               repoUrl: msg.repo_url ?? null,
               canvasId: msg.canvas_id ?? null,
+              processSuspendSupported: msg.features
+                ? msg.features.includes("process_suspend")
+                : !/^win/i.test(navigator.platform),
               cliIdentities: msg.cli_identities ?? {},
               automations,
               loops,

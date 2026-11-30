@@ -161,4 +161,22 @@ describe("offline PTY resize survives client replacement", () => {
       .filter((m) => m?.cmd === "pty_resize");
     expect(resizes).toEqual([{ cmd: "pty_resize", agent_id: "agent-x", cols: 90, rows: 25 }]);
   });
+
+  it("uses the daemon snapshot capability to gate process pause and resume", async () => {
+    vi.stubGlobal("WebSocket", MockWS);
+    MockWS.instances[MockWS.instances.length - 1]?.close();
+    useBoard.setState({ connected: false, processSuspendSupported: true, agents: {} });
+    useBoard.getState().connect("test-token");
+    const socket = MockWS.instances[MockWS.instances.length - 1];
+    socket.open();
+    await flush();
+
+    socket.control({ ...snapshotMsg([]), features: ["memory_write_ack"] });
+    await flush();
+    expect(useBoard.getState().processSuspendSupported).toBe(false);
+
+    socket.control({ ...snapshotMsg([]), features: ["process_suspend"] });
+    await flush();
+    expect(useBoard.getState().processSuspendSupported).toBe(true);
+  });
 });

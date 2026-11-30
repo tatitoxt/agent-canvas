@@ -414,10 +414,7 @@ pub fn snapshot_message(
         .collect();
 
     Ok(ServerMsg::Snapshot {
-        features: vec![
-            "vault_asset_ack".to_string(),
-            "memory_write_ack".to_string(),
-        ],
+        features: snapshot_features(),
         canvas_id: store.canvas_id().to_string(),
         boards: store
             .boards_snapshot()
@@ -523,6 +520,16 @@ pub fn snapshot_message(
         repo_url,
         cli_identities: crate::detect::detect_cli_identities(crate::chain::KNOWN_CLIS),
     })
+}
+
+fn snapshot_features() -> Vec<String> {
+    let mut features = vec![
+        "vault_asset_ack".to_string(),
+        "memory_write_ack".to_string(),
+    ];
+    #[cfg(unix)]
+    features.push("process_suspend".to_string());
+    features
 }
 
 #[derive(Clone)]
@@ -1291,6 +1298,16 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn snapshot_advertises_process_suspend_only_on_supported_platforms() {
+        assert_eq!(
+            snapshot_features()
+                .iter()
+                .any(|feature| feature == "process_suspend"),
+            cfg!(unix)
+        );
+    }
 
     #[test]
     fn websocket_control_input_is_limited_per_bucket_and_refills() {
