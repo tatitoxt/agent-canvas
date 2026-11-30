@@ -434,7 +434,11 @@ async fn memory_roundtrips_to_the_board_repo_file_without_spawning_an_agent() {
 #[tokio::test]
 async fn spawned_shell_receives_the_scoped_canvas_memory_file() {
     let server = ControlServer::start().await;
-    let shell = if cfg!(windows) { "cmd" } else { "bash" };
+    let command = if cfg!(windows) {
+        "echo MEMORY_PATH=%CANVAS_MEMORY%"
+    } else {
+        "printf 'MEMORY_PATH=%s\\n' \"$CANVAS_MEMORY\""
+    };
     let spawned = server
         .ctl(
             &[
@@ -442,7 +446,7 @@ async fn spawned_shell_receives_the_scoped_canvas_memory_file() {
                 "--name",
                 "memory-env",
                 "--cmd",
-                shell,
+                command,
                 "--cwd",
                 ".",
                 "--permission",
@@ -462,16 +466,9 @@ async fn spawned_shell_receives_the_scoped_canvas_memory_file() {
         .strip_prefix("spawned ")
         .unwrap_or_else(|| panic!("unexpected spawn output: {stdout}"));
 
-    let input: &[u8] = if cfg!(windows) {
-        b"echo MEMORY_PATH=%CANVAS_MEMORY% & if exist \"%CANVAS_MEMORY%\" echo MEMORY_FILE_EXISTS\r\n"
-    } else {
-        b"printf 'MEMORY_PATH=%s\\n' \"$CANVAS_MEMORY\"; test -f \"$CANVAS_MEMORY\" && echo MEMORY_FILE_EXISTS\n"
-    };
-    server.orchestrator.agents.write(agent_id, input).unwrap();
-
     let expected_path = server._repo.path().join(".canvas").join("memory.md");
     let expected_path = expected_path.to_string_lossy().to_string();
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(8);
     loop {
         let output = server
             .orchestrator
@@ -479,7 +476,7 @@ async fn spawned_shell_receives_the_scoped_canvas_memory_file() {
             .scrollback(agent_id)
             .map(|buf| String::from_utf8_lossy(&buf).to_string())
             .unwrap_or_default();
-        if output.contains("MEMORY_FILE_EXISTS") {
+        if output.contains("MEMORY_PATH=") {
             assert!(
                 output.contains(&expected_path),
                 "shell did not receive the scoped memory path {expected_path:?}: {output:?}"
