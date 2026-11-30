@@ -34,6 +34,21 @@ test("offline demo mounts without a React update loop", async ({ page }) => {
   // badge must not be pushed to the far edge by a flex spacer.
   expect(status!.x).toBeGreaterThanOrEqual(identity!.x + identity!.width - 1);
   expect(cli!.x - (status!.x + status!.width)).toBeLessThan(20);
+  for (const [id, role, state, provider] of [
+    ["a1", "builder", "running", "Claude Code"],
+    ["a2", "tests", "waiting", "Codex"],
+    ["a3", "docs", "done", "Gemini CLI"],
+  ]) {
+    const terminal = page.locator(`.react-flow__node[data-id="${id}"]`);
+    await expect(terminal.getByTestId("agent-card-role")).toHaveText(role);
+    await expect(terminal.getByTestId("agent-card-status")).toContainText(state);
+    await expect(terminal.getByTestId("agent-card-cli")).toContainText(provider);
+    const terminalIdentity = await terminal.getByTestId("agent-card-identity").boundingBox();
+    const terminalStatus = await terminal.getByTestId("agent-card-status").boundingBox();
+    const terminalCli = await terminal.getByTestId("agent-card-cli").boundingBox();
+    expect(Math.abs(terminalStatus!.y - terminalIdentity!.y)).toBeLessThan(6);
+    expect(terminalCli!.x - (terminalStatus!.x + terminalStatus!.width)).toBeLessThan(20);
+  }
   const cards = await page.locator(".react-flow__node-agent").evaluateAll((nodes) =>
     nodes.map((node) => {
       const r = node.getBoundingClientRect();

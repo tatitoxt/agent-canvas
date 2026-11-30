@@ -395,7 +395,7 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
             {termTitle}
           </div>
           {roleLabel && !compactHeader && (
-            <span style={{ fontSize: "var(--cv-text-xs)", fontWeight: 400, color: "var(--cv-ink-faint)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", maxWidth: 110, minWidth: 22, flex: "0 3 auto" }} title={data.name}>
+            <span data-testid="agent-card-role" style={{ fontSize: "var(--cv-text-xs)", fontWeight: 400, color: "var(--cv-ink-faint)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", maxWidth: 110, minWidth: 22, flex: "0 3 auto" }} title={data.name}>
               {roleLabel}
             </span>
           )}
