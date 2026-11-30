@@ -410,7 +410,11 @@ test("terminal search shortcut finds scrollback and Escape returns focus to the 
   await page.keyboard.press("Control+f");
   const find = page.getByTestId("terminal-find-input");
   await expect(find).toBeVisible();
-  await find.fill("searchable-terminal-line");
+  await expect(find).toBeFocused();
+  // Typing after the shortcut must search the scrollback, never reach the PTY.
+  await page.keyboard.type("searchable-terminal-line");
+  await expect(find).toHaveValue("searchable-terminal-line");
+  await expect(rows).not.toContainText("searchable-terminal-linesearchable-terminal-line");
   await expect(page.locator(".xterm-search一" )).toHaveCount(0); // keep search UI local to xterm
   await page.keyboard.press("Escape");
   await expect(find).toHaveCount(0);

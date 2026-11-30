@@ -58,6 +58,11 @@ export const TermHost = memo(function TermHost({ agentId }: { agentId: string })
   // In-terminal find — a mini bar over the buffer (next/prev, Enter=next).
   const [findOpen, setFindOpen] = useState(false);
   const [findQ, setFindQ] = useState("");
+  const findInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (findOpen) findInputRef.current?.focus();
+  }, [findOpen]);
 
   // Keep terminal shortcuts scoped to this pane. In particular, Cmd/Ctrl+F
   // should search scrollback without sending control characters to a TUI.
@@ -181,7 +186,7 @@ export const TermHost = memo(function TermHost({ agentId }: { agentId: string })
 
   const findInput = (
     <input
-      autoFocus
+      ref={findInputRef}
       value={findQ}
       placeholder="find in buffer"
       aria-label="Find in terminal buffer"
