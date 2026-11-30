@@ -941,7 +941,8 @@ test("Memory panel saves and reloads shared repo context", async ({ page }) => {
   await dock.getByRole("button", { name: "Add Memory to canvas" }).click();
   const memory = page.locator(".react-flow__node-panel [data-panel='memory']").first();
   await expect(memory).toBeVisible();
-  const editor = memory.getByPlaceholder(/Notes every agent in this scope should remember/);
+  await memory.getByRole("button", { name: "memory.md" }).click();
+  const editor = memory.getByPlaceholder(/Shared project notes injected as CANVAS_MEMORY/);
   const note = "# Canvas E2E memory\n\nKeep this repo's release PR reviewable.\n";
   await editor.fill(note);
   await memory.getByRole("button", { name: "save" }).click();
@@ -953,7 +954,9 @@ test("Memory panel saves and reloads shared repo context", async ({ page }) => {
   // A fresh panel read must display the file-backed value, not just the draft.
   await memory.locator("textarea").fill("temporary unsaved draft");
   await page.reload();
-  const restored = page.locator(".react-flow__node-panel [data-panel='memory'] textarea").first();
+  const restoredPanel = page.locator(".react-flow__node-panel [data-panel='memory']").first();
+  await restoredPanel.getByRole("button", { name: "memory.md" }).click();
+  const restored = restoredPanel.locator("textarea").first();
   await expect(restored).toHaveValue(note, { timeout: 8_000 });
 });
 
@@ -967,7 +970,8 @@ test("Memory panel keeps the draft when the daemon rejects a save", async ({ pag
   const dock = page.getByRole("dialog", { name: "Tools panel" });
   await dock.getByRole("button", { name: "Add Memory to canvas" }).click();
   const memory = page.locator(".react-flow__node-panel [data-panel='memory']").first();
-  const editor = memory.getByPlaceholder(/Notes every agent in this scope should remember/);
+  await memory.getByRole("button", { name: "memory.md" }).click();
+  const editor = memory.getByPlaceholder(/Shared project notes injected as CANVAS_MEMORY/);
   const note = "Keep this draft after a failed write.";
   await editor.fill(note);
   await memory.getByRole("button", { name: "save" }).click();
@@ -975,6 +979,68 @@ test("Memory panel keeps the draft when the daemon rejects a save", async ({ pag
   await expect(memory.getByRole("status")).toHaveText("not saved — retry");
   await expect(editor).toHaveValue(note);
   await expect(memory.getByRole("button", { name: "save" })).toBeEnabled();
+});
+
+test("typed memory cards persist by repo scope independently from memory.md", async ({ page }) => {
+  const { repo } = await boot(page);
+  rmSync(resolve(repo, ".canvas/memory.md"), { recursive: true, force: true });
+  await page.locator("button[title^='Tools —']").click();
+  const dock = page.getByRole("dialog", { name: "Tools panel" });
+  await dock.getByRole("button", { name: "Add Memory to canvas" }).click();
+  const memory = page.locator(".react-flow__node-panel [data-panel='memory']").first();
+  await memory.getByLabel("Memory category").selectOption("Gotchas");
+  await memory.getByLabel("Optional title").fill("Release guard");
+  await memory.getByLabel("Memory content").fill("Keep this change on a reviewable PR branch.");
+  await memory.getByRole("button", { name: "save card" }).click();
+  await expect(memory.getByRole("status")).toHaveText("saved");
+  await expect(memory.getByText("Release guard")).toBeVisible();
+  expect(existsSync(resolve(repo, ".canvas/memory.md"))).toBe(false);
+
+  await page.reload();
+  const restored = page.locator(".react-flow__node-panel [data-panel='memory']").first();
+  await expect(restored.getByText("Release guard")).toBeVisible({ timeout: 8_000 });
+  await expect(restored.getByText("Keep this change on a reviewable PR branch.")).toBeVisible();
+});
+
+test("typed memory Push waits for confirmation before sending bytes to a connected CLI", async ({ page }) => {
+  const ptyFrames: Buffer[] = [];
+  page.on("websocket", (socket) => socket.on("framesent", (frame) => {
+    if (typeof frame.payload !== "string") ptyFrames.push(Buffer.from(frame.payload));
+  }));
+  const { token } = await boot(page);
+  const agentId = await page.evaluate(async (sessionToken) => new Promise<string>((resolve, reject) => {
+    const ws = new WebSocket(`ws://${location.host}/ws?token=${sessionToken}`);
+    const timer = window.setTimeout(() => reject(new Error("timed out spawning the memory target")), 8_000);
+    ws.onopen = () => ws.send(JSON.stringify({ cmd: "spawn_agent", name: "memory-cli", command: "claude", cwd: ".", permission: "auto" }));
+    ws.onerror = () => reject(new Error("memory target websocket failed"));
+    ws.onmessage = (event) => {
+      if (typeof event.data !== "string") return;
+      const message = JSON.parse(event.data);
+      if (message.type === "spawned" && message.name === "memory-cli") {
+        window.clearTimeout(timer); ws.close(); resolve(message.agent_id);
+      } else if (message.type === "error") {
+        window.clearTimeout(timer); ws.close(); reject(new Error(message.message));
+      }
+    };
+  }), token);
+  expect(agentId).toBeTruthy();
+  await page.locator("button[title^='Tools —']").click();
+  const dock = page.getByRole("dialog", { name: "Tools panel" });
+  await dock.getByRole("button", { name: "Add Memory to canvas" }).click();
+  const memory = page.locator(".react-flow__node-panel [data-panel='memory']").first();
+  await expect(memory.locator("label").filter({ hasText: "memory-cli" })).toBeVisible();
+  await memory.locator("label").filter({ hasText: "memory-cli" }).locator("input").check();
+  const payload = `Push confirmation ${Date.now()}`;
+  await memory.getByLabel("Optional title").fill("Push test");
+  await memory.getByLabel("Memory content").fill(payload);
+  await memory.getByRole("button", { name: "save card" }).click();
+  await expect(memory.getByRole("status")).toHaveText("saved");
+  const card = memory.locator("article").filter({ hasText: "Push test" });
+  await card.getByRole("button", { name: "Push" }).click();
+  await expect(card.getByText(/Send this card once/)).toBeVisible();
+  expect(ptyFrames.some((frame) => frame.toString("utf8").includes(payload))).toBe(false);
+  await card.getByRole("button", { name: "confirm push" }).click();
+  await expect.poll(() => ptyFrames.some((frame) => frame.toString("utf8").includes(payload))).toBe(true);
 });
 
 test("Add Obsidian to canvas closes Tools and mounts the live vault explorer", async ({ page }) => {

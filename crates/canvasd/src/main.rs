@@ -2990,6 +2990,135 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                 }
             }
         }
+        ClientMsg::MemoryCardsRead { scope_id } => {
+            let valid_scope = scope_id == "main"
+                || scope_id == "all"
+                || state
+                    .store
+                    .workspace_repo(&scope_id)
+                    .ok()
+                    .flatten()
+                    .is_some();
+            if !valid_scope {
+                send_control(ServerMsg::Error {
+                    agent_id: None,
+                    message: "unknown memory scope".into(),
+                });
+                return;
+            }
+            match state.store.memory_cards_snapshot(&scope_id) {
+                Ok(rows) => {
+                    let cards = rows
+                        .into_iter()
+                        .map(|(card_id, scope_id, category, title, content, targets)| {
+                            Ok(canvasd::protocol::SnapshotMemoryCard {
+                                card_id,
+                                scope_id,
+                                category,
+                                title,
+                                content,
+                                targets: serde_json::from_str(&targets)
+                                    .map_err(|e| e.to_string())?,
+                            })
+                        })
+                        .collect::<Result<Vec<_>, String>>();
+                    match cards {
+                        Ok(cards) => send_control(ServerMsg::MemoryCards { scope_id, cards }),
+                        Err(message) => send_control(ServerMsg::Error {
+                            agent_id: None,
+                            message,
+                        }),
+                    }
+                }
+                Err(e) => send_control(ServerMsg::Error {
+                    agent_id: None,
+                    message: e.to_string(),
+                }),
+            }
+        }
+        ClientMsg::MemoryCardsWrite {
+            scope_id,
+            cards,
+            request_id,
+        } => {
+            let result = (|| -> Result<Vec<canvasd::protocol::SnapshotMemoryCard>, String> {
+                let valid_scope = scope_id == "main"
+                    || scope_id == "all"
+                    || state
+                        .store
+                        .workspace_repo(&scope_id)
+                        .ok()
+                        .flatten()
+                        .is_some();
+                if !valid_scope {
+                    return Err("unknown memory scope".into());
+                }
+                let mut rows = Vec::with_capacity(cards.len());
+                for card in cards {
+                    canvasd::protocol::validate_memory_card(&card, &scope_id)?;
+                    let targets =
+                        serde_json::to_string(&card.targets).map_err(|e| e.to_string())?;
+                    rows.push((
+                        card.card_id,
+                        card.category,
+                        card.title,
+                        card.content,
+                        targets,
+                    ));
+                }
+                state
+                    .store
+                    .memory_cards_replace(&scope_id, &rows)
+                    .map_err(|e| e.to_string())?;
+                state
+                    .store
+                    .memory_cards_snapshot(&scope_id)
+                    .map_err(|e| e.to_string())?
+                    .into_iter()
+                    .map(|(card_id, scope_id, category, title, content, targets)| {
+                        Ok(canvasd::protocol::SnapshotMemoryCard {
+                            card_id,
+                            scope_id,
+                            category,
+                            title,
+                            content,
+                            targets: serde_json::from_str(&targets).map_err(|e| e.to_string())?,
+                        })
+                    })
+                    .collect()
+            })();
+            match result {
+                Ok(cards) => {
+                    send_control(ServerMsg::MemoryCards {
+                        scope_id: scope_id.clone(),
+                        cards,
+                    });
+                    if let Some(request_id) = request_id {
+                        send_control(ServerMsg::MemoryCardsWriteResult {
+                            request_id,
+                            scope_id,
+                            success: true,
+                            error: None,
+                        });
+                    }
+                }
+                Err(error) => {
+                    if let Some(request_id) = request_id {
+                        send_control(ServerMsg::MemoryCardsWriteResult {
+                            request_id,
+                            scope_id,
+                            success: false,
+                            error: Some(error),
+                        });
+                    } else {
+                        send_control(ServerMsg::Error {
+                            agent_id: None,
+                            message: error,
+                        });
+                    }
+                }
+            }
+        }
         ClientMsg::DeleteWorkspace { workspace_id } => {
             match state.store.workspace_deleted(&workspace_id) {
                 Ok(true) => send_control(ServerMsg::WorkspaceDeleted { workspace_id }),

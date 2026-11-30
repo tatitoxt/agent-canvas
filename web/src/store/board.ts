@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { CanvasClient, type ServerMsg, type SessionDescriptor } from "../daemon/client";
+import { CanvasClient, type ServerMsg, type SessionDescriptor, type SnapshotMemoryCard } from "../daemon/client";
 import { isTauri, TauriCanvasClient } from "../daemon/tauriClient";
 import type { AgentStatus } from "../board/types";
 import { PANEL_META } from "../components/panelMeta";
@@ -445,6 +445,8 @@ type BoardState = {
   setAcctCap: (key: string, kb: number | null) => void;
   /** node_id ("main" or a workspace id) → memory.md text. */
   memories: Record<string, string>;
+  /** Typed project-memory cards by repo/workspace scope or the shared `all` scope. */
+  memoryCards: Record<string, SnapshotMemoryCard[]>;
   /** Last "lose nothing" digest markdown, when requested. */
   digest: string | null;
   /** Transient toast — latest info/error line shown bottom-right. */
@@ -541,6 +543,8 @@ type BoardState = {
   deleteAccount: (accountId: string) => void;
   memoryRead: (nodeId: string) => void;
   memoryWrite: (nodeId: string, text: string) => Promise<boolean>;
+  memoryCardsRead: (scopeId: string) => void;
+  memoryCardsWrite: (scopeId: string, cards: SnapshotMemoryCard[]) => Promise<boolean>;
   digestNow: () => void;
   closeDigest: () => void;
   noteUpsert: (noteId: string | null, col: string, text: string, pos?: number, due?: string) => void;
@@ -847,6 +851,7 @@ export const useBoard = create<BoardState>((set, get) => ({
   cliIdentities: {},
   accounts: {},
   memories: {},
+  memoryCards: {},
   digest: null,
   notice: null,
   notices: [],
@@ -1508,6 +1513,10 @@ export const useBoard = create<BoardState>((set, get) => ({
             set((st) => ({ memories: { ...st.memories, [msg.node_id]: msg.text } }));
             break;
           }
+          case "memory_cards": {
+            set((st) => ({ memoryCards: { ...st.memoryCards, [msg.scope_id]: msg.cards } }));
+            break;
+          }
           case "account_created": {
             set((s) => ({
               accounts: { ...s.accounts, [msg.account_id]: { account_id: msg.account_id, cli: msg.cli, label: msg.label, env: msg.env ?? null } },
@@ -2148,6 +2157,21 @@ export const useBoard = create<BoardState>((set, get) => ({
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
       get().notify(`error — project memory was not saved: ${detail}`);
+      return false;
+    }
+  },
+  memoryCardsRead: (scopeId) => client?.memoryCardsRead(scopeId),
+  memoryCardsWrite: async (scopeId, cards) => {
+    if (!client) {
+      get().notify("error — Canvas is offline; memory cards were not saved.");
+      return false;
+    }
+    try {
+      await client.memoryCardsWrite(scopeId, cards);
+      return true;
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      get().notify(`error — memory cards were not saved: ${detail}`);
       return false;
     }
   },

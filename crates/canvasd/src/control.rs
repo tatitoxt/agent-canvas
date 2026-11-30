@@ -527,6 +527,7 @@ fn snapshot_features() -> Vec<String> {
     let mut features = vec![
         "vault_asset_ack".to_string(),
         "memory_write_ack".to_string(),
+        "memory_cards".to_string(),
     ];
     #[cfg(unix)]
     features.push("process_suspend".to_string());
@@ -874,6 +875,69 @@ fn memory_write(orchestrator: &Orchestrator, node_id: String, text: String) -> R
     std::fs::write(&path, &text).map_err(|e| e.to_string())?;
     orchestrator.emit_control(ServerMsg::Memory { node_id, text });
     Ok(())
+}
+
+fn memory_cards_read(orchestrator: &Orchestrator, scope_id: String) -> Result<(), String> {
+    validate_memory_scope(orchestrator, &scope_id)?;
+    let cards = orchestrator
+        .store
+        .memory_cards_snapshot(&scope_id)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(|(card_id, scope_id, category, title, content, targets)| {
+            Ok(protocol::SnapshotMemoryCard {
+                card_id,
+                scope_id,
+                category,
+                title,
+                content,
+                targets: serde_json::from_str(&targets).map_err(|e| e.to_string())?,
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    orchestrator.emit_control(ServerMsg::MemoryCards { scope_id, cards });
+    Ok(())
+}
+
+fn memory_cards_write(
+    orchestrator: &Orchestrator,
+    scope_id: String,
+    cards: Vec<protocol::SnapshotMemoryCard>,
+) -> Result<(), String> {
+    validate_memory_scope(orchestrator, &scope_id)?;
+    let mut rows = Vec::with_capacity(cards.len());
+    for card in cards {
+        protocol::validate_memory_card(&card, &scope_id)?;
+        let targets = serde_json::to_string(&card.targets).map_err(|e| e.to_string())?;
+        rows.push((
+            card.card_id,
+            card.category,
+            card.title,
+            card.content,
+            targets,
+        ));
+    }
+    orchestrator
+        .store
+        .memory_cards_replace(&scope_id, &rows)
+        .map_err(|e| e.to_string())?;
+    memory_cards_read(orchestrator, scope_id)
+}
+
+fn validate_memory_scope(orchestrator: &Orchestrator, scope_id: &str) -> Result<(), String> {
+    if scope_id == "main"
+        || scope_id == "all"
+        || orchestrator
+            .store
+            .workspace_repo(scope_id)
+            .ok()
+            .flatten()
+            .is_some()
+    {
+        Ok(())
+    } else {
+        Err("unknown memory scope".into())
+    }
 }
 
 fn transcript(orchestrator: &Orchestrator, agent_id: String) -> Result<(), String> {
@@ -1243,6 +1307,42 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
                 });
             } else {
                 report(orchestrator, result, None);
+            }
+        }
+        ClientMsg::MemoryCardsRead { scope_id } => {
+            if matches!(identity, ControlIdentity::Agent(_)) {
+                orchestrator.emit_error(None, "memory_cards_read requires operator identity");
+            } else {
+                report(
+                    orchestrator,
+                    memory_cards_read(orchestrator, scope_id),
+                    None,
+                )
+            }
+        }
+        ClientMsg::MemoryCardsWrite {
+            scope_id,
+            cards,
+            request_id,
+        } => {
+            if matches!(identity, ControlIdentity::Agent(_)) {
+                orchestrator.emit_error(None, "memory_cards_write requires operator identity");
+            } else {
+                let result = memory_cards_write(orchestrator, scope_id.clone(), cards);
+                if let Some(request_id) = request_id {
+                    let (success, error) = match result {
+                        Ok(()) => (true, None),
+                        Err(error) => (false, Some(error)),
+                    };
+                    orchestrator.emit_control(ServerMsg::MemoryCardsWriteResult {
+                        request_id,
+                        scope_id,
+                        success,
+                        error,
+                    });
+                } else {
+                    report(orchestrator, result, None);
+                }
             }
         }
         ClientMsg::Transcript { agent_id } => {

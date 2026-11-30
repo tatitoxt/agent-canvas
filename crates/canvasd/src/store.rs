@@ -82,6 +82,8 @@ pub type ArtifactRow = (
 );
 /// Row of the notes table: (id, board_id, col, text, pos, due).
 pub type NoteRow = (String, String, String, String, i64, Option<String>);
+/// Row of the typed project-memory card table.
+pub type MemoryCardRow = (String, String, String, String, String, String);
 
 pub struct Store {
     conn: Mutex<Connection>,
@@ -122,6 +124,55 @@ mod session_tests {
         let reopened = Store::open(&root).unwrap();
         assert_eq!(reopened.agent_session("agent-1").unwrap(), Some(descriptor));
         let _ = std::fs::remove_dir_all(PathBuf::from(root));
+    }
+
+    #[test]
+    fn typed_memory_cards_persist_and_remain_scoped_separately_from_notes() {
+        let root =
+            std::env::temp_dir().join(format!("canvas-memory-cards-{}", uuid::Uuid::new_v4()));
+        let main_card = (
+            "card-a".to_string(),
+            "Gotchas".to_string(),
+            "Build".to_string(),
+            "Use the wrapper".to_string(),
+            "[\"agent-1\"]".to_string(),
+        );
+        {
+            let store = Store::open(&root).unwrap();
+            store
+                .memory_cards_replace("main", std::slice::from_ref(&main_card))
+                .unwrap();
+            store
+                .memory_cards_replace(
+                    "workspace-1",
+                    &[(
+                        "card-b".into(),
+                        "Commands".into(),
+                        "Test".into(),
+                        "Run cargo test".into(),
+                        "[]".into(),
+                    )],
+                )
+                .unwrap();
+            assert_eq!(store.memory_cards_snapshot("main").unwrap().len(), 1);
+            assert_eq!(store.memory_cards_snapshot("workspace-1").unwrap().len(), 1);
+        }
+        let reopened = Store::open(&root).unwrap();
+        assert_eq!(
+            reopened.memory_cards_snapshot("main").unwrap()[0].0,
+            "card-a"
+        );
+        assert_eq!(
+            reopened.memory_cards_snapshot("workspace-1").unwrap()[0].0,
+            "card-b"
+        );
+        reopened.memory_cards_replace("main", &[]).unwrap();
+        assert!(reopened.memory_cards_snapshot("main").unwrap().is_empty());
+        assert_eq!(
+            reopened.memory_cards_snapshot("workspace-1").unwrap().len(),
+            1
+        );
+        let _ = std::fs::remove_dir_all(root);
     }
 }
 
@@ -343,6 +394,24 @@ impl Store {
                 conn.execute_batch("ALTER TABLE accounts ADD COLUMN env TEXT")?;
             }
             conn.execute_batch("PRAGMA user_version = 12;")?;
+        }
+        // v12 → v13: typed project-memory cards stay independent from the
+        // task-shaped Kanban notes. `scope_id` is `main` or a workspace id.
+        if version < 13 {
+            conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS memory_cards (
+                   id TEXT PRIMARY KEY,
+                   scope_id TEXT NOT NULL,
+                   category TEXT NOT NULL,
+                   title TEXT NOT NULL DEFAULT '',
+                   content TEXT NOT NULL,
+                   targets TEXT NOT NULL DEFAULT '[]',
+                   updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+                 );
+                 CREATE INDEX IF NOT EXISTS memory_cards_scope_idx
+                   ON memory_cards(scope_id, updated_at DESC);
+                 PRAGMA user_version = 13;",
+            )?;
         }
         Ok(Self {
             conn: Mutex::new(conn),
@@ -856,6 +925,46 @@ impl Store {
              ON CONFLICT(id) DO UPDATE SET board_id=excluded.board_id, col=excluded.col, text=excluded.text, pos=excluded.pos, due=excluded.due",
             rusqlite::params![id, board_id, col, text, pos, due],
         )?;
+        Ok(())
+    }
+
+    pub fn memory_cards_snapshot(&self, scope_id: &str) -> Result<Vec<MemoryCardRow>> {
+        let conn = self.conn.lock().unwrap();
+        let mut st = conn.prepare(
+            "SELECT id, scope_id, category, title, content, targets
+             FROM memory_cards WHERE scope_id = ?1 ORDER BY updated_at DESC, id",
+        )?;
+        let rows = st
+            .query_map([scope_id], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn memory_cards_replace(
+        &self,
+        scope_id: &str,
+        cards: &[(String, String, String, String, String)],
+    ) -> Result<()> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        tx.execute("DELETE FROM memory_cards WHERE scope_id = ?1", [scope_id])?;
+        for (id, category, title, content, targets) in cards {
+            tx.execute(
+                "INSERT INTO memory_cards (id, scope_id, category, title, content, targets)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                rusqlite::params![id, scope_id, category, title, content, targets],
+            )?;
+        }
+        tx.commit()?;
         Ok(())
     }
 

@@ -4,7 +4,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import type { Handlers } from "./client";
+import type { Handlers, SnapshotMemoryCard } from "./client";
 
 const b64encode = (bytes: Uint8Array) => {
   let bin = "";
@@ -328,6 +328,14 @@ export class TauriCanvasClient {
 
   memoryWrite(nodeId: string, text: string): Promise<void> {
     return invoke("memory_write", { nodeId, text });
+  }
+
+  memoryCardsRead(scopeId: string) {
+    void invoke("memory_cards_read", { scopeId }).catch(console.error);
+  }
+
+  memoryCardsWrite(scopeId: string, cards: SnapshotMemoryCard[]) {
+    return invoke("memory_cards_write", { scopeId, cards });
   }
 
   createAccount(cli: string, label: string, env?: string) {

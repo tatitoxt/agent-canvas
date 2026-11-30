@@ -48,6 +48,15 @@ export type SnapshotNote = {
   pos: number;
 };
 
+export type SnapshotMemoryCard = {
+  card_id: string;
+  scope_id: string;
+  category: string;
+  title: string;
+  content: string;
+  targets: string[];
+};
+
 export type SnapshotAccount = {
   account_id: string;
   cli: string;
@@ -83,6 +92,8 @@ export type ServerMsg =
   | { type: "account_created"; account_id: string; cli: string; label: string; env?: string | null }
   | { type: "account_deleted"; account_id: string }
   | { type: "memory"; node_id: string; text: string }
+  | { type: "memory_cards"; scope_id: string; cards: SnapshotMemoryCard[] }
+  | { type: "memory_cards_write_result"; request_id: string; scope_id: string; success: boolean; error?: string | null }
   | { type: "memory_write_result"; request_id: string; node_id: string; success: boolean; error?: string | null }
   | { type: "session_digest"; text: string }
   | { type: "note_upserted"; note: SnapshotNote }
@@ -195,8 +206,10 @@ export class CanvasClient {
   private pendingPtyResizes = new Map<string, { cols: number; rows: number }>();
   private pendingVaultAssets = new Map<string, { resolve: (result: VaultAssetWriteResult) => void; reject: (error: Error) => void; timeout: number }>();
   private pendingMemoryWrites = new Map<string, { nodeId: string; text: string; resolve: () => void; reject: (error: Error) => void; timeout: number }>();
+  private pendingMemoryCardWrites = new Map<string, { resolve: () => void; reject: (error: Error) => void; timeout: number }>();
   private supportsVaultAssetAck = false;
   private supportsMemoryWriteAck = false;
+  private supportsMemoryCards = false;
   private vaultAssetTokens = 7.5 * 1024 * 1024;
   private vaultAssetTokenAt = performance.now();
 
@@ -215,6 +228,7 @@ export class CanvasClient {
         if (msg.type === "snapshot") {
           this.supportsVaultAssetAck = msg.features?.includes("vault_asset_ack") ?? false;
           this.supportsMemoryWriteAck = msg.features?.includes("memory_write_ack") ?? false;
+          this.supportsMemoryCards = msg.features?.includes("memory_cards") ?? false;
         }
         if (msg.type === "vault_asset_saved" && msg.request_id) {
           const pending = this.pendingVaultAssets.get(msg.request_id);
@@ -238,6 +252,14 @@ export class CanvasClient {
             this.pendingMemoryWrites.delete(msg.request_id);
             if (msg.success) pending.resolve();
             else pending.reject(new Error(msg.error || "Memory could not be saved."));
+          }
+        } else if (msg.type === "memory_cards_write_result") {
+          const pending = this.pendingMemoryCardWrites.get(msg.request_id);
+          if (pending) {
+            clearTimeout(pending.timeout);
+            this.pendingMemoryCardWrites.delete(msg.request_id);
+            if (msg.success) pending.resolve();
+            else pending.reject(new Error(msg.error || "Memory cards could not be saved."));
           }
         } else if (msg.type === "memory" && !this.supportsMemoryWriteAck) {
           for (const [requestId, pending] of this.pendingMemoryWrites) {
@@ -273,6 +295,11 @@ export class CanvasClient {
         clearTimeout(pending.timeout);
         pending.reject(new Error("Connection closed before project memory was confirmed."));
         this.pendingMemoryWrites.delete(id);
+      }
+      for (const [id, pending] of this.pendingMemoryCardWrites) {
+        clearTimeout(pending.timeout);
+        pending.reject(new Error("Connection closed before memory cards were confirmed."));
+        this.pendingMemoryCardWrites.delete(id);
       }
       this.handlers.onClose?.();
     };
@@ -526,6 +553,31 @@ export class CanvasClient {
       } catch (error) {
         clearTimeout(timeout);
         this.pendingMemoryWrites.delete(requestId);
+        reject(error instanceof Error ? error : new Error(String(error)));
+      }
+    });
+  }
+
+  memoryCardsRead(scopeId: string) {
+    if (this.supportsMemoryCards) this.send({ cmd: "memory_cards_read", scope_id: scopeId });
+    else this.handlers.onError?.("This Canvas daemon does not support typed memory cards.");
+  }
+
+  memoryCardsWrite(scopeId: string, cards: SnapshotMemoryCard[]): Promise<void> {
+    if (!this.supportsMemoryCards) return Promise.reject(new Error("This Canvas daemon does not support typed memory cards."));
+    if (this.ws.readyState !== WebSocket.OPEN) return Promise.reject(new Error("Canvas is offline; memory cards were not saved."));
+    const requestId = globalThis.crypto?.randomUUID?.() ?? `memory-cards-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    return new Promise<void>((resolve, reject) => {
+      const timeout = window.setTimeout(() => {
+        this.pendingMemoryCardWrites.delete(requestId);
+        reject(new Error("Timed out waiting for memory cards to be saved."));
+      }, 10_000);
+      this.pendingMemoryCardWrites.set(requestId, { resolve, reject, timeout });
+      try {
+        this.ws.send(JSON.stringify({ cmd: "memory_cards_write", scope_id: scopeId, cards, request_id: requestId }));
+      } catch (error) {
+        clearTimeout(timeout);
+        this.pendingMemoryCardWrites.delete(requestId);
         reject(error instanceof Error ? error : new Error(String(error)));
       }
     });

@@ -232,6 +232,17 @@ pub enum ClientMsg {
         #[serde(default)]
         request_id: Option<String>,
     },
+    /// Read categorized project-memory cards for one repo/workspace scope.
+    MemoryCardsRead {
+        scope_id: String,
+    },
+    /// Replace the typed cards for one repo/workspace scope.
+    MemoryCardsWrite {
+        scope_id: String,
+        cards: Vec<SnapshotMemoryCard>,
+        #[serde(default)]
+        request_id: Option<String>,
+    },
     /// Delete a workspace — refused while it holds live agents; dead
     /// agents are detached and stay on the canvas.
     DeleteWorkspace {
@@ -592,6 +603,17 @@ pub enum ServerMsg {
         success: bool,
         error: Option<String>,
     },
+    /// Typed memory cards for a repo/workspace scope.
+    MemoryCards {
+        scope_id: String,
+        cards: Vec<SnapshotMemoryCard>,
+    },
+    MemoryCardsWriteResult {
+        request_id: String,
+        scope_id: String,
+        success: bool,
+        error: Option<String>,
+    },
     /// Session digest markdown (Digest answer).
     SessionDigest {
         text: String,
@@ -783,6 +805,50 @@ pub struct SnapshotNote {
     pub pos: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub due: Option<String>,
+}
+
+/// Structured project memory; intentionally separate from Kanban notes.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SnapshotMemoryCard {
+    pub card_id: String,
+    pub scope_id: String,
+    pub category: String,
+    pub title: String,
+    pub content: String,
+    #[serde(default)]
+    pub targets: Vec<String>,
+}
+
+pub fn validate_memory_card(card: &SnapshotMemoryCard, scope_id: &str) -> Result<(), String> {
+    const CATEGORIES: [&str; 6] = [
+        "Architecture",
+        "Structure",
+        "Commands",
+        "Conventions",
+        "Gotchas",
+        "Context",
+    ];
+    if card.scope_id != scope_id || card.card_id.trim().is_empty() {
+        return Err("memory card scope and id are required".into());
+    }
+    if !CATEGORIES.contains(&card.category.as_str()) {
+        return Err("unsupported memory card category".into());
+    }
+    if card.title.chars().count() > 200 {
+        return Err("memory card title exceeds 200 characters".into());
+    }
+    if card.content.trim().is_empty() || card.content.len() > 64 * 1024 {
+        return Err("memory card content must be non-empty and at most 64 KiB".into());
+    }
+    if card.targets.len() > 32
+        || card
+            .targets
+            .iter()
+            .any(|id| id.trim().is_empty() || id.len() > 128)
+    {
+        return Err("memory card targets must contain at most 32 valid console ids".into());
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Serialize)]

@@ -565,6 +565,101 @@ async fn collect_pty_until(ws: &mut Ws, timeout: Duration, needle: &[u8]) -> boo
 }
 
 #[tokio::test]
+async fn typed_memory_cards_roundtrip_through_the_real_daemon_protocol() {
+    let d = Daemon::start();
+    let (mut ws, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .unwrap();
+    let _ = next_ctrl(&mut ws, Duration::from_secs(3)).await;
+
+    ws.send(Message::Text(
+        json!({
+            "cmd":"memory_cards_write",
+            "scope_id":"main",
+            "request_id":"memory-write-1",
+            "cards":[{
+                "card_id":"card-1",
+                "scope_id":"main",
+                "category":"Gotchas",
+                "title":"Build wrapper",
+                "content":"Run the workspace wrapper before packaging.",
+                "targets":["agent-1"]
+            }]
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let seen = collect_until(&mut ws, Duration::from_secs(5), |m| {
+        m["type"] == "memory_cards_write_result" && m["request_id"] == "memory-write-1"
+    })
+    .await;
+    let result = seen
+        .iter()
+        .find(|m| m["type"] == "memory_cards_write_result")
+        .unwrap();
+    assert_eq!(result["success"], true);
+    let cards = seen.iter().find(|m| m["type"] == "memory_cards").unwrap();
+    assert_eq!(cards["scope_id"], "main");
+    assert_eq!(cards["cards"][0]["category"], "Gotchas");
+    assert_eq!(cards["cards"][0]["targets"][0], "agent-1");
+
+    ws.send(Message::Text(
+        json!({"cmd":"memory_cards_read","scope_id":"main"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let read = collect_until(&mut ws, Duration::from_secs(5), |m| {
+        m["type"] == "memory_cards"
+    })
+    .await;
+    assert_eq!(
+        read.last().unwrap()["cards"][0]["content"],
+        "Run the workspace wrapper before packaging."
+    );
+
+    ws.send(Message::Text(json!({
+        "cmd":"memory_cards_write", "scope_id":"missing-workspace", "request_id":"memory-write-2", "cards":[]
+    }).to_string().into())).await.unwrap();
+    let rejected = collect_until(&mut ws, Duration::from_secs(5), |m| {
+        m["type"] == "memory_cards_write_result" && m["request_id"] == "memory-write-2"
+    })
+    .await;
+    let result = rejected
+        .iter()
+        .find(|m| m["type"] == "memory_cards_write_result")
+        .unwrap();
+    assert_eq!(result["success"], false);
+    assert!(result["error"]
+        .as_str()
+        .unwrap()
+        .contains("unknown memory scope"));
+
+    ws.send(Message::Text(
+        json!({
+            "cmd":"memory_cards_write", "scope_id":"main", "request_id":"memory-write-3",
+            "cards":[{"card_id":"bad-card", "scope_id":"main", "category":"Other", "title":"", "content":"x", "targets":[]}]
+        }).to_string().into(),
+    )).await.unwrap();
+    let invalid = collect_until(&mut ws, Duration::from_secs(5), |m| {
+        m["type"] == "memory_cards_write_result" && m["request_id"] == "memory-write-3"
+    })
+    .await;
+    let result = invalid
+        .iter()
+        .find(|m| m["type"] == "memory_cards_write_result")
+        .unwrap();
+    assert_eq!(result["success"], false);
+    assert!(result["error"]
+        .as_str()
+        .unwrap()
+        .contains("unsupported memory card category"));
+}
+
+#[tokio::test]
 async fn supervised_input_is_gated_until_approved() {
     let d = Daemon::start();
     let (mut ws, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))

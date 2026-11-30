@@ -2071,6 +2071,54 @@ fn memory_write(
 }
 
 #[tauri::command]
+fn memory_cards_read(app: AppHandle, state: State<'_, CanvasState>, scope_id: String) -> Result<(), String> {
+    if scope_id != "main" && scope_id != "all" && state.store.workspace_repo(&scope_id).ok().flatten().is_none() {
+        return Err("unknown memory scope".to_string());
+    }
+    let cards = state.store.memory_cards_snapshot(&scope_id).map_err(|e| e.to_string())?
+        .into_iter()
+        .map(|(card_id, scope_id, category, title, content, targets)| {
+            Ok(canvasd::protocol::SnapshotMemoryCard {
+                card_id, scope_id, category, title, content,
+                targets: serde_json::from_str(&targets).map_err(|e| e.to_string())?,
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    emit_control(&app, &ServerMsg::MemoryCards { scope_id, cards });
+    Ok(())
+}
+
+#[tauri::command]
+fn memory_cards_write(
+    app: AppHandle,
+    state: State<'_, CanvasState>,
+    scope_id: String,
+    cards: Vec<canvasd::protocol::SnapshotMemoryCard>,
+) -> Result<(), String> {
+    if scope_id != "main" && scope_id != "all" && state.store.workspace_repo(&scope_id).ok().flatten().is_none() {
+        return Err("unknown memory scope".to_string());
+    }
+    let mut rows = Vec::with_capacity(cards.len());
+    for card in cards {
+        canvasd::protocol::validate_memory_card(&card, &scope_id)?;
+        let targets = serde_json::to_string(&card.targets).map_err(|e| e.to_string())?;
+        rows.push((card.card_id, card.category, card.title, card.content, targets));
+    }
+    state.store.memory_cards_replace(&scope_id, &rows).map_err(|e| e.to_string())?;
+    let cards = state.store.memory_cards_snapshot(&scope_id).map_err(|e| e.to_string())?
+        .into_iter()
+        .map(|(card_id, scope_id, category, title, content, targets)| {
+            Ok(canvasd::protocol::SnapshotMemoryCard {
+                card_id, scope_id, category, title, content,
+                targets: serde_json::from_str(&targets).map_err(|e| e.to_string())?,
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    emit_control(&app, &ServerMsg::MemoryCards { scope_id, cards });
+    Ok(())
+}
+
+#[tauri::command]
 fn delete_workspace(
     app: AppHandle,
     state: State<'_, CanvasState>,
@@ -3904,6 +3952,8 @@ fn main() {
             delete_workspace,
             memory_read,
             memory_write,
+            memory_cards_read,
+            memory_cards_write,
             session_digest,
             note_upsert,
             note_delete,
