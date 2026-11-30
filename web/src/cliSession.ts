@@ -33,3 +33,12 @@ export function canContinueProviderConversation(
   }
   return false;
 }
+
+/** Show a safe fresh-session fallback only when the daemon knows the adapter. */
+export function canStartFreshProviderConversation(
+  command: string | undefined,
+  session: SessionDescriptor | null | undefined,
+): boolean {
+  const exactCommand = (command ?? "").trim();
+  return exactCommand !== "opencode" && canContinueProviderConversation(exactCommand, session);
+}

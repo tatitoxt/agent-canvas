@@ -2,7 +2,7 @@ import { memo, useEffect, useRef, useState } from "react";
 
 import { LazyTermHost as TermHost } from "./LazyTermHost";
 import { useBoard } from "../store/board";
-import { canContinueProviderConversation } from "../cliSession";
+import { canContinueProviderConversation, canStartFreshProviderConversation } from "../cliSession";
 import { CliMark } from "./CliMark";
 import { announcedModel, STATUS_COLOR, STATUS_LABEL, StatusBars, cliMeta } from "../board/nodes";
 import type { AgentStatus } from "../board/types";
@@ -505,7 +505,7 @@ export const TerminalPanel = memo(function TerminalPanel({ agentId, name, index 
               kill
             </button>
           )}
-          {agent?.status === "exited" && (agent.command ?? "").trim() === "claude" && (
+          {agent?.status === "exited" && canStartFreshProviderConversation(agent.command, agent.session) && (
             <button
               className="text-[10px] text-[var(--cv-accent)] hover:text-[var(--cv-ink)]"
               title="start a new Claude conversation in this worktree; the saved transcript stays available"

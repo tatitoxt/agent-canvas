@@ -909,6 +909,7 @@ test("exited Gemini node continues its conversation in the same worktree", async
       () => messages.filter((m) => m.type === "spawned" && m.agent_id === initial.agent_id).length,
       { timeout: 8_000 },
     ).toBeGreaterThanOrEqual(2);
+    const resumedMessageOffset = messages.length;
     const starts = messages.filter((m) => m.type === "spawned" && m.agent_id === initial.agent_id);
     expect(starts[1].command).toBe("gemini");
     expect(starts[1].worktree).toBe(initial.worktree);
@@ -920,6 +921,26 @@ test("exited Gemini node continues its conversation in the same worktree", async
       `fake Gemini cwd: ${realpathSync(initial.worktree)}`,
       { timeout: 8_000 },
     );
+    await expect.poll(
+      () => messages.slice(resumedMessageOffset).filter((m) => m.type === "status" && m.agent_id === initial.agent_id && m.status === "exited").length,
+      { timeout: 12_000 },
+    ).toBeGreaterThanOrEqual(1);
+    await expect(drawer.getByRole("button", { name: "new session" })).toBeVisible({ timeout: 12_000 });
+    await drawer.hover();
+    await drawer.getByRole("button", { name: "new session" }).click();
+    await expect.poll(
+      () => messages.filter((m) => m.type === "spawned" && m.agent_id === initial.agent_id).length,
+      { timeout: 8_000 },
+    ).toBeGreaterThanOrEqual(3);
+    const fresh = messages.filter((m) => m.type === "spawned" && m.agent_id === initial.agent_id)[2];
+    expect(fresh.command).toBe("gemini");
+    expect(fresh.worktree).toBe(initial.worktree);
+    expect(fresh.session).toMatchObject({
+      provider: "gemini-cli",
+      adapter_version: 1,
+      strategy: "continue-latest-in-cwd",
+      session_id: null,
+    });
   } finally {
     socket.close();
   }
