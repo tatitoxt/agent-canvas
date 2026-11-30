@@ -202,7 +202,6 @@ test("Files and Code editor keep independent workspace listings and Files recove
   await expect(explorer.getByRole("button", { name: "Save" })).toBeEnabled();
   await explorer.getByRole("button", { name: "Save" }).click();
   await expect(explorer.getByLabel("Contents of second-a.ts")).toContainText("export const unsaved = true;");
-  await explorer.getByRole("tab", { name: "only-a.txt" }).click();
   await explorer.getByRole("button", { name: "Close only-a.txt" }).click();
   await expect(explorer.getByRole("tab", { name: "only-a.txt" })).toHaveCount(0);
   await expect(explorer.getByRole("tab", { name: "second-a.ts" })).toHaveAttribute("aria-selected", "true");

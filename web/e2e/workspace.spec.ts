@@ -31,10 +31,10 @@ test("workspace can be resized by dragging its invisible edge and dimensions sur
 
   const workspace = page.locator(".react-flow__node-workspace").filter({ hasText: "Resizable workspace" }).first();
   await expect(workspace).toBeVisible({ timeout: 8_000 });
-  await page.evaluate(() => {
-    const node = document.querySelector<HTMLElement>(".react-flow__node-workspace");
-    node?.click();
-  });
+  // Click this exact workspace through Playwright's pointer path. A synthetic
+  // DOM click on the first workspace can select a stale fixture card when the
+  // shared daemon has state from a previous failed retry.
+  await workspace.click({ position: { x: 48, y: 20 } });
   await expect(workspace).toHaveClass(/selected/);
   const handle = workspace.locator(".react-flow__resize-control.handle.bottom.right");
   await expect(handle).toBeVisible();
