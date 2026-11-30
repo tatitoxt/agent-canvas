@@ -908,3 +908,117 @@ impl Orchestrator {
         }
     }
 }
+
+#[cfg(all(test, unix))]
+mod resume_tests {
+    use super::*;
+    use crate::{agent::AgentManager, store::Store};
+    use std::{os::unix::fs::PermissionsExt, process::Command, time::Duration};
+
+    #[tokio::test]
+    async fn resumes_opencode_with_same_node_worktree_and_saved_transcript() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        for args in [
+            vec!["init"],
+            vec!["config", "user.email", "canvas@test"],
+            vec!["config", "user.name", "Canvas Test"],
+        ] {
+            assert!(Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(args)
+                .status()
+                .unwrap()
+                .success());
+        }
+        std::fs::write(root.join("README.md"), "fixture\n").unwrap();
+        assert!(Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(["add", "README.md"])
+            .status()
+            .unwrap()
+            .success());
+        assert!(Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(["commit", "-m", "fixture"])
+            .status()
+            .unwrap()
+            .success());
+
+        let shim_dir = temp.path().join("bin");
+        std::fs::create_dir_all(&shim_dir).unwrap();
+        let args_path = temp.path().join("opencode-args.txt");
+        let shim = shim_dir.join("opencode");
+        std::fs::write(&shim, "#!/bin/sh\nprintf '%s\\n' \"$*\" > \"$CANVAS_TEST_ARGS\"\nprintf 'simulated resume output\\n'\nsleep 30\n").unwrap();
+        std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let store = Arc::new(Store::open(&root).unwrap());
+        store
+            .agent_spawned(
+                "resume-stable-id",
+                "opencode",
+                "opencode",
+                ".canvas-worktrees/resume-stable-id",
+                None,
+                "auto",
+                None,
+                None,
+            )
+            .unwrap();
+        store.agent_status("resume-stable-id", "exited").unwrap();
+        let agents = Arc::new(AgentManager::new());
+        agents.prepend_path_entry(&shim_dir);
+        agents.set_env("CANVAS_TEST_ARGS", args_path.to_string_lossy().as_ref());
+        let transcript_dir = root.join(".canvas/transcripts");
+        std::fs::create_dir_all(&transcript_dir).unwrap();
+        std::fs::write(
+            transcript_dir.join("resume-stable-id.bin"),
+            b"previous conversation tail\n",
+        )
+        .unwrap();
+        agents.set_transcript_dir(&transcript_dir);
+        let orchestrator = Orchestrator::new(
+            store.clone(),
+            agents.clone(),
+            root.clone(),
+            tokio_task_spawner(),
+        );
+        let mut controls = orchestrator.subscribe_control();
+
+        let resumed_id = orchestrator
+            .resume_existing_agent("resume-stable-id")
+            .unwrap();
+        assert_eq!(resumed_id, "resume-stable-id");
+        let event = tokio::time::timeout(Duration::from_secs(2), controls.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(event, ServerMsg::Spawned { ref agent_id, ref command, .. } if agent_id == "resume-stable-id" && command == "opencode")
+        );
+        let worktree = agents.worktree(&resumed_id).unwrap();
+        assert_eq!(worktree, root.join(".canvas-worktrees/resume-stable-id"));
+        assert!(
+            String::from_utf8_lossy(&agents.scrollback(&resumed_id).unwrap())
+                .contains("previous conversation tail")
+        );
+
+        for _ in 0..100 {
+            if args_path.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(
+            std::fs::read_to_string(&args_path).unwrap().trim(),
+            "mini --continue"
+        );
+        assert_eq!(store.agents_snapshot().unwrap()[0].0, resumed_id);
+        assert_eq!(store.agents_snapshot().unwrap()[0].4, "idle");
+        agents.kill(&resumed_id).unwrap();
+    }
+}
