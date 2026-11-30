@@ -1042,6 +1042,8 @@ test("typed memory Push waits for confirmation before sending bytes to a connect
   await memory.getByRole("button", { name: "save card" }).click();
   await expect(memory.getByRole("status")).toHaveText("saved");
   const card = memory.locator("article").filter({ hasText: "Push test" });
+  await card.getByRole("button", { name: "Place on board" }).click();
+  await expect(page.locator('.react-flow__edge[data-id^="memory-"]')).toHaveCount(1, { timeout: 3_000 });
   await card.getByRole("button", { name: "Push" }).click();
   await expect(card.getByText(/Send this card once/)).toBeVisible();
   expect(ptyFrames.some((frame) => frame.toString("utf8").includes(payload))).toBe(false);

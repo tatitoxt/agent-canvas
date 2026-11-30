@@ -195,6 +195,7 @@ function Board() {
   const webNodeSizes = useBoard((s) => s.webNodeSizes);
   const orchestrators = useBoard((s) => s.orchestrators);
   const shapes = useBoard((s) => s.shapes);
+  const memoryCards = useBoard((s) => s.memoryCards);
   const moveShape = useBoard((s) => s.moveShape);
   const mdNodes = useBoard((s) => s.mdNodes);
   const mdNodeSizes = useBoard((s) => s.mdNodeSizes);
@@ -1137,8 +1138,32 @@ function Board() {
         animated: false,
         selectable: false,
       }));
-    return [...delegEdges, ...wireEdges, ...termOwnEdges];
-  }, [connected, liveEdges, agents, activeBoard, orchestrators, termNodes]);
+    // Memory pins keep a stable scope/card anchor. Their cables are derived
+    // from the card's explicit console targets, separately from delegation
+    // edges so changing memory scope can never start or route an agent task.
+    const memoryEdges = Object.values(shapes[activeBoard] ?? {}).flatMap((shape) => {
+      const parts = shape.anchor?.split(":") ?? [];
+      if (parts[0] !== "memory" || parts.length < 3) return [];
+      const scope = parts[1];
+      const cardId = parts.slice(2).join(":");
+      const card = memoryCards[scope]?.find((item) => item.card_id === cardId);
+      if (!card) return [];
+      return card.targets
+        .map((agentId) => ({ agentId, targetNodeId: agents[agentId] ? agentId : `term-${agentId}` }))
+        .filter(({ targetNodeId }) => agents[targetNodeId] || termNodes[activeBoard]?.[targetNodeId])
+        .map(({ agentId, targetNodeId }) => ({
+          id: `memory-${shape.id}-${agentId}`,
+          source: shape.id,
+          sourceHandle: "memory-out",
+          target: targetNodeId,
+          type: "default" as const,
+          style: { stroke: "#a98af0", strokeDasharray: "3 5", strokeWidth: 1.7, opacity: 0.9 },
+          selectable: false,
+          animated: false,
+        }));
+    });
+    return [...delegEdges, ...wireEdges, ...termOwnEdges, ...memoryEdges];
+  }, [connected, liveEdges, agents, activeBoard, orchestrators, termNodes, shapes, memoryCards]);
 
   const panelActions = useMemo(() => ({ openTerm, openEdgeDetail: setEdgeDetail }), [openTerm, setEdgeDetail]);
   const topbarTools = useMemo(() => ({

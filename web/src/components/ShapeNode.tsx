@@ -1,5 +1,5 @@
 import { memo } from "react";
-import { NodeResizer, type NodeProps, type Node } from "@xyflow/react";
+import { Handle, NodeResizer, Position, type NodeProps, type Node } from "@xyflow/react";
 import type { ShapeNodeData, ShapeDef } from "../board/types";
 import { useBoard } from "../store/board";
 import { countRender } from "../lib/renderProbe";
@@ -100,6 +100,7 @@ export const ShapeNode = memo(function ShapeNode({ id, data, selected, width, he
             overflow: "hidden",
           }}
         >
+        {s.anchor?.startsWith("memory:") && <Handle type="source" position={Position.Right} id="memory-out" style={{ opacity: 0, pointerEvents: "none" }} />}
         <div
           style={{
             padding: "10px 14px 8px",
