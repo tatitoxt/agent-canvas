@@ -13,7 +13,7 @@ async function boot(page: import("@playwright/test").Page) {
 
 async function spawnTerm(page: import("@playwright/test").Page) {
   await page.locator("button[title='Terminal — spawn a plain shell']").first().click();
-  await page.waitForTimeout(1500);
+  await expect(page.locator(".react-flow__node-agent").first()).toBeVisible({ timeout: 10_000 });
 }
 
 test("click on an agent card selects it — no drawer duplicate appears", async ({ page }) => {
@@ -27,7 +27,6 @@ test("click on an agent card selects it — no drawer duplicate appears", async 
   // lands on empty pane and nothing selects. locator.click re-measures
   // at action time and waits for element stability.
   await node.click({ position: { x: 30, y: 30 } });
-  await page.waitForTimeout(700);
   await expect(page.locator(".react-flow__node.selected").first()).toBeVisible({ timeout: 4_000 });
   // the bottom-right drawer must NOT open on plain click
   expect(await page.locator(".xterm").count()).toBe(0);
@@ -39,7 +38,6 @@ test("double-click pops the terminal out in-place as a canvas card", async ({ pa
   const node = page.locator(".react-flow__node-agent").first();
   await expect(node).toBeVisible({ timeout: 8_000 });
   await node.dblclick({ position: { x: 30, y: 12 } });
-  await page.waitForTimeout(1200);
   await expect(page.locator(".react-flow__node-term").first()).toBeVisible({ timeout: 5_000 });
 });
 
@@ -67,10 +65,13 @@ test("pin to the screen docks a panel at the right edge, visible and persisted",
   const pinRow = page.locator("button", { hasText: "Pin to the screen" }).first();
   await expect(pinRow).toBeVisible({ timeout: 4_000 });
   await pinRow.click();
-  await page.waitForTimeout(800);
 
   // 1) Persisted: the docked position is committed to cv-panelnodes and
   //    differs from where the card spawned.
+  await expect.poll(async () => {
+    const positions = await readPersisted();
+    return positions[id] && (positions[id].x !== before[id].x || positions[id].y !== before[id].y);
+  }, { timeout: 5_000 }).toBe(true);
   const after = await readPersisted();
   expect(after[id]).toBeDefined();
   expect({ x: after[id].x, y: after[id].y }).not.toEqual({ x: before[id].x, y: before[id].y });
