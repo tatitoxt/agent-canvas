@@ -527,6 +527,7 @@ type BoardState = {
   memoryCards: Record<string, SnapshotMemoryCard[]>;
   /** Last "lose nothing" digest markdown, when requested. */
   digest: string | null;
+  digestBoardId: string | null;
   /** Transient toast — latest info/error line shown bottom-right. */
   notice: string | null;
   notices: { id: number; text: string }[];
@@ -937,6 +938,7 @@ export const useBoard = create<BoardState>((set, get) => ({
   memories: {},
   memoryCards: {},
   digest: null,
+  digestBoardId: null,
   notice: null,
   notices: [],
   vaultDir: "",
@@ -1625,7 +1627,7 @@ export const useBoard = create<BoardState>((set, get) => ({
             break;
           }
           case "session_digest":
-            set({ digest: msg.text });
+            set({ digest: msg.text, digestBoardId: msg.board_id });
             break;
           case "memory": {
             set((st) => ({ memories: { ...st.memories, [msg.node_id]: msg.text } }));
@@ -1863,8 +1865,12 @@ export const useBoard = create<BoardState>((set, get) => ({
     set({ acctLedger: l });
   },
   memoryRead: (nodeId) => client?.memoryRead(nodeId),
-  digestNow: () => client?.digest(),
-  closeDigest: () => set({ digest: null }),
+  digestNow: () => {
+    const boardId = get().activeBoard;
+    set({ digestBoardId: boardId });
+    client?.digest(boardId);
+  },
+  closeDigest: () => set({ digest: null, digestBoardId: null }),
   noteUpsert: (noteId, col, text, pos, due) =>
     client?.noteUpsert(noteId, get().activeBoard ?? undefined, col, text, pos, due),
   noteDelete: (noteId) => client?.noteDelete(noteId),

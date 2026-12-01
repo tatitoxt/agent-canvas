@@ -2021,10 +2021,18 @@ fn note_delete(
 }
 
 #[tauri::command]
-fn session_digest(app: AppHandle, state: State<'_, CanvasState>) -> Result<(), String> {
+fn session_digest(
+    app: AppHandle,
+    state: State<'_, CanvasState>,
+    board_id: Option<String>,
+) -> Result<(), String> {
+    let board_id = board_id.as_deref().unwrap_or("main");
     let rows = state.store.agents_snapshot().map_err(|e| e.to_string())?;
-    let mut md = String::from("# Session digest\n\n");
-    for (id, name, command, _wt, status, _ws, _perm, _bd, acct) in &rows {
+    let mut md = format!("# Session digest — {board_id}\n\n");
+    for (id, name, command, _wt, status, _ws, _perm, agent_board, acct) in &rows {
+        if agent_board.as_deref().unwrap_or("main") != board_id {
+            continue;
+        }
         md.push_str(&format!("## {name} (`{command}`) — {status}"));
         if let Some(l) = acct {
             md.push_str(&format!(" · @{l}"));
@@ -2045,7 +2053,13 @@ fn session_digest(app: AppHandle, state: State<'_, CanvasState>) -> Result<(), S
         }
         md.push('\n');
     }
-    emit_control(&app, &ServerMsg::SessionDigest { text: md });
+    emit_control(
+        &app,
+        &ServerMsg::SessionDigest {
+            board_id: board_id.to_string(),
+            text: md,
+        },
+    );
     Ok(())
 }
 

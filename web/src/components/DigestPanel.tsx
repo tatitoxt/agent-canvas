@@ -9,12 +9,14 @@ export function DigestPanel() {
   const closeDigest = useBoard((s) => s.closeDigest);
   const memories = useBoard((s) => s.memories);
   const memoryWrite = useBoard((s) => s.memoryWrite);
-  const activeBoard = useBoard((s) => s.activeBoard);
+  const digestBoardId = useBoard((s) => s.digestBoardId);
+  const boards = useBoard((s) => s.boards);
   if (digest == null) return null;
 
   const copy = () => void navigator.clipboard.writeText(digest);
   const toMemory = () => {
-    memoryWrite(activeBoard, `${memories[activeBoard] ?? ""}\n\n${digest}`.trimStart());
+    const boardId = digestBoardId ?? "main";
+    memoryWrite(boardId, `${memories[boardId] ?? ""}\n\n${digest}`.trimStart());
     closeDigest();
   };
 
@@ -39,7 +41,9 @@ export function DigestPanel() {
         onClick={(e) => e.stopPropagation()}
       >
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
-          <span style={{ fontSize: "var(--cv-text-sm)", fontWeight: 600, color: "var(--cv-ink)" }}>Session digest</span>
+          <span style={{ fontSize: "var(--cv-text-sm)", fontWeight: 600, color: "var(--cv-ink)" }}>
+            Session digest · {boards[digestBoardId ?? "main"] ?? digestBoardId ?? "Main"}
+          </span>
           <div style={{ display: "flex", gap: 8 }}>
             <button className="glass-pill" style={{ fontSize: "var(--cv-text-xxs)", padding: "4px 12px", cursor: "pointer", border: "none", color: "var(--cv-ink)" }} onClick={copy}>
               copy

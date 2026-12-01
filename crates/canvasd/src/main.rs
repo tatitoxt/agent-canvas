@@ -2877,10 +2877,14 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                 message: e.to_string(),
             }),
         },
-        ClientMsg::Digest => {
+        ClientMsg::Digest { board_id } => {
+            let board_id = board_id.as_deref().unwrap_or("main");
             let rows = state.store.agents_snapshot().unwrap_or_default();
-            let mut md = String::from("# Session digest\n\n");
-            for (id, name, command, _wt, status, _ws, _perm, _bd, acct) in &rows {
+            let mut md = format!("# Session digest — {board_id}\n\n");
+            for (id, name, command, _wt, status, _ws, _perm, agent_board, acct) in &rows {
+                if agent_board.as_deref().unwrap_or("main") != board_id {
+                    continue;
+                }
                 md.push_str(&format!("## {name} (`{command}`) — {status}"));
                 if let Some(l) = acct {
                     md.push_str(&format!(" · @{l}"));
@@ -2901,7 +2905,10 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                 }
                 md.push('\n');
             }
-            send_control(ServerMsg::SessionDigest { text: md });
+            send_control(ServerMsg::SessionDigest {
+                board_id: board_id.to_string(),
+                text: md,
+            });
         }
         ClientMsg::StudioDoc { board_id } => {
             let board = board_id.unwrap_or_else(|| "main".to_string());

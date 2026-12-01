@@ -335,8 +335,8 @@ export class TauriCanvasClient {
     void invoke("note_delete", { noteId }).catch(console.error);
   }
 
-  digest() {
-    void invoke("session_digest").catch(console.error);
+  digest(boardId: string) {
+    void invoke("session_digest", { boardId }).catch(console.error);
   }
 
   memoryRead(nodeId: string) {

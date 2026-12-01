@@ -982,10 +982,14 @@ fn diff_detail(orchestrator: &Orchestrator, agent_id: String) -> Result<(), Stri
     }
 }
 
-fn digest(orchestrator: &Orchestrator) {
+fn digest(orchestrator: &Orchestrator, board_id: Option<&str>) {
+    let board_id = board_id.unwrap_or("main");
     let rows = orchestrator.store.agents_snapshot().unwrap_or_default();
-    let mut md = String::from("# Session digest\n\n");
-    for (id, name, command, _wt, status, _ws, _perm, _bd, acct) in &rows {
+    let mut md = format!("# Session digest — {board_id}\n\n");
+    for (id, name, command, _wt, status, _ws, _perm, agent_board, acct) in &rows {
+        if agent_board.as_deref().unwrap_or("main") != board_id {
+            continue;
+        }
         md.push_str(&format!("## {name} (`{command}`) — {status}"));
         if let Some(l) = acct {
             md.push_str(&format!(" · @{l}"));
@@ -1006,7 +1010,10 @@ fn digest(orchestrator: &Orchestrator) {
         }
         md.push('\n');
     }
-    orchestrator.emit_control(ServerMsg::SessionDigest { text: md });
+    orchestrator.emit_control(ServerMsg::SessionDigest {
+        board_id: board_id.to_string(),
+        text: md,
+    });
 }
 
 /// Resolve a pause/resume board target to live agent ids.
@@ -1365,7 +1372,7 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
             let id = agent_id.clone();
             report(orchestrator, diff_detail(orchestrator, agent_id), Some(id))
         }
-        ClientMsg::Digest => digest(orchestrator),
+        ClientMsg::Digest { board_id } => digest(orchestrator, board_id.as_deref()),
         ClientMsg::PauseAgent { agent_id } => {
             if matches!(identity, ControlIdentity::Agent(_)) {
                 orchestrator.emit_error(Some(agent_id), "pause_agent requires operator identity");

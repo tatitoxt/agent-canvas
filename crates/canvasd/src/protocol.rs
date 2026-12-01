@@ -213,8 +213,10 @@ pub enum ClientMsg {
     ArtifactDelete {
         artifact_id: String,
     },
-    /// A digest of every agent: status, files touched, transcript tail.
-    Digest,
+    /// A digest of the agents on one board: status and transcript tail.
+    Digest {
+        board_id: Option<String>,
+    },
     /// Build a "studio" document: repo materialized as a markdown dossier
     /// (tree + README + agents + notes + artifacts) — repo→material.
     StudioDoc {
@@ -645,6 +647,7 @@ pub enum ServerMsg {
     },
     /// Session digest markdown (Digest answer).
     SessionDigest {
+        board_id: String,
         text: String,
     },
     /// Studio document markdown (StudioDoc answer).

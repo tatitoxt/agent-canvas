@@ -100,7 +100,7 @@ export type ServerMsg =
   | { type: "memory_cards"; scope_id: string; cards: SnapshotMemoryCard[] }
   | { type: "memory_cards_write_result"; request_id: string; scope_id: string; success: boolean; error?: string | null }
   | { type: "memory_write_result"; request_id: string; node_id: string; success: boolean; error?: string | null }
-  | { type: "session_digest"; text: string }
+  | { type: "session_digest"; board_id: string; text: string }
   | { type: "note_upserted"; note: SnapshotNote }
   | { type: "note_deleted"; note_id: string }
   | { type: "artifact_created"; artifact: SnapshotArtifact }
@@ -538,8 +538,8 @@ export class CanvasClient {
     this.send({ cmd: "note_delete", note_id: noteId });
   }
 
-  digest() {
-    this.send({ cmd: "digest" });
+  digest(boardId: string) {
+    this.send({ cmd: "digest", board_id: boardId });
   }
 
   memoryRead(nodeId: string) {
