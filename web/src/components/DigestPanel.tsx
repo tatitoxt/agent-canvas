@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { useBoard } from "../store/board";
 import { downloadPdf } from "../lib/pdf";
 
@@ -5,6 +6,7 @@ import { downloadPdf } from "../lib/pdf";
  * account, and the last visible lines of each terminal. Copy it or fold
  * it into the board memory before quitting. */
 export function DigestPanel() {
+  const [saving, setSaving] = useState(false);
   const digest = useBoard((s) => s.digest);
   const closeDigest = useBoard((s) => s.closeDigest);
   const memories = useBoard((s) => s.memories);
@@ -14,10 +16,12 @@ export function DigestPanel() {
   if (digest == null) return null;
 
   const copy = () => void navigator.clipboard.writeText(digest);
-  const toMemory = () => {
+  const toMemory = async () => {
     const boardId = digestBoardId ?? "main";
-    memoryWrite(boardId, `${memories[boardId] ?? ""}\n\n${digest}`.trimStart());
-    closeDigest();
+    setSaving(true);
+    const saved = await memoryWrite(boardId, `${memories[boardId] ?? ""}\n\n${digest}`.trimStart());
+    setSaving(false);
+    if (saved) closeDigest();
   };
 
   return (
@@ -59,8 +63,8 @@ export function DigestPanel() {
             >
               → PDF
             </button>
-            <button className="glass-pill" style={{ fontSize: "var(--cv-text-xxs)", padding: "4px 12px", cursor: "pointer", border: "none", color: "var(--cv-accent)" }} onClick={toMemory}>
-              → board memory
+            <button className="glass-pill" style={{ fontSize: "var(--cv-text-xxs)", padding: "4px 12px", cursor: saving ? "wait" : "pointer", border: "none", color: "var(--cv-accent)", opacity: saving ? 0.65 : 1 }} onClick={() => void toMemory()} disabled={saving}>
+              {saving ? "saving…" : "→ board memory"}
             </button>
             <button aria-label="Close session digest" style={{ border: "none", background: "none", color: "var(--cv-ink-dim)", cursor: "pointer", fontSize: "var(--cv-text-md)" }} onClick={closeDigest}>
               ×
