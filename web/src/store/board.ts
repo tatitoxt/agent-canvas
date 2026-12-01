@@ -3301,7 +3301,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       const rawCommand = sm[3];
       const cli = resolveAgentCommand(rawCommand);
       if (!cli) {
-        reply(`unsupported CLI \"${rawCommand}\" — supported: ${describeAgentCommands()}`);
+        reply(`unsupported CLI ${rawCommand} — supported: ${describeAgentCommands()}`);
         return;
       }
       if (!daemonOnline()) return;
@@ -3466,9 +3466,19 @@ export const useBoard = create<BoardState>((set, get) => ({
     }
     const parm = low.match(/^parallel\s+(\d+)\s+(\w+)\s+(.+)$/);
     if (parm) {
+      const rawCommand = parm[2];
+      const cmd = resolveAgentCommand(rawCommand);
+      if (!cmd) {
+        reply(`unsupported CLI \"${rawCommand}\" — supported: ${describeAgentCommands()}`);
+        return;
+      }
+      const requested = parseInt(parm[1], 10);
+      if (requested < 1) {
+        reply("parallel worker count must be at least 1");
+        return;
+      }
       if (!daemonOnline()) return;
-      const n = Math.min(parseInt(parm[1], 10), 4);
-      const cmd = parm[2];
+      const n = Math.min(requested, 4);
       const task = parm[3];
       for (let i = 0; i < n; i++) {
         get().spawn(
