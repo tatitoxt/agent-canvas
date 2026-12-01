@@ -781,6 +781,7 @@ fn spawn_agent_inner(
         // (spawn error paths) releases the watcher too.
         let _ = ready_rx.await;
         while let Some(id) = exit_rx.recv().await {
+            let mut fallback_started = false;
             // Chain fallback: a PTY dying within seconds of launch never gave
             // the user a working agent — retry the next CLI with the same
             // parameters and announce the replacement.
@@ -815,6 +816,7 @@ fn spawn_agent_inner(
                         // the dead agent's id.
                         fb.automation,
                     ) {
+                        fallback_started = true;
                         if let Some(text) = fb.initial_input.clone() {
                             let st4 = state_fb.clone();
                             let target = new_id.clone();
@@ -876,6 +878,21 @@ fn spawn_agent_inner(
                             fallback_from: Some(command_cli(&fb.command).to_string()),
                             worktree: wt,
                             session: None,
+                        }));
+                    }
+                }
+            }
+            // A shell can start successfully while the requested CLI is
+            // missing. That failure only appears in the PTY transcript, so
+            // without this check the UI reports the process as ordinary
+            // "done". If a fallback is already running, let its own exit
+            // decide whether the chain ultimately failed.
+            if !fallback_started {
+                if let Some(output) = agents3.scrollback(&id) {
+                    if let Some(message) = shell_startup_failure(&output) {
+                        let _ = ev2.send(Event::Control(ServerMsg::Error {
+                            agent_id: Some(id.clone()),
+                            message,
                         }));
                     }
                 }
@@ -1089,6 +1106,24 @@ fn spawn_agent_inner(
         }
     }
     Ok((id, board, ready_tx))
+}
+
+fn shell_startup_failure(output: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(output);
+    let failure = text.lines().rev().find(|line| {
+        let line = line.to_ascii_lowercase();
+        line.contains("command not found")
+            || line.contains("no such file or directory")
+            || line.contains("is not recognized as an internal or external command")
+    })?;
+    let detail = failure
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .take(200)
+        .collect::<String>();
+    Some(format!(
+        "Agent failed to start: {detail}. Check that the selected CLI is installed and available on PATH."
+    ))
 }
 
 async fn ws_handler(
