@@ -707,7 +707,6 @@ fn spawn_agent(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn cleanup_unregistered_agent(state: &Arc<AppState>, id: &str) {
     state.pending_fallbacks.lock().unwrap().remove(id);
     state.pending_inputs.lock().unwrap().remove(id);
@@ -718,6 +717,7 @@ fn cleanup_unregistered_agent(state: &Arc<AppState>, id: &str) {
     let _ = state.store.agent_status(id, "exited");
 }
 
+#[allow(clippy::too_many_arguments)]
 fn spawn_agent_inner(
     state: &Arc<AppState>,
     existing_id: Option<&str>,

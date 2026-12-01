@@ -16,8 +16,18 @@ jobs:
           components: clippy,rustfmt
       - run: cargo fmt --check
       - run: cargo check --workspace
-      - run: cargo test --workspace
+      # Keep the PR iteration gate focused on unit tests; integration/E2E
+      # coverage runs in canvasd-full when explicitly requested below.
+      - run: cargo test --workspace --lib --bins
       - run: cargo clippy --workspace -- -D warnings
+
+  canvasd-full:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'run-e2e')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --workspace
 
   # Compile and exercise Windows PTY process-tree termination; Unix signals
   # and Windows taskkill behavior are both platform-specific.
