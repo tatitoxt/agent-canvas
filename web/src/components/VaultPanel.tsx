@@ -439,6 +439,10 @@ function SourceEditor({ path, text, onDraft, registerSave, onResolveConflict }: 
         }
         savedRef.current = snapshot;
         setSaved(snapshot);
+        if (draftRef.current !== snapshot) {
+          notify("The draft changed while saving; save the latest edits before leaving this note.");
+          return false;
+        }
         notify(`saved → ${savedPath}`);
         return true;
       } finally {
