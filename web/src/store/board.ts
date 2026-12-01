@@ -6,7 +6,7 @@ import { PANEL_META } from "../components/panelMeta";
 import { replayedPtyBytes } from "../board/ptyAccounting";
 import { ptyBufferCursor, ptyBufferWindow, recordPtyBuffer, resetPtyBufferWindow, seedPtyBufferWindow } from "../board/ptyBufferMeta";
 import { resetScreen } from "../board/ptyScreen";
-import { saveVaultDraftsBeforeUnmount, unlockVaultDrafts } from "../board/vaultDraftRegistry";
+import { finishVaultDraftReload, saveVaultDraftEditors, saveVaultDraftsBeforeUnmount, unlockVaultDrafts, vaultDraftSavers } from "../board/vaultDraftRegistry";
 import { normalizeVaultRoot } from "../board/vaultIdentity";
 import { initialNodes } from "../board/mockData";
 import { planGatherLayout, type GatherRect } from "./gatherLayout";
@@ -2114,7 +2114,7 @@ export const useBoard = create<BoardState>((set, get) => ({
               const hit =
                 Object.keys(all).find((id) => id === want) ??
                 Object.entries(all).find(([, n]) => n.toLowerCase() === want.toLowerCase())?.[0];
-              if (hit && hit !== get().activeBoard) set({ activeBoard: hit });
+              if (hit && hit !== get().activeBoard) get().setActiveBoard(hit);
             }
             break;
           }
@@ -2151,6 +2151,7 @@ export const useBoard = create<BoardState>((set, get) => ({
             break;
           case "vault_file":
             if (msg.dir && msg.dir !== get().vaultDir) break;
+            if (get().vaultFileRequestPath === msg.path) finishVaultDraftReload(msg.path, msg.text);
             set((s) => {
               const isCurrentRequest = s.vaultFileRequestPath === msg.path;
               return {
@@ -2165,6 +2166,7 @@ export const useBoard = create<BoardState>((set, get) => ({
             break;
           case "vault_read_failed":
             if (msg.dir === get().vaultDir && msg.path === get().vaultFileRequestPath) {
+              finishVaultDraftReload(msg.path);
               set({ vaultFileRequestPath: null, vaultReadFailure: { dir: msg.dir, path: msg.path, message: "Could not read this note. Retry after checking that the file still exists." } });
             }
             break;
@@ -2228,6 +2230,7 @@ export const useBoard = create<BoardState>((set, get) => ({
           case "error": {
             const failedVaultRead = msg.message.match(/^vault read failed: (.+)$/);
             if (failedVaultRead && get().vaultFileRequestPath === failedVaultRead[1]) {
+              finishVaultDraftReload(failedVaultRead[1]);
               set({ vaultFileRequestPath: null, vaultReadFailure: { dir: get().vaultDir, path: failedVaultRead[1], message: msg.message } });
             }
             if (msg.agent_id && /no pending input to (?:approve|deny)/i.test(msg.message)) {
@@ -2606,7 +2609,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       await client.vaultRename(dir, path, newPath);
       // A slow rename ACK must not pull the user back to a note after they
       // have navigated elsewhere or switched vaults in the meantime.
-      if (get().vaultDir === dir && get().vaultFile?.path === path) get().vaultRead(newPath);
+      if (get().vaultDir === dir && get().vaultFile?.path === path && get().vaultFileRequestPath == null) get().vaultRead(newPath);
       return true;
     } catch (error) {
       get().notify(`Vault rename failed: ${error instanceof Error ? error.message : String(error)}`);
@@ -2934,7 +2937,8 @@ export const useBoard = create<BoardState>((set, get) => ({
     const board = get().activeBoard;
     if (Object.values(get().panelNodes[board] ?? {}).some((node) => node.panel === "vault")) {
       const vaultPanelIds = Object.entries(get().panelNodes[board] ?? {}).filter(([, node]) => node.panel === "vault").map(([id]) => id);
-      void saveVaultDraftsBeforeUnmount(vaultPanelIds).then((saved) => {
+      const affectedEditors = [...vaultDraftSavers.values()].filter((editor) => vaultPanelIds.includes(editor.panelId));
+      void saveVaultDraftEditors(affectedEditors).then((saved) => {
         if (!saved) return;
         const currentBoard = board;
         const panels = { ...get().panelNodes, [currentBoard]: {} };

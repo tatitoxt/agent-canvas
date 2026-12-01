@@ -38,7 +38,7 @@ import { TermNode } from "./board/TermNode";
 import { AGENT_CARD_GAP, DEFAULT_AGENT_CARD_SIZE, getAgentSpawnPositions, orderedAgents, useBoard } from "./store/board";
 import { minimapNodeColor } from "./board/minimap";
 import { countRender } from "./lib/renderProbe";
-import { saveVaultDraftsBeforeUnmount } from "./board/vaultDraftRegistry";
+import { saveVaultDraftsBeforeUnmount, unlockVaultDrafts } from "./board/vaultDraftRegistry";
 import type { BoardNodeData } from "./board/types";
 
 /** On-demand overlays: each ships in its own chunk and loads the first time
@@ -388,6 +388,7 @@ function Board() {
     catch { return { w: 148, h: 96 }; }
   });
   const [sel, setSel] = useState<Array<{ id: string; x: number; y: number; w: number; h: number }>>([]);
+  const pendingVaultDelete = useRef<{ board: string; ids: string[] } | null>(null);
   const selRef = useRef(sel);
   selRef.current = sel;
   // React Flow can publish selection after internal node updates. Preserve the
@@ -1428,20 +1429,26 @@ function Board() {
         multiSelectionKeyCode="Shift"
         deleteKeyCode={["Backspace", "Delete"]}
         onBeforeDelete={async ({ nodes }) => {
-          const panels = useBoard.getState().panelNodes[useBoard.getState().activeBoard] ?? {};
+          const board = useBoard.getState().activeBoard;
+          const panels = useBoard.getState().panelNodes[board] ?? {};
           const vaultIds = nodes.filter((node) => panels[node.id]?.panel === "vault").map((node) => node.id);
-          for (const id of vaultIds) {
-            if (!await saveVaultDraftsBeforeUnmount(id)) return false;
+          if (!await saveVaultDraftsBeforeUnmount(vaultIds)) return false;
+          if (useBoard.getState().activeBoard !== board) {
+            unlockVaultDrafts(vaultIds);
+            return false;
           }
+          pendingVaultDelete.current = { board, ids: vaultIds };
           return true;
         }}
         onNodesDelete={(deleted) => {
           const st = useBoard.getState();
+          const approvedVaultDelete = pendingVaultDelete.current;
+          pendingVaultDelete.current = null;
           for (const n of deleted) {
             if (n.type === "shape") st.deleteShape(n.id);
             else if (n.type === "md") st.mdNodeRemove(n.id);
             else if (n.type === "web") st.webNodeRemove(n.id);
-            else if (n.type === "panel") st.closePanelNode(n.id, true);
+            else if (n.type === "panel" && approvedVaultDelete?.ids.includes(n.id) && st.activeBoard === approvedVaultDelete.board) st.closePanelNode(n.id, true);
           }
         }}
         onSelectionChange={onSelectionChange}

@@ -9,7 +9,7 @@ import { EmptyState } from "./EmptyState";
 import { ReadingView, IMAGE_RE } from "./noteView";
 import { resolveNotePath } from "./notePath";
 import { GeneratePdfMenu } from "./GeneratePdfMenu";
-import { type VaultDraftSave, vaultDraftSavers } from "../board/vaultDraftRegistry";
+import { requestVaultDraftReload, saveVaultDraftEditors, type VaultDraftSave, vaultDraftSavers } from "../board/vaultDraftRegistry";
 
 const tabBtn = (on: boolean): React.CSSProperties => ({
   border: "none",
@@ -455,8 +455,8 @@ function SourceEditor({ path, text, onDraft, registerSave, onResolveConflict }: 
       setSaveError(null);
       onDraft?.(path, savedRef.current);
     };
-    const reloadCurrent = () => {
-      const current = syncedRef.current.text;
+    const reloadCurrent = (freshText?: string) => {
+      const current = freshText ?? syncedRef.current.text;
       draftRef.current = current;
       savedRef.current = current;
       setDraft(current);
@@ -746,7 +746,7 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
         notify("Could not copy the drafts; they are still in the editor.");
         return;
       }
-      for (const editor of editors) editor.reload();
+      requestVaultDraftReload(path);
       notify(`${drafts.length} draft${drafts.length === 1 ? "" : "s"} copied; fetching the current file for ${path}.`);
     }
     vaultRead(path);
@@ -754,15 +754,11 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
   const saveBeforeNoteChange = async () => {
     const current = useBoard.getState().vaultFile;
     if (!current) return true;
-    const editors = [...vaultDraftSavers.values()].filter((editor) => editor.path === current.path);
-    for (const editor of editors) if (!(await editor.save())) return false;
     // VaultPanel can be mounted in more than one board/panel. Lock every
     // editor instance for this path so a second pane cannot keep accepting
     // keystrokes while the shared vault file is switching.
-    for (const editor of vaultDraftSavers.values()) {
-      if (editor.path === current.path) editor.setTransitioning(true);
-    }
-    return true;
+    const allEditors = [...vaultDraftSavers.values()].filter((editor) => editor.path === current.path);
+    return saveVaultDraftEditors(allEditors);
   };
   const unlockNoteChange = (path?: string) => {
     const target = path ?? useBoard.getState().vaultFile?.path;
@@ -1477,9 +1473,9 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
                 {vaultFile.path.replace(/\.md$/, "").split("/").join(" › ")}
               </span>
             )}
-            {vaultReadFailure?.dir === vaultDir && vaultReadFailure.path === vaultFile.path && (
+            {vaultReadFailure?.dir === vaultDir && (
               <span role="alert" style={{ color: "var(--cv-blocked)", fontSize: "var(--cv-text-xxs)" }}>
-                Note read failed. <button className="cv-mini-btn" style={actionBtn} title={vaultReadFailure.message} onClick={() => vaultRead(vaultFile.path, true)}>Retry</button>
+                Could not read {vaultReadFailure.path}. <button className="cv-mini-btn" style={actionBtn} title={vaultReadFailure.message} onClick={() => vaultRead(vaultReadFailure.path, true)}>Retry</button>
               </span>
             )}
             <div style={{ display: "flex", gap: 5, alignItems: "center", flexWrap: "wrap", flex: "0 1 auto", marginLeft: "auto" }}>
