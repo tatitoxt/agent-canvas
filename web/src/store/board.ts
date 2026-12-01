@@ -2734,6 +2734,10 @@ export const useBoard = create<BoardState>((set, get) => ({
     const m = text.trim().match(/^(?:spawn|deploy)\s+(?:(?:(\d+)|(one|two|three|four|five|six))\s+)?([\w-]+?)(?:\s+(?:agents?|consoles?|terminals?))?$/i);
     if (m) {
       const n = m[1] ? parseInt(m[1], 10) : m[2] ? WORDN[m[2].toLowerCase()] : 1;
+      if (m[1] && n < 1) {
+        post("spawn count must be at least 1");
+        return;
+      }
       const rawCommand = m[3].toLowerCase();
       const cli = resolveAgentCommand(rawCommand);
       if (!cli) {
@@ -2745,7 +2749,7 @@ export const useBoard = create<BoardState>((set, get) => ({
         return;
       }
       const role = cli;
-      const count = Math.min(Math.max(n, 1), 8);
+      const count = Math.min(n, 8);
       let sent = 0;
       for (let i = 0; i < count; i++) {
         const nm = n > 1 ? `${role}-${i + 1}` : role;
@@ -3326,7 +3330,11 @@ export const useBoard = create<BoardState>((set, get) => ({
       }
       if (!daemonOnline()) return;
       const n = sm[1] ? parseInt(sm[1], 10) : sm[2] ? WORDN[sm[2]] : 1;
-      const count = Math.min(Math.max(n, 1), 8);
+      if (sm[1] && n < 1) {
+        reply("spawn count must be at least 1");
+        return;
+      }
+      const count = Math.min(n, 8);
       let sent = 0;
       for (let i = 0; i < count; i++) {
         if (get().spawn(n > 1 ? `${cli}-${i + 1}` : cli, cli)) sent++;
