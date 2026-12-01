@@ -369,6 +369,14 @@ pub enum ClientMsg {
     ResumeAll {
         board_id: Option<String>,
     },
+    /// Suspend or continue one live agent. Availability follows the
+    /// authorization policy of the enclosing control transport.
+    PauseAgent {
+        agent_id: String,
+    },
+    ContinueAgent {
+        agent_id: String,
+    },
     /// Stream an agent's saved transcript back as PtyOutput frames — for
     /// reading dead agents' terminals after they exited or after a
     /// daemon restart.
@@ -483,6 +491,13 @@ pub enum ServerMsg {
     Error {
         agent_id: Option<String>,
         message: String,
+    },
+    /// Successful pause/resume acknowledgement; kept separate from Error so
+    /// the UI can present it as an informational result.
+    AgentControlResult {
+        agent_id: Option<String>,
+        action: String,
+        affected: usize,
     },
     Delegation {
         edge_id: String,

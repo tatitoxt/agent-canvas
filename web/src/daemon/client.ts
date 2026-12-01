@@ -82,6 +82,7 @@ export type ServerMsg =
   | { type: "activity"; agent_id: string; line: string }
   | { type: "diff"; agent_id: string; files: number; paths?: string[]; branch?: string }
   | { type: "error"; agent_id: string | null; message: string }
+  | { type: "agent_control_result"; agent_id: string | null; action: string; affected: number }
   | { type: "needs_approval"; agent_id: string; line: string }
   | { type: "needs_attention"; agent_id: string; reason: string }
   | { type: "automation_saved"; automation: AutomationDef }
@@ -699,8 +700,16 @@ export class CanvasClient {
     this.send({ cmd: "pause_all", board_id: boardId ?? null });
   }
 
+  pauseAgent(agentId: string) {
+    this.send({ cmd: "pause_agent", agent_id: agentId });
+  }
+
   resumeAll(boardId?: string) {
     this.send({ cmd: "resume_all", board_id: boardId ?? null });
+  }
+
+  continueAgent(agentId: string) {
+    this.send({ cmd: "continue_agent", agent_id: agentId });
   }
 
   /** Supervised-input gate: release the held payload to the PTY. */

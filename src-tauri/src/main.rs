@@ -2395,10 +2395,20 @@ fn pause_all(state: State<'_, CanvasState>, board_id: Option<String>) -> Result<
 }
 
 #[tauri::command]
+fn pause_agent(state: State<'_, CanvasState>, agent_id: String) -> Result<usize, String> {
+    state.agents.suspend_many(std::slice::from_ref(&agent_id))
+}
+
+#[tauri::command]
 fn resume_all(state: State<'_, CanvasState>, board_id: Option<String>) -> Result<usize, String> {
     let board = board_id.unwrap_or_else(|| "main".to_string());
     let ids = loop_targets(&state, &board, "*");
     state.agents.resume_many(&ids)
+}
+
+#[tauri::command]
+fn continue_agent(state: State<'_, CanvasState>, agent_id: String) -> Result<usize, String> {
+    state.agents.resume_many(std::slice::from_ref(&agent_id))
 }
 
 #[tauri::command]
@@ -4040,7 +4050,9 @@ fn main() {
             run_loop,
             set_loop_enabled,
             pause_all,
+            pause_agent,
             resume_all,
+            continue_agent,
             run_automation,
             delete_automation,
             transcript,

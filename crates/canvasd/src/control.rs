@@ -1354,24 +1354,75 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
             report(orchestrator, diff_detail(orchestrator, agent_id), Some(id))
         }
         ClientMsg::Digest => digest(orchestrator),
+        ClientMsg::PauseAgent { agent_id } => {
+            if matches!(identity, ControlIdentity::Agent(_)) {
+                orchestrator.emit_error(Some(agent_id), "pause_agent requires operator identity");
+            } else {
+                match orchestrator
+                    .agents
+                    .suspend_many(std::slice::from_ref(&agent_id))
+                {
+                    Ok(affected) => orchestrator.emit_control(ServerMsg::AgentControlResult {
+                        agent_id: Some(agent_id),
+                        action: "paused".into(),
+                        affected,
+                    }),
+                    Err(error) => orchestrator.emit_error(Some(agent_id), error),
+                }
+            }
+        }
+        ClientMsg::ContinueAgent { agent_id } => {
+            if matches!(identity, ControlIdentity::Agent(_)) {
+                orchestrator
+                    .emit_error(Some(agent_id), "continue_agent requires operator identity");
+            } else {
+                match orchestrator
+                    .agents
+                    .resume_many(std::slice::from_ref(&agent_id))
+                {
+                    Ok(affected) => orchestrator.emit_control(ServerMsg::AgentControlResult {
+                        agent_id: Some(agent_id),
+                        action: "resumed".into(),
+                        affected,
+                    }),
+                    Err(error) => orchestrator.emit_error(Some(agent_id), error),
+                }
+            }
+        }
         ClientMsg::PauseAll { board_id } => {
-            let board = board_id.unwrap_or_else(|| "main".to_string());
-            let result = orchestrator
-                .agents
-                .suspend_many(&live_targets(orchestrator, &board));
-            match result {
-                Ok(n) => orchestrator.emit_error(None, format!("paused {n} agents")),
-                Err(error) => orchestrator.emit_error(None, error),
+            if matches!(identity, ControlIdentity::Agent(_)) {
+                orchestrator.emit_error(None, "pause_all requires operator identity");
+            } else {
+                let board = board_id.unwrap_or_else(|| "main".to_string());
+                let result = orchestrator
+                    .agents
+                    .suspend_many(&live_targets(orchestrator, &board));
+                match result {
+                    Ok(affected) => orchestrator.emit_control(ServerMsg::AgentControlResult {
+                        agent_id: None,
+                        action: "paused".into(),
+                        affected,
+                    }),
+                    Err(error) => orchestrator.emit_error(None, error),
+                }
             }
         }
         ClientMsg::ResumeAll { board_id } => {
-            let board = board_id.unwrap_or_else(|| "main".to_string());
-            let result = orchestrator
-                .agents
-                .resume_many(&live_targets(orchestrator, &board));
-            match result {
-                Ok(n) => orchestrator.emit_error(None, format!("resumed {n} agents")),
-                Err(error) => orchestrator.emit_error(None, error),
+            if matches!(identity, ControlIdentity::Agent(_)) {
+                orchestrator.emit_error(None, "resume_all requires operator identity");
+            } else {
+                let board = board_id.unwrap_or_else(|| "main".to_string());
+                let result = orchestrator
+                    .agents
+                    .resume_many(&live_targets(orchestrator, &board));
+                match result {
+                    Ok(affected) => orchestrator.emit_control(ServerMsg::AgentControlResult {
+                        agent_id: None,
+                        action: "resumed".into(),
+                        affected,
+                    }),
+                    Err(error) => orchestrator.emit_error(None, error),
+                }
             }
         }
 

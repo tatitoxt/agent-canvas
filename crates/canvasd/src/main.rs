@@ -1943,12 +1943,39 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                 }),
             }
         }
+        ClientMsg::PauseAgent { agent_id } => {
+            match state.agents.suspend_many(std::slice::from_ref(&agent_id)) {
+                Ok(affected) => send_control(ServerMsg::AgentControlResult {
+                    agent_id: Some(agent_id),
+                    action: "paused".into(),
+                    affected,
+                }),
+                Err(message) => send_control(ServerMsg::Error {
+                    agent_id: Some(agent_id),
+                    message,
+                }),
+            }
+        }
+        ClientMsg::ContinueAgent { agent_id } => {
+            match state.agents.resume_many(std::slice::from_ref(&agent_id)) {
+                Ok(affected) => send_control(ServerMsg::AgentControlResult {
+                    agent_id: Some(agent_id),
+                    action: "resumed".into(),
+                    affected,
+                }),
+                Err(message) => send_control(ServerMsg::Error {
+                    agent_id: Some(agent_id),
+                    message,
+                }),
+            }
+        }
         ClientMsg::PauseAll { board_id } => {
             let board = board_id.unwrap_or_else(|| "main".to_string());
             match state.agents.suspend_many(&loop_targets(state, &board, "*")) {
-                Ok(n) => send_control(ServerMsg::Error {
+                Ok(affected) => send_control(ServerMsg::AgentControlResult {
                     agent_id: None,
-                    message: format!("paused {n} agents"),
+                    action: "paused".into(),
+                    affected,
                 }),
                 Err(message) => send_control(ServerMsg::Error {
                     agent_id: None,
@@ -1959,9 +1986,10 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
         ClientMsg::ResumeAll { board_id } => {
             let board = board_id.unwrap_or_else(|| "main".to_string());
             match state.agents.resume_many(&loop_targets(state, &board, "*")) {
-                Ok(n) => send_control(ServerMsg::Error {
+                Ok(affected) => send_control(ServerMsg::AgentControlResult {
                     agent_id: None,
-                    message: format!("resumed {n} agents"),
+                    action: "resumed".into(),
+                    affected,
                 }),
                 Err(message) => send_control(ServerMsg::Error {
                     agent_id: None,

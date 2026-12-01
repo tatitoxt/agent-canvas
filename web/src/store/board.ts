@@ -828,6 +828,8 @@ type BoardState = {
   runLoop: (loopId: string) => void;
   pauseAll: (boardId?: string) => void;
   resumeAll: (boardId?: string) => void;
+  pauseAgent: (agentId: string) => void;
+  continueAgent: (agentId: string) => void;
   /** Symvibe's saveable layout presets — board id → preset name →
    * roster with each member's name/command/position. localStorage. */
   presets: Record<string, Record<string, { agents: { name: string; command: string; x: number; y: number }[] }>>;
@@ -1609,6 +1611,17 @@ export const useBoard = create<BoardState>((set, get) => ({
             get().notify(msg.message.startsWith("vault write-asset failed:") ? msg.message : `error — ${msg.message}`);
             console.error("[canvasd]", msg.message);
             break;
+          case "agent_control_result": {
+            if (msg.affected === 0) {
+              get().notify(`no running agents were ${msg.action}`);
+            } else if (msg.agent_id) {
+              const name = get().agents[msg.agent_id]?.name ?? msg.agent_id;
+              get().notify(`${msg.action} ${name}`);
+            } else {
+              get().notify(`${msg.action} ${msg.affected} agents`);
+            }
+            break;
+          }
           default:
             break;
         }
@@ -2425,6 +2438,8 @@ export const useBoard = create<BoardState>((set, get) => ({
   runLoop: (loopId) => client?.runLoop(loopId),
   pauseAll: (boardId) => client?.pauseAll(boardId),
   resumeAll: (boardId) => client?.resumeAll(boardId),
+  pauseAgent: (agentId) => client?.pauseAgent(agentId),
+  continueAgent: (agentId) => client?.continueAgent(agentId),
 
   presets: (() => {
     try { return JSON.parse(localStorage.getItem("cv-presets") ?? "{}"); } catch { return {}; }
@@ -3230,7 +3245,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       reply(`kill requested for ${ids.length} agent${ids.length === 1 ? "" : "s"}; confirm each in the board if prompted`);
       return;
     }
-    const individualPauseResume = low.match(/^(pause|resume)\s+(.+)$/);
+    const individualPauseResume = low.match(/^(pause|resume)\s+(?!all$)(.+)$/);
     if (individualPauseResume) {
       const q = individualPauseResume[2].trim();
       const boardAgents = Object.values(get().agents).filter(
@@ -3238,9 +3253,14 @@ export const useBoard = create<BoardState>((set, get) => ({
       );
       const hit = resolveAgent(boardAgents, q);
       if (!hit) {
-        reply(`no agent matches "${q}"`);
+        reply(describeAgentMatch(boardAgents, q));
+      } else if (hit.agent.status === "exited") {
+        reply(`${hit.label} already exited`);
       } else {
-        reply(`individual ${individualPauseResume[1]} is not supported yet; no agents were changed. Use ${individualPauseResume[1]} all.`);
+        const action = individualPauseResume[1];
+        if (action === "pause") get().pauseAgent(hit.agent.id);
+        else get().continueAgent(hit.agent.id);
+        reply(`${action} request sent to ${hit.label}; watch daemon notifications for the result (unsupported on Windows)`);
       }
       return;
     }

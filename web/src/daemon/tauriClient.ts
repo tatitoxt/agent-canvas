@@ -194,15 +194,31 @@ export class TauriCanvasClient {
   }
 
   pauseAll(boardId?: string) {
-    void invoke("pause_all", { boardId: boardId ?? null }).catch((error) =>
-      this.reportFailure("pause_all", error),
-    );
+    void invoke<number>("pause_all", { boardId: boardId ?? null })
+      .then((affected) => this.reportAgentControl("paused", null, affected))
+      .catch((error) => this.reportFailure("pause_all", error));
+  }
+
+  pauseAgent(agentId: string) {
+    void invoke<number>("pause_agent", { agentId })
+      .then((affected) => this.reportAgentControl("paused", agentId, affected))
+      .catch((error) => this.reportFailure("pause_agent", error));
   }
 
   resumeAll(boardId?: string) {
-    void invoke("resume_all", { boardId: boardId ?? null }).catch((error) =>
-      this.reportFailure("resume_all", error),
-    );
+    void invoke<number>("resume_all", { boardId: boardId ?? null })
+      .then((affected) => this.reportAgentControl("resumed", null, affected))
+      .catch((error) => this.reportFailure("resume_all", error));
+  }
+
+  continueAgent(agentId: string) {
+    void invoke<number>("continue_agent", { agentId })
+      .then((affected) => this.reportAgentControl("resumed", agentId, affected))
+      .catch((error) => this.reportFailure("continue_agent", error));
+  }
+
+  private reportAgentControl(action: string, agentId: string | null, affected: number) {
+    this.handlers.onControl({ type: "agent_control_result", agent_id: agentId, action, affected });
   }
 
   runAutomation(automationId: string) {
