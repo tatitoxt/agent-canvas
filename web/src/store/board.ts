@@ -3613,13 +3613,20 @@ export const useBoard = create<BoardState>((set, get) => ({
         reply(runningQuery ? "no live agents on this board" : "no agents on this board — 'spawn <cli>' to start");
         return;
       }
-      const stateOf = (a: LiveAgent) => get().attention[a.id]
-        ? "blocked"
-        : a.paused
-          ? "paused"
-          : a.status === "exited"
-            ? "done"
-            : a.status;
+      const stateOf = (a: LiveAgent) => {
+        // Process termination and pause are authoritative and must not be
+        // hidden by an old attention flag. Other live states may be inferred
+        // from PTY silence, so mark that uncertainty in Dex's summary.
+        const status = a.status === "exited"
+          ? "done"
+          : a.paused
+            ? "paused"
+            : get().attention[a.id]
+              ? "needs attention"
+              : a.status;
+        return a.statusSource === "heuristic" ? `${status} (inferred from terminal)` :
+          a.statusSource === "stored" ? `${status} (restored; verify)` : status;
+      };
       const by = new Map<string, number>();
       for (const a of as) {
         const status = stateOf(a);
