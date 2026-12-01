@@ -223,15 +223,16 @@ function watchReply(
   const startedAt = Date.now();
   let lastOutput = "";
   let changedAt = startedAt;
-  const finish = (out: string) => {
-    if (out) post(`← ${name}: ${out}${get().agents[agentId]?.status === "exited" ? " (partial; agent exited)" : ""}`, agentId);
-    else post(`… ${name}: ${get().agents[agentId]?.status === "exited" ? "agent exited before a reply was captured" : "no reply was captured within 30 seconds"}.`, agentId);
+  const finish = (out: string, reason: "exited" | "missing" | "timeout") => {
+    const detail = reason === "exited" ? "agent exited" : reason === "missing" ? "agent is no longer available" : "no reply was captured within 30 seconds";
+    if (out) post(`← ${name}: ${out}${reason === "timeout" ? "" : ` (partial; ${detail})`}`, agentId);
+    else post(`… ${name}: ${reason === "timeout" ? detail : `${detail} before a reply was captured`}.`, agentId);
   };
   const poll = () => {
     const out = collect();
     const agent = get().agents[agentId];
     if (!agent || agent.status === "exited") {
-      finish(out);
+      finish(out, agent ? "exited" : "missing");
       return;
     }
     if (out !== lastOutput) {
@@ -246,14 +247,14 @@ function watchReply(
       if (out && Date.now() - changedAt < 5_000) {
         post(`… ${name}: reply is still streaming; latest output: ${out}`, agentId);
       } else {
-        finish(out);
+        finish(out, "timeout");
       }
       return;
     }
     setTimeout(poll, 500);
   };
   if (initial?.status === "exited") {
-    finish(collect());
+    finish(collect(), "exited");
     return;
   }
   setTimeout(poll, 500);
