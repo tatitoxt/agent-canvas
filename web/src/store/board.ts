@@ -742,7 +742,7 @@ type BoardState = {
   attachPty: (agentId: string, cb: (bytes: Uint8Array | null) => void) => void;
   ptyBuffer: (agentId: string) => Uint8Array | undefined;
   detachPty: (agentId: string, cb?: (bytes: Uint8Array | null) => void) => void;
-  sendInput: (agentId: string, bytes: Uint8Array) => void;
+  sendInput: (agentId: string, bytes: Uint8Array) => boolean;
   resizePty: (agentId: string, cols: number, rows: number) => void;
   /** Ask the daemon to replay an exited agent's saved transcript. */
   requestTranscript: (agentId: string) => void;
@@ -2766,14 +2766,17 @@ export const useBoard = create<BoardState>((set, get) => ({
     }
     const snaps = new Map<string, Uint8Array | undefined>();
     for (const aid of liveTargets) {
-      snaps.set(aid, get().ptyBuffers[aid]);
-      get().sendInput(aid, payload);
+      const before = get().ptyBuffers[aid];
+      if (get().sendInput(aid, payload)) snaps.set(aid, before);
     }
     // Replies land in the Dex thread — the orchestrator has no log of its own.
     for (const [aid, before] of snaps) {
       const agent = get().agents[aid];
       if (agent) watchReply(get, post, aid, agent.name, before, text.trim());
     }
+    if (!snaps.size) post("terminal connection is offline — message not sent");
+    else if (snaps.size < liveTargets.length)
+      post(`message sent to ${snaps.size}/${liveTargets.length} connected agents`);
   },
 
   quickRequest: (text) => {
@@ -3244,11 +3247,16 @@ export const useBoard = create<BoardState>((set, get) => ({
           const payload = new TextEncoder().encode(msg + "\r");
           const snaps = new Map<string, Uint8Array | undefined>();
           for (const a of live) {
-            snaps.set(a.id, get().ptyBuffers[a.id]);
-            get().sendInput(a.id, payload);
+            const before = get().ptyBuffers[a.id];
+            if (get().sendInput(a.id, payload)) snaps.set(a.id, before);
           }
-          reply(`→ all ${live.length} agents: ${msg.slice(0, 60)}`);
-          live.forEach((a, i) => {
+          const sent = live.filter((a) => snaps.has(a.id));
+          if (!sent.length) {
+            reply("terminal connection is offline; message not sent");
+            return;
+          }
+          reply(`→ ${sent.length === live.length ? "all" : `${sent.length}/${live.length}`} agents: ${msg.slice(0, 60)}`);
+          sent.forEach((a, i) => {
             const name = `Terminal ${boardAgents.indexOf(a) + 1}`;
             const before = snaps.get(a.id);
             setTimeout(
@@ -3288,7 +3296,10 @@ export const useBoard = create<BoardState>((set, get) => ({
           const id = target.id;
           const name = label || target.name;
           const before = get().ptyBuffers[id];
-          get().sendInput(id, new TextEncoder().encode(msg + "\r"));
+          if (!get().sendInput(id, new TextEncoder().encode(msg + "\r"))) {
+            reply("terminal connection is offline; message not sent");
+            return;
+          }
           reply(`→ ${name}: ${msg.slice(0, 60)}`);
           watchReply(get, reply, id, name, before, msg);
         }
@@ -3832,7 +3843,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       return { ptyListeners: set_.size ? { ...rest, [agentId]: set_ } : rest };
     }),
 
-  sendInput: (agentId, bytes) => client?.ptyInput(agentId, bytes),
+  sendInput: (agentId, bytes) => client?.ptyInput(agentId, bytes) ?? false,
   resizePty: (agentId, cols, rows) => {
     const state = get();
     const ptySize = { ...state.ptySize, [agentId]: { cols, rows } };

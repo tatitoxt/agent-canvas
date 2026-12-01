@@ -324,10 +324,10 @@ export class CanvasClient {
     return true;
   }
 
-  private sendBinary(agentId: string, bytes: Uint8Array) {
+  private sendBinary(agentId: string, bytes: Uint8Array): boolean {
     if (this.ws.readyState !== WebSocket.OPEN) {
       this.reportTerminalOffline();
-      return;
+      return false;
     }
     const id = new TextEncoder().encode(agentId);
     const frame = new Uint8Array(1 + id.length + bytes.length);
@@ -335,6 +335,7 @@ export class CanvasClient {
     frame.set(id, 1);
     frame.set(bytes, 1 + id.length);
     this.ws.send(frame);
+    return true;
   }
 
   whenOpen(): Promise<void> {
@@ -639,8 +640,8 @@ export class CanvasClient {
   }
 
   /** Raw keystrokes into the agent's PTY. */
-  ptyInput(agentId: string, bytes: Uint8Array) {
-    this.sendBinary(agentId, bytes);
+  ptyInput(agentId: string, bytes: Uint8Array): boolean {
+    return this.sendBinary(agentId, bytes);
   }
 
   resize(agentId: string, cols: number, rows: number) {

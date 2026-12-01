@@ -107,10 +107,11 @@ export class TauriCanvasClient {
     void invoke("create_workspace", { name, repo, boardId: boardId ?? null }).catch(console.error);
   }
 
-  ptyInput(agentId: string, bytes: Uint8Array) {
+  ptyInput(agentId: string, bytes: Uint8Array): boolean {
     void invoke("pty_input", { agentId, data: b64encode(bytes) })
       .then(() => this.clearPtyFailures("pty_input", agentId))
       .catch((error) => this.reportPtyFailure("pty_input", agentId, error));
+    return true;
   }
 
   resize(agentId: string, cols: number, rows: number) {
@@ -274,7 +275,6 @@ export class TauriCanvasClient {
 
   vaultAppend(dir: string, path: string, text: string): boolean {
     void invoke("vault_append", { dir, path, text }).catch((error) => {
-      console.error(error);
       this.reportFailure("vault_append", error);
     });
     return true;
@@ -333,7 +333,6 @@ export class TauriCanvasClient {
 
   noteUpsert(noteId: string | null, boardId: string | undefined, col: string, text: string, pos?: number, due?: string): boolean {
     void invoke("note_upsert", { noteId, boardId, col, text, pos, due }).catch((error) => {
-      console.error(error);
       this.reportFailure("note_upsert", error);
     });
     return true;
@@ -377,7 +376,6 @@ export class TauriCanvasClient {
 
   createBoard(name: string): boolean {
     void invoke("create_board", { name }).catch((error) => {
-      console.error(error);
       this.reportFailure("create_board", error);
     });
     return true;
