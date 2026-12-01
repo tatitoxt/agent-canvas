@@ -230,6 +230,7 @@ function watchReply(
   let lastOutput = "";
   let previewPosted = false;
   let changedAt = startedAt;
+  let sawActiveAfterSend = initial?.status !== "done";
   const finish = (out: string, reason: "completed" | "exited" | "missing" | "timeout") => {
     const detail = reason === "exited" ? "agent exited" : reason === "missing" ? "agent is no longer available" : reason === "timeout" ? "no reply was captured within 30 seconds" : "agent reported done";
     if (out) post(`← ${name}: ${out}${reason === "completed" ? "" : ` (partial; ${detail})`}`, agentId);
@@ -242,7 +243,12 @@ function watchReply(
       finish(out, agent ? "exited" : "missing");
       return;
     }
-    if (agent.status === "done" && (agent.statusSource === "hook" || agent.statusSource === "canvas")) {
+    if (agent.status !== "done") sawActiveAfterSend = true;
+    if (
+      sawActiveAfterSend &&
+      agent.status === "done" &&
+      (agent.statusSource === "hook" || agent.statusSource === "canvas")
+    ) {
       finish(out, "completed");
       return;
     }
