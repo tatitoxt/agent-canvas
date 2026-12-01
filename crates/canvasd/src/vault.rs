@@ -93,11 +93,11 @@ pub fn rename_noreplace(source: &Path, destination: &Path) -> std::io::Result<()
                 libc::RENAME_NOREPLACE,
             )
         };
-        return if result == 0 {
+        if result == 0 {
             Ok(())
         } else {
             Err(Error::last_os_error())
-        };
+        }
     }
 
     #[cfg(target_os = "macos")]
@@ -112,19 +112,24 @@ pub fn rename_noreplace(source: &Path, destination: &Path) -> std::io::Result<()
             .map_err(|_| Error::new(ErrorKind::InvalidInput, "destination path contains NUL"))?;
         let result =
             unsafe { libc::renamex_np(source.as_ptr(), destination.as_ptr(), libc::RENAME_EXCL) };
-        return if result == 0 {
+        if result == 0 {
             Ok(())
         } else {
             Err(Error::last_os_error())
-        };
+        }
     }
 
     #[cfg(windows)]
     {
         use std::os::windows::ffi::OsStrExt;
 
-        let source: Vec<u16> = source.encode_wide().chain(std::iter::once(0)).collect();
+        let source: Vec<u16> = source
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
         let destination: Vec<u16> = destination
+            .as_os_str()
             .encode_wide()
             .chain(std::iter::once(0))
             .collect();
@@ -135,11 +140,11 @@ pub fn rename_noreplace(source: &Path, destination: &Path) -> std::io::Result<()
                 0,
             )
         };
-        return if result != 0 {
+        if result != 0 {
             Ok(())
         } else {
             Err(Error::last_os_error())
-        };
+        }
     }
 
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
