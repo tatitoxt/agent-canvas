@@ -372,7 +372,7 @@ function FileTree({ entries, collapsed, toggle, vaultFile, onOpen, onPin, onBook
 
 /** Editable raw markdown — like Obsidian's Source mode. Tracks local
  *  edits and saves the whole file back to the vault via vault_write. */
-function SourceEditor({ path, text, onDraft, registerSave, onResolveConflict }: { path: string; text: string; onDraft?: (path: string, v: string) => void; registerSave?: (path: string, save: VaultDraftSave | null, draft?: () => string | null, discard?: () => void, setTransitioning?: (locked: boolean) => void, reload?: () => void) => void; onResolveConflict?: (path: string) => void }) {
+function SourceEditor({ path, text, vaultDir, onDraft, registerSave, onResolveConflict }: { path: string; text: string; vaultDir: string; onDraft?: (path: string, v: string) => void; registerSave?: (path: string, save: VaultDraftSave | null, draft?: () => string | null, discard?: () => void, setTransitioning?: (locked: boolean) => void, reload?: () => void) => void; onResolveConflict?: (path: string) => void }) {
   const vaultWrite = useBoard((st) => st.vaultWrite);
   const notify = useBoard((st) => st.notify);
   const entries = useBoard((st) => st.vaultEntries);
@@ -380,7 +380,7 @@ function SourceEditor({ path, text, onDraft, registerSave, onResolveConflict }: 
   const [saved, setSaved] = useState(text);
   const draftRef = useRef(text);
   const savedRef = useRef(text);
-  const syncedRef = useRef({ path, text });
+  const syncedRef = useRef({ path, text, vaultDir });
   const savingRef = useRef(false);
   const [saving, setSaving] = useState(false);
   const [transitioning, setTransitioning] = useState(false);
@@ -394,8 +394,8 @@ function SourceEditor({ path, text, onDraft, registerSave, onResolveConflict }: 
   };
   useEffect(() => {
     const previous = syncedRef.current;
-    syncedRef.current = { path, text };
-    if (previous.path !== path) {
+    syncedRef.current = { path, text, vaultDir };
+    if (previous.path !== path || previous.vaultDir !== vaultDir) {
       // Switching notes starts a new editor session.
       setEditorTransitioning(false);
       draftRef.current = text;
@@ -414,7 +414,7 @@ function SourceEditor({ path, text, onDraft, registerSave, onResolveConflict }: 
       setDraft(text);
       setSaved(text);
     }
-  }, [path, text]);
+  }, [path, text, vaultDir]);
   const dirty = draft !== saved;
 
   useEffect(() => {
@@ -430,7 +430,7 @@ function SourceEditor({ path, text, onDraft, registerSave, onResolveConflict }: 
       setSaving(true);
       setSaveError(null);
       try {
-        const confirmed = await vaultWrite(savedPath, snapshot, savedRef.current);
+        const confirmed = await vaultWrite(savedPath, snapshot, savedRef.current, false, vaultDir);
         if (!confirmed) {
           setSaveError("Write was not confirmed; your draft is still here.");
           return false;
@@ -466,7 +466,7 @@ function SourceEditor({ path, text, onDraft, registerSave, onResolveConflict }: 
     };
     registerSave?.(path, save, getUnsavedDraft, discardDraft, setEditorTransitioning, reloadCurrent);
     return () => registerSave?.(path, null);
-  }, [notify, onDraft, path, registerSave, vaultWrite]);
+  }, [notify, onDraft, path, registerSave, vaultWrite, vaultDir]);
 
   const saveDraft = async () => {
     if (savingRef.current) return;
@@ -476,7 +476,7 @@ function SourceEditor({ path, text, onDraft, registerSave, onResolveConflict }: 
     setSaving(true);
     setSaveError(null);
     try {
-      const confirmed = await vaultWrite(savedPath, snapshot, savedRef.current);
+      const confirmed = await vaultWrite(savedPath, snapshot, savedRef.current, false, vaultDir);
       if (!confirmed) {
         setSaveError("Write was not confirmed; your draft is still here.");
         return;
@@ -730,11 +730,11 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
   const [splitDraft, setSplitDraft] = useState<{ path: string; text: string } | null>(null);
   const draftSaverId = useRef(Symbol("vault-draft-saver"));
   const registerSourceDraft = useCallback((path: string, save: VaultDraftSave | null, draft?: () => string | null, discard?: () => void, setTransitioning?: (locked: boolean) => void, reload?: () => void) => {
-    if (save && draft && discard && setTransitioning && reload) vaultDraftSavers.set(draftSaverId.current, { panelId, path, save, draft, discard, reload, setTransitioning });
+    if (save && draft && discard && setTransitioning && reload) vaultDraftSavers.set(draftSaverId.current, { panelId, vaultDir, path, save, draft, discard, reload, setTransitioning });
     else if (vaultDraftSavers.get(draftSaverId.current)?.path === path) vaultDraftSavers.delete(draftSaverId.current);
-  }, [panelId]);
+  }, [panelId, vaultDir]);
   const copyDraftsAndReload = async (path: string) => {
-    const editors = [...vaultDraftSavers.values()].filter((editor) => editor.path === path);
+    const editors = [...vaultDraftSavers.values()].filter((editor) => editor.vaultDir === vaultDir && editor.path === path);
     for (const editor of editors) editor.setTransitioning(true);
     const drafts = editors.map((editor) => editor.draft()).filter((draft): draft is string => draft !== null);
     if (drafts.length > 0) {
@@ -746,7 +746,12 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
         notify("Could not copy the drafts; they are still in the editor.");
         return;
       }
-      requestVaultDraftReload(path);
+      if (useBoard.getState().vaultDir !== vaultDir) {
+        for (const editor of editors) editor.setTransitioning(false);
+        notify("The active vault changed; the draft remains in the editor and clipboard.");
+        return;
+      }
+      requestVaultDraftReload(vaultDir, path);
       notify(`${drafts.length} draft${drafts.length === 1 ? "" : "s"} copied; fetching the current file for ${path}.`);
     }
     vaultRead(path);
@@ -757,14 +762,14 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
     // VaultPanel can be mounted in more than one board/panel. Lock every
     // editor instance for this path so a second pane cannot keep accepting
     // keystrokes while the shared vault file is switching.
-    const allEditors = [...vaultDraftSavers.values()].filter((editor) => editor.path === current.path);
+    const allEditors = [...vaultDraftSavers.values()].filter((editor) => editor.vaultDir === vaultDir && editor.path === current.path);
     return saveVaultDraftEditors(allEditors);
   };
   const unlockNoteChange = (path?: string) => {
     const target = path ?? useBoard.getState().vaultFile?.path;
     if (!target) return;
     for (const editor of vaultDraftSavers.values()) {
-      if (editor.path === target) editor.setTransitioning(false);
+      if (editor.vaultDir === vaultDir && editor.path === target) editor.setTransitioning(false);
     }
   };
   useEffect(() => {
@@ -775,7 +780,7 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
     if (!path) return;
     if (vaultReadFailure?.dir === vaultDir && vaultReadFailure.path === path) return;
     for (const editor of vaultDraftSavers.values()) {
-      if (editor.path === path) editor.setTransitioning(false);
+      if (editor.vaultDir === vaultDir && editor.path === path) editor.setTransitioning(false);
     }
   }, [vaultFileRequestPath, vaultReadFailure, vaultDir]);
   const openNote = async (path: string) => {
@@ -1475,7 +1480,7 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
             )}
             {vaultReadFailure?.dir === vaultDir && (
               <span role="alert" style={{ color: "var(--cv-blocked)", fontSize: "var(--cv-text-xxs)" }}>
-                Could not read {vaultReadFailure.path}. <button className="cv-mini-btn" style={actionBtn} title={vaultReadFailure.message} onClick={() => vaultRead(vaultReadFailure.path, true)}>Retry</button>
+                Could not read {vaultReadFailure.path}. <button className="cv-mini-btn" style={actionBtn} title={vaultReadFailure.message} onClick={() => void useBoard.getState().vaultOpenNote(vaultReadFailure.path, true)}>Retry</button>
               </span>
             )}
             <div style={{ display: "flex", gap: 5, alignItems: "center", flexWrap: "wrap", flex: "0 1 auto", marginLeft: "auto" }}>
@@ -1595,6 +1600,7 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
                 <SourceEditor
                   path={vaultFile.path}
                   text={vaultFile.text}
+                  vaultDir={vaultDir}
                   onDraft={(path, v) => setSplitDraft({ path, text: v })}
                   registerSave={registerSourceDraft}
                   onResolveConflict={copyDraftsAndReload}

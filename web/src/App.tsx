@@ -1437,7 +1437,7 @@ function Board() {
             unlockVaultDrafts(vaultIds);
             return false;
           }
-          pendingVaultDelete.current = { board, ids: vaultIds };
+          pendingVaultDelete.current = { board, ids: nodes.map((node) => node.id) };
           return true;
         }}
         onNodesDelete={(deleted) => {

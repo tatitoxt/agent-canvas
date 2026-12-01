@@ -2,6 +2,7 @@ export type VaultDraftSave = () => Promise<boolean>;
 
 export type VaultDraftRegistration = {
   panelId: string;
+  vaultDir: string;
   path: string;
   save: VaultDraftSave;
   draft: () => string | null;
@@ -12,13 +13,14 @@ export type VaultDraftRegistration = {
 
 export const vaultDraftSavers = new Map<symbol, VaultDraftRegistration>();
 const reloadAfterRead = new Set<string>();
+const vaultReadKey = (dir: string, path: string) => JSON.stringify([dir, path]);
 
-export function requestVaultDraftReload(path: string): void { reloadAfterRead.add(path); }
+export function requestVaultDraftReload(dir: string, path: string): void { reloadAfterRead.add(vaultReadKey(dir, path)); }
 
-export function finishVaultDraftReload(path: string, freshText?: string): void {
-  if (!reloadAfterRead.delete(path)) return;
+export function finishVaultDraftReload(dir: string, path: string, freshText?: string): void {
+  if (!reloadAfterRead.delete(vaultReadKey(dir, path))) return;
   for (const editor of vaultDraftSavers.values()) {
-    if (editor.path !== path) continue;
+    if (editor.vaultDir !== dir || editor.path !== path) continue;
     if (freshText !== undefined) editor.reload(freshText);
     editor.setTransitioning(false);
   }

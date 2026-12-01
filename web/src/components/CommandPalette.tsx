@@ -156,7 +156,7 @@ export function CommandPalette({
         label: `file — ${entry}`,
         hint: "vault",
         run: () => {
-          s.vaultRead(path);
+          void s.vaultOpenNote(path);
           onNav("vault");
         },
       });

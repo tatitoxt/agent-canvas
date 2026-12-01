@@ -1108,11 +1108,12 @@ type BoardState = {
   repoRead: (dir: string, path: string) => void;
   repoWrite: (dir: string, path: string, text: string, baseText: string) => void;
   vaultRead: (path: string, force?: boolean) => void;
+  vaultOpenNote: (path: string, force?: boolean) => Promise<boolean>;
   vaultPeek: (path: string) => void;
   vaultAsset: (path: string) => void;
   vaultSearch: (query: string) => void;
   vaultAppend: (path: string, text: string) => boolean;
-  vaultWrite: (path: string, text: string, baseText?: string, createOnly?: boolean) => Promise<boolean>;
+  vaultWrite: (path: string, text: string, baseText?: string, createOnly?: boolean, dir?: string) => Promise<boolean>;
   vaultCreateAndOpen: (path: string, text: string) => Promise<boolean>;
   vaultWriteAsset: (path: string, data: string, dir?: string) => Promise<{ path: string; confirmed: boolean }>;
   vaultDelete: (path: string) => Promise<boolean>;
@@ -2151,7 +2152,7 @@ export const useBoard = create<BoardState>((set, get) => ({
             break;
           case "vault_file":
             if (msg.dir && msg.dir !== get().vaultDir) break;
-            if (get().vaultFileRequestPath === msg.path) finishVaultDraftReload(msg.path, msg.text);
+            if (get().vaultFileRequestPath === msg.path) finishVaultDraftReload(msg.dir ?? get().vaultDir, msg.path, msg.text);
             set((s) => {
               const isCurrentRequest = s.vaultFileRequestPath === msg.path;
               return {
@@ -2166,7 +2167,7 @@ export const useBoard = create<BoardState>((set, get) => ({
             break;
           case "vault_read_failed":
             if (msg.dir === get().vaultDir && msg.path === get().vaultFileRequestPath) {
-              finishVaultDraftReload(msg.path);
+              finishVaultDraftReload(msg.dir, msg.path);
               set({ vaultFileRequestPath: null, vaultReadFailure: { dir: msg.dir, path: msg.path, message: "Could not read this note. Retry after checking that the file still exists." } });
             }
             break;
@@ -2230,7 +2231,7 @@ export const useBoard = create<BoardState>((set, get) => ({
           case "error": {
             const failedVaultRead = msg.message.match(/^vault read failed: (.+)$/);
             if (failedVaultRead && get().vaultFileRequestPath === failedVaultRead[1]) {
-              finishVaultDraftReload(failedVaultRead[1]);
+              finishVaultDraftReload(get().vaultDir, failedVaultRead[1]);
               set({ vaultFileRequestPath: null, vaultReadFailure: { dir: get().vaultDir, path: failedVaultRead[1], message: msg.message } });
             }
             if (msg.agent_id && /no pending input to (?:approve|deny)/i.test(msg.message)) {
@@ -2549,22 +2550,38 @@ export const useBoard = create<BoardState>((set, get) => ({
     if (get().vaultFileRequestPath === path) return;
     if (!force && failure?.dir === dir && failure.path === path) return;
     if (!client) {
+      finishVaultDraftReload(dir, path);
       set({ vaultFileRequestPath: null, vaultReadFailure: { dir, path, message: "Canvas is offline; note could not be read." } });
       return;
     }
     set({ vaultFileRequestPath: path, vaultReadFailure: null });
     client.vaultRead(dir, path);
   },
+  vaultOpenNote: async (path, force = true) => {
+    const state = get();
+    const dir = state.vaultDir;
+    const currentPath = state.vaultFile?.path;
+    const editors = [...vaultDraftSavers.values()].filter((editor) => editor.vaultDir === dir && editor.path === currentPath);
+    if (!(await saveVaultDraftEditors(editors))) return false;
+    // Do not dispatch a delayed navigation into a vault that became inactive
+    // while an editor was saving.
+    if (get().vaultDir !== dir) {
+      for (const editor of editors) editor.setTransitioning(false);
+      return false;
+    }
+    get().vaultRead(path, force);
+    return get().vaultFileRequestPath === path || get().vaultFile?.path === path;
+  },
   vaultPeek: (path) => client?.vaultPeek(get().vaultDir, path),
   vaultAsset: (path) => client?.vaultAsset(get().vaultDir, path),
   vaultAppend: (path, text) => client?.vaultAppend(get().vaultDir, path, text) ?? false,
-  vaultWrite: async (path, text, baseText, createOnly) => {
+  vaultWrite: async (path, text, baseText, createOnly, dir = get().vaultDir) => {
     if (!client) {
       get().notify("Vault connection is offline; note was not sent.");
       return false;
     }
     try {
-      const confirmed = await client.vaultWrite(get().vaultDir, path, text, baseText, createOnly);
+      const confirmed = await client.vaultWrite(dir, path, text, baseText, createOnly);
       if (!confirmed) {
         get().notify(`Vault write sent for ${path}, but this daemon could not confirm it reached disk.`);
       }

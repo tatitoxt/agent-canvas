@@ -59,7 +59,7 @@ export const MdNode = memo(function MdNode({ id, data, selected }: NodeProps<Nod
   const openLinkedNote = (name: string) => {
     const base = name.split("#")[0].trim();
     const path = resolveNotePath(entries, base);
-    if (path) useBoard.getState().vaultRead(path);
+    if (path) void useBoard.getState().vaultOpenNote(path);
   };
   const resolveEmbed = (name: string) => {
     const isImage = IMAGE_RE.test(name);
