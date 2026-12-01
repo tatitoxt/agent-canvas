@@ -361,8 +361,8 @@ function saveLedger(l: AcctLedger, force = false) {
   }
 }
 
-/** Resolve "terminal N" (card index) or a name/command substring to an
- * agent on a given board. Returns the agent plus its display label. */
+/** Resolve "terminal N" (card index) or a unique name/command substring on a
+ * given board. Ambiguous targets intentionally return undefined. */
 function resolveAgent(
   agents: LiveAgent[],
   q: string,
@@ -3322,19 +3322,12 @@ export const useBoard = create<BoardState>((set, get) => ({
       const boardAgents = Object.values(get().agents).filter(
         (a) => (a.board_id ?? "main") === get().activeBoard,
       ).sort((a, b) => (a.seenAt ?? 0) - (b.seenAt ?? 0));
-      const tm = q.match(/^terminal\s+(\d+)$/);
-      const hit = tm
-        ? boardAgents[parseInt(tm[1], 10) - 1]
-        : boardAgents.find(
-            (a) =>
-              a.name.toLowerCase().includes(q) ||
-              (a.command ?? "").toLowerCase() === q,
-          );
+      const hit = resolveAgent(boardAgents, q);
       if (!hit) {
-        reply(`no agent matches "${q}"`);
+        reply(describeAgentMatch(boardAgents, q));
       } else {
-        get().handoff(hit.id, hoff[2]);
-        reply(`handed off ${hit.name} → ${hit.name.replace(/-next(-\d+)?$/, "")}-next (${hoff[2] ?? hit.command ?? "same cli"})`);
+        get().handoff(hit.agent.id, hoff[2]);
+        reply(`handed off ${hit.label} → ${hit.agent.name.replace(/-next(-\d+)?$/, "")}-next (${hoff[2] ?? hit.agent.command ?? "same cli"})`);
       }
       return;
     }
@@ -3345,19 +3338,12 @@ export const useBoard = create<BoardState>((set, get) => ({
       const boardAgents = Object.values(get().agents).filter(
         (a) => (a.board_id ?? "main") === get().activeBoard,
       ).sort((a, b) => (a.seenAt ?? 0) - (b.seenAt ?? 0));
-      const tm = q.match(/^terminal\s+(\d+)$/);
-      const hit = tm
-        ? boardAgents[parseInt(tm[1], 10) - 1]
-        : boardAgents.find(
-            (a) =>
-              a.name.toLowerCase().includes(q) ||
-              (a.command ?? "").toLowerCase() === q,
-          );
+      const hit = resolveAgent(boardAgents, q);
       if (!hit) {
-        reply(`no agent matches "${q}"`);
+        reply(describeAgentMatch(boardAgents, q));
       } else {
-        get().setPermission(hit.id, lvl);
-        reply(`${hit.name} → ${lvl}`);
+        get().setPermission(hit.agent.id, lvl);
+        reply(`${hit.label} → ${lvl}`);
       }
       return;
     }
@@ -3432,12 +3418,14 @@ export const useBoard = create<BoardState>((set, get) => ({
     const rm = low.match(/^run\s+(?:automation\s+)?(.+)$/);
     if (rm) {
       const q = rm[1].replace(/[?.\s]+$/, "").trim();
-      const hit = Object.values(get().automations).find(
-        (a) => a.name.toLowerCase() === q || a.name.toLowerCase().includes(q),
-      );
-      if (hit) {
-        get().runAutomation(hit.id);
-        reply(`ran automation "${hit.name}"`);
+      const candidates = Object.values(get().automations);
+      const exact = candidates.filter((a) => a.name.toLowerCase() === q);
+      const matches = exact.length ? exact : candidates.filter((a) => a.name.toLowerCase().includes(q));
+      if (matches.length === 1) {
+        get().runAutomation(matches[0].id);
+        reply(`ran automation "${matches[0].name}"`);
+      } else if (matches.length > 1) {
+        reply(`"${q}" matches multiple automations: ${matches.map((a) => a.name).join(", ")} — name one more specifically`);
       } else {
         reply(`no automation "${q}"`);
       }
@@ -3480,13 +3468,13 @@ export const useBoard = create<BoardState>((set, get) => ({
     const fm = low.match(/^(?:focus|find|go to|show)\s+(?:agent|terminal)?\s*(.+)$/);
     if (fm) {
       const q = fm[1].trim();
-      const hit = Object.values(get().agents).find((a) =>
-        a.name.toLowerCase().includes(q) || (a.command ?? "").toLowerCase().includes(q));
+      const boardAgents = Object.values(get().agents).filter((a) => (a.board_id ?? "main") === get().activeBoard);
+      const hit = resolveAgent(boardAgents, q);
       if (hit) {
-        get().requestFocus(hit.id);
-        reply(`focusing ${hit.name}`);
+        get().requestFocus(hit.agent.id);
+        reply(`focusing ${hit.label}`);
       } else {
-        reply(`no agent matches "${q}"`);
+        reply(describeAgentMatch(boardAgents, q));
       }
       return;
     }
@@ -3499,15 +3487,9 @@ export const useBoard = create<BoardState>((set, get) => ({
         (a) => (a.board_id ?? "main") === get().activeBoard,
       ).sort((a, b) => (a.seenAt ?? 0) - (b.seenAt ?? 0));
       const ctm = q.match(/^terminal\s+(\d+)$/);
-      const target = ctm
-        ? boardAgents[parseInt(ctm[1], 10) - 1]
-        : boardAgents.find(
-            (a) =>
-              a.name.toLowerCase().includes(q) ||
-              (a.command ?? "").toLowerCase().includes(q),
-          );
+      const target = resolveAgent(boardAgents, q)?.agent;
       if (!target) {
-        reply(`no agent matches "${q}"`);
+        reply(describeAgentMatch(boardAgents, q));
       } else {
         const label = ctm ? `Terminal ${ctm[1]}` : target.name;
         const buf = get().ptyBuffers[target.id];
