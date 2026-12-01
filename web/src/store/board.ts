@@ -373,12 +373,20 @@ function resolveAgent(
     const a = ordered[parseInt(m[1], 10) - 1];
     return a ? { agent: a, label: `Terminal ${m[1]}` } : undefined;
   }
-  const a = agents.find(
-    (x) =>
-      x.name.toLowerCase().includes(q) ||
-      (x.command ?? "").toLowerCase().includes(q),
+  const query = q.trim().toLowerCase();
+  const partial = agents.filter(
+    (x) => x.name.toLowerCase().includes(query) || (x.command ?? "").toLowerCase().includes(query),
   );
-  return a ? { agent: a, label: a.name } : undefined;
+  return partial.length === 1 ? { agent: partial[0], label: partial[0].name } : undefined;
+}
+
+function describeAgentMatch(agents: LiveAgent[], query: string): string {
+  const q = query.trim().toLowerCase();
+  const matches = agents.filter(
+    (a) => a.name.toLowerCase().includes(q) || (a.command ?? "").toLowerCase().includes(q),
+  );
+  if (!matches.length) return `no agent matches "${query}"`;
+  return `"${query}" matches multiple agents: ${matches.map((a) => a.name).join(", ")} — name one exactly`;
 }
 
 /** spawn name → account the user picked — `Spawned` carries no account
@@ -3159,7 +3167,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       reply(`spawned ${Math.min(Math.max(n, 1), 8)} × ${cli}`);
       return;
     }
-    if (/^close (?:all )?(?:panels|cards|tools)/.test(low)) {
+    if (/^close (?:all )?(?:panels|cards|tools)$/.test(low)) {
       const board = get().activeBoard;
       const m = { ...get().panelNodes, [board]: {} };
       const tm = { ...get().termNodes, [board]: {} };
@@ -3176,7 +3184,7 @@ export const useBoard = create<BoardState>((set, get) => ({
         (a) => (a.board_id ?? "main") === get().activeBoard,
       ).sort((a, b) => (a.seenAt ?? 0) - (b.seenAt ?? 0));
       const hit = resolveAgent(boardAgents, q);
-      if (!hit) reply(`no agent matches "${q}"`);
+      if (!hit) reply(describeAgentMatch(boardAgents, q));
       else {
         get().kill(hit.agent.id);
         reply(`kill requested for ${hit.label}; confirm it in the board if prompted`);
@@ -3202,7 +3210,7 @@ export const useBoard = create<BoardState>((set, get) => ({
           ? { agent: get().agents[pending[0]], label: get().agents[pending[0]]?.name ?? "?" }
           : undefined;
       if (!hit?.agent) {
-        reply(q ? `no agent matches "${q}"` : `${pending.length} approvals pending — name one`);
+        reply(q ? describeAgentMatch(boardAgents, q) : `${pending.length} approvals pending — name one`);
         return;
       }
       if (!get().approvals[hit.agent.id]) {
