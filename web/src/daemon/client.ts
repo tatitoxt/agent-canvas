@@ -85,6 +85,7 @@ export type ServerMsg =
   | { type: "error"; agent_id: string | null; message: string }
   | { type: "agent_control_result"; agent_id: string | null; action: string; affected: number }
   | { type: "needs_approval"; agent_id: string; line: string }
+  | { type: "approval_resolved"; agent_id: string; approved: boolean }
   | { type: "needs_attention"; agent_id: string; reason: string }
   | { type: "automation_saved"; automation: AutomationDef }
   | { type: "automation_ran"; automation_id: string; last_run_at?: string | null; next_run_at?: string | null }

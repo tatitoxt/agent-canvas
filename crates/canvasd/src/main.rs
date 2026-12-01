@@ -1653,9 +1653,19 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
             match payload {
                 Some(bytes) => {
                     if let Err(e) = state.agents.write(&agent_id, &bytes) {
+                        state
+                            .pending_inputs
+                            .lock()
+                            .unwrap()
+                            .insert(agent_id.clone(), bytes);
                         send_control(ServerMsg::Error {
                             agent_id: Some(agent_id),
                             message: e.to_string(),
+                        });
+                    } else {
+                        send_control(ServerMsg::ApprovalResolved {
+                            agent_id,
+                            approved: true,
                         });
                     }
                 }
@@ -1666,11 +1676,23 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
             }
         }
         ClientMsg::DenyInput { agent_id } => {
-            state.pending_inputs.lock().unwrap().remove(&agent_id);
-            send_control(ServerMsg::Error {
-                agent_id: Some(agent_id),
-                message: "input denied by operator".to_string(),
-            });
+            if state
+                .pending_inputs
+                .lock()
+                .unwrap()
+                .remove(&agent_id)
+                .is_some()
+            {
+                send_control(ServerMsg::ApprovalResolved {
+                    agent_id,
+                    approved: false,
+                });
+            } else {
+                send_control(ServerMsg::Error {
+                    agent_id: Some(agent_id),
+                    message: "no pending input to deny".to_string(),
+                });
+            }
         }
         ClientMsg::PtyResize {
             agent_id,

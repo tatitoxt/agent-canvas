@@ -529,6 +529,7 @@ fn snapshot_features() -> Vec<String> {
         "vault_asset_ack".to_string(),
         "memory_write_ack".to_string(),
         "memory_cards".to_string(),
+        "approval_ack".to_string(),
     ];
     #[cfg(unix)]
     features.push("process_suspend".to_string());

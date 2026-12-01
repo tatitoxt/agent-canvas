@@ -489,6 +489,8 @@ type BoardState = {
   connected: boolean;
   /** Whether the connected daemon can freeze/resume PTY child processes. */
   processSuspendSupported: boolean;
+  /** Whether the daemon confirms approval/denial before clearing pending gates. */
+  approvalAckSupported: boolean;
   agents: Record<string, LiveAgent>;
   /** Latest terminal activity line per agent. Kept outside `agents` so a busy
    * terminal does not rewrite every agent object — and with it every canvas node. */
@@ -917,6 +919,7 @@ const TOKEN = (import.meta.env.VITE_CANVAS_TOKEN as string | undefined) ??
 export const useBoard = create<BoardState>((set, get) => ({
   connected: false,
   processSuspendSupported: !/^win/i.test(navigator.platform),
+  approvalAckSupported: false,
   agents: {},
   activityLines: {},
   boards: { main: "Main" },
@@ -1306,6 +1309,14 @@ export const useBoard = create<BoardState>((set, get) => ({
             sysNotify(`${name} needs approval`, msg.line, msg.agent_id);
             break;
           }
+          case "approval_resolved": {
+            const approvals = { ...get().approvals };
+            delete approvals[msg.agent_id];
+            set({ approvals });
+            const name = get().agents[msg.agent_id]?.name ?? msg.agent_id;
+            set((s) => ({ threadLog: logLine(s.threadLog, "thread", `${msg.approved ? "approved" : "denied"} pending input for ${name}`, msg.agent_id) }));
+            break;
+          }
           case "permission_changed": {
             const a = get().agents;
             if (a[msg.agent_id]) {
@@ -1478,6 +1489,7 @@ export const useBoard = create<BoardState>((set, get) => ({
               edges,
               workspaces,
               approvals: msg.approvals ?? {},
+              approvalAckSupported: msg.features?.includes("approval_ack") ?? false,
               repoUrl: msg.repo_url ?? null,
               canvasId: msg.canvas_id ?? null,
               processSuspendSupported: msg.features
@@ -1611,6 +1623,14 @@ export const useBoard = create<BoardState>((set, get) => ({
             break;
           }
           case "error":
+            if (msg.agent_id && /no pending input to (?:approve|deny)/i.test(msg.message)) {
+              const agentId = msg.agent_id;
+              const approvals = { ...get().approvals };
+              delete approvals[agentId];
+              set({ approvals });
+              const name = get().agents[agentId]?.name ?? agentId;
+              set((s) => ({ threadLog: logLine(s.threadLog, "thread", `approval expired or already resolved for ${name}`, agentId) }));
+            }
             get().notify(msg.message.startsWith("vault write-asset failed:") ? msg.message : `error — ${msg.message}`);
             console.error("[canvasd]", msg.message);
             break;
@@ -2321,6 +2341,7 @@ export const useBoard = create<BoardState>((set, get) => ({
 
   approveInput: (agentId) => {
     client?.approveInput(agentId);
+    if (get().approvalAckSupported) return;
     const next = { ...get().approvals };
     delete next[agentId];
     set({ approvals: next });
@@ -2328,6 +2349,7 @@ export const useBoard = create<BoardState>((set, get) => ({
 
   denyInput: (agentId) => {
     client?.denyInput(agentId);
+    if (get().approvalAckSupported) return;
     const next = { ...get().approvals };
     delete next[agentId];
     set({ approvals: next });

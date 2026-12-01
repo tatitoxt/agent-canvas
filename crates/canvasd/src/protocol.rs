@@ -470,6 +470,11 @@ pub enum ServerMsg {
         agent_id: String,
         line: String,
     },
+    /// The daemon accepted an operator's approval or denial of held PTY input.
+    ApprovalResolved {
+        agent_id: String,
+        approved: bool,
+    },
     /// An automation guardrail fired: the agent hung past its idle limit
     /// or hit a gated command its policy denied.
     NeedsAttention {
