@@ -2307,7 +2307,8 @@ fn fire_loop(state: &CanvasState, row: &canvasd::store::LoopRow, manual: bool) {
             warn!(agent_id = %id, "loop instruction write failed");
             let _ = state.control_events.send(ServerMsg::Error {
                 agent_id: Some(id),
-                message: "loop prompt dispatch failed; the firing still consumed one attempt".into(),
+                message: "loop prompt dispatch failed; the firing still consumed one attempt"
+                    .into(),
             });
         }
     }
