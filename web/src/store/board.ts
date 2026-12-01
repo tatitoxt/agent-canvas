@@ -1175,7 +1175,7 @@ type BoardState = {
   closeTermNode: (id: string) => void;
   moveTermNode: (id: string, x: number, y: number) => void;
   /** Move any client-side card (term-/panel-/shape-/md-/web-/orch-) to another board. */
-  moveCardToBoard: (id: string, boardId: string) => void;
+  moveCardToBoard: (id: string, boardId: string, draftsSaved?: boolean) => void;
   resizeTermNode: (id: string, w: number, h: number, pos?: { x: number; y: number }) => void;
   collapseTermNode: (id: string) => void;
   maximizeTermNode: (id: string, viewRect?: { x: number; y: number; w: number; h: number }) => void;
@@ -2944,8 +2944,16 @@ export const useBoard = create<BoardState>((set, get) => ({
   /** Move a client-side card (term- / panel- / shape- / md- / web- / orch-)
    * to another board: relocate its entry in the per-board map and switch
    * to that board so the drop is visible. */
-  moveCardToBoard: (id, boardId) => {
+  moveCardToBoard: (id, boardId, draftsSaved = false) => {
     const board = get().activeBoard;
+    const prefix = id.slice(0, id.indexOf("-") + 1);
+    const panel = prefix === "panel-" ? get().panelNodes[board]?.[id]?.panel : undefined;
+    if (panel === "vault" && !draftsSaved) {
+      void saveVaultDraftsBeforeUnmount(id).then((saved) => {
+        if (saved && get().activeBoard === board) get().moveCardToBoard(id, boardId, true);
+      });
+      return;
+    }
     const move = <T,>(all: Record<string, Record<string, T>>, key: string) => {
       const item = all[board]?.[id];
       if (!item) return all;
@@ -2962,7 +2970,6 @@ export const useBoard = create<BoardState>((set, get) => ({
       persistCanvasValue(key, get().canvasId, next);
       return next;
     };
-    const prefix = id.slice(0, id.indexOf("-") + 1);
     if (prefix === "term-") set({ termNodes: move(get().termNodes, "cv-termnodes") });
     else if (prefix === "panel-") set({ panelNodes: move(get().panelNodes, "cv-panelnodes") });
     else if (prefix === "shape-") set({ shapes: move(get().shapes, "cv-shapes") });
