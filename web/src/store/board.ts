@@ -465,8 +465,11 @@ const pendingAccts = new Map<string, string>();
 
 type ThreadLine = { role: "you" | "thread"; text: string; agentId?: string };
 const THREAD_KEY = "cv-thread-log";
+const ORCHESTRATORS_KEY = "canvas:orchestrators";
 const threadKeyForCanvas = (canvasId: string | null | undefined) =>
   canvasId ? `${THREAD_KEY}:${encodeURIComponent(canvasId)}` : null;
+const orchestratorsKeyForCanvas = (canvasId: string | null | undefined) =>
+  canvasId ? `${ORCHESTRATORS_KEY}:${encodeURIComponent(canvasId)}` : null;
 const MAX_THREAD_LINES = 60;
 const MAX_THREAD_LINE_CHARS = 24_000;
 const MAX_THREAD_STORAGE_CHARS = 400_000;
@@ -534,6 +537,40 @@ function loadThreadLogForCanvas(
     // Keep the current in-memory thread if storage is unavailable.
   }
   return currentLog;
+}
+
+function loadOrchestratorsForCanvas(
+  canvasId: string | null,
+  previousCanvasId: string | null,
+  current: BoardState["orchestrators"],
+): BoardState["orchestrators"] {
+  const key = orchestratorsKeyForCanvas(canvasId);
+  if (!key || canvasId === previousCanvasId) return current;
+  try {
+    const scoped = localStorage.getItem(key);
+    const legacy = localStorage.getItem(ORCHESTRATORS_KEY);
+    if (scoped !== null) {
+      if (legacy !== null) localStorage.removeItem(ORCHESTRATORS_KEY);
+      return JSON.parse(scoped);
+    }
+    if (legacy !== null) {
+      localStorage.setItem(key, legacy);
+      localStorage.removeItem(ORCHESTRATORS_KEY);
+      return JSON.parse(legacy);
+    }
+    if (Object.keys(current).length > 0) {
+      localStorage.setItem(key, JSON.stringify(current));
+    }
+  } catch {
+    /* keep the current in-memory orchestrators when storage is unavailable */
+  }
+  return current;
+}
+
+function persistOrchestrators(canvasId: string | null, value: BoardState["orchestrators"]) {
+  const key = orchestratorsKeyForCanvas(canvasId);
+  if (!key) return;
+  try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* memory remains authoritative */ }
 }
 
 function logLine(
@@ -1666,6 +1703,7 @@ export const useBoard = create<BoardState>((set, get) => ({
               repoUrl: msg.repo_url ?? null,
               canvasId: msg.canvas_id ?? null,
               threadLog: loadThreadLogForCanvas(msg.canvas_id ?? null, get().canvasId, get().threadLog),
+              orchestrators: loadOrchestratorsForCanvas(msg.canvas_id ?? null, get().canvasId, get().orchestrators),
               processSuspendSupported: msg.features
                 ? msg.features.includes("process_suspend")
                 : !/^win/i.test(navigator.platform),
@@ -2394,7 +2432,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       const orch = get().orchestrators[id];
       if (!orch) return;
       const orchestrators = { ...get().orchestrators, [id]: { ...orch, board: boardId } };
-      localStorage.setItem("canvas:orchestrators", JSON.stringify(orchestrators));
+      persistOrchestrators(get().canvasId, orchestrators);
       set({ orchestrators });
     }
     else return;
@@ -2852,13 +2890,7 @@ export const useBoard = create<BoardState>((set, get) => ({
     set({ shapes: next });
   },
 
-  orchestrators: (() => {
-    try {
-      return JSON.parse(localStorage.getItem("canvas:orchestrators") ?? "{}");
-    } catch {
-      return {};
-    }
-  })(),
+  orchestrators: {},
   wiringFrom: null,
 
   spawnOrchestrator: () => {
@@ -2868,7 +2900,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       [id]: { name: "Orchestrator", board: get().activeBoard, wired: [] as string[] },
     };
     try {
-      localStorage.setItem("canvas:orchestrators", JSON.stringify(orchestrators));
+      persistOrchestrators(get().canvasId, orchestrators);
     } catch { /* private mode — wiring lives in memory only */ }
     set({ orchestrators });
     get().moveNode(id, 420, 80);
@@ -2885,7 +2917,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       : [...cur.wired, agentId];
     const orchestrators = { ...all, [orchId]: { ...cur, wired } };
     try {
-      localStorage.setItem("canvas:orchestrators", JSON.stringify(orchestrators));
+      persistOrchestrators(get().canvasId, orchestrators);
     } catch { /* see spawnOrchestrator */ }
     set({ orchestrators });
   },
