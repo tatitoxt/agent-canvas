@@ -868,7 +868,7 @@ type BoardState = {
    * roster with each member's name/command/position. localStorage. */
   presets: Record<string, Record<string, { agents: { name: string; command: string; x: number; y: number }[] }>>;
   savePreset: (name: string) => void;
-  applyPreset: (name: string) => void;
+  applyPreset: (name: string) => { found: boolean; requested: number; sent: number };
   deletePreset: (name: string) => void;
   /** Whiteboard shapes (Symvibe's shapes tool) — board id → shape id → def. */
   shapes: Record<string, Record<string, import("../board/types").ShapeDef>>;
@@ -2599,7 +2599,7 @@ export const useBoard = create<BoardState>((set, get) => ({
   applyPreset: (name) => {
     const { activeBoard, presets } = get();
     const preset = presets[activeBoard]?.[name];
-    if (!preset) return;
+    if (!preset) return { found: false, requested: 0, sent: 0 };
     const reposition = () => {
       for (const a of Object.values(get().agents)) {
         if (a.board_id !== activeBoard) continue;
@@ -2611,10 +2611,12 @@ export const useBoard = create<BoardState>((set, get) => ({
     };
     const live = Object.values(get().agents).filter((a) => a.board_id === activeBoard);
     const missing = preset.agents.filter((r) => !live.some((a) => a.name === r.name));
-    for (const m of missing) get().spawn(m.name, m.command);
+    let sent = 0;
+    for (const m of missing) if (get().spawn(m.name, m.command)) sent++;
     reposition();
     if (missing.length) setTimeout(reposition, 2500); // once spawned ids land
-    get().notify(`preset "${name}" applied${missing.length ? ` (+${missing.length} spawned)` : ""}`);
+    get().notify(`preset "${name}" applied${missing.length ? ` (${sent}/${missing.length} spawn requests sent)` : ""}`);
+    return { found: true, requested: missing.length, sent };
   },
 
   deletePreset: (name) => {
@@ -3530,8 +3532,14 @@ export const useBoard = create<BoardState>((set, get) => ({
       const presets = get().presets[get().activeBoard] ?? {};
       const hit = Object.keys(presets).find((k) => k.toLowerCase() === pm[1].trim());
       if (hit) {
-        get().applyPreset(hit);
-        reply(`applied preset "${hit}"`);
+        const result = get().applyPreset(hit);
+        if (result.requested && result.sent < result.requested) {
+          reply(result.sent
+            ? `preset "${hit}" applied to existing agents; ${result.sent}/${result.requested} missing-agent spawn requests sent`
+            : `preset "${hit}" applied to existing agents, but no missing-agent spawn requests were sent — reconnect and try again`);
+        } else {
+          reply(`applied preset "${hit}"${result.requested ? `; ${result.sent} spawn requests sent, waiting for daemon confirmation` : ""}`);
+        }
       } else {
         reply(`no preset "${pm[1].trim()}" on this board`);
       }
