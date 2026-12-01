@@ -22,15 +22,60 @@ pub fn command_cli(command: &str) -> &str {
     command.split_whitespace().next().unwrap_or("")
 }
 
-/// Swap the leading CLI token of a command, keeping every argument.
+/// Session-descriptor args: flags binding a command to its provider's own
+/// conversation store (`claude --resume <id>`, `codex resume --last`,
+/// `opencode --continue`, `gemini --resume latest`).
+const SESSION_VALUE_FLAGS: &[&str] = &[
+    "--resume",
+    "--session",
+    "--session-id",
+    "--continue-session",
+];
+const SESSION_BARE_ARGS: &[&str] = &[
+    "--continue",
+    "--fork-session",
+    "--last",
+    "-c",
+    "resume",
+    "continue",
+    "latest",
+];
+
+/// Swap the leading CLI token of a command for a chain fallback. Portable
+/// arguments are kept; session-descriptor args are dropped — carried over
+/// to a different provider they resume nothing (`codex --resume <claude-id>`)
+/// and would leave the launched command advertising a descriptor its
+/// provider cannot honor.
 pub fn substitute_cli(command: &str, cli: &str) -> String {
     let rest = command
         .trim_start_matches(command_cli(command))
         .trim_start();
-    if rest.is_empty() {
+    let mut kept: Vec<&str> = Vec::new();
+    let mut tokens = rest.split_whitespace().peekable();
+    while let Some(tok) = tokens.next() {
+        if SESSION_VALUE_FLAGS.contains(&tok) {
+            // Drop the flag and, when present, its value token (a following
+            // flag is left for the next pass).
+            if tokens.peek().is_some_and(|next| !next.starts_with('-')) {
+                tokens.next();
+            }
+            continue;
+        }
+        if tok
+            .split_once('=')
+            .is_some_and(|(flag, _)| SESSION_VALUE_FLAGS.contains(&flag))
+        {
+            continue;
+        }
+        if SESSION_BARE_ARGS.contains(&tok) {
+            continue;
+        }
+        kept.push(tok);
+    }
+    if kept.is_empty() {
         cli.to_string()
     } else {
-        format!("{cli} {rest}")
+        format!("{cli} {}", kept.join(" "))
     }
 }
 
@@ -86,6 +131,38 @@ mod tests {
             "codex --model opus"
         );
         assert_eq!(substitute_cli("claude", "gemini"), "gemini");
+    }
+
+    #[test]
+    fn substitute_cli_drops_session_descriptor_args() {
+        // A fallback to another provider must not carry the original's
+        // session descriptor — `codex --resume <claude-id>` resumes nothing
+        // and advertises a command the launched provider cannot honor.
+        assert_eq!(substitute_cli("claude --resume abc-123", "codex"), "codex");
+        assert_eq!(substitute_cli("claude --resume=abc-123", "codex"), "codex");
+        assert_eq!(
+            substitute_cli("claude --session-id abc", "gemini"),
+            "gemini"
+        );
+        assert_eq!(substitute_cli("claude --continue", "codex"), "codex");
+        assert_eq!(substitute_cli("claude -c", "codex"), "codex");
+        assert_eq!(substitute_cli("claude --fork-session", "codex"), "codex");
+        assert_eq!(substitute_cli("codex resume --last", "claude"), "claude");
+        assert_eq!(substitute_cli("gemini --resume latest", "claude"), "claude");
+        assert_eq!(
+            substitute_cli("opencode --mini --continue", "codex"),
+            "codex --mini"
+        );
+        // Portable args survive; only the descriptor goes.
+        assert_eq!(
+            substitute_cli("claude --model opus --resume abc", "codex"),
+            "codex --model opus"
+        );
+        // A descriptor flag at the end, without a value, drops cleanly.
+        assert_eq!(
+            substitute_cli("claude --model opus --resume", "codex"),
+            "codex --model opus"
+        );
     }
 
     #[test]
