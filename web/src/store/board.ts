@@ -278,6 +278,9 @@ export function getAgentSpawnPositions(
   return selected;
 }
 
+const DEX_REPLY_WATCH_TIMEOUT_MS = 10 * 60_000;
+const DEX_REPLY_PROGRESS_INTERVAL_MS = 60_000;
+
 /** Poll an agent's ring for a reply after writing `sent` to it. PTY silence
  * alone is not a reliable turn-complete signal: CLIs can pause while thinking
  * or waiting for input. */
@@ -298,11 +301,12 @@ function watchReply(
   let lastOutput = "";
   let previewPosted = false;
   let changedAt = startedAt;
+  let lastProgressAt = startedAt;
   let sawActiveAfterSend = false;
   let doneSince: number | null = null;
   const truncationMarker = "[earlier terminal output truncated]";
   const finish = (out: string, reason: "completed" | "ready" | "exited" | "missing" | "timeout") => {
-    const detail = reason === "exited" ? "agent exited" : reason === "missing" ? "agent is no longer available" : reason === "timeout" ? "no reply was captured within 30 seconds" : reason === "ready" ? "agent returned to its prompt" : "agent reported done";
+    const detail = reason === "exited" ? "agent exited" : reason === "missing" ? "agent is no longer available" : reason === "timeout" ? "no reply was captured within 10 minutes" : reason === "ready" ? "agent returned to its prompt" : "agent reported done";
     const partial = reason !== "completed" && reason !== "ready";
     const readyNote = reason === "ready" ? " (CLI returned to prompt; check whether it needs input)" : "";
     const truncationNote = out.startsWith(truncationMarker) ? " (partial; earlier terminal output was truncated)" : "";
@@ -358,8 +362,18 @@ function watchReply(
       post(`… ${name}: still monitoring; latest output (partial): ${out}`, agentId);
       previewPosted = true;
     }
-    if (Date.now() - startedAt >= 30_000) {
-      if (out) post(`… ${name}: no completion signal after 30 seconds; latest output (partial): ${out}`, agentId);
+    if (
+      Date.now() - startedAt < DEX_REPLY_WATCH_TIMEOUT_MS &&
+      Date.now() - changedAt >= DEX_REPLY_PROGRESS_INTERVAL_MS &&
+      Date.now() - lastProgressAt >= DEX_REPLY_PROGRESS_INTERVAL_MS
+    ) {
+      const elapsedMinutes = Math.floor((Date.now() - startedAt) / 60_000);
+      const progress = out ? "latest terminal output is still partial" : "no terminal reply has been captured yet";
+      post(`… ${name}: still monitoring after ${elapsedMinutes} minute${elapsedMinutes === 1 ? "" : "s"}; ${progress}.`, agentId);
+      lastProgressAt = Date.now();
+    }
+    if (Date.now() - startedAt >= DEX_REPLY_WATCH_TIMEOUT_MS) {
+      if (out) post(`… ${name}: no completion signal after 10 minutes; latest output (partial): ${out}`, agentId);
       else finish("", "timeout");
       return;
     }
