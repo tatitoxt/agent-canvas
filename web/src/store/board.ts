@@ -570,10 +570,10 @@ type BoardState = {
   vaultAsset: (path: string) => void;
   vaultSearch: (query: string) => void;
   vaultAppend: (path: string, text: string) => void;
-  vaultWrite: (path: string, text: string) => void;
+  vaultWrite: (path: string, text: string, baseText?: string) => Promise<boolean>;
   vaultWriteAsset: (path: string, data: string, dir?: string) => Promise<{ path: string; confirmed: boolean }>;
-  vaultDelete: (path: string) => void;
-  vaultRename: (path: string, newPath: string) => void;
+  vaultDelete: (path: string) => Promise<boolean>;
+  vaultRename: (path: string, newPath: string) => Promise<boolean>;
   vaultGraphReq: () => void;
   vaultGraph: { nodes: string[]; edges: [string, string][] } | null;
   vaultDiscover: () => void;
@@ -1774,15 +1774,44 @@ export const useBoard = create<BoardState>((set, get) => ({
   vaultPeek: (path) => client?.vaultPeek(get().vaultDir, path),
   vaultAsset: (path) => client?.vaultAsset(get().vaultDir, path),
   vaultAppend: (path, text) => client?.vaultAppend(get().vaultDir, path, text),
-  vaultWrite: (path, text) => client?.vaultWrite(get().vaultDir, path, text),
+  vaultWrite: async (path, text, baseText) => {
+    if (!client) {
+      get().notify("error — Canvas is offline; vault note was not saved.");
+      return false;
+    }
+    try {
+      await client.vaultWrite(get().vaultDir, path, text, baseText);
+      return true;
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      get().notify(`error — vault note was not saved: ${detail}`);
+      return false;
+    }
+  },
   vaultWriteAsset: async (path, data, dir) => {
     const d = dir ?? get().vaultDir;
     if (!d) throw new Error("Open a vault before adding attachments.");
     if (!client) throw new Error("Canvas daemon is not connected; attachment was not sent.");
     return client.vaultWriteAsset(d, path, data);
   },
-  vaultDelete: (path) => client?.vaultDelete(get().vaultDir, path),
-  vaultRename: (path, newPath) => client?.vaultRename(get().vaultDir, path, newPath),
+  vaultDelete: async (path) => {
+    if (!client) { get().notify("error — Canvas is offline; vault delete was not sent."); return false; }
+    try { await client.vaultDelete(get().vaultDir, path); return true; }
+    catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      get().notify(`error — vault delete was not confirmed: ${detail}`);
+      return false;
+    }
+  },
+  vaultRename: async (path, newPath) => {
+    if (!client) { get().notify("error — Canvas is offline; vault rename was not sent."); return false; }
+    try { await client.vaultRename(get().vaultDir, path, newPath); return true; }
+    catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      get().notify(`error — vault rename was not confirmed: ${detail}`);
+      return false;
+    }
+  },
   vaultGraphReq: () => client?.vaultGraph(get().vaultDir),
   vaultGraph: null,
   vaultSearch: (query) => client?.vaultSearch(get().vaultDir, query),

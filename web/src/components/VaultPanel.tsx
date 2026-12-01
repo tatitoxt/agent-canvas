@@ -382,6 +382,8 @@ function SourceEditor({ path, text, onDraft }: { path: string; text: string; onD
   const syncedRef = useRef({ path, text });
   const [suggest, setSuggest] = useState<{ query: string; start: number } | null>(null);
   const [sel, setSel] = useState(0);
+  const [saving, setSaving] = useState(false);
+  const [saveStatus, setSaveStatus] = useState("");
   const taRef = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
     const previous = syncedRef.current;
@@ -406,6 +408,22 @@ function SourceEditor({ path, text, onDraft }: { path: string; text: string; onD
     }
   }, [path, text]);
   const dirty = draft !== saved;
+  const saveDraft = async () => {
+    if (saving || !dirty) return;
+    const text = draft;
+    setSaving(true);
+    setSaveStatus("saving…");
+    const success = await vaultWrite(path, text, savedRef.current);
+    if (success && draftRef.current === text) {
+      savedRef.current = text;
+      setSaved(text);
+      setSaveStatus("saved");
+      notify(`saved → ${path}`);
+    } else if (!success) {
+      setSaveStatus("not saved — reload latest version before retrying");
+    }
+    setSaving(false);
+  };
 
   const notes = useMemo(() => entries.filter((e) => e.endsWith(".md")).map((e) => e.replace(/\.md$/, "")), [entries]);
   const matches = suggest
@@ -451,10 +469,7 @@ function SourceEditor({ path, text, onDraft }: { path: string; text: string; onD
           }
           if ((e.metaKey || e.ctrlKey) && e.key === "s") {
             e.preventDefault();
-            vaultWrite(path, draft);
-            savedRef.current = draft;
-            setSaved(draft);
-            notify(`saved → ${path}`);
+            void saveDraft();
           }
         }}
         spellCheck={false}
@@ -497,8 +512,8 @@ function SourceEditor({ path, text, onDraft }: { path: string; text: string; onD
       )}
       <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 6 }}>
         <button
-          onClick={() => { vaultWrite(path, draft); savedRef.current = draft; setSaved(draft); notify(`saved → ${path}`); }}
-          disabled={!dirty}
+          onClick={() => void saveDraft()}
+          disabled={!dirty || saving}
           style={{
             padding: "3px 12px", borderRadius: 10, fontSize: "var(--cv-text-xxs)", cursor: dirty ? "pointer" : "default",
             border: "1px solid var(--cv-glass-edge)",
@@ -506,8 +521,9 @@ function SourceEditor({ path, text, onDraft }: { path: string; text: string; onD
             color: dirty ? "var(--cv-amber)" : "var(--cv-ink-faint)",
           }}
         >
-          {dirty ? "save to vault ⌘S" : "saved"}
+          {saving ? "saving…" : dirty ? "save to vault ⌘S" : "saved"}
         </button>
+        {saveStatus && <span role="status" style={{ fontSize: "var(--cv-text-xxs)", color: saveStatus.startsWith("not") ? "var(--cv-blocked)" : "var(--cv-ink-faint)" }}>{saveStatus}</span>}
         {dirty && <span style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)" }}>unsaved changes</span>}
       </div>
     </div>
@@ -694,7 +710,7 @@ export function VaultPanel() {
     setPendingAnchor(null);
   }, [vaultFile?.path, pendingAnchor, headings]);
 
-  const openDaily = () => {
+  const openDaily = async () => {
     if (!vaultDir) { notify("open a vault first"); return; }
     const d = new Date();
     const stamp = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
@@ -702,34 +718,41 @@ export function VaultPanel() {
     if (vaultEntries.includes(path)) {
       vaultRead(path);
     } else {
-      vaultWrite(path, `# ${stamp}\n\n`);
-      setTimeout(() => vaultList(vaultDir), 150);
-      notify(`daily note → ${path}`);
+      const saved = await vaultWrite(path, `# ${stamp}\n\n`);
+      if (saved) {
+        vaultList(vaultDir);
+        notify(`daily note → ${path}`);
+      }
     }
   };
 
-  const createNote = () => {
+  const createNote = async () => {
     const name = newName.trim().replace(/\.md$/i, "").replace(/[\\:*?"<>|]/g, "-");
     if (!name || !vaultDir) return;
-    vaultWrite(`${name}.md`, `# ${name.split("/").pop()}\n`);
-    setTimeout(() => vaultList(vaultDir), 150);
-    setNewNote(false); setNewName("");
-    notify(`created ${name}.md`);
+    const path = `${name}.md`;
+    const saved = await vaultWrite(path, `# ${name.split("/").pop()}\n`);
+    if (saved) {
+      vaultList(vaultDir);
+      setNewNote(false); setNewName("");
+      notify(`created ${path}`);
+    }
   };
 
-  const onDeleteFile = (p: string) => {
+  const onDeleteFile = async (p: string) => {
     if (armedDel === p) {
-      vaultDelete(p);
       setArmedDel(null);
-      if (vaultFile?.path === p) closeVaultFile();
-      notify(`deleted ${p}`);
+      const deleted = await vaultDelete(p);
+      if (deleted) {
+        if (vaultFile?.path === p) closeVaultFile();
+        notify(`moved to .trash: ${p}`);
+      }
     } else {
       setArmedDel(p);
       setTimeout(() => setArmedDel((c) => (c === p ? null : c)), 2500);
     }
   };
 
-  const commitRename = () => {
+  const commitRename = async () => {
     if (renameCommit.current) return;
     renameCommit.current = true;
     const rawName = renName.trim().replace(/\.md$/i, "");
@@ -738,8 +761,8 @@ export function VaultPanel() {
     // blurring an untouched title (which may contain valid platform-specific
     // punctuation) must not silently move the note or break its links.
     if (name && vaultFile && rawName !== vaultFile.path.replace(/\.md$/i, "") && `${name}.md` !== vaultFile.path) {
-      vaultRename(vaultFile.path, `${name}.md`);
-      notify(`renamed → ${name}.md`);
+      const renamed = await vaultRename(vaultFile.path, `${name}.md`);
+      if (renamed) notify(`renamed → ${name}.md`);
     }
     setRenaming(false);
   };
@@ -1330,10 +1353,11 @@ export function VaultPanel() {
               embedFetch={vaultPeek}
               embedAsset={(p) => vaultAssets[p]}
               embedAssetFetch={vaultAsset}
-              onToggleTask={(ln, done) => {
+              onToggleTask={async (ln, done) => {
                 const ls = vaultFile.text.split("\n");
                 ls[ln] = ls[ln].replace(/- \[[ xX]\]/, done ? "- [x]" : "- [ ]");
-                vaultWrite(vaultFile.path, ls.join("\n"));
+                const saved = await vaultWrite(vaultFile.path, ls.join("\n"));
+                if (saved) vaultRead(vaultFile.path);
               }}
             />
           )}

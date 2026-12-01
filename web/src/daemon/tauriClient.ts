@@ -255,8 +255,8 @@ export class TauriCanvasClient {
     void invoke("vault_append", { dir, path, text }).catch(console.error);
   }
 
-  vaultWrite(dir: string, path: string, text: string) {
-    void invoke("vault_write", { dir, path, text }).catch(console.error);
+  vaultWrite(dir: string, path: string, text: string, baseText?: string): Promise<void> {
+    return invoke("vault_write", { dir, path, text, baseText });
   }
 
   async vaultWriteAsset(dir: string, path: string, data: string): Promise<{ path: string; confirmed: boolean }> {
@@ -265,10 +265,10 @@ export class TauriCanvasClient {
   }
 
   vaultDelete(dir: string, path: string) {
-    void invoke("vault_delete", { dir, path }).catch(console.error);
+    return invoke("vault_delete", { dir, path });
   }
   vaultRename(dir: string, path: string, newPath: string) {
-    void invoke("vault_rename", { dir, path, newPath }).catch(console.error);
+    return invoke("vault_rename", { dir, path, newPath });
   }
   vaultGraph(dir: string) {
     void invoke("vault_graph", { dir }).catch(console.error);

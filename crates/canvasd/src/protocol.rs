@@ -156,6 +156,12 @@ pub enum ClientMsg {
         dir: String,
         path: String,
         text: String,
+        /// If supplied, the write is accepted only while disk still matches
+        /// the text this editor originally loaded.
+        #[serde(default)]
+        base_text: Option<String>,
+        #[serde(default)]
+        request_id: Option<String>,
     },
     /// Write a binary file into the vault (base64 body) — OS drag & drop
     /// of attachments (images, pdfs, anything). Root-scoped, no `..`,
@@ -171,12 +177,16 @@ pub enum ClientMsg {
     VaultDelete {
         dir: String,
         path: String,
+        #[serde(default)]
+        request_id: Option<String>,
     },
     /// Rename/move a markdown file inside the vault (root-scoped, .md only).
     VaultRename {
         dir: String,
         path: String,
         new_path: String,
+        #[serde(default)]
+        request_id: Option<String>,
     },
     /// Build the whole-vault link graph (all notes + resolved links).
     VaultGraph {
@@ -664,6 +674,22 @@ pub enum ServerMsg {
     VaultFile {
         path: String,
         text: String,
+    },
+    /// Correlated result for a vault markdown write.
+    VaultWriteResult {
+        request_id: String,
+        path: String,
+        success: bool,
+        error: Option<String>,
+    },
+    /// Correlated result for vault delete/rename operations.
+    VaultMutationResult {
+        request_id: String,
+        operation: String,
+        path: String,
+        new_path: Option<String>,
+        success: bool,
+        error: Option<String>,
     },
     /// Vault file contents for an embed (VaultPeek answer) — cached client-side,
     /// never replaces the open note.
