@@ -3562,10 +3562,8 @@ export const useBoard = create<BoardState>((set, get) => ({
         reply(`opened ${hit}`);
         return;
       }
-      if (low.startsWith("go to ")) {
-        reply(get().quickRequest(`open ${panelName}`));
-        return;
-      }
+      reply(get().quickRequest(`open ${panelName}`));
+      return;
     }
     const pdfm = low.match(/^(?:pdf|export\s+pdf)\s+(.+)$/);
     if (pdfm) {
