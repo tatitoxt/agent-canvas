@@ -100,6 +100,22 @@ function newOutput(
       start = Math.max(0, previousWindow.end - currentWindow.start);
       appended = buf.subarray(start);
     }
+  } else if (before && before.length === buf.length && buf.length > 0) {
+    // Without absolute offsets, a full fixed-size buffer may be a ring window
+    // that rolled over. Find the largest suffix of the old window matching a
+    // prefix of the new one; never call the entire new ring an appended reply.
+    const prefix = new Uint32Array(buf.length);
+    for (let i = 1, k = 0; i < buf.length; i++) {
+      while (k > 0 && buf[i] !== buf[k]) k = prefix[k - 1];
+      if (buf[i] === buf[k]) k++;
+      prefix[i] = k;
+    }
+    let overlap = 0;
+    for (const byte of before) {
+      while (overlap > 0 && (overlap === buf.length || byte !== buf[overlap])) overlap = prefix[overlap - 1];
+      if (byte === buf[overlap]) overlap++;
+    }
+    if (overlap < buf.length) appended = buf.subarray(overlap);
   } else if (before) {
     const n = Math.min(before.length, buf.length);
     let d = 0;
@@ -107,19 +123,6 @@ function newOutput(
     if (d < n || buf.length > before.length) {
       start = d;
       appended = buf.subarray(start);
-    } else if (buf.length === before.length && buf.length > 0) {
-      const prefix = new Uint32Array(buf.length);
-      for (let i = 1, k = 0; i < buf.length; i++) {
-        while (k > 0 && buf[i] !== buf[k]) k = prefix[k - 1];
-        if (buf[i] === buf[k]) k++;
-        prefix[i] = k;
-      }
-      let overlap = 0;
-      for (const byte of before) {
-        while (overlap > 0 && (overlap === buf.length || byte !== buf[overlap])) overlap = prefix[overlap - 1];
-        if (byte === buf[overlap]) overlap++;
-      }
-      if (overlap < buf.length) appended = buf.subarray(overlap);
     }
   } else if (buf.length > 0) {
     appended = buf;
@@ -220,13 +223,17 @@ function watchReply(
   const startedAt = Date.now();
   let lastOutput = "";
   let changedAt = startedAt;
+  const finish = (out: string) => {
+    if (out) post(`← ${name}: ${out}${get().agents[agentId]?.status === "exited" ? " (partial; agent exited)" : ""}`, agentId);
+    else post(`… ${name}: ${get().agents[agentId]?.status === "exited" ? "agent exited before a reply was captured" : "no reply was captured within 30 seconds"}.`, agentId);
+  };
   const poll = () => {
+    const out = collect();
     const agent = get().agents[agentId];
     if (!agent || agent.status === "exited") {
-      post(`… ${name}: agent ${agent?.status ?? "is no longer available"} before a reply was captured.`, agentId);
+      finish(out);
       return;
     }
-    const out = collect();
     if (out !== lastOutput) {
       lastOutput = out;
       changedAt = Date.now();
@@ -236,15 +243,17 @@ function watchReply(
       return;
     }
     if (Date.now() - startedAt >= 30_000) {
-      post(out
-        ? `… ${name}: reply is still streaming; latest output: ${out}`
-        : `… ${name}: no reply was captured within 30 seconds.`, agentId);
+      if (out && Date.now() - changedAt < 5_000) {
+        post(`… ${name}: reply is still streaming; latest output: ${out}`, agentId);
+      } else {
+        finish(out);
+      }
       return;
     }
     setTimeout(poll, 500);
   };
   if (initial?.status === "exited") {
-    post(`… ${name}: agent ${initial.status} before a reply was captured.`, agentId);
+    finish(collect());
     return;
   }
   setTimeout(poll, 500);
