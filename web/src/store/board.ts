@@ -16,7 +16,7 @@ const DEX_MAX_PARALLEL_AGENTS = 8;
 const DEX_HELP =
   [
     "Agents: @<agent> <msg> · @all <msg> · check/focus <agent> · approve/deny <agent>",
-    `Run: spawn <cli> task <text> · parallel <N> <cli> <task> (up to ${DEX_MAX_PARALLEL_AGENTS} agents)`,
+    `Run: spawn <cli> [task <text>] · parallel <N> <cli> <task> (up to ${DEX_MAX_PARALLEL_AGENTS} agents)`,
     "Control: kill <agent|all> · pause/resume <agent|all> · resume session <agent>",
     "Boards: switch to/board <name> · new board <name> · apply/save preset <name> · status · dossier/summary",
     "Canvas: open <panel> · fit view · gather · undo · hide/show chrome · bigger/smaller text · close panels · clear done",
@@ -3321,7 +3321,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       return;
     }
     const WORDN: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6 };
-    const m = input.match(/^(?:spawn|deploy)\s+(?:(?:(\d+)|(one|two|three|four|five|six))\s+)?([\w-]+?)(?:\s+(?:agents?|consoles?|terminals?))?$/i);
+    const m = input.match(/^(?:spawn|deploy)\s+(?:(?:(\d+)|(one|two|three|four|five|six))\s+)?([\w-]+?)(?:\s+task\s+(.+))?(?:\s+(?:agents?|consoles?|terminals?))?$/i);
     if (m) {
       const n = m[1] ? parseInt(m[1], 10) : m[2] ? WORDN[m[2].toLowerCase()] : 1;
       if (m[1] && n < 1) {
@@ -3346,7 +3346,10 @@ export const useBoard = create<BoardState>((set, get) => ({
         const baseName = n > 1 || existingNames.has(role) ? `${role}-${i + 1}` : role;
         const nm = reserveAgentName(baseName, existingNames);
         existingNames.add(nm.toLowerCase());
-        if (get().delegate(orchId, nm, cli, `You are ${role} ${i + 1} on the team — await the next message.`, undefined, undefined, cur.board)) sent++;
+        const task = m[4]?.trim()
+          ? `You are ${role} ${i + 1} on the team. Complete this task:\n\n${m[4].trim()}`
+          : `You are ${role} ${i + 1} on the team — await the next message.`;
+        if (get().delegate(orchId, nm, cli, task, undefined, undefined, cur.board)) sent++;
         else clearPendingAgentName(nm);
       }
       if (!sent) post("daemon connection is offline — no agents spawned; reconnect and try again");
