@@ -448,9 +448,10 @@ impl Orchestrator {
                 // drop it. On fallback the re-injection re-holds against the
                 // replacement through the gate.
                 if watcher.pending_inputs.lock().unwrap().remove(&id).is_some() {
-                    watcher.emit_control(ServerMsg::ApprovalResolved {
+                    watcher.emit_control(ServerMsg::ApprovalFailed {
                         agent_id: id.clone(),
-                        approved: false,
+                        pending: false,
+                        message: "agent exited before approval; pending input was discarded".into(),
                     });
                 }
                 // Close delegation tickets waiting on this agent: last-chance

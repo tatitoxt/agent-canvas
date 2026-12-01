@@ -885,9 +885,10 @@ fn spawn_agent_inner(
             // drop it. On fallback the re-injection re-holds against the
             // replacement through the gate.
             if inputs2.lock().unwrap().remove(&id).is_some() {
-                let _ = ev2.send(Event::Control(ServerMsg::ApprovalResolved {
+                let _ = ev2.send(Event::Control(ServerMsg::ApprovalFailed {
                     agent_id: id.clone(),
-                    approved: false,
+                    pending: false,
+                    message: "agent exited before approval; pending input was discarded".into(),
                 }));
             }
             // A dead agent is never "hung": drop its automation guardrails
