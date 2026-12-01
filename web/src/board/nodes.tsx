@@ -994,7 +994,7 @@ export const OrchestratorNode = memo(function OrchestratorNode({
             placeholder={
               roster.length
                 ? `Command ${roster.length} agent${roster.length === 1 ? "" : "s"} · @ to direct…`
-                : "Try 'spawn two reviewers'…"
+                : "Try 'parallel 2 codex review the change'…"
             }
             style={{
               flex: 1,
@@ -1010,7 +1010,7 @@ export const OrchestratorNode = memo(function OrchestratorNode({
           <button
             onClick={send}
             disabled={!cmd.trim()}
-            title="Send the command to every wired console — 'spawn two codex' also works"
+            title="Command wired agents or delegate a task — e.g. 'parallel 2 codex review the change'"
             style={{
               background: "var(--cv-accent)",
               border: "none",

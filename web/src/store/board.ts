@@ -13,7 +13,7 @@ import { describeAgentCommands, resolveAgentCommand } from "../agentChoices";
 const DEX_HELP =
   [
     "Agents: @<agent> <msg> · @all <msg> · check/focus <agent> · approve/deny <agent>",
-    "Run: spawn <cli> · parallel N <cli> <task> · kill <agent|all> · pause/resume <agent|all> · resume session <agent>",
+    "Run: spawn <cli> · parallel <N> <cli> <task> (up to 8 agents) · kill <agent|all> · pause/resume <agent|all> · resume session <agent>",
     "Boards: switch to/board <name> · new board <name> · apply/save preset <name> · status · dossier/summary",
     "Canvas: open <panel> · fit view · gather · undo · hide/show chrome · bigger/smaller text · close panels · clear done",
     "Tools: run <automation> · handoff <agent> [to <cli>] · permission <agent> <level> · Obsidian <note> · PDF <topic> · share <artifact>",
@@ -3105,8 +3105,14 @@ export const useBoard = create<BoardState>((set, get) => ({
     if (!cur || !text.trim()) return;
     const post = (r: string, aid?: string) =>
       set((s) => ({ threadLog: logLine(s.threadLog, "thread", r, aid, threadKeyForCanvas(s.canvasId)) }));
+    const input = text.trim();
+    const parallel = input.match(/^parallel\s+(\d+)\s+([\w-]+)\s+(.+)$/i);
+    if (/^parallel\b/i.test(input) && !parallel) {
+      post("usage: parallel <count> <cli> <task>");
+      return;
+    }
     const WORDN: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6 };
-    const m = text.trim().match(/^(?:spawn|deploy)\s+(?:(?:(\d+)|(one|two|three|four|five|six))\s+)?([\w-]+?)(?:\s+(?:agents?|consoles?|terminals?))?$/i);
+    const m = input.match(/^(?:spawn|deploy)\s+(?:(?:(\d+)|(one|two|three|four|five|six))\s+)?([\w-]+?)(?:\s+(?:agents?|consoles?|terminals?))?$/i);
     if (m) {
       const n = m[1] ? parseInt(m[1], 10) : m[2] ? WORDN[m[2].toLowerCase()] : 1;
       if (m[1] && n < 1) {
@@ -3125,20 +3131,65 @@ export const useBoard = create<BoardState>((set, get) => ({
       }
       const role = cli;
       const count = Math.min(n, 8);
+      const existingNames = new Set(Object.values(get().agents).map((agent) => agent.name.toLowerCase()));
       let sent = 0;
       for (let i = 0; i < count; i++) {
-        const nm = n > 1 ? `${role}-${i + 1}` : role;
+        const baseName = n > 1 || existingNames.has(role) ? `${role}-${i + 1}` : role;
+        let nm = baseName;
+        let suffix = 2;
+        while (existingNames.has(nm.toLowerCase())) nm = `${baseName}-${suffix++}`;
+        existingNames.add(nm.toLowerCase());
         if (get().delegate(orchId, nm, cli, `You are ${role} ${i + 1} on the team — await the next message.`, undefined, undefined, cur.board)) sent++;
       }
       if (!sent) post("daemon connection is offline — no agents spawned; reconnect and try again");
-      else post(`spawn requests sent for ${sent === count ? count : `${sent}/${count}`} ${cli} agent${sent === 1 ? "" : "s"}; waiting for daemon confirmation`);
+      else {
+        const cap = n > count ? ` (requested ${n}; capped at ${count})` : "";
+        post(`spawn requests sent for ${sent === count ? count : `${sent}/${count}`} ${cli} agent${sent === 1 ? "" : "s"}${cap}; waiting for daemon confirmation`);
+      }
+      return;
+    }
+    if (parallel) {
+      const requested = Number(parallel[1]);
+      if (!Number.isSafeInteger(requested) || requested < 1) {
+        post("parallel count must be a positive whole number");
+        return;
+      }
+      const rawCommand = parallel[2].toLowerCase();
+      const cli = resolveAgentCommand(rawCommand);
+      if (!cli) {
+        post(`unsupported CLI \"${rawCommand}\" — supported: ${describeAgentCommands()}`);
+        return;
+      }
+      if (!get().connected) {
+        post("daemon is offline — no agents spawned; reconnect and try again");
+        return;
+      }
+      const role = cli;
+      const count = Math.min(requested, 8);
+      const task = parallel[3].trim();
+      const existingNames = new Set(Object.values(get().agents).map((agent) => agent.name.toLowerCase()));
+      let sent = 0;
+      for (let i = 0; i < count; i++) {
+        const baseName = `${role}-${i + 1}`;
+        let nm = baseName;
+        let suffix = 2;
+        while (existingNames.has(nm.toLowerCase())) nm = `${baseName}-${suffix++}`;
+        existingNames.add(nm.toLowerCase());
+        const instruction = `You are ${role} ${i + 1} of ${count}, working in parallel. Complete this task and report your findings or result to the orchestrator:\n\n${task}`;
+        if (get().delegate(orchId, nm, cli, instruction, undefined, undefined, cur.board)) sent++;
+      }
+      if (!sent) post("daemon connection is offline — no agents spawned; reconnect and try again");
+      else {
+        const cap = requested > count ? ` (requested ${requested}; capped at ${count})` : "";
+        post(`parallel task sent to ${sent === count ? count : `${sent}/${count}`} ${cli} agent${sent === 1 ? "" : "s"}${cap}; waiting for daemon confirmation`);
+      }
       return;
     }
     if (!get().connected) {
       post("daemon is offline — message not sent; reconnect and try again");
       return;
     }
-    const payload = new TextEncoder().encode(`${text.trim()}\r`);
+    const payload = new TextEncoder().encode(`${input}\r`);
     // Broadcast to wired consoles + every agent this orchestrator spawned.
     const targets = new Set(cur.wired);
     for (const e of Object.values(get().edges))
@@ -3159,7 +3210,7 @@ export const useBoard = create<BoardState>((set, get) => ({
     // Replies land in the Dex thread — the orchestrator has no log of its own.
     for (const [aid, before] of snaps) {
       const agent = get().agents[aid];
-      if (agent) watchReply(get, post, aid, agent.name, before, text.trim());
+      if (agent) watchReply(get, post, aid, agent.name, before, input);
     }
     if (!snaps.size) post("terminal connection is offline — message not sent");
     else post(`input enqueued for ${snaps.size}/${liveTargets.length} connected agents; collecting replies`);
