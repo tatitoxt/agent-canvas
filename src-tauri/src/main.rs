@@ -2305,6 +2305,10 @@ fn fire_loop(state: &CanvasState, row: &canvasd::store::LoopRow, manual: bool) {
         // Same supervised-input gate as operator input and automation prompts.
         if !gated_write(state, &id, bytes.as_bytes()) {
             warn!(agent_id = %id, "loop instruction write failed");
+            let _ = state.control_events.send(ServerMsg::Error {
+                agent_id: Some(id),
+                message: "loop prompt dispatch failed; the firing still consumed one attempt".into(),
+            });
         }
     }
 }
@@ -2436,7 +2440,7 @@ fn set_loop_enabled(
         .loop_set_enabled(&loop_id, enabled)
         .map_err(|e| e.to_string())?;
     if !changed {
-        return Err("loop missing or execution limit reached".into());
+        return Err("loop missing or prompt-attempt limit reached".into());
     }
     if let Some(l) = state
         .store

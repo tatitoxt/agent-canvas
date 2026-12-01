@@ -142,9 +142,11 @@ that limitation in mind until native lifecycle hooks are available.
   `last_run_at`, `interval_secs`, `next_run_at`.
 - `SnapshotLoop`: `loop_id`, `board_id`, `target`, `instruction`,
   `trigger`, `interval_secs`, `pattern`, `max_runs`, `run_count`,
-  `enabled`, `last_fired_at`. New loops default to ten runs in the UI;
+  `enabled`, `last_fired_at`. New loops default to ten prompt attempts in the UI;
   `max_runs: null` keeps older saved loops unbounded. The final claimed run
-  disables the loop atomically.
+  disables the loop atomically. A firing aimed at multiple agents counts once;
+  prompts held for approval or denied by guardrails still consume the attempt
+  cap. Failed PTY writes are reported to the operator and consume the attempt.
 
 ## HTTP surface
 

@@ -198,7 +198,7 @@ export function LoopsPanel() {
                 onChange={(e) => setPattern(e.target.value)}
               />
             )}
-            <label style={{ ...label, display: "block", padding: "4px 0 2px" }}>Maximum executions (1–1000)</label>
+            <label style={{ ...label, display: "block", padding: "4px 0 2px" }}>Maximum prompt attempts (1–1000)</label>
             <input
               style={input}
               type="number"
@@ -241,7 +241,7 @@ export function LoopsPanel() {
                   ? "when idle"
                   : `on "${l.pattern}"`}
               {l.last_fired_at ? ` · fired ${l.last_fired_at.slice(0, 16)}` : " · never fired"}
-              {l.max_runs != null ? ` · runs ${l.run_count ?? 0}/${l.max_runs}${(l.run_count ?? 0) >= l.max_runs ? " · limit reached" : ""}` : ` · runs ${l.run_count ?? 0} · unlimited`}
+              {l.max_runs != null ? ` · attempts ${l.run_count ?? 0}/${l.max_runs}${(l.run_count ?? 0) >= l.max_runs ? " · limit reached" : ""}` : ` · attempts ${l.run_count ?? 0} · unlimited`}
             </div>
             <div style={{ display: "flex", gap: 6, marginTop: 6 }}>
               <button

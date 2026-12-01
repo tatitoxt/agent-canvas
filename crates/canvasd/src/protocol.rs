@@ -793,7 +793,8 @@ pub struct SnapshotLoop {
     /// Maximum fires before the loop disables itself; None means unbounded.
     #[serde(default)]
     pub max_runs: Option<u32>,
-    /// Number of instructions sent so far.
+    /// Number of trigger firings consumed. Held-for-approval or guardrail-
+    /// denied prompt attempts also consume the cap.
     #[serde(default)]
     pub run_count: u32,
     pub enabled: bool,

@@ -1294,9 +1294,10 @@ impl Store {
         Ok(changed > 0)
     }
 
-    /// Claim one enabled loop run atomically. The final permitted run disables
-    /// the loop before its PTY input is sent, preventing duplicate schedulers
-    /// or a manual run racing the interval ticker from exceeding the cap.
+    /// Claim one enabled loop firing atomically. The final permitted firing
+    /// disables the loop before PTY input is sent, preventing duplicate
+    /// schedulers or a manual run racing the interval ticker from exceeding
+    /// the cap. Held or guardrail-denied prompts still consume the attempt.
     pub fn loop_fired(&self, id: &str) -> Result<bool> {
         self.loop_claim_run(id, true)
     }

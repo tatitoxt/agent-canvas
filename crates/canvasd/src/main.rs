@@ -1988,7 +1988,7 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                 }
                 Ok(false) => send_control(ServerMsg::Error {
                     agent_id: None,
-                    message: "loop missing or execution limit reached".into(),
+                    message: "loop missing or prompt-attempt limit reached".into(),
                 }),
                 Err(e) => send_control(ServerMsg::Error {
                     agent_id: None,
@@ -3272,9 +3272,15 @@ fn fire_loop(state: &Arc<AppState>, row: &store::LoopRow, manual: bool) {
     if ids.is_empty() || !claimed.unwrap_or(false) {
         return;
     }
+    let bytes = format!("{instruction}\n");
     for id in &ids {
-        gated_write(state, id, instruction.as_bytes());
-        gated_write(state, id, b"\n");
+        if !gated_write(state, id, bytes.as_bytes()) {
+            let _ = state.events.send(Event::Control(ServerMsg::Error {
+                agent_id: Some(id.clone()),
+                message: "loop prompt dispatch failed; the firing still consumed one attempt"
+                    .into(),
+            }));
+        }
     }
 }
 
