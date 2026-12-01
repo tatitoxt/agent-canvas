@@ -66,7 +66,29 @@ describe("Dex terminal reference routing", () => {
     useBoard.getState().commandAgents("orch", "status update");
 
     expect(sendInput).toHaveBeenCalledTimes(2);
-    expect(useBoard.getState().threadLog.at(-1)?.text).toBe("message sent to 2/2 connected agents");
+    expect(useBoard.getState().threadLog.at(-1)?.text).toBe("input enqueued for 2/2 connected agents; collecting replies");
+    vi.clearAllTimers();
+  });
+
+  it("describes a targeted PTY input as queued while its reply is being collected", () => {
+    vi.useFakeTimers();
+    useBoard.setState({
+      activeBoard: "main",
+      agents: {
+        first: { id: "first", name: "Codex", command: "codex", status: "working", board_id: "main" },
+      },
+      connected: true,
+      canvasId: "test-canvas",
+      ptyBuffers: {},
+      sendInput: vi.fn(() => true),
+      threadLog: [],
+    } as never);
+
+    useBoard.getState().threadSend("@Terminal 1 run cargo check");
+
+    expect(useBoard.getState().threadLog.at(-1)?.text).toBe(
+      "input enqueued for Terminal 1; collecting reply: run cargo check",
+    );
     vi.clearAllTimers();
   });
 });

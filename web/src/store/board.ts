@@ -3153,7 +3153,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       if (agent) watchReply(get, post, aid, agent.name, before, text.trim());
     }
     if (!snaps.size) post("terminal connection is offline — message not sent");
-    else post(`message sent to ${snaps.size}/${liveTargets.length} connected agents`);
+    else post(`input enqueued for ${snaps.size}/${liveTargets.length} connected agents; collecting replies`);
   },
 
   quickRequest: (text) => {
@@ -3606,7 +3606,7 @@ export const useBoard = create<BoardState>((set, get) => ({
             reply("terminal connection is offline; message not sent");
             return;
           }
-          reply(`→ ${sent.length === live.length ? "all" : `${sent.length}/${live.length}`} agents: ${msg.slice(0, 60)}`);
+          reply(`input enqueued for ${sent.length === live.length ? "all" : `${sent.length}/${live.length}`} agents; collecting replies: ${msg.slice(0, 60)}`);
           sent.forEach((a, i) => {
             const name = `Terminal ${boardAgents.indexOf(a) + 1}`;
             const before = snaps.get(a.id);
@@ -3651,7 +3651,7 @@ export const useBoard = create<BoardState>((set, get) => ({
             reply("terminal connection is offline; message not sent");
             return;
           }
-          reply(`→ ${name}: ${msg.slice(0, 60)}`);
+          reply(`input enqueued for ${name}; collecting reply: ${msg.slice(0, 60)}`);
           watchReply(get, reply, id, name, before, msg);
         }
       }
