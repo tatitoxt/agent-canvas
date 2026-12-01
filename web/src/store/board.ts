@@ -11,7 +11,15 @@ import { planGatherLayout, type GatherRect } from "./gatherLayout";
 import { describeAgentCommands, resolveAgentCommand } from "../agentChoices";
 
 const DEX_HELP =
-  "Dex commands: @<agent> <message> · @all <message> · check/focus <agent> · approve/deny <agent> · spawn <cli> · parallel N <cli> <task> · kill/pause/resume <agent> · open <panel> · board <name> · status · run <automation> · Obsidian <note> · help";
+  "Dex commands: @<agent> <message> · @all <message> · check/focus <agent> · approve/deny <agent> · spawn <cli> · parallel N <cli> <task> · kill <agent>/kill all · pause/resume [all|<agent>] · board/new board <name> · open <panel> · run <automation> · apply/save preset <name> · handoff <agent> · permission <agent> <level> · Obsidian <note> · PDF <topic> · share <artifact> · status · dossier/summary · fit view · gather · undo · hide/show chrome · bigger/smaller text · close panels · clear done · help";
+
+function describeDexHelp() {
+  return [
+    DEX_HELP,
+    `Panels: open <name> — ${Object.keys(DEX_PANEL_ALIASES).sort().join(", ")}`,
+    `CLIs: ${describeAgentCommands()}`,
+  ].join("\n");
+}
 
 const DEX_PANEL_ALIASES: Record<string, string> = {
   ...Object.fromEntries(Object.keys(PANEL_META).map((panel) => [panel, panel])),
@@ -2937,13 +2945,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       return "opening the agent spawner";
     }
     if (/^(?:help|commands|ayuda|comandos|\?)$/.test(t)) {
-      const panels = Object.keys(DEX_PANEL_ALIASES).sort().join(", ");
-      return [
-        DEX_HELP,
-        `Panels: ${panels}`,
-        `CLIs: ${describeAgentCommands()}`,
-        "Canvas: fit view · gather · undo · hide/show chrome · bigger/smaller text · close panels · clear done",
-      ].join("\n");
+      return describeDexHelp();
     }
     const pm = t.match(/^(?:open |show )?(.+)$/);
     if (pm && DEX_PANEL_ALIASES[pm[1]]) {
@@ -3920,14 +3922,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       return;
     }
     if (/^(?:help|commands|what can you do)\s*\??$/.test(low)) {
-      reply(
-        "I speak: @Terminal N <msg> · @all <msg> · check Terminal N · " +
-          "approve/deny Terminal N · spawn <cli> · kill Terminal N · kill all · " +
-          "pause/resume · board/new board <name> · apply/save preset <n> · " +
-          "open <panel> (files, pull requests, source control, GitHub Actions) · run <automation> · " +
-          "focus <name> · gather · hide/show chrome · obsidian <note> · pdf <topic> · " +
-          "share <artifact> · handoff <agent> · parallel N <cli> <task> · permission <agent> <level> · status · dossier/summary",
-      );
+      reply(describeDexHelp());
       return;
     }
     if (/^(?:clear|wipe) thread$/.test(low)) {
