@@ -3148,19 +3148,33 @@ export const useBoard = create<BoardState>((set, get) => ({
       reply(`${deny ? "denied" : "approved"} ${hit.label}: ${line}`);
       return;
     }
-    if (/^kill all/.test(low)) {
+    if (/^kill all$/.test(low)) {
       const board = get().activeBoard;
       const ids = Object.values(get().agents).filter((a) => a.board_id === board).map((a) => a.id);
       for (const id of ids) get().kill(id);
       reply(`killed ${ids.length} agent${ids.length === 1 ? "" : "s"}`);
       return;
     }
-    if (/^pause/.test(low)) {
+    const individualPauseResume = low.match(/^(pause|resume)\s+(.+)$/);
+    if (individualPauseResume) {
+      const q = individualPauseResume[2].trim();
+      const boardAgents = Object.values(get().agents).filter(
+        (a) => (a.board_id ?? "main") === get().activeBoard,
+      );
+      const hit = resolveAgent(boardAgents, q);
+      if (!hit) {
+        reply(`no agent matches "${q}"`);
+      } else {
+        reply(`individual ${individualPauseResume[1]} is not supported yet; no agents were changed. Use ${individualPauseResume[1]} all.`);
+      }
+      return;
+    }
+    if (/^pause(?:\s+all)?$/.test(low)) {
       get().pauseAll(get().activeBoard);
       reply("paused every agent on this board");
       return;
     }
-    if (/^resume/.test(low)) {
+    if (/^resume(?:\s+all)?$/.test(low)) {
       get().resumeAll(get().activeBoard);
       reply("resumed every agent");
       return;
