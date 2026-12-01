@@ -228,5 +228,9 @@ describe("offline PTY resize survives client replacement", () => {
 
     socket.control({ type: "vault_file", path: "notes/next.md", text: "next" });
     expect(useBoard.getState().vaultFile).toEqual({ path: "notes/next.md", text: "next" });
+
+    useBoard.getState().vaultRename("notes/next.md", "notes/renamed.md");
+    socket.control({ type: "vault_file", path: "notes/renamed.md", text: "next" });
+    expect(useBoard.getState().vaultFile).toEqual({ path: "notes/renamed.md", text: "next" });
   });
 });

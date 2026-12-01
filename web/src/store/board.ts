@@ -971,6 +971,7 @@ type BoardState = {
   vaultSearch: (query: string) => void;
   vaultAppend: (path: string, text: string) => boolean;
   vaultWrite: (path: string, text: string, baseText?: string, createOnly?: boolean) => Promise<boolean>;
+  vaultCreateAndOpen: (path: string, text: string) => Promise<boolean>;
   vaultWriteAsset: (path: string, data: string, dir?: string) => Promise<{ path: string; confirmed: boolean }>;
   vaultDelete: (path: string) => void;
   vaultRename: (path: string, newPath: string) => void;
@@ -2307,6 +2308,11 @@ export const useBoard = create<BoardState>((set, get) => ({
       return false;
     }
   },
+  vaultCreateAndOpen: async (path, text) => {
+    const created = await get().vaultWrite(path, text, undefined, true);
+    if (created) get().vaultRead(path);
+    return created;
+  },
   vaultWriteAsset: async (path, data, dir) => {
     const d = dir ?? get().vaultDir;
     if (!d) throw new Error("Open a vault before adding attachments.");
@@ -2314,7 +2320,10 @@ export const useBoard = create<BoardState>((set, get) => ({
     return client.vaultWriteAsset(d, path, data);
   },
   vaultDelete: (path) => client?.vaultDelete(get().vaultDir, path),
-  vaultRename: (path, newPath) => client?.vaultRename(get().vaultDir, path, newPath),
+  vaultRename: (path, newPath) => {
+    set({ vaultFileRequestPath: newPath });
+    client?.vaultRename(get().vaultDir, path, newPath);
+  },
   vaultGraphReq: () => client?.vaultGraph(get().vaultDir),
   vaultGraph: null,
   vaultSearch: (query) => client?.vaultSearch(get().vaultDir, query),

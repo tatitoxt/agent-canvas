@@ -549,6 +549,7 @@ export function VaultPanel() {
   const vaultFile = useBoard((s) => s.vaultFile);
   const vaultList = useBoard((s) => s.vaultList);
   const vaultRead = useBoard((s) => s.vaultRead);
+  const vaultCreateAndOpen = useBoard((s) => s.vaultCreateAndOpen);
   const vaultPeek = useBoard((s) => s.vaultPeek);
   const vaultAsset = useBoard((s) => s.vaultAsset);
   const vaultAssets = useBoard((s) => s.vaultAssets);
@@ -675,6 +676,18 @@ export function VaultPanel() {
     else vaultRead(e);
   };
 
+  const changeVault = (nextDir: string) => {
+    if (nextDir === vaultDir) return false;
+    const draft = splitDraft;
+    const hasUnsavedDraft = Boolean(
+      draft && vaultFile && draft.path === vaultFile.path && draft.text !== vaultFile.text,
+    );
+    if (hasUnsavedDraft && !window.confirm("This note has unsaved edits. Switch vault and discard the draft?")) return false;
+    vaultList(nextDir);
+    setSplitDraft(null);
+    return true;
+  };
+
   // Backlinks — Obsidian's "Linked mentions": fetch the vault graph when a
   // note opens so the footer can list every note that links here.
   useEffect(() => { if (vaultFile) vaultGraphReq(); }, [vaultFile?.path]);
@@ -728,7 +741,7 @@ export function VaultPanel() {
     if (vaultEntries.includes(path)) {
       vaultRead(path);
     } else {
-      if (!await vaultWrite(path, `# ${stamp}\n\n`, undefined, true)) return;
+      if (!await vaultCreateAndOpen(path, `# ${stamp}\n\n`)) return;
       setTimeout(() => vaultList(vaultDir), 150);
       notify(`daily note → ${path}`);
     }
@@ -742,7 +755,7 @@ export function VaultPanel() {
       notify(`note already exists: ${path}`);
       return;
     }
-    if (!await vaultWrite(path, `# ${name.split("/").pop()}\n`, undefined, true)) return;
+    if (!await vaultCreateAndOpen(path, `# ${name.split("/").pop()}\n`)) return;
     setTimeout(() => vaultList(vaultDir), 150);
     setNewNote(false); setNewName("");
     notify(`created ${name}.md`);
@@ -1000,8 +1013,7 @@ export function VaultPanel() {
           onSubmit={(e) => {
             e.preventDefault();
             if (dir.trim()) {
-              vaultList(dir.trim());
-              setSwitchOpen(false);
+              if (changeVault(dir.trim())) setSwitchOpen(false);
             }
           }}
         >
@@ -1030,7 +1042,7 @@ export function VaultPanel() {
             <button
               key={v.path}
               title={`${v.path} — registered Obsidian vault`}
-              onClick={() => { setDir(v.path); vaultList(v.path); setSwitchOpen(false); }}
+              onClick={() => { if (changeVault(v.path)) { setDir(v.path); setSwitchOpen(false); } }}
               style={{
                 display: "inline-flex", alignItems: "center", gap: 4,
                 background: v.path === vaultDir ? "color-mix(in srgb, var(--cv-accent) 22%, transparent)" : "var(--cv-glass-hi)",
