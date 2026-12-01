@@ -2678,6 +2678,8 @@ export const useBoard = create<BoardState>((set, get) => ({
         const nm = n > 1 ? `${role}-${i + 1}` : role;
         get().delegate(orchId, nm, cli, `You are ${role} ${i + 1} on the team — await the next message.`, undefined, undefined, cur.board);
       }
+      const count = Math.min(Math.max(n, 1), 8);
+      post(`spawn requests sent for ${count} ${cli} agent${count === 1 ? "" : "s"}; waiting for daemon confirmation`);
       return;
     }
     if (!get().connected) {
