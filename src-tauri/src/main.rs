@@ -2297,6 +2297,7 @@ fn delegate(
     account_id: Option<String>,
     board_id: Option<String>,
     initial_input: Option<String>,
+    request_id: Option<String>,
 ) -> Result<String, String> {
     state.orchestrator.delegate(DelegateParams {
         from,
@@ -2309,6 +2310,7 @@ fn delegate(
         account_id,
         board_id,
         initial_input,
+        request_id,
         // The desktop UI can delegate from orchestrator cards. Those cards
         // are operator-owned board objects, not agent rows.
         allow_unpersisted_parent: true,

@@ -92,6 +92,7 @@ pub struct DelegateParams {
     pub account_id: Option<String>,
     pub board_id: Option<String>,
     pub initial_input: Option<String>,
+    pub request_id: Option<String>,
     /// Trusted operator surfaces may delegate from orchestrator cards, which
     /// are board objects rather than agent rows. Agent-authenticated control
     /// callers leave this false so forgotten agents have no residual power.
@@ -620,11 +621,11 @@ impl Orchestrator {
                 FallbackState {
                     spawned_at: std::time::Instant::now(),
                     name: name.to_string(),
-                    command: if prepared_session.is_some() {
-                        command.to_string()
-                    } else {
-                        cmd_attempt.clone()
-                    },
+                    // Continue the chain from the provider that actually
+                    // launched. If the requested CLI failed at spawn and a
+                    // fallback succeeded, future substitutions must start
+                    // from that fallback command.
+                    command: cmd_attempt.clone(),
                     cwd: cwd.to_string(),
                     workspace_id: workspace_id.map(str::to_string),
                     permission: permission.to_string(),
@@ -638,10 +639,16 @@ impl Orchestrator {
         }
         // The persisted command is the one that actually launched, which may
         // be a fallback substitute of the requested one.
-        let command = prepared_session
-            .as_ref()
-            .map(|prepared| prepared.display_command.as_str())
-            .unwrap_or(cmd_attempt.as_str());
+        let session_matches_provider = prepared_session.is_some()
+            && command_cli(&cmd_attempt) == command_cli(command);
+        let command = if session_matches_provider {
+            prepared_session
+                .as_ref()
+                .map(|prepared| prepared.display_command.as_str())
+                .unwrap_or(cmd_attempt.as_str())
+        } else {
+            cmd_attempt.as_str()
+        };
         // Board: explicit, else the workspace's board, else 'main'.
         let board = board_id
             .map(|b| b.to_string())
@@ -670,7 +677,8 @@ impl Orchestrator {
             self.cleanup_unregistered_agent(&id);
             return Err(format!("failed to persist agent working directory: {e}"));
         }
-        if let Some(prepared) = &prepared_session {
+        if session_matches_provider {
+            let prepared = prepared_session.as_ref().expect("matching prepared session exists");
             if let Err(e) = self.store.set_agent_session(&id, &prepared.descriptor) {
                 self.cleanup_unregistered_agent(&id);
                 return Err(format!(
@@ -933,6 +941,7 @@ impl Orchestrator {
             session: self.store.agent_session(&id).ok().flatten(),
         });
         self.emit_control(ServerMsg::Delegation {
+            request_id: params.request_id,
             edge_id,
             from: params.from,
             to: id.clone(),

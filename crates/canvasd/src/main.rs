@@ -1813,6 +1813,7 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
             account_id,
             board_id,
             initial_input,
+            request_id,
         } => {
             // A delegation IS a spawn + a persisted edge. The edge returns
             // when the child's PTY prints `CANVAS_RESULT: <summary>`.
@@ -1881,16 +1882,28 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                         session: state.store.agent_session(&id).ok().flatten(),
                     });
                     send_control(ServerMsg::Delegation {
+                        request_id,
                         edge_id,
                         from,
                         to: id,
                         task,
                     });
                 }
-                Err(e) => send_control(ServerMsg::Error {
-                    agent_id: None,
-                    message: e.to_string(),
-                }),
+                Err(e) => {
+                    if let Some(request_id) = request_id {
+                        send_control(ServerMsg::DelegationRejected {
+                            request_id,
+                            from,
+                            name,
+                            message: e.to_string(),
+                        });
+                    } else {
+                        send_control(ServerMsg::Error {
+                            agent_id: None,
+                            message: e.to_string(),
+                        });
+                    }
+                }
             }
         }
         ClientMsg::PtyInput { agent_id, data } => {

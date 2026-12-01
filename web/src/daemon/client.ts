@@ -78,6 +78,7 @@ export type ServerMsg =
   | { type: "board_renamed"; board_id: string; name: string }
   | { type: "board_deleted"; board_id: string }
   | { type: "delegation_removed"; edge_id: string }
+  | { type: "delegation_rejected"; request_id: string; from: string; name: string; message: string }
   | { type: "workspace_deleted"; workspace_id: string }
   | { type: "diff_detail"; agent_id: string; diff: string }
   | { type: "status"; agent_id: string; status: string; source?: "process" | "canvas" | "heuristic" | "hook" | "stored" }
@@ -120,7 +121,7 @@ export type ServerMsg =
   | { type: "vault_hits"; dir: string; query: string; hits: { path: string; line: number; text: string }[] }
   | { type: "vault_graph"; dir: string; nodes: string[]; edges: [string, string][] }
   | { type: "vault_discovered"; vaults: { name: string; path: string }[] }
-  | { type: "delegation"; edge_id: string; from: string; to: string; task: string }
+  | { type: "delegation"; request_id?: string | null; edge_id: string; from: string; to: string; task: string }
   | { type: "result"; edge_id: string; summary: string; files?: number }
   | { type: "delegation_failed"; edge_id: string }
   | {
@@ -848,8 +849,8 @@ export class CanvasClient {
     return this.send({ cmd: "set_permission", agent_id: agentId, permission });
   }
 
-  delegate(from: string, name: string, command: string, task: string, cwd = ".", workspaceId?: string, permission?: string, accountId?: string, boardId?: string, initialInput?: string): boolean {
-    return this.send({ cmd: "delegate", from, name, command, task, cwd, workspace_id: workspaceId ?? null, permission: permission ?? null, account_id: accountId ?? null, board_id: boardId ?? null, initial_input: initialInput ?? null });
+  delegate(from: string, name: string, command: string, task: string, cwd = ".", workspaceId?: string, permission?: string, accountId?: string, boardId?: string, initialInput?: string, requestId?: string): boolean {
+    return this.send({ cmd: "delegate", from, name, command, task, cwd, workspace_id: workspaceId ?? null, permission: permission ?? null, account_id: accountId ?? null, board_id: boardId ?? null, initial_input: initialInput ?? null, request_id: requestId ?? null });
   }
 
   /** Ask the daemon to replay an (exited) agent's saved transcript

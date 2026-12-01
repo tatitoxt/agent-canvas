@@ -1124,21 +1124,28 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
             account_id,
             board_id,
             initial_input,
+            request_id,
         } => {
             let caller_matches = match identity {
                 ControlIdentity::Operator => true,
                 ControlIdentity::Agent(caller) => caller == &from,
             };
             if !caller_matches {
-                orchestrator.emit_error(
-                    None,
-                    "delegate parent does not match the authenticated agent",
-                );
+                if let Some(request_id) = request_id {
+                    orchestrator.emit_control(ServerMsg::DelegationRejected {
+                        request_id,
+                        from,
+                        name,
+                        message: "delegate parent does not match the authenticated agent".into(),
+                    });
+                } else {
+                    orchestrator.emit_error(None, "delegate parent does not match the authenticated agent");
+                }
             } else {
-                report(
-                    orchestrator,
-                    orchestrator
-                        .delegate(DelegateParams {
+                let rejected_name = name.clone();
+                let rejected_from = from.clone();
+                let rejected_request_id = request_id.clone();
+                let result = orchestrator.delegate(DelegateParams {
                             from,
                             name,
                             command,
@@ -1149,11 +1156,21 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
                             account_id,
                             board_id,
                             initial_input,
+                            request_id,
                             allow_unpersisted_parent: matches!(identity, ControlIdentity::Operator),
-                        })
-                        .map(|_| ()),
-                    None,
-                )
+                        });
+                if let Err(message) = result {
+                    if let Some(request_id) = rejected_request_id {
+                        orchestrator.emit_control(ServerMsg::DelegationRejected {
+                            request_id,
+                            from: rejected_from,
+                            name: rejected_name,
+                            message,
+                        });
+                    } else {
+                        orchestrator.emit_error(None, message);
+                    }
+                }
             }
         }
         ClientMsg::ArtifactCreate {

@@ -1061,7 +1061,7 @@ type BoardState = {
   closeStudioDoc: () => void;
   artifactDelete: (artifactId: string) => void;
   createWorkspace: (name: string, repo: string) => void;
-  delegate: (from: string, name: string, command: string, task: string, permission?: string, position?: { x: number; y: number }, boardId?: string) => boolean;
+  delegate: (from: string, name: string, command: string, task: string, permission?: string, position?: { x: number; y: number }, boardId?: string, requestId?: string) => boolean;
   kill: (agentId: string) => boolean;
   /** Hand off a finished agent's work: spawn a same-CLI successor whose first
    * input is a brief (who it replaces, branch/files it left, tail of output). */
@@ -1732,6 +1732,15 @@ export const useBoard = create<BoardState>((set, get) => ({
                 threadKeyForCanvas(s.canvasId),
               ) }));
             }
+            break;
+          }
+          case "delegation_rejected": {
+            pendingAgentNames.delete(msg.name.toLowerCase());
+            const orchestrator = get().orchestrators[msg.from];
+            if (orchestrator) {
+              set((s) => ({ threadLog: logLine(s.threadLog, "thread", `parallel worker ${msg.name} failed to start: ${msg.message}`, undefined, threadKeyForCanvas(s.canvasId)) }));
+            }
+            get().notify(`could not start ${msg.name}: ${msg.message}`);
             break;
           }
           case "result": {
@@ -2785,8 +2794,11 @@ export const useBoard = create<BoardState>((set, get) => ({
 
   createWorkspace: (name, repo) => client?.createWorkspace(name, repo, get().activeBoard),
 
-  delegate: (from, name, command, task, permission, position, boardId) => {
-    if (!client?.delegate(from, name, command, task, ".", undefined, permission, undefined, boardId)) return false;
+  delegate: (from, name, command, task, permission, position, boardId, requestId) => {
+    const correlationId = requestId ?? `delegate-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    if (!client?.delegate(from, name, command, task, ".", undefined, permission, undefined, boardId, undefined, correlationId)) {
+      return false;
+    }
     if (position) {
       set((s) => ({ pendingPositions: { ...s.pendingPositions, [from]: position } }));
     }

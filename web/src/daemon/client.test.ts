@@ -117,6 +117,26 @@ describe("CanvasClient PTY transport errors", () => {
   });
 });
 
+describe("CanvasClient delegated spawn correlation", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("sends a request id so rejected worker spawns return to the right Dex command", () => {
+    vi.stubGlobal("WebSocket", MockWebSocket);
+    const handlers: Handlers = { onControl: () => {}, onPty: () => {} };
+    const client = new CanvasClient("test-token", handlers);
+    const socket = MockWebSocket.instance;
+    socket.readyState = MockWebSocket.OPEN;
+
+    expect(client.delegate("orch-1", "codex-1", "codex", "audit", ".", undefined, undefined, undefined, "main", undefined, "delegate-42")).toBe(true);
+    expect(JSON.parse(socket.send.mock.calls[0][0] as string)).toMatchObject({
+      cmd: "delegate",
+      from: "orch-1",
+      name: "codex-1",
+      request_id: "delegate-42",
+    });
+  });
+});
+
 describe("CanvasClient vault attachment protocol compatibility", () => {
   afterEach(() => {
     vi.unstubAllGlobals();

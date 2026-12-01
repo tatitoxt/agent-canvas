@@ -313,6 +313,9 @@ pub enum ClientMsg {
         /// Optional first input typed into the child's PTY after boot
         /// (e.g. a handoff brief) — the edge's `task` stays the short label.
         initial_input: Option<String>,
+        /// Client-generated correlation id for an explicit spawn acknowledgement.
+        #[serde(default)]
+        request_id: Option<String>,
     },
     /// Register a named account for a CLI (e.g. a second Codex sign-in).
     /// The account gets its own config dir under .canvas/accounts/; `env`
@@ -525,7 +528,16 @@ pub enum ServerMsg {
         action: String,
         affected: usize,
     },
+    /// A delegated child spawn was rejected before a delegation edge existed.
+    DelegationRejected {
+        request_id: String,
+        from: String,
+        name: String,
+        message: String,
+    },
     Delegation {
+        #[serde(default)]
+        request_id: Option<String>,
         edge_id: String,
         from: String,
         to: String,
@@ -1042,7 +1054,32 @@ pub fn decode_pty_frame(frame: &[u8]) -> Option<(&str, &[u8])> {
 
 #[cfg(test)]
 mod vault_write_protocol_tests {
-    use super::ClientMsg;
+    use super::{ClientMsg, ServerMsg};
+
+    #[test]
+    fn delegate_accepts_legacy_and_correlated_requests() {
+        let legacy: ClientMsg = serde_json::from_str(
+            r#"{"cmd":"delegate","from":"orch-1","name":"worker","command":"claude","task":"review","cwd":"."}"#,
+        )
+        .unwrap();
+        assert!(matches!(legacy, ClientMsg::Delegate { request_id: None, .. }));
+
+        let correlated: ClientMsg = serde_json::from_str(
+            r#"{"cmd":"delegate","from":"orch-1","name":"worker","command":"claude","task":"review","cwd":".","request_id":"delegate-1"}"#,
+        )
+        .unwrap();
+        assert!(matches!(correlated, ClientMsg::Delegate { request_id: Some(id), .. } if id == "delegate-1"));
+
+        let rejected = serde_json::to_value(ServerMsg::DelegationRejected {
+            request_id: "delegate-1".into(),
+            from: "orch-1".into(),
+            name: "worker".into(),
+            message: "spawn failed".into(),
+        })
+        .unwrap();
+        assert_eq!(rejected["type"], "delegation_rejected");
+        assert_eq!(rejected["request_id"], "delegate-1");
+    }
 
     #[test]
     fn vault_write_accepts_legacy_messages_without_a_base_or_request_id() {
