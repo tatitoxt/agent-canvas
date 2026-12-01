@@ -371,7 +371,7 @@ function FileTree({ entries, collapsed, toggle, vaultFile, onOpen, onPin, onBook
 
 /** Editable raw markdown — like Obsidian's Source mode. Tracks local
  *  edits and saves the whole file back to the vault via vault_write. */
-function SourceEditor({ path, text, onDraft, onDirtyChange }: { path: string; text: string; onDraft?: (v: string) => void; onDirtyChange?: (dirty: boolean) => void }) {
+function SourceEditor({ path, text, onDraft, onDirtyChange, onSaveRequest }: { path: string; text: string; onDraft?: (v: string) => void; onDirtyChange?: (dirty: boolean) => void; onSaveRequest?: (save: (() => Promise<boolean>) | null) => void }) {
   const vaultWrite = useBoard((st) => st.vaultWrite);
   const vaultRead = useBoard((st) => st.vaultRead);
   const notify = useBoard((st) => st.notify);
@@ -388,6 +388,36 @@ function SourceEditor({ path, text, onDraft, onDirtyChange }: { path: string; te
   const [saving, setSaving] = useState(false);
   const [saveStatus, setSaveStatus] = useState("");
   const taRef = useRef<HTMLTextAreaElement>(null);
+  const saveRequest = useRef<(() => Promise<boolean>) | null>(null);
+  saveRequest.current = async () => {
+    if (!dirty) return true;
+    if (saving) return false;
+    const session = editorSession.current;
+    const savePath = path;
+    const textToSave = draftRef.current;
+    setSaving(true);
+    setSaveStatus("saving…");
+    const success = await vaultWrite(savePath, textToSave, savedRef.current);
+    if (session !== editorSession.current || syncedRef.current.path !== savePath) {
+      if (success) notify(`saved → ${savePath}`);
+      return success;
+    }
+    if (success) {
+      savedRef.current = textToSave;
+      setSaved(textToSave);
+      onDirtyChange?.(draftRef.current !== textToSave);
+      if (draftRef.current === textToSave) setSaveStatus("saved");
+      else setSaveStatus("saved; newer edits remain unsaved");
+    } else {
+      setSaveStatus("not saved — reload latest version before retrying");
+    }
+    setSaving(false);
+    return success;
+  };
+  useEffect(() => {
+    onSaveRequest?.(() => saveRequest.current?.() ?? Promise.resolve(false));
+    return () => onSaveRequest?.(null);
+  }, [path]);
   useEffect(() => {
     const previous = syncedRef.current;
     syncedRef.current = { path, text };
@@ -584,6 +614,7 @@ export function VaultPanel() {
   const vaultEntries = useBoard((s) => s.vaultEntries);
   const vaultFile = useBoard((s) => s.vaultFile);
   const vaultList = useBoard((s) => s.vaultList);
+  const vaultRefresh = useBoard((s) => s.vaultRefresh);
   const vaultRead = useBoard((s) => s.vaultRead);
   const vaultOpen = useBoard((s) => s.vaultOpen);
   const vaultCreate = useBoard((s) => s.vaultCreate);
@@ -682,7 +713,7 @@ export function VaultPanel() {
   const [splitDraft, setSplitDraft] = useState<{ path: string; text: string } | null>(null);
   const splitDraftRef = useRef<{ path: string; text: string } | null>(null);
   const [splitDirty, setSplitDirty] = useState(false);
-  const pendingCreatedNote = useRef<{ path: string; anchor: string } | null>(null);
+  const saveSplitDraft = useRef<(() => Promise<boolean>) | null>(null);
   const setCurrentSplitDraft = (value: { path: string; text: string } | null) => {
     splitDraftRef.current = value;
     setSplitDraft(value);
@@ -692,12 +723,12 @@ export function VaultPanel() {
   // longer a safe preview source, drop it instead of showing stale text.
   const vaultText = useBoard((st) => st.vaultFile?.text);
   useEffect(() => {
-    setSplitDraft((d) => {
-      const next = d && d.text !== vaultText ? null : d;
-      splitDraftRef.current = next;
-      if (!next) setSplitDirty(false);
-      return next;
-    });
+    const draft = splitDraftRef.current;
+    if (draft && draft.text !== vaultText) {
+      // Keep dirty editor text visible, but make its stale baseline explicit.
+      // SourceEditor's guarded save will reject against savedRef on conflict.
+      setSplitDirty(true);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [vaultText]);
   const [genOpen, setGenOpen] = useState(false);
@@ -717,7 +748,7 @@ export function VaultPanel() {
   const [outlineOpen, setOutlineOpen] = useState(false);
   const [backlinksOpen, setBacklinksOpen] = useState(false);
   const [imgView, setImgView] = useState<string | null>(null);
-  const [pendingAnchor, setPendingAnchor] = useState<string | null>(null);
+  const [pendingAnchor, setPendingAnchor] = useState<{ path: string; heading: string } | null>(null);
 
   // Click in the tree: .md opens the reader, an image opens a lightbox.
   const openEntry = (e: string) => {
@@ -764,19 +795,11 @@ export function VaultPanel() {
   // After opening a note via [[note#heading]], scroll to that heading
   // once its content (and thus the vh-<line> anchors) is rendered.
   useEffect(() => {
-    if (!pendingAnchor || !vaultFile) return;
-    const h = headings.find((x) => x.title.trim().toLowerCase() === pendingAnchor);
+    if (!pendingAnchor || !vaultFile || vaultFile.path !== pendingAnchor.path) return;
+    const h = headings.find((x) => x.title.trim().toLowerCase() === pendingAnchor.heading);
     if (h) document.getElementById(`vh-${h.line}`)?.scrollIntoView({ block: "start" });
     setPendingAnchor(null);
   }, [vaultFile?.path, pendingAnchor, headings]);
-
-  useEffect(() => {
-    const pending = pendingCreatedNote.current;
-    if (!pending || !vaultFile || vaultFile.path !== pending.path || view !== "split") return;
-    pendingCreatedNote.current = null;
-    if (pending.anchor) setPendingAnchor(pending.anchor);
-    notify(`created ${pending.path}; source draft is still unsaved`);
-  }, [vaultFile?.path, view, notify]);
 
   const openDaily = async () => {
     if (!vaultDir) { notify("open a vault first"); return; }
@@ -863,14 +886,14 @@ export function VaultPanel() {
     const targetName = base.trim();
     const hit = resolveNotePath(vaultEntries, targetName);
     if (hit) {
-      if (anchor) setPendingAnchor(anchor);
       const sourceFile = vaultFile;
       const draftNow = splitDraftRef.current;
       if (view === "split" && splitDirty && sourceFile && draftNow?.path === sourceFile.path) {
-        const saved = await vaultWrite(sourceFile.path, draftNow.text, sourceFile.text);
+        const saved = await saveSplitDraft.current?.();
         if (!saved) return;
         setSplitDirty(false);
       }
+      if (anchor) setPendingAnchor({ path: hit, heading: anchor });
       vaultOpen(hit);
       return;
     }
@@ -881,6 +904,18 @@ export function VaultPanel() {
     const raw = targetName.replace(/\\/g, "/");
     const safe = raw.replace(/\.md$/i, "");
     if (!safe || safe.startsWith("/") || safe.split("/").some((part) => !part || part === "." || part === "..") || /[<>:"|?*#%]/.test(safe)) return;
+    const refreshedEntries = await vaultRefresh();
+    const refreshedHit = resolveNotePath(refreshedEntries, targetName);
+    if (refreshedHit) {
+      if (view === "split" && splitDirty && splitDraftRef.current?.path === vaultFile?.path) {
+        const saved = await saveSplitDraft.current?.();
+        if (!saved) return;
+        setSplitDirty(false);
+      }
+      if (anchor) setPendingAnchor({ path: refreshedHit, heading: anchor });
+      vaultOpen(refreshedHit);
+      return;
+    }
     const path = `${safe}.md`;
     if (creatingNotes.current.has(path)) return;
     creatingNotes.current.add(path);
@@ -893,14 +928,14 @@ export function VaultPanel() {
         ? draftNow.text
         : null;
       if (sourceDraft !== null && sourceFile) {
-        const saved = await vaultWrite(sourceFile.path, sourceDraft, sourceFile.text);
+        const saved = await saveSplitDraft.current?.();
         if (!saved) {
-          pendingCreatedNote.current = { path, anchor };
+          notify(`created ${path}; source draft is still unsaved`);
           return;
         }
         setSplitDirty(false);
       }
-      if (anchor) setPendingAnchor(anchor);
+      if (anchor) setPendingAnchor({ path, heading: anchor });
       vaultList(vaultDir);
       vaultOpen(path);
       if (sourceDraft !== null && sourceFile) setCurrentSplitDraft({ path: sourceFile.path, text: sourceDraft });
@@ -1480,7 +1515,7 @@ export function VaultPanel() {
                In Split the preview tracks the in-memory draft via onDraft. */
             <div style={{ flex: 1, display: "flex", minHeight: 0, gap: 8 }}>
               <div style={{ flex: 1, display: "flex", flexDirection: "column", minWidth: 0 }}>
-                <SourceEditor path={vaultFile.path} text={vaultFile.text} onDraft={(v) => setCurrentSplitDraft({ path: vaultFile.path, text: v })} onDirtyChange={setSplitDirty} />
+                <SourceEditor path={vaultFile.path} text={vaultFile.text} onDraft={(v) => setCurrentSplitDraft({ path: vaultFile.path, text: v })} onDirtyChange={setSplitDirty} onSaveRequest={(save) => { saveSplitDraft.current = save; }} />
               </div>
               {view === "split" && (
                 <div style={{ flex: 1, minWidth: 0, overflowY: "auto", borderLeft: "1px solid var(--cv-glass-edge)", paddingLeft: 8 }}>

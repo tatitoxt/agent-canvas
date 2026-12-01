@@ -556,6 +556,7 @@ type BoardState = {
   notify: (text: string) => void;
   dismissNotice: (id: number) => void;
   vaultList: (dir: string) => void;
+  vaultRefresh: () => Promise<string[]>;
   repoTree: (dir: string) => void;
   /** Directory the repo explorer opens to — set by per-agent file buttons. */
   explorerDir: string | null;
@@ -1448,7 +1449,7 @@ export const useBoard = create<BoardState>((set, get) => ({
             set({ studioDoc: msg.text });
             break;
           case "vault_listing":
-            set({ vaultEntries: msg.entries });
+            if (msg.dir === get().vaultDir) set({ vaultEntries: msg.entries });
             break;
           case "repo_listing":
             // Both panels may browse at once. Keep each response under its
@@ -1749,6 +1750,25 @@ export const useBoard = create<BoardState>((set, get) => ({
     set({ vaultDir: dir, vaultFileTarget: null, vaultFile: null });
     try { localStorage.setItem("cv-vault-dir", dir); } catch { /* noop */ }
     client?.vaultList(dir);
+  },
+  vaultRefresh: async () => {
+    const dir = get().vaultDir;
+    if (!dir || !client) return get().vaultEntries;
+    return new Promise<string[]>((resolve) => {
+      let settled = false;
+      const finish = (entries: string[]) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timeout);
+        unsubscribe();
+        resolve(entries);
+      };
+      const unsubscribe = useBoard.subscribe((state, previous) => {
+        if (state.vaultDir === dir && state.vaultEntries !== previous.vaultEntries) finish(state.vaultEntries);
+      });
+      const timeout = window.setTimeout(() => finish(get().vaultEntries), 5_000);
+      client?.vaultList(dir);
+    });
   },
   explorerDir: null,
   explorerRequestSequence: 0,
