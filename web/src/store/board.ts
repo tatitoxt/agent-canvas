@@ -4114,7 +4114,8 @@ export const useBoard = create<BoardState>((set, get) => ({
     if (individualPauseResume) {
       const action = individualPauseResume[1];
       const rawQuery = individualPauseResume[2].trim();
-      const q = action === "resume" && /^session\s+/i.test(rawQuery)
+      const resumeConversation = action === "resume" && /^session\s+/i.test(rawQuery);
+      const q = resumeConversation
         ? rawQuery.replace(/^session\s+/i, "").trim()
         : rawQuery;
       if (!q) {
@@ -4127,10 +4128,12 @@ export const useBoard = create<BoardState>((set, get) => ({
       const hit = resolveAgent(boardAgents, q);
       if (!hit) {
         reply(describeAgentMatch(boardAgents, q));
-      } else if (hit.agent.status === "exited" && action === "resume") {
+      } else if (hit.agent.status === "exited" && resumeConversation) {
         if (!daemonOnline()) return;
         get().resumeAgent(hit.agent.id);
         reply(`conversation resume request sent for ${hit.label}; check daemon notifications for the result`);
+      } else if (resumeConversation) {
+        reply(`${hit.label} is still running; use resume ${hit.label} to continue a paused process`);
       } else if (hit.agent.status === "exited") {
         reply(`${hit.label} already exited`);
       } else {
