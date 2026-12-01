@@ -129,6 +129,20 @@ describe("quick panel commands", () => {
   });
 });
 
+describe("Dex chrome commands", () => {
+  beforeEach(reset);
+
+  it("routes show chrome to the chrome visibility command before panel navigation", () => {
+    useBoard.getState().quickRequest("hide chrome");
+    expect(useBoard.getState().chromeHidden).toBe(true);
+
+    useBoard.getState().threadSend("show chrome");
+
+    expect(useBoard.getState().chromeHidden).toBe(false);
+    expect(useBoard.getState().threadLog.at(-1)?.text).toBe("chrome shown");
+  });
+});
+
 describe("markdown node sizes", () => {
   beforeEach(reset);
 
