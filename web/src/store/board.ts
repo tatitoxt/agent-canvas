@@ -1767,6 +1767,10 @@ export const useBoard = create<BoardState>((set, get) => ({
                   from: msg.from,
                   to: msg.to,
                   task: msg.task,
+                  // Live delegation events do not carry the persisted edge
+                  // timestamp. Stamp receipt so a new task wins over a
+                  // restored edge for the same agent until the next snapshot.
+                  created_at: new Date().toISOString(),
                   state: "delegated",
                 },
               },
@@ -4143,7 +4147,9 @@ export const useBoard = create<BoardState>((set, get) => ({
       );
       return;
     }
-    const parm = low.match(/^parallel\s+(\d+)\s+([\w-]+)\s+(.+)$/);
+    // Parse from the original input so task/file case is preserved. Resolve
+    // the CLI separately, case-insensitively, through resolveAgentCommand.
+    const parm = t.match(/^parallel\s+(\d+)\s+([\w-]+)\s+(.+)$/i);
     if (parm) {
       const rawCommand = parm[2];
       const cmd = resolveAgentCommand(rawCommand);
