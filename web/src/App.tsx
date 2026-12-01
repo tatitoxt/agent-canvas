@@ -461,7 +461,7 @@ function Board() {
         confirmClose: async (activeCount) => {
           const { confirm } = await import("@tauri-apps/plugin-dialog");
           return confirm(
-            `You have ${activeCount} active agent terminal${activeCount === 1 ? "" : "s"}. Live sessions cannot be restored after Canvas restarts; transcripts and workspace files remain on disk. Close Canvas anyway?`,
+            `You have ${activeCount} active agent terminal${activeCount === 1 ? "" : "s"}. Live terminal activity cannot be restored after Canvas restarts. Transcripts and workspace files remain on disk; supported CLI conversations can be continued from their agent cards after reopening. Close Canvas anyway?`,
             { title: "Active agent sessions", kind: "warning", okLabel: "Close Canvas", cancelLabel: "Keep open" },
           );
         },
