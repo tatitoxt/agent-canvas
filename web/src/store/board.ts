@@ -724,7 +724,7 @@ type BoardState = {
   artifactDelete: (artifactId: string) => void;
   createWorkspace: (name: string, repo: string) => void;
   delegate: (from: string, name: string, command: string, task: string, permission?: string, position?: { x: number; y: number }, boardId?: string) => boolean;
-  kill: (agentId: string) => void;
+  kill: (agentId: string) => boolean;
   /** Hand off a finished agent's work: spawn a same-CLI successor whose first
    * input is a brief (who it replaces, branch/files it left, tail of output). */
   handoff: (agentId: string, cli?: string) => void;
@@ -2338,8 +2338,8 @@ export const useBoard = create<BoardState>((set, get) => ({
   },
 
   kill: (agentId) => {
-    if (!client) { get().notify("daemon offline"); return; }
-    client.confirmDestructive(agentId, "kill");
+    if (!client) { get().notify("daemon offline"); return false; }
+    return client.confirmDestructive(agentId, "kill");
   },
 
   handoff: (agentId, cli) => {
@@ -3350,7 +3350,10 @@ export const useBoard = create<BoardState>((set, get) => ({
       if (!hit) reply(describeAgentMatch(boardAgents, q));
       else {
         if (!daemonOnline()) return;
-        get().kill(hit.agent.id);
+        if (!get().kill(hit.agent.id)) {
+          reply("daemon connection is offline — kill request not sent; reconnect and try again");
+          return;
+        }
         reply(`kill requested for ${hit.label}; confirm it in the board if prompted`);
       }
       return;

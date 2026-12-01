@@ -122,9 +122,10 @@ export class TauriCanvasClient {
   }
 
   confirmDestructive(agentId: string, action: "kill" | "forget") {
-    void invoke("confirm_destructive", { agentId, action: action }).catch(
-      console.error,
+    void invoke("confirm_destructive", { agentId, action }).catch((error) =>
+      this.reportFailure("confirm destructive action", error),
     );
+    return true;
   }
 
   moveNode(agentId: string, x: number, y: number) {
