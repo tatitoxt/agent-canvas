@@ -980,6 +980,9 @@ export function VaultPanel() {
             <IconBtn icon="ph-calendar" label="open today's daily note (creates Daily/YYYY-MM-DD.md)" text="today" size={13} onClick={openDaily} />
           )}
           {vaultDir && (
+            <IconBtn icon="ph-arrow-clockwise" label="refresh notes from the current vault" text="refresh" size={13} onClick={() => vaultList(vaultDir)} />
+          )}
+          {vaultDir && (
             <IconBtn
               icon="ph-file-plus"
               label="new note in this vault"
