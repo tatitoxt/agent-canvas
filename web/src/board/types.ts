@@ -1,4 +1,5 @@
 export type AgentStatus = "working" | "waiting" | "blocked" | "paused" | "done" | "idle";
+export type StatusSource = "process" | "canvas" | "heuristic" | "hook" | "stored";
 
 export type AgentNodeData = {
   kind: "agent";
@@ -9,6 +10,7 @@ export type AgentNodeData = {
   termNo?: number;
   cli: string;
   status: AgentStatus;
+  statusSource?: StatusSource;
   permission?: string;
   task?: string;
   lastOutput?: string;

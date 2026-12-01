@@ -14,6 +14,7 @@ export type SnapshotAgent = {
   command: string;
   worktree: string;
   status: string;
+  status_source?: "process" | "canvas" | "heuristic" | "hook" | "stored";
   paused?: boolean;
   permission?: string;
   workspace_id?: string | null;
@@ -79,7 +80,7 @@ export type ServerMsg =
   | { type: "delegation_removed"; edge_id: string }
   | { type: "workspace_deleted"; workspace_id: string }
   | { type: "diff_detail"; agent_id: string; diff: string }
-  | { type: "status"; agent_id: string; status: string }
+  | { type: "status"; agent_id: string; status: string; source?: "process" | "canvas" | "heuristic" | "hook" | "stored" }
   | { type: "activity"; agent_id: string; line: string }
   | { type: "diff"; agent_id: string; files: number; paths?: string[]; branch?: string }
   | { type: "error"; agent_id: string | null; message: string }

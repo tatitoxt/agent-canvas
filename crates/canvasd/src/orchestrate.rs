@@ -511,6 +511,7 @@ impl Orchestrator {
                 watcher.emit_control(ServerMsg::Status {
                     agent_id: id,
                     status: AgentStatus::Exited,
+                    source: crate::protocol::StatusSource::Process,
                 });
             }
         }));
@@ -984,6 +985,7 @@ impl Orchestrator {
                 self.emit_control(ServerMsg::Status {
                     agent_id: agent_id.to_string(),
                     status: AgentStatus::Exited,
+                    source: crate::protocol::StatusSource::Process,
                 });
                 Ok(())
             }
@@ -1001,6 +1003,7 @@ impl Orchestrator {
                 self.emit_control(ServerMsg::Status {
                     agent_id: agent_id.to_string(),
                     status: AgentStatus::Exited,
+                    source: crate::protocol::StatusSource::Process,
                 });
                 Ok(())
             }

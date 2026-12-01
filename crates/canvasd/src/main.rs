@@ -900,6 +900,7 @@ fn spawn_agent_inner(
             let _ = ev2.send(Event::Control(ServerMsg::Status {
                 agent_id: id,
                 status: AgentStatus::Exited,
+                source: canvasd::protocol::StatusSource::Process,
             }));
         }
     });
@@ -1740,6 +1741,7 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                             send_control(ServerMsg::Status {
                                 agent_id,
                                 status: AgentStatus::Exited,
+                                source: canvasd::protocol::StatusSource::Process,
                             });
                         }
                         Err(e) => send_control(ServerMsg::Error {
@@ -1762,6 +1764,7 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                         Ok(()) => send_control(ServerMsg::Status {
                             agent_id,
                             status: AgentStatus::Exited,
+                            source: canvasd::protocol::StatusSource::Process,
                         }),
                         Err(e) => send_control(ServerMsg::Error {
                             agent_id: Some(agent_id),
@@ -3819,6 +3822,7 @@ async fn main() -> Result<()> {
                         let _ = ev.send(Event::Control(ServerMsg::Status {
                             agent_id: id,
                             status: s,
+                            source: canvasd::protocol::StatusSource::for_status(status),
                         }));
                     }
                 }

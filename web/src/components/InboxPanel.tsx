@@ -46,13 +46,14 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
     pending: Boolean(approvalRequests[id]),
   }));
   const actionableHeld = held.filter((h) => !h.pending);
-  const needsYou = Object.values(agents).filter(
-    (a) => a.status === "waiting" || a.status === "blocked",
+  const needsYou = Object.values(agents).filter((a) => a.status === "blocked");
+  const possiblyWaiting = Object.values(agents).filter(
+    (a) => a.status === "waiting" && a.statusSource !== "process" && a.statusSource !== "canvas",
   );
   const inFlight = Object.values(edges).filter((e) => e.state === "delegated");
   const done = Object.values(edges).filter((e) => e.state === "returned");
   const empty =
-    held.length === 0 && alerts.length === 0 && needsYou.length === 0 &&
+    held.length === 0 && alerts.length === 0 && needsYou.length === 0 && possiblyWaiting.length === 0 &&
     inFlight.length === 0 && done.length === 0;
 
   return (
@@ -65,7 +66,7 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
           <EmptyState
             icon="inbox"
             title="Nothing needs you"
-            hint="waiting · blocked · approvals · returns"
+            hint="blocked · approvals · alerts · returns"
           >
             Agents report here when they pause for input, hit a gated command, or return a delegation.
           </EmptyState>
@@ -210,7 +211,7 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
                 <button style={{ ...rowStyle, flex: 1 }} className="inbox-row" onClick={() => onOpenAgent(a.id)}>
                   <span style={{ fontSize: "var(--cv-text-xs)", fontWeight: 600 }}>{a.name}</span>
                   <span style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                    {activityLines[a.id] ?? a.lastLine ?? (a.status === "blocked" ? "blocked" : "waiting for input")}
+                    {activityLines[a.id] ?? a.lastLine ?? "blocked"}
                   </span>
                 </button>
                 <button
@@ -237,6 +238,22 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
                   </button>
                 ))}
               </div>
+            ))}
+          </>
+        )}
+        {possiblyWaiting.length > 0 && (
+          <>
+            <div style={{ ...groupLabel, color: "var(--cv-ink-faint)" }}>Possibly waiting</div>
+            <div style={{ ...groupLabel, paddingTop: 0, textTransform: "none", fontWeight: 400 }}>
+              Inferred from terminal output. Check the terminal before responding.
+            </div>
+            {possiblyWaiting.map((a) => (
+              <button key={a.id} style={rowStyle} className="inbox-row" onClick={() => onOpenAgent(a.id)}>
+                <span style={{ fontSize: "var(--cv-text-xs)", fontWeight: 600 }}>{a.name}</span>
+                <span style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  {activityLines[a.id] ?? a.lastLine ?? "prompt-like terminal output detected"}
+                </span>
+              </button>
             ))}
           </>
         )}

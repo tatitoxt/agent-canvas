@@ -448,6 +448,8 @@ pub enum ServerMsg {
     Status {
         agent_id: String,
         status: AgentStatus,
+        #[serde(default)]
+        source: StatusSource,
     },
     /// Live one-line activity preview — the agent's latest non-empty PTY
     /// line, ANSI-stripped. Deska's "background work" summaries: the node
@@ -923,6 +925,8 @@ pub struct SnapshotAgent {
     pub command: String,
     pub worktree: String,
     pub status: String,
+    #[serde(default)]
+    pub status_source: StatusSource,
     /// True when the PTY process has been suspended by the operator.
     #[serde(default)]
     pub paused: bool,
@@ -953,6 +957,30 @@ pub enum AgentStatus {
     Paused,
     Done,
     Exited,
+}
+
+/// Evidence behind the status shown for an agent. Most CLIs do not expose a
+/// native lifecycle hook, so their working/waiting/idle states are heuristics.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum StatusSource {
+    Process,
+    Canvas,
+    Heuristic,
+    Hook,
+    #[default]
+    Stored,
+}
+
+impl StatusSource {
+    pub fn for_status(status: &str) -> Self {
+        match status {
+            "paused" | "exited" => Self::Process,
+            "blocked" | "done" => Self::Canvas,
+            "idle" | "working" | "waiting" => Self::Heuristic,
+            _ => Self::Stored,
+        }
+    }
 }
 
 pub fn encode_pty_frame(agent_id: &str, payload: &[u8]) -> Vec<u8> {

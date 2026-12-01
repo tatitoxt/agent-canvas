@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { CanvasClient, type ServerMsg, type SessionDescriptor, type SnapshotMemoryCard } from "../daemon/client";
 import { isTauri, TauriCanvasClient } from "../daemon/tauriClient";
-import type { AgentStatus } from "../board/types";
+import type { AgentStatus, StatusSource } from "../board/types";
 import { PANEL_META } from "../components/panelMeta";
 import { replayedPtyBytes } from "../board/ptyAccounting";
 import { ptyBufferWindow, recordPtyBuffer, resetPtyBufferWindow } from "../board/ptyBufferMeta";
@@ -24,6 +24,7 @@ export type LiveAgent = {
   /** Path of the agent's git worktree on disk (`.canvas-worktrees/<id>`). */
   worktree?: string;
   status: AgentStatus | "exited";
+  statusSource?: StatusSource;
   paused?: boolean;
   workspace_id?: string | null;
   /** Canvas board this agent lives on (Deska "Spaces"). */
@@ -1040,6 +1041,7 @@ export const useBoard = create<BoardState>((set, get) => ({
                   command: msg.command,
                   permission: msg.permission ?? "supervised",
                   status: "working",
+                  statusSource: "heuristic",
                   workspace_id: msg.workspace_id ?? null,
                   board_id: msg.board_id ?? "main",
                   seenAt: Date.now(),
@@ -1211,6 +1213,7 @@ export const useBoard = create<BoardState>((set, get) => ({
                   [msg.agent_id]: {
                     ...agents[msg.agent_id],
                     status: msg.status === "paused" ? agents[msg.agent_id].status : msg.status as LiveAgent["status"],
+                    statusSource: msg.source ?? (msg.status === "paused" || msg.status === "exited" ? "process" : msg.status === "blocked" || msg.status === "done" ? "canvas" : "heuristic"),
                     paused: msg.status === "paused" ? true : msg.status === "exited" ? false : agents[msg.agent_id].paused,
                   },
                 },
@@ -1412,6 +1415,11 @@ export const useBoard = create<BoardState>((set, get) => ({
                   command: a.command,
                   permission: a.permission ?? "supervised",
                   status: a.status as LiveAgent["status"],
+                  statusSource: a.status_source ?? (
+                    a.status === "paused" || a.status === "exited" ? "process" :
+                    a.status === "blocked" || a.status === "done" ? "canvas" :
+                    ["idle", "working", "waiting"].includes(a.status) ? "heuristic" : "stored"
+                  ),
                   paused: a.paused ?? a.status === "paused",
                   workspace_id: a.workspace_id ?? null,
                   board_id: a.board_id ?? "main",

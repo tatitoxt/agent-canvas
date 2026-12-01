@@ -94,7 +94,7 @@ Live events:
 | type                  | Fields                                                |
 |-----------------------|--------------------------------------------------------|
 | `spawned`             | `agent_id`, `name`, `command`, `permission`, `workspace_id?`, `board_id?` |
-| `status`              | `agent_id`, `status` — `idle` \| `working` \| `waiting` \| `blocked` \| `done` \| `exited` |
+| `status`              | `agent_id`, `status` — `idle` \| `working` \| `waiting` \| `blocked` \| `done` \| `exited`; `source` — `process` \| `canvas` \| `heuristic` \| `hook` \| `stored` |
 | `activity`            | `agent_id`, `line` — latest non-empty PTY line, ANSI-stripped (the node's live one-liner) |
 | `diff`                | `agent_id`, `files`, `paths[]`, `branch` — uncommitted worktree state (the node's diff badge) |
 | `needs_approval`      | `agent_id`, `line` — a supervised agent's PTY input matched a destructive pattern and is held |
@@ -117,9 +117,15 @@ Live events:
 | `vault_listing` / `vault_file` | `dir`, `entries[]` / `path`, `text` — vault answers |
 | `error`               | `agent_id?`, `message` — also the reply for `pause_all`/`resume_all` ("paused N agents") |
 
+`working`, `waiting`, and `idle` currently use PTY activity and prompt-shape
+heuristics. Idle-triggered loops observe the inferred `working → idle`
+transition, so they can run while a CLI is still processing; use them with
+that limitation in mind until native lifecycle hooks are available.
+
 ### Payload types
 
 - `SnapshotAgent`: `agent_id`, `name`, `command`, `worktree`, `status`,
+  `status_source` (`process`/`canvas`/`heuristic`/`hook`/`stored`),
   `permission`, `workspace_id`, `board_id`, `account_label`,
   `output_bytes` (PTY bytes captured to disk — usage metering).
 - `SnapshotDelegation`: `edge_id`, `from`, `to`, `task`, `result`,

@@ -663,6 +663,11 @@ function Board() {
             : attention[a.id]
               ? ("blocked" as const)
               : a.status,
+          statusSource: a.status === "exited" || a.paused
+            ? "process"
+            : attention[a.id] || a.status === "blocked" || a.status === "done"
+              ? "canvas"
+              : a.statusSource,
           pendingApproval: approvals[a.id],
           branch: a.branch,
           restored: a.restored,

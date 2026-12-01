@@ -392,6 +392,11 @@ pub fn snapshot_message(
                     .unwrap_or_default();
                 protocol::SnapshotAgent {
                     paused: live.get(&id).copied() == Some("paused"),
+                    status_source: live
+                        .get(&id)
+                        .copied()
+                        .map(protocol::StatusSource::for_status)
+                        .unwrap_or_default(),
                     status: live
                         .get(&id)
                         .copied()
@@ -530,6 +535,7 @@ fn snapshot_features() -> Vec<String> {
         "memory_write_ack".to_string(),
         "memory_cards".to_string(),
         "approval_ack".to_string(),
+        "status_source".to_string(),
     ];
     #[cfg(unix)]
     features.push("process_suspend".to_string());

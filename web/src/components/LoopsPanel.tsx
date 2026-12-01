@@ -169,9 +169,14 @@ export function LoopsPanel() {
             </select>
             <select style={input} value={trigger} onChange={(e) => setTrigger(e.target.value)}>
               <option value="interval">on a timer</option>
-              <option value="idle">when the agent goes idle</option>
+              <option value="idle">when the agent seems idle</option>
               <option value="match">when its output matches</option>
             </select>
+            {trigger === "idle" && (
+              <div role="note" style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)", lineHeight: 1.45, padding: "0 2px 8px" }}>
+                Idle is inferred from terminal silence and may trigger while the CLI is still thinking.
+              </div>
+            )}
             {trigger === "interval" && (
               <input
                 style={input}

@@ -14,7 +14,7 @@ use canvasd::agent::{
 use canvasd::orchestrate::{
     DelegateParams, InputDisposition, Orchestrator, SpawnParams, TaskSpawner,
 };
-use canvasd::protocol::{AgentStatus, ServerMsg, SnapshotAutomation};
+use canvasd::protocol::{AgentStatus, ServerMsg, SnapshotAutomation, StatusSource};
 use canvasd::store::Store;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -3985,6 +3985,7 @@ fn main() {
                                 &ServerMsg::Status {
                                     agent_id: id,
                                     status: s,
+                                    source: StatusSource::for_status(status),
                                 },
                             );
                         }

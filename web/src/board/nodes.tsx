@@ -412,7 +412,9 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
             style={{ display: "inline-flex", alignItems: "center", gap: 5, flex: "none", fontSize: "var(--cv-text-sm)", fontWeight: 600, color: statusColor, whiteSpace: "nowrap" }}
           >
             <StatusBars color={statusColor} />
-            {STATUS_LABEL[data.status]}
+            <span title={data.statusSource === "heuristic" ? "Inferred from terminal output and timing; the CLI does not report this state." : data.statusSource === "stored" ? "Restored from saved status; it may be stale." : data.statusSource === "process" ? "Reported by the operating system process." : data.statusSource === "canvas" ? "Reported by Agent Canvas." : data.statusSource === "hook" ? "Reported by an agent lifecycle hook." : undefined}>
+              {STATUS_LABEL[data.status]}{data.statusSource === "heuristic" || data.statusSource === "stored" ? " ~" : ""}
+            </span>
           </span>
           {data.accountLabel && !tightHeader && (
             <span title="account" style={{ maxWidth: 104, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", borderLeft: "1px solid var(--cv-glass-edge)", paddingLeft: 7, fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)", flex: "0 1 auto", minWidth: 0 }}>
