@@ -61,14 +61,14 @@ export function TeamBuilder({ onClose }: { onClose: () => void }) {
       }
     }
     if (rejected.length === 0) {
-      notify(`Team dispatched: ${sent} ${cli} agent${sent === 1 ? "" : "s"} queued on board “${activeBoard}”.`);
+      notify(`Team requests sent: ${sent} ${cli} agent${sent === 1 ? "" : "s"} requested on board “${activeBoard}”.`);
       onClose();
       return;
     }
     notify(
       sent > 0
-        ? `Team partially dispatched: ${sent} queued; could not queue ${rejected.join(", ")}.`
-        : `Team not dispatched: could not queue ${rejected.join(", ")}.`,
+        ? `Team partially sent: ${sent} request${sent === 1 ? "" : "s"} sent; could not send ${rejected.join(", ")}.`
+        : `Team not sent: could not send requests for ${rejected.join(", ")}.`,
     );
     if (sent > 0) onClose();
   };
