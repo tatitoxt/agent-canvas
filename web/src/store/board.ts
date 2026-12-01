@@ -4,7 +4,7 @@ import { isTauri, TauriCanvasClient } from "../daemon/tauriClient";
 import type { AgentStatus } from "../board/types";
 import { PANEL_META } from "../components/panelMeta";
 import { replayedPtyBytes } from "../board/ptyAccounting";
-import { recordPtyBuffer, resetPtyBufferWindow } from "../board/ptyBufferMeta";
+import { ptyBufferWindow, recordPtyBuffer, resetPtyBufferWindow } from "../board/ptyBufferMeta";
 import { resetScreen } from "../board/ptyScreen";
 import { initialNodes } from "../board/mockData";
 import { planGatherLayout, type GatherRect } from "./gatherLayout";
@@ -90,17 +90,44 @@ function newOutput(
   sent: string,
 ): string {
   let start = -1;
-  if (before) {
+  let appended = new Uint8Array();
+  let truncated = false;
+  const previousWindow = ptyBufferWindow(before);
+  const currentWindow = ptyBufferWindow(buf);
+  if (previousWindow && currentWindow) {
+    if (currentWindow.end > previousWindow.end && buf.length > 0) {
+      truncated = currentWindow.start > previousWindow.end;
+      start = Math.max(0, previousWindow.end - currentWindow.start);
+      appended = buf.subarray(start);
+    }
+  } else if (before) {
     const n = Math.min(before.length, buf.length);
     let d = 0;
     while (d < n && buf[d] === before[d]) d++;
-    if (d < n || buf.length > before.length) start = d;
+    if (d < n || buf.length > before.length) {
+      start = d;
+      appended = buf.subarray(start);
+    } else if (buf.length === before.length && buf.length > 0) {
+      const prefix = new Uint32Array(buf.length);
+      for (let i = 1, k = 0; i < buf.length; i++) {
+        while (k > 0 && buf[i] !== buf[k]) k = prefix[k - 1];
+        if (buf[i] === buf[k]) k++;
+        prefix[i] = k;
+      }
+      let overlap = 0;
+      for (const byte of before) {
+        while (overlap > 0 && (overlap === buf.length || byte !== buf[overlap])) overlap = prefix[overlap - 1];
+        if (byte === buf[overlap]) overlap++;
+      }
+      if (overlap < buf.length) appended = buf.subarray(overlap);
+    }
   } else if (buf.length > 0) {
-    start = 0;
+    appended = buf;
   }
-  if (start < 0 || buf.length <= start) return "";
-  return new TextDecoder()
-    .decode(buf.subarray(start))
+  if (start >= 0 && before && start < buf.length) appended = buf.subarray(start);
+  if (appended.length === 0) return truncated ? "[earlier terminal output truncated]" : "";
+  const output = new TextDecoder()
+    .decode(appended)
     .replace(ANSI_RX, "")
     .replace(/\r/g, "\n")
     .split("\n")
@@ -118,6 +145,9 @@ function newOutput(
     .slice(0, 3)
     .join(" · ")
     .slice(0, 160);
+  return truncated
+    ? `[earlier terminal output truncated]${output ? ` · ${output}` : ""}`
+    : output;
 }
 
 type CanvasPoint = { x: number; y: number };
@@ -186,15 +216,38 @@ function watchReply(
     const buf = get().ptyBuffers[agentId];
     return buf ? newOutput(buf, before, sent) : "";
   };
-  const poll = (tries: number) => {
-    const out = collect();
-    if (out) {
-      setTimeout(() => post(`← ${name}: ${collect() || out}`, agentId), 1500);
+  const initial = get().agents[agentId];
+  const startedAt = Date.now();
+  let lastOutput = "";
+  let changedAt = startedAt;
+  const poll = () => {
+    const agent = get().agents[agentId];
+    if (!agent || agent.status === "exited") {
+      post(`… ${name}: agent ${agent?.status ?? "is no longer available"} before a reply was captured.`, agentId);
       return;
     }
-    if (tries > 0) setTimeout(() => poll(tries - 1), 1500);
+    const out = collect();
+    if (out !== lastOutput) {
+      lastOutput = out;
+      changedAt = Date.now();
+    }
+    if (out && Date.now() - changedAt >= 1500) {
+      post(`← ${name}: ${out}`, agentId);
+      return;
+    }
+    if (Date.now() - startedAt >= 30_000) {
+      post(out
+        ? `… ${name}: reply is still streaming; latest output: ${out}`
+        : `… ${name}: no reply was captured within 30 seconds.`, agentId);
+      return;
+    }
+    setTimeout(poll, 500);
   };
-  setTimeout(() => poll(4), 1500);
+  if (initial?.status === "exited") {
+    post(`… ${name}: agent ${initial.status} before a reply was captured.`, agentId);
+    return;
+  }
+  setTimeout(poll, 500);
 }
 
 /* --- per-account usage metering -----------------------------------------
