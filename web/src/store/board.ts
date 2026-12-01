@@ -6,6 +6,7 @@ import { PANEL_META } from "../components/panelMeta";
 import { replayedPtyBytes } from "../board/ptyAccounting";
 import { ptyBufferCursor, ptyBufferWindow, recordPtyBuffer, resetPtyBufferWindow, seedPtyBufferWindow } from "../board/ptyBufferMeta";
 import { resetScreen } from "../board/ptyScreen";
+import { saveVaultDraftsBeforeUnmount } from "../board/vaultDraftRegistry";
 import { initialNodes } from "../board/mockData";
 import { planGatherLayout, type GatherRect } from "./gatherLayout";
 import { DELEGATION_REQUEST_TTL_MS, rememberDelegationRequest, takeDelegationRequest, takeLegacyDelegationRequest } from "./delegationRequests";
@@ -2117,7 +2118,26 @@ export const useBoard = create<BoardState>((set, get) => ({
             set({ studioDoc: msg.text });
             break;
           case "vault_listing":
-            if (msg.dir === get().vaultDir) set({ vaultEntries: msg.entries });
+            if (msg.dir === get().vaultDir) {
+              const mdNodeVaults = { ...get().mdNodeVaults };
+              let vaultBindingsChanged = false;
+              for (const [boardId, nodes] of Object.entries(get().mdNodes)) {
+                const bound = { ...(mdNodeVaults[boardId] ?? {}) };
+                for (const nodeId of Object.keys(nodes)) {
+                  if (!bound[nodeId]) {
+                    bound[nodeId] = msg.dir;
+                    vaultBindingsChanged = true;
+                  }
+                }
+                if (Object.keys(bound).length > 0) mdNodeVaults[boardId] = bound;
+              }
+              if (vaultBindingsChanged) {
+                persistCanvasValue("cv-mdnode-vaults", get().canvasId, mdNodeVaults);
+                set({ vaultEntries: msg.entries, mdNodeVaults });
+              } else {
+                set({ vaultEntries: msg.entries });
+              }
+            }
             break;
           case "repo_listing":
             // Both panels may browse at once. Keep each response under its
@@ -2156,6 +2176,11 @@ export const useBoard = create<BoardState>((set, get) => ({
                 mdContents: { ...s.mdContents, [msg.path]: msg.text },
               };
             });
+            break;
+          case "vault_read_failed":
+            if (msg.dir === get().vaultDir && msg.path === get().vaultFileRequestPath) {
+              set({ vaultFileRequestPath: null });
+            }
             break;
           case "vault_peeked":
             if (msg.dir && msg.dir !== get().vaultDir) break;
@@ -2652,6 +2677,19 @@ export const useBoard = create<BoardState>((set, get) => ({
   },
   closePanelNode: (id) => {
     const board = get().activeBoard;
+    const panel = get().panelNodes[board]?.[id]?.panel;
+    if (panel === "vault") {
+      void saveVaultDraftsBeforeUnmount(id).then((saved) => {
+        if (!saved) return;
+        const currentBoard = board;
+        const panels = { ...get().panelNodes[currentBoard] };
+        delete panels[id];
+        const next = { ...get().panelNodes, [currentBoard]: panels };
+        persistCanvasValue("cv-panelnodes", get().canvasId, next);
+        set({ panelNodes: next });
+      });
+      return;
+    }
     const m = { ...(get().panelNodes[board] ?? {}) };
     delete m[id];
     const next = { ...get().panelNodes, [board]: m };
@@ -2683,6 +2721,19 @@ export const useBoard = create<BoardState>((set, get) => ({
     const board = get().activeBoard;
     const n = get().panelNodes[board]?.[id];
     if (!n) return;
+    if (!n.collapsed && n.panel === "vault") {
+      void saveVaultDraftsBeforeUnmount(id).then((saved) => {
+        if (!saved) return;
+        const currentBoard = board;
+        const current = get().panelNodes[currentBoard]?.[id];
+        if (!current || current.collapsed) return;
+        const collapsed = { ...current, collapsed: true, expandH: current.h, h: 34 };
+        const next = { ...get().panelNodes, [currentBoard]: { ...get().panelNodes[currentBoard], [id]: collapsed } };
+        persistCanvasValue("cv-panelnodes", get().canvasId, next);
+        set({ panelNodes: next });
+      });
+      return;
+    }
     // Collapse to the title bar, remembering the expanded height to restore.
     const m = n.collapsed
       ? { ...n, collapsed: false, h: n.expandH ?? n.h }
@@ -2871,6 +2922,19 @@ export const useBoard = create<BoardState>((set, get) => ({
   },
   closeAllCards: () => {
     const board = get().activeBoard;
+    if (Object.values(get().panelNodes[board] ?? {}).some((node) => node.panel === "vault")) {
+      const vaultPanelIds = Object.entries(get().panelNodes[board] ?? {}).filter(([, node]) => node.panel === "vault").map(([id]) => id);
+      void saveVaultDraftsBeforeUnmount(vaultPanelIds).then((saved) => {
+        if (!saved) return;
+        const currentBoard = board;
+        const panels = { ...get().panelNodes, [currentBoard]: {} };
+        const terminals = { ...get().termNodes, [currentBoard]: {} };
+        persistCanvasValue("cv-panelnodes", get().canvasId, panels);
+        persistCanvasValue("cv-termnodes", get().canvasId, terminals);
+        set({ panelNodes: panels, termNodes: terminals });
+      });
+      return;
+    }
     const m = { ...get().panelNodes, [board]: {} };
     const tm = { ...get().termNodes, [board]: {} };
     persistCanvasValue("cv-panelnodes", get().canvasId, m);

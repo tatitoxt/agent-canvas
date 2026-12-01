@@ -114,6 +114,7 @@ export type ServerMsg =
   | { type: "repo_listing"; dir: string; entries: string[] }
   | { type: "repo_file"; dir: string; path: string; text: string }
   | { type: "vault_file"; dir?: string | null; path: string; text: string }
+  | { type: "vault_read_failed"; dir: string; path: string }
   | { type: "vault_peeked"; dir?: string | null; path: string; text: string }
   | { type: "vault_asset_data"; dir?: string | null; path: string; mime: string; data: string }
   | { type: "vault_asset_saved"; request_id: string | null; path: string }

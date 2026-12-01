@@ -9,6 +9,7 @@ import { EmptyState } from "./EmptyState";
 import { ReadingView, IMAGE_RE } from "./noteView";
 import { resolveNotePath } from "./notePath";
 import { GeneratePdfMenu } from "./GeneratePdfMenu";
+import { type VaultDraftSave, vaultDraftSavers } from "../board/vaultDraftRegistry";
 
 const tabBtn = (on: boolean): React.CSSProperties => ({
   border: "none",
@@ -35,16 +36,6 @@ const srOnly: React.CSSProperties = {
   whiteSpace: "nowrap",
   border: 0,
 };
-
-type VaultDraftSave = () => Promise<boolean>;
-type VaultDraftRegistration = {
-  path: string;
-  save: VaultDraftSave;
-  draft: () => string | null;
-  discard: () => void;
-  setTransitioning: (locked: boolean) => void;
-};
-const vaultDraftSavers = new Map<symbol, VaultDraftRegistration>();
 
 /** Obsidian-style "clickable icon" — a quiet square glyph that only lights
  * up on hover, never a text pill. The accessible label rides inside as
@@ -381,7 +372,7 @@ function FileTree({ entries, collapsed, toggle, vaultFile, onOpen, onPin, onBook
 
 /** Editable raw markdown — like Obsidian's Source mode. Tracks local
  *  edits and saves the whole file back to the vault via vault_write. */
-function SourceEditor({ path, text, onDraft, registerSave, onResolveConflict }: { path: string; text: string; onDraft?: (path: string, v: string) => void; registerSave?: (path: string, save: VaultDraftSave | null, draft?: () => string | null, discard?: () => void, setTransitioning?: (locked: boolean) => void) => void; onResolveConflict?: (path: string) => void }) {
+function SourceEditor({ path, text, onDraft, registerSave, onResolveConflict }: { path: string; text: string; onDraft?: (path: string, v: string) => void; registerSave?: (path: string, save: VaultDraftSave | null, draft?: () => string | null, discard?: () => void, setTransitioning?: (locked: boolean) => void, reload?: () => void) => void; onResolveConflict?: (path: string) => void }) {
   const vaultWrite = useBoard((st) => st.vaultWrite);
   const notify = useBoard((st) => st.notify);
   const entries = useBoard((st) => st.vaultEntries);
@@ -464,7 +455,17 @@ function SourceEditor({ path, text, onDraft, registerSave, onResolveConflict }: 
       setSaveError(null);
       onDraft?.(path, savedRef.current);
     };
-    registerSave?.(path, save, getUnsavedDraft, discardDraft, setEditorTransitioning);
+    const reloadCurrent = () => {
+      const current = syncedRef.current.text;
+      draftRef.current = current;
+      savedRef.current = current;
+      setDraft(current);
+      setSaved(current);
+      setSaveError(null);
+      setEditorTransitioning(false);
+      onDraft?.(syncedRef.current.path, current);
+    };
+    registerSave?.(path, save, getUnsavedDraft, discardDraft, setEditorTransitioning, reloadCurrent);
     return () => registerSave?.(path, null);
   }, [notify, onDraft, path, registerSave, vaultWrite]);
 
@@ -612,7 +613,7 @@ function SourceEditor({ path, text, onDraft, registerSave, onResolveConflict }: 
 /** Obsidian-style vault browser: point it at a vault directory and read
  * markdown notes in a side column. Reading/Source/Graph views, pin to
  * board, export to PDF (saved as an artifact). */
-export function VaultPanel() {
+export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
   const vaultDir = useBoard((s) => s.vaultDir);
   const vaultEntries = useBoard((s) => s.vaultEntries);
   const vaultFile = useBoard((s) => s.vaultFile);
@@ -697,6 +698,14 @@ export function VaultPanel() {
   const [renaming, setRenaming] = useState(false);
   const [renName, setRenName] = useState("");
   const renameCommit = useRef(false);
+  const renamePath = useRef(vaultFile?.path ?? null);
+  useEffect(() => {
+    const path = vaultFile?.path ?? null;
+    if (renamePath.current === path) return;
+    renamePath.current = path;
+    setRenaming(false);
+    setRenName(path?.replace(/\.md$/i, "") ?? "");
+  }, [vaultFile?.path]);
   // Keep the reading pane in sync with edits made in Obsidian itself. Pause
   // polling while Source/Split is active so an in-progress draft stays local.
   useEffect(() => {
@@ -720,10 +729,10 @@ export function VaultPanel() {
   }, [view, vaultFile?.path, vaultRead, renaming]);
   const [splitDraft, setSplitDraft] = useState<{ path: string; text: string } | null>(null);
   const draftSaverId = useRef(Symbol("vault-draft-saver"));
-  const registerSourceDraft = useCallback((path: string, save: VaultDraftSave | null, draft?: () => string | null, discard?: () => void, setTransitioning?: (locked: boolean) => void) => {
-    if (save && draft && discard && setTransitioning) vaultDraftSavers.set(draftSaverId.current, { path, save, draft, discard, setTransitioning });
+  const registerSourceDraft = useCallback((path: string, save: VaultDraftSave | null, draft?: () => string | null, discard?: () => void, setTransitioning?: (locked: boolean) => void, reload?: () => void) => {
+    if (save && draft && discard && setTransitioning && reload) vaultDraftSavers.set(draftSaverId.current, { panelId, path, save, draft, discard, reload, setTransitioning });
     else if (vaultDraftSavers.get(draftSaverId.current)?.path === path) vaultDraftSavers.delete(draftSaverId.current);
-  }, []);
+  }, [panelId]);
   const copyDraftsAndReload = async (path: string) => {
     const editors = [...vaultDraftSavers.values()].filter((editor) => editor.path === path);
     for (const editor of editors) editor.setTransitioning(true);
@@ -737,7 +746,7 @@ export function VaultPanel() {
         notify("Could not copy the drafts; they are still in the editor.");
         return;
       }
-      for (const editor of editors) editor.discard();
+      for (const editor of editors) editor.reload();
       notify(`${drafts.length} draft${drafts.length === 1 ? "" : "s"} copied; fetching the current file for ${path}.`);
     }
     vaultRead(path);

@@ -335,7 +335,10 @@ export class TauriCanvasClient {
   }
 
   vaultRead(dir: string, path: string) {
-    void invoke("vault_read", { dir, path }).catch(console.error);
+    void invoke("vault_read", { dir, path }).catch((error) => {
+      this.handlers.onControl({ type: "vault_read_failed", dir, path });
+      this.reportFailure("vault_read", error);
+    });
   }
 
   vaultPeek(dir: string, path: string) {
