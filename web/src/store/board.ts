@@ -24,6 +24,7 @@ export type LiveAgent = {
   /** Path of the agent's git worktree on disk (`.canvas-worktrees/<id>`). */
   worktree?: string;
   status: AgentStatus | "exited";
+  paused?: boolean;
   workspace_id?: string | null;
   /** Canvas board this agent lives on (Deska "Spaces"). */
   board_id?: string | null;
@@ -1203,7 +1204,8 @@ export const useBoard = create<BoardState>((set, get) => ({
                   ...agents,
                   [msg.agent_id]: {
                     ...agents[msg.agent_id],
-                    status: msg.status as LiveAgent["status"],
+                    status: msg.status === "paused" ? agents[msg.agent_id].status : msg.status as LiveAgent["status"],
+                    paused: msg.status === "paused" ? true : msg.status === "exited" ? false : agents[msg.agent_id].paused,
                   },
                 },
               });
@@ -1382,6 +1384,7 @@ export const useBoard = create<BoardState>((set, get) => ({
                   command: a.command,
                   permission: a.permission ?? "supervised",
                   status: a.status as LiveAgent["status"],
+                  paused: a.paused ?? a.status === "paused",
                   workspace_id: a.workspace_id ?? null,
                   board_id: a.board_id ?? "main",
                   account_label: a.account_label ?? null,
@@ -1612,6 +1615,12 @@ export const useBoard = create<BoardState>((set, get) => ({
             console.error("[canvasd]", msg.message);
             break;
           case "agent_control_result": {
+            if (msg.agent_id && (msg.action === "paused" || msg.action === "resumed")) {
+              const current = get().agents[msg.agent_id];
+              if (current && msg.affected > 0) {
+                set({ agents: { ...get().agents, [msg.agent_id]: { ...current, paused: msg.action === "paused" } } });
+              }
+            }
             if (msg.affected === 0) {
               get().notify(`no running agents were ${msg.action}`);
             } else if (msg.agent_id) {
@@ -3260,18 +3269,18 @@ export const useBoard = create<BoardState>((set, get) => ({
         const action = individualPauseResume[1];
         if (action === "pause") get().pauseAgent(hit.agent.id);
         else get().continueAgent(hit.agent.id);
-        reply(`${action} request sent to ${hit.label}; watch daemon notifications for the result (unsupported on Windows)`);
+        reply(`${action} request sent to ${hit.label}; watch daemon notifications for the result`);
       }
       return;
     }
     if (/^pause(?:\s+all)?$/.test(low)) {
       get().pauseAll(get().activeBoard);
-      reply("pause request sent to live agents on this board; watch daemon notifications for the result (unsupported on Windows)");
+      reply("pause request sent to live agents on this board; watch daemon notifications for the result");
       return;
     }
     if (/^resume(?:\s+all)?$/.test(low)) {
       get().resumeAll(get().activeBoard);
-      reply("resume request sent to live agents on this board; watch daemon notifications for the result (unsupported on Windows)");
+      reply("resume request sent to live agents on this board; watch daemon notifications for the result");
       return;
     }
     const pm = low.match(/^(?:apply|use|load) preset\s+(.+)$/);

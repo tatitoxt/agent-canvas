@@ -3761,11 +3761,16 @@ async fn main() -> Result<()> {
                                 }
                             }
                         }
-                        let _ = store.agent_status(&id, status);
+                        // A suspended process is only paused for this daemon
+                        // lifetime. If the app exits, the process cannot be
+                        // restored, so persist an ordinary idle status.
+                        let persisted_status = if status == "paused" { "idle" } else { status };
+                        let _ = store.agent_status(&id, persisted_status);
                         let s = match status {
                             "working" => AgentStatus::Working,
                             "waiting" => AgentStatus::Waiting,
                             "blocked" => AgentStatus::Blocked,
+                            "paused" => AgentStatus::Paused,
                             "done" => AgentStatus::Done,
                             "exited" => AgentStatus::Exited,
                             _ => AgentStatus::Idle,

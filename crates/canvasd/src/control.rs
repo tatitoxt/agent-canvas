@@ -391,6 +391,7 @@ pub fn snapshot_message(
                     })
                     .unwrap_or_default();
                 protocol::SnapshotAgent {
+                    paused: live.get(&id).copied() == Some("paused"),
                     status: live
                         .get(&id)
                         .copied()

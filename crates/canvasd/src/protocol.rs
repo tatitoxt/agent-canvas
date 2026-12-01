@@ -912,6 +912,9 @@ pub struct SnapshotAgent {
     pub command: String,
     pub worktree: String,
     pub status: String,
+    /// True when the PTY process has been suspended by the operator.
+    #[serde(default)]
+    pub paused: bool,
     pub permission: String,
     pub workspace_id: Option<String>,
     pub board_id: Option<String>,
@@ -936,6 +939,7 @@ pub enum AgentStatus {
     Working,
     Waiting,
     Blocked,
+    Paused,
     Done,
     Exited,
 }

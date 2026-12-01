@@ -14,6 +14,7 @@ export type SnapshotAgent = {
   command: string;
   worktree: string;
   status: string;
+  paused?: boolean;
   permission?: string;
   workspace_id?: string | null;
   board_id?: string | null;

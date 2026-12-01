@@ -32,6 +32,9 @@ export const TerminalPanel = memo(function TerminalPanel({ agentId, name, index 
   const [confirmingKill, setConfirmingKill] = useState(false);
   const kill = useBoard((s) => s.kill);
   const resumeAgent = useBoard((s) => s.resumeAgent);
+  const pauseAgent = useBoard((s) => s.pauseAgent);
+  const continueAgent = useBoard((s) => s.continueAgent);
+  const processSuspendSupported = useBoard((s) => s.processSuspendSupported);
   const freshAgentSession = useBoard((s) => s.freshAgentSession);
   const [pos, setPos] = useState(DEFAULT_POS);
   const dragRef = useRef<{ dx: number; dy: number; cleanup?: () => void } | null>(null);
@@ -89,7 +92,7 @@ export const TerminalPanel = memo(function TerminalPanel({ agentId, name, index 
     .filter((id) => (agentsMap[id].board_id ?? "main") === activeBoard)
     .indexOf(agentId) + 1;
   const title = terminalTitle(name, termNo);
-  const status = (agent?.status === "exited" ? "done" : agent?.status ?? "idle") as AgentStatus;
+  const status = (agent?.status === "exited" ? "done" : agent?.paused ? "paused" : agent?.status ?? "idle") as AgentStatus;
   const cli = (agent?.command ?? "bash").split(/\s+/)[0].toLowerCase();
   const meta = cliMeta(cli);
   const statusColor = STATUS_COLOR[status];
@@ -494,6 +497,17 @@ export const TerminalPanel = memo(function TerminalPanel({ agentId, name, index 
                 onClick={() => resumeAgent(agentId)}
               >
                 continue
+              </button>
+            )
+          )}
+          {confirmingKill ? null : (
+            agent && agent.status !== "exited" && processSuspendSupported && (
+              <button
+                className="text-[10px] text-[var(--cv-ink-dim)] hover:text-[var(--cv-ink)]"
+                title={agent.paused ? "Resume this agent" : "Pause this agent"}
+                onClick={() => agent.paused ? continueAgent(agentId) : pauseAgent(agentId)}
+              >
+                {agent.paused ? "resume" : "pause"}
               </button>
             )
           )}

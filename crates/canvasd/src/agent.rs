@@ -40,12 +40,17 @@ pub struct Agent {
     /// the reader thread via Arc so output updates land on the live agent.
     pub last_output_at: Arc<Mutex<std::time::Instant>>,
     pub tail: Arc<Mutex<Vec<u8>>>,
+    /// Whether this process was successfully suspended by the operator.
+    suspended: std::sync::atomic::AtomicBool,
 }
 
 impl Agent {
     /// Derive a coarse status from PTY activity — CLI-agnostic. Where a CLI
     /// exposes real hooks later, they override this.
     pub fn derived_status(&self) -> &'static str {
+        if self.suspended.load(std::sync::atomic::Ordering::Relaxed) {
+            return "paused";
+        }
         if !self.is_alive() {
             return "exited";
         }
@@ -162,12 +167,25 @@ impl Agent {
 
     #[cfg(unix)]
     pub fn suspend(&self) -> bool {
-        self.signal(libc::SIGSTOP)
+        let changed = !self.suspended.load(std::sync::atomic::Ordering::Relaxed);
+        if changed && self.signal(libc::SIGSTOP) {
+            self.suspended
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            true
+        } else {
+            false
+        }
     }
 
     #[cfg(unix)]
     pub fn resume(&self) -> bool {
-        self.signal(libc::SIGCONT)
+        if self.suspended.load(std::sync::atomic::Ordering::Relaxed) && self.signal(libc::SIGCONT) {
+            self.suspended
+                .store(false, std::sync::atomic::Ordering::Relaxed);
+            true
+        } else {
+            false
+        }
     }
 
     /// Windows v1 has no agent pause/resume: SIGSTOP/SIGCONT do not exist
@@ -684,6 +702,7 @@ impl AgentManager {
             process_group_leader,
             last_output_at,
             tail,
+            suspended: std::sync::atomic::AtomicBool::new(false),
         };
         self.agents.lock().unwrap().insert(agent_id.clone(), agent);
         info!(agent_id, name, command, "agent spawned");

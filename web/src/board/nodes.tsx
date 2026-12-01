@@ -19,6 +19,7 @@ export const STATUS_COLOR: Record<AgentStatus, string> = {
   working: "var(--cv-working)",
   waiting: "var(--cv-waiting)",
   blocked: "var(--cv-blocked)",
+  paused: "var(--cv-idle)",
   done: "var(--cv-done)",
   idle: "var(--cv-idle)",
 };
@@ -27,6 +28,7 @@ export const STATUS_LABEL: Record<AgentStatus, string> = {
   working: "running",
   waiting: "waiting",
   blocked: "blocked",
+  paused: "paused",
   done: "done",
   idle: "idle",
 };
@@ -234,7 +236,7 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
   // CLI identity is carried only by the small icon and tinted badge. State
   // also lives in the bars glyph + label inside the header.
   const wired = data.delegating;
-  const live = data.status === "working" || data.status === "waiting" || data.status === "blocked";
+  const live = data.status === "working" || data.status === "waiting" || data.status === "blocked" || data.status === "paused";
   const border = live
     ? `1.5px solid color-mix(in srgb, ${statusColor} ${data.status === "working" ? 85 : 95}%, transparent)`
     : `1px solid color-mix(in srgb, ${statusColor} 35%, transparent)`;
@@ -951,7 +953,7 @@ export const OrchestratorNode = memo(function OrchestratorNode({
                 <button
                   key={aid}
                   className="nodrag"
-                  title={`${a.name} · ${meta?.label ?? cli} · ${a.status} — click to focus`}
+                  title={`${a.name} · ${meta?.label ?? cli} · ${a.paused ? "paused" : a.status} — click to focus`}
                   onClick={() => useBoard.getState().requestFocus(aid)}
                   style={{
                     display: "flex",

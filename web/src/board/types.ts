@@ -1,4 +1,4 @@
-export type AgentStatus = "working" | "waiting" | "blocked" | "done" | "idle";
+export type AgentStatus = "working" | "waiting" | "blocked" | "paused" | "done" | "idle";
 
 export type AgentNodeData = {
   kind: "agent";

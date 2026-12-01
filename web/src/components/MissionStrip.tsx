@@ -12,6 +12,7 @@ const ITEMS: { key: AgentStatus; label: string; color: string }[] = [
   { key: "working", label: "working", color: "var(--cv-working)" },
   { key: "waiting", label: "needs you", color: "var(--cv-waiting)" },
   { key: "blocked", label: "blocked", color: "var(--cv-blocked)" },
+  { key: "paused", label: "paused", color: "var(--cv-idle)" },
   { key: "done", label: "done", color: "var(--cv-done)" },
 ];
 
@@ -33,12 +34,13 @@ export function MissionStrip({ counts, open, onToggle }: Props) {
         (st === "blocked"
           ? !!attention[a.id]
           : !attention[a.id] &&
-            (st === "done" ? a.status === "exited" : a.status === st)),
+            (st === "done" ? a.status === "exited" : st === "paused" ? a.paused : a.status === st)),
     );
 
   const rows: { label: string; color: string; list: (typeof agents)[string][] }[] = [
     { label: "Needs you", color: "var(--cv-waiting)", list: grouped("waiting") },
     { label: "Blocked", color: "var(--cv-blocked)", list: grouped("blocked") },
+    { label: "Paused", color: "var(--cv-idle)", list: grouped("paused") },
     { label: "Working", color: "var(--cv-working)", list: grouped("working") },
     { label: "Resting", color: "var(--cv-done)", list: grouped("done") },
   ];
@@ -116,7 +118,7 @@ export function MissionStrip({ counts, open, onToggle }: Props) {
                         alignItems: "baseline",
                       }}
                     >
-                      <span style={{ fontWeight: 600, flexShrink: 0 }}>{a.name}</span>
+                      <span style={{ fontWeight: 600, flexShrink: 0 }}>{a.name}{a.paused ? " · paused" : ""}</span>
                       <span
                         style={{
                           color: "var(--cv-ink-dim)",

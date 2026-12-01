@@ -31,6 +31,10 @@ export function ContextMenu({
     (s) => s.agents[nodeId]?.name ?? s.workspaces[nodeId]?.name ?? "",
   );
   const kill = useBoard((s) => s.kill);
+  const pauseAgent = useBoard((s) => s.pauseAgent);
+  const continueAgent = useBoard((s) => s.continueAgent);
+  const processSuspendSupported = useBoard((s) => s.processSuspendSupported);
+  const paused = useBoard((s) => Boolean(s.agents[nodeId]?.paused));
   const gitPush = useBoard((s) => s.gitPush);
   const current = useBoard(
     (s) => s.agents[nodeId]?.board_id ?? s.workspaces[nodeId]?.board_id ?? "main",
@@ -172,6 +176,20 @@ export function ContextMenu({
           </div>
         )}
       </div>
+      {isAgent && (
+        <button
+          style={{ ...item, color: processSuspendSupported ? "var(--cv-ink-dim)" : "var(--cv-ink-faint)", opacity: processSuspendSupported ? 1 : 0.55 }}
+          title={processSuspendSupported ? (paused ? "Resume this agent" : "Pause this agent") : "Pause and resume are not supported on this platform"}
+          disabled={!processSuspendSupported}
+          onClick={() => {
+            if (paused) continueAgent(nodeId);
+            else pauseAgent(nodeId);
+            onClose();
+          }}
+        >
+          {paused ? "▶ resume agent" : "Ⅱ pause agent"}
+        </button>
+      )}
       {isAgent && (
         <button
           style={{ ...item, color: "var(--cv-ink-dim)" }}

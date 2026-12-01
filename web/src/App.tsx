@@ -658,6 +658,8 @@ function Board() {
           paths: a.paths,
           status: a.status === "exited"
             ? ("done" as const)
+            : a.paused
+              ? ("paused" as const)
             : attention[a.id]
               ? ("blocked" as const)
               : a.status,
