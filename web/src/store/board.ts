@@ -3301,7 +3301,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       const rawCommand = sm[3];
       const cli = resolveAgentCommand(rawCommand);
       if (!cli) {
-        reply(`unsupported CLI ${rawCommand} — supported: ${describeAgentCommands()}`);
+        reply(`unsupported CLI \"${rawCommand}\" — supported: ${describeAgentCommands()}`);
         return;
       }
       if (!daemonOnline()) return;
@@ -3469,7 +3469,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       const rawCommand = parm[2];
       const cmd = resolveAgentCommand(rawCommand);
       if (!cmd) {
-        reply(`unsupported CLI \"${rawCommand}\" — supported: ${describeAgentCommands()}`);
+        reply(`unsupported CLI ${rawCommand} — supported: ${describeAgentCommands()}`);
         return;
       }
       const requested = parseInt(parm[1], 10);
