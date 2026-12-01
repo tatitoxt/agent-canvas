@@ -1430,6 +1430,10 @@ export const useBoard = create<BoardState>((set, get) => ({
               const actual = (msg.command ?? "").split(/\s+/)[0];
               get().notify(`fallback: ${msg.fallback_from} failed at launch — spawned as ${actual}`);
             }
+            // Free any Dex spawn-name reservation once the daemon confirms
+            // the terminal exists. The TTL remains the fallback for launches
+            // rejected before a `spawned` event arrives.
+            clearPendingAgentName(msg.name);
             set({
               agents: {
                 ...agents,
@@ -3911,8 +3915,17 @@ export const useBoard = create<BoardState>((set, get) => ({
       }
       const count = Math.min(n, 8);
       let sent = 0;
+      const existingNames = new Set(
+        Object.values(get().agents)
+          .filter((agent) => (agent.board_id ?? "main") === get().activeBoard)
+          .map((agent) => agent.name.toLowerCase()),
+      );
       for (let i = 0; i < count; i++) {
-        if (get().spawn(n > 1 ? `${cli}-${i + 1}` : cli, cli)) sent++;
+        const baseName = n > 1 ? `${cli}-${i + 1}` : cli;
+        const name = reserveAgentName(baseName, existingNames);
+        existingNames.add(name.toLowerCase());
+        if (get().spawn(name, cli)) sent++;
+        else clearPendingAgentName(name);
       }
       if (!sent) reply("daemon connection is offline — no agents spawned; reconnect and try again");
       else reply(`spawn requests sent for ${sent === count ? count : `${sent}/${count}`} × ${cli}; waiting for daemon confirmation`);
@@ -4176,15 +4189,23 @@ export const useBoard = create<BoardState>((set, get) => ({
       const n = Math.min(requested, DEX_MAX_PARALLEL_AGENTS);
       const task = parm[3];
       let sent = 0;
+      const existingNames = new Set(
+        Object.values(get().agents)
+          .filter((agent) => (agent.board_id ?? "main") === get().activeBoard)
+          .map((agent) => agent.name.toLowerCase()),
+      );
       for (let i = 0; i < n; i++) {
+        const name = reserveAgentName(`${cmd}-p${i + 1}`, existingNames);
+        existingNames.add(name.toLowerCase());
         if (get().spawn(
-          `${cmd}-p${i + 1}`,
+          name,
           cmd,
           undefined,
           undefined,
           undefined,
           `You are worker ${i + 1} of ${n} on a parallel task — each worker has its own worktree, work independently.\n\n${task}`,
         )) sent++;
+        else clearPendingAgentName(name);
       }
       if (!sent) reply("daemon connection is offline — no parallel workers spawned; reconnect and try again");
       else {
@@ -4508,7 +4529,14 @@ export const useBoard = create<BoardState>((set, get) => ({
         return;
       }
       if (!daemonOnline()) return;
-      if (!get().spawn(cli, cli, undefined, undefined, undefined, st[2])) {
+      const existingNames = new Set(
+        Object.values(get().agents)
+          .filter((agent) => (agent.board_id ?? "main") === get().activeBoard)
+          .map((agent) => agent.name.toLowerCase()),
+      );
+      const name = reserveAgentName(cli, existingNames);
+      if (!get().spawn(name, cli, undefined, undefined, undefined, st[2])) {
+        clearPendingAgentName(name);
         reply("agent spawn was not sent — daemon connection is unavailable");
         return;
       }
