@@ -1247,6 +1247,12 @@ fn should_notify_pty_input_rejection(
     if notices.get(agent_id).copied() == Some(message) {
         return false;
     }
+    // A client can send arbitrary agent IDs. Keep this per-connection
+    // suppression cache bounded even when those IDs are never real agents.
+    const MAX_REJECTION_NOTICES: usize = 256;
+    if notices.len() >= MAX_REJECTION_NOTICES && !notices.contains_key(agent_id) {
+        return true;
+    }
     notices.insert(agent_id.to_string(), message);
     true
 }

@@ -1531,12 +1531,32 @@ fn quarantine_database(db_path: &Path) -> Result<PathBuf> {
             .ok_or_else(|| anyhow::anyhow!("could not find a unique quarantine filename"))?;
     };
     std::fs::rename(db_path, &quarantine)?;
+    let mut moved_sidecars: Vec<(PathBuf, PathBuf)> = Vec::new();
     for (source, target) in sidecars {
         if source.exists() {
             if let Err(error) = std::fs::rename(&source, &target) {
-                let _ = std::fs::rename(&quarantine, db_path);
-                return Err(error.into());
+                // Roll back every earlier move as a unit. Leaving a WAL in
+                // quarantine beside a restored database can hide committed
+                // pages from SQLite on the next open.
+                let mut rollback_errors = Vec::new();
+                for (moved_source, moved_target) in moved_sidecars.into_iter().rev() {
+                    if let Err(rollback) = std::fs::rename(&moved_target, &moved_source) {
+                        rollback_errors.push(format!("{}: {rollback}", moved_source.display()));
+                    }
+                }
+                if let Err(rollback) = std::fs::rename(&quarantine, db_path) {
+                    rollback_errors.push(format!("{}: {rollback}", db_path.display()));
+                }
+                if rollback_errors.is_empty() {
+                    return Err(error.into());
+                }
+                anyhow::bail!(
+                    "failed to quarantine {}: {error}; rollback also failed: {}",
+                    db_path.display(),
+                    rollback_errors.join("; ")
+                );
             }
+            moved_sidecars.push((source, target));
         }
     }
     Ok(quarantine)
