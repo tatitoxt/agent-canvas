@@ -380,6 +380,9 @@ function SourceEditor({ path, text, onDraft }: { path: string; text: string; onD
   const draftRef = useRef(text);
   const savedRef = useRef(text);
   const syncedRef = useRef({ path, text });
+  const savingRef = useRef(false);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [suggest, setSuggest] = useState<{ query: string; start: number } | null>(null);
   const [sel, setSel] = useState(0);
   const taRef = useRef<HTMLTextAreaElement>(null);
@@ -407,6 +410,30 @@ function SourceEditor({ path, text, onDraft }: { path: string; text: string; onD
   }, [path, text]);
   const dirty = draft !== saved;
 
+  const saveDraft = async () => {
+    if (savingRef.current) return;
+    const savedPath = path;
+    const snapshot = draftRef.current;
+    savingRef.current = true;
+    setSaving(true);
+    setSaveError(null);
+    try {
+      const confirmed = await vaultWrite(savedPath, snapshot);
+      if (!confirmed) {
+        setSaveError("Write was not confirmed; your draft is still here.");
+        return;
+      }
+      if (syncedRef.current.path === savedPath) {
+        savedRef.current = snapshot;
+        setSaved(snapshot);
+      }
+      notify(`saved → ${savedPath}`);
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
+    }
+  };
+
   const notes = useMemo(() => entries.filter((e) => e.endsWith(".md")).map((e) => e.replace(/\.md$/, "")), [entries]);
   const matches = suggest
     ? notes.filter((n) => n.toLowerCase().includes(suggest.query.toLowerCase())).slice(0, 8)
@@ -416,6 +443,7 @@ function SourceEditor({ path, text, onDraft }: { path: string; text: string; onD
     const v = e.target.value;
     draftRef.current = v;
     setDraft(v);
+    setSaveError(null);
     onDraft?.(v);
     const pos = e.target.selectionStart;
     const m = v.slice(0, pos).match(/\[\[[^\]\n]*$/);
@@ -451,10 +479,7 @@ function SourceEditor({ path, text, onDraft }: { path: string; text: string; onD
           }
           if ((e.metaKey || e.ctrlKey) && e.key === "s") {
             e.preventDefault();
-            vaultWrite(path, draft);
-            savedRef.current = draft;
-            setSaved(draft);
-            notify(`saved → ${path}`);
+            void saveDraft();
           }
         }}
         spellCheck={false}
@@ -497,8 +522,8 @@ function SourceEditor({ path, text, onDraft }: { path: string; text: string; onD
       )}
       <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 6 }}>
         <button
-          onClick={() => { vaultWrite(path, draft); savedRef.current = draft; setSaved(draft); notify(`saved → ${path}`); }}
-          disabled={!dirty}
+          onClick={() => { void saveDraft(); }}
+          disabled={!dirty || saving}
           style={{
             padding: "3px 12px", borderRadius: 10, fontSize: "var(--cv-text-xxs)", cursor: dirty ? "pointer" : "default",
             border: "1px solid var(--cv-glass-edge)",
@@ -506,9 +531,10 @@ function SourceEditor({ path, text, onDraft }: { path: string; text: string; onD
             color: dirty ? "var(--cv-amber)" : "var(--cv-ink-faint)",
           }}
         >
-          {dirty ? "save to vault ⌘S" : "saved"}
+          {saving ? "saving…" : dirty ? "save to vault ⌘S" : "saved"}
         </button>
-        {dirty && <span style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)" }}>unsaved changes</span>}
+        {saveError && <span role="alert" style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-blocked)" }}>{saveError}</span>}
+        {!saveError && dirty && <span style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)" }}>unsaved changes</span>}
       </div>
     </div>
   );
@@ -694,7 +720,7 @@ export function VaultPanel() {
     setPendingAnchor(null);
   }, [vaultFile?.path, pendingAnchor, headings]);
 
-  const openDaily = () => {
+  const openDaily = async () => {
     if (!vaultDir) { notify("open a vault first"); return; }
     const d = new Date();
     const stamp = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
@@ -702,16 +728,16 @@ export function VaultPanel() {
     if (vaultEntries.includes(path)) {
       vaultRead(path);
     } else {
-      vaultWrite(path, `# ${stamp}\n\n`);
+      if (!await vaultWrite(path, `# ${stamp}\n\n`)) return;
       setTimeout(() => vaultList(vaultDir), 150);
       notify(`daily note → ${path}`);
     }
   };
 
-  const createNote = () => {
+  const createNote = async () => {
     const name = newName.trim().replace(/\.md$/i, "").replace(/[\\:*?"<>|]/g, "-");
     if (!name || !vaultDir) return;
-    vaultWrite(`${name}.md`, `# ${name.split("/").pop()}\n`);
+    if (!await vaultWrite(`${name}.md`, `# ${name.split("/").pop()}\n`)) return;
     setTimeout(() => vaultList(vaultDir), 150);
     setNewNote(false); setNewName("");
     notify(`created ${name}.md`);
@@ -1333,7 +1359,7 @@ export function VaultPanel() {
               onToggleTask={(ln, done) => {
                 const ls = vaultFile.text.split("\n");
                 ls[ln] = ls[ln].replace(/- \[[ xX]\]/, done ? "- [x]" : "- [ ]");
-                vaultWrite(vaultFile.path, ls.join("\n"));
+                void vaultWrite(vaultFile.path, ls.join("\n"));
               }}
             />
           )}

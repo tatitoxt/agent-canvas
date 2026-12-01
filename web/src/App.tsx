@@ -1005,10 +1005,9 @@ function Board() {
       let path = `${safe}.md`;
       const existing = new Set(useBoard.getState().vaultEntries.map((e) => e.toLowerCase()));
       for (let n = 2; existing.has(path.toLowerCase()); n++) path = `${safe}-${n}.md`;
-      useBoard.getState().vaultWrite(path, body);
-      // vaultWrite is fire-and-forget — give the daemon a beat before the
-      // card pins and reads the note back.
-      setTimeout(() => useBoard.getState().mdNodeAdd(path, undefined, { x: pt.x + fi * 28, y: pt.y + fi * 28 }), 400);
+      void useBoard.getState().vaultWrite(path, body).then((confirmed) => {
+        if (confirmed) useBoard.getState().mdNodeAdd(path, undefined, { x: pt.x + fi * 28, y: pt.y + fi * 28 });
+      }).catch(() => {});
     }
   }, [screenToFlowPosition]);
 

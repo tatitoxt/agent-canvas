@@ -158,6 +158,54 @@ describe("CanvasClient vault attachment protocol compatibility", () => {
   });
 });
 
+describe("CanvasClient vault markdown write acknowledgements", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  function createClient() {
+    const client = new CanvasClient("test-token", { onControl: () => {}, onPty: () => {} });
+    const socket = MockWebSocket.instance;
+    socket.readyState = MockWebSocket.OPEN;
+    return { client, socket };
+  }
+
+  it("reports legacy daemon writes as unconfirmed", async () => {
+    vi.stubGlobal("WebSocket", MockWebSocket);
+    const { client, socket } = createClient();
+    socket.onmessage?.({ data: JSON.stringify({ type: "snapshot", features: [] }) } as MessageEvent);
+
+    await expect(client.vaultWrite("/vault", "note.md", "draft")).resolves.toBe(false);
+    expect(JSON.parse(socket.send.mock.calls[0][0] as string)).toEqual({
+      cmd: "vault_write", dir: "/vault", path: "note.md", text: "draft",
+    });
+  });
+
+  it("resolves only after the matching daemon write acknowledgement", async () => {
+    vi.stubGlobal("WebSocket", MockWebSocket);
+    const { client, socket } = createClient();
+    socket.onmessage?.({ data: JSON.stringify({ type: "snapshot", features: ["vault_write_ack"] }) } as MessageEvent);
+
+    const saved = client.vaultWrite("/vault", "note.md", "draft");
+    const request = JSON.parse(socket.send.mock.calls[0][0] as string) as { request_id: string };
+    expect(request.request_id).toBeTruthy();
+    socket.onmessage?.({ data: JSON.stringify({ type: "vault_write_result", request_id: request.request_id, success: true, error: null }) } as MessageEvent);
+    await expect(saved).resolves.toBe(true);
+  });
+
+  it("rejects a write acknowledgement carrying the disk error", async () => {
+    vi.stubGlobal("WebSocket", MockWebSocket);
+    const { client, socket } = createClient();
+    socket.onmessage?.({ data: JSON.stringify({ type: "snapshot", features: ["vault_write_ack"] }) } as MessageEvent);
+
+    const saved = client.vaultWrite("/vault", "note.md", "draft");
+    const request = JSON.parse(socket.send.mock.calls[0][0] as string) as { request_id: string };
+    socket.onmessage?.({ data: JSON.stringify({ type: "vault_write_result", request_id: request.request_id, success: false, error: "permission denied" }) } as MessageEvent);
+    await expect(saved).rejects.toThrow("permission denied");
+  });
+});
+
 describe("CanvasClient project memory acknowledgements", () => {
   afterEach(() => {
     vi.unstubAllGlobals();

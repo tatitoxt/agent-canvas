@@ -312,6 +312,27 @@ fn gated_write(state: &Arc<AppState>, agent_id: &str, bytes: &[u8]) -> bool {
     state.agents.write(agent_id, bytes).is_ok()
 }
 
+/// Enqueue an approved payload without opening a gap in the approval gate.
+/// The PTY write only enqueues on an unbounded channel, so holding this lock
+/// does not wait for the child process or its writer thread.
+fn write_approved_input(
+    pending_inputs: &std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>,
+    agent_id: &str,
+    enqueue: impl FnOnce(&[u8]) -> Result<(), String>,
+) -> Result<(), Option<String>> {
+    let mut pending = pending_inputs.lock().unwrap();
+    match pending.remove(agent_id) {
+        Some(bytes) => match enqueue(&bytes) {
+            Ok(()) => Ok(()),
+            Err(message) => {
+                pending.insert(agent_id.to_string(), bytes);
+                Err(Some(message))
+            }
+        },
+        None => Err(None),
+    }
+}
+
 /// Wire event: control (JSON) or raw PTY output (binary).
 #[derive(Debug, Clone)]
 #[allow(clippy::large_enum_variant)]
@@ -1258,6 +1279,54 @@ mod pty_rejection_notice_tests {
     }
 }
 
+#[cfg(test)]
+mod approval_gate_tests {
+    use super::write_approved_input;
+    use std::collections::HashMap;
+    use std::sync::{mpsc, Arc, Mutex};
+
+    #[test]
+    fn approval_gate_stays_locked_until_the_payload_is_enqueued() {
+        let pending = Arc::new(Mutex::new(HashMap::from([(
+            "agent-1".to_string(),
+            b"approved command".to_vec(),
+        )])));
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let worker_pending = pending.clone();
+        let worker = std::thread::spawn(move || {
+            write_approved_input(&worker_pending, "agent-1", |bytes| {
+                assert_eq!(bytes, b"approved command");
+                entered_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+                Ok(())
+            })
+        });
+
+        entered_rx.recv().unwrap();
+        assert!(pending.try_lock().is_err(), "approval gap must stay closed");
+        release_tx.send(()).unwrap();
+        assert_eq!(worker.join().unwrap(), Ok(()));
+        assert!(pending.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn failed_approved_enqueue_restores_the_pending_payload() {
+        let pending = Mutex::new(HashMap::from([(
+            "agent-1".to_string(),
+            b"approved command".to_vec(),
+        )]));
+
+        let result = write_approved_input(&pending, "agent-1", |_| Err("pty gone".into()));
+
+        assert_eq!(result, Err(Some("pty gone".into())));
+        assert_eq!(
+            pending.lock().unwrap().get("agent-1"),
+            Some(&b"approved command".to_vec())
+        );
+    }
+}
+
 /// Send the policy close and keep the socket alive long enough to finish the
 /// WebSocket close handshake. Dropping it immediately after the close frame
 /// can race a client that has just sent a burst, turning the code into a bare
@@ -1744,32 +1813,26 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
             }
         }
         ClientMsg::ApproveInput { agent_id } => {
-            let payload = state.pending_inputs.lock().unwrap().remove(&agent_id);
-            match payload {
-                Some(bytes) => {
-                    if let Err(e) = state.agents.write(&agent_id, &bytes) {
-                        state
-                            .pending_inputs
-                            .lock()
-                            .unwrap()
-                            .insert(agent_id.clone(), bytes);
-                        send_control(ServerMsg::ApprovalFailed {
-                            agent_id,
-                            pending: true,
-                            message: e.to_string(),
-                        });
-                    } else {
-                        send_control(ServerMsg::ApprovalResolved {
-                            agent_id,
-                            approved: true,
-                        });
-                    }
-                }
-                None => send_control(ServerMsg::ApprovalFailed {
+            let result = write_approved_input(&state.pending_inputs, &agent_id, |bytes| {
+                state
+                    .agents
+                    .write(&agent_id, bytes)
+                    .map_err(|error| error.to_string())
+            });
+            match result {
+                Ok(()) => send_control(ServerMsg::ApprovalResolved {
                     agent_id,
-                    pending: false,
-                    message: "approval expired or already resolved".to_string(),
+                    approved: true,
                 }),
+                Err(message) => {
+                    let pending = message.is_some();
+                    send_control(ServerMsg::ApprovalFailed {
+                        agent_id,
+                        pending,
+                        message: message
+                            .unwrap_or_else(|| "approval expired or already resolved".to_string()),
+                    });
+                }
             }
         }
         ClientMsg::DenyInput { agent_id } => {
@@ -2564,32 +2627,50 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                 }
             }
         }
-        ClientMsg::VaultWrite { dir, path, text } => {
-            let file = vault_sandbox_resolve(state, &dir, &path);
-            if !path.ends_with(".md") {
-                send_control(ServerMsg::Error {
-                    agent_id: None,
-                    message: format!("vault write refused: {path}"),
-                });
-            } else if let Err(e) = file {
-                send_control(ServerMsg::Error {
-                    agent_id: None,
-                    message: e,
-                });
-            } else {
-                let file = file.unwrap();
-                let result = (|| {
-                    if let Some(parent) = file.parent() {
-                        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        ClientMsg::VaultWrite {
+            dir,
+            path,
+            text,
+            request_id,
+        } => {
+            let result = (|| -> Result<(), String> {
+                if !path.ends_with(".md") {
+                    return Err(format!("vault write refused: {path}"));
+                }
+                let file = vault_sandbox_resolve(state, &dir, &path)?;
+                if let Some(parent) = file.parent() {
+                    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                }
+                std::fs::write(&file, &text).map_err(|e| e.to_string())
+            })();
+
+            match result {
+                Ok(()) => {
+                    send_control(ServerMsg::VaultFile {
+                        path: path.clone(),
+                        text,
+                    });
+                    if let Some(request_id) = request_id {
+                        send_control(ServerMsg::VaultWriteResult {
+                            request_id,
+                            success: true,
+                            error: None,
+                        });
                     }
-                    std::fs::write(&file, &text).map_err(|e| e.to_string())
-                })();
-                match result {
-                    Ok(()) => send_control(ServerMsg::VaultFile { path, text }),
-                    Err(e) => send_control(ServerMsg::Error {
-                        agent_id: None,
-                        message: format!("vault write failed: {e}"),
-                    }),
+                }
+                Err(error) => {
+                    if let Some(request_id) = request_id {
+                        send_control(ServerMsg::VaultWriteResult {
+                            request_id,
+                            success: false,
+                            error: Some(error),
+                        });
+                    } else {
+                        send_control(ServerMsg::Error {
+                            agent_id: None,
+                            message: error,
+                        });
+                    }
                 }
             }
         }

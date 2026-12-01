@@ -100,6 +100,7 @@ export type ServerMsg =
   | { type: "memory_cards"; scope_id: string; cards: SnapshotMemoryCard[] }
   | { type: "memory_cards_write_result"; request_id: string; scope_id: string; success: boolean; error?: string | null }
   | { type: "memory_write_result"; request_id: string; node_id: string; success: boolean; error?: string | null }
+  | { type: "vault_write_result"; request_id: string; success: boolean; error?: string | null }
   | { type: "session_digest"; board_id: string; text: string }
   | { type: "note_upserted"; note: SnapshotNote }
   | { type: "note_deleted"; note_id: string }
@@ -213,9 +214,11 @@ export class CanvasClient {
   private offlineControlNoticeShown = false;
   private pendingPtyResizes = new Map<string, { cols: number; rows: number }>();
   private pendingVaultAssets = new Map<string, { resolve: (result: VaultAssetWriteResult) => void; reject: (error: Error) => void; timeout: number }>();
+  private pendingVaultWrites = new Map<string, { resolve: () => void; reject: (error: Error) => void; timeout: number }>();
   private pendingMemoryWrites = new Map<string, { nodeId: string; text: string; resolve: () => void; reject: (error: Error) => void; timeout: number }>();
   private pendingMemoryCardWrites = new Map<string, { resolve: () => void; reject: (error: Error) => void; timeout: number }>();
   private supportsVaultAssetAck = false;
+  private supportsVaultWriteAck = false;
   private supportsMemoryWriteAck = false;
   private supportsMemoryCards = false;
   private vaultAssetTokens = 7.5 * 1024 * 1024;
@@ -235,8 +238,18 @@ export class CanvasClient {
         const msg = JSON.parse(ev.data) as ServerMsg;
         if (msg.type === "snapshot") {
           this.supportsVaultAssetAck = msg.features?.includes("vault_asset_ack") ?? false;
+          this.supportsVaultWriteAck = msg.features?.includes("vault_write_ack") ?? false;
           this.supportsMemoryWriteAck = msg.features?.includes("memory_write_ack") ?? false;
           this.supportsMemoryCards = msg.features?.includes("memory_cards") ?? false;
+        }
+        if (msg.type === "vault_write_result") {
+          const pending = this.pendingVaultWrites.get(msg.request_id);
+          if (pending) {
+            clearTimeout(pending.timeout);
+            this.pendingVaultWrites.delete(msg.request_id);
+            if (msg.success) pending.resolve();
+            else pending.reject(new Error(msg.error || "Vault note could not be saved."));
+          }
         }
         if (msg.type === "vault_asset_saved" && msg.request_id) {
           const pending = this.pendingVaultAssets.get(msg.request_id);
@@ -295,6 +308,11 @@ export class CanvasClient {
       this.pendingPtyResizes.clear();
     };
     this.ws.onclose = () => {
+      for (const [id, pending] of this.pendingVaultWrites) {
+        clearTimeout(pending.timeout);
+        pending.reject(new Error("Connection closed before the vault write was confirmed."));
+        this.pendingVaultWrites.delete(id);
+      }
       for (const [id, pending] of this.pendingVaultAssets) {
         clearTimeout(pending.timeout);
         pending.reject(new Error("Connection closed before the attachment was confirmed."));
@@ -418,8 +436,28 @@ export class CanvasClient {
     return this.send({ cmd: "vault_append", dir, path, text });
   }
 
-  vaultWrite(dir: string, path: string, text: string) {
-    this.send({ cmd: "vault_write", dir, path, text });
+  vaultWrite(dir: string, path: string, text: string): Promise<boolean> {
+    if (!this.supportsVaultWriteAck) {
+      // Older daemons can accept the write, but cannot prove that it reached disk.
+      return Promise.resolve(this.send({ cmd: "vault_write", dir, path, text }) && false);
+    }
+    const requestId = globalThis.crypto?.randomUUID?.() ?? `vault-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    return new Promise((resolve, reject) => {
+      const timeout = window.setTimeout(() => {
+        this.pendingVaultWrites.delete(requestId);
+        reject(new Error("Timed out waiting for the vault to confirm this note."));
+      }, 15_000);
+      this.pendingVaultWrites.set(requestId, {
+        resolve: () => resolve(true),
+        reject,
+        timeout,
+      });
+      if (!this.send({ cmd: "vault_write", dir, path, text, request_id: requestId })) {
+        clearTimeout(timeout);
+        this.pendingVaultWrites.delete(requestId);
+        reject(new Error("Vault connection is offline; note was not sent."));
+      }
+    });
   }
 
   private async waitForVaultAssetBudget(frameBytes: number) {

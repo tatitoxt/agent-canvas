@@ -33,6 +33,7 @@ export const MdNode = memo(function MdNode({ id, data, selected }: NodeProps<Nod
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(text ?? "");
   const [conflict, setConflict] = useState(false);
+  const [saving, setSaving] = useState(false);
   const dirty = useRef(false);
   const editBase = useRef(text ?? "");
   const basename = data.path.split("/").pop() ?? data.path;
@@ -74,7 +75,14 @@ export const MdNode = memo(function MdNode({ id, data, selected }: NodeProps<Nod
               {conflict ? "CHANGED IN OBSIDIAN" : dirty.current ? "UNSAVED" : "EDITING"}
             </span>
             {conflict && <button className="nodrag" onClick={() => { setDraft(text ?? ""); editBase.current = text ?? ""; dirty.current = false; setConflict(false); }} style={toolButton}>Reload</button>}
-            <button className="nodrag" disabled={!dirty.current || conflict} onClick={() => { vaultWrite(data.path, draft); dirty.current = false; setConflict(false); setEditing(false); }} style={toolButton}>Save</button>
+            <button className="nodrag" disabled={!dirty.current || conflict || saving} onClick={() => {
+              if (saving) return;
+              setSaving(true);
+              void vaultWrite(data.path, draft).then((confirmed) => {
+                if (!confirmed) return;
+                dirty.current = false; setConflict(false); setEditing(false);
+              }).catch(() => {}).finally(() => setSaving(false));
+            }} style={toolButton}>{saving ? "Saving…" : "Save"}</button>
             <button className="nodrag" onClick={() => { setDraft(text ?? ""); editBase.current = text ?? ""; dirty.current = false; setConflict(false); setEditing(false); }} style={toolButton}>Cancel</button>
           </>
         ) : (
@@ -91,9 +99,10 @@ export const MdNode = memo(function MdNode({ id, data, selected }: NodeProps<Nod
           aria-label={`Edit ${basename}`}
           className="nodrag nowheel"
           value={draft}
+          readOnly={saving}
           spellCheck={false}
           onChange={(event) => { setDraft(event.target.value); dirty.current = true; }}
-          onKeyDown={(event) => { if ((event.metaKey || event.ctrlKey) && event.key === "s") { event.preventDefault(); if (!conflict) { vaultWrite(data.path, draft); dirty.current = false; setEditing(false); } } if (event.key === "Escape") { setDraft(text); editBase.current = text ?? ""; dirty.current = false; setEditing(false); setConflict(false); } }}
+          onKeyDown={(event) => { if ((event.metaKey || event.ctrlKey) && event.key === "s") { event.preventDefault(); if (!conflict && !saving) { setSaving(true); void vaultWrite(data.path, draft).then((confirmed) => { if (!confirmed) return; dirty.current = false; setEditing(false); }).catch(() => {}).finally(() => setSaving(false)); } } if (event.key === "Escape" && !saving) { setDraft(text); editBase.current = text ?? ""; dirty.current = false; setEditing(false); setConflict(false); } }}
           style={{ flex: 1, minHeight: 0, width: "100%", boxSizing: "border-box", resize: "none", border: 0, outline: 0, padding: "14px 16px", background: "var(--cv-bg)", color: "var(--cv-text-main)", font: "13px/1.65 var(--cv-font-mono, ui-monospace, monospace)" }}
         />
       ) : (

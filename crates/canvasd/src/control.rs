@@ -537,6 +537,7 @@ pub fn snapshot_message(
 fn snapshot_features() -> Vec<String> {
     let mut features = vec![
         "vault_asset_ack".to_string(),
+        "vault_write_ack".to_string(),
         "memory_write_ack".to_string(),
         "memory_cards".to_string(),
         "approval_ack".to_string(),

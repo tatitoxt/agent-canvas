@@ -1581,7 +1581,7 @@ fn vault_write(
     text: String,
 ) -> Result<(), String> {
     if !path.ends_with(".md") {
-        return Err("vault write refused".into());
+        return Err(format!("vault write refused: {path}"));
     }
     let file = vault_sandbox_resolve(&state.allowed_roots, &dir, &path)?;
     if let Some(parent) = file.parent() {

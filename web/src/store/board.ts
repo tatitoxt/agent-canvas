@@ -967,7 +967,7 @@ type BoardState = {
   vaultAsset: (path: string) => void;
   vaultSearch: (query: string) => void;
   vaultAppend: (path: string, text: string) => boolean;
-  vaultWrite: (path: string, text: string) => void;
+  vaultWrite: (path: string, text: string) => Promise<boolean>;
   vaultWriteAsset: (path: string, data: string, dir?: string) => Promise<{ path: string; confirmed: boolean }>;
   vaultDelete: (path: string) => void;
   vaultRename: (path: string, newPath: string) => void;
@@ -2268,7 +2268,23 @@ export const useBoard = create<BoardState>((set, get) => ({
   vaultPeek: (path) => client?.vaultPeek(get().vaultDir, path),
   vaultAsset: (path) => client?.vaultAsset(get().vaultDir, path),
   vaultAppend: (path, text) => client?.vaultAppend(get().vaultDir, path, text) ?? false,
-  vaultWrite: (path, text) => client?.vaultWrite(get().vaultDir, path, text),
+  vaultWrite: async (path, text) => {
+    if (!client) {
+      get().notify("Vault connection is offline; note was not sent.");
+      return false;
+    }
+    try {
+      const confirmed = await client.vaultWrite(get().vaultDir, path, text);
+      if (!confirmed) {
+        get().notify(`Vault write sent for ${path}, but this daemon could not confirm it reached disk.`);
+      }
+      return confirmed;
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      get().notify(`Vault save failed: ${detail}`);
+      return false;
+    }
+  },
   vaultWriteAsset: async (path, data, dir) => {
     const d = dir ?? get().vaultDir;
     if (!d) throw new Error("Open a vault before adding attachments.");

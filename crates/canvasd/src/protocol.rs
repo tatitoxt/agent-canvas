@@ -156,6 +156,8 @@ pub enum ClientMsg {
         dir: String,
         path: String,
         text: String,
+        #[serde(default)]
+        request_id: Option<String>,
     },
     /// Write a binary file into the vault (base64 body) — OS drag & drop
     /// of attachments (images, pdfs, anything). Root-scoped, no `..`,
@@ -696,6 +698,12 @@ pub enum ServerMsg {
     VaultFile {
         path: String,
         text: String,
+    },
+    /// Correlated result for a markdown vault write.
+    VaultWriteResult {
+        request_id: String,
+        success: bool,
+        error: Option<String>,
     },
     /// Vault file contents for an embed (VaultPeek answer) — cached client-side,
     /// never replaces the open note.

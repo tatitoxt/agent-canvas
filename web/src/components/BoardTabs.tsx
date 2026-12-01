@@ -182,8 +182,9 @@ export function BoardTabs() {
           );
           const md = `# Board snapshot — ${name}\n_${new Date().toLocaleString()}_\n\n## Agents\n${rows.join("\n") || "- none"}\n\n## Delegations\n${dels.join("\n") || "- none"}\n`;
           const path = `Canvas/Snapshot - ${name}.md`;
-          st.vaultWrite(path, md);
-          st.notify(`snapshot saved → ${path}`);
+          void st.vaultWrite(path, md).then((confirmed) => {
+            if (confirmed) st.notify(`snapshot saved → ${path}`);
+          }).catch(() => {});
         }}
         title="save this board's state as a note in the vault (Canvas/Snapshot - <board>.md)"
         style={{
