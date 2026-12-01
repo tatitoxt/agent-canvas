@@ -1081,6 +1081,7 @@ async fn ws_handler(
 
 async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>) {
     let mut rx = state.events.subscribe();
+    let mut rejected_input_notices = std::collections::HashMap::new();
     info!("websocket client connected");
 
     // Replay board state first: one shared snapshot builder serves canvasd,
@@ -1174,11 +1175,31 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>) {
                     }
                     // [id_len][agent_id][payload] — client typing into a PTY.
                     if let Some((id, payload)) = decode_pty_frame(&frame) {
-                        if !gated_write(&state, id, payload) {
-                            let _ = state.events.send(Event::Control(ServerMsg::Error {
-                                agent_id: Some(id.to_string()),
-                                message: "PTY input was rejected; resolve any pending approval or retry if the session is available.".into(),
-                            }));
+                        if gated_write(&state, id, payload) {
+                            rejected_input_notices.remove(id);
+                        } else {
+                            let waiting_for_approval =
+                                state.pending_inputs.lock().unwrap().contains_key(id);
+                            let message = if waiting_for_approval {
+                                "Sensitive input is waiting for approval; additional terminal input is paused."
+                            } else {
+                                "Terminal process is unavailable; this input was not sent."
+                            };
+                            if should_notify_pty_input_rejection(
+                                &mut rejected_input_notices,
+                                id,
+                                message,
+                            ) {
+                                let error = ServerMsg::Error {
+                                    agent_id: Some(id.to_string()),
+                                    message: message.into(),
+                                };
+                                if let Ok(text) = serde_json::to_string(&error) {
+                                    if socket.send(Message::Text(text.into())).await.is_err() {
+                                        break;
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -1189,6 +1210,52 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>) {
         }
     }
     info!("websocket client disconnected");
+}
+
+fn should_notify_pty_input_rejection(
+    notices: &mut std::collections::HashMap<String, &'static str>,
+    agent_id: &str,
+    message: &'static str,
+) -> bool {
+    if notices.get(agent_id).copied() == Some(message) {
+        return false;
+    }
+    notices.insert(agent_id.to_string(), message);
+    true
+}
+
+#[cfg(test)]
+mod pty_rejection_notice_tests {
+    use super::should_notify_pty_input_rejection;
+
+    #[test]
+    fn suppresses_repeated_notice_but_reports_a_new_rejection_reason() {
+        let mut notices = std::collections::HashMap::new();
+        let pending =
+            "Sensitive input is waiting for approval; additional terminal input is paused.";
+        let unavailable = "Terminal process is unavailable; this input was not sent.";
+
+        assert!(should_notify_pty_input_rejection(
+            &mut notices,
+            "agent-1",
+            pending
+        ));
+        assert!(!should_notify_pty_input_rejection(
+            &mut notices,
+            "agent-1",
+            pending
+        ));
+        assert!(should_notify_pty_input_rejection(
+            &mut notices,
+            "agent-1",
+            unavailable
+        ));
+        assert!(should_notify_pty_input_rejection(
+            &mut notices,
+            "agent-2",
+            pending
+        ));
+    }
 }
 
 /// Send the policy close and keep the socket alive long enough to finish the
