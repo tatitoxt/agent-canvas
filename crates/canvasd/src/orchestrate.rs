@@ -743,22 +743,25 @@ impl Orchestrator {
         if row.4 != "exited" {
             return Err("only an exited agent can start a fresh session".into());
         }
-        let prepared = crate::cli_session::prepare_session(&row.2)
-            .ok_or_else(|| "fresh sessions are not supported for this command".to_string())?;
+        let prepared = crate::cli_session::prepare_session(&row.2);
+        let launch_command = prepared
+            .as_ref()
+            .map(|session| session.launch_command.as_str())
+            .unwrap_or(&row.2);
         self.store
             .agent_resume_started(agent_id)
             .map_err(|e| e.to_string())?;
         let resumed = self.spawn_internal(
             Some(&row.0),
             &row.1,
-            &prepared.launch_command,
+            launch_command,
             ".",
             row.5.as_deref(),
             &row.6,
             row.7.as_deref(),
             row.8.as_deref(),
             None,
-            Some(vec![prepared.launch_command.clone()]),
+            Some(vec![launch_command.to_string()]),
             None,
         );
         let (id, board, ready) = match resumed {
@@ -768,9 +771,12 @@ impl Orchestrator {
                 return Err(error);
             }
         };
-        if let Err(error) = self.store.set_agent_session(&id, &prepared.descriptor) {
-            tracing::warn!(%error, "failed to persist fresh provider session descriptor");
-        }
+        let session = prepared.map(|prepared| {
+            if let Err(error) = self.store.set_agent_session(&id, &prepared.descriptor) {
+                tracing::warn!(%error, "failed to persist fresh provider session descriptor");
+            }
+            prepared.descriptor
+        });
         let worktree = self
             .agents
             .worktree(&id)
@@ -784,7 +790,7 @@ impl Orchestrator {
             board_id: board.or(row.7),
             fallback_from: None,
             worktree,
-            session: Some(prepared.descriptor),
+            session,
         });
         let _ = ready.send(());
         Ok(id)
@@ -1165,6 +1171,66 @@ mod resume_tests {
 
         assert!(!error.is_empty());
         assert_eq!(store.agents_snapshot().unwrap()[0].4, "exited");
+    }
+
+    #[tokio::test]
+    async fn fresh_session_supports_custom_commands_without_provider_metadata() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        for args in [
+            vec!["init"],
+            vec!["config", "user.email", "canvas@test"],
+            vec!["config", "user.name", "Canvas Test"],
+        ] {
+            assert!(Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(args)
+                .status()
+                .unwrap()
+                .success());
+        }
+        std::fs::write(root.join("README.md"), "fixture\n").unwrap();
+        assert!(Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(["add", "README.md"])
+            .status()
+            .unwrap()
+            .success());
+        assert!(Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(["commit", "-m", "fixture"])
+            .status()
+            .unwrap()
+            .success());
+
+        let store = Arc::new(Store::open(&root).unwrap());
+        store
+            .agent_spawned(
+                "fresh-custom-id",
+                "shell",
+                "bash",
+                ".canvas-worktrees/fresh-custom-id",
+                None,
+                "auto",
+                None,
+                None,
+            )
+            .unwrap();
+        store.agent_status("fresh-custom-id", "exited").unwrap();
+        let agents = Arc::new(AgentManager::new());
+        let orchestrator =
+            Orchestrator::new(store.clone(), agents.clone(), root, tokio_task_spawner());
+
+        let fresh_id = orchestrator.fresh_agent_session("fresh-custom-id").unwrap();
+
+        assert_eq!(fresh_id, "fresh-custom-id");
+        assert!(store.agent_session(&fresh_id).unwrap().is_none());
+        assert_ne!(agents.status(&fresh_id).as_deref(), Some("exited"));
+        agents.kill(&fresh_id).unwrap();
     }
 
     #[tokio::test]
