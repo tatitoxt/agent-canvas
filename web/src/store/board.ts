@@ -13,7 +13,7 @@ import { describeAgentCommands, resolveAgentCommand } from "../agentChoices";
 const DEX_HELP =
   [
     "Agents: @<agent> <msg> · @all <msg> · check/focus <agent> · approve/deny <agent>",
-    "Run: spawn <cli> · parallel N <cli> <task> · kill <agent|all> · pause/resume [<agent|all>]",
+    "Run: spawn <cli> · parallel N <cli> <task> · kill <agent|all> · pause/resume <agent|all> · resume session <agent>",
     "Boards: switch to/board <name> · new board <name> · apply/save preset <name> · status · dossier/summary",
     "Canvas: open <panel> · fit view · gather · undo · hide/show chrome · bigger/smaller text · close panels · clear done",
     "Tools: run <automation> · handoff <agent> [to <cli>] · permission <agent> <level> · Obsidian <note> · PDF <topic> · share <artifact>",
@@ -3522,17 +3522,28 @@ export const useBoard = create<BoardState>((set, get) => ({
     }
     const individualPauseResume = low.match(/^(pause|resume)\s+(?!all$)(.+)$/);
     if (individualPauseResume) {
-      const q = individualPauseResume[2].trim();
+      const action = individualPauseResume[1];
+      const rawQuery = individualPauseResume[2].trim();
+      const q = action === "resume" && /^session\s+/i.test(rawQuery)
+        ? rawQuery.replace(/^session\s+/i, "").trim()
+        : rawQuery;
+      if (!q) {
+        reply("usage: resume session <agent>");
+        return;
+      }
       const boardAgents = Object.values(get().agents).filter(
         (a) => (a.board_id ?? "main") === get().activeBoard,
       );
       const hit = resolveAgent(boardAgents, q);
       if (!hit) {
         reply(describeAgentMatch(boardAgents, q));
+      } else if (hit.agent.status === "exited" && action === "resume") {
+        if (!daemonOnline()) return;
+        get().resumeAgent(hit.agent.id);
+        reply(`conversation resume request sent for ${hit.label}; check daemon notifications for the result`);
       } else if (hit.agent.status === "exited") {
         reply(`${hit.label} already exited`);
       } else {
-        const action = individualPauseResume[1];
         if (!daemonOnline()) return;
         const request = action === "pause"
           ? get().pauseAgent(hit.agent.id)
