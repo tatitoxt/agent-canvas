@@ -28,6 +28,9 @@ const DEX_HELP =
 // Stale reservations expire if an older daemon cannot return that result.
 const pendingAgentNames = new Map<string, { expiresAt: number; requestId?: string }>();
 const PENDING_AGENT_NAME_TTL_MS = 120_000;
+// There can be only one active Dex reply capture per PTY. A follow-up message
+// closes the previous capture before its bytes become part of the next turn.
+const activeReplyWatches = new Map<string, () => void>();
 
 function clearPendingAgentName(name: string, requestId?: string) {
   const key = name.toLowerCase();
@@ -303,7 +306,7 @@ function watchReply(
   before: Uint8Array | undefined,
   sent: string,
   sentAtEnd?: number,
-) {
+): () => void {
   const initial = get().agents[agentId];
   const beforeEnd = sentAtEnd ?? Math.max(
     ptyBufferWindow(before)?.end ?? 0,
@@ -321,16 +324,22 @@ function watchReply(
   let lastProgressAt = startedAt;
   let sawActiveAfterSend = false;
   let doneSince: number | null = null;
+  let stopped = false;
   const truncationMarker = "[earlier terminal output truncated]";
-  const finish = (out: string, reason: "completed" | "ready" | "exited" | "missing" | "timeout") => {
-    const detail = reason === "exited" ? "agent exited" : reason === "missing" ? "agent is no longer available" : reason === "timeout" ? "no reply was captured within 10 minutes" : reason === "ready" ? "agent returned to its prompt" : "agent reported done";
+  const finish = (out: string, reason: "completed" | "ready" | "exited" | "missing" | "timeout" | "interrupted") => {
+    if (stopped) return;
+    stopped = true;
+    if (activeReplyWatches.get(agentId) === cancel) activeReplyWatches.delete(agentId);
+    const detail = reason === "exited" ? "agent exited" : reason === "missing" ? "agent is no longer available" : reason === "timeout" ? "no reply was captured within 10 minutes" : reason === "ready" ? "agent returned to its prompt" : reason === "interrupted" ? "a new message was sent before this reply finished" : "agent reported done";
     const partial = reason !== "completed" && reason !== "ready";
     const readyNote = reason === "ready" ? " (CLI returned to prompt; check whether it needs input)" : "";
     const truncationNote = out.startsWith(truncationMarker) ? " (partial; earlier terminal output was truncated)" : "";
     if (out) post(`← ${name}: ${out}${partial ? ` (partial; ${detail})` : ""}${readyNote}${truncationNote}`, agentId);
     else post(`… ${name}: ${reason === "timeout" ? detail : `${detail} before a reply was captured`}.`, agentId);
   };
+  const cancel = () => finish(collect(), "interrupted");
   const poll = () => {
+    if (stopped) return;
     const out = collect();
     const agent = get().agents[agentId];
     if (!agent || agent.status === "exited") {
@@ -400,9 +409,11 @@ function watchReply(
   };
   if (initial?.status === "exited") {
     finish(collect(), "exited");
-    return;
+    return cancel;
   }
+  activeReplyWatches.set(agentId, cancel);
   setTimeout(poll, 500);
+  return cancel;
 }
 
 /* --- per-account usage metering -----------------------------------------
@@ -3911,6 +3922,7 @@ export const useBoard = create<BoardState>((set, get) => ({
           const payload = new TextEncoder().encode(msg + "\r");
           const snaps = new Map<string, { before: Uint8Array | undefined; beforeEnd: number }>();
           for (const a of live) {
+            activeReplyWatches.get(a.id)?.();
             const before = get().ptyBuffers[a.id];
             const beforeEnd = Math.max(
               ptyBufferWindow(before)?.end ?? 0,
@@ -3925,14 +3937,11 @@ export const useBoard = create<BoardState>((set, get) => ({
             return;
           }
           reply(`input enqueued for ${sent.length === live.length ? "all" : `${sent.length}/${live.length}`} agents; collecting replies: ${msg.slice(0, 60)}`);
-          sent.forEach((a, i) => {
+          sent.forEach((a) => {
             const name = `Terminal ${boardAgents.indexOf(a) + 1}`;
             const snap = snaps.get(a.id);
             if (!snap) return;
-            setTimeout(
-              () => watchReply(get, reply, a.id, name, snap.before, msg, snap.beforeEnd),
-              i * 200,
-            );
+            watchReply(get, reply, a.id, name, snap.before, msg, snap.beforeEnd);
           });
         }
         return;
@@ -3965,6 +3974,7 @@ export const useBoard = create<BoardState>((set, get) => ({
         else {
           const id = target.id;
           const name = label || target.name;
+          activeReplyWatches.get(id)?.();
           const before = get().ptyBuffers[id];
           const beforeEnd = Math.max(
             ptyBufferWindow(before)?.end ?? 0,
