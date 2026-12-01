@@ -3614,9 +3614,22 @@ export const useBoard = create<BoardState>((set, get) => ({
     }
     if (/^resume(?:\s+all)?$/.test(low)) {
       if (!daemonOnline()) return;
+      const boardId = get().activeBoard;
+      const live = Object.values(get().agents).filter(
+        (a) => (a.board_id ?? "main") === boardId && a.status !== "exited",
+      );
+      const exited = Object.values(get().agents).filter(
+        (a) => (a.board_id ?? "main") === boardId && a.status === "exited",
+      );
+      if (!live.length) {
+        reply(exited.length
+          ? `no live agents to resume; ${exited.length} exited conversation${exited.length === 1 ? "" : "s"} available — use resume session <agent>`
+          : "no agents on this board to resume");
+        return;
+      }
       void Promise.resolve(get().resumeAll(get().activeBoard)).then((sent) => {
         reply(sent
-          ? "resume request sent to live agents on this board; watch daemon notifications for the result"
+          ? `resume request sent to live agents on this board${exited.length ? `; ${exited.length} exited conversation${exited.length === 1 ? "" : "s"} not included — use resume session <agent>` : ""}; watch daemon notifications for the result`
           : "resume request was not sent — reconnect and try again");
       });
       return;
