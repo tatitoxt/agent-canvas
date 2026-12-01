@@ -90,13 +90,16 @@ describe("Dex terminal reference routing", () => {
     } as never);
 
     useBoard.getState().commandAgents("orch", "parallel 2 codex audit Obsidian reliability");
+    useBoard.getState().commandAgents("orch", "parallel 2 codex check Dex response routing");
 
-    expect(delegate).toHaveBeenCalledTimes(2);
+    expect(delegate).toHaveBeenCalledTimes(4);
+    expect(new Set(delegate.mock.calls.map((call) => call[1].toLowerCase())).size).toBe(4);
     for (const call of delegate.mock.calls) {
       expect(call[2]).toBe("codex");
       expect(call[3]).toContain("CANVAS_RESULT: <concise findings or outcome>");
-      expect(call[3]).toContain("audit Obsidian reliability");
     }
+    expect(delegate.mock.calls[0][3]).toContain("audit Obsidian reliability");
+    expect(delegate.mock.calls[2][3]).toContain("check Dex response routing");
     expect(useBoard.getState().threadLog.at(-1)?.text).toContain("parallel task sent to 2 codex agents");
   });
 

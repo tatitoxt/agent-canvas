@@ -232,6 +232,14 @@ describe("offline PTY resize survives client replacement", () => {
     useBoard.getState().vaultRename("notes/next.md", "notes/renamed.md");
     socket.control({ type: "vault_file", path: "notes/renamed.md", text: "next" });
     expect(useBoard.getState().vaultFile).toEqual({ path: "notes/renamed.md", text: "next" });
+
+    useBoard.setState({ vaultDir: "/vault-b", vaultEntries: ["current.md"], vaultHits: [], vaultGraph: { nodes: [], edges: [] } });
+    socket.control({ type: "vault_listing", dir: "/vault-a", entries: ["stale.md"] });
+    socket.control({ type: "vault_hits", dir: "/vault-a", query: "stale", hits: [{ path: "stale.md", line: 1, text: "old result" }] });
+    socket.control({ type: "vault_graph", dir: "/vault-a", nodes: ["stale.md"], edges: [] });
+    expect(useBoard.getState().vaultEntries).toEqual(["current.md"]);
+    expect(useBoard.getState().vaultHits).toEqual([]);
+    expect(useBoard.getState().vaultGraph).toEqual({ nodes: [], edges: [] });
   });
 
   it("announces a delegated worker after the daemon's spawned-then-delegation event order", async () => {

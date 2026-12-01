@@ -19,6 +19,25 @@ const DEX_HELP =
     "Tools: run <automation> · handoff <agent> [to <cli>] · permission <agent> <level> · Obsidian <note> · PDF <topic> · share <artifact>",
   ].join("\n");
 
+// Reservation closes the dispatch → `spawned` event gap: two fast parallel
+// commands must not allocate the same display names before the daemon has
+// returned child IDs. Stale reservations expire in case a spawn is rejected.
+const pendingAgentNames = new Map<string, number>();
+const PENDING_AGENT_NAME_TTL_MS = 120_000;
+
+function reserveAgentName(base: string, existing: Set<string>) {
+  const now = Date.now();
+  for (const [name, expiresAt] of pendingAgentNames) {
+    if (expiresAt <= now) pendingAgentNames.delete(name);
+  }
+  const occupied = (name: string) => existing.has(name.toLowerCase()) || pendingAgentNames.has(name.toLowerCase());
+  let name = base;
+  let suffix = 2;
+  while (occupied(name)) name = `${base}-${suffix++}`;
+  pendingAgentNames.set(name.toLowerCase(), now + PENDING_AGENT_NAME_TTL_MS);
+  return name;
+}
+
 function describeDexHelp() {
   return [
     DEX_HELP,
@@ -1353,6 +1372,7 @@ export const useBoard = create<BoardState>((set, get) => ({
         const { agents, edges } = get();
         switch (msg.type) {
           case "spawned": {
+            pendingAgentNames.delete(msg.name.toLowerCase());
             // Chain fallback replacements arrive with "(fallback: cli)" in
             // the name — surface the substitution so a silent CLI swap never
             // goes unnoticed.
@@ -1939,7 +1959,7 @@ export const useBoard = create<BoardState>((set, get) => ({
             set({ studioDoc: msg.text });
             break;
           case "vault_listing":
-            set({ vaultEntries: msg.entries });
+            if (msg.dir === get().vaultDir) set({ vaultEntries: msg.entries });
             break;
           case "repo_listing":
             // Both panels may browse at once. Keep each response under its
@@ -1958,10 +1978,10 @@ export const useBoard = create<BoardState>((set, get) => ({
             });
             break;
           case "vault_hits":
-            set({ vaultHits: msg.hits });
+            if (msg.dir === get().vaultDir) set({ vaultHits: msg.hits });
             break;
           case "vault_graph":
-            set({ vaultGraph: { nodes: msg.nodes, edges: msg.edges } });
+            if (msg.dir === get().vaultDir) set({ vaultGraph: { nodes: msg.nodes, edges: msg.edges } });
             break;
           case "vault_discovered":
             set({ vaultKnown: msg.vaults });
@@ -3204,12 +3224,11 @@ export const useBoard = create<BoardState>((set, get) => ({
       let sent = 0;
       for (let i = 0; i < count; i++) {
         const baseName = `${role}-${i + 1}`;
-        let nm = baseName;
-        let suffix = 2;
-        while (existingNames.has(nm.toLowerCase())) nm = `${baseName}-${suffix++}`;
+        const nm = reserveAgentName(baseName, existingNames);
         existingNames.add(nm.toLowerCase());
         const instruction = `You are ${role} ${i + 1} of ${count}, working in parallel. Complete this task independently. When finished, print exactly one final line in this format so the orchestrator can collect your result: CANVAS_RESULT: <concise findings or outcome>. Do not print that marker before the work is complete.\n\nTask:\n${task}`;
         if (get().delegate(orchId, nm, cli, instruction, undefined, undefined, cur.board)) sent++;
+        else pendingAgentNames.delete(nm.toLowerCase());
       }
       if (!sent) post("daemon connection is offline — no agents spawned; reconnect and try again");
       else {
