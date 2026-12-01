@@ -607,6 +607,17 @@ function Board() {
         .filter((e) => e.state === "delegated")
         .flatMap((e) => [e.from, e.to]),
     );
+    // Delegation edges survive reconnects and carry the original assignment,
+    // so agent cards can show the task even before the first PTY activity line.
+    const delegatedTaskByAgent = new Map<string, { task: string; createdAt: string }>();
+    for (const edge of Object.values(liveEdges)) {
+      if (!edge.task.trim()) continue;
+      const current = delegatedTaskByAgent.get(edge.to);
+      const createdAt = edge.created_at ?? "";
+      if (!current || createdAt >= current.createdAt) {
+        delegatedTaskByAgent.set(edge.to, { task: edge.task, createdAt });
+      }
+    }
     const boardAgents = orderedAgents(
       Object.values(agents).filter((a) => (a.board_id ?? "main") === activeBoard),
     );
@@ -652,6 +663,7 @@ function Board() {
           termNo: i,
           cli: (a.command ?? "bash").split(/\s+/)[0].toLowerCase(),
           permission: a.permission,
+          task: delegatedTaskByAgent.get(a.id)?.task,
           accountLabel: a.account_label ?? undefined,
           delegating: inFlight.has(a.id),
           files: a.files,
