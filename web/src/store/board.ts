@@ -745,8 +745,8 @@ type BoardState = {
   /** Hand off a finished agent's work: spawn a same-CLI successor whose first
    * input is a brief (who it replaces, branch/files it left, tail of output). */
   handoff: (agentId: string, cli?: string) => void;
-  approveInput: (agentId: string) => void;
-  denyInput: (agentId: string) => void;
+  approveInput: (agentId: string) => Promise<boolean>;
+  denyInput: (agentId: string) => Promise<boolean>;
   /** Approve the held input AND lift the agent to "auto" so later
    * commands stop asking (Deska "always allow"). */
   approveAlways: (agentId: string) => void;
@@ -2392,40 +2392,58 @@ export const useBoard = create<BoardState>((set, get) => ({
     get().notify(`handoff: ${a.name} → ${name}`);
   },
 
-  approveInput: (agentId) => {
+  approveInput: async (agentId) => {
     if (get().approvalAckSupported) {
-      if (!get().connected || get().approvalRequests[agentId]) return;
+      if (!get().connected || get().approvalRequests[agentId]) return false;
       set((s) => ({ approvalRequests: { ...s.approvalRequests, [agentId]: "approve" } }));
-      client?.approveInput(agentId);
-      return;
+      if (!(await client?.approveInput(agentId))) {
+        set((s) => {
+          if (s.approvalRequests[agentId] !== "approve") return {};
+          const { [agentId]: _drop, ...approvalRequests } = s.approvalRequests;
+          return { approvalRequests };
+        });
+        return false;
+      }
+      return true;
     }
-    client?.approveInput(agentId);
+    if (!(await client?.approveInput(agentId))) return false;
     const next = { ...get().approvals };
     delete next[agentId];
     set({ approvals: next });
+    return true;
   },
 
-  denyInput: (agentId) => {
+  denyInput: async (agentId) => {
     if (get().approvalAckSupported) {
-      if (!get().connected || get().approvalRequests[agentId]) return;
+      if (!get().connected || get().approvalRequests[agentId]) return false;
       set((s) => ({ approvalRequests: { ...s.approvalRequests, [agentId]: "deny" } }));
-      client?.denyInput(agentId);
-      return;
+      if (!(await client?.denyInput(agentId))) {
+        set((s) => {
+          if (s.approvalRequests[agentId] !== "deny") return {};
+          const { [agentId]: _drop, ...approvalRequests } = s.approvalRequests;
+          return { approvalRequests };
+        });
+        return false;
+      }
+      return true;
     }
-    client?.denyInput(agentId);
+    if (!(await client?.denyInput(agentId))) return false;
     const next = { ...get().approvals };
     delete next[agentId];
     set({ approvals: next });
+    return true;
   },
 
   approveAlways: (agentId) => {
-    client?.approveInput(agentId);
-    client?.setPermission(agentId, "auto");
-    const next = { ...get().approvals };
-    delete next[agentId];
-    const agents = { ...get().agents };
-    if (agents[agentId]) agents[agentId] = { ...agents[agentId], permission: "auto" };
-    set({ approvals: next, agents });
+    void get().approveInput(agentId).then((sent) => {
+      if (!sent) return;
+      client?.setPermission(agentId, "auto");
+      const next = { ...get().approvals };
+      delete next[agentId];
+      const agents = { ...get().agents };
+      if (agents[agentId]) agents[agentId] = { ...agents[agentId], permission: "auto" };
+      set({ approvals: next, agents });
+    });
   },
 
   setPermission: (agentId, permission) => client?.setPermission(agentId, permission),
@@ -3417,9 +3435,13 @@ export const useBoard = create<BoardState>((set, get) => ({
       }
       const line = get().approvals[hit.agent.id];
       if (!daemonOnline()) return;
-      if (deny) get().denyInput(hit.agent.id);
-      else get().approveInput(hit.agent.id);
-      reply(`${deny ? "denial" : "approval"} request sent for ${hit.label}: ${line}`);
+      void (deny ? get().denyInput(hit.agent.id) : get().approveInput(hit.agent.id)).then((sent) => {
+        if (!sent) {
+          reply(`daemon connection is offline — ${deny ? "denial" : "approval"} request not sent; try again`);
+          return;
+        }
+        reply(`${deny ? "denial" : "approval"} request sent for ${hit.label}: ${line}`);
+      });
       return;
     }
     if (/^kill all$/.test(low)) {

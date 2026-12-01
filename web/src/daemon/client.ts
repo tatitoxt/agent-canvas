@@ -725,13 +725,13 @@ export class CanvasClient {
   }
 
   /** Supervised-input gate: release the held payload to the PTY. */
-  approveInput(agentId: string) {
-    this.send({ cmd: "approve_input", agent_id: agentId });
+  approveInput(agentId: string): Promise<boolean> {
+    return Promise.resolve(this.send({ cmd: "approve_input", agent_id: agentId }));
   }
 
   /** Supervised-input gate: drop the held payload — agent never sees it. */
-  denyInput(agentId: string) {
-    this.send({ cmd: "deny_input", agent_id: agentId });
+  denyInput(agentId: string): Promise<boolean> {
+    return Promise.resolve(this.send({ cmd: "deny_input", agent_id: agentId }));
   }
 
   /** "Always allow" — move the agent up the permission ladder in place. */

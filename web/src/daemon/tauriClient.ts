@@ -132,12 +132,24 @@ export class TauriCanvasClient {
     void invoke("move_node", { agentId, x, y }).catch(console.error);
   }
 
-  approveInput(agentId: string) {
-    void invoke("approve_input", { agentId }).catch(console.error);
+  async approveInput(agentId: string): Promise<boolean> {
+    try {
+      await invoke("approve_input", { agentId });
+      return true;
+    } catch (error) {
+      this.reportFailure("approve_input", error);
+      return false;
+    }
   }
 
-  denyInput(agentId: string) {
-    void invoke("deny_input", { agentId }).catch(console.error);
+  async denyInput(agentId: string): Promise<boolean> {
+    try {
+      await invoke("deny_input", { agentId });
+      return true;
+    } catch (error) {
+      this.reportFailure("deny_input", error);
+      return false;
+    }
   }
 
   setPermission(agentId: string, permission: string) {
