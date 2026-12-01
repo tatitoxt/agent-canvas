@@ -88,13 +88,14 @@ export const MdNode = memo(function MdNode({ id, data, selected }: NodeProps<Nod
 
   const openLinkedNote = (name: string) => {
     const base = name.split("#")[0].trim();
-    const path = resolveNotePath(entries, base);
-    if (path) useBoard.getState().vaultRead(path);
+    const resolved = resolveNotePath(entries, base, data.path);
+    if (resolved.kind === "found") useBoard.getState().vaultRead(resolved.path);
   };
   const resolveEmbed = (name: string) => {
     const isImage = IMAGE_RE.test(name);
-    const path = entries.find((entry) => entry === name || entry.endsWith(`/${name}`) ||
-      (!isImage && (entry === `${name}.md` || entry.endsWith(`/${name}.md`) || entry.replace(/\.md$/, "") === name)));
+    const path = isImage
+      ? entries.find((entry) => entry.toLocaleLowerCase() === name.toLocaleLowerCase() || entry.toLocaleLowerCase().endsWith(`/${name.toLocaleLowerCase()}`))
+      : (() => { const resolved = resolveNotePath(entries, name, data.path); return resolved.kind === "found" ? resolved.path : undefined; })();
     return path ? { path, text: useBoard.getState().mdContents[path] } : null;
   };
 
@@ -135,7 +136,7 @@ export const MdNode = memo(function MdNode({ id, data, selected }: NodeProps<Nod
         />
       ) : (
         <Suspense fallback={noteLoading}>
-          <ReadingView text={text} entries={entries} onLink={openLinkedNote}
+          <ReadingView text={text} entries={entries} sourcePath={data.path} onLink={openLinkedNote}
             embedLookup={resolveEmbed}
             embedFetch={(path) => useBoard.getState().vaultPeek(path)}
             embedAsset={(path) => useBoard.getState().vaultAssets[path]}

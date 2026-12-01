@@ -6,10 +6,11 @@ import { resolveNotePath } from "./notePath";
 /** A [[wikilink]] with Obsidian's hover page-preview: hovering ~400ms opens a
  * glass popover rendering the target note (fetched via vault_peek). Links to
  * notes that don't exist yet get Obsidian's dashed 'unresolved' underline. */
-function WikiLink({ name, shown, onLink, entries: suppliedEntries }: { name: string; shown: string; onLink?: (name: string, kind?: "wikilink") => void; entries?: string[] }) {
+function WikiLink({ name, shown, onLink, entries: suppliedEntries, sourcePath }: { name: string; shown: string; onLink?: (name: string, kind?: "wikilink", sourcePath?: string) => void; entries?: string[]; sourcePath?: string }) {
   const boardEntries = useBoard((s) => s.vaultEntries);
   const entries = suppliedEntries ?? boardEntries;
-  const path = resolveNotePath(entries, name.split("#")[0]);
+  const resolution = resolveNotePath(entries, name.split("#")[0], sourcePath);
+  const path = resolution.kind === "found" ? resolution.path : null;
   const text = useBoard((s) => (path ? s.mdContents[path] : undefined));
   const peek = useBoard((s) => s.vaultPeek);
   const [open, setOpen] = useState(false);
@@ -25,8 +26,8 @@ function WikiLink({ name, shown, onLink, entries: suppliedEntries }: { name: str
   return (
     <span style={{ position: "relative" }} onMouseEnter={enter} onMouseLeave={leave}>
       <a
-        onClick={() => onLink?.(name, "wikilink")}
-        title={unresolved ? `${name} (not created yet)` : name}
+        onClick={() => onLink?.(name, "wikilink", sourcePath)}
+        title={resolution.kind === "ambiguous" ? `${name} (multiple matching notes)` : unresolved ? `${name} (not created yet)` : name}
         style={{
           color: "var(--cv-accent)", cursor: "pointer", textDecoration: "none",
           opacity: unresolved ? 0.55 : 1,
@@ -51,12 +52,14 @@ function WikiLink({ name, shown, onLink, entries: suppliedEntries }: { name: str
           <div style={{ fontSize: "var(--cv-text-xxs)", fontWeight: 700, color: "var(--cv-accent)", marginBottom: 4 }}>
             {(path ?? name).replace(/\.md$/, "")}
           </div>
-          {unresolved ? (
+          {resolution.kind === "ambiguous" ? (
+            <div style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)", fontStyle: "italic" }}>multiple notes match; add a folder path to resolve this link</div>
+          ) : unresolved ? (
             <div style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)", fontStyle: "italic" }}>note not created yet</div>
           ) : text === undefined ? (
             <div style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)", fontStyle: "italic" }}>loading…</div>
           ) : (
-        <ReadingView text={text} depth={1} onLink={onLink} />
+        <ReadingView text={text} depth={1} onLink={onLink} sourcePath={path ?? undefined} />
           )}
         </div>
       )}
@@ -67,7 +70,7 @@ function WikiLink({ name, shown, onLink, entries: suppliedEntries }: { name: str
 /** Inline markdown → Obsidian-style runs: **bold**, *italic*, `code`,
  * ==highlight==, ~~strike~~, [[wiki links]] (clickable, amber like real
  * Obsidian) and [md](url) links. */
-function mdInline(text: string, onLink?: (name: string) => void, onTag?: (tag: string) => void, fns?: Map<string, number>, scope = "", entries?: string[], onOpenExternal?: (url: string) => void): React.ReactNode[] {
+function mdInline(text: string, onLink?: (name: string, kind?: "wikilink", sourcePath?: string) => void, onTag?: (tag: string) => void, fns?: Map<string, number>, scope = "", entries?: string[], onOpenExternal?: (url: string) => void, sourcePath?: string): React.ReactNode[] {
   const out: React.ReactNode[] = [];
   const re = /(\[\^[^\]]+\]|\[\[[^\]|]+(?:\|[^\]]*)?\]\]|\[[^\]]+\]\([^)]*\)|\*\*[^*]+\*\*|\*[^*\n]+\*|==[^=]+==|~~[^~]+~~|`[^`]+`|(?<![\p{L}\p{N}])#[\p{L}_][\p{L}\p{N}_/-]*)/gu;
   let last = 0, k = 0;
@@ -96,13 +99,13 @@ function mdInline(text: string, onLink?: (name: string) => void, onTag?: (tag: s
       const inner = t.slice(2, -2);
       const name = inner.split("|")[0].trim();
       const shown = inner.includes("|") ? inner.split("|")[1] : name;
-      out.push(<WikiLink key={k++} name={name} shown={shown} onLink={onLink} entries={entries} />);
+      out.push(<WikiLink key={k++} name={name} shown={shown} onLink={onLink} entries={entries} sourcePath={sourcePath} />);
     } else if (t.startsWith("[")) {
       const mm = t.match(/\[([^\]]+)\]\(([^)]*)\)/)!;
       const href = mm[2];
       if (/\.md$/.test(href)) {
         out.push(
-          <a key={k++} onClick={() => onLink?.(href)} title={href}
+          <a key={k++} onClick={() => onLink?.(href, undefined, sourcePath)} title={href}
             style={{ color: "var(--cv-accent)", cursor: "pointer", textDecoration: "none", borderBottom: "1px solid color-mix(in srgb, var(--cv-accent) 45%, transparent)" }}>
             {mm[1]}
           </a>,
@@ -160,9 +163,9 @@ ReadingView.scopeN = 0;
  * bullet/numbered lists, tasks, blockquotes, fenced code. */
 export const IMAGE_RE = /\.(png|jpe?g|gif|webp|svg|ico)$/i;
 
-export function ReadingView({ text, onLink, onTag, onToggleTask, depth = 0, embedLookup, embedFetch, embedAsset, embedAssetFetch, entries, onOpenExternal }: {
+export function ReadingView({ text, onLink, onTag, onToggleTask, depth = 0, embedLookup, embedFetch, embedAsset, embedAssetFetch, entries, onOpenExternal, sourcePath }: {
   text: string;
-  onLink?: (name: string, kind?: "wikilink") => void;
+  onLink?: (name: string, kind?: "wikilink", sourcePath?: string) => void;
   onTag?: (tag: string) => void;
   onToggleTask?: (line: number, done: boolean) => void;
   depth?: number;
@@ -172,6 +175,7 @@ export function ReadingView({ text, onLink, onTag, onToggleTask, depth = 0, embe
   embedAssetFetch?: (path: string) => void;
   entries?: string[];
   onOpenExternal?: (url: string) => void;
+  sourcePath?: string;
 }) {
   const lines = text.split("\n");
   // Heading folding (Obsidian): chevron on each heading collapses the body
@@ -311,7 +315,7 @@ export function ReadingView({ text, onLink, onTag, onToggleTask, depth = 0, embe
     const emb = l.match(/^\s*!\[\[([^\]|#]+?)(?:#([^\]|]*))?(?:\|[^\]]*)?\]\]\s*$/);
     if (emb && embedLookup) {
       if (depth >= 1) {
-        els.push(<div key={i} style={{ margin: "4px 0" }}>{mdInline(`[[${emb[1].trim()}]]`, onLink, onTag, fns, fnScope)}</div>);
+        els.push(<div key={i} style={{ margin: "4px 0" }}>{mdInline(`[[${emb[1].trim()}]]`, onLink, onTag, fns, fnScope, entries, onOpenExternal, sourcePath)}</div>);
       } else {
         els.push(
           <NoteEmbed key={i} name={emb[1].trim()} section={emb[2]?.trim()} lookup={embedLookup} fetchPath={embedFetch} onLink={onLink} onTag={onTag} assetSrc={embedAsset} assetFetch={embedAssetFetch} entries={entries} />,
@@ -336,7 +340,7 @@ export function ReadingView({ text, onLink, onTag, onToggleTask, depth = 0, embe
           >
             {isFolded ? "▸" : "▾"}
           </span>
-          {mdInline(h[2], onLink, onTag, fns, fnScope, entries, onOpenExternal)}
+          {mdInline(h[2], onLink, onTag, fns, fnScope, entries, onOpenExternal, sourcePath)}
         </div>,
       );
       continue;
@@ -352,7 +356,7 @@ export function ReadingView({ text, onLink, onTag, onToggleTask, depth = 0, embe
           >
             {task[2] === " " ? "☐" : "☑"}
           </span>
-          <span style={{ opacity: task[2] === " " ? 1 : 0.55, textDecoration: task[2] === " " ? "none" : "line-through" }}>{mdInline(task[3], onLink, onTag, fns, fnScope, entries, onOpenExternal)}</span>
+          <span style={{ opacity: task[2] === " " ? 1 : 0.55, textDecoration: task[2] === " " ? "none" : "line-through" }}>{mdInline(task[3], onLink, onTag, fns, fnScope, entries, onOpenExternal, sourcePath)}</span>
         </div>,
       );
       continue;
@@ -362,7 +366,7 @@ export function ReadingView({ text, onLink, onTag, onToggleTask, depth = 0, embe
       els.push(
         <div key={i} style={{ paddingLeft: 14 + bullet[1].length * 6, margin: "3px 0" }}>
           <span style={{ color: "var(--cv-accent)", marginRight: 7 }}>•</span>
-          {mdInline(bullet[2], onLink, onTag, fns, fnScope, entries, onOpenExternal)}
+          {mdInline(bullet[2], onLink, onTag, fns, fnScope, entries, onOpenExternal, sourcePath)}
         </div>,
       );
       continue;
@@ -372,7 +376,7 @@ export function ReadingView({ text, onLink, onTag, onToggleTask, depth = 0, embe
       els.push(
         <div key={i} style={{ paddingLeft: 14 + num[1].length * 6, margin: "3px 0" }}>
           <span style={{ color: "var(--cv-accent)", marginRight: 7, fontSize: "0.95em" }}>{num[2]}.</span>
-          {mdInline(num[3], onLink, onTag, fns, fnScope, entries, onOpenExternal)}
+          {mdInline(num[3], onLink, onTag, fns, fnScope, entries, onOpenExternal, sourcePath)}
         </div>,
       );
       continue;
@@ -409,7 +413,7 @@ export function ReadingView({ text, onLink, onTag, onToggleTask, depth = 0, embe
                     key={j}
                     style={{ padding: cell, textAlign: "left", color: "var(--cv-accent)", borderBottom: "1px solid var(--cv-hairline-strong)", fontWeight: 700, whiteSpace: "nowrap" }}
                   >
-                    {mdInline(c, onLink, onTag, fns, fnScope, entries, onOpenExternal)}
+                    {mdInline(c, onLink, onTag, fns, fnScope, entries, onOpenExternal, sourcePath)}
                   </th>
                 ))}
               </tr>
@@ -419,7 +423,7 @@ export function ReadingView({ text, onLink, onTag, onToggleTask, depth = 0, embe
                 <tr key={j} style={{ background: j % 2 ? "var(--cv-ink-fill-subtle)" : "transparent" }}>
                   {r.map((c, k) => (
                     <td key={k} style={{ padding: cell, borderBottom: "1px solid var(--cv-hairline)", color: "var(--cv-ink)" }}>
-                      {mdInline(c, onLink, onTag, fns, fnScope, entries, onOpenExternal)}
+                      {mdInline(c, onLink, onTag, fns, fnScope, entries, onOpenExternal, sourcePath)}
                     </td>
                   ))}
                 </tr>
@@ -462,7 +466,7 @@ export function ReadingView({ text, onLink, onTag, onToggleTask, depth = 0, embe
           >
             <div style={{ color, fontWeight: 700, fontSize: "var(--cv-text-xs)", marginBottom: quote.length > 1 ? 2 : 0 }}>{title}</div>
             {quote.slice(1).filter((q) => q.trim()).map((q, j) => (
-              <div key={j} style={{ margin: "2px 0" }}>{mdInline(q, onLink, onTag, fns, fnScope, entries, onOpenExternal)}</div>
+              <div key={j} style={{ margin: "2px 0" }}>{mdInline(q, onLink, onTag, fns, fnScope, entries, onOpenExternal, sourcePath)}</div>
             ))}
           </div>,
         );
@@ -470,7 +474,7 @@ export function ReadingView({ text, onLink, onTag, onToggleTask, depth = 0, embe
         quote.forEach((q, j) => {
           els.push(
             <div key={`${i}-${j}`} style={{ margin: "6px 0", paddingLeft: 12, borderLeft: "2px solid var(--cv-accent)", color: "var(--cv-ink-dim)", fontStyle: "italic" }}>
-              {mdInline(q, onLink, onTag, fns, fnScope, entries, onOpenExternal)}
+              {mdInline(q, onLink, onTag, fns, fnScope, entries, onOpenExternal, sourcePath)}
             </div>,
           );
         });
@@ -482,7 +486,7 @@ export function ReadingView({ text, onLink, onTag, onToggleTask, depth = 0, embe
       continue;
     }
     if (l.trim() === "") { els.push(<div key={i} style={{ height: 7 }} />); continue; }
-    els.push(<div key={i} style={{ margin: "3px 0" }}>{mdInline(l, onLink, onTag, fns, fnScope, entries, onOpenExternal)}</div>);
+    els.push(<div key={i} style={{ margin: "3px 0" }}>{mdInline(l, onLink, onTag, fns, fnScope, entries, onOpenExternal, sourcePath)}</div>);
   }
   if (fns.size) {
     els.push(
@@ -500,7 +504,7 @@ export function ReadingView({ text, onLink, onTag, onToggleTask, depth = 0, embe
             ) : (
               <span style={{ color: "var(--cv-accent)", fontWeight: 700, flexShrink: 0 }}>{fns.get(id) ?? 0}.</span>
             )}
-            <span>{mdInline(def, onLink, onTag, fns, fnScope, entries, onOpenExternal)}</span>
+            <span>{mdInline(def, onLink, onTag, fns, fnScope, entries, onOpenExternal, sourcePath)}</span>
           </div>
         ))}
       </div>,
@@ -541,7 +545,7 @@ function NoteEmbed({ name, section, lookup, fetchPath, onLink, onTag, assetSrc, 
   section?: string;
   lookup: (n: string) => { path: string; text?: string } | null;
   fetchPath?: (p: string) => void;
-  onLink?: (name: string, kind?: "wikilink") => void;
+  onLink?: (name: string, kind?: "wikilink", sourcePath?: string) => void;
   entries?: string[];
   onTag?: (tag: string) => void;
   assetSrc?: (p: string) => string | undefined;
@@ -602,7 +606,7 @@ function NoteEmbed({ name, section, lookup, fetchPath, onLink, onTag, assetSrc, 
       {missing ? (
         <div style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)", fontStyle: "italic" }}>loading…</div>
       ) : (
-        <ReadingView text={section ? sectionSlice(hit.text!, section) : hit.text!} depth={1} onLink={onLink} onTag={onTag} entries={entries} />
+        <ReadingView text={section ? sectionSlice(hit.text!, section) : hit.text!} depth={1} onLink={onLink} onTag={onTag} entries={entries} sourcePath={hit.path} />
       )}
     </div>
   );

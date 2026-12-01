@@ -879,14 +879,15 @@ export function VaultPanel() {
     notify("Added the live note window to the board.");
   };
   const creatingNotes = useRef(new Set<string>());
-  const openByName = async (name: string, kind?: "wikilink") => {
+  const openByName = async (name: string, kind?: "wikilink", sourcePath?: string) => {
     const originVault = vaultDir;
     // [[note#heading]] — Obsidian opens the note and scrolls to the heading.
     const [base, ...rest] = name.split("#");
     const anchor = rest.join("#").trim().toLowerCase();
     const targetName = base.trim();
-    const hit = resolveNotePath(vaultEntries, targetName);
-    if (hit) {
+    const source = sourcePath ?? vaultFile?.path;
+    const hit = resolveNotePath(vaultEntries, targetName, source);
+    if (hit.kind === "found") {
       const sourceFile = vaultFile;
       const draftNow = splitDraftRef.current;
       if (view === "split" && splitDirty && sourceFile && draftNow?.path === sourceFile.path) {
@@ -895,8 +896,12 @@ export function VaultPanel() {
         setSplitDirty(false);
       }
       if (!originVault || useBoard.getState().vaultDir !== originVault) return;
-      if (anchor) setPendingAnchor({ path: hit, heading: anchor });
-      vaultOpen(hit);
+      if (anchor) setPendingAnchor({ path: hit.path, heading: anchor });
+      vaultOpen(hit.path);
+      return;
+    }
+    if (hit.kind === "ambiguous") {
+      notify(`ambiguous note link “${targetName}” — matches ${hit.candidates.join(", ")}`);
       return;
     }
     if (kind !== "wikilink") return;
@@ -908,19 +913,24 @@ export function VaultPanel() {
     if (!safe || safe.startsWith("/") || safe.split("/").some((part) => !part || part === "." || part === "..") || /[<>:"|?*#%]/.test(safe)) return;
     const refreshed = await vaultRefresh(originVault);
     if (!refreshed || useBoard.getState().vaultDir !== originVault) return;
-    const refreshedHit = resolveNotePath(refreshed.entries, targetName);
-    if (refreshedHit) {
+    const refreshedHit = resolveNotePath(refreshed.entries, targetName, source);
+    if (refreshedHit.kind === "found") {
       if (view === "split" && splitDirty && splitDraftRef.current?.path === vaultFile?.path) {
         const saved = await saveSplitDraft.current?.();
         if (!saved) return;
         setSplitDirty(false);
       }
       if (useBoard.getState().vaultDir !== originVault) return;
-      if (anchor) setPendingAnchor({ path: refreshedHit, heading: anchor });
-      vaultOpen(refreshedHit);
+      if (anchor) setPendingAnchor({ path: refreshedHit.path, heading: anchor });
+      vaultOpen(refreshedHit.path);
       return;
     }
-    const path = `${safe}.md`;
+    if (refreshedHit.kind === "ambiguous") {
+      notify(`ambiguous note link “${targetName}” — matches ${refreshedHit.candidates.join(", ")}`);
+      return;
+    }
+    const sourceDir = source?.replace(/\\/g, "/").split("/").slice(0, -1).filter(Boolean).join("/");
+    const path = `${sourceDir ? `${sourceDir}/` : ""}${safe}.md`;
     if (creatingNotes.current.has(path)) return;
     creatingNotes.current.add(path);
     try {
@@ -954,10 +964,9 @@ export function VaultPanel() {
   // name → {path, cached text}. Images resolve by exact filename like Obsidian.
   const resolveEmbed = (name: string) => {
     const isImg = IMAGE_RE.test(name);
-    const hit = vaultEntries.find((e) =>
-      e === name || e.endsWith(`/${name}`) ||
-      (!isImg && (e === `${name}.md` || e.endsWith(`/${name}.md`) || e.replace(/\.md$/, "") === name)),
-    );
+    const hit = isImg
+      ? vaultEntries.find((entry) => entry.toLocaleLowerCase() === name.toLocaleLowerCase() || entry.toLocaleLowerCase().endsWith(`/${name.toLocaleLowerCase()}`))
+      : (() => { const resolved = resolveNotePath(vaultEntries, name, vaultFile?.path); return resolved.kind === "found" ? resolved.path : undefined; })();
     return hit ? { path: hit, text: mdContents[hit] } : null;
   };
 
@@ -1501,6 +1510,7 @@ export function VaultPanel() {
           {view === "reading" && (
             <ReadingView
               text={vaultFile.text}
+              sourcePath={vaultFile.path}
               onLink={openByName}
               onTag={(t) => setFilter(t)}
               embedLookup={resolveEmbed}
@@ -1527,6 +1537,7 @@ export function VaultPanel() {
                 <div style={{ flex: 1, minWidth: 0, overflowY: "auto", borderLeft: "1px solid var(--cv-glass-edge)", paddingLeft: 8 }}>
                   <ReadingView
                     text={splitDraft?.path === vaultFile.path ? splitDraft.text : vaultFile.text}
+                    sourcePath={vaultFile.path}
                     onLink={openByName}
                     onTag={(t) => setFilter(t)}
                     embedLookup={resolveEmbed}
