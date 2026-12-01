@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { useBoard } from "../store/board";
 import { panelRoot } from "./panelChrome";
 import { EmptyState } from "./EmptyState";
@@ -27,6 +28,7 @@ const groupLabel: React.CSSProperties = {
 /** Deska-style inbox: work grouped by what it needs from you — agents
  * waiting on input, blocked runs, delegations still in flight. */
 export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void }) {
+  const [batchAction, setBatchAction] = useState<"approveInput" | "denyInput" | null>(null);
   const agents = useBoard((s) => s.agents);
   const activityLines = useBoard((s) => s.activityLines);
   const edges = useBoard((s) => s.edges);
@@ -47,16 +49,22 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
   }));
   const actionableHeld = held.filter((h) => !h.pending);
   const sendApprovals = async (action: "approveInput" | "denyInput", label: string) => {
+    if (batchAction) return;
+    setBatchAction(action);
     let sent = 0;
-    for (const item of actionableHeld) {
-      if (await useBoard.getState()[action](item.id)) sent += 1;
+    try {
+      for (const item of actionableHeld) {
+        if (await useBoard.getState()[action](item.id)) sent += 1;
+      }
+      const failed = actionableHeld.length - sent;
+      useBoard.getState().notify(
+        failed === 0
+          ? `${label}: ${sent} command${sent === 1 ? "" : "s"} sent`
+          : `${label}: ${sent} sent, ${failed} failed — reconnect and retry`,
+      );
+    } finally {
+      setBatchAction(null);
     }
-    const failed = actionableHeld.length - sent;
-    useBoard.getState().notify(
-      failed === 0
-        ? `${label}: ${sent} command${sent === 1 ? "" : "s"} sent`
-        : `${label}: ${sent} sent, ${failed} failed — reconnect and retry`,
-    );
   };
   const needsYou = Object.values(agents).filter((a) => a.status === "blocked");
   const possiblyWaiting = Object.values(agents).filter(
@@ -124,18 +132,18 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
                   <button
                     title="approve every held command"
                     style={{ border: "none", background: "none", cursor: "pointer", fontSize: "var(--cv-text-xxs)", fontWeight: 600, color: "var(--cv-done)" }}
-                    disabled={actionableHeld.length === 0}
+                    disabled={actionableHeld.length === 0 || batchAction !== null}
                     onClick={() => void sendApprovals("approveInput", "Approve all")}
                   >
-                    {actionableHeld.length === 0 ? "sending…" : "approve all"}
+                    {batchAction === "approveInput" ? "sending…" : "approve all"}
                   </button>
                   <button
                     title="deny every held command"
                     style={{ border: "none", background: "none", cursor: "pointer", fontSize: "var(--cv-text-xxs)", fontWeight: 600, color: "var(--cv-danger, #c66)" }}
-                    disabled={actionableHeld.length === 0}
+                    disabled={actionableHeld.length === 0 || batchAction !== null}
                     onClick={() => void sendApprovals("denyInput", "Deny all")}
                   >
-                    {actionableHeld.length === 0 ? "sending…" : "deny all"}
+                    {batchAction === "denyInput" ? "sending…" : "deny all"}
                   </button>
                 </span>
               )}
@@ -187,7 +195,7 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
                   </button>
                   <button
                     className="cv-mini-btn"
-                    disabled={h.pending}
+                    disabled={h.pending || batchAction !== null}
                     style={{ padding: "2px 11px", color: "var(--cv-done)" }}
                     onClick={() => useBoard.getState().approveInput(h.id)}
                   >
@@ -195,7 +203,7 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
                   </button>
                   <button
                     className="cv-mini-btn"
-                    disabled={h.pending}
+                    disabled={h.pending || batchAction !== null}
                     style={{ padding: "2px 11px", color: "var(--cv-blocked)" }}
                     onClick={() => useBoard.getState().denyInput(h.id)}
                   >
@@ -203,7 +211,7 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
                   </button>
                   <button
                     className="cv-mini-btn"
-                    disabled={h.pending}
+                    disabled={h.pending || batchAction !== null}
                     style={{ padding: "2px 11px", color: "var(--cv-waiting)" }}
                     title="Allow this one and stop asking — agent moves to auto"
                     onClick={() => useBoard.getState().approveAlways(h.id)}
