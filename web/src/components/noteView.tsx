@@ -6,7 +6,7 @@ import { resolveNotePath } from "./notePath";
 /** A [[wikilink]] with Obsidian's hover page-preview: hovering ~400ms opens a
  * glass popover rendering the target note (fetched via vault_peek). Links to
  * notes that don't exist yet get Obsidian's dashed 'unresolved' underline. */
-function WikiLink({ name, shown, onLink, entries: suppliedEntries }: { name: string; shown: string; onLink?: (name: string) => void; entries?: string[] }) {
+function WikiLink({ name, shown, onLink, entries: suppliedEntries }: { name: string; shown: string; onLink?: (name: string, kind?: "wikilink") => void; entries?: string[] }) {
   const boardEntries = useBoard((s) => s.vaultEntries);
   const entries = suppliedEntries ?? boardEntries;
   const path = resolveNotePath(entries, name.split("#")[0]);
@@ -25,7 +25,7 @@ function WikiLink({ name, shown, onLink, entries: suppliedEntries }: { name: str
   return (
     <span style={{ position: "relative" }} onMouseEnter={enter} onMouseLeave={leave}>
       <a
-        onClick={() => onLink?.(name)}
+        onClick={() => onLink?.(name, "wikilink")}
         title={unresolved ? `${name} (not created yet)` : name}
         style={{
           color: "var(--cv-accent)", cursor: "pointer", textDecoration: "none",
@@ -56,7 +56,7 @@ function WikiLink({ name, shown, onLink, entries: suppliedEntries }: { name: str
           ) : text === undefined ? (
             <div style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)", fontStyle: "italic" }}>loading…</div>
           ) : (
-            <ReadingView text={text} depth={1} onLink={onLink} />
+        <ReadingView text={text} depth={1} onLink={onLink} />
           )}
         </div>
       )}
@@ -162,7 +162,7 @@ export const IMAGE_RE = /\.(png|jpe?g|gif|webp|svg|ico)$/i;
 
 export function ReadingView({ text, onLink, onTag, onToggleTask, depth = 0, embedLookup, embedFetch, embedAsset, embedAssetFetch, entries, onOpenExternal }: {
   text: string;
-  onLink?: (name: string) => void;
+  onLink?: (name: string, kind?: "wikilink") => void;
   onTag?: (tag: string) => void;
   onToggleTask?: (line: number, done: boolean) => void;
   depth?: number;
@@ -541,7 +541,7 @@ function NoteEmbed({ name, section, lookup, fetchPath, onLink, onTag, assetSrc, 
   section?: string;
   lookup: (n: string) => { path: string; text?: string } | null;
   fetchPath?: (p: string) => void;
-  onLink?: (name: string) => void;
+  onLink?: (name: string, kind?: "wikilink") => void;
   entries?: string[];
   onTag?: (tag: string) => void;
   assetSrc?: (p: string) => string | undefined;
