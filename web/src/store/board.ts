@@ -3519,8 +3519,9 @@ export const useBoard = create<BoardState>((set, get) => ({
   commandAgents: (orchId, text) => {
     const cur = get().orchestrators[orchId];
     if (!cur || !text.trim()) return;
+    const threadKey = threadKeyForCanvas(get().canvasId);
     const post = (r: string, aid?: string) =>
-      set((s) => ({ threadLog: logLine(s.threadLog, "thread", r, aid, threadKeyForCanvas(s.canvasId)) }));
+      set((s) => ({ threadLog: logLine(s.threadLog, "thread", r, aid, threadKey) }));
     const input = text.trim();
     const parallel = input.match(/^parallel\s+(\d+)\s+([\w-]+)\s+(.+)$/i);
     if (/^parallel\b/i.test(input) && !parallel) {
@@ -4051,9 +4052,10 @@ export const useBoard = create<BoardState>((set, get) => ({
   threadSend: (text) => {
     const t = text.trim();
     if (!t) return;
-    set((s) => ({ threadLog: logLine(s.threadLog, "you", t, undefined, threadKeyForCanvas(s.canvasId)) }));
+    const threadKey = threadKeyForCanvas(get().canvasId);
+    set((s) => ({ threadLog: logLine(s.threadLog, "you", t, undefined, threadKey) }));
     const reply = (r: string, aid?: string) =>
-      set((s) => ({ threadLog: logLine(s.threadLog, "thread", r, aid, threadKeyForCanvas(s.canvasId)) }));
+      set((s) => ({ threadLog: logLine(s.threadLog, "thread", r, aid, threadKey) }));
     const low = t.toLowerCase();
     // These commands enqueue daemon work; their completion arrives later.
     const daemonOnline = () => {
