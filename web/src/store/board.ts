@@ -3464,12 +3464,12 @@ export const useBoard = create<BoardState>((set, get) => ({
       );
       return;
     }
-    const parm = low.match(/^parallel\s+(\d+)\s+(\w+)\s+(.+)$/);
+    const parm = low.match(/^parallel\s+(\d+)\s+([\w-]+)\s+(.+)$/);
     if (parm) {
       const rawCommand = parm[2];
       const cmd = resolveAgentCommand(rawCommand);
       if (!cmd) {
-        reply(`unsupported CLI ${rawCommand} — supported: ${describeAgentCommands()}`);
+        reply(`unsupported CLI \"${rawCommand}\" — supported: ${describeAgentCommands()}`);
         return;
       }
       const requested = parseInt(parm[1], 10);

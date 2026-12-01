@@ -21,6 +21,13 @@ pub type AgentId = String;
 pub fn has_output_after_prompt_echo(baseline: &str, current: &str, prompt: &str) -> bool {
     let baseline = strip_ansi(baseline).replace('\r', "");
     let current = strip_ansi(current).replace('\r', "");
+    fn has_substantive_output(text: &str) -> bool {
+        text.chars().any(|c| {
+            !(c.is_whitespace()
+                || matches!(c, '>' | '$' | '#' | '❯' | '›' | ':' | '⏎')
+                || ('\u{2500}'..='\u{259f}').contains(&c))
+        })
+    }
     fn recent(text: &str) -> &str {
         let mut start = text.len().saturating_sub(4096);
         while !text.is_char_boundary(start) {
@@ -42,14 +49,11 @@ pub fn has_output_after_prompt_echo(baseline: &str, current: &str, prompt: &str)
     let appended = &current[overlap..];
     let echoed_prompt = prompt.trim_end_matches(['\r', '\n']);
     let Some(echo_at) = appended.find(echoed_prompt) else {
-        return !appended.trim().is_empty();
+        return has_substantive_output(appended);
     };
     let prefix = &appended[..echo_at];
-    let echo_prefix_only = prefix
-        .chars()
-        .all(|c| c.is_whitespace() || matches!(c, '>' | '$' | '#' | '❯' | '›' | ':' | '⏎'));
     let remainder = &appended[echo_at + echoed_prompt.len()..];
-    !echo_prefix_only || !remainder.trim().is_empty()
+    has_substantive_output(prefix) || has_substantive_output(remainder)
 }
 
 pub struct Agent {
