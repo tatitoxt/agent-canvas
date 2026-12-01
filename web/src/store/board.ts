@@ -520,13 +520,17 @@ function loadThreadLogForCanvas(
     const existing = localStorage.getItem(key);
     const legacy = localStorage.getItem(THREAD_KEY);
     let thread = existing === null && legacy !== null ? null : loadThreadLog(key);
+    let migratedLegacy = false;
     if (thread === null && legacy !== null) {
       // Claim the pre-canvas history once, then remove its global key so
       // another repository opened in this browser cannot inherit it.
-      localStorage.setItem(key, legacy);
-      thread = loadThreadLog(key);
+      const legacyThread = loadThreadLog(THREAD_KEY) ?? [];
+      const migrated = serializeThreadLogForStorage(legacyThread);
+      localStorage.setItem(key, migrated.serialized);
+      thread = migrated.lines;
+      migratedLegacy = true;
     }
-    if (legacy !== null) localStorage.removeItem(THREAD_KEY);
+    if (migratedLegacy) localStorage.removeItem(THREAD_KEY);
     // Messages sent before the first snapshot were memory-only. Keep them
     // after loading or migrating the durable history for this canvas.
     for (const line of pendingLog) {
@@ -630,26 +634,31 @@ function logLine(
 ): ThreadLine[] {
   const next = [...log.slice(-(MAX_THREAD_LINES - 1)), { role, text, agentId }];
   try {
-    const hadTruncationNotice = next.some((line) => line.text === THREAD_HISTORY_TRUNCATED_NOTICE);
-    const persisted = next
-      .filter((line) => line.text !== THREAD_HISTORY_TRUNCATED_NOTICE)
-      .map(threadLineForStorage);
-    let dropped = 0;
-    let serialized = JSON.stringify(persisted);
-    while (serialized.length > MAX_THREAD_STORAGE_CHARS - 256 && persisted.length > 1) {
-      persisted.shift();
-      dropped++;
-      serialized = JSON.stringify(persisted);
-    }
-    if (hadTruncationNotice || dropped > 0) {
-      persisted.unshift({ role: "thread", text: THREAD_HISTORY_TRUNCATED_NOTICE });
-      serialized = JSON.stringify(persisted);
-    }
+    const { serialized } = serializeThreadLogForStorage(next);
     if (storageKey) localStorage.setItem(storageKey, serialized);
   } catch {
     /* storage full — keep it in memory */
   }
   return next;
+}
+
+function serializeThreadLogForStorage(log: ThreadLine[]): { lines: ThreadLine[]; serialized: string } {
+  const hadTruncationNotice = log.some((line) => line.text === THREAD_HISTORY_TRUNCATED_NOTICE);
+  const persisted = log
+    .filter((line) => line.text !== THREAD_HISTORY_TRUNCATED_NOTICE)
+    .map(threadLineForStorage);
+  let dropped = 0;
+  let serialized = JSON.stringify(persisted);
+  while (serialized.length > MAX_THREAD_STORAGE_CHARS - 256 && persisted.length > 1) {
+    persisted.shift();
+    dropped++;
+    serialized = JSON.stringify(persisted);
+  }
+  if (hadTruncationNotice || dropped > 0) {
+    persisted.unshift({ role: "thread", text: THREAD_HISTORY_TRUNCATED_NOTICE });
+    serialized = JSON.stringify(persisted);
+  }
+  return { lines: persisted, serialized };
 }
 
 /* --- automation guardrails (Deska model) ----------------------------------

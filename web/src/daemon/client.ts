@@ -210,6 +210,7 @@ export class CanvasClient {
   private ws: WebSocket;
   private handlers: Handlers;
   private offlineTerminalNoticeShown = false;
+  private offlineControlNoticeShown = false;
   private pendingPtyResizes = new Map<string, { cols: number; rows: number }>();
   private pendingVaultAssets = new Map<string, { resolve: (result: VaultAssetWriteResult) => void; reject: (error: Error) => void; timeout: number }>();
   private pendingMemoryWrites = new Map<string, { nodeId: string; text: string; resolve: () => void; reject: (error: Error) => void; timeout: number }>();
@@ -287,6 +288,7 @@ export class CanvasClient {
     };
     this.ws.onopen = () => {
       this.offlineTerminalNoticeShown = false;
+      this.offlineControlNoticeShown = false;
       for (const [agentId, size] of this.pendingPtyResizes) {
         this.ws.send(JSON.stringify({ cmd: "pty_resize", agent_id: agentId, ...size }));
       }
@@ -318,10 +320,24 @@ export class CanvasClient {
     this.handlers.onError?.("Terminal connection is offline. Typed input was not sent; the latest resize will apply after reconnection.");
   }
 
+  private reportControlOffline() {
+    if (this.offlineControlNoticeShown) return;
+    this.offlineControlNoticeShown = true;
+    this.handlers.onError?.("Control connection is offline. The action was not sent; try again after reconnection.");
+  }
+
   private send(msg: object): boolean {
-    if (this.ws.readyState !== WebSocket.OPEN) return false;
-    this.ws.send(JSON.stringify(msg));
-    return true;
+    if (this.ws.readyState !== WebSocket.OPEN) {
+      this.reportControlOffline();
+      return false;
+    }
+    try {
+      this.ws.send(JSON.stringify(msg));
+      return true;
+    } catch {
+      this.reportControlOffline();
+      return false;
+    }
   }
 
   private sendBinary(agentId: string, bytes: Uint8Array): boolean {

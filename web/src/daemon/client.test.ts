@@ -77,6 +77,44 @@ describe("CanvasClient PTY transport errors", () => {
       rows: 44,
     });
   });
+
+  it("reports a dropped offline control action once until reconnect", () => {
+    vi.stubGlobal("WebSocket", MockWebSocket);
+    const { client, errors } = createClient();
+
+    client.deleteBoard("board-a");
+    client.deleteBoard("board-b");
+    expect(errors).toEqual([
+      "Control connection is offline. The action was not sent; try again after reconnection.",
+    ]);
+
+    MockWebSocket.instance.readyState = MockWebSocket.OPEN;
+    MockWebSocket.instance.onopen?.();
+    client.deleteBoard("board-a");
+    expect(MockWebSocket.instance.send).toHaveBeenCalledTimes(1);
+
+    MockWebSocket.instance.readyState = MockWebSocket.CLOSED;
+    client.deleteBoard("board-b");
+    expect(errors).toEqual([
+      "Control connection is offline. The action was not sent; try again after reconnection.",
+      "Control connection is offline. The action was not sent; try again after reconnection.",
+    ]);
+  });
+
+  it("reports control send exceptions", () => {
+    vi.stubGlobal("WebSocket", MockWebSocket);
+    const { client, errors } = createClient();
+    MockWebSocket.instance.readyState = MockWebSocket.OPEN;
+    MockWebSocket.instance.send.mockImplementation(() => {
+      throw new Error("socket closed during send");
+    });
+
+    client.deleteBoard("board-a");
+
+    expect(errors).toEqual([
+      "Control connection is offline. The action was not sent; try again after reconnection.",
+    ]);
+  });
 });
 
 describe("CanvasClient vault attachment protocol compatibility", () => {
