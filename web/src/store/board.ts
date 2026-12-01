@@ -3486,13 +3486,29 @@ export const useBoard = create<BoardState>((set, get) => ({
       reply("fitted the whole board");
       return;
     }
-    if (/^(?:status|how are we|report|board state)/.test(low)) {
-      const as = Object.values(get().agents).filter((a) => (a.board_id ?? "main") === get().activeBoard);
+    const statusQuestion = low.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+    if (/^(?:status|how are we|report|board state|what(?:'s| is) happening|what(?:'s| is) running|what agents are running|list agents|agent status|what needs attention|who needs me|what needs my attention|que esta pasando|que esta corriendo|que agentes estan corriendo|quien necesita mi atencion|que necesita mi atencion|estado de agentes)\??$/.test(statusQuestion)) {
+      const boardId = get().activeBoard;
+      const as = Object.values(get().agents).filter((a) => (a.board_id ?? "main") === boardId);
       if (!as.length) { reply("no agents on this board — 'spawn <cli>' to start"); return; }
+      const stateOf = (a: LiveAgent) => get().attention[a.id]
+        ? "blocked"
+        : a.paused
+          ? "paused"
+          : a.status === "exited"
+            ? "done"
+            : a.status;
       const by = new Map<string, number>();
-      for (const a of as) by.set(a.status, (by.get(a.status) ?? 0) + 1);
-      reply(`${as.length} agent${as.length === 1 ? "" : "s"}: ` +
-        [...by].map(([k, v]) => `${v} ${k}`).join(", "));
+      for (const a of as) {
+        const status = stateOf(a);
+        by.set(status, (by.get(status) ?? 0) + 1);
+      }
+      const pending = Object.keys(get().approvals).filter((id) => as.some((a) => a.id === id));
+      const names = pending.map((id) => get().agents[id]?.name ?? id).slice(0, 3);
+      const boardName = get().boards[boardId] ?? boardId;
+      const summary = [...by].map(([k, v]) => `${v} ${k}`).join(", ");
+      reply(`${boardName}: ${as.length} agent${as.length === 1 ? "" : "s"} — ${summary}` +
+        (pending.length ? `; ${pending.length} approval${pending.length === 1 ? "" : "s"} needed${names.length ? ` (${names.join(", ")}${pending.length > names.length ? ", …" : ""})` : ""}` : ""));
       return;
     }
     const fm = low.match(/^(?:focus|find|go to|show)\s+(?:agent|terminal)?\s*(.+)$/);
