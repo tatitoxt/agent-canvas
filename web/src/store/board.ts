@@ -573,7 +573,7 @@ type BoardState = {
   vaultAsset: (path: string) => void;
   vaultSearch: (query: string) => void;
   vaultAppend: (path: string, text: string) => void;
-  vaultWrite: (path: string, text: string, baseText?: string) => Promise<boolean>;
+  vaultWrite: (path: string, text: string, baseText?: string, dir?: string) => Promise<boolean>;
   vaultCreate: (path: string, text: string, dir?: string) => Promise<boolean>;
   vaultOpen: (path: string) => void;
   vaultWriteAsset: (path: string, data: string, dir?: string) => Promise<{ path: string; confirmed: boolean }>;
@@ -1807,13 +1807,13 @@ export const useBoard = create<BoardState>((set, get) => ({
   vaultPeek: (path) => client?.vaultPeek(get().vaultDir, path),
   vaultAsset: (path) => client?.vaultAsset(get().vaultDir, path),
   vaultAppend: (path, text) => client?.vaultAppend(get().vaultDir, path, text),
-  vaultWrite: async (path, text, baseText) => {
+  vaultWrite: async (path, text, baseText, dir) => {
     if (!client) {
       get().notify("error — Canvas is offline; vault note was not saved.");
       return false;
     }
     try {
-      await client.vaultWrite(get().vaultDir, path, text, baseText);
+      await client.vaultWrite(dir ?? get().vaultDir, path, text, baseText);
       return true;
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);

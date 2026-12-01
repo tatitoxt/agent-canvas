@@ -373,7 +373,7 @@ function FileTree({ entries, collapsed, toggle, vaultFile, onOpen, onPin, onBook
 
 /** Editable raw markdown — like Obsidian's Source mode. Tracks local
  *  edits and saves the whole file back to the vault via vault_write. */
-function SourceEditor({ path, text, onDraft, onDirtyChange, onSaveRequest }: { path: string; text: string; onDraft?: (v: string) => void; onDirtyChange?: (dirty: boolean) => void; onSaveRequest?: (save: (() => Promise<boolean>) | null) => void }) {
+function SourceEditor({ path, text, vaultDir, onDraft, onDirtyChange, onSaveRequest }: { path: string; text: string; vaultDir: string; onDraft?: (v: string) => void; onDirtyChange?: (dirty: boolean) => void; onSaveRequest?: (save: (() => Promise<boolean>) | null) => void }) {
   const vaultWrite = useBoard((st) => st.vaultWrite);
   const vaultRead = useBoard((st) => st.vaultRead);
   const notify = useBoard((st) => st.notify);
@@ -399,7 +399,7 @@ function SourceEditor({ path, text, onDraft, onDirtyChange, onSaveRequest }: { p
     const textToSave = draftRef.current;
     setSaving(true);
     setSaveStatus("saving…");
-    const success = await vaultWrite(savePath, textToSave, savedRef.current);
+    const success = await vaultWrite(savePath, textToSave, savedRef.current, vaultDir);
     if (session !== editorSession.current || syncedRef.current.path !== savePath) {
       if (success) notify(`saved → ${savePath}`);
       return success;
@@ -478,7 +478,7 @@ function SourceEditor({ path, text, onDraft, onDirtyChange, onSaveRequest }: { p
     const text = draft;
     setSaving(true);
     setSaveStatus("saving…");
-    const success = await vaultWrite(savePath, text, savedRef.current);
+    const success = await vaultWrite(savePath, text, savedRef.current, vaultDir);
     if (session !== editorSession.current || syncedRef.current.path !== savePath) {
       if (success) notify(`saved → ${savePath}`);
       return;
@@ -805,15 +805,16 @@ export function VaultPanel() {
 
   const openDaily = async () => {
     if (!vaultDir) { notify("open a vault first"); return; }
+    const originVault = vaultDir;
     const d = new Date();
     const stamp = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
     const path = `Daily/${stamp}.md`;
     if (vaultEntries.includes(path)) {
       vaultOpen(path);
     } else {
-      const saved = await vaultWrite(path, `# ${stamp}\n\n`);
-      if (saved) {
-        vaultList(vaultDir);
+      const saved = await vaultWrite(path, `# ${stamp}\n\n`, undefined, originVault);
+      if (saved && useBoard.getState().vaultDir === originVault) {
+        vaultList(originVault);
         vaultOpen(path);
         notify(`daily note → ${path}`);
       }
@@ -823,10 +824,11 @@ export function VaultPanel() {
   const createNote = async () => {
     const name = newName.trim().replace(/\.md$/i, "").replace(/[\\:*?"<>|]/g, "-");
     if (!name || !vaultDir) return;
+    const originVault = vaultDir;
     const path = `${name}.md`;
-    const saved = await vaultWrite(path, `# ${name.split("/").pop()}\n`);
-    if (saved) {
-      vaultList(vaultDir);
+    const saved = await vaultWrite(path, `# ${name.split("/").pop()}\n`, undefined, originVault);
+    if (saved && useBoard.getState().vaultDir === originVault) {
+      vaultList(originVault);
       vaultOpen(path);
       setNewNote(false); setNewName("");
       notify(`created ${path}`);
@@ -1526,8 +1528,9 @@ export function VaultPanel() {
               onToggleTask={async (ln, done) => {
                 const ls = vaultFile.text.split("\n");
                 ls[ln] = ls[ln].replace(/- \[[ xX]\]/, done ? "- [x]" : "- [ ]");
-                const saved = await vaultWrite(vaultFile.path, ls.join("\n"));
-                if (saved) vaultOpen(vaultFile.path);
+                const originVault = vaultDir;
+                const saved = await vaultWrite(vaultFile.path, ls.join("\n"), undefined, originVault);
+                if (saved && useBoard.getState().vaultDir === originVault) vaultOpen(vaultFile.path);
               }}
             />
           )}
@@ -1537,7 +1540,7 @@ export function VaultPanel() {
                In Split the preview tracks the in-memory draft via onDraft. */
             <div style={{ flex: 1, display: "flex", minHeight: 0, gap: 8 }}>
               <div style={{ flex: 1, display: "flex", flexDirection: "column", minWidth: 0 }}>
-                <SourceEditor path={vaultFile.path} text={vaultFile.text} onDraft={(v) => setCurrentSplitDraft({ path: vaultFile.path, text: v })} onDirtyChange={setSplitDirty} onSaveRequest={(save) => { saveSplitDraft.current = save; }} />
+                <SourceEditor path={vaultFile.path} text={vaultFile.text} vaultDir={vaultDir} onDraft={(v) => setCurrentSplitDraft({ path: vaultFile.path, text: v })} onDirtyChange={setSplitDirty} onSaveRequest={(save) => { saveSplitDraft.current = save; }} />
               </div>
               {view === "split" && (
                 <div style={{ flex: 1, minWidth: 0, overflowY: "auto", borderLeft: "1px solid var(--cv-glass-edge)", paddingLeft: 8 }}>

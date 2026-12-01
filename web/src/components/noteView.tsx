@@ -172,7 +172,7 @@ export function ReadingView({ text, onLink, onTag, onToggleTask, depth = 0, embe
   onTag?: (tag: string) => void;
   onToggleTask?: (line: number, done: boolean) => void;
   depth?: number;
-  embedLookup?: (name: string) => { path: string; text?: string } | null;
+  embedLookup?: (name: string, sourcePath?: string) => { path: string; text?: string } | null;
   embedFetch?: (path: string) => void;
   embedAsset?: (path: string) => string | undefined;
   embedAssetFetch?: (path: string) => void;
@@ -321,7 +321,7 @@ export function ReadingView({ text, onLink, onTag, onToggleTask, depth = 0, embe
         els.push(<div key={i} style={{ margin: "4px 0" }}>{mdInline(`[[${emb[1].trim()}]]`, onLink, onTag, fns, fnScope, entries, onOpenExternal, sourcePath)}</div>);
       } else {
         els.push(
-          <NoteEmbed key={i} name={emb[1].trim()} section={emb[2]?.trim()} lookup={embedLookup} fetchPath={embedFetch} onLink={onLink} onTag={onTag} assetSrc={embedAsset} assetFetch={embedAssetFetch} entries={entries} />,
+          <NoteEmbed key={i} name={emb[1].trim()} section={emb[2]?.trim()} lookup={embedLookup} sourcePath={sourcePath} fetchPath={embedFetch} onLink={onLink} onTag={onTag} assetSrc={embedAsset} assetFetch={embedAssetFetch} entries={entries} />,
         );
       }
       continue;
@@ -543,10 +543,11 @@ function sectionSlice(text: string, section: string): string {
   return lines.slice(idx, end).join("\n");
 }
 
-function NoteEmbed({ name, section, lookup, fetchPath, onLink, onTag, assetSrc, assetFetch, entries }: {
+function NoteEmbed({ name, section, lookup, sourcePath, fetchPath, onLink, onTag, assetSrc, assetFetch, entries }: {
   name: string;
   section?: string;
-  lookup: (n: string) => { path: string; text?: string } | null;
+  lookup: (n: string, sourcePath?: string) => { path: string; text?: string } | null;
+  sourcePath?: string;
   fetchPath?: (p: string) => void;
   onLink?: (name: string, kind?: "wikilink", sourcePath?: string) => void;
   entries?: string[];
@@ -554,7 +555,7 @@ function NoteEmbed({ name, section, lookup, fetchPath, onLink, onTag, assetSrc, 
   assetSrc?: (p: string) => string | undefined;
   assetFetch?: (p: string) => void;
 }) {
-  const hit = lookup(name);
+  const hit = lookup(name, sourcePath);
   const isImg = !!hit && IMAGE_RE.test(hit.path);
   const src = hit && isImg ? assetSrc?.(hit.path) : undefined;
   const missing = hit ? (isImg ? src === undefined : hit.text === undefined) : false;

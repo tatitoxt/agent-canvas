@@ -30,6 +30,7 @@ export const MdNode = memo(function MdNode({ id, data, selected }: NodeProps<Nod
   const resizeMdNode = useBoard((s) => s.resizeMdNode);
   const boardId = useBoard((s) => s.activeBoard);
   const vaultWrite = useBoard((s) => s.vaultWrite);
+  const vaultDir = useBoard((s) => s.vaultDir);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(text ?? "");
   const draftRef = useRef(draft);
@@ -45,7 +46,7 @@ export const MdNode = memo(function MdNode({ id, data, selected }: NodeProps<Nod
     const textToSave = draftRef.current;
     savingText.current = textToSave;
     setSaving(true);
-    const saved = await vaultWrite(data.path, textToSave, editBase.current);
+    const saved = await vaultWrite(data.path, textToSave, editBase.current, vaultDir);
     setSaving(false);
     savingText.current = null;
     setSaveFailed(!saved);
@@ -86,16 +87,16 @@ export const MdNode = memo(function MdNode({ id, data, selected }: NodeProps<Nod
     return () => clearInterval(t);
   }, [data.path]);
 
-  const openLinkedNote = (name: string) => {
+  const openLinkedNote = (name: string, _kind?: "wikilink", sourcePath?: string) => {
     const base = name.split("#")[0].trim();
-    const resolved = resolveNotePath(entries, base, data.path);
+    const resolved = resolveNotePath(entries, base, sourcePath ?? data.path);
     if (resolved.kind === "found") useBoard.getState().vaultRead(resolved.path);
   };
-  const resolveEmbed = (name: string) => {
+  const resolveEmbed = (name: string, sourcePath?: string) => {
     const isImage = IMAGE_RE.test(name);
     const path = isImage
       ? entries.find((entry) => entry.toLocaleLowerCase() === name.toLocaleLowerCase() || entry.toLocaleLowerCase().endsWith(`/${name.toLocaleLowerCase()}`))
-      : (() => { const resolved = resolveNotePath(entries, name, data.path); return resolved.kind === "found" ? resolved.path : undefined; })();
+      : (() => { const resolved = resolveNotePath(entries, name, sourcePath ?? data.path); return resolved.kind === "found" ? resolved.path : entries.find((entry) => entry.toLocaleLowerCase() === name.toLocaleLowerCase() || entry.toLocaleLowerCase().endsWith(`/${name.toLocaleLowerCase()}`)); })();
     return path ? { path, text: useBoard.getState().mdContents[path] } : null;
   };
 
