@@ -1,5 +1,7 @@
 import type { SessionDescriptor } from "./daemon/client";
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 /** Only expose continuation controls when the daemon has a known adapter. */
 export function canContinueProviderConversation(
   command: string | undefined,
@@ -21,7 +23,8 @@ export function canContinueProviderConversation(
       session?.provider === "claude-code" &&
       session.adapter_version === 1 &&
       session.strategy === "explicit-id" &&
-      !!session.session_id
+      !!session.session_id &&
+      UUID_RE.test(session.session_id)
     );
   }
   if (exactCommand === "codex") {
