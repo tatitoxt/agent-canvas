@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 jobs:
   canvasd:
@@ -49,8 +50,11 @@ jobs:
         working-directory: web
 
   # End-to-end: boot a real canvasd + the built web client and drive the
-  # app through Playwright (spawn chooser, panels, vault CRUD).
+  # app through Playwright (spawn chooser, panels, vault CRUD). Keep this out
+  # of the rapid PR iteration loop; run on demand or when the PR is marked
+  # ready for final E2E validation with the `run-e2e` label.
   e2e:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'run-e2e')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

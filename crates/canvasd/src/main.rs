@@ -3,7 +3,7 @@
 //! Binds to 127.0.0.1 only. Every connection requires the per-launch session
 //! token (`?token=` on /ws, `Authorization: Bearer` on /api/*).
 
-use anyhow::Result;
+use anyhow::{anyhow, Result};
 use axum::{
     extract::{
         ws::{close_code, CloseFrame, Message, WebSocket},
@@ -708,6 +708,16 @@ fn spawn_agent(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn cleanup_unregistered_agent(state: &Arc<AppState>, id: &str) {
+    state.pending_fallbacks.lock().unwrap().remove(id);
+    state.pending_inputs.lock().unwrap().remove(id);
+    state.agents.clear_automation(id);
+    if let Err(e) = state.agents.kill(id) {
+        warn!(agent_id = id, error = %e, "failed to stop agent after registration error");
+    }
+    let _ = state.store.agent_status(id, "exited");
+}
+
 fn spawn_agent_inner(
     state: &Arc<AppState>,
     existing_id: Option<&str>,
@@ -1035,11 +1045,17 @@ fn spawn_agent_inner(
         )
     };
     if let Err(e) = persist_result {
-        warn!(error = %e, "failed to persist agent");
+        cleanup_unregistered_agent(state, &id);
+        return Err(anyhow!(
+            "failed to persist agent before announcing spawn: {e}"
+        ));
     }
     if let Some(prepared) = &prepared_session {
         if let Err(e) = state.store.set_agent_session(&id, &prepared.descriptor) {
-            warn!(error = %e, "failed to persist provider session descriptor");
+            cleanup_unregistered_agent(state, &id);
+            return Err(anyhow!(
+                "failed to persist provider session before announcing spawn: {e}"
+            ));
         }
     }
     Ok((id, board, ready_tx))
