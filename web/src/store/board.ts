@@ -465,11 +465,31 @@ const pendingAccts = new Map<string, string>();
 
 type ThreadLine = { role: "you" | "thread"; text: string; agentId?: string };
 const THREAD_KEY = "cv-thread-log";
+const MAX_THREAD_LINES = 60;
+const MAX_THREAD_LINE_CHARS = 24_000;
+const MAX_THREAD_STORAGE_CHARS = 400_000;
+
+function threadLineForStorage(line: ThreadLine): ThreadLine {
+  if (line.text.length <= MAX_THREAD_LINE_CHARS) return line;
+  const half = Math.floor((MAX_THREAD_LINE_CHARS - 48) / 2);
+  return {
+    ...line,
+    text: `${line.text.slice(0, half)}\n… middle omitted from saved thread history …\n${line.text.slice(-half)}`,
+  };
+}
 
 function loadThreadLog(): ThreadLine[] {
   try {
     const v = JSON.parse(localStorage.getItem(THREAD_KEY) ?? "[]");
-    return Array.isArray(v) ? v : [];
+    if (!Array.isArray(v)) return [];
+    return v
+      .filter((line): line is ThreadLine =>
+        !!line && typeof line === "object" &&
+        (line.role === "you" || line.role === "thread") &&
+        typeof line.text === "string" &&
+        (line.agentId === undefined || typeof line.agentId === "string"),
+      )
+      .slice(-MAX_THREAD_LINES);
   } catch {
     return [];
   }
@@ -481,9 +501,15 @@ function logLine(
   text: string,
   agentId?: string,
 ): ThreadLine[] {
-  const next = [...log.slice(-60), { role, text, agentId }];
+  const next = [...log.slice(-(MAX_THREAD_LINES - 1)), { role, text, agentId }];
   try {
-    localStorage.setItem(THREAD_KEY, JSON.stringify(next));
+    const persisted = next.map(threadLineForStorage);
+    let serialized = JSON.stringify(persisted);
+    while (serialized.length > MAX_THREAD_STORAGE_CHARS && persisted.length > 1) {
+      persisted.shift();
+      serialized = JSON.stringify(persisted);
+    }
+    localStorage.setItem(THREAD_KEY, serialized);
   } catch {
     /* storage full — keep it in memory */
   }
