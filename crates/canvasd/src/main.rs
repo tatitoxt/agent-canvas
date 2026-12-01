@@ -2456,24 +2456,17 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                 (Ok(from), Ok(to))
                     if path.ends_with(".md") && new_path.ends_with(".md") && from.is_file() =>
                 {
-                    // Never clobber: the resolved destination is canonical,
-                    // so renaming onto an in-vault symlink would overwrite
-                    // the LINKED file's contents, not the link.
-                    if to.exists() {
-                        Err(format!("vault rename refused: {new_path} already exists"))
-                    } else {
-                        std::fs::create_dir_all(
-                            to.parent().unwrap_or_else(|| std::path::Path::new(".")),
-                        )
-                        .and_then(|_| canvasd::vault::rename_noreplace(&from, &to))
-                        .map_err(|error| {
-                            if error.kind() == std::io::ErrorKind::AlreadyExists {
-                                format!("vault rename refused: {new_path} already exists")
-                            } else {
-                                format!("vault rename failed: {error}")
-                            }
-                        })
-                    }
+                    std::fs::create_dir_all(
+                        to.parent().unwrap_or_else(|| std::path::Path::new(".")),
+                    )
+                    .and_then(|_| canvasd::vault::rename_note_noreplace(&from, &to))
+                    .map_err(|error| {
+                        if error.kind() == std::io::ErrorKind::AlreadyExists {
+                            format!("vault rename refused: {new_path} already exists")
+                        } else {
+                            format!("vault rename failed: {error}")
+                        }
+                    })
                 }
                 (Err(e), _) | (_, Err(e)) => Err(e),
                 _ => Err(format!("vault rename refused: {path}")),

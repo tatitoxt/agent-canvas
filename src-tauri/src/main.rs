@@ -1562,16 +1562,10 @@ fn vault_rename(
     if !from.is_file() {
         return Err("vault rename refused".into());
     }
-    // Never clobber: the resolved destination is canonical, so renaming onto
-    // an in-vault symlink would overwrite the LINKED file's contents, not the
-    // link.
-    if to.exists() {
-        return Err(format!("vault rename refused: {new_path} already exists"));
-    }
     if let Some(parent) = to.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    canvasd::vault::rename_noreplace(&from, &to).map_err(|error| {
+    canvasd::vault::rename_note_noreplace(&from, &to).map_err(|error| {
         if error.kind() == std::io::ErrorKind::AlreadyExists {
             format!("vault rename refused: {new_path} already exists")
         } else {

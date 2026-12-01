@@ -159,6 +159,61 @@ pub fn rename_noreplace(source: &Path, destination: &Path) -> std::io::Result<()
     }
 }
 
+/// Rename a note without replacing a destination, including case-only renames
+/// on filesystems where source and destination names resolve to the same file.
+pub fn rename_note_noreplace(source: &Path, destination: &Path) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    if !destination.exists() {
+        return rename_noreplace(source, destination);
+    }
+
+    // A case-insensitive filesystem reports the old spelling as the existing
+    // destination. Canonical paths let us distinguish that from a real second
+    // file with a case-different name on a case-sensitive filesystem.
+    let same_file = std::fs::canonicalize(source)
+        .and_then(|from| std::fs::canonicalize(destination).map(|to| from == to))
+        .unwrap_or(false);
+    if !same_file {
+        return Err(Error::new(
+            ErrorKind::AlreadyExists,
+            "destination already exists",
+        ));
+    }
+
+    let parent = source.parent().unwrap_or_else(|| Path::new("."));
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|error| Error::other(error.to_string()))?
+        .as_nanos();
+
+    for attempt in 0..10_000_u32 {
+        let temporary = parent.join(format!(".canvas-rename-{stamp}-{attempt}.tmp"));
+        match rename_noreplace(source, &temporary) {
+            Ok(()) => match rename_noreplace(&temporary, destination) {
+                Ok(()) => return Ok(()),
+                Err(error) => {
+                    if let Err(restore) = rename_noreplace(&temporary, source) {
+                        return Err(Error::other(format!(
+                            "case-only rename failed ({error}); original note is recoverable at {} because restoration failed ({restore})",
+                            temporary.display(),
+                        )));
+                    }
+                    return Err(error);
+                }
+            },
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+
+    Err(Error::new(
+        ErrorKind::AlreadyExists,
+        "could not reserve a temporary case-only rename path",
+    ))
+}
+
 /// Move a vault note into `.trash` without replacing an earlier trash entry
 /// or exposing a copy-then-delete window to concurrent Obsidian saves.
 pub fn move_note_to_trash(source: &Path, trash_dir: &Path) -> Result<PathBuf, String> {
