@@ -19,6 +19,7 @@ export class TauriCanvasClient {
   private unlistens: UnlistenFn[] = [];
   private handlers: Handlers;
   private snapshotReady = false;
+  private disposed = false;
   private ready: Promise<void>;
   private pendingPty: Array<{ agentId: string; bytes: Uint8Array }> = [];
   private reportedPtyFailures = new Set<string>();
@@ -32,11 +33,17 @@ export class TauriCanvasClient {
       const item = { agentId: ev.payload.agent_id, bytes: b64decode(ev.payload.data) };
       if (this.snapshotReady) handlers.onPty(item.agentId, item.bytes);
       else this.pendingPty.push(item);
-    }).then((u) => this.unlistens.push(u));
+    }).then((u) => {
+      if (this.disposed) u();
+      else this.unlistens.push(u);
+    });
 
     const controlReady = listen<unknown>("canvas://control", (ev) => {
       handlers.onControl(ev.payload as Parameters<Handlers["onControl"]>[0]);
-    }).then((u) => this.unlistens.push(u));
+    }).then((u) => {
+      if (this.disposed) u();
+      else this.unlistens.push(u);
+    });
 
     this.ready = Promise.all([ptyReady, controlReady]).then(async () => {
       let attempt = 0;
@@ -65,6 +72,11 @@ export class TauriCanvasClient {
   }
   isClosed(): boolean {
     return false;
+  }
+
+  dispose() {
+    this.disposed = true;
+    this.unlistens.splice(0).forEach((unlisten) => unlisten());
   }
 
   /** A rejected invoke never reaches the control channel — without this the

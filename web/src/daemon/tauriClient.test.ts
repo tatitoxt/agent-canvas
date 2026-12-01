@@ -63,6 +63,19 @@ describe("Tauri PTY startup replay", () => {
     expect(order).toEqual(["snapshot", "pty"]);
   });
 
+  it("allows a failed listener startup to clean up whichever listener registered", async () => {
+    const unlisten = vi.fn();
+    tauriMocks.listen.mockImplementation(async (name: string) => {
+      if (name === "canvas://control") throw new Error("event bridge unavailable");
+      return unlisten;
+    });
+    const client = new TauriCanvasClient({ onControl: () => {}, onPty: () => {} });
+
+    await expect(client.whenOpen()).rejects.toThrow("event bridge unavailable");
+    client.dispose();
+    expect(unlisten).toHaveBeenCalledOnce();
+  });
+
   it("surfaces a rejected spawn_agent invoke through onError instead of silence", async () => {
     tauriMocks.listen.mockImplementation(async () => () => {});
     tauriMocks.invoke.mockImplementation((cmd: string) => {

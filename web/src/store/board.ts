@@ -2043,8 +2043,9 @@ export const useBoard = create<BoardState>((set, get) => ({
       },
     };
     // Inside Tauri there is no socket and no token — the app itself is the peer.
-    client = isTauri() ? new TauriCanvasClient(handlers) : new CanvasClient(t, handlers);
-    void client.whenOpen().then(() => {
+    const connection = (client = isTauri() ? new TauriCanvasClient(handlers) : new CanvasClient(t, handlers));
+    void connection.whenOpen().then(() => {
+      if (client !== connection) return;
       set({ connected: true });
       // Re-mount the saved vault after (re)connect — a vaultList() sent
       // before the socket opens would be silently dropped.
@@ -2062,6 +2063,18 @@ export const useBoard = create<BoardState>((set, get) => ({
       }
       // Offer the vaults the real Obsidian install already registered.
       client?.vaultDiscover();
+    }).catch((error) => {
+      if (client !== connection) return;
+      if (connection instanceof TauriCanvasClient) connection.dispose();
+      client = null;
+      set({ connected: false });
+      handlers.onError(error instanceof Error ? error.message : String(error));
+      // Listener registration or socket setup can fail before the transport
+      // reaches its open state. Drop this client so the normal connect path
+      // can recover without requiring an app reload.
+      setTimeout(() => {
+        if (!client) get().connect(t);
+      }, 2_500);
     });
   },
 
