@@ -54,7 +54,8 @@ pub type AutomationRow = (
 );
 
 /// Row of the loops table: (id, board_id, target, instruction,
-/// trigger_kind, interval_secs, pattern, enabled, last_fired_at).
+/// trigger_kind, interval_secs, pattern, max_runs, run_count, enabled,
+/// last_fired_at).
 pub type LoopRow = (
     String,
     String,
@@ -63,6 +64,8 @@ pub type LoopRow = (
     String,
     Option<i64>,
     Option<String>,
+    Option<i64>,
+    u32,
     bool,
     Option<String>,
 );
@@ -412,6 +415,28 @@ impl Store {
                    ON memory_cards(scope_id, updated_at DESC);
                  PRAGMA user_version = 13;",
             )?;
+        }
+        // v13 → v14: bound newly created autopilot loops and persist run counts.
+        // Existing rows keep max_runs = NULL so upgrades preserve their
+        // previously configured recurrence policy.
+        if version < 14 {
+            let has_max_runs = conn
+                .prepare("PRAGMA table_info(loops)")?
+                .query_map([], |r| r.get::<_, String>(1))?
+                .any(|c| matches!(c, Ok(n) if n == "max_runs"));
+            if !has_max_runs {
+                conn.execute_batch("ALTER TABLE loops ADD COLUMN max_runs INTEGER")?;
+            }
+            let has_run_count = conn
+                .prepare("PRAGMA table_info(loops)")?
+                .query_map([], |r| r.get::<_, String>(1))?
+                .any(|c| matches!(c, Ok(n) if n == "run_count"));
+            if !has_run_count {
+                conn.execute_batch(
+                    "ALTER TABLE loops ADD COLUMN run_count INTEGER NOT NULL DEFAULT 0",
+                )?;
+            }
+            conn.execute_batch("PRAGMA user_version = 14;")?;
         }
         Ok(Self {
             conn: Mutex::new(conn),
@@ -1204,10 +1229,11 @@ impl Store {
         trigger: &str,
         interval_secs: Option<u64>,
         pattern: Option<&str>,
+        max_runs: Option<u32>,
     ) -> Result<()> {
         self.conn.lock().unwrap().execute(
-            "INSERT INTO loops (id, board_id, target, instruction, trigger_kind, interval_secs, pattern) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            (id, board_id, target, instruction, trigger, interval_secs.map(|v| v as i64), pattern),
+            "INSERT INTO loops (id, board_id, target, instruction, trigger_kind, interval_secs, pattern, max_runs) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            (id, board_id, target, instruction, trigger, interval_secs.map(|v| v as i64), pattern, max_runs.map(i64::from)),
         )?;
         Ok(())
     }
@@ -1215,7 +1241,7 @@ impl Store {
     pub fn loops_snapshot(&self) -> Result<Vec<LoopRow>> {
         let conn = self.conn.lock().unwrap();
         let mut st = conn.prepare(
-            "SELECT id, board_id, target, instruction, trigger_kind, interval_secs, pattern, enabled, last_fired_at FROM loops ORDER BY created_at",
+            "SELECT id, board_id, target, instruction, trigger_kind, interval_secs, pattern, max_runs, run_count, enabled, last_fired_at FROM loops ORDER BY created_at",
         )?;
         let rows = st.query_map([], |r| {
             Ok((
@@ -1226,8 +1252,10 @@ impl Store {
                 r.get(4)?,
                 r.get(5)?,
                 r.get(6)?,
-                r.get::<_, i64>(7)? != 0,
-                r.get(8)?,
+                r.get(7)?,
+                r.get::<_, i64>(8)?.max(0) as u32,
+                r.get::<_, i64>(9)? != 0,
+                r.get(10)?,
             ))
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -1237,7 +1265,7 @@ impl Store {
     pub fn loops_enabled(&self) -> Result<Vec<LoopRow>> {
         let conn = self.conn.lock().unwrap();
         let mut st = conn.prepare(
-            "SELECT id, board_id, target, instruction, trigger_kind, interval_secs, pattern, enabled, last_fired_at FROM loops WHERE enabled = 1",
+            "SELECT id, board_id, target, instruction, trigger_kind, interval_secs, pattern, max_runs, run_count, enabled, last_fired_at FROM loops WHERE enabled = 1",
         )?;
         let rows = st.query_map([], |r| {
             Ok((
@@ -1248,27 +1276,48 @@ impl Store {
                 r.get(4)?,
                 r.get(5)?,
                 r.get(6)?,
-                r.get::<_, i64>(7)? != 0,
-                r.get(8)?,
+                r.get(7)?,
+                r.get::<_, i64>(8)?.max(0) as u32,
+                r.get::<_, i64>(9)? != 0,
+                r.get(10)?,
             ))
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
-    pub fn loop_set_enabled(&self, id: &str, enabled: bool) -> Result<()> {
-        self.conn.lock().unwrap().execute(
-            "UPDATE loops SET enabled = ?2 WHERE id = ?1",
+    pub fn loop_set_enabled(&self, id: &str, enabled: bool) -> Result<bool> {
+        let changed = self.conn.lock().unwrap().execute(
+            "UPDATE loops SET enabled = ?2 WHERE id = ?1
+               AND (?2 = 0 OR max_runs IS NULL OR run_count < max_runs)",
             (id, if enabled { 1 } else { 0 }),
         )?;
-        Ok(())
+        Ok(changed > 0)
     }
 
-    pub fn loop_fired(&self, id: &str) -> Result<()> {
-        self.conn.lock().unwrap().execute(
-            "UPDATE loops SET last_fired_at = datetime('now') WHERE id = ?1",
-            (id,),
+    /// Claim one enabled loop run atomically. The final permitted run disables
+    /// the loop before its PTY input is sent, preventing duplicate schedulers
+    /// or a manual run racing the interval ticker from exceeding the cap.
+    pub fn loop_fired(&self, id: &str) -> Result<bool> {
+        self.loop_claim_run(id, true)
+    }
+
+    /// Claim a one-off manual run even when a loop is paused, while keeping
+    /// the persisted pause state and enforcing the same execution cap.
+    pub fn loop_claim_manual_run(&self, id: &str) -> Result<bool> {
+        self.loop_claim_run(id, false)
+    }
+
+    fn loop_claim_run(&self, id: &str, require_enabled: bool) -> Result<bool> {
+        let changed = self.conn.lock().unwrap().execute(
+            "UPDATE loops SET run_count = run_count + 1,
+                last_fired_at = datetime('now'),
+                enabled = CASE WHEN max_runs IS NOT NULL AND run_count + 1 >= max_runs
+                    THEN 0 ELSE enabled END
+             WHERE id = ?1 AND (?2 = 0 OR enabled = 1)
+               AND (max_runs IS NULL OR run_count < max_runs)",
+            (id, if require_enabled { 1 } else { 0 }),
         )?;
-        Ok(())
+        Ok(changed > 0)
     }
 
     /// Interval loops whose period elapsed since last_fired_at (or never
@@ -1276,7 +1325,7 @@ impl Store {
     pub fn loops_interval_due(&self) -> Result<Vec<LoopRow>> {
         let conn = self.conn.lock().unwrap();
         let mut st = conn.prepare(
-            "SELECT id, board_id, target, instruction, trigger_kind, interval_secs, pattern, enabled, last_fired_at FROM loops
+            "SELECT id, board_id, target, instruction, trigger_kind, interval_secs, pattern, max_runs, run_count, enabled, last_fired_at FROM loops
              WHERE enabled = 1 AND trigger_kind = 'interval'
                AND (last_fired_at IS NULL OR datetime(last_fired_at, '+' || interval_secs || ' seconds') <= datetime('now'))",
         )?;
@@ -1289,8 +1338,10 @@ impl Store {
                 r.get(4)?,
                 r.get(5)?,
                 r.get(6)?,
-                r.get::<_, i64>(7)? != 0,
-                r.get(8)?,
+                r.get(7)?,
+                r.get::<_, i64>(8)?.max(0) as u32,
+                r.get::<_, i64>(9)? != 0,
+                r.get(10)?,
             ))
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)

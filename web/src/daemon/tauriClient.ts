@@ -170,6 +170,7 @@ export class TauriCanvasClient {
     trigger: string;
     interval_secs?: number;
     pattern?: string;
+    max_runs?: number;
   }) {
     void invoke("create_loop", {
       boardId: l.board_id,
@@ -178,6 +179,7 @@ export class TauriCanvasClient {
       trigger: l.trigger,
       intervalSecs: l.interval_secs ?? null,
       pattern: l.pattern ?? null,
+      max_runs: l.max_runs ?? null,
     }).catch(console.error);
   }
 

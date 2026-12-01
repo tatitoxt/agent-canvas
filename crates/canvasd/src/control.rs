@@ -280,6 +280,8 @@ pub fn loop_to_snapshot(
         trigger,
         interval_secs,
         pattern,
+        max_runs,
+        run_count,
         enabled,
         last_fired_at,
     ): store::LoopRow,
@@ -292,6 +294,8 @@ pub fn loop_to_snapshot(
         trigger,
         interval_secs: interval_secs.map(|v| v.max(0) as u64),
         pattern,
+        max_runs: max_runs.map(|v| v.max(0) as u32),
+        run_count,
         enabled,
         last_fired_at,
     }

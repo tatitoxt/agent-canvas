@@ -1899,12 +1899,14 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
             trigger,
             interval_secs,
             pattern,
+            max_runs,
         } => {
             let trigger = match trigger.as_str() {
                 "idle" | "match" => trigger.as_str(),
                 _ => "interval",
             };
             let interval = interval_secs.map(|v| v.clamp(30, 86_400));
+            let max_runs = max_runs.map(|v| v.clamp(1, 1_000));
             let loop_id = format!("loop-{}", uuid_like());
             match state.store.loop_insert(
                 &loop_id,
@@ -1914,6 +1916,7 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                 trigger,
                 interval,
                 pattern.as_deref(),
+                max_runs,
             ) {
                 Ok(()) => send_control(ServerMsg::LoopSaved {
                     l: protocol::SnapshotLoop {
@@ -1924,6 +1927,8 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                         trigger: trigger.to_string(),
                         interval_secs: interval,
                         pattern,
+                        max_runs,
+                        run_count: 0,
                         enabled: true,
                         last_fired_at: None,
                     },
@@ -1943,7 +1948,7 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                 .find(|r| r.0 == loop_id);
             match row {
                 Some(row) => {
-                    fire_loop(state, &row);
+                    fire_loop(state, &row, true);
                     if let Some(l) = state
                         .store
                         .loops_snapshot()
@@ -1970,7 +1975,7 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
         },
         ClientMsg::SetLoopEnabled { loop_id, enabled } => {
             match state.store.loop_set_enabled(&loop_id, enabled) {
-                Ok(()) => {
+                Ok(true) => {
                     let row = state
                         .store
                         .loops_snapshot()
@@ -1981,6 +1986,10 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                         send_control(ServerMsg::LoopSaved { l });
                     }
                 }
+                Ok(false) => send_control(ServerMsg::Error {
+                    agent_id: None,
+                    message: "loop missing or execution limit reached".into(),
+                }),
                 Err(e) => send_control(ServerMsg::Error {
                     agent_id: None,
                     message: e.to_string(),
@@ -3252,15 +3261,20 @@ fn loop_targets(state: &Arc<AppState>, board_id: &str, target: &str) -> Vec<Stri
 
 /// Fire a loop: write its instruction (gated, so a supervised console
 /// still gets its approval gate) to every resolved target.
-fn fire_loop(state: &Arc<AppState>, row: &store::LoopRow) {
-    let (loop_id, board_id, target, instruction, _, _, _, _, _) = row;
+fn fire_loop(state: &Arc<AppState>, row: &store::LoopRow, manual: bool) {
+    let (loop_id, board_id, target, instruction, _, _, _, _, _, _, _) = row;
     let ids = loop_targets(state, board_id, target);
+    let claimed = if manual {
+        state.store.loop_claim_manual_run(loop_id)
+    } else {
+        state.store.loop_fired(loop_id)
+    };
+    if ids.is_empty() || !claimed.unwrap_or(false) {
+        return;
+    }
     for id in &ids {
         gated_write(state, id, instruction.as_bytes());
         gated_write(state, id, b"\n");
-    }
-    if !ids.is_empty() {
-        let _ = state.store.loop_fired(loop_id);
     }
 }
 
@@ -3748,7 +3762,7 @@ async fn main() -> Result<()> {
                     match store.loops_interval_due() {
                         Ok(rows) => {
                             for row in &rows {
-                                fire_loop(&sched_state, row);
+                                fire_loop(&sched_state, row, false);
                             }
                         }
                         Err(e) => warn!(error = %e, "loop schedule check failed"),
@@ -3771,7 +3785,7 @@ async fn main() -> Result<()> {
                                             .map(|t| t.contains(pat))
                                             .unwrap_or(false);
                                         if hit && !match_seen.get(&key).copied().unwrap_or(false) {
-                                            fire_loop(&sched_state, row);
+                                            fire_loop(&sched_state, row, false);
                                         }
                                         match_seen.insert(key, hit);
                                     }
@@ -3801,7 +3815,7 @@ async fn main() -> Result<()> {
                                     {
                                         continue;
                                     }
-                                    fire_loop(&sched_state, row);
+                                    fire_loop(&sched_state, row, false);
                                 }
                             }
                         }

@@ -141,7 +141,10 @@ that limitation in mind until native lifecycle hooks are available.
   `workspace_id`, `permission`, `idle_secs`, `on_approval`,
   `last_run_at`, `interval_secs`, `next_run_at`.
 - `SnapshotLoop`: `loop_id`, `board_id`, `target`, `instruction`,
-  `trigger`, `interval_secs`, `pattern`, `enabled`, `last_fired_at`.
+  `trigger`, `interval_secs`, `pattern`, `max_runs`, `run_count`,
+  `enabled`, `last_fired_at`. New loops default to ten runs in the UI;
+  `max_runs: null` keeps older saved loops unbounded. The final claimed run
+  disables the loop atomically.
 
 ## HTTP surface
 

@@ -828,6 +828,7 @@ type BoardState = {
     trigger: string;
     interval_secs?: number;
     pattern?: string;
+    max_runs?: number;
   }) => void;
   deleteLoop: (loopId: string) => void;
   setLoopEnabled: (loopId: string, enabled: boolean) => void;

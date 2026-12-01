@@ -190,6 +190,8 @@ export type LoopDef = {
   trigger: string;
   interval_secs?: number | null;
   pattern?: string | null;
+  max_runs?: number | null;
+  run_count?: number;
   enabled: boolean;
   last_fired_at?: string | null;
 };
@@ -684,6 +686,7 @@ export class CanvasClient {
     trigger: string;
     interval_secs?: number;
     pattern?: string;
+    max_runs?: number;
   }) {
     this.send({ cmd: "create_loop", ...l });
   }

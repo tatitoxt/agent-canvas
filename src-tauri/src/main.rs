@@ -2289,16 +2289,24 @@ fn loop_targets(state: &CanvasState, board_id: &str, target: &str) -> Vec<String
 
 /// Fire a loop: write its instruction to every resolved target — gated
 /// exactly like the automation prompt (supervised + sensitive → held).
-fn fire_loop(state: &CanvasState, row: &canvasd::store::LoopRow) {
-    let (loop_id, board_id, target, instruction, _, _, _, _, _) = row;
-    for id in loop_targets(state, board_id, target) {
+fn fire_loop(state: &CanvasState, row: &canvasd::store::LoopRow, manual: bool) {
+    let (loop_id, board_id, target, instruction, _, _, _, _, _, _, _) = row;
+    let ids = loop_targets(state, board_id, target);
+    let claimed = if manual {
+        state.store.loop_claim_manual_run(loop_id)
+    } else {
+        state.store.loop_fired(loop_id)
+    };
+    if ids.is_empty() || !claimed.unwrap_or(false) {
+        return;
+    }
+    for id in ids {
         let bytes = format!("{instruction}\n");
         // Same supervised-input gate as operator input and automation prompts.
         if !gated_write(state, &id, bytes.as_bytes()) {
             warn!(agent_id = %id, "loop instruction write failed");
         }
     }
-    let _ = state.store.loop_fired(loop_id);
 }
 
 #[tauri::command]
@@ -2312,12 +2320,14 @@ fn create_loop(
     trigger: String,
     interval_secs: Option<u64>,
     pattern: Option<String>,
+    max_runs: Option<u32>,
 ) -> Result<String, String> {
     let trigger = match trigger.as_str() {
         "idle" | "match" => trigger.as_str(),
         _ => "interval",
     };
     let interval = interval_secs.map(|v| v.clamp(30, 86_400));
+    let max_runs = max_runs.map(|v| v.clamp(1, 1_000));
     let id = uuid_v4ish();
     state
         .store
@@ -2329,6 +2339,7 @@ fn create_loop(
             trigger,
             interval,
             pattern.as_deref(),
+            max_runs,
         )
         .map_err(|e| e.to_string())?;
     emit_control(
@@ -2342,6 +2353,8 @@ fn create_loop(
                 trigger: trigger.to_string(),
                 interval_secs: interval,
                 pattern,
+                max_runs,
+                run_count: 0,
                 enabled: true,
                 last_fired_at: None,
             },
@@ -2359,7 +2372,7 @@ fn run_loop(app: AppHandle, state: State<'_, CanvasState>, loop_id: String) -> R
         .into_iter()
         .find(|r| r.0 == loop_id)
         .ok_or_else(|| format!("loop not found: {loop_id}"))?;
-    fire_loop(&state, &row);
+    fire_loop(&state, &row, true);
     if let Some(l) = state
         .store
         .loops_snapshot()
@@ -2418,10 +2431,13 @@ fn set_loop_enabled(
     loop_id: String,
     enabled: bool,
 ) -> Result<(), String> {
-    state
+    let changed = state
         .store
         .loop_set_enabled(&loop_id, enabled)
         .map_err(|e| e.to_string())?;
+    if !changed {
+        return Err("loop missing or execution limit reached".into());
+    }
     if let Some(l) = state
         .store
         .loops_snapshot()
@@ -3918,7 +3934,7 @@ fn main() {
                         // edge-detected on the PTY tail.
                         if let Ok(rows) = state.store.loops_interval_due() {
                             for row in &rows {
-                                fire_loop(&state, row);
+                                fire_loop(&state, row, false);
                             }
                         }
                         if let Ok(rows) = state.store.loops_enabled() {
@@ -3940,7 +3956,7 @@ fn main() {
                                         .map(|t| t.contains(pat))
                                         .unwrap_or(false);
                                     if hit && !match_seen.get(&key).copied().unwrap_or(false) {
-                                        fire_loop(&state, row);
+                                        fire_loop(&state, row, false);
                                     }
                                     match_seen.insert(key, hit);
                                 }
@@ -3966,7 +3982,7 @@ fn main() {
                                         {
                                             continue;
                                         }
-                                        fire_loop(&state, row);
+                                        fire_loop(&state, row, false);
                                     }
                                 }
                             }

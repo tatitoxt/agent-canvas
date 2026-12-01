@@ -348,6 +348,7 @@ pub enum ClientMsg {
         trigger: String,
         interval_secs: Option<u64>,
         pattern: Option<String>,
+        max_runs: Option<u32>,
     },
     DeleteLoop {
         loop_id: String,
@@ -789,6 +790,12 @@ pub struct SnapshotLoop {
     pub trigger: String,
     pub interval_secs: Option<u64>,
     pub pattern: Option<String>,
+    /// Maximum fires before the loop disables itself; None means unbounded.
+    #[serde(default)]
+    pub max_runs: Option<u32>,
+    /// Number of instructions sent so far.
+    #[serde(default)]
+    pub run_count: u32,
     pub enabled: bool,
     pub last_fired_at: Option<String>,
 }
