@@ -3889,8 +3889,9 @@ export const useBoard = create<BoardState>((set, get) => ({
         "I speak: @Terminal N <msg> · @all <msg> · check Terminal N · " +
           "approve/deny Terminal N · spawn <cli> · kill Terminal N · kill all · " +
           "pause/resume · board/new board <name> · apply/save preset <n> · " +
-          "open <panel> · focus <name> · gather · hide/show chrome · " +
-          "obsidian <note> · pdf <topic> · share <artifact> · handoff <agent> · parallel N <cli> <task> · permission <agent> <level> · status · dossier/summary",
+          "open <panel> (files, pull requests, source control, GitHub Actions) · run <automation> · " +
+          "focus <name> · gather · hide/show chrome · obsidian <note> · pdf <topic> · " +
+          "share <artifact> · handoff <agent> · parallel N <cli> <task> · permission <agent> <level> · status · dossier/summary",
       );
       return;
     }
