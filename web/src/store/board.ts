@@ -3508,7 +3508,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       }
       return;
     }
-    if (/whole board|fit view|zoom out|overview/.test(low)) {
+    if (/^(?:fit|fit view|reset view|zoom to fit|zoom out|overview|whole board|encuadrar|ajustar vista)\??$/.test(low)) {
       get().requestView();
       reply("fitted the whole board");
       return;
