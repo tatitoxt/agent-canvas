@@ -782,7 +782,12 @@ export function VaultPanel() {
       vaultRead(path);
     } else {
       if (!await saveBeforeNoteChange()) return;
-      if (!await vaultCreateAndOpen(path, `# ${stamp}\n\n`)) return;
+      if (!await vaultCreateAndOpen(path, `# ${stamp}\n\n`)) {
+        // Obsidian may have created today's note after the last vault listing.
+        // The exclusive create failed, so read the existing file without replacing it.
+        vaultRead(path);
+        return;
+      }
       setTimeout(() => vaultList(vaultDir), 150);
       notify(`daily note → ${path}`);
     }
