@@ -72,8 +72,10 @@ fn split_args(rest: &str) -> Vec<&str> {
     out
 }
 
-fn is_plain_token(tok: &str) -> bool {
-    !tok.starts_with('-') && !tok.starts_with('"') && !tok.starts_with('\'')
+/// A token usable as a flag's value — anything that is not itself a flag,
+/// quoted or not.
+fn is_value_token(tok: &str) -> bool {
+    !tok.starts_with('-')
 }
 
 /// Swap the leading CLI token of a command for a chain fallback. Portable
@@ -96,12 +98,14 @@ pub fn substitute_cli(command: &str, cli: &str) -> String {
             i += 1;
             continue;
         }
-        // `--flag=value` and bare `--flag` resolve to the same flag name.
-        let flag = tok.split_once('=').map(|(f, _)| f).unwrap_or(tok);
+        // `--flag=value` and bare `--flag` resolve to the same flag name;
+        // only the bare form may consume a following token as its value.
+        let (flag, has_inline_value) = match tok.split_once('=') {
+            Some((f, _)) => (f, true),
+            None => (tok, false),
+        };
         if SESSION_VALUE_FLAGS.contains(&flag) {
-            // Drop the flag and, when present, its plain value token (a
-            // following flag or quoted arg is left for the next pass).
-            if tokens.get(i + 1).is_some_and(|next| is_plain_token(next)) {
+            if !has_inline_value && tokens.get(i + 1).is_some_and(|next| is_value_token(next)) {
                 i += 1;
             }
             i += 1;
@@ -112,10 +116,10 @@ pub fn substitute_cli(command: &str, cli: &str) -> String {
             continue;
         }
         // Leading subcommand descriptors (`codex resume`, `opencode
-        // continue`) drop the word and a following plain session id, so
+        // continue`) drop the word and a following session id, so
         // `codex resume <id>` cannot leak a foreign id to the replacement.
         if kept.is_empty() && SESSION_SUBCOMMANDS.contains(&tok) {
-            if tokens.get(i + 1).is_some_and(|next| is_plain_token(next)) {
+            if tokens.get(i + 1).is_some_and(|next| is_value_token(next)) {
                 i += 1;
             }
             i += 1;
@@ -235,6 +239,16 @@ mod tests {
         assert_eq!(substitute_cli("codex -c model=x", "claude"), "claude");
         // `=`-joined bare descriptors drop too.
         assert_eq!(substitute_cli("claude --continue=x", "codex"), "codex");
+        // An inline `=` value does not consume the following token.
+        assert_eq!(
+            substitute_cli("claude --resume=abc summarize", "codex"),
+            "codex summarize"
+        );
+        // A quoted value after a descriptor flag is consumed, not kept.
+        assert_eq!(
+            substitute_cli("codex -c 'model=\"gpt-5\"'", "claude"),
+            "claude"
+        );
     }
 
     #[test]
