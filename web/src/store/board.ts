@@ -2863,12 +2863,21 @@ export const useBoard = create<BoardState>((set, get) => ({
       skills: "skills", skill: "skills",
       tasks: "history", history: "history",
     };
+    if (/^(?:help|commands|ayuda|comandos|\?)$/.test(t)) {
+      const panels = Object.keys(panelAlias).sort().join(", ");
+      return [
+        "Dex commands",
+        "Canvas: fit view · gather · undo · hide/show chrome · bigger/smaller text · close panels · clear done (needs daemon)",
+        `Panels: open <name> — ${panels}`,
+        "Agents in Thread: @<agent> <message> · @all <message> · spawn <cli> to <task> · dossier/summary",
+      ].join("\n");
+    }
     const pm = t.match(/^(?:open |show )?(.+)$/);
     if (pm && panelAlias[pm[1]]) {
       get().openPanelNode(panelAlias[pm[1]]);
       return `opened ${pm[1]}`;
     }
-    return "I didn't recognize that command. Try: open <panel> · new agent · new terminal · bigger text · smaller text · undo · fit · gather · close panels · clear done";
+    return "I didn't recognize that command. Type help (or ayuda) to see Dex commands.";
   },
 
   threadLog: loadThreadLog(),
