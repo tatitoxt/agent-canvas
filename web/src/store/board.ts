@@ -2103,10 +2103,16 @@ export const useBoard = create<BoardState>((set, get) => ({
             break;
           case "vault_file":
             if (msg.dir && msg.dir !== get().vaultDir) break;
-            set((s) => ({
-              ...(s.vaultFileRequestPath === msg.path ? { vaultFile: { path: msg.path, text: msg.text } } : {}),
-              mdContents: { ...s.mdContents, [msg.path]: msg.text },
-            }));
+            set((s) => {
+              const isCurrentRequest = s.vaultFileRequestPath === msg.path;
+              return {
+                ...(isCurrentRequest ? {
+                  vaultFile: { path: msg.path, text: msg.text },
+                  vaultFileRequestPath: null,
+                } : {}),
+                mdContents: { ...s.mdContents, [msg.path]: msg.text },
+              };
+            });
             break;
           case "vault_peeked":
             if (msg.dir && msg.dir !== get().vaultDir) break;
