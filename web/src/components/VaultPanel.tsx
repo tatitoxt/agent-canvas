@@ -793,15 +793,35 @@ export function VaultPanel() {
     state.requestView();
     notify("Added the live note window to the board.");
   };
-  const openByName = (name: string) => {
+  const openByName = async (name: string) => {
     // [[note#heading]] — Obsidian opens the note and scrolls to the heading.
     const [base, ...rest] = name.split("#");
     const anchor = rest.join("#").trim().toLowerCase();
-    const hit = resolveNotePath(vaultEntries, base.trim());
-    if (hit) {
-      vaultRead(hit);
+    const target = base.trim().replace(/\.md$/i, "");
+    const hit = resolveNotePath(vaultEntries, target);
+    const existing = hit ?? vaultEntries.find(
+      (entry) => entry.toLowerCase() === `${target}.md`.toLowerCase(),
+    );
+    if (existing) {
+      vaultRead(existing);
       if (anchor) setPendingAnchor(anchor);
+      return;
     }
+    // Obsidian creates a note when an unresolved wikilink is opened. Keep
+    // folder paths, but sanitize each segment and reject traversal before
+    // asking the vault writer to create the file.
+    if (!vaultDir || !target) return;
+    const path = target.split("/").map((part) => part.replace(/[\\:*?"<>|]/g, "-")).join("/");
+    if (path.split("/").some((part) => !part || part === "." || part === "..")) {
+      notify("cannot create note from this wikilink");
+      return;
+    }
+    const title = path.split("/").pop()!;
+    if (!await vaultWrite(`${path}.md`, `# ${title}\n`)) return;
+    if (anchor) setPendingAnchor(anchor);
+    vaultList(vaultDir);
+    vaultRead(`${path}.md`);
+    notify(`created ${path}.md`);
   };
 
   // Embed resolution for ![[note]] / ![[img.png]] transclusion:
