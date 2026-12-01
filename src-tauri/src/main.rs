@@ -2309,10 +2309,15 @@ fn fire_loop(state: &CanvasState, row: &canvasd::store::LoopRow, manual: bool) -
     let ids = loop_targets(state, board_id, target)
         .into_iter()
         .filter(|id| !state.pending_inputs.lock().unwrap().contains_key(id))
-        .filter(|id| !idle || (state.agents.status(id) == Some("idle")
-            && state.agents.silent_for(id).unwrap_or(0) >= 30))
+        .filter(|id| {
+            !idle
+                || (state.agents.status(id) == Some("idle")
+                    && state.agents.silent_for(id).unwrap_or(0) >= 30)
+        })
         .collect::<Vec<_>>();
-    if ids.is_empty() { return Vec::new(); }
+    if ids.is_empty() {
+        return Vec::new();
+    }
     let claimed = if manual {
         state.store.loop_claim_manual_run(loop_id)
     } else if idle {
@@ -4048,15 +4053,26 @@ fn main() {
                     // Idle status is a two-second heuristic; keep checking
                     // until the loop's 30-second quiet window has elapsed.
                     if let Ok(rows) = state.store.loops_enabled() {
-                        let idle_agents = state.agents.statuses().into_iter()
+                        let idle_agents = state
+                            .agents
+                            .statuses()
+                            .into_iter()
                             .filter(|(_, status)| *status == "idle")
                             .map(|(id, _)| id)
                             .collect::<Vec<_>>();
                         for id in idle_agents {
-                            for row in rows.iter().filter(|r| r.4 == "idle" && (r.2 == id || r.2 == "*")) {
+                            for row in rows
+                                .iter()
+                                .filter(|r| r.4 == "idle" && (r.2 == id || r.2 == "*"))
+                            {
                                 let key = format!("{}:{id}", row.0);
-                                if idle_loop_fired.contains(&key) { continue; }
-                                if row.2 == "*" && !loop_targets(&state, &row.1, "*").contains(&id) { continue; }
+                                if idle_loop_fired.contains(&key) {
+                                    continue;
+                                }
+                                if row.2 == "*" && !loop_targets(&state, &row.1, "*").contains(&id)
+                                {
+                                    continue;
+                                }
                                 let dispatched = fire_loop(&state, row, false);
                                 if !dispatched.is_empty() {
                                     for target_id in dispatched {
