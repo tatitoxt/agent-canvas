@@ -3111,6 +3111,10 @@ export const useBoard = create<BoardState>((set, get) => ({
     // agent's PTY (command the board without touching terminals). Names
     // have spaces ("Terminal 1"), so match the longest name prefix.
     if (t.startsWith("@")) {
+      if (!get().connected) {
+        reply("terminal connection is offline; message not sent");
+        return;
+      }
       const rest = t.slice(1);
       const boardAgents = Object.values(get().agents).filter(
         (a) => (a.board_id ?? "main") === get().activeBoard,
