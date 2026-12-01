@@ -4494,7 +4494,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       reply("chrome shown");
       return;
     }
-    const st = low.match(/^(?:spawn|deploy)\s+([\w-]+)\s+(?:to|with task|task)\s+(.+)$/);
+    const st = t.match(/^(?:spawn|deploy)\s+([\w-]+)\s+(?:to|with task|task)\s+(.+)$/i);
     if (st) {
       const cli = resolveAgentCommand(st[1]);
       if (!cli) {

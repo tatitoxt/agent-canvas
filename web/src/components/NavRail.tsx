@@ -585,10 +585,27 @@ export const RightRail = memo(function RightRail() {
   );
 });
 
+const DEX_HISTORY_KEY = "cv-dex-command-history";
+
+function readDexHistory(key: string): string[] {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(key) ?? "[]");
+    return Array.isArray(saved)
+      ? saved.filter((entry): entry is string => typeof entry === "string" && entry.trim().length > 0).slice(-20)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
 /** Bottom dock — the wide Dex pill sits dead-center at the bottom of
  * the screen. A 3-column grid keeps it exactly on the 50% axis:
  * create on its left, the small round inbox on its right. */
 export const BottomDock = memo(function BottomDock({ active, onSelect, onOpenFiles }: { active: string; onSelect: (key: string) => void; onOpenFiles: () => void }) {
+  const canvasId = useBoard((s) => s.canvasId);
+  const historyKey = canvasId
+    ? `${DEX_HISTORY_KEY}:${encodeURIComponent(canvasId)}`
+    : `${DEX_HISTORY_KEY}:unassigned`;
   const activeBoard = useBoard((s) => s.activeBoard);
   const agents = useBoard((s) => s.agents);
   const panelNodes = useBoard((s) => s.panelNodes);
@@ -597,17 +614,14 @@ export const BottomDock = memo(function BottomDock({ active, onSelect, onOpenFil
   const terminalCount = Object.values(agents).filter((a) => (a.board_id ?? "main") === activeBoard).length;
   const editorCount = Object.values(panelNodes[activeBoard] ?? {}).filter((n) => n.panel === "explorer").length;
   const [dexText, setDexText] = useState("");
-  const [dexHist, setDexHist] = useState<string[]>(() => {
-    try {
-      const saved: unknown = JSON.parse(localStorage.getItem("cv-dex-command-history") ?? "[]");
-      return Array.isArray(saved)
-        ? saved.filter((entry): entry is string => typeof entry === "string" && entry.trim().length > 0).slice(-20)
-        : [];
-    } catch {
-      return [];
-    }
-  });
+  const [dexHist, setDexHist] = useState<string[]>(() => readDexHistory(historyKey));
   const [histIdx, setHistIdx] = useState(-1);
+  // Command history follows the current canvas, like the Dex conversation,
+  // so a command from another project is never suggested after a switch.
+  useEffect(() => {
+    setDexHist(readDexHistory(historyKey));
+    setHistIdx(-1);
+  }, [historyKey]);
   const dexInputRef = useRef<HTMLInputElement>(null);
   // Voice dictation — Web Speech API where it exists (Chrome/Edge; hidden
   // on WKWebView/Firefox). Interim results stream into the input.
@@ -751,7 +765,7 @@ export const BottomDock = memo(function BottomDock({ active, onSelect, onOpenFil
                 useBoard.getState().threadSend(t);
                 setDexHist((h) => {
                   const next = [...h, t].slice(-20);
-                  try { localStorage.setItem("cv-dex-command-history", JSON.stringify(next)); } catch { /* history is best-effort */ }
+                  try { localStorage.setItem(historyKey, JSON.stringify(next)); } catch { /* history is best-effort */ }
                   return next;
                 });
                 setHistIdx(-1);
