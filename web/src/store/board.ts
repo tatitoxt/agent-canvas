@@ -298,11 +298,15 @@ function watchReply(
   let lastOutput = "";
   let previewPosted = false;
   let changedAt = startedAt;
-  let sawActiveAfterSend = initial?.status !== "done";
+  let sawActiveAfterSend = false;
   let doneSince: number | null = null;
-  const finish = (out: string, reason: "completed" | "exited" | "missing" | "timeout") => {
-    const detail = reason === "exited" ? "agent exited" : reason === "missing" ? "agent is no longer available" : reason === "timeout" ? "no reply was captured within 30 seconds" : "agent reported done";
-    if (out) post(`← ${name}: ${out}${reason === "completed" ? "" : ` (partial; ${detail})`}`, agentId);
+  const truncationMarker = "[earlier terminal output truncated]";
+  const finish = (out: string, reason: "completed" | "ready" | "exited" | "missing" | "timeout") => {
+    const detail = reason === "exited" ? "agent exited" : reason === "missing" ? "agent is no longer available" : reason === "timeout" ? "no reply was captured within 30 seconds" : reason === "ready" ? "agent returned to its prompt" : "agent reported done";
+    const partial = reason !== "completed" && reason !== "ready";
+    const readyNote = reason === "ready" ? " (CLI returned to prompt; check whether it needs input)" : "";
+    const truncationNote = out.startsWith(truncationMarker) ? " (partial; earlier terminal output was truncated)" : "";
+    if (out) post(`← ${name}: ${out}${partial ? ` (partial; ${detail})` : ""}${readyNote}${truncationNote}`, agentId);
     else post(`… ${name}: ${reason === "timeout" ? detail : `${detail} before a reply was captured`}.`, agentId);
   };
   const poll = () => {
@@ -317,7 +321,17 @@ function watchReply(
       changedAt = Date.now();
       previewPosted = false;
     }
-    if (agent.status !== "done") sawActiveAfterSend = true;
+    if (agent.status === "working" || out.length > 0) sawActiveAfterSend = true;
+    if (
+      sawActiveAfterSend &&
+      out.length > 0 &&
+      out !== truncationMarker &&
+      agent.status === "waiting" &&
+      Date.now() - Math.max(startedAt, changedAt) >= 1500
+    ) {
+      finish(out, "ready");
+      return;
+    }
     if (
       sawActiveAfterSend &&
       agent.status === "done" &&
@@ -325,7 +339,7 @@ function watchReply(
     ) {
       doneSince ??= Date.now();
       if (Date.now() - Math.max(doneSince, changedAt) >= 1500) {
-        finish(out, "completed");
+        finish(out === truncationMarker ? "" : out, "completed");
         return;
       }
       if (Date.now() - startedAt >= 30_000) {
