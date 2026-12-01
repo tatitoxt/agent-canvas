@@ -304,7 +304,8 @@ function resolveAgent(
 ): { agent: LiveAgent; label: string } | undefined {
   const m = q.match(/^terminal\s+(\d+)$/);
   if (m) {
-    const a = agents[parseInt(m[1], 10) - 1];
+    const ordered = [...agents].sort((a, b) => (a.seenAt ?? 0) - (b.seenAt ?? 0));
+    const a = ordered[parseInt(m[1], 10) - 1];
     return a ? { agent: a, label: `Terminal ${m[1]}` } : undefined;
   }
   const a = agents.find(
@@ -3014,7 +3015,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       const rest = t.slice(1);
       const boardAgents = Object.values(get().agents).filter(
         (a) => (a.board_id ?? "main") === get().activeBoard,
-      );
+      ).sort((a, b) => (a.seenAt ?? 0) - (b.seenAt ?? 0));
       // Cards display "Terminal N" — N is the index in this same ordering —
       // so "@Terminal 4 …" addresses the 4th agent, not a name match.
       // "@all / @everyone / @* <msg>" — broadcast to every live agent and
@@ -3051,7 +3052,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       if (tm) {
         target = boardAgents[parseInt(tm[1], 10) - 1];
         label = `Terminal ${tm[1]}`;
-        labelLen = rest.indexOf(tm[2]);
+        labelLen = tm[0].length - tm[2].length;
       } else {
         const hit = [...boardAgents]
           .sort((a, b) => b.name.length - a.name.length)
@@ -3106,7 +3107,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       const q = km[1].trim();
       const boardAgents = Object.values(get().agents).filter(
         (a) => (a.board_id ?? "main") === get().activeBoard,
-      );
+      ).sort((a, b) => (a.seenAt ?? 0) - (b.seenAt ?? 0));
       const hit = resolveAgent(boardAgents, q);
       if (!hit) reply(`no agent matches "${q}"`);
       else {
@@ -3126,7 +3127,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       }
       const boardAgents = Object.values(get().agents).filter(
         (a) => (a.board_id ?? "main") === get().activeBoard,
-      );
+      ).sort((a, b) => (a.seenAt ?? 0) - (b.seenAt ?? 0));
       // No arg → the single pending approval (error if ambiguous).
       const hit = q
         ? resolveAgent(boardAgents, q)
@@ -3231,7 +3232,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       const q = hoff[1].replace(/[?.\s]+$/, "").trim();
       const boardAgents = Object.values(get().agents).filter(
         (a) => (a.board_id ?? "main") === get().activeBoard,
-      );
+      ).sort((a, b) => (a.seenAt ?? 0) - (b.seenAt ?? 0));
       const tm = q.match(/^terminal\s+(\d+)$/);
       const hit = tm
         ? boardAgents[parseInt(tm[1], 10) - 1]
@@ -3254,7 +3255,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       const lvl = pm2[2].replace(/[- ]/g, "_");
       const boardAgents = Object.values(get().agents).filter(
         (a) => (a.board_id ?? "main") === get().activeBoard,
-      );
+      ).sort((a, b) => (a.seenAt ?? 0) - (b.seenAt ?? 0));
       const tm = q.match(/^terminal\s+(\d+)$/);
       const hit = tm
         ? boardAgents[parseInt(tm[1], 10) - 1]
@@ -3407,7 +3408,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       const q = ck[1].replace(/[?.\s]+$/, "").trim();
       const boardAgents = Object.values(get().agents).filter(
         (a) => (a.board_id ?? "main") === get().activeBoard,
-      );
+      ).sort((a, b) => (a.seenAt ?? 0) - (b.seenAt ?? 0));
       const ctm = q.match(/^terminal\s+(\d+)$/);
       const target = ctm
         ? boardAgents[parseInt(ctm[1], 10) - 1]
