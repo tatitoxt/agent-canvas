@@ -2503,7 +2503,12 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                 }
             }
         }
-        ClientMsg::VaultCreate { dir, path, text, request_id } => {
+        ClientMsg::VaultCreate {
+            dir,
+            path,
+            text,
+            request_id,
+        } => {
             let result = (|| {
                 if !path.ends_with(".md") {
                     return Err(format!("vault create refused: {path}"));
@@ -2512,26 +2517,49 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                 if let Some(parent) = file.parent() {
                     std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
                 }
-                let mut out = std::fs::OpenOptions::new().write(true).create_new(true).open(&file)
-                    .map_err(|e| if e.kind() == std::io::ErrorKind::AlreadyExists {
-                        "note already exists; it was not changed".to_string()
-                    } else { e.to_string() })?;
+                let mut out = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&file)
+                    .map_err(|e| {
+                        if e.kind() == std::io::ErrorKind::AlreadyExists {
+                            "note already exists; it was not changed".to_string()
+                        } else {
+                            e.to_string()
+                        }
+                    })?;
                 use std::io::Write as _;
                 out.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
                 Ok(())
             })();
             match result {
                 Ok(()) => {
-                    send_control(ServerMsg::VaultFile { path: path.clone(), text });
+                    send_control(ServerMsg::VaultFile {
+                        path: path.clone(),
+                        text,
+                    });
                     if let Some(request_id) = request_id {
-                        send_control(ServerMsg::VaultWriteResult { request_id, path, success: true, error: None });
+                        send_control(ServerMsg::VaultWriteResult {
+                            request_id,
+                            path,
+                            success: true,
+                            error: None,
+                        });
                     }
                 }
                 Err(error) => {
                     if let Some(request_id) = request_id {
-                        send_control(ServerMsg::VaultWriteResult { request_id, path, success: false, error: Some(error) });
+                        send_control(ServerMsg::VaultWriteResult {
+                            request_id,
+                            path,
+                            success: false,
+                            error: Some(error),
+                        });
                     } else {
-                        send_control(ServerMsg::Error { agent_id: None, message: format!("vault create failed: {error}") });
+                        send_control(ServerMsg::Error {
+                            agent_id: None,
+                            message: format!("vault create failed: {error}"),
+                        });
                     }
                 }
             }
