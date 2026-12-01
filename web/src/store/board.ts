@@ -3413,6 +3413,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       return;
     }
     const snaps = new Map<string, { before: Uint8Array | undefined; beforeEnd: number }>();
+    const failedTargets: string[] = [];
     for (const aid of liveTargets) {
       const before = get().ptyBuffers[aid];
       const agent = get().agents[aid];
@@ -3422,14 +3423,16 @@ export const useBoard = create<BoardState>((set, get) => ({
         agent?.output_bytes ?? 0,
       );
       if (get().sendInput(aid, payload)) snaps.set(aid, { before, beforeEnd });
+      else failedTargets.push(agent?.name ?? aid);
     }
     // Replies land in the Dex thread — the orchestrator has no log of its own.
     for (const [aid, snap] of snaps) {
       const agent = get().agents[aid];
       if (agent) watchReply(get, post, aid, agent.name, snap.before, input, snap.beforeEnd);
     }
-    if (!snaps.size) post("terminal connection is offline — message not sent");
-    else post(`input enqueued for ${snaps.size}/${liveTargets.length} connected agents; collecting replies`);
+    const failures = failedTargets.length ? `; not sent to: ${failedTargets.join(", ")}` : "";
+    if (!snaps.size) post(`message was not enqueued for any agent; failed: ${failedTargets.join(", ")}`);
+    else post(`input enqueued for ${snaps.size}/${liveTargets.length} connected agents${failures}; collecting replies`);
   },
 
   quickRequest: (text) => {
