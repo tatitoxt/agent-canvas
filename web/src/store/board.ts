@@ -8,6 +8,7 @@ import { ptyBufferWindow, recordPtyBuffer, resetPtyBufferWindow } from "../board
 import { resetScreen } from "../board/ptyScreen";
 import { initialNodes } from "../board/mockData";
 import { planGatherLayout, type GatherRect } from "./gatherLayout";
+import { describeAgentCommands, resolveAgentCommand } from "../agentChoices";
 
 export type LiveAgent = {
   id: string;
@@ -2727,21 +2728,16 @@ export const useBoard = create<BoardState>((set, get) => ({
     const m = text.trim().match(/^(?:spawn|deploy)\s+(?:(?:(\d+)|(one|two|three|four|five|six))\s+)?([\w-]+?)(?:\s+(?:agents?|consoles?|terminals?))?$/i);
     if (m) {
       const n = m[1] ? parseInt(m[1], 10) : m[2] ? WORDN[m[2].toLowerCase()] : 1;
-      const word = m[3].toLowerCase().replace(/s$/, "");
-      const KNOWN = new Set([
-        "claude", "claude-code", "codex", "gemini", "gemini-cli", "bash", "aider",
-        "cursor-agent", "cursor", "opencode", "amp", "droid", "goose", "kilocode",
-        "qwen", "hermes", "kimi", "vibe", "pi", "antigravity", "terminal",
-      ]);
-      if (!KNOWN.has(word)) {
-        post(`unsupported CLI \"${word}\" — no agent spawned; use help to see command syntax`);
+      const rawCommand = m[3].toLowerCase();
+      const cli = resolveAgentCommand(rawCommand);
+      if (!cli) {
+        post(`unsupported CLI \"${rawCommand}\" — supported: ${describeAgentCommands()}`);
         return;
       }
       if (!get().connected) {
         post("daemon is offline — no agents spawned; reconnect and try again");
         return;
       }
-      const cli = word === "terminal" ? "bash" : word;
       const role = cli;
       for (let i = 0; i < Math.min(Math.max(n, 1), 8); i++) {
         const nm = n > 1 ? `${role}-${i + 1}` : role;
@@ -2869,7 +2865,7 @@ export const useBoard = create<BoardState>((set, get) => ({
         "Dex commands",
         "Canvas: fit view · gather · undo · hide/show chrome · bigger/smaller text · close panels · clear done (needs daemon)",
         `Panels: open <name> — ${panels}`,
-        "Agents in Thread: @<agent> <message> · @all <message> · spawn <cli> to <task> · dossier/summary",
+        `Agents in Thread: @<agent> <message> · @all <message> · spawn <cli> to <task> · dossier/summary. CLIs: ${describeAgentCommands()}`,
       ].join("\n");
     }
     const pm = t.match(/^(?:open |show )?(.+)$/);
@@ -3297,9 +3293,14 @@ export const useBoard = create<BoardState>((set, get) => ({
     const WORDN: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6 };
     const sm = low.match(/^(?:spawn|deploy)\s+(?:(?:(\d+)|(one|two|three|four|five|six))\s+)?([\w-]+?)(?:\s+(?:agents?|consoles?|terminals?))?$/);
     if (sm) {
+      const rawCommand = sm[3];
+      const cli = resolveAgentCommand(rawCommand);
+      if (!cli) {
+        reply(`unsupported CLI \"${rawCommand}\" — supported: ${describeAgentCommands()}`);
+        return;
+      }
       if (!daemonOnline()) return;
       const n = sm[1] ? parseInt(sm[1], 10) : sm[2] ? WORDN[sm[2]] : 1;
-      const cli = sm[3].replace(/s$/, "");
       for (let i = 0; i < Math.min(Math.max(n, 1), 8); i++) {
         get().spawn(n > 1 ? `${cli}-${i + 1}` : cli, cli);
       }
@@ -3750,9 +3751,14 @@ export const useBoard = create<BoardState>((set, get) => ({
     }
     const st = low.match(/^(?:spawn|deploy)\s+([\w-]+)\s+(?:to|with task|task)\s+(.+)$/);
     if (st) {
+      const cli = resolveAgentCommand(st[1]);
+      if (!cli) {
+        reply(`unsupported CLI \"${st[1]}\" — supported: ${describeAgentCommands()}`);
+        return;
+      }
       if (!daemonOnline()) return;
-      get().spawn(st[1], st[1], undefined, undefined, undefined, st[2]);
-      reply(`spawn request sent for ${st[1]} with task: "${st[2].slice(0, 60)}"; waiting for daemon confirmation`);
+      get().spawn(cli, cli, undefined, undefined, undefined, st[2]);
+      reply(`spawn request sent for ${cli} with task: "${st[2].slice(0, 60)}"; waiting for daemon confirmation`);
       return;
     }
     if (/^(?:dossier|summary|summarize|summarise|digest|recap)(?:\s+(?:of\s+)?(?:this\s+)?(?:board|project|repo))?[?.!]*$/.test(low)) {
