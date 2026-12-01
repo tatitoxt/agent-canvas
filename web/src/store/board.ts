@@ -11,10 +11,12 @@ import { planGatherLayout, type GatherRect } from "./gatherLayout";
 import { DELEGATION_REQUEST_TTL_MS, rememberDelegationRequest, takeDelegationRequest, takeLegacyDelegationRequest } from "./delegationRequests";
 import { describeAgentCommands, resolveAgentCommand } from "../agentChoices";
 
+const DEX_MAX_PARALLEL_AGENTS = 8;
+
 const DEX_HELP =
   [
     "Agents: @<agent> <msg> · @all <msg> · check/focus <agent> · approve/deny <agent>",
-    "Run: spawn <cli> · parallel <N> <cli> <task> (up to 8 agents) · kill <agent|all> · pause/resume <agent|all> · resume session <agent>",
+    `Run: spawn <cli> · parallel <N> <cli> <task> (up to ${DEX_MAX_PARALLEL_AGENTS} agents) · kill <agent|all> · pause/resume <agent|all> · resume session <agent>`,
     "Boards: switch to/board <name> · new board <name> · apply/save preset <name> · status · dossier/summary",
     "Canvas: open <panel> · fit view · gather · undo · hide/show chrome · bigger/smaller text · close panels · clear done",
     "Tools: run <automation> · handoff <agent> [to <cli>] · permission <agent> <level> · Obsidian <note> · PDF <topic> · share <artifact>",
@@ -4155,7 +4157,7 @@ export const useBoard = create<BoardState>((set, get) => ({
         return;
       }
       if (!daemonOnline()) return;
-      const n = Math.min(requested, 4);
+      const n = Math.min(requested, DEX_MAX_PARALLEL_AGENTS);
       const task = parm[3];
       let sent = 0;
       for (let i = 0; i < n; i++) {
@@ -4169,7 +4171,12 @@ export const useBoard = create<BoardState>((set, get) => ({
         )) sent++;
       }
       if (!sent) reply("daemon connection is offline — no parallel workers spawned; reconnect and try again");
-      else reply(`spawn requests sent for ${sent === n ? n : `${sent}/${n}`} ${cmd} workers on "${task.slice(0, 60)}" — waiting for daemon confirmation`);
+      else {
+        const capped = requested > DEX_MAX_PARALLEL_AGENTS
+          ? ` (requested ${requested}; limit ${DEX_MAX_PARALLEL_AGENTS})`
+          : "";
+        reply(`spawn requests sent for ${sent === n ? n : `${sent}/${n}`} of ${requested} requested ${cmd} workers${capped} on "${task.slice(0, 60)}" — waiting for daemon confirmation`);
+      }
       return;
     }
     const hoff = low.match(/^handoff\s+(.+?)(?:\s+to\s+(\w+))?\s*$/);
