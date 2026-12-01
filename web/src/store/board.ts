@@ -3107,6 +3107,12 @@ export const useBoard = create<BoardState>((set, get) => ({
     const reply = (r: string, aid?: string) =>
       set((s) => ({ threadLog: logLine(s.threadLog, "thread", r, aid) }));
     const low = t.toLowerCase();
+    // These commands enqueue daemon work; their completion arrives later.
+    const daemonOnline = () => {
+      if (get().connected) return true;
+      reply("daemon is offline — request not sent; reconnect and try again");
+      return false;
+    };
     // "@<agent name> <message>" — type the message straight into that
     // agent's PTY (command the board without touching terminals). Names
     // have spaces ("Terminal 1"), so match the longest name prefix.
@@ -3189,12 +3195,13 @@ export const useBoard = create<BoardState>((set, get) => ({
     const WORDN: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6 };
     const sm = low.match(/^(?:spawn|deploy)\s+(?:(?:(\d+)|(one|two|three|four|five|six))\s+)?([\w-]+?)(?:\s+(?:agents?|consoles?|terminals?))?$/);
     if (sm) {
+      if (!daemonOnline()) return;
       const n = sm[1] ? parseInt(sm[1], 10) : sm[2] ? WORDN[sm[2]] : 1;
       const cli = sm[3].replace(/s$/, "");
       for (let i = 0; i < Math.min(Math.max(n, 1), 8); i++) {
         get().spawn(n > 1 ? `${cli}-${i + 1}` : cli, cli);
       }
-      reply(`spawned ${Math.min(Math.max(n, 1), 8)} × ${cli}`);
+      reply(`spawn request sent for ${Math.min(Math.max(n, 1), 8)} × ${cli}; waiting for daemon confirmation`);
       return;
     }
     if (/^close (?:all )?(?:panels|cards|tools)$/.test(low)) {
@@ -3249,9 +3256,10 @@ export const useBoard = create<BoardState>((set, get) => ({
         return;
       }
       const line = get().approvals[hit.agent.id];
+      if (!daemonOnline()) return;
       if (deny) get().denyInput(hit.agent.id);
       else get().approveInput(hit.agent.id);
-      reply(`${deny ? "denied" : "approved"} ${hit.label}: ${line}`);
+      reply(`${deny ? "denial" : "approval"} request sent for ${hit.label}: ${line}`);
       return;
     }
     if (/^kill all$/.test(low)) {
@@ -3337,6 +3345,7 @@ export const useBoard = create<BoardState>((set, get) => ({
     }
     const parm = low.match(/^parallel\s+(\d+)\s+(\w+)\s+(.+)$/);
     if (parm) {
+      if (!daemonOnline()) return;
       const n = Math.min(parseInt(parm[1], 10), 4);
       const cmd = parm[2];
       const task = parm[3];
@@ -3350,7 +3359,7 @@ export const useBoard = create<BoardState>((set, get) => ({
           `You are worker ${i + 1} of ${n} on a parallel task — each worker has its own worktree, work independently.\n\n${task}`,
         );
       }
-      reply(`spawned ${n} ${cmd} workers on "${task.slice(0, 60)}" — each in its own worktree`);
+      reply(`spawn requests sent for ${n} ${cmd} workers on "${task.slice(0, 60)}" — waiting for daemon confirmation`);
       return;
     }
     const hoff = low.match(/^handoff\s+(.+?)(?:\s+to\s+(\w+))?\s*$/);
@@ -3363,8 +3372,9 @@ export const useBoard = create<BoardState>((set, get) => ({
       if (!hit) {
         reply(describeAgentMatch(boardAgents, q));
       } else {
+        if (!daemonOnline()) return;
         get().handoff(hit.agent.id, hoff[2]);
-        reply(`handed off ${hit.label} → ${hit.agent.name.replace(/-next(-\d+)?$/, "")}-next (${hoff[2] ?? hit.agent.command ?? "same cli"})`);
+        reply(`handoff request sent for ${hit.label} → ${hit.agent.name.replace(/-next(-\d+)?$/, "")}-next (${hoff[2] ?? hit.agent.command ?? "same cli"}); waiting for daemon confirmation`);
       }
       return;
     }
@@ -3379,8 +3389,9 @@ export const useBoard = create<BoardState>((set, get) => ({
       if (!hit) {
         reply(describeAgentMatch(boardAgents, q));
       } else {
+        if (!daemonOnline()) return;
         get().setPermission(hit.agent.id, lvl);
-        reply(`${hit.label} → ${lvl}`);
+        reply(`permission change requested for ${hit.label} → ${lvl}; waiting for daemon confirmation`);
       }
       return;
     }
@@ -3438,25 +3449,25 @@ export const useBoard = create<BoardState>((set, get) => ({
             : []),
         ];
         get().vaultAppend("canvas-dex.md", lines.join("\n"));
-        reply("recap written to Obsidian → canvas-dex.md");
+        reply("Obsidian recap write requested for canvas-dex.md; waiting for daemon confirmation");
         return;
       }
       get().vaultAppend("canvas-dex.md", `- ${stamp} — ${text}`);
-      reply("logged to Obsidian → canvas-dex.md");
+      reply("Obsidian write requested for canvas-dex.md; waiting for daemon confirmation");
       return;
     }
     const nm = low.match(/^(?:note|todo|task)\s*[:=-]?\s*(.+)$/);
     if (nm && !/^(?:new\s)/.test(low)) {
       const text = t.replace(/^(?:note|todo|task)\s*[:=-]?\s*/i, "").trim();
       get().noteUpsert(null, "todo", text);
-      reply(`noted: ${text.slice(0, 80)}`);
+      reply(`note request sent: ${text.slice(0, 80)}; waiting for daemon confirmation`);
       return;
     }
     const nb = low.match(/^new\s+(?:board|space)\s+(.+)$/);
     if (nb) {
       const name = nb[1].replace(/[?.\s]+$/, "").trim();
       get().createBoard(name);
-      reply(`created space "${name}"`);
+      reply(`space creation requested for "${name}"; waiting for daemon confirmation`);
       return;
     }
     const rm = low.match(/^run\s+(?:automation\s+)?(.+)$/);
@@ -3466,8 +3477,9 @@ export const useBoard = create<BoardState>((set, get) => ({
       const exact = candidates.filter((a) => a.name.toLowerCase() === q);
       const matches = exact.length ? exact : candidates.filter((a) => a.name.toLowerCase().includes(q));
       if (matches.length === 1) {
+        if (!daemonOnline()) return;
         get().runAutomation(matches[0].id);
-        reply(`ran automation "${matches[0].name}"`);
+        reply(`automation run requested for "${matches[0].name}"; waiting for daemon confirmation`);
       } else if (matches.length > 1) {
         reply(`"${q}" matches multiple automations: ${matches.map((a) => a.name).join(", ")} — name one more specifically`);
       } else {
@@ -3601,8 +3613,9 @@ export const useBoard = create<BoardState>((set, get) => ({
     }
     const st = low.match(/^(?:spawn|deploy)\s+([\w-]+)\s+(?:to|with task|task)\s+(.+)$/);
     if (st) {
+      if (!daemonOnline()) return;
       get().spawn(st[1], st[1], undefined, undefined, undefined, st[2]);
-      reply(`spawned ${st[1]} with task: "${st[2].slice(0, 60)}"`);
+      reply(`spawn request sent for ${st[1]} with task: "${st[2].slice(0, 60)}"; waiting for daemon confirmation`);
       return;
     }
     if (/summari|digest|recap/.test(low)) {
