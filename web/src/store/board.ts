@@ -2662,8 +2662,16 @@ export const useBoard = create<BoardState>((set, get) => ({
         "cursor-agent", "cursor", "opencode", "amp", "droid", "goose", "kilocode",
         "qwen", "hermes", "kimi", "vibe", "pi", "antigravity", "terminal",
       ]);
-      const cli = KNOWN.has(word) ? (word === "terminal" ? "bash" : word) : "claude";
-      const role = KNOWN.has(word) ? cli : word;
+      if (!KNOWN.has(word)) {
+        set((s) => ({ threadLog: logLine(s.threadLog, "thread", `unsupported CLI \"${word}\" — no agent spawned; use help to see command syntax`) }));
+        return;
+      }
+      if (!get().connected) {
+        set((s) => ({ threadLog: logLine(s.threadLog, "thread", "daemon is offline — no agents spawned; reconnect and try again") }));
+        return;
+      }
+      const cli = word === "terminal" ? "bash" : word;
+      const role = cli;
       for (let i = 0; i < Math.min(Math.max(n, 1), 8); i++) {
         const nm = n > 1 ? `${role}-${i + 1}` : role;
         get().delegate(orchId, nm, cli, `You are ${role} ${i + 1} on the team — await the next message.`, undefined, undefined, cur.board);
