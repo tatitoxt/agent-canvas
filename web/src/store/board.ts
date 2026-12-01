@@ -3565,6 +3565,7 @@ export const useBoard = create<BoardState>((set, get) => ({
         reply("no vault connected — open Explorer/Obsidian and pick your vault dir first");
         return;
       }
+      if (!daemonOnline()) return;
       const stamp = new Date().toISOString().slice(0, 16).replace("T", " ");
       if (/^(?:summary|recap|status|digest)$/.test(text.toLowerCase())) {
         const { activeBoard, agents: allAgents, boards, notes: allNotes } = get();
@@ -3604,6 +3605,7 @@ export const useBoard = create<BoardState>((set, get) => ({
     const nm = low.match(/^(?:note|todo|task)\s*[:=-]?\s*(.+)$/);
     if (nm && !/^(?:new\s)/.test(low)) {
       const text = t.replace(/^(?:note|todo|task)\s*[:=-]?\s*/i, "").trim();
+      if (!daemonOnline()) return;
       get().noteUpsert(null, "todo", text);
       reply(`note request sent: ${text.slice(0, 80)}; waiting for daemon confirmation`);
       return;
