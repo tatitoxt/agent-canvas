@@ -188,6 +188,16 @@ impl Orchestrator {
         let _ = self.pty_events.send((agent_id.to_string(), bytes.to_vec()));
     }
 
+    fn cleanup_unregistered_agent(&self, id: &str) {
+        self.pending_fallbacks.lock().unwrap().remove(id);
+        self.pending_inputs.lock().unwrap().remove(id);
+        self.agents.clear_automation(id);
+        if let Err(error) = self.agents.kill(id) {
+            tracing::warn!(agent_id = id, %error, "failed to stop agent after registration error");
+        }
+        let _ = self.store.agent_status(id, "exited");
+    }
+
     /// Memory file for a node: the board repo's `.canvas/memory.md`, or the
     /// workspace's repo memory when node_id is a workspace.
     pub fn memory_path(&self, node_id: &str) -> PathBuf {
@@ -641,11 +651,17 @@ impl Orchestrator {
             )
         };
         if let Err(e) = persist {
-            tracing::warn!(error = %e, "failed to persist agent");
+            self.cleanup_unregistered_agent(&id);
+            return Err(format!(
+                "failed to persist agent before announcing spawn: {e}"
+            ));
         }
         if let Some(prepared) = &prepared_session {
             if let Err(e) = self.store.set_agent_session(&id, &prepared.descriptor) {
-                tracing::warn!(error = %e, "failed to persist provider session descriptor");
+                self.cleanup_unregistered_agent(&id);
+                return Err(format!(
+                    "failed to persist provider session before announcing spawn: {e}"
+                ));
             }
         }
         Ok((id, board, ready_tx))

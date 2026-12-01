@@ -3977,6 +3977,7 @@ fn main() {
                                 "blocked" => AgentStatus::Blocked,
                                 "done" => AgentStatus::Done,
                                 "exited" => AgentStatus::Exited,
+                                "paused" => AgentStatus::Paused,
                                 _ => AgentStatus::Idle,
                             };
                             emit_control(
