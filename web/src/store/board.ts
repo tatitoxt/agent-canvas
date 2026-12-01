@@ -347,7 +347,9 @@ function watchReply(
         return;
       }
       if (Date.now() - startedAt >= DEX_REPLY_WATCH_TIMEOUT_MS) {
-        if (out) {
+        if (out === truncationMarker) {
+          post(`… ${name}: completion was signaled, but terminal output was truncated and no reply text could be recovered.`, agentId);
+        } else if (out) {
           post(`… ${name}: completion was signaled, but terminal output did not settle within 10 minutes; latest output (partial): ${out}`, agentId);
         } else {
           finish("", "completed");
