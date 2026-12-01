@@ -4,7 +4,7 @@ import { PANEL_META } from "../components/panelMeta";
 
 const reset = () => {
   localStorage.clear();
-  useBoard.setState({ panelNodes: {}, termNodes: {}, workspaceSizes: {}, mdNodeSizes: {}, webNodes: {}, webNodeSizes: {}, positions: {}, activeBoard: "main" });
+  useBoard.setState({ panelNodes: {}, termNodes: {}, workspaceSizes: {}, mdNodeSizes: {}, webNodes: {}, webNodeSizes: {}, positions: {}, activeBoard: "main", canvasId: "test-canvas" });
 };
 
 const node = (id: string, board = "main") => useBoard.getState().panelNodes[board]?.[id];
@@ -42,7 +42,7 @@ describe("panel nodes", () => {
     useBoard.getState().openPanelNode("inbox", { x: 0, y: 0 });
     useBoard.getState().movePanelNode("panel-inbox", 420, 240);
     expect(node("panel-inbox")!.x).toBe(420);
-    const saved = JSON.parse(localStorage.getItem("cv-panelnodes")!);
+    const saved = JSON.parse(localStorage.getItem("cv-panelnodes:test-canvas")!);
     expect(saved.main["panel-inbox"].x).toBe(420);
   });
 
@@ -62,7 +62,7 @@ describe("panel nodes", () => {
     useBoard.getState().resizePanelNode("panel-vault", 560, 620, { x: 120, y: 96 });
     const n = node("panel-vault")!;
     expect({ x: n.x, y: n.y, w: n.w, h: n.h }).toEqual({ x: 120, y: 96, w: 560, h: 620 });
-    const saved = JSON.parse(localStorage.getItem("cv-panelnodes")!);
+    const saved = JSON.parse(localStorage.getItem("cv-panelnodes:test-canvas")!);
     expect(saved.main["panel-vault"].x).toBe(120);
     expect(saved.main["panel-vault"].y).toBe(96);
   });
@@ -108,7 +108,7 @@ describe("workspace sizes", () => {
     useBoard.getState().resizeWorkspace("workspace-1", 420, 200);
     expect(useBoard.getState().workspaceSizes["workspace-1"]).toEqual({ w: 520, h: 320 });
     useBoard.getState().resizeWorkspace("workspace-1", 760, 480);
-    expect(JSON.parse(localStorage.getItem("cv-workspacesizes")!)["workspace-1"]).toEqual({ w: 760, h: 480 });
+    expect(JSON.parse(localStorage.getItem("cv-workspacesizes:test-canvas")!)["workspace-1"]).toEqual({ w: 760, h: 480 });
   });
 
   it("preserves a workspace origin changed by a top or left edge resize", () => {
@@ -136,7 +136,7 @@ describe("markdown node sizes", () => {
     useBoard.getState().resizeMdNode("md-note", 200, 100);
     expect(useBoard.getState().mdNodeSizes["main:md-note"]).toEqual({ w: 260, h: 180 });
     useBoard.getState().resizeMdNode("md-note", 640, 420);
-    expect(JSON.parse(localStorage.getItem("cv-mdnodesizes")!)["main:md-note"]).toEqual({ w: 640, h: 420 });
+    expect(JSON.parse(localStorage.getItem("cv-mdnodesizes:test-canvas")!)["main:md-note"]).toEqual({ w: 640, h: 420 });
     useBoard.getState().resizeMdNode("md-note", 360, 240, true, "qa");
     expect(useBoard.getState().mdNodeSizes["main:md-note"].w).toBe(640);
     expect(useBoard.getState().mdNodeSizes["qa:md-note"].w).toBe(360);
@@ -156,7 +156,7 @@ describe("canvas card resize origins", () => {
     useBoard.getState().resizeTermNode("term-agent-1", 640, 420, { x: 140, y: 130 });
     const n = useBoard.getState().termNodes.main["term-agent-1"];
     expect({ x: n.x, y: n.y, w: n.w, h: n.h }).toEqual({ x: 140, y: 130, w: 640, h: 420 });
-    const saved = JSON.parse(localStorage.getItem("cv-termnodes")!);
+    const saved = JSON.parse(localStorage.getItem("cv-termnodes:test-canvas")!);
     expect(saved.main["term-agent-1"].x).toBe(140);
     expect(saved.main["term-agent-1"].y).toBe(130);
   });
