@@ -723,7 +723,7 @@ type BoardState = {
   closeStudioDoc: () => void;
   artifactDelete: (artifactId: string) => void;
   createWorkspace: (name: string, repo: string) => void;
-  delegate: (from: string, name: string, command: string, task: string, permission?: string, position?: { x: number; y: number }, boardId?: string) => void;
+  delegate: (from: string, name: string, command: string, task: string, permission?: string, position?: { x: number; y: number }, boardId?: string) => boolean;
   kill: (agentId: string) => void;
   /** Hand off a finished agent's work: spawn a same-CLI successor whose first
    * input is a brief (who it replaces, branch/files it left, tail of output). */
@@ -2329,10 +2329,11 @@ export const useBoard = create<BoardState>((set, get) => ({
   createWorkspace: (name, repo) => client?.createWorkspace(name, repo, get().activeBoard),
 
   delegate: (from, name, command, task, permission, position, boardId) => {
+    if (!client?.delegate(from, name, command, task, ".", undefined, permission, undefined, boardId)) return false;
     if (position) {
       set((s) => ({ pendingPositions: { ...s.pendingPositions, [from]: position } }));
     }
-    client?.delegate(from, name, command, task, ".", undefined, permission, undefined, boardId);
+    return true;
   },
 
   kill: (agentId) => {
@@ -2739,12 +2740,14 @@ export const useBoard = create<BoardState>((set, get) => ({
         return;
       }
       const role = cli;
-      for (let i = 0; i < Math.min(Math.max(n, 1), 8); i++) {
-        const nm = n > 1 ? `${role}-${i + 1}` : role;
-        get().delegate(orchId, nm, cli, `You are ${role} ${i + 1} on the team — await the next message.`, undefined, undefined, cur.board);
-      }
       const count = Math.min(Math.max(n, 1), 8);
-      post(`spawn requests sent for ${count} ${cli} agent${count === 1 ? "" : "s"}; waiting for daemon confirmation`);
+      let sent = 0;
+      for (let i = 0; i < count; i++) {
+        const nm = n > 1 ? `${role}-${i + 1}` : role;
+        if (get().delegate(orchId, nm, cli, `You are ${role} ${i + 1} on the team — await the next message.`, undefined, undefined, cur.board)) sent++;
+      }
+      if (!sent) post("daemon connection is offline — no agents spawned; reconnect and try again");
+      else post(`spawn requests sent for ${sent === count ? count : `${sent}/${count}`} ${cli} agent${sent === 1 ? "" : "s"}; waiting for daemon confirmation`);
       return;
     }
     if (!get().connected) {
