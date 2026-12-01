@@ -2393,11 +2393,12 @@ export const useBoard = create<BoardState>((set, get) => ({
   requestView: () => set((s) => ({ viewCmdN: s.viewCmdN + 1 })),
 
   clearDone: () => {
+    const board = get().activeBoard;
     const { agents } = get();
     const next = { ...agents };
     let n = 0;
     for (const [id, a] of Object.entries(agents))
-      if (a.status === "exited") {
+      if (a.status === "exited" && (a.board_id ?? "main") === board) {
         // Forget daemon-side too — otherwise the next snapshot resurrects
         // every dead agent the client just forgot.
         client?.confirmDestructive(id, "forget");
@@ -2406,7 +2407,6 @@ export const useBoard = create<BoardState>((set, get) => ({
       }
     if (n) {
       // Their canvas terminal cards go too — the PTY is gone.
-      const board = get().activeBoard;
       const tn = { ...(get().termNodes[board] ?? {}) };
       let touched = false;
       for (const id of Object.keys(tn)) {
@@ -3381,11 +3381,18 @@ export const useBoard = create<BoardState>((set, get) => ({
     const shm = low.match(/^(?:share|publish)\s+(.+)$/);
     if (shm) {
       const q = shm[1].replace(/[?.\s]+$/, "").trim();
-      const hit = Object.values(get().artifacts).find(
-        (a) => a.title.toLowerCase().includes(q),
+      const candidates = Object.values(get().artifacts).filter(
+        (a) => a.board_id === get().activeBoard && a.title.toLowerCase().includes(q),
       );
+      const exact = candidates.filter((a) => a.title.toLowerCase() === q);
+      const matches = exact.length ? exact : candidates;
+      if (matches.length > 1) {
+        reply(`"${q}" matches multiple artifacts on this board: ${matches.map((a) => a.title).join(", ")} — name one more specifically`);
+        return;
+      }
+      const hit = matches[0];
       if (!hit?.text) {
-        reply(`no artifact "${q}" with contents`);
+        reply(`no artifact "${q}" with contents on this board`);
         return;
       }
       void import("../lib/share").then(async ({ shareArtifactPdf }) => {
