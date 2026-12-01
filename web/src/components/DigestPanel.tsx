@@ -9,11 +9,12 @@ export function DigestPanel() {
   const closeDigest = useBoard((s) => s.closeDigest);
   const memories = useBoard((s) => s.memories);
   const memoryWrite = useBoard((s) => s.memoryWrite);
+  const activeBoard = useBoard((s) => s.activeBoard);
   if (digest == null) return null;
 
   const copy = () => void navigator.clipboard.writeText(digest);
   const toMemory = () => {
-    memoryWrite("main", `${memories["main"] ?? ""}\n\n${digest}`.trimStart());
+    memoryWrite(activeBoard, `${memories[activeBoard] ?? ""}\n\n${digest}`.trimStart());
     closeDigest();
   };
 
