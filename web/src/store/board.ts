@@ -3611,8 +3611,9 @@ export const useBoard = create<BoardState>((set, get) => ({
     const nb = low.match(/^new\s+(?:board|space)\s+(.+)$/);
     if (nb) {
       const name = nb[1].replace(/[?.\s]+$/, "").trim();
+      if (!daemonOnline()) return;
       get().createBoard(name);
-      reply(`space creation requested for "${name}"; waiting for daemon confirmation`);
+      reply(`board creation requested for "${name}"; waiting for daemon confirmation`);
       return;
     }
     const rm = low.match(/^run\s+(?:automation\s+)?(.+)$/);
