@@ -31,6 +31,7 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
   const activityLines = useBoard((s) => s.activityLines);
   const edges = useBoard((s) => s.edges);
   const approvals = useBoard((s) => s.approvals);
+  const approvalRequests = useBoard((s) => s.approvalRequests);
   const attention = useBoard((s) => s.attention);
 
   const alerts = Object.entries(attention).map(([id, reason]) => ({
@@ -42,7 +43,9 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
     id,
     line,
     name: agents[id]?.name ?? id.slice(0, 8),
+    pending: Boolean(approvalRequests[id]),
   }));
+  const actionableHeld = held.filter((h) => !h.pending);
   const needsYou = Object.values(agents).filter(
     (a) => a.status === "waiting" || a.status === "blocked",
   );
@@ -108,16 +111,18 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
                   <button
                     title="approve every held command"
                     style={{ border: "none", background: "none", cursor: "pointer", fontSize: "var(--cv-text-xxs)", fontWeight: 600, color: "var(--cv-done)" }}
-                    onClick={() => held.forEach((h) => useBoard.getState().approveInput(h.id))}
+                    disabled={actionableHeld.length === 0}
+                    onClick={() => actionableHeld.forEach((h) => useBoard.getState().approveInput(h.id))}
                   >
-                    approve all
+                    {actionableHeld.length === 0 ? "sending…" : "approve all"}
                   </button>
                   <button
                     title="deny every held command"
                     style={{ border: "none", background: "none", cursor: "pointer", fontSize: "var(--cv-text-xxs)", fontWeight: 600, color: "var(--cv-danger, #c66)" }}
-                    onClick={() => held.forEach((h) => useBoard.getState().denyInput(h.id))}
+                    disabled={actionableHeld.length === 0}
+                    onClick={() => actionableHeld.forEach((h) => useBoard.getState().denyInput(h.id))}
                   >
-                    deny all
+                    {actionableHeld.length === 0 ? "sending…" : "deny all"}
                   </button>
                 </span>
               )}
@@ -136,6 +141,11 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
                       {(agents[h.id]?.permission ?? "supervised").replace(/_/g, " ")}
                     </span>
                   </span>
+                  {h.pending && (
+                    <span role="status" style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-waiting)" }}>
+                      awaiting daemon confirmation
+                    </span>
+                  )}
                   <span
                     style={{
                       fontSize: "var(--cv-text-xxs)",
@@ -164,25 +174,28 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
                   </button>
                   <button
                     className="cv-mini-btn"
+                    disabled={h.pending}
                     style={{ padding: "2px 11px", color: "var(--cv-done)" }}
                     onClick={() => useBoard.getState().approveInput(h.id)}
                   >
-                    allow
+                    {h.pending ? "sending…" : "allow"}
                   </button>
                   <button
                     className="cv-mini-btn"
+                    disabled={h.pending}
                     style={{ padding: "2px 11px", color: "var(--cv-blocked)" }}
                     onClick={() => useBoard.getState().denyInput(h.id)}
                   >
-                    deny
+                    {h.pending ? "sending…" : "deny"}
                   </button>
                   <button
                     className="cv-mini-btn"
+                    disabled={h.pending}
                     style={{ padding: "2px 11px", color: "var(--cv-waiting)" }}
                     title="Allow this one and stop asking — agent moves to auto"
                     onClick={() => useBoard.getState().approveAlways(h.id)}
                   >
-                    always
+                    {h.pending ? "sending…" : "always"}
                   </button>
                 </span>
               </div>
