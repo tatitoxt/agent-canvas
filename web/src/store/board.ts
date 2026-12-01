@@ -844,7 +844,15 @@ function logLine(
   agentId?: string,
   storageKey: string | null = THREAD_KEY,
 ): ThreadLine[] {
-  const next = [...log.slice(-(MAX_THREAD_LINES - 1)), { role, text, agentId }];
+  const progressUpdate = role === "thread" && agentId && /^… .*: still monitoring\b/.test(text);
+  const retained = progressUpdate
+    ? log.filter((line) => !(
+        line.role === "thread" &&
+        line.agentId === agentId &&
+        /^… .*: still monitoring\b/.test(line.text)
+      ))
+    : log;
+  const next = [...retained.slice(-(MAX_THREAD_LINES - 1)), { role, text, agentId }];
   try {
     const { serialized } = serializeThreadLogForStorage(next);
     if (storageKey) localStorage.setItem(storageKey, serialized);
