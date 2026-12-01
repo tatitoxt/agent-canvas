@@ -19,6 +19,8 @@ pub type AgentId = String;
 /// the terminal's possible local echo of that prompt. Used to re-arm idle
 /// loops only after the CLI has responded, not after PTY echo alone.
 pub fn has_output_after_prompt_echo(baseline: &str, current: &str, prompt: &str) -> bool {
+    let baseline = strip_ansi(baseline).replace('\r', "");
+    let current = strip_ansi(current).replace('\r', "");
     fn recent(text: &str) -> &str {
         let mut start = text.len().saturating_sub(4096);
         while !text.is_char_boundary(start) {
@@ -26,8 +28,8 @@ pub fn has_output_after_prompt_echo(baseline: &str, current: &str, prompt: &str)
         }
         &text[start..]
     }
-    let baseline = recent(baseline);
-    let current = recent(current);
+    let baseline = recent(&baseline);
+    let current = recent(&current);
     let max_overlap = baseline.len().min(current.len());
     let overlap = (0..=max_overlap)
         .rev()
@@ -39,8 +41,15 @@ pub fn has_output_after_prompt_echo(baseline: &str, current: &str, prompt: &str)
         .unwrap_or(0);
     let appended = &current[overlap..];
     let echoed_prompt = prompt.trim_end_matches(['\r', '\n']);
-    let remainder = appended.strip_prefix(echoed_prompt).unwrap_or(appended);
-    !remainder.trim().is_empty()
+    let Some(echo_at) = appended.find(echoed_prompt) else {
+        return !appended.trim().is_empty();
+    };
+    let prefix = &appended[..echo_at];
+    let echo_prefix_only = prefix
+        .chars()
+        .all(|c| c.is_whitespace() || matches!(c, '>' | '$' | '#' | '❯' | '›' | ':' | '⏎'));
+    let remainder = &appended[echo_at + echoed_prompt.len()..];
+    !echo_prefix_only || !remainder.trim().is_empty()
 }
 
 pub struct Agent {
