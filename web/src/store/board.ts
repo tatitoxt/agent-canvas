@@ -3555,6 +3555,10 @@ export const useBoard = create<BoardState>((set, get) => ({
       reply(`saved preset "${sp[1].trim()}"`);
       return;
     }
+    if (/^show (?:chrome|panels|menus|ui)$/.test(low)) {
+      reply(get().quickRequest(low));
+      return;
+    }
     const PANELS = ["inbox", "automations", "loops", "presets", "history", "accounts", "memory", "notes", "artifacts", "vault", "skills", "settings", "canvas", "usage"];
     const om = low.match(/^(?:open|show|go to)\s+([\w\s]+?)$/);
     if (om) {
