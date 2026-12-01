@@ -264,5 +264,15 @@ describe("offline PTY resize survives client replacement", () => {
     expect(useBoard.getState().threadLog.at(-1)?.text).toContain(
       "parallel worker codex-1 started for: audit Obsidian reliability; waiting for CANVAS_RESULT",
     );
+    socket.control({
+      type: "result",
+      edge_id: "edge-child-1",
+      summary: "vault conflict handling is sound",
+      files: 2,
+    });
+    expect(useBoard.getState().threadLog.at(-1)?.text).toContain(
+      "parallel worker codex-1 returned: vault conflict handling is sound (2 changed files)",
+    );
+    expect(useBoard.getState().edges["edge-child-1"]?.state).toBe("returned");
   });
 });
