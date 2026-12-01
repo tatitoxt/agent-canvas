@@ -210,8 +210,9 @@ export function getAgentSpawnPositions(
   return selected;
 }
 
-/** Poll an agent's ring for a reply after writing `sent` to it; post
- * `← name: …` once output shows up (plus one settle pass for streaming). */
+/** Poll an agent's ring for a reply after writing `sent` to it. PTY silence
+ * alone is not a reliable turn-complete signal: CLIs can pause while thinking
+ * or waiting for input. */
 function watchReply(
   get: () => BoardState,
   post: (text: string, agentId: string) => void,
@@ -227,10 +228,11 @@ function watchReply(
   const initial = get().agents[agentId];
   const startedAt = Date.now();
   let lastOutput = "";
+  let previewPosted = false;
   let changedAt = startedAt;
-  const finish = (out: string, reason: "exited" | "missing" | "timeout") => {
-    const detail = reason === "exited" ? "agent exited" : reason === "missing" ? "agent is no longer available" : "no reply was captured within 30 seconds";
-    if (out) post(`← ${name}: ${out}${reason === "timeout" ? "" : ` (partial; ${detail})`}`, agentId);
+  const finish = (out: string, reason: "completed" | "exited" | "missing" | "timeout") => {
+    const detail = reason === "exited" ? "agent exited" : reason === "missing" ? "agent is no longer available" : reason === "timeout" ? "no reply was captured within 30 seconds" : "agent reported done";
+    if (out) post(`← ${name}: ${out}${reason === "completed" ? "" : ` (partial; ${detail})`}`, agentId);
     else post(`… ${name}: ${reason === "timeout" ? detail : `${detail} before a reply was captured`}.`, agentId);
   };
   const poll = () => {
@@ -240,20 +242,22 @@ function watchReply(
       finish(out, agent ? "exited" : "missing");
       return;
     }
+    if (agent.status === "done" && (agent.statusSource === "hook" || agent.statusSource === "canvas")) {
+      finish(out, "completed");
+      return;
+    }
     if (out !== lastOutput) {
       lastOutput = out;
       changedAt = Date.now();
+      previewPosted = false;
     }
-    if (out && Date.now() - changedAt >= 1500) {
-      post(`← ${name}: ${out}`, agentId);
-      return;
+    if (out && !previewPosted && Date.now() - changedAt >= 1500) {
+      post(`… ${name}: still monitoring; latest output (partial): ${out}`, agentId);
+      previewPosted = true;
     }
     if (Date.now() - startedAt >= 30_000) {
-      if (out && Date.now() - changedAt < 5_000) {
-        post(`… ${name}: reply is still streaming; latest output: ${out}`, agentId);
-      } else {
-        finish(out, "timeout");
-      }
+      if (out) post(`… ${name}: no completion signal after 30 seconds; latest output (partial): ${out}`, agentId);
+      else finish("", "timeout");
       return;
     }
     setTimeout(poll, 500);
