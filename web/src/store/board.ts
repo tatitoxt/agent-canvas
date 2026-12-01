@@ -298,6 +298,21 @@ const DEX_REPLY_PROGRESS_INTERVAL_MS = 60_000;
 /** Poll an agent's ring for a reply after writing `sent` to it. PTY silence
  * alone is not a reliable turn-complete signal: CLIs can pause while thinking
  * or waiting for input. */
+/** Match approval prompts that make canvasd report waiting, so Dex keeps the
+ * reply watcher alive until the operator answers in the PTY. */
+function isApprovalPrompt(buf: Uint8Array | undefined): boolean {
+  if (!buf?.length) return false;
+  const text = new TextDecoder()
+    .decode(buf.subarray(Math.max(0, buf.length - 4096)))
+    .replace(ANSI_RX, "");
+  const line = text.split(/[\r\n]/).reverse().map((part) => part.trim()).find(Boolean);
+  if (!line) return false;
+  const lower = line.toLowerCase();
+  if (["(y/n)", "[y/n]", "[y]", "(yes/no)", "do you want to proceed", "would you like to proceed", "needs your approval", "press enter to"].some((phrase) => lower.includes(phrase))) return true;
+  return (lower.includes("allow") || lower.includes("approve") || lower.includes("permission")) &&
+    (line.endsWith("?") || lower.startsWith("allow ") || lower.startsWith("approve "));
+}
+
 function watchReply(
   get: () => BoardState,
   post: (text: string, agentId: string) => void,
@@ -352,11 +367,13 @@ function watchReply(
       previewPosted = false;
     }
     if (agent.status === "working" || out.length > 0) sawActiveAfterSend = true;
+    const waitingOnConfirmation = agent.status === "waiting" && isApprovalPrompt(get().ptyBuffers[agentId]);
     if (
       sawActiveAfterSend &&
       out.length > 0 &&
       out !== truncationMarker &&
       agent.status === "waiting" &&
+      !waitingOnConfirmation &&
       Date.now() - Math.max(startedAt, changedAt) >= 1500
     ) {
       finish(out, "ready");
