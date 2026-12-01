@@ -584,7 +584,7 @@ function loadCanvasValue<T>(baseKey: string, canvasId: string | null, previousCa
   } catch {
     /* keep the current in-memory value when storage is unavailable or invalid */
   }
-  return current;
+  return previousCanvasId === null ? current : {} as T;
 }
 
 function loadOrchestratorsForCanvas(
