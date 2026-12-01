@@ -708,20 +708,20 @@ export class CanvasClient {
     this.send({ cmd: "set_loop_enabled", loop_id: loopId, enabled });
   }
 
-  pauseAll(boardId?: string) {
-    this.send({ cmd: "pause_all", board_id: boardId ?? null });
+  pauseAll(boardId?: string): boolean {
+    return this.send({ cmd: "pause_all", board_id: boardId ?? null });
   }
 
-  pauseAgent(agentId: string) {
-    this.send({ cmd: "pause_agent", agent_id: agentId });
+  pauseAgent(agentId: string): boolean {
+    return this.send({ cmd: "pause_agent", agent_id: agentId });
   }
 
-  resumeAll(boardId?: string) {
-    this.send({ cmd: "resume_all", board_id: boardId ?? null });
+  resumeAll(boardId?: string): boolean {
+    return this.send({ cmd: "resume_all", board_id: boardId ?? null });
   }
 
-  continueAgent(agentId: string) {
-    this.send({ cmd: "continue_agent", agent_id: agentId });
+  continueAgent(agentId: string): boolean {
+    return this.send({ cmd: "continue_agent", agent_id: agentId });
   }
 
   /** Supervised-input gate: release the held payload to the PTY. */

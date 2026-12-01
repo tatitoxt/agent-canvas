@@ -860,10 +860,10 @@ type BoardState = {
   deleteLoop: (loopId: string) => void;
   setLoopEnabled: (loopId: string, enabled: boolean) => void;
   runLoop: (loopId: string) => void;
-  pauseAll: (boardId?: string) => void;
-  resumeAll: (boardId?: string) => void;
-  pauseAgent: (agentId: string) => void;
-  continueAgent: (agentId: string) => void;
+  pauseAll: (boardId?: string) => boolean | Promise<boolean> | undefined;
+  resumeAll: (boardId?: string) => boolean | Promise<boolean> | undefined;
+  pauseAgent: (agentId: string) => boolean | Promise<boolean> | undefined;
+  continueAgent: (agentId: string) => boolean | Promise<boolean> | undefined;
   /** Symvibe's saveable layout presets — board id → preset name →
    * roster with each member's name/command/position. localStorage. */
   presets: Record<string, Record<string, { agents: { name: string; command: string; x: number; y: number }[] }>>;
@@ -3486,22 +3486,35 @@ export const useBoard = create<BoardState>((set, get) => ({
       } else {
         const action = individualPauseResume[1];
         if (!daemonOnline()) return;
-        if (action === "pause") get().pauseAgent(hit.agent.id);
-        else get().continueAgent(hit.agent.id);
-        reply(`${action} request sent to ${hit.label}; watch daemon notifications for the result`);
+        const request = action === "pause"
+          ? get().pauseAgent(hit.agent.id)
+          : get().continueAgent(hit.agent.id);
+        void Promise.resolve(request).then((sent) => {
+          if (!sent) {
+            reply(`${action} request was not sent to ${hit.label} — reconnect and try again`);
+            return;
+          }
+          reply(`${action} request sent to ${hit.label}; watch daemon notifications for the result`);
+        });
       }
       return;
     }
     if (/^pause(?:\s+all)?$/.test(low)) {
       if (!daemonOnline()) return;
-      get().pauseAll(get().activeBoard);
-      reply("pause request sent to live agents on this board; watch daemon notifications for the result");
+      void Promise.resolve(get().pauseAll(get().activeBoard)).then((sent) => {
+        reply(sent
+          ? "pause request sent to live agents on this board; watch daemon notifications for the result"
+          : "pause request was not sent — reconnect and try again");
+      });
       return;
     }
     if (/^resume(?:\s+all)?$/.test(low)) {
       if (!daemonOnline()) return;
-      get().resumeAll(get().activeBoard);
-      reply("resume request sent to live agents on this board; watch daemon notifications for the result");
+      void Promise.resolve(get().resumeAll(get().activeBoard)).then((sent) => {
+        reply(sent
+          ? "resume request sent to live agents on this board; watch daemon notifications for the result"
+          : "resume request was not sent — reconnect and try again");
+      });
       return;
     }
     const pm = low.match(/^(?:apply|use|load) preset\s+(.+)$/);

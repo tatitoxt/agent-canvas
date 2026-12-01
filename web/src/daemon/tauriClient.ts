@@ -216,28 +216,48 @@ export class TauriCanvasClient {
     void invoke("set_loop_enabled", { loopId, enabled }).catch(console.error);
   }
 
-  pauseAll(boardId?: string) {
-    void invoke<number>("pause_all", { boardId: boardId ?? null })
-      .then((affected) => this.reportAgentControl("paused", null, affected))
-      .catch((error) => this.reportFailure("pause_all", error));
+  async pauseAll(boardId?: string): Promise<boolean> {
+    try {
+      const affected = await invoke<number>("pause_all", { boardId: boardId ?? null });
+      this.reportAgentControl("paused", null, affected);
+      return true;
+    } catch (error) {
+      this.reportFailure("pause_all", error);
+      return false;
+    }
   }
 
-  pauseAgent(agentId: string) {
-    void invoke<number>("pause_agent", { agentId })
-      .then((affected) => this.reportAgentControl("paused", agentId, affected))
-      .catch((error) => this.reportFailure("pause_agent", error));
+  async pauseAgent(agentId: string): Promise<boolean> {
+    try {
+      const affected = await invoke<number>("pause_agent", { agentId });
+      this.reportAgentControl("paused", agentId, affected);
+      return true;
+    } catch (error) {
+      this.reportFailure("pause_agent", error);
+      return false;
+    }
   }
 
-  resumeAll(boardId?: string) {
-    void invoke<number>("resume_all", { boardId: boardId ?? null })
-      .then((affected) => this.reportAgentControl("resumed", null, affected))
-      .catch((error) => this.reportFailure("resume_all", error));
+  async resumeAll(boardId?: string): Promise<boolean> {
+    try {
+      const affected = await invoke<number>("resume_all", { boardId: boardId ?? null });
+      this.reportAgentControl("resumed", null, affected);
+      return true;
+    } catch (error) {
+      this.reportFailure("resume_all", error);
+      return false;
+    }
   }
 
-  continueAgent(agentId: string) {
-    void invoke<number>("continue_agent", { agentId })
-      .then((affected) => this.reportAgentControl("resumed", agentId, affected))
-      .catch((error) => this.reportFailure("continue_agent", error));
+  async continueAgent(agentId: string): Promise<boolean> {
+    try {
+      const affected = await invoke<number>("continue_agent", { agentId });
+      this.reportAgentControl("resumed", agentId, affected);
+      return true;
+    } catch (error) {
+      this.reportFailure("continue_agent", error);
+      return false;
+    }
   }
 
   private reportAgentControl(action: string, agentId: string | null, affected: number) {
