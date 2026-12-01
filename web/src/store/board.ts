@@ -618,7 +618,7 @@ type BoardState = {
   /** agent_id → latest fetched unified diff text. */
   diffTexts: Record<string, string>;
   requestDiff: (agentId: string) => void;
-  spawn: (name: string, command: string, workspaceId?: string, permission?: string, accountId?: string, initialInput?: string) => void;
+  spawn: (name: string, command: string, workspaceId?: string, permission?: string, accountId?: string, initialInput?: string) => boolean;
   resumeAgent: (agentId: string) => void;
   freshAgentSession: (agentId: string) => void;
   createAccount: (cli: string, label: string, env?: string) => void;
@@ -1772,12 +1772,13 @@ export const useBoard = create<BoardState>((set, get) => ({
   spawn: (name, command, workspaceId, permission, accountId, initialInput) => {
     if (!client) {
       get().notify("daemon offline — can't spawn; reconnect and try again");
-      return;
+      return false;
     }
+    if (!client.spawnAgent(name, command, ".", workspaceId, permission, get().activeBoard, accountId, initialInput)) return false;
     const acct = accountId ? get().accounts[accountId] : null;
     if (acct) pendingAccts.set(name, acct.label);
     else pendingAccts.delete(name);
-    client.spawnAgent(name, command, ".", workspaceId, permission, get().activeBoard, accountId, initialInput);
+    return true;
   },
 
   resumeAgent: (agentId) => {
@@ -2841,8 +2842,8 @@ export const useBoard = create<BoardState>((set, get) => ({
     }
     if (/^(?:(?:new|spawn|open) )?terminal(?: card)?$/.test(t)) {
       if (!get().connected) return "daemon is offline — terminal not spawned; reconnect and try again";
+      if (!get().spawn("terminal", "bash")) return "terminal spawn was not sent — daemon connection is unavailable";
       get().setPendingTermPos({ x: 240 + Math.random() * 560, y: 120 + Math.random() * 240 });
-      get().spawn("terminal", "bash");
       return "terminal spawn request sent; waiting for daemon confirmation";
     }
     if (/^(?:(?:new|spawn|open) )?agent(?: spawner)?$/.test(t)) {
@@ -3320,10 +3321,13 @@ export const useBoard = create<BoardState>((set, get) => ({
       }
       if (!daemonOnline()) return;
       const n = sm[1] ? parseInt(sm[1], 10) : sm[2] ? WORDN[sm[2]] : 1;
-      for (let i = 0; i < Math.min(Math.max(n, 1), 8); i++) {
-        get().spawn(n > 1 ? `${cli}-${i + 1}` : cli, cli);
+      const count = Math.min(Math.max(n, 1), 8);
+      let sent = 0;
+      for (let i = 0; i < count; i++) {
+        if (get().spawn(n > 1 ? `${cli}-${i + 1}` : cli, cli)) sent++;
       }
-      reply(`spawn request sent for ${Math.min(Math.max(n, 1), 8)} × ${cli}; waiting for daemon confirmation`);
+      if (!sent) reply("daemon connection is offline — no agents spawned; reconnect and try again");
+      else reply(`spawn requests sent for ${sent === count ? count : `${sent}/${count}`} × ${cli}; waiting for daemon confirmation`);
       return;
     }
     if (/^close (?:all )?(?:panels|cards|tools)$/.test(low)) {
@@ -3494,17 +3498,19 @@ export const useBoard = create<BoardState>((set, get) => ({
       if (!daemonOnline()) return;
       const n = Math.min(requested, 4);
       const task = parm[3];
+      let sent = 0;
       for (let i = 0; i < n; i++) {
-        get().spawn(
+        if (get().spawn(
           `${cmd}-p${i + 1}`,
           cmd,
           undefined,
           undefined,
           undefined,
           `You are worker ${i + 1} of ${n} on a parallel task — each worker has its own worktree, work independently.\n\n${task}`,
-        );
+        )) sent++;
       }
-      reply(`spawn requests sent for ${n} ${cmd} workers on "${task.slice(0, 60)}" — waiting for daemon confirmation`);
+      if (!sent) reply("daemon connection is offline — no parallel workers spawned; reconnect and try again");
+      else reply(`spawn requests sent for ${sent === n ? n : `${sent}/${n}`} ${cmd} workers on "${task.slice(0, 60)}" — waiting for daemon confirmation`);
       return;
     }
     const hoff = low.match(/^handoff\s+(.+?)(?:\s+to\s+(\w+))?\s*$/);
@@ -3805,7 +3811,10 @@ export const useBoard = create<BoardState>((set, get) => ({
         return;
       }
       if (!daemonOnline()) return;
-      get().spawn(cli, cli, undefined, undefined, undefined, st[2]);
+      if (!get().spawn(cli, cli, undefined, undefined, undefined, st[2])) {
+        reply("agent spawn was not sent — daemon connection is unavailable");
+        return;
+      }
       reply(`spawn request sent for ${cli} with task: "${st[2].slice(0, 60)}"; waiting for daemon confirmation`);
       return;
     }
