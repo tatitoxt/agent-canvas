@@ -676,12 +676,23 @@ function persistCanvasValue<T>(baseKey: string, canvasId: string | null | undefi
   }
 }
 
-function loadCanvasValue<T>(baseKey: string, canvasId: string | null, previousCanvasId: string | null, current: T): T {
+function loadCanvasValue<T>(
+  baseKey: string,
+  canvasId: string | null,
+  previousCanvasId: string | null,
+  current: T,
+  mergePendingValues?: (restored: T, pending: T) => T,
+): T {
   if (!canvasId || canvasId === previousCanvasId) return current;
   const key = canvasStorageKey(baseKey, canvasId);
   if (!key) return current;
   const mergePending = (restored: T): T => {
     if (previousCanvasId !== null || !current || typeof current !== "object" || !restored || typeof restored !== "object") return restored;
+    if (mergePendingValues) {
+      const value = mergePendingValues(restored, current);
+      if (Object.keys(current as Record<string, unknown>).length > 0) persistCanvasValue(baseKey, canvasId, value);
+      return value;
+    }
     const merged = { ...(restored as Record<string, unknown>) };
     for (const [entryKey, pending] of Object.entries(current as Record<string, unknown>)) {
       const existing = merged[entryKey];
@@ -757,7 +768,28 @@ function persistOrchestrators(canvasId: string | null, value: BoardState["orches
 
 function loadLedgerForCanvas(canvasId: string | null, previousCanvasId: string | null, current: AcctLedger) {
   if (!canvasId || canvasId === previousCanvasId) return current;
-  return normalizeLedger(loadCanvasValue(ACCT_LEDGER_KEY, canvasId, previousCanvasId, current));
+  return normalizeLedger(loadCanvasValue(
+    ACCT_LEDGER_KEY,
+    canvasId,
+    previousCanvasId,
+    current,
+    (restored, pending) => {
+      const saved = restored as AcctLedger;
+      const inMemory = pending as AcctLedger;
+      const normalized = normalizeLedger(saved);
+      // The generic canvas migration merge overlays the current week's
+      // `week` while retaining nested `bytes` and `fired` from an older saved
+      // ledger. Only merge in-memory metering when both buckets are for the
+      // same week; otherwise the saved ledger's rollover must win.
+      if (typeof saved.week === "string" && saved.week !== inMemory.week) return normalized;
+      return {
+        ...normalized,
+        bytes: { ...normalized.bytes, ...inMemory.bytes },
+        fired: { ...normalized.fired, ...inMemory.fired },
+        caps: { ...normalized.caps, ...inMemory.caps },
+      };
+    },
+  ));
 }
 
 function normalizeSavedShapes(raw: BoardState["shapes"]): BoardState["shapes"] {
