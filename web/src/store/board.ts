@@ -2740,12 +2740,13 @@ export const useBoard = create<BoardState>((set, get) => ({
       const n = clearDone();
       return n ? `cleared ${n} finished agent${n === 1 ? "" : "s"}` : "nothing to clear";
     }
-    if (/^(new |spawn |open )?terminal/.test(t)) {
+    if (/^(?:(?:new|spawn|open) )?terminal(?: card)?$/.test(t)) {
+      if (!get().connected) return "daemon is offline — terminal not spawned; reconnect and try again";
       get().setPendingTermPos({ x: 240 + Math.random() * 560, y: 120 + Math.random() * 240 });
       get().spawn("terminal", "bash");
-      return "spawning a terminal";
+      return "terminal spawn request sent; waiting for daemon confirmation";
     }
-    if (/^(new |spawn |open )?agent/.test(t)) {
+    if (/^(?:(?:new|spawn|open) )?agent(?: spawner)?$/.test(t)) {
       get().setSpawnOpen(true);
       return "opening the agent spawner";
     }
@@ -2775,7 +2776,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       get().openPanelNode(panelAlias[pm[1]]);
       return `opened ${pm[1]}`;
     }
-    return "try: open <panel> · new agent · new terminal · bigger text · smaller text · undo · fit · gather · close panels · clear done";
+    return "I didn't recognize that command. Try: open <panel> · new agent · new terminal · bigger text · smaller text · undo · fit · gather · close panels · clear done";
   },
 
   threadLog: loadThreadLog(),
