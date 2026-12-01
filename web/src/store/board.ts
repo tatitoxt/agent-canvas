@@ -1379,23 +1379,6 @@ export const useBoard = create<BoardState>((set, get) => ({
                 },
               },
             });
-            // Delegation results arrive asynchronously as a `result` event
-            // after the child prints CANVAS_RESULT. Keep the orchestrator
-            // thread useful for Dex commands by announcing the child here;
-            // its authoritative summary is appended by the result handler.
-            const delegatedBy = Object.keys(get().orchestrators).find((orchId) =>
-              Object.values(get().edges).some((edge) => edge.from === orchId && edge.to === msg.agent_id),
-            );
-            if (delegatedBy) {
-              const task = Object.values(get().edges).find((edge) => edge.to === msg.agent_id)?.task;
-              set((s) => ({ threadLog: logLine(
-                s.threadLog,
-                "thread",
-                `parallel worker ${msg.name} started${task ? ` for: ${task.slice(0, 160)}` : ""}; waiting for CANVAS_RESULT`,
-                msg.agent_id,
-                threadKeyForCanvas(s.canvasId),
-              ) }));
-            }
             // A spawn that was asked for a canvas terminal card (right-click
             // "New terminal") pops out at the remembered spot.
             const pend = get().pendingTermPos;
@@ -1717,6 +1700,18 @@ export const useBoard = create<BoardState>((set, get) => ({
                 },
               },
             });
+            // The daemon emits `spawned` before `delegation`; announce the
+            // worker here, when its task and orchestrator edge are present.
+            if (get().orchestrators[msg.from]) {
+              const name = get().agents[msg.to]?.name ?? msg.to;
+              set((s) => ({ threadLog: logLine(
+                s.threadLog,
+                "thread",
+                `parallel worker ${name} started for: ${msg.task.slice(0, 160)}; waiting for CANVAS_RESULT`,
+                msg.to,
+                threadKeyForCanvas(s.canvasId),
+              ) }));
+            }
             break;
           }
           case "result": {

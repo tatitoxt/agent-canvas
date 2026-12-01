@@ -233,4 +233,36 @@ describe("offline PTY resize survives client replacement", () => {
     socket.control({ type: "vault_file", path: "notes/renamed.md", text: "next" });
     expect(useBoard.getState().vaultFile).toEqual({ path: "notes/renamed.md", text: "next" });
   });
+
+  it("announces a delegated worker after the daemon's spawned-then-delegation event order", async () => {
+    vi.stubGlobal("WebSocket", MockWS);
+    MockWS.instances[MockWS.instances.length - 1]?.close();
+    useBoard.setState({
+      connected: false,
+      agents: {},
+      edges: {},
+      orchestrators: { orch: { name: "Dex", board: "main", wired: [] } },
+      threadLog: [],
+      canvasId: "test-canvas",
+    });
+    useBoard.getState().connect("test-token");
+    const socket = MockWS.instances[MockWS.instances.length - 1];
+    socket.open();
+    await flush();
+
+    socket.control(snapshotMsg([]));
+    socket.control({ type: "spawned", agent_id: "child-1", name: "codex-1", command: "codex", board_id: "main" });
+    expect(useBoard.getState().threadLog).toHaveLength(0);
+    socket.control({
+      type: "delegation",
+      edge_id: "edge-child-1",
+      from: "orch",
+      to: "child-1",
+      task: "audit Obsidian reliability",
+    });
+
+    expect(useBoard.getState().threadLog.at(-1)?.text).toContain(
+      "parallel worker codex-1 started for: audit Obsidian reliability; waiting for CANVAS_RESULT",
+    );
+  });
 });
