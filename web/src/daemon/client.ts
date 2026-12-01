@@ -450,7 +450,7 @@ export class CanvasClient {
 
   vaultCreate(dir: string, path: string, text: string): Promise<void> {
     if (!this.supportsVaultCreateAck) return Promise.reject(new Error("This Canvas daemon cannot safely confirm note creation; reconnect or update the daemon."));
-    if (this.ws.readyState !== WebSocket.OPEN) return Promise.reject(new Error("Canvas is offline; note was not created."));
+    if (this.ws.readyState !== WebSocket.OPEN) return Promise.reject(new Error("Canvas is offline; note creation was not sent."));
     const requestId = globalThis.crypto?.randomUUID?.() ?? `vault-create-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     return new Promise<void>((resolve, reject) => {
       const timeout = window.setTimeout(() => {
