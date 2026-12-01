@@ -890,6 +890,12 @@ impl Orchestrator {
             .agent_board(&params.from)
             .ok()
             .flatten());
+        // The delegation task is the child brief unless a caller supplies an
+        // explicit initial prompt override.
+        let initial_input = params
+            .initial_input
+            .clone()
+            .or_else(|| (!params.task.trim().is_empty()).then(|| params.task.clone()));
         let (id, board, ready) = self.spawn(
             &params.name,
             &params.command,
@@ -898,7 +904,7 @@ impl Orchestrator {
             level,
             parent_board.as_deref(),
             params.account_id.as_deref(),
-            params.initial_input.as_deref(),
+            initial_input.as_deref(),
             None,
             None,
         )?;
@@ -913,7 +919,7 @@ impl Orchestrator {
         // The delegation ticket is the registration the exit watcher needs —
         // release it only now that the ticket is in place.
         let _ = ready.send(());
-        if let Some(text) = params.initial_input.clone() {
+        if let Some(text) = initial_input {
             // Type the brief once the CLI has booted (same delay as spawn).
             let delayed = self.clone();
             let target = id.clone();
