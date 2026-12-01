@@ -942,6 +942,10 @@ export function VaultPanel() {
       (entry) => entry.toLowerCase() === `${target}.md`.toLowerCase(),
     );
     if (existing) {
+      if (useBoard.getState().vaultFile?.path === existing) {
+        if (anchor) setPendingAnchor(anchor);
+        return;
+      }
       if (!await saveBeforeNoteChange()) return;
       vaultRead(existing);
       if (anchor) setPendingAnchor(anchor);
@@ -954,6 +958,7 @@ export function VaultPanel() {
     if (!await saveBeforeNoteChange()) return;
     const path = target.split("/").map((part) => part.replace(/[\\:*?"<>|]/g, "-")).join("/");
     if (path.split("/").some((part) => !part || part === "." || part === "..")) {
+      unlockNoteChange();
       notify("cannot create note from this wikilink");
       return;
     }
@@ -961,6 +966,7 @@ export function VaultPanel() {
     if (!await vaultWrite(`${path}.md`, `# ${title}\n`, undefined, true)) {
       // A concurrent Obsidian create can win after the last VaultListing.
       // Read the on-disk note so the link still opens without clobbering it.
+      unlockNoteChange();
       vaultRead(`${path}.md`);
       if (anchor) setPendingAnchor(anchor);
       return;
