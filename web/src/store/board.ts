@@ -3225,7 +3225,7 @@ export const useBoard = create<BoardState>((set, get) => ({
     }
     if (/^kill all$/.test(low)) {
       const board = get().activeBoard;
-      const ids = Object.values(get().agents).filter((a) => a.board_id === board).map((a) => a.id);
+      const ids = Object.values(get().agents).filter((a) => (a.board_id ?? "main") === board).map((a) => a.id);
       for (const id of ids) get().kill(id);
       reply(`kill requested for ${ids.length} agent${ids.length === 1 ? "" : "s"}; confirm each in the board if prompted`);
       return;
