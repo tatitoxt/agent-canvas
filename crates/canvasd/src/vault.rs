@@ -255,7 +255,7 @@ pub fn move_note_to_trash(source: &Path, trash_dir: &Path) -> Result<PathBuf, St
 
 #[cfg(test)]
 mod checked_write_tests {
-    use super::{create_text_if_absent, write_text_if_unchanged};
+    use super::{create_text_if_absent, rename_note_noreplace, write_text_if_unchanged};
 
     #[test]
     fn external_edit_is_preserved_when_the_loaded_base_is_stale() {
@@ -319,6 +319,44 @@ mod checked_write_tests {
         let fresh = dir.path().join("new").join("note.md");
         create_text_if_absent(&fresh, "# new note\n").unwrap();
         assert_eq!(std::fs::read_to_string(fresh).unwrap(), "# new note\n");
+    }
+
+    #[test]
+    fn case_only_note_rename_preserves_contents() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("CaseNote.md");
+        let destination = dir.path().join("casenote.md");
+        std::fs::write(&source, "note contents").unwrap();
+
+        rename_note_noreplace(&source, &destination).unwrap();
+
+        assert_eq!(
+            std::fs::read_to_string(&destination).unwrap(),
+            "note contents"
+        );
+    }
+
+    #[test]
+    fn case_distinct_existing_note_is_never_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("Source.md");
+        let destination = dir.path().join("source.md");
+        std::fs::write(&source, "source contents").unwrap();
+        // Case-insensitive filesystems resolve both spellings to the same
+        // file, so the distinct-destination collision exists only elsewhere.
+        if destination.exists() {
+            return;
+        }
+        std::fs::write(&destination, "destination contents").unwrap();
+
+        let error = rename_note_noreplace(&source, &destination).unwrap_err();
+
+        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read_to_string(&source).unwrap(), "source contents");
+        assert_eq!(
+            std::fs::read_to_string(&destination).unwrap(),
+            "destination contents"
+        );
     }
 }
 
