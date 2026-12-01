@@ -676,8 +676,8 @@ export class CanvasClient {
     this.send({ cmd: "create_automation", ...a });
   }
 
-  runAutomation(automationId: string) {
-    this.send({ cmd: "run_automation", automation_id: automationId });
+  runAutomation(automationId: string): boolean {
+    return this.send({ cmd: "run_automation", automation_id: automationId });
   }
 
   deleteAutomation(automationId: string) {

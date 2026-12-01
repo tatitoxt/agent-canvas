@@ -841,7 +841,7 @@ type BoardState = {
     on_approval?: string;
     interval_secs?: number;
   }) => void;
-  runAutomation: (automationId: string) => void;
+  runAutomation: (automationId: string) => boolean | Promise<boolean> | undefined;
   deleteAutomation: (automationId: string) => void;
   /** Global automation guardrails + per-automation override flags. */
   guardrails: Guardrails;
@@ -3758,8 +3758,13 @@ export const useBoard = create<BoardState>((set, get) => ({
       const matches = exact.length ? exact : candidates.filter((a) => a.name.toLowerCase().includes(q));
       if (matches.length === 1) {
         if (!daemonOnline()) return;
-        get().runAutomation(matches[0].id);
-        reply(`automation run requested for "${matches[0].name}"; waiting for daemon confirmation`);
+        void Promise.resolve(get().runAutomation(matches[0].id)).then((sent) => {
+          if (!sent) {
+            reply(`automation run was not sent for "${matches[0].name}" — reconnect and try again`);
+            return;
+          }
+          reply(`automation run requested for "${matches[0].name}"; waiting for daemon confirmation`);
+        });
       } else if (matches.length > 1) {
         reply(`"${q}" matches multiple automations: ${matches.map((a) => a.name).join(", ")} — name one more specifically`);
       } else {

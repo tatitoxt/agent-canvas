@@ -264,8 +264,14 @@ export class TauriCanvasClient {
     this.handlers.onControl({ type: "agent_control_result", agent_id: agentId, action, affected });
   }
 
-  runAutomation(automationId: string) {
-    void invoke("run_automation", { automationId }).catch(console.error);
+  async runAutomation(automationId: string): Promise<boolean> {
+    try {
+      await invoke("run_automation", { automationId });
+      return true;
+    } catch (error) {
+      this.reportFailure("run automation", error);
+      return false;
+    }
   }
 
   deleteAutomation(automationId: string) {
