@@ -53,9 +53,17 @@ export function TeamBuilder({ onClose }: { onClose: () => void }) {
   const spawnAll = () => {
     let sent = 0;
     const rejected: string[] = [];
+    const existingNames = new Set(
+      Object.values(useBoard.getState().agents)
+        .filter((agent) => (agent.board_id ?? "main") === activeBoard)
+        .map((agent) => agent.name),
+    );
     for (const [role, n] of Object.entries(roleCounts)) {
-      for (let i = 1; i <= n; i++) {
-        const name = `${role}-${i}`;
+      let suffix = 1;
+      for (let i = 0; i < n; i++) {
+        while (existingNames.has(`${role}-${suffix}`)) suffix++;
+        const name = `${role}-${suffix++}`;
+        existingNames.add(name);
         if (spawn(name, cli)) sent++;
         else rejected.push(name);
       }
