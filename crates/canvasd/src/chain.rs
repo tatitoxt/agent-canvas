@@ -25,9 +25,7 @@ pub fn command_cli(command: &str) -> &str {
 /// Session-descriptor args: flags binding a command to its provider's own
 /// conversation store (`claude --resume <id>`, `codex resume --last`,
 /// `opencode --continue`, `gemini --resume latest`).
-/// Value flags drop the flag and its value token; `-c` is Claude's
-/// --continue (bare) and Codex's --config (valued) — treating it as valued
-/// keeps `codex -c model=x` from leaking `model=x` as a stray positional.
+/// Value flags drop the flag and its value token.
 const SESSION_VALUE_FLAGS: &[&str] = &[
     "--resume",
     "--session",
@@ -105,7 +103,12 @@ pub fn substitute_cli(command: &str, cli: &str) -> String {
             None => (tok, false),
         };
         if SESSION_VALUE_FLAGS.contains(&flag) {
-            if !has_inline_value && tokens.get(i + 1).is_some_and(|next| is_value_token(next)) {
+            // `-c` is ambiguous: Claude's --continue (bare) and Codex's
+            // --config (valued, `key=value`). It consumes a following token
+            // only in `k=v` form, so a bare `-c` keeps a quoted prompt.
+            let takes_value =
+                |next: &&str| is_value_token(next) && (flag != "-c" || next.contains('='));
+            if !has_inline_value && tokens.get(i + 1).is_some_and(takes_value) {
                 i += 1;
             }
             i += 1;
@@ -248,6 +251,11 @@ mod tests {
         assert_eq!(
             substitute_cli("codex -c 'model=\"gpt-5\"'", "claude"),
             "claude"
+        );
+        // But a bare Claude `-c` (no k=v) keeps a following quoted prompt.
+        assert_eq!(
+            substitute_cli("claude -c \"Review my changes\"", "codex"),
+            "codex \"Review my changes\""
         );
     }
 
