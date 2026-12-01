@@ -1,20 +1,32 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { useBoard } from "./board";
+import { orderedAgents, useBoard } from "./board";
 
 describe("Dex terminal reference routing", () => {
   afterEach(() => {
     vi.useRealTimers();
   });
 
-  it("routes by displayed order and preserves a repeated Terminal N in the message", () => {
+  it("orders restored agents identically even when a resumed agent is re-seen", () => {
+    const insertionOrder = [
+      { id: "resumed", name: "Codex", status: "working" as const, seenAt: 30 },
+      { id: "middle", name: "Claude", status: "working" as const, seenAt: 20 },
+      { id: "oldest", name: "Gemini", status: "working" as const, seenAt: 10 },
+    ];
+
+    expect(orderedAgents(insertionOrder).map((agent) => agent.id)).toEqual([
+      "oldest", "middle", "resumed",
+    ]);
+  });
+
+  it("keeps Dex Terminal N aligned with the drawer after resume reorders seenAt", () => {
     vi.useFakeTimers();
     const sendInput = vi.fn((_agentId: string, _bytes: Uint8Array) => true);
     useBoard.setState({
       activeBoard: "main",
       agents: {
-        third: { id: "third", name: "Claude", command: "claude", status: "working", board_id: "main", seenAt: 30 },
-        second: { id: "second", name: "Codex", command: "codex", status: "working", board_id: "main", seenAt: 20 },
-        first: { id: "first", name: "Gemini", command: "gemini", status: "working", board_id: "main", seenAt: 10 },
+        first: { id: "first", name: "Gemini", command: "gemini", status: "working", board_id: "main", seenAt: 30 },
+        second: { id: "second", name: "Codex", command: "codex", status: "working", board_id: "main", seenAt: 40 },
+        third: { id: "third", name: "Claude", command: "claude", status: "working", board_id: "main", seenAt: 20 },
       },
       connected: true,
       canvasId: "test-canvas",
@@ -26,7 +38,7 @@ describe("Dex terminal reference routing", () => {
     useBoard.getState().threadSend("@Terminal 2 please check the Terminal 2 build");
 
     expect(sendInput).toHaveBeenCalledTimes(1);
-    expect(sendInput.mock.calls[0][0]).toBe("second");
+    expect(sendInput.mock.calls[0][0]).toBe("first");
     expect(Array.from(sendInput.mock.calls[0][1])).toEqual(
       Array.from(new TextEncoder().encode("please check the Terminal 2 build\r")),
     );

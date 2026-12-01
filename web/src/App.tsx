@@ -35,7 +35,7 @@ import { Topbar } from "./components/Topbar";
 import { isTauri } from "./daemon/tauriClient";
 import { registerLiveAgentCloseGuard } from "./daemon/liveAgentCloseGuard";
 import { TermNode } from "./board/TermNode";
-import { AGENT_CARD_GAP, DEFAULT_AGENT_CARD_SIZE, getAgentSpawnPositions, useBoard } from "./store/board";
+import { AGENT_CARD_GAP, DEFAULT_AGENT_CARD_SIZE, getAgentSpawnPositions, orderedAgents, useBoard } from "./store/board";
 import { minimapNodeColor } from "./board/minimap";
 import { countRender } from "./lib/renderProbe";
 import type { BoardNodeData } from "./board/types";
@@ -607,9 +607,9 @@ function Board() {
         .filter((e) => e.state === "delegated")
         .flatMap((e) => [e.from, e.to]),
     );
-    const boardAgents = Object.values(agents)
-      .filter((a) => (a.board_id ?? "main") === activeBoard)
-      .sort((a, b) => (a.seenAt ?? 0) - (b.seenAt ?? 0));
+    const boardAgents = orderedAgents(
+      Object.values(agents).filter((a) => (a.board_id ?? "main") === activeBoard),
+    );
     const looseAgents = boardAgents.filter((a) => !a.workspace_id);
     const explicitLoose = looseAgents.filter((a) => positions[a.id]);
     const missingLoose = looseAgents.filter((a) => !positions[a.id]);

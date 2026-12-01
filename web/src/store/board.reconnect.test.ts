@@ -162,6 +162,33 @@ describe("offline PTY resize survives client replacement", () => {
     expect(resizes).toEqual([{ cmd: "pty_resize", agent_id: "agent-x", cols: 90, rows: 25 }]);
   });
 
+  it("does not append exited PTY scrollback replay to its retained transcript", async () => {
+    vi.stubGlobal("WebSocket", MockWS);
+    MockWS.instances[MockWS.instances.length - 1]?.close();
+    const retained = new TextEncoder().encode("finished output");
+    useBoard.setState({
+      connected: false,
+      agents: { exited: { id: "exited", name: "done", command: "bash", status: "exited", board_id: "main" } },
+      ptyBuffers: { exited: retained },
+    });
+    useBoard.getState().connect("test-token");
+    const socket = MockWS.instances[MockWS.instances.length - 1];
+    socket.open();
+    await flush();
+    socket.control(snapshotMsg([{ agent_id: "exited", status: "exited", output_bytes: 5 }]));
+
+    const id = new TextEncoder().encode("exited");
+    const replay = new TextEncoder().encode("again");
+    const frame = new Uint8Array(1 + id.length + replay.length);
+    frame[0] = id.length;
+    frame.set(id, 1);
+    frame.set(replay, 1 + id.length);
+    socket.onmessage?.({ data: frame.buffer });
+    await flush();
+
+    expect(new TextDecoder().decode(useBoard.getState().ptyBuffers.exited)).toBe("finished output");
+  });
+
   it("uses the daemon snapshot capability to gate process pause and resume", async () => {
     vi.stubGlobal("WebSocket", MockWS);
     MockWS.instances[MockWS.instances.length - 1]?.close();

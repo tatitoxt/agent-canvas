@@ -439,8 +439,7 @@ function resolveAgent(
 ): { agent: LiveAgent; label: string } | undefined {
   const m = q.match(/^terminal\s+(\d+)$/);
   if (m) {
-    const ordered = [...agents].sort((a, b) => (a.seenAt ?? 0) - (b.seenAt ?? 0));
-    const a = ordered[parseInt(m[1], 10) - 1];
+    const a = orderedAgents(agents)[parseInt(m[1], 10) - 1];
     return a ? { agent: a, label: `Terminal ${m[1]}` } : undefined;
   }
   const query = q.trim().toLowerCase();
@@ -448,6 +447,15 @@ function resolveAgent(
     (x) => x.name.toLowerCase().includes(query) || (x.command ?? "").toLowerCase().includes(query),
   );
   return partial.length === 1 ? { agent: partial[0], label: partial[0].name } : undefined;
+}
+
+/** One canonical card order for Terminal N labels, Dex targets, and drawers.
+ * Stable input order breaks ties for agents restored without a seenAt value. */
+export function orderedAgents(agents: LiveAgent[]): LiveAgent[] {
+  return agents
+    .map((agent, index) => ({ agent, index }))
+    .sort((a, b) => (a.agent.seenAt ?? 0) - (b.agent.seenAt ?? 0) || a.index - b.index)
+    .map(({ agent }) => agent);
 }
 
 function describeAgentMatch(agents: LiveAgent[], query: string): string {
@@ -1225,6 +1233,18 @@ let pendingSessionUse: Record<string, number> = {};
 let meterFlush: ReturnType<typeof setTimeout> | null = null;
 const ptySkipBytes = new Map<string, number>();
 
+/** Exited PTYs keep their rendered transcript on reconnect. The daemon still
+ * replays its rolling tail, so consume that prefix before it reaches the
+ * retained preview or mounted terminal. */
+function stripExitedReplay(agentId: string, bytes: Uint8Array): Uint8Array | null {
+  const skip = ptySkipBytes.get(agentId) ?? 0;
+  if (skip <= 0) return bytes;
+  const consumed = Math.min(skip, bytes.length);
+  ptySkipBytes.set(agentId, skip - consumed);
+  if (consumed === bytes.length) return null;
+  return bytes.subarray(consumed);
+}
+
 const TOKEN = (import.meta.env.VITE_CANVAS_TOKEN as string | undefined) ??
   new URLSearchParams(location.search).get("token") ??
   "";
@@ -1806,8 +1826,8 @@ export const useBoard = create<BoardState>((set, get) => ({
             ptySkipBytes.clear();
             for (const a of msg.agents) {
               ptySkipBytes.set(a.agent_id, replayedPtyBytes(a.output_bytes));
-              if (a.status === "exited") continue;
               pendingPtyChunks.delete(a.agent_id);
+              if (a.status === "exited") continue;
               delete ptyBuffers[a.agent_id];
               resetPtyBufferWindow(a.agent_id);
               resetScreen(a.agent_id);
@@ -2111,6 +2131,12 @@ export const useBoard = create<BoardState>((set, get) => ({
   deleteAccount: (accountId) => client?.deleteAccount(accountId),
 
   receivePty: (agentId, bytes) => {
+    const agent = get().agents[agentId];
+    if (agent?.status === "exited") {
+      const remaining = stripExitedReplay(agentId, bytes);
+      if (!remaining) return;
+      bytes = remaining;
+    }
     const chunks = pendingPtyChunks.get(agentId) ?? [];
     chunks.push(bytes);
     pendingPtyChunks.set(agentId, chunks);

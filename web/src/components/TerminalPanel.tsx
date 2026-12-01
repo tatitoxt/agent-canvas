@@ -1,7 +1,7 @@
 import { memo, useEffect, useRef, useState } from "react";
 
 import { LazyTermHost as TermHost } from "./LazyTermHost";
-import { useBoard } from "../store/board";
+import { orderedAgents, useBoard } from "../store/board";
 import { canContinueProviderConversation, canStartFreshProviderConversation } from "../cliSession";
 import { CliMark } from "./CliMark";
 import { announcedModel, STATUS_COLOR, STATUS_LABEL, StatusBars, cliMeta } from "../board/nodes";
@@ -88,9 +88,9 @@ export const TerminalPanel = memo(function TerminalPanel({ agentId, name, index 
     splitAgent && agentsMap[splitAgent] && (agentsMap[splitAgent].board_id ?? "main") === activeBoard
       ? splitAgent
       : null;
-  const termNo = Object.keys(agentsMap)
-    .filter((id) => (agentsMap[id].board_id ?? "main") === activeBoard)
-    .indexOf(agentId) + 1;
+  const termNo = orderedAgents(
+    Object.values(agentsMap).filter((a) => (a.board_id ?? "main") === activeBoard),
+  ).findIndex((a) => a.id === agentId) + 1;
   const title = terminalTitle(name, termNo);
   const status = (agent?.status === "exited" ? "done" : agent?.paused ? "paused" : agent?.status ?? "idle") as AgentStatus;
   const cli = (agent?.command ?? "bash").split(/\s+/)[0].toLowerCase();

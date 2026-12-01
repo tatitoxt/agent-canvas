@@ -313,6 +313,22 @@ pub struct AgentManager {
     agent_env_hook: Mutex<Option<AgentEnvHook>>,
 }
 
+impl Drop for AgentManager {
+    fn drop(&mut self) {
+        // The daemon owns the PTY process groups for its lifetime. Terminate
+        // them on graceful shutdown so CLI children do not keep running after
+        // the canvas process exits. SIGKILL cannot run Drop; recovery for that
+        // case requires a separately validated process identity at startup.
+        let agents = self
+            .agents
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for agent in agents.values() {
+            agent.kill();
+        }
+    }
+}
+
 /// Cap transcripts at ~1MB; when exceeded keep the newest 512KB.
 const TRANSCRIPT_CAP: u64 = 1_048_576;
 
@@ -1471,6 +1487,65 @@ mod tests {
             assert!(
                 Instant::now() < deadline,
                 "descendant {child_pid} still alive: {state}"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        std::fs::remove_dir_all(&repo).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dropping_agent_manager_terminates_descendants_in_the_pty_process_group() {
+        use std::time::{Duration, Instant};
+
+        let repo = git_temp_root();
+        assert!(git(&["init"], &repo).status.success());
+        let pid_file = repo.join("descendant.pid");
+        let command = format!(
+            "sh -c 'trap \"\" HUP; sleep 60 & echo $! > \"{}\"; wait'",
+            pid_file.display()
+        );
+        let mgr = AgentManager::new();
+        let (out_tx, out_rx) = mpsc::unbounded_channel();
+        let (exit_tx, exit_rx) = mpsc::unbounded_channel();
+        mgr.spawn(
+            "Drop-tree",
+            &command,
+            ".",
+            &repo,
+            "full",
+            out_tx,
+            exit_tx,
+            &[],
+        )
+        .unwrap();
+        let _keep_receivers_alive = (out_rx, exit_rx);
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !pid_file.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        let child_pid: i32 = std::fs::read_to_string(&pid_file)
+            .expect("agent should write descendant PID")
+            .trim()
+            .parse()
+            .unwrap();
+
+        drop(mgr);
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let status = std::process::Command::new("ps")
+                .args(["-o", "stat=", "-p", &child_pid.to_string()])
+                .output()
+                .unwrap();
+            let state = String::from_utf8_lossy(&status.stdout).trim().to_string();
+            if state.is_empty() || state.starts_with('Z') {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "descendant {child_pid} still alive after manager drop: {state}"
             );
             std::thread::sleep(Duration::from_millis(50));
         }
