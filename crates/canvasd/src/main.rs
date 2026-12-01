@@ -1511,13 +1511,13 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                     // re-running it on the replacement is the correct retry
                     // semantics.
                     if let Some(text) = initial_input {
-                        let agents = state.agents.clone();
+                        let gate_state = state.clone();
                         let target = id.clone();
                         tokio::spawn(async move {
                             tokio::time::sleep(std::time::Duration::from_secs(3)).await;
                             let mut data = text.into_bytes();
                             data.push(b'\r');
-                            let _ = agents.write(&target, &data);
+                            let _ = gated_write(&gate_state, &target, &data);
                         });
                     }
                     // spawn_agent registers nothing beyond what the spawn
@@ -1759,13 +1759,13 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                         // seconds of launch means its copy of the brief never
                         // completed, so re-running it on the replacement is
                         // correct.
-                        let agents = state.agents.clone();
+                        let gate_state = state.clone();
                         let target = id.clone();
                         tokio::spawn(async move {
                             tokio::time::sleep(std::time::Duration::from_secs(3)).await;
                             let mut data = text.into_bytes();
                             data.push(b'\r');
-                            let _ = agents.write(&target, &data);
+                            let _ = gated_write(&gate_state, &target, &data);
                         });
                     }
                     let wt = state
