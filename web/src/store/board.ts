@@ -299,9 +299,10 @@ function watchReply(
   name: string,
   before: Uint8Array | undefined,
   sent: string,
+  sentAtEnd?: number,
 ) {
   const initial = get().agents[agentId];
-  const beforeEnd = Math.max(
+  const beforeEnd = sentAtEnd ?? Math.max(
     ptyBufferWindow(before)?.end ?? 0,
     ptyBufferCursor(agentId) ?? 0,
     initial?.output_bytes ?? 0,
@@ -3345,15 +3346,21 @@ export const useBoard = create<BoardState>((set, get) => ({
       post("no live agents are connected to this orchestrator; wire or spawn an agent first");
       return;
     }
-    const snaps = new Map<string, Uint8Array | undefined>();
+    const snaps = new Map<string, { before: Uint8Array | undefined; beforeEnd: number }>();
     for (const aid of liveTargets) {
       const before = get().ptyBuffers[aid];
-      if (get().sendInput(aid, payload)) snaps.set(aid, before);
+      const agent = get().agents[aid];
+      const beforeEnd = Math.max(
+        ptyBufferWindow(before)?.end ?? 0,
+        ptyBufferCursor(aid) ?? 0,
+        agent?.output_bytes ?? 0,
+      );
+      if (get().sendInput(aid, payload)) snaps.set(aid, { before, beforeEnd });
     }
     // Replies land in the Dex thread — the orchestrator has no log of its own.
-    for (const [aid, before] of snaps) {
+    for (const [aid, snap] of snaps) {
       const agent = get().agents[aid];
-      if (agent) watchReply(get, post, aid, agent.name, before, input);
+      if (agent) watchReply(get, post, aid, agent.name, snap.before, input, snap.beforeEnd);
     }
     if (!snaps.size) post("terminal connection is offline — message not sent");
     else post(`input enqueued for ${snaps.size}/${liveTargets.length} connected agents; collecting replies`);
@@ -3799,10 +3806,15 @@ export const useBoard = create<BoardState>((set, get) => ({
           // Interactive PTYs submit with CR. LF is Ctrl+J in raw mode and
           // can insert a newline without executing the requested message.
           const payload = new TextEncoder().encode(msg + "\r");
-          const snaps = new Map<string, Uint8Array | undefined>();
+          const snaps = new Map<string, { before: Uint8Array | undefined; beforeEnd: number }>();
           for (const a of live) {
             const before = get().ptyBuffers[a.id];
-            if (get().sendInput(a.id, payload)) snaps.set(a.id, before);
+            const beforeEnd = Math.max(
+              ptyBufferWindow(before)?.end ?? 0,
+              ptyBufferCursor(a.id) ?? 0,
+              a.output_bytes ?? 0,
+            );
+            if (get().sendInput(a.id, payload)) snaps.set(a.id, { before, beforeEnd });
           }
           const sent = live.filter((a) => snaps.has(a.id));
           if (!sent.length) {
@@ -3812,9 +3824,10 @@ export const useBoard = create<BoardState>((set, get) => ({
           reply(`input enqueued for ${sent.length === live.length ? "all" : `${sent.length}/${live.length}`} agents; collecting replies: ${msg.slice(0, 60)}`);
           sent.forEach((a, i) => {
             const name = `Terminal ${boardAgents.indexOf(a) + 1}`;
-            const before = snaps.get(a.id);
+            const snap = snaps.get(a.id);
+            if (!snap) return;
             setTimeout(
-              () => watchReply(get, reply, a.id, name, before, msg),
+              () => watchReply(get, reply, a.id, name, snap.before, msg, snap.beforeEnd),
               i * 200,
             );
           });
