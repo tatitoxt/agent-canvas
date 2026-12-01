@@ -206,4 +206,27 @@ describe("offline PTY resize survives client replacement", () => {
     await flush();
     expect(useBoard.getState().processSuspendSupported).toBe(true);
   });
+
+  it("does not let late vault file responses replace the file the user opened", async () => {
+    vi.stubGlobal("WebSocket", MockWS);
+    MockWS.instances[MockWS.instances.length - 1]?.close();
+    useBoard.setState({
+      connected: false,
+      vaultDir: "/vault",
+      vaultFile: { path: "notes/current.md", text: "current" },
+      mdContents: {},
+    });
+    useBoard.getState().connect("test-token");
+    const socket = MockWS.instances[MockWS.instances.length - 1];
+    socket.open();
+    await flush();
+
+    useBoard.getState().vaultRead("notes/next.md");
+    socket.control({ type: "vault_file", path: "notes/background.md", text: "background" });
+    expect(useBoard.getState().vaultFile).toEqual({ path: "notes/current.md", text: "current" });
+    expect(useBoard.getState().mdContents["notes/background.md"]).toBe("background");
+
+    socket.control({ type: "vault_file", path: "notes/next.md", text: "next" });
+    expect(useBoard.getState().vaultFile).toEqual({ path: "notes/next.md", text: "next" });
+  });
 });

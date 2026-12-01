@@ -856,6 +856,9 @@ type BoardState = {
   repoFiles: Record<string, { dir: string; path: string; text: string }>;
   repoFileVersions: Record<string, number>;
   vaultFile: { path: string; text: string } | null;
+  /** Path the user most recently opened in the vault editor. Late file
+   * responses still update embedded note content but cannot steal the editor. */
+  vaultFileRequestPath: string | null;
   /** Latest vault full-text search hits. */
   vaultHits: { path: string; line: number; text: string }[];
   /** Obsidian vaults discovered on this machine (obsidian.json + markers). */
@@ -1275,6 +1278,7 @@ export const useBoard = create<BoardState>((set, get) => ({
   repoFiles: {},
   repoFileVersions: {},
   vaultFile: null,
+  vaultFileRequestPath: null,
   vaultHits: [],
   vaultKnown: [],
   studioDoc: null,
@@ -1929,10 +1933,10 @@ export const useBoard = create<BoardState>((set, get) => ({
             set({ vaultKnown: msg.vaults });
             break;
           case "vault_file":
-            set({
-              vaultFile: { path: msg.path, text: msg.text },
-              mdContents: { ...get().mdContents, [msg.path]: msg.text },
-            });
+            set((s) => ({
+              ...(s.vaultFileRequestPath === msg.path ? { vaultFile: { path: msg.path, text: msg.text } } : {}),
+              mdContents: { ...s.mdContents, [msg.path]: msg.text },
+            }));
             break;
           case "vault_peeked":
             set({ mdContents: { ...get().mdContents, [msg.path]: msg.text } });
@@ -2245,7 +2249,9 @@ export const useBoard = create<BoardState>((set, get) => ({
     })),
   dismissNotice: (id) => set((s) => ({ notices: s.notices.filter((n) => n.id !== id) })),
   vaultList: (dir) => {
-    set({ vaultDir: dir });
+    set(dir !== get().vaultDir
+      ? { vaultDir: dir, vaultFile: null, vaultFileRequestPath: null }
+      : { vaultDir: dir });
     try { localStorage.setItem("cv-vault-dir", dir); } catch { /* noop */ }
     client?.vaultList(dir);
   },
@@ -2277,7 +2283,10 @@ export const useBoard = create<BoardState>((set, get) => ({
     set({ notice: null });
     client?.repoWrite(dir, path, text, baseText);
   },
-  vaultRead: (path) => client?.vaultRead(get().vaultDir, path),
+  vaultRead: (path) => {
+    set({ vaultFileRequestPath: path });
+    client?.vaultRead(get().vaultDir, path);
+  },
   vaultPeek: (path) => client?.vaultPeek(get().vaultDir, path),
   vaultAsset: (path) => client?.vaultAsset(get().vaultDir, path),
   vaultAppend: (path, text) => client?.vaultAppend(get().vaultDir, path, text) ?? false,
@@ -2324,7 +2333,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       get().notify(error instanceof Error ? error.message : String(error));
     }
   },
-  closeVaultFile: () => set({ vaultFile: null }),
+  closeVaultFile: () => set({ vaultFile: null, vaultFileRequestPath: null }),
   studioDocNow: (boardId) => client?.studioDoc(boardId ?? get().activeBoard),
   closeStudioDoc: () => set({ studioDoc: null }),
   webNodeAdd: (url) => {
