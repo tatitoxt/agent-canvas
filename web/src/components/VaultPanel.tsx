@@ -42,6 +42,7 @@ type VaultDraftRegistration = {
   save: VaultDraftSave;
   draft: () => string | null;
   discard: () => void;
+  setTransitioning: (locked: boolean) => void;
 };
 const vaultDraftSavers = new Map<symbol, VaultDraftRegistration>();
 
@@ -380,7 +381,7 @@ function FileTree({ entries, collapsed, toggle, vaultFile, onOpen, onPin, onBook
 
 /** Editable raw markdown — like Obsidian's Source mode. Tracks local
  *  edits and saves the whole file back to the vault via vault_write. */
-function SourceEditor({ path, text, onDraft, registerSave, onResolveConflict }: { path: string; text: string; onDraft?: (path: string, v: string) => void; registerSave?: (path: string, save: VaultDraftSave | null, draft?: () => string | null, discard?: () => void) => void; onResolveConflict?: (path: string) => void }) {
+function SourceEditor({ path, text, onDraft, registerSave, onResolveConflict }: { path: string; text: string; onDraft?: (path: string, v: string) => void; registerSave?: (path: string, save: VaultDraftSave | null, draft?: () => string | null, discard?: () => void, setTransitioning?: (locked: boolean) => void) => void; onResolveConflict?: (path: string) => void }) {
   const vaultWrite = useBoard((st) => st.vaultWrite);
   const notify = useBoard((st) => st.notify);
   const entries = useBoard((st) => st.vaultEntries);
@@ -391,6 +392,7 @@ function SourceEditor({ path, text, onDraft, registerSave, onResolveConflict }: 
   const syncedRef = useRef({ path, text });
   const savingRef = useRef(false);
   const [saving, setSaving] = useState(false);
+  const [transitioning, setTransitioning] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [suggest, setSuggest] = useState<{ query: string; start: number } | null>(null);
   const [sel, setSel] = useState(0);
@@ -400,6 +402,7 @@ function SourceEditor({ path, text, onDraft, registerSave, onResolveConflict }: 
     syncedRef.current = { path, text };
     if (previous.path !== path) {
       // Switching notes starts a new editor session.
+      setTransitioning(false);
       draftRef.current = text;
       savedRef.current = text;
       setDraft(text);
@@ -457,7 +460,7 @@ function SourceEditor({ path, text, onDraft, registerSave, onResolveConflict }: 
       setSaveError(null);
       onDraft?.(path, savedRef.current);
     };
-    registerSave?.(path, save, getUnsavedDraft, discardDraft);
+    registerSave?.(path, save, getUnsavedDraft, discardDraft, setTransitioning);
     return () => registerSave?.(path, null);
   }, [notify, onDraft, path, registerSave, vaultWrite]);
 
@@ -521,6 +524,7 @@ function SourceEditor({ path, text, onDraft, registerSave, onResolveConflict }: 
         ref={taRef}
         value={draft}
         onChange={onChange}
+        readOnly={transitioning}
         onKeyDown={(e) => {
           if (suggest && matches.length > 0) {
             if (e.key === "ArrowDown") { e.preventDefault(); setSel((s) => (s + 1) % matches.length); return; }
@@ -594,6 +598,7 @@ function SourceEditor({ path, text, onDraft, registerSave, onResolveConflict }: 
             Copy drafts &amp; reload
           </button>
         )}
+        {transitioning && <span role="status" style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)" }}>opening the next note…</span>}
         {!saveError && dirty && <span style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)" }}>unsaved changes</span>}
       </div>
     </div>
@@ -704,8 +709,8 @@ export function VaultPanel() {
   }, [view, vaultFile?.path, vaultRead, renaming]);
   const [splitDraft, setSplitDraft] = useState<{ path: string; text: string } | null>(null);
   const draftSaverId = useRef(Symbol("vault-draft-saver"));
-  const registerSourceDraft = useCallback((path: string, save: VaultDraftSave | null, draft?: () => string | null, discard?: () => void) => {
-    if (save && draft && discard) vaultDraftSavers.set(draftSaverId.current, { path, save, draft, discard });
+  const registerSourceDraft = useCallback((path: string, save: VaultDraftSave | null, draft?: () => string | null, discard?: () => void, setTransitioning?: (locked: boolean) => void) => {
+    if (save && draft && discard && setTransitioning) vaultDraftSavers.set(draftSaverId.current, { path, save, draft, discard, setTransitioning });
     else if (vaultDraftSavers.get(draftSaverId.current)?.path === path) vaultDraftSavers.delete(draftSaverId.current);
   }, []);
   const copyDraftsAndReload = async (path: string) => {
@@ -727,12 +732,20 @@ export function VaultPanel() {
   const saveBeforeNoteChange = async () => {
     const current = useBoard.getState().vaultFile;
     if (!current) return true;
-    for (const editor of vaultDraftSavers.values()) {
-      if (editor.path === current.path && !(await editor.save())) return false;
-    }
+    const editors = [...vaultDraftSavers.values()].filter((editor) => editor.path === current.path);
+    for (const editor of editors) if (!(await editor.save())) return false;
+    for (const editor of editors) editor.setTransitioning(true);
     return true;
   };
+  const unlockNoteChange = (path?: string) => {
+    const target = path ?? useBoard.getState().vaultFile?.path;
+    if (!target) return;
+    for (const editor of vaultDraftSavers.values()) {
+      if (editor.path === target) editor.setTransitioning(false);
+    }
+  };
   const openNote = async (path: string) => {
+    if (useBoard.getState().vaultFile?.path === path) return;
     if (!await saveBeforeNoteChange()) return;
     vaultRead(path);
   };
@@ -844,7 +857,10 @@ export function VaultPanel() {
       return;
     }
     if (!await saveBeforeNoteChange()) return;
-    if (!await vaultCreateAndOpen(path, `# ${name.split("/").pop()}\n`)) return;
+    if (!await vaultCreateAndOpen(path, `# ${name.split("/").pop()}\n`)) {
+      unlockNoteChange();
+      return;
+    }
     setTimeout(() => vaultList(vaultDir), 150);
     setNewNote(false); setNewName("");
     notify(`created ${name}.md`);
@@ -853,7 +869,10 @@ export function VaultPanel() {
   const onDeleteFile = async (p: string) => {
     if (armedDel === p) {
       if (vaultFile?.path === p && !await saveBeforeNoteChange()) return;
-      if (!await vaultDelete(p)) return;
+      if (!await vaultDelete(p)) {
+        if (vaultFile?.path === p) unlockNoteChange(p);
+        return;
+      }
       setArmedDel(null);
       if (vaultFile?.path === p) {
         closeVaultFile();
@@ -880,6 +899,7 @@ export function VaultPanel() {
         return;
       }
       if (!await vaultRename(vaultFile.path, `${name}.md`)) {
+        unlockNoteChange(vaultFile.path);
         renameCommit.current = false;
         return;
       }
