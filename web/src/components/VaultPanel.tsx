@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { panelRoot, actionBtn } from "./panelChrome";
 import { useBoard } from "../store/board";
 import { isTauri } from "../daemon/tauriClient";
@@ -35,6 +35,9 @@ const srOnly: React.CSSProperties = {
   whiteSpace: "nowrap",
   border: 0,
 };
+
+type VaultDraftSave = () => Promise<boolean>;
+const vaultDraftSavers = new Map<symbol, { path: string; save: VaultDraftSave }>();
 
 /** Obsidian-style "clickable icon" — a quiet square glyph that only lights
  * up on hover, never a text pill. The accessible label rides inside as
@@ -371,7 +374,7 @@ function FileTree({ entries, collapsed, toggle, vaultFile, onOpen, onPin, onBook
 
 /** Editable raw markdown — like Obsidian's Source mode. Tracks local
  *  edits and saves the whole file back to the vault via vault_write. */
-function SourceEditor({ path, text, onDraft, registerSave }: { path: string; text: string; onDraft?: (path: string, v: string) => void; registerSave?: (save: (() => Promise<boolean>) | null) => void }) {
+function SourceEditor({ path, text, onDraft, registerSave }: { path: string; text: string; onDraft?: (path: string, v: string) => void; registerSave?: (path: string, save: VaultDraftSave | null) => void }) {
   const vaultWrite = useBoard((st) => st.vaultWrite);
   const notify = useBoard((st) => st.notify);
   const entries = useBoard((st) => st.vaultEntries);
@@ -411,7 +414,7 @@ function SourceEditor({ path, text, onDraft, registerSave }: { path: string; tex
   const dirty = draft !== saved;
 
   useEffect(() => {
-    registerSave?.(async () => {
+    const save = async () => {
       if (draftRef.current === savedRef.current) return true;
       if (savingRef.current) {
         notify("A vault save is still in progress; try again when it finishes.");
@@ -436,9 +439,10 @@ function SourceEditor({ path, text, onDraft, registerSave }: { path: string; tex
         savingRef.current = false;
         setSaving(false);
       }
-    });
-    return () => registerSave?.(null);
-  }, [notify, registerSave, vaultWrite]);
+    };
+    registerSave?.(path, save);
+    return () => registerSave?.(path, null);
+  }, [notify, path, registerSave, vaultWrite]);
 
   const saveDraft = async () => {
     if (savingRef.current) return;
@@ -673,12 +677,18 @@ export function VaultPanel() {
     return () => window.clearInterval(timer);
   }, [view, vaultFile?.path, vaultRead, renaming]);
   const [splitDraft, setSplitDraft] = useState<{ path: string; text: string } | null>(null);
-  const saveSourceDraftRef = useRef<(() => Promise<boolean>) | null>(null);
+  const draftSaverId = useRef(Symbol("vault-draft-saver"));
+  const registerSourceDraft = useCallback((path: string, save: VaultDraftSave | null) => {
+    if (save) vaultDraftSavers.set(draftSaverId.current, { path, save });
+    else if (vaultDraftSavers.get(draftSaverId.current)?.path === path) vaultDraftSavers.delete(draftSaverId.current);
+  }, []);
   const saveBeforeNoteChange = async () => {
-    const draft = splitDraft;
     const current = useBoard.getState().vaultFile;
-    if (!draft || !current || draft.path !== current.path || draft.text === current.text) return true;
-    return (await saveSourceDraftRef.current?.()) ?? false;
+    if (!current) return true;
+    for (const editor of vaultDraftSavers.values()) {
+      if (editor.path === current.path && !(await editor.save())) return false;
+    }
+    return true;
   };
   const openNote = async (path: string) => {
     if (!await saveBeforeNoteChange()) return;
@@ -1469,7 +1479,7 @@ export function VaultPanel() {
                   path={vaultFile.path}
                   text={vaultFile.text}
                   onDraft={(path, v) => setSplitDraft({ path, text: v })}
-                  registerSave={(save) => { saveSourceDraftRef.current = save; }}
+                  registerSave={registerSourceDraft}
                 />
               </div>
               {view === "split" && (
