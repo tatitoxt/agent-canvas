@@ -193,7 +193,7 @@ impl Store {
                     "Canvas database was corrupt; preserved it and created a fresh local board");
                 Self::open_database(&db_path)?
             }
-            Err(error) => return Err(error.into()),
+            Err(error) => return Err(error),
         };
         Ok(opened)
     }
