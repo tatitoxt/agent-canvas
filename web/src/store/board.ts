@@ -1751,8 +1751,12 @@ export const useBoard = create<BoardState>((set, get) => ({
           }
           case "delegation": {
             const childName = get().agents[msg.to]?.name ?? msg.to;
-            const pending = takeDelegationRequest(msg.request_id ?? undefined)
-              ?? takeLegacyDelegationRequest(msg.from, childName);
+            // Only use the name-based compatibility path for daemons that
+            // omit request_id. A stale or unknown correlated ID must not
+            // consume a different in-flight request with the same name.
+            const pending = msg.request_id
+              ? takeDelegationRequest(msg.request_id)
+              : takeLegacyDelegationRequest(msg.from, childName);
             clearPendingAgentName(childName, msg.request_id ?? undefined);
             if (pending?.position) get().moveNode(msg.to, pending.position.x, pending.position.y);
             if (pending?.purpose === "handoff") {

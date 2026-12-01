@@ -597,7 +597,16 @@ export const BottomDock = memo(function BottomDock({ active, onSelect, onOpenFil
   const terminalCount = Object.values(agents).filter((a) => (a.board_id ?? "main") === activeBoard).length;
   const editorCount = Object.values(panelNodes[activeBoard] ?? {}).filter((n) => n.panel === "explorer").length;
   const [dexText, setDexText] = useState("");
-  const [dexHist, setDexHist] = useState<string[]>([]);
+  const [dexHist, setDexHist] = useState<string[]>(() => {
+    try {
+      const saved: unknown = JSON.parse(localStorage.getItem("cv-dex-command-history") ?? "[]");
+      return Array.isArray(saved)
+        ? saved.filter((entry): entry is string => typeof entry === "string" && entry.trim().length > 0).slice(-20)
+        : [];
+    } catch {
+      return [];
+    }
+  });
   const [histIdx, setHistIdx] = useState(-1);
   const dexInputRef = useRef<HTMLInputElement>(null);
   // Voice dictation — Web Speech API where it exists (Chrome/Edge; hidden
@@ -740,7 +749,11 @@ export const BottomDock = memo(function BottomDock({ active, onSelect, onOpenFil
               if (e.key === "Enter" && dexText.trim()) {
                 const t = dexText.trim();
                 useBoard.getState().threadSend(t);
-                setDexHist((h) => [...h.slice(-19), t]);
+                setDexHist((h) => {
+                  const next = [...h, t].slice(-20);
+                  try { localStorage.setItem("cv-dex-command-history", JSON.stringify(next)); } catch { /* history is best-effort */ }
+                  return next;
+                });
                 setHistIdx(-1);
                 setDexText("");
                 onSelect("thread");
