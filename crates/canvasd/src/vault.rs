@@ -6,6 +6,13 @@
 
 use crate::protocol::VaultLocation;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+
+// Vault writes can arrive on multiple client connections (or through the
+// desktop command bridge) at the same time. Keep the compare-and-write window
+// serialized inside this process so two stale editors cannot both pass the
+// base check and then overwrite one another.
+static GUARDED_WRITE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
 /// Write a markdown file only if its on-disk contents still match the base
 /// observed by the editor. `None` is reserved for legacy/unconditional writes
@@ -15,6 +22,10 @@ pub fn write_text_if_unchanged(
     text: &str,
     base_text: Option<&str>,
 ) -> Result<(), String> {
+    let _write_guard = GUARDED_WRITE_LOCK
+        .get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some(base_text) = base_text {
         match std::fs::read_to_string(path) {
             Ok(current) if current == base_text => {}
