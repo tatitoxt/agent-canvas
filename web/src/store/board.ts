@@ -547,15 +547,57 @@ function canvasStorageKey(baseKey: string, canvasId: string | null | undefined) 
   return canvasId ? `${baseKey}:${encodeURIComponent(canvasId)}` : null;
 }
 
-function persistCanvasValue<T>(baseKey: string, canvasId: string | null | undefined, value: T) {
+const canvasMemoryFallbacks = new Map<string, Map<string, unknown>>();
+const legacyCanvasOwners = new Map<string, string>();
+let canvasStorageWarningShown = false;
+
+function warnCanvasStorageUnavailable() {
+  if (canvasStorageWarningShown) return;
+  canvasStorageWarningShown = true;
+  queueMicrotask(() => {
+    try {
+      useBoard.getState().notify("browser storage is full — canvas changes are only saved in this tab until space is freed");
+    } catch { /* store may not have been initialized yet */ }
+  });
+}
+
+function rememberCanvasFallback<T>(baseKey: string, canvasId: string | null | undefined, value: T) {
+  if (!canvasId) return;
+  let byKey = canvasMemoryFallbacks.get(canvasId);
+  if (!byKey) {
+    byKey = new Map();
+    canvasMemoryFallbacks.set(canvasId, byKey);
+  }
+  byKey.set(baseKey, value);
+}
+
+function forgetCanvasFallback(baseKey: string, canvasId: string | null | undefined) {
+  if (!canvasId) return;
+  const byKey = canvasMemoryFallbacks.get(canvasId);
+  byKey?.delete(baseKey);
+  if (byKey?.size === 0) canvasMemoryFallbacks.delete(canvasId);
+}
+
+function persistCanvasValue<T>(baseKey: string, canvasId: string | null | undefined, value: T): boolean {
   const key = canvasStorageKey(baseKey, canvasId);
-  if (!key) return;
-  try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* memory remains authoritative */ }
+  if (!key) return false;
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+    forgetCanvasFallback(baseKey, canvasId);
+    return true;
+  } catch {
+    // Keep this canvas's last value available if the user switches canvases
+    // while browser storage is full. The caller's in-memory state stays live.
+    rememberCanvasFallback(baseKey, canvasId, value);
+    warnCanvasStorageUnavailable();
+    return false;
+  }
 }
 
 function loadCanvasValue<T>(baseKey: string, canvasId: string | null, previousCanvasId: string | null, current: T): T {
+  if (!canvasId || canvasId === previousCanvasId) return current;
   const key = canvasStorageKey(baseKey, canvasId);
-  if (!key || canvasId === previousCanvasId) return current;
+  if (!key) return current;
   const mergePending = (restored: T): T => {
     if (previousCanvasId !== null || !current || typeof current !== "object" || !restored || typeof restored !== "object") return restored;
     const merged = { ...(restored as Record<string, unknown>) };
@@ -573,13 +615,39 @@ function loadCanvasValue<T>(baseKey: string, canvasId: string | null, previousCa
     const scoped = localStorage.getItem(key);
     const legacy = localStorage.getItem(baseKey);
     if (scoped !== null) {
-      if (legacy !== null) localStorage.removeItem(baseKey);
-      return mergePending(JSON.parse(scoped) as T);
+      try {
+        const restored = JSON.parse(scoped) as T;
+        const legacyOwner = legacyCanvasOwners.get(baseKey);
+        if (legacy !== null && (!legacyOwner || legacyOwner === canvasId)) {
+          localStorage.removeItem(baseKey);
+          legacyCanvasOwners.delete(baseKey);
+        }
+        return mergePending(restored);
+      } catch {
+        // Keep both keys until a valid replacement has been read or written.
+      }
     }
     if (legacy !== null) {
-      localStorage.setItem(key, legacy);
-      localStorage.removeItem(baseKey);
-      return mergePending(JSON.parse(legacy) as T);
+      const legacyOwner = legacyCanvasOwners.get(baseKey);
+      if (legacyOwner && legacyOwner !== canvasId) {
+        return previousCanvasId === null ? current : {} as T;
+      }
+      const restored = JSON.parse(legacy) as T;
+      if (!legacyOwner) legacyCanvasOwners.set(baseKey, canvasId);
+      try {
+        localStorage.setItem(key, legacy);
+        // Confirm the scoped copy parses before deleting the source key.
+        const copied = JSON.parse(localStorage.getItem(key) ?? "null") as T;
+        localStorage.removeItem(baseKey);
+        legacyCanvasOwners.delete(baseKey);
+        return mergePending(copied);
+      } catch {
+        // Quota errors must not hide previously saved state. Keep a per-canvas
+        // in-memory copy; retain the legacy key as the recovery source.
+        rememberCanvasFallback(baseKey, canvasId, restored);
+        warnCanvasStorageUnavailable();
+        return mergePending(restored);
+      }
     }
     if (previousCanvasId !== null) return {} as T;
     if (current && typeof current === "object" && Object.keys(current).length > 0) {
@@ -588,7 +656,9 @@ function loadCanvasValue<T>(baseKey: string, canvasId: string | null, previousCa
   } catch {
     /* keep the current in-memory value when storage is unavailable or invalid */
   }
-  return previousCanvasId === null ? current : {} as T;
+  if (previousCanvasId === null) return current;
+  const fallback = canvasMemoryFallbacks.get(canvasId)?.get(baseKey);
+  return fallback === undefined ? {} as T : mergePending(fallback as T);
 }
 
 function loadOrchestratorsForCanvas(

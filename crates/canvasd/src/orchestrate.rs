@@ -660,6 +660,10 @@ impl Orchestrator {
                 "failed to persist agent before announcing spawn: {e}"
             ));
         }
+        if let Err(e) = self.store.set_agent_cwd(&id, cwd) {
+            self.cleanup_unregistered_agent(&id);
+            return Err(format!("failed to persist agent working directory: {e}"));
+        }
         if let Some(prepared) = &prepared_session {
             if let Err(e) = self.store.set_agent_session(&id, &prepared.descriptor) {
                 self.cleanup_unregistered_agent(&id);
@@ -685,6 +689,7 @@ impl Orchestrator {
             return Err("only an exited agent can be resumed".into());
         }
         let session = self.store.agent_session(agent_id).ok().flatten();
+        let cwd = self.store.agent_cwd(agent_id).map_err(|e| e.to_string())?;
         let command = crate::cli_session::resume_session_command(&row.2, session.as_ref())
             .ok_or_else(|| "conversation resume is not supported for this command".to_string())?;
         self.store
@@ -694,7 +699,7 @@ impl Orchestrator {
             Some(&row.0),
             &row.1,
             &command,
-            ".",
+            &cwd,
             row.5.as_deref(),
             &row.6,
             row.7.as_deref(),
@@ -744,6 +749,7 @@ impl Orchestrator {
             return Err("only an exited agent can start a fresh session".into());
         }
         let prepared = crate::cli_session::prepare_session(&row.2);
+        let cwd = self.store.agent_cwd(agent_id).map_err(|e| e.to_string())?;
         let launch_command = prepared
             .as_ref()
             .map(|session| session.launch_command.as_str())
@@ -755,7 +761,7 @@ impl Orchestrator {
             Some(&row.0),
             &row.1,
             launch_command,
-            ".",
+            &cwd,
             row.5.as_deref(),
             &row.6,
             row.7.as_deref(),
@@ -1055,10 +1061,13 @@ mod resume_tests {
                 .success());
         }
         std::fs::write(root.join("README.md"), "fixture\n").unwrap();
+        let resume_dir = root.join("docs/guide");
+        std::fs::create_dir_all(&resume_dir).unwrap();
+        std::fs::write(resume_dir.join("README.md"), "resume cwd fixture\n").unwrap();
         assert!(Command::new("git")
             .arg("-C")
             .arg(&root)
-            .args(["add", "README.md"])
+            .args(["add", "README.md", "docs/guide/README.md"])
             .status()
             .unwrap()
             .success());
@@ -1073,8 +1082,9 @@ mod resume_tests {
         let shim_dir = temp.path().join("bin");
         std::fs::create_dir_all(&shim_dir).unwrap();
         let args_path = temp.path().join("opencode-args.txt");
+        let cwd_path = temp.path().join("opencode-cwd.txt");
         let shim = shim_dir.join("opencode");
-        std::fs::write(&shim, "#!/bin/sh\nprintf '%s\\n' \"$*\" > \"$CANVAS_TEST_ARGS\"\nprintf 'simulated resume output\\n'\nsleep 30\n").unwrap();
+        std::fs::write(&shim, "#!/bin/sh\nprintf '%s\\n' \"$*\" > \"$CANVAS_TEST_ARGS\"\npwd > \"$CANVAS_TEST_CWD\"\nprintf 'simulated resume output\\n'\nsleep 30\n").unwrap();
         std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
 
         let store = Arc::new(Store::open(&root).unwrap());
@@ -1090,10 +1100,14 @@ mod resume_tests {
                 None,
             )
             .unwrap();
+        store
+            .set_agent_cwd("resume-stable-id", "docs/guide")
+            .unwrap();
         store.agent_status("resume-stable-id", "exited").unwrap();
         let agents = Arc::new(AgentManager::new());
         agents.prepend_path_entry(&shim_dir);
         agents.set_env("CANVAS_TEST_ARGS", args_path.to_string_lossy().as_ref());
+        agents.set_env("CANVAS_TEST_CWD", cwd_path.to_string_lossy().as_ref());
         let transcript_dir = root.join(".canvas/transcripts");
         std::fs::create_dir_all(&transcript_dir).unwrap();
         std::fs::write(
@@ -1137,6 +1151,12 @@ mod resume_tests {
         assert_eq!(
             std::fs::read_to_string(&args_path).unwrap().trim(),
             "--mini --continue"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&cwd_path).unwrap().trim(),
+            std::fs::canonicalize(worktree.join("docs/guide"))
+                .unwrap()
+                .to_string_lossy()
         );
         assert_eq!(store.agents_snapshot().unwrap()[0].0, resumed_id);
         assert_eq!(store.agents_snapshot().unwrap()[0].4, "idle");
@@ -1192,10 +1212,13 @@ mod resume_tests {
                 .success());
         }
         std::fs::write(root.join("README.md"), "fixture\n").unwrap();
+        let fresh_dir = root.join("docs/guide");
+        std::fs::create_dir_all(&fresh_dir).unwrap();
+        std::fs::write(fresh_dir.join("README.md"), "fresh cwd fixture\n").unwrap();
         assert!(Command::new("git")
             .arg("-C")
             .arg(&root)
-            .args(["add", "README.md"])
+            .args(["add", "README.md", "docs/guide/README.md"])
             .status()
             .unwrap()
             .success());
@@ -1212,7 +1235,7 @@ mod resume_tests {
             .agent_spawned(
                 "fresh-custom-id",
                 "shell",
-                "bash",
+                "bash -c 'pwd > \"$CANVAS_TEST_CWD\"; sleep 30'",
                 ".canvas-worktrees/fresh-custom-id",
                 None,
                 "auto",
@@ -1220,8 +1243,13 @@ mod resume_tests {
                 None,
             )
             .unwrap();
+        store
+            .set_agent_cwd("fresh-custom-id", "docs/guide")
+            .unwrap();
         store.agent_status("fresh-custom-id", "exited").unwrap();
         let agents = Arc::new(AgentManager::new());
+        let cwd_path = temp.path().join("fresh-cwd.txt");
+        agents.set_env("CANVAS_TEST_CWD", cwd_path.to_string_lossy().as_ref());
         let orchestrator =
             Orchestrator::new(store.clone(), agents.clone(), root, tokio_task_spawner());
 
@@ -1230,6 +1258,18 @@ mod resume_tests {
         assert_eq!(fresh_id, "fresh-custom-id");
         assert!(store.agent_session(&fresh_id).unwrap().is_none());
         assert_ne!(agents.status(&fresh_id).as_deref(), Some("exited"));
+        for _ in 0..100 {
+            if cwd_path.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(
+            std::fs::read_to_string(&cwd_path).unwrap().trim(),
+            std::fs::canonicalize(agents.worktree(&fresh_id).unwrap().join("docs/guide"),)
+                .unwrap()
+                .to_string_lossy()
+        );
         agents.kill(&fresh_id).unwrap();
     }
 

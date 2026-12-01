@@ -452,6 +452,19 @@ impl Store {
             conn.execute("UPDATE loops SET idle_quiet_secs = 30 WHERE trigger_kind = 'idle' AND idle_quiet_secs IS NULL", [])?;
             conn.execute_batch("PRAGMA user_version = 15;")?;
         }
+        // v15 → v16: persist the working directory inside each agent's
+        // worktree so resume and fresh-session actions keep the original
+        // project subdirectory. Existing rows default to the worktree root.
+        if version < 16 {
+            let has_cwd = conn
+                .prepare("PRAGMA table_info(agents)")?
+                .query_map([], |r| r.get::<_, String>(1))?
+                .any(|c| matches!(c, Ok(n) if n == "cwd"));
+            if !has_cwd {
+                conn.execute_batch("ALTER TABLE agents ADD COLUMN cwd TEXT NOT NULL DEFAULT '.'")?;
+            }
+            conn.execute_batch("PRAGMA user_version = 16;")?;
+        }
         Ok(Self {
             conn: Mutex::new(conn),
             canvas_id,
@@ -738,6 +751,25 @@ impl Store {
             "UPDATE agents SET status = 'idle', exited_at = NULL WHERE id = ?1",
             [id],
         )?;
+        anyhow::ensure!(changed == 1, "no such agent");
+        Ok(())
+    }
+
+    pub fn agent_cwd(&self, id: &str) -> Result<String> {
+        let conn = self.conn.lock().unwrap();
+        Ok(
+            conn.query_row("SELECT cwd FROM agents WHERE id = ?1", [id], |row| {
+                row.get(0)
+            })?,
+        )
+    }
+
+    pub fn set_agent_cwd(&self, id: &str, cwd: &str) -> Result<()> {
+        let changed = self
+            .conn
+            .lock()
+            .unwrap()
+            .execute("UPDATE agents SET cwd = ?1 WHERE id = ?2", (cwd, id))?;
         anyhow::ensure!(changed == 1, "no such agent");
         Ok(())
     }
