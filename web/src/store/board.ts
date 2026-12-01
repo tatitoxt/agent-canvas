@@ -4,7 +4,7 @@ import { isTauri, TauriCanvasClient } from "../daemon/tauriClient";
 import type { AgentStatus, StatusSource } from "../board/types";
 import { PANEL_META } from "../components/panelMeta";
 import { replayedPtyBytes } from "../board/ptyAccounting";
-import { ptyBufferWindow, recordPtyBuffer, resetPtyBufferWindow } from "../board/ptyBufferMeta";
+import { ptyBufferCursor, ptyBufferWindow, recordPtyBuffer, resetPtyBufferWindow, seedPtyBufferWindow } from "../board/ptyBufferMeta";
 import { resetScreen } from "../board/ptyScreen";
 import { initialNodes } from "../board/mockData";
 import { planGatherLayout, type GatherRect } from "./gatherLayout";
@@ -159,13 +159,21 @@ function newOutput(
   buf: Uint8Array,
   before: Uint8Array | undefined,
   sent: string,
+  beforeEnd?: number,
 ): string {
   let start = -1;
   let appended = new Uint8Array();
   let truncated = false;
   const previousWindow = ptyBufferWindow(before);
   const currentWindow = ptyBufferWindow(buf);
-  if (previousWindow && currentWindow) {
+  const baselineEnd = beforeEnd ?? previousWindow?.end;
+  if (baselineEnd !== undefined && currentWindow) {
+    if (currentWindow.end > baselineEnd && buf.length > 0) {
+      truncated = currentWindow.start > baselineEnd;
+      start = Math.max(0, baselineEnd - currentWindow.start);
+      appended = buf.subarray(start);
+    }
+  } else if (previousWindow && currentWindow) {
     if (currentWindow.end > previousWindow.end && buf.length > 0) {
       truncated = currentWindow.start > previousWindow.end;
       start = Math.max(0, previousWindow.end - currentWindow.start);
@@ -292,11 +300,16 @@ function watchReply(
   before: Uint8Array | undefined,
   sent: string,
 ) {
+  const initial = get().agents[agentId];
+  const beforeEnd = Math.max(
+    ptyBufferWindow(before)?.end ?? 0,
+    ptyBufferCursor(agentId) ?? 0,
+    initial?.output_bytes ?? 0,
+  );
   const collect = () => {
     const buf = get().ptyBuffers[agentId];
-    return buf ? newOutput(buf, before, sent) : "";
+    return buf ? newOutput(buf, before, sent, beforeEnd) : "";
   };
-  const initial = get().agents[agentId];
   const startedAt = Date.now();
   let lastOutput = "";
   let previewPosted = false;
@@ -1935,6 +1948,8 @@ export const useBoard = create<BoardState>((set, get) => ({
               if (a.status === "exited") continue;
               delete ptyBuffers[a.agent_id];
               resetPtyBufferWindow(a.agent_id);
+              const replayBytes = replayedPtyBytes(a.output_bytes);
+              seedPtyBufferWindow(a.agent_id, Math.max(0, (a.output_bytes ?? 0) - replayBytes));
               resetScreen(a.agent_id);
               get().ptyListeners[a.agent_id]?.forEach((cb) => cb(null));
             }

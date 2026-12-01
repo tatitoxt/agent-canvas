@@ -37,6 +37,17 @@ export function resetPtyBufferWindow(agentId: string) {
   byAgent.delete(agentId);
 }
 
+/** Start a replay window at its absolute transcript offset. */
+export function seedPtyBufferWindow(agentId: string, end: number) {
+  const cursor = Number.isFinite(end) ? Math.max(0, Math.floor(end)) : 0;
+  byAgent.set(agentId, { start: cursor, end: cursor });
+}
+
+/** Absolute byte cursor, available before the first replay chunk arrives. */
+export function ptyBufferCursor(agentId: string): number | undefined {
+  return byAgent.get(agentId)?.end;
+}
+
 export function ptyBufferWindow(buf: Uint8Array | undefined): PtyBufferWindow | undefined {
   return buf ? byBuffer.get(buf) : undefined;
 }
