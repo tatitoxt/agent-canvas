@@ -1571,7 +1571,13 @@ fn vault_rename(
     if let Some(parent) = to.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    std::fs::rename(&from, &to).map_err(|e| e.to_string())?;
+    canvasd::vault::rename_noreplace(&from, &to).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::AlreadyExists {
+            format!("vault rename refused: {new_path} already exists")
+        } else {
+            format!("vault rename failed: {error}")
+        }
+    })?;
     let text = std::fs::read_to_string(&to).map_err(|e| e.to_string())?;
     emit_control(
         &app,

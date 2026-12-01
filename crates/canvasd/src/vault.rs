@@ -69,11 +69,95 @@ pub fn create_text_if_absent(path: &Path, text: &str) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
-/// Move a vault note into `.trash` without ever replacing an earlier trash
-/// entry. `create_new` reserves each destination atomically, including when
-/// two app processes delete notes with the same basename at the same time.
+/// Atomically move a file only when the destination does not already exist.
+/// Platform APIs make the no-replace check part of the rename itself.
+pub fn rename_noreplace(source: &Path, destination: &Path) -> std::io::Result<()> {
+    use std::io::Error;
+
+    #[cfg(target_os = "linux")]
+    {
+        use std::ffi::CString;
+        use std::io::ErrorKind;
+        use std::os::unix::ffi::OsStrExt;
+
+        let source = CString::new(source.as_os_str().as_bytes())
+            .map_err(|_| Error::new(ErrorKind::InvalidInput, "source path contains NUL"))?;
+        let destination = CString::new(destination.as_os_str().as_bytes())
+            .map_err(|_| Error::new(ErrorKind::InvalidInput, "destination path contains NUL"))?;
+        let result = unsafe {
+            libc::renameat2(
+                libc::AT_FDCWD,
+                source.as_ptr(),
+                libc::AT_FDCWD,
+                destination.as_ptr(),
+                libc::RENAME_NOREPLACE,
+            )
+        };
+        return if result == 0 {
+            Ok(())
+        } else {
+            Err(Error::last_os_error())
+        };
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        use std::ffi::CString;
+        use std::io::ErrorKind;
+        use std::os::unix::ffi::OsStrExt;
+
+        let source = CString::new(source.as_os_str().as_bytes())
+            .map_err(|_| Error::new(ErrorKind::InvalidInput, "source path contains NUL"))?;
+        let destination = CString::new(destination.as_os_str().as_bytes())
+            .map_err(|_| Error::new(ErrorKind::InvalidInput, "destination path contains NUL"))?;
+        let result =
+            unsafe { libc::renamex_np(source.as_ptr(), destination.as_ptr(), libc::RENAME_EXCL) };
+        return if result == 0 {
+            Ok(())
+        } else {
+            Err(Error::last_os_error())
+        };
+    }
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+
+        let source: Vec<u16> = source.encode_wide().chain(std::iter::once(0)).collect();
+        let destination: Vec<u16> = destination
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let result = unsafe {
+            windows_sys::Win32::Storage::FileSystem::MoveFileExW(
+                source.as_ptr(),
+                destination.as_ptr(),
+                0,
+            )
+        };
+        return if result != 0 {
+            Ok(())
+        } else {
+            Err(Error::last_os_error())
+        };
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    {
+        use std::io::ErrorKind;
+
+        let _ = (source, destination);
+        Err(Error::new(
+            ErrorKind::Unsupported,
+            "atomic no-replace rename is not supported on this platform",
+        ))
+    }
+}
+
+/// Move a vault note into `.trash` without replacing an earlier trash entry
+/// or exposing a copy-then-delete window to concurrent Obsidian saves.
 pub fn move_note_to_trash(source: &Path, trash_dir: &Path) -> Result<PathBuf, String> {
-    use std::io::{ErrorKind, Write};
+    use std::io::ErrorKind;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     let _write_guard = GUARDED_WRITE_LOCK
@@ -99,32 +183,11 @@ pub fn move_note_to_trash(source: &Path, trash_dir: &Path) -> Result<PathBuf, St
             suffix => format!("{stem}.{stamp}-{}.{extension}", suffix - 1).into(),
         };
         let destination = trash_dir.join(candidate);
-        let mut reserved = match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&destination)
-        {
-            Ok(file) => file,
+        match rename_noreplace(source, &destination) {
+            Ok(()) => return Ok(destination),
             Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(error.to_string()),
-        };
-
-        let copy_result = (|| -> std::io::Result<()> {
-            let mut source_file = std::fs::File::open(source)?;
-            std::io::copy(&mut source_file, &mut reserved)?;
-            reserved.flush()?;
-            reserved.sync_all()
-        })();
-        drop(reserved);
-        if let Err(error) = copy_result {
-            let _ = std::fs::remove_file(&destination);
-            return Err(error.to_string());
         }
-        if let Err(error) = std::fs::remove_file(source) {
-            let _ = std::fs::remove_file(&destination);
-            return Err(error.to_string());
-        }
-        return Ok(destination);
     }
 
     Err("could not reserve a unique vault trash path".into())

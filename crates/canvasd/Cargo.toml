@@ -23,6 +23,9 @@ libc = "0.2"
 dirs = "7"
 futures-util = "0.3"
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
+
 [[bin]]
 name = "canvasd"
 path = "src/main.rs"

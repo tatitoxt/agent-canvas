@@ -2465,8 +2465,14 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                         std::fs::create_dir_all(
                             to.parent().unwrap_or_else(|| std::path::Path::new(".")),
                         )
-                        .and_then(|_| std::fs::rename(&from, &to))
-                        .map_err(|e| format!("vault rename failed: {e}"))
+                        .and_then(|_| canvasd::vault::rename_noreplace(&from, &to))
+                        .map_err(|error| {
+                            if error.kind() == std::io::ErrorKind::AlreadyExists {
+                                format!("vault rename refused: {new_path} already exists")
+                            } else {
+                                format!("vault rename failed: {error}")
+                            }
+                        })
                     }
                 }
                 (Err(e), _) | (_, Err(e)) => Err(e),

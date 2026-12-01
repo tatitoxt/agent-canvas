@@ -346,9 +346,9 @@ function watchReply(
         finish(out === truncationMarker ? "" : out, "completed");
         return;
       }
-      if (Date.now() - startedAt >= 30_000) {
+      if (Date.now() - startedAt >= DEX_REPLY_WATCH_TIMEOUT_MS) {
         if (out) {
-          post(`… ${name}: completion was signaled, but terminal output did not settle within 30 seconds; latest output (partial): ${out}`, agentId);
+          post(`… ${name}: completion was signaled, but terminal output did not settle within 10 minutes; latest output (partial): ${out}`, agentId);
         } else {
           finish("", "completed");
         }
