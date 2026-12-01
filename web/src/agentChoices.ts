@@ -34,7 +34,7 @@ const SPAWNABLE_COMMANDS = new Set<SpawnableCommand>(
 );
 
 export function resolveAgentCommand(input: string): string | null {
-  const key = input.toLowerCase().replace(/s$/, "");
+  const key = input.trim().toLowerCase();
   const command = CLI_ALIASES[key] ?? key;
   return SPAWNABLE_COMMANDS.has(command as SpawnableCommand) ? command : null;
 }
