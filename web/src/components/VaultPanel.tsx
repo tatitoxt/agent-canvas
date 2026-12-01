@@ -382,6 +382,7 @@ function SourceEditor({ path, text, vaultDir, onDraft, registerSave, onResolveCo
   const savedRef = useRef(text);
   const syncedRef = useRef({ path, text, vaultDir });
   const savingRef = useRef(false);
+  const transitionLocks = useRef(0);
   const [saving, setSaving] = useState(false);
   const [transitioning, setTransitioning] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -389,8 +390,10 @@ function SourceEditor({ path, text, vaultDir, onDraft, registerSave, onResolveCo
   const [sel, setSel] = useState(0);
   const taRef = useRef<HTMLTextAreaElement>(null);
   const setEditorTransitioning = (locked: boolean) => {
-    setTransitioning(locked);
-    if (locked) setSuggest(null);
+    transitionLocks.current = Math.max(0, transitionLocks.current + (locked ? 1 : -1));
+    const isTransitioning = transitionLocks.current > 0;
+    setTransitioning(isTransitioning);
+    if (isTransitioning) setSuggest(null);
   };
   useEffect(() => {
     const previous = syncedRef.current;
