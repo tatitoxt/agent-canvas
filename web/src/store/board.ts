@@ -3467,9 +3467,17 @@ export const useBoard = create<BoardState>((set, get) => ({
     if (/^kill all$/.test(low)) {
       if (!daemonOnline()) return;
       const board = get().activeBoard;
-      const ids = Object.values(get().agents).filter((a) => (a.board_id ?? "main") === board).map((a) => a.id);
-      for (const id of ids) get().kill(id);
-      reply(`kill requested for ${ids.length} agent${ids.length === 1 ? "" : "s"}; confirm each in the board if prompted`);
+      const ids = Object.values(get().agents)
+        .filter((a) => (a.board_id ?? "main") === board && a.status !== "exited")
+        .map((a) => a.id);
+      if (!ids.length) {
+        reply("no live agents on this board to kill");
+        return;
+      }
+      let sent = 0;
+      for (const id of ids) if (get().kill(id)) sent++;
+      if (!sent) reply("kill requests were not sent — reconnect and try again");
+      else reply(`kill requests sent for ${sent === ids.length ? sent : `${sent}/${ids.length}`} agent${sent === 1 ? "" : "s"}; confirm each in the board if prompted`);
       return;
     }
     const individualPauseResume = low.match(/^(pause|resume)\s+(?!all$)(.+)$/);
@@ -3628,8 +3636,13 @@ export const useBoard = create<BoardState>((set, get) => ({
         reply(describeAgentMatch(boardAgents, q));
       } else {
         if (!daemonOnline()) return;
-        get().setPermission(hit.agent.id, lvl);
-        reply(`permission change requested for ${hit.label} → ${lvl}; waiting for daemon confirmation`);
+        void Promise.resolve(get().setPermission(hit.agent.id, lvl)).then((sent) => {
+          if (!sent) {
+            reply(`permission change was not sent to ${hit.label} — reconnect and try again`);
+            return;
+          }
+          reply(`permission change requested for ${hit.label} → ${lvl}; waiting for daemon confirmation`);
+        });
       }
       return;
     }
