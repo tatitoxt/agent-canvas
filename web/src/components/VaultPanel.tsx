@@ -734,7 +734,12 @@ export function VaultPanel() {
     if (!current) return true;
     const editors = [...vaultDraftSavers.values()].filter((editor) => editor.path === current.path);
     for (const editor of editors) if (!(await editor.save())) return false;
-    for (const editor of editors) editor.setTransitioning(true);
+    // VaultPanel can be mounted in more than one board/panel. Lock every
+    // editor instance for this path so a second pane cannot keep accepting
+    // keystrokes while the shared vault file is switching.
+    for (const editor of vaultDraftSavers.values()) {
+      if (editor.path === current.path) editor.setTransitioning(true);
+    }
     return true;
   };
   const unlockNoteChange = (path?: string) => {
@@ -840,6 +845,7 @@ export function VaultPanel() {
       if (!await vaultCreateAndOpen(path, `# ${stamp}\n\n`)) {
         // Obsidian may have created today's note after the last vault listing.
         // The exclusive create failed, so read the existing file without replacing it.
+        unlockNoteChange();
         vaultRead(path);
         return;
       }
