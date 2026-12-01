@@ -70,6 +70,36 @@ describe("Dex terminal reference routing", () => {
     vi.clearAllTimers();
   });
 
+  it("delegates a parallel task with the result protocol the daemon collects", () => {
+    const delegate = vi.fn((
+      _orchId: string,
+      _name: string,
+      _cli: string,
+      _task: string,
+      _permission?: string,
+      _position?: { x: number; y: number },
+      _board?: string,
+    ) => true);
+    useBoard.setState({
+      connected: true,
+      canvasId: "test-canvas",
+      orchestrators: { orch: { name: "Dex", board: "main", wired: [] } },
+      agents: {},
+      delegate,
+      threadLog: [],
+    } as never);
+
+    useBoard.getState().commandAgents("orch", "parallel 2 codex audit Obsidian reliability");
+
+    expect(delegate).toHaveBeenCalledTimes(2);
+    for (const call of delegate.mock.calls) {
+      expect(call[2]).toBe("codex");
+      expect(call[3]).toContain("CANVAS_RESULT: <concise findings or outcome>");
+      expect(call[3]).toContain("audit Obsidian reliability");
+    }
+    expect(useBoard.getState().threadLog.at(-1)?.text).toContain("parallel task sent to 2 codex agents");
+  });
+
   it("describes a targeted PTY input as queued while its reply is being collected", () => {
     vi.useFakeTimers();
     useBoard.setState({

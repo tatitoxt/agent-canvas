@@ -3213,7 +3213,7 @@ export const useBoard = create<BoardState>((set, get) => ({
         let suffix = 2;
         while (existingNames.has(nm.toLowerCase())) nm = `${baseName}-${suffix++}`;
         existingNames.add(nm.toLowerCase());
-        const instruction = `You are ${role} ${i + 1} of ${count}, working in parallel. Complete this task and report your findings or result to the orchestrator:\n\n${task}`;
+        const instruction = `You are ${role} ${i + 1} of ${count}, working in parallel. Complete this task independently. When finished, print exactly one final line in this format so the orchestrator can collect your result: CANVAS_RESULT: <concise findings or outcome>. Do not print that marker before the work is complete.\n\nTask:\n${task}`;
         if (get().delegate(orchId, nm, cli, instruction, undefined, undefined, cur.board)) sent++;
       }
       if (!sent) post("daemon connection is offline — no agents spawned; reconnect and try again");
