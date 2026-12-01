@@ -2458,6 +2458,10 @@ export const useBoard = create<BoardState>((set, get) => ({
   requestView: () => set((s) => ({ viewCmdN: s.viewCmdN + 1 })),
 
   clearDone: () => {
+    if (!get().connected) {
+      get().notify("daemon offline — reconnect before clearing finished agents");
+      return 0;
+    }
     const board = get().activeBoard;
     const { agents } = get();
     const next = { ...agents };
@@ -2824,6 +2828,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       return "gathered loose windows";
     }
     if (/^(?:clear|clean|clear done|clear finished|limpiar|limpiar terminados)$/.test(t)) {
+      if (!get().connected) return "daemon offline — reconnect before clearing finished agents";
       const n = clearDone();
       return n ? `cleared ${n} finished agent${n === 1 ? "" : "s"}` : "nothing to clear";
     }

@@ -153,7 +153,9 @@ export function SettingsPanel() {
         <button
           aria-label="Clear exited agents on this board"
           className="glass"
-          style={rowBtn}
+          style={{ ...rowBtn, opacity: connected ? 1 : 0.5, cursor: connected ? "pointer" : "not-allowed" }}
+          disabled={!connected}
+          title={connected ? "Forget exited agents on this board" : "Reconnect to the daemon before clearing exited agents"}
           onClick={() => setCleared(clearDone())}
         >
           {cleared == null ? "clear exited agents on this board" : cleared > 0 ? `cleared ${cleared} exited` : "no exited agents on this board"}
