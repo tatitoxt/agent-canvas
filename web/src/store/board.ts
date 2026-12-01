@@ -1757,7 +1757,12 @@ export const useBoard = create<BoardState>((set, get) => ({
             const pending = msg.request_id
               ? takeDelegationRequest(msg.request_id)
               : takeLegacyDelegationRequest(msg.from, childName);
-            clearPendingAgentName(childName, msg.request_id ?? undefined);
+            const matchedRequestId = msg.request_id ?? (
+              pending && "requestId" in pending && typeof pending.requestId === "string"
+                ? pending.requestId
+                : undefined
+            );
+            if (matchedRequestId) clearPendingAgentName(childName, matchedRequestId);
             if (pending?.position) get().moveNode(msg.to, pending.position.x, pending.position.y);
             if (pending?.purpose === "handoff") {
               const parentName = get().agents[msg.from]?.name ?? msg.from;

@@ -6,6 +6,8 @@ export type PendingDelegationRequest = {
   expiresAt: number;
 };
 
+export type LegacyDelegationRequestMatch = PendingDelegationRequest & { requestId: string };
+
 const requests = new Map<string, PendingDelegationRequest>();
 export const DELEGATION_REQUEST_TTL_MS = 120_000;
 
@@ -29,7 +31,7 @@ export function takeDelegationRequest(requestId?: string, now = Date.now()) {
 
 /** A pre-correlation daemon omits request_id on success; recover a pending
  * placement by the stable parent/name pair when that legacy event arrives. */
-export function takeLegacyDelegationRequest(from: string, name: string, now = Date.now()) {
+export function takeLegacyDelegationRequest(from: string, name: string, now = Date.now()): LegacyDelegationRequestMatch | undefined {
   let match: [string, PendingDelegationRequest] | undefined;
   for (const [requestId, pending] of requests) {
     if (pending.expiresAt <= now) {
@@ -43,6 +45,6 @@ export function takeLegacyDelegationRequest(from: string, name: string, now = Da
   }
   if (!match) return undefined;
   requests.delete(match[0]);
-  return match[1];
+  return { ...match[1], requestId: match[0] };
 }
 
