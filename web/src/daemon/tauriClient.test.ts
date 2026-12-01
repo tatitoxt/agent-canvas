@@ -19,7 +19,7 @@ describe("Tauri PTY startup replay", () => {
     let resolveSnapshot!: (snapshot: unknown) => void;
     tauriMocks.invoke.mockReturnValue(new Promise((resolve) => { resolveSnapshot = resolve; }));
     const order: string[] = [];
-    new TauriCanvasClient({
+    const client = new TauriCanvasClient({
       onControl: (message) => { if (message.type === "snapshot") order.push("snapshot"); },
       onPty: (_agentId, bytes) => { expect(new TextDecoder().decode(bytes)).toBe("history"); order.push("pty"); },
     });
@@ -29,10 +29,38 @@ describe("Tauri PTY startup replay", () => {
     expect(order).toEqual([]);
 
     resolveSnapshot({ type: "snapshot" });
+    await client.whenOpen();
     await vi.waitFor(() => expect(order).toEqual(["snapshot", "pty"]));
 
     eventHandlers["canvas://pty"]({ payload: { agent_id: "agent-a", data: "aGlzdG9yeQ==" } });
     expect(order).toEqual(["snapshot", "pty", "pty"]);
+  });
+
+  it("keeps startup pending and retries when the initial snapshot invoke fails", async () => {
+    const eventHandlers: Record<string, (event: { payload: any }) => void> = {};
+    tauriMocks.listen.mockImplementation(async (name: string, handler: (event: { payload: any }) => void) => {
+      eventHandlers[name] = handler;
+      return () => {};
+    });
+    tauriMocks.invoke
+      .mockRejectedValueOnce(new Error("temporary startup failure"))
+      .mockResolvedValueOnce({ type: "snapshot" });
+
+    const order: string[] = [];
+    const errors: string[] = [];
+    const client = new TauriCanvasClient({
+      onControl: (message) => { if (message.type === "snapshot") order.push("snapshot"); },
+      onPty: () => order.push("pty"),
+      onError: (message) => errors.push(message),
+    });
+    await vi.waitFor(() => expect(tauriMocks.invoke).toHaveBeenCalledTimes(1));
+    eventHandlers["canvas://pty"]({ payload: { agent_id: "agent-a", data: "aGlzdG9yeQ==" } });
+    expect(order).toEqual([]);
+
+    await client.whenOpen();
+    expect(tauriMocks.invoke).toHaveBeenCalledTimes(2);
+    expect(errors).toEqual(["Initial board snapshot failed; retrying: temporary startup failure"]);
+    expect(order).toEqual(["snapshot", "pty"]);
   });
 
   it("surfaces a rejected spawn_agent invoke through onError instead of silence", async () => {

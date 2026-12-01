@@ -19,6 +19,7 @@ export class TauriCanvasClient {
   private unlistens: UnlistenFn[] = [];
   private handlers: Handlers;
   private snapshotReady = false;
+  private ready: Promise<void>;
   private pendingPty: Array<{ agentId: string; bytes: Uint8Array }> = [];
   private reportedPtyFailures = new Set<string>();
 
@@ -37,22 +38,30 @@ export class TauriCanvasClient {
       handlers.onControl(ev.payload as Parameters<Handlers["onControl"]>[0]);
     }).then((u) => this.unlistens.push(u));
 
-    void Promise.all([ptyReady, controlReady])
-      .then(() => invoke<unknown>("snapshot"))
-      .then((snap) => {
-        handlers.onControl(snap as Parameters<Handlers["onControl"]>[0]);
-        this.snapshotReady = true;
-        this.pendingPty.splice(0).forEach(({ agentId, bytes }) => handlers.onPty(agentId, bytes));
-      })
-      .catch((error) => {
-        this.snapshotReady = true;
-        this.pendingPty.splice(0).forEach(({ agentId, bytes }) => handlers.onPty(agentId, bytes));
-        console.error(error);
-      });
+    this.ready = Promise.all([ptyReady, controlReady]).then(async () => {
+      let attempt = 0;
+      while (true) {
+        try {
+          const snap = await invoke<unknown>("snapshot");
+          handlers.onControl(snap as Parameters<Handlers["onControl"]>[0]);
+          this.snapshotReady = true;
+          this.pendingPty.splice(0).forEach(({ agentId, bytes }) => handlers.onPty(agentId, bytes));
+          return;
+        } catch (error) {
+          if (attempt === 0) {
+            const detail = error instanceof Error ? error.message : String(error);
+            handlers.onError?.(`Initial board snapshot failed; retrying: ${detail}`);
+          }
+          const delay = Math.min(250 * 2 ** attempt, 5_000);
+          attempt += 1;
+          await new Promise((resolve) => setTimeout(resolve, delay));
+        }
+      }
+    });
   }
 
   whenOpen(): Promise<void> {
-    return Promise.resolve();
+    return this.ready;
   }
   isClosed(): boolean {
     return false;
