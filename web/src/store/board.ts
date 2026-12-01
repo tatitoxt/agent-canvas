@@ -10,6 +10,9 @@ import { initialNodes } from "../board/mockData";
 import { planGatherLayout, type GatherRect } from "./gatherLayout";
 import { describeAgentCommands, resolveAgentCommand } from "../agentChoices";
 
+const DEX_HELP =
+  "Dex commands: @<agent> <message> · @all <message> · check/focus <agent> · approve/deny <agent> · spawn <cli> · parallel N <cli> <task> · kill/pause/resume <agent> · open <panel> · board <name> · status · run <automation> · Obsidian <note> · help";
+
 export type LiveAgent = {
   id: string;
   name: string;
@@ -2935,10 +2938,10 @@ export const useBoard = create<BoardState>((set, get) => ({
     if (/^(?:help|commands|ayuda|comandos|\?)$/.test(t)) {
       const panels = Object.keys(panelAlias).sort().join(", ");
       return [
-        "Dex commands",
-        "Canvas: fit view · gather · undo · hide/show chrome · bigger/smaller text · close panels · clear done (needs daemon)",
-        `Panels: open <name> — ${panels}`,
-        `Agents in Thread: @<agent> <message> · @all <message> · spawn <cli> to <task> · dossier/summary. CLIs: ${describeAgentCommands()}`,
+        DEX_HELP,
+        `Panels: ${panels}`,
+        `CLIs: ${describeAgentCommands()}`,
+        "Canvas: fit view · gather · undo · hide/show chrome · bigger/smaller text · close panels · clear done",
       ].join("\n");
     }
     const pm = t.match(/^(?:open |show )?(.+)$/);
@@ -2946,7 +2949,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       get().openPanelNode(panelAlias[pm[1]]);
       return `opened ${pm[1]}`;
     }
-    return "I didn't recognize that command. Type help (or ayuda) to see Dex commands.";
+    return `I didn't recognize that command. ${DEX_HELP}`;
   },
 
   threadLog: loadThreadLog(),
