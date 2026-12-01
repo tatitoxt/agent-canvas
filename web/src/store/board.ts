@@ -2905,6 +2905,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       return "opening the agent spawner";
     }
     const panelAlias: Record<string, string> = {
+      ...Object.fromEntries(Object.keys(PANEL_META).map((panel) => [panel, panel])),
       inbox: "inbox", notifications: "inbox",
       automations: "automations", automation: "automations",
       loops: "loops", loop: "loops",
@@ -2914,6 +2915,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       juice: "usage", usage: "usage",
       memory: "memory",
       "pull requests": "prs", prs: "prs", pr: "prs",
+      "github actions": "actions", "source control": "sc",
       issues: "issues", issue: "issues",
       "dex tickets": "tickets", tickets: "tickets", ticket: "tickets", notes: "notes",
       "mission map": "usage",
