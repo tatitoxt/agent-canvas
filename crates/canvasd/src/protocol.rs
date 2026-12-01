@@ -475,6 +475,12 @@ pub enum ServerMsg {
         agent_id: String,
         approved: bool,
     },
+    /// An approval decision failed; `pending` says whether the held input can be retried.
+    ApprovalFailed {
+        agent_id: String,
+        pending: bool,
+        message: String,
+    },
     /// An automation guardrail fired: the agent hung past its idle limit
     /// or hit a gated command its policy denied.
     NeedsAttention {

@@ -572,6 +572,8 @@ type BoardState = {
   pendingPositions: Record<string, { x: number; y: number }>;
   /** agent_id → held command line awaiting operator approval (supervised). */
   approvals: Record<string, string>;
+  /** Decisions sent to the daemon and awaiting a correlated approval event. */
+  approvalRequests: Record<string, "approve" | "deny">;
   /** Terminal font size — adjustable via the local quick-request router. */
   termFont: number;
   /** Positions displaced by the last manual moves — for local "undo". */
@@ -992,6 +994,7 @@ export const useBoard = create<BoardState>((set, get) => ({
   },
   pendingPositions: {},
   approvals: {},
+  approvalRequests: {},
   termFont: (() => {
     const saved = Number(localStorage.getItem("cv-term-font"));
     return Number.isFinite(saved) && saved >= 9 && saved <= 22 ? saved : 13;
@@ -1310,11 +1313,25 @@ export const useBoard = create<BoardState>((set, get) => ({
             break;
           }
           case "approval_resolved": {
+            const line = get().approvals[msg.agent_id];
             const approvals = { ...get().approvals };
             delete approvals[msg.agent_id];
-            set({ approvals });
+            const approvalRequests = { ...get().approvalRequests };
+            delete approvalRequests[msg.agent_id];
+            set({ approvals, approvalRequests });
             const name = get().agents[msg.agent_id]?.name ?? msg.agent_id;
-            set((s) => ({ threadLog: logLine(s.threadLog, "thread", `${msg.approved ? "approved" : "denied"} pending input for ${name}`, msg.agent_id) }));
+            set((s) => ({ threadLog: logLine(s.threadLog, "thread", `${msg.approved ? "approved" : "denied"} pending input for ${name}${line ? `: ${line}` : ""}`, msg.agent_id) }));
+            break;
+          }
+          case "approval_failed": {
+            const approvalRequests = { ...get().approvalRequests };
+            delete approvalRequests[msg.agent_id];
+            const approvals = { ...get().approvals };
+            if (!msg.pending) delete approvals[msg.agent_id];
+            set({ approvalRequests, approvals });
+            const name = get().agents[msg.agent_id]?.name ?? msg.agent_id;
+            set((s) => ({ threadLog: logLine(s.threadLog, "thread", `${msg.pending ? "approval failed; retry available" : "approval expired or already resolved"} for ${name}: ${msg.message}`, msg.agent_id) }));
+            get().notify(msg.message);
             break;
           }
           case "permission_changed": {
@@ -1489,6 +1506,7 @@ export const useBoard = create<BoardState>((set, get) => ({
               edges,
               workspaces,
               approvals: msg.approvals ?? {},
+              approvalRequests: {},
               approvalAckSupported: msg.features?.includes("approval_ack") ?? false,
               repoUrl: msg.repo_url ?? null,
               canvasId: msg.canvas_id ?? null,
@@ -2340,16 +2358,26 @@ export const useBoard = create<BoardState>((set, get) => ({
   },
 
   approveInput: (agentId) => {
+    if (get().approvalAckSupported) {
+      if (!get().connected || get().approvalRequests[agentId]) return;
+      set((s) => ({ approvalRequests: { ...s.approvalRequests, [agentId]: "approve" } }));
+      client?.approveInput(agentId);
+      return;
+    }
     client?.approveInput(agentId);
-    if (get().approvalAckSupported) return;
     const next = { ...get().approvals };
     delete next[agentId];
     set({ approvals: next });
   },
 
   denyInput: (agentId) => {
+    if (get().approvalAckSupported) {
+      if (!get().connected || get().approvalRequests[agentId]) return;
+      set((s) => ({ approvalRequests: { ...s.approvalRequests, [agentId]: "deny" } }));
+      client?.denyInput(agentId);
+      return;
+    }
     client?.denyInput(agentId);
-    if (get().approvalAckSupported) return;
     const next = { ...get().approvals };
     delete next[agentId];
     set({ approvals: next });
@@ -3299,6 +3327,10 @@ export const useBoard = create<BoardState>((set, get) => ({
       }
       if (!get().approvals[hit.agent.id]) {
         reply(`${hit.label} has nothing pending`);
+        return;
+      }
+      if (get().approvalRequests[hit.agent.id]) {
+        reply(`an approval decision is already awaiting daemon confirmation for ${hit.label}`);
         return;
       }
       const line = get().approvals[hit.agent.id];

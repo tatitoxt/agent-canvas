@@ -1658,8 +1658,9 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                             .lock()
                             .unwrap()
                             .insert(agent_id.clone(), bytes);
-                        send_control(ServerMsg::Error {
-                            agent_id: Some(agent_id),
+                        send_control(ServerMsg::ApprovalFailed {
+                            agent_id,
+                            pending: true,
                             message: e.to_string(),
                         });
                     } else {
@@ -1669,9 +1670,10 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                         });
                     }
                 }
-                None => send_control(ServerMsg::Error {
-                    agent_id: Some(agent_id),
-                    message: "no pending input to approve".to_string(),
+                None => send_control(ServerMsg::ApprovalFailed {
+                    agent_id,
+                    pending: false,
+                    message: "approval expired or already resolved".to_string(),
                 }),
             }
         }
@@ -1688,9 +1690,10 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                     approved: false,
                 });
             } else {
-                send_control(ServerMsg::Error {
-                    agent_id: Some(agent_id),
-                    message: "no pending input to deny".to_string(),
+                send_control(ServerMsg::ApprovalFailed {
+                    agent_id,
+                    pending: false,
+                    message: "approval expired or already resolved".to_string(),
                 });
             }
         }
