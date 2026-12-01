@@ -3219,14 +3219,15 @@ export const useBoard = create<BoardState>((set, get) => ({
     if (am) {
       const deny = am[1] === "deny" || am[1] === "reject";
       const q = am[2].trim();
-      const pending = Object.keys(get().approvals);
+      const boardAgents = Object.values(get().agents).filter(
+        (a) => (a.board_id ?? "main") === get().activeBoard && a.status !== "exited",
+      ).sort((a, b) => (a.seenAt ?? 0) - (b.seenAt ?? 0));
+      const boardAgentIds = new Set(boardAgents.map((a) => a.id));
+      const pending = Object.keys(get().approvals).filter((id) => boardAgentIds.has(id));
       if (!pending.length) {
-        reply("nothing waiting for approval");
+        reply("nothing waiting for approval on this board");
         return;
       }
-      const boardAgents = Object.values(get().agents).filter(
-        (a) => (a.board_id ?? "main") === get().activeBoard,
-      ).sort((a, b) => (a.seenAt ?? 0) - (b.seenAt ?? 0));
       // No arg → the single pending approval (error if ambiguous).
       const hit = q
         ? resolveAgent(boardAgents, q)
