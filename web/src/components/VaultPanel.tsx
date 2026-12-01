@@ -397,12 +397,16 @@ function SourceEditor({ path, text, onDraft, registerSave, onResolveConflict }: 
   const [suggest, setSuggest] = useState<{ query: string; start: number } | null>(null);
   const [sel, setSel] = useState(0);
   const taRef = useRef<HTMLTextAreaElement>(null);
+  const setEditorTransitioning = (locked: boolean) => {
+    setTransitioning(locked);
+    if (locked) setSuggest(null);
+  };
   useEffect(() => {
     const previous = syncedRef.current;
     syncedRef.current = { path, text };
     if (previous.path !== path) {
       // Switching notes starts a new editor session.
-      setTransitioning(false);
+      setEditorTransitioning(false);
       draftRef.current = text;
       savedRef.current = text;
       setDraft(text);
@@ -460,7 +464,7 @@ function SourceEditor({ path, text, onDraft, registerSave, onResolveConflict }: 
       setSaveError(null);
       onDraft?.(path, savedRef.current);
     };
-    registerSave?.(path, save, getUnsavedDraft, discardDraft, setTransitioning);
+    registerSave?.(path, save, getUnsavedDraft, discardDraft, setEditorTransitioning);
     return () => registerSave?.(path, null);
   }, [notify, onDraft, path, registerSave, vaultWrite]);
 
@@ -506,7 +510,7 @@ function SourceEditor({ path, text, onDraft, registerSave, onResolveConflict }: 
   };
 
   const apply = (name: string) => {
-    if (!suggest) return;
+    if (transitioning || !suggest) return;
     const ta = taRef.current;
     const pos = ta?.selectionStart ?? draft.length;
     const caret = suggest.start + name.length + 4;
