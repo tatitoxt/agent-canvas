@@ -37,7 +37,13 @@ const srOnly: React.CSSProperties = {
 };
 
 type VaultDraftSave = () => Promise<boolean>;
-const vaultDraftSavers = new Map<symbol, { path: string; save: VaultDraftSave }>();
+type VaultDraftRegistration = {
+  path: string;
+  save: VaultDraftSave;
+  draft: () => string | null;
+  discard: () => void;
+};
+const vaultDraftSavers = new Map<symbol, VaultDraftRegistration>();
 
 /** Obsidian-style "clickable icon" — a quiet square glyph that only lights
  * up on hover, never a text pill. The accessible label rides inside as
@@ -374,7 +380,7 @@ function FileTree({ entries, collapsed, toggle, vaultFile, onOpen, onPin, onBook
 
 /** Editable raw markdown — like Obsidian's Source mode. Tracks local
  *  edits and saves the whole file back to the vault via vault_write. */
-function SourceEditor({ path, text, onDraft, registerSave }: { path: string; text: string; onDraft?: (path: string, v: string) => void; registerSave?: (path: string, save: VaultDraftSave | null) => void }) {
+function SourceEditor({ path, text, onDraft, registerSave, onResolveConflict }: { path: string; text: string; onDraft?: (path: string, v: string) => void; registerSave?: (path: string, save: VaultDraftSave | null, draft?: () => string | null, discard?: () => void) => void; onResolveConflict?: (path: string) => void }) {
   const vaultWrite = useBoard((st) => st.vaultWrite);
   const notify = useBoard((st) => st.notify);
   const entries = useBoard((st) => st.vaultEntries);
@@ -440,9 +446,16 @@ function SourceEditor({ path, text, onDraft, registerSave }: { path: string; tex
         setSaving(false);
       }
     };
-    registerSave?.(path, save);
+    const getUnsavedDraft = () => draftRef.current === savedRef.current ? null : draftRef.current;
+    const discardDraft = () => {
+      draftRef.current = savedRef.current;
+      setDraft(savedRef.current);
+      setSaveError(null);
+      onDraft?.(path, savedRef.current);
+    };
+    registerSave?.(path, save, getUnsavedDraft, discardDraft);
     return () => registerSave?.(path, null);
-  }, [notify, path, registerSave, vaultWrite]);
+  }, [notify, onDraft, path, registerSave, vaultWrite]);
 
   const saveDraft = async () => {
     if (savingRef.current) return;
@@ -568,6 +581,15 @@ function SourceEditor({ path, text, onDraft, registerSave }: { path: string; tex
           {saving ? "saving…" : dirty ? "save to vault ⌘S" : "saved"}
         </button>
         {saveError && <span role="alert" style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-blocked)" }}>{saveError}</span>}
+        {saveError && onResolveConflict && (
+          <button
+            type="button"
+            onClick={() => onResolveConflict(path)}
+            style={{ padding: "3px 8px", borderRadius: 8, fontSize: "var(--cv-text-xxs)", cursor: "pointer", border: "1px solid var(--cv-glass-edge)", background: "var(--cv-glass-hi)", color: "var(--cv-ink)" }}
+          >
+            Copy drafts &amp; reload
+          </button>
+        )}
         {!saveError && dirty && <span style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)" }}>unsaved changes</span>}
       </div>
     </div>
@@ -678,10 +700,26 @@ export function VaultPanel() {
   }, [view, vaultFile?.path, vaultRead, renaming]);
   const [splitDraft, setSplitDraft] = useState<{ path: string; text: string } | null>(null);
   const draftSaverId = useRef(Symbol("vault-draft-saver"));
-  const registerSourceDraft = useCallback((path: string, save: VaultDraftSave | null) => {
-    if (save) vaultDraftSavers.set(draftSaverId.current, { path, save });
+  const registerSourceDraft = useCallback((path: string, save: VaultDraftSave | null, draft?: () => string | null, discard?: () => void) => {
+    if (save && draft && discard) vaultDraftSavers.set(draftSaverId.current, { path, save, draft, discard });
     else if (vaultDraftSavers.get(draftSaverId.current)?.path === path) vaultDraftSavers.delete(draftSaverId.current);
   }, []);
+  const copyDraftsAndReload = async (path: string) => {
+    const editors = [...vaultDraftSavers.values()].filter((editor) => editor.path === path);
+    const drafts = editors.map((editor) => editor.draft()).filter((draft): draft is string => draft !== null);
+    if (drafts.length > 0) {
+      const backup = drafts.map((draft, index) => `--- ${path} · draft ${index + 1} ---\n${draft}`).join("\n\n");
+      try {
+        await navigator.clipboard.writeText(backup);
+      } catch {
+        notify("Could not copy the drafts; they are still in the editor.");
+        return;
+      }
+      for (const editor of editors) editor.discard();
+      notify(`${drafts.length} draft${drafts.length === 1 ? "" : "s"} copied; fetching the current file for ${path}.`);
+    }
+    vaultRead(path);
+  };
   const saveBeforeNoteChange = async () => {
     const current = useBoard.getState().vaultFile;
     if (!current) return true;
@@ -1488,6 +1526,7 @@ export function VaultPanel() {
                   text={vaultFile.text}
                   onDraft={(path, v) => setSplitDraft({ path, text: v })}
                   registerSave={registerSourceDraft}
+                  onResolveConflict={copyDraftsAndReload}
                 />
               </div>
               {view === "split" && (
