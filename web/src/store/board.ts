@@ -3246,6 +3246,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       const hit = resolveAgent(boardAgents, q);
       if (!hit) reply(describeAgentMatch(boardAgents, q));
       else {
+        if (!daemonOnline()) return;
         get().kill(hit.agent.id);
         reply(`kill requested for ${hit.label}; confirm it in the board if prompted`);
       }
@@ -3286,6 +3287,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       return;
     }
     if (/^kill all$/.test(low)) {
+      if (!daemonOnline()) return;
       const board = get().activeBoard;
       const ids = Object.values(get().agents).filter((a) => (a.board_id ?? "main") === board).map((a) => a.id);
       for (const id of ids) get().kill(id);
@@ -3305,6 +3307,7 @@ export const useBoard = create<BoardState>((set, get) => ({
         reply(`${hit.label} already exited`);
       } else {
         const action = individualPauseResume[1];
+        if (!daemonOnline()) return;
         if (action === "pause") get().pauseAgent(hit.agent.id);
         else get().continueAgent(hit.agent.id);
         reply(`${action} request sent to ${hit.label}; watch daemon notifications for the result`);
@@ -3312,11 +3315,13 @@ export const useBoard = create<BoardState>((set, get) => ({
       return;
     }
     if (/^pause(?:\s+all)?$/.test(low)) {
+      if (!daemonOnline()) return;
       get().pauseAll(get().activeBoard);
       reply("pause request sent to live agents on this board; watch daemon notifications for the result");
       return;
     }
     if (/^resume(?:\s+all)?$/.test(low)) {
+      if (!daemonOnline()) return;
       get().resumeAll(get().activeBoard);
       reply("resume request sent to live agents on this board; watch daemon notifications for the result");
       return;
