@@ -272,8 +272,12 @@ export class TauriCanvasClient {
     void invoke("vault_asset", { dir, path }).catch(console.error);
   }
 
-  vaultAppend(dir: string, path: string, text: string) {
-    void invoke("vault_append", { dir, path, text }).catch(console.error);
+  vaultAppend(dir: string, path: string, text: string): boolean {
+    void invoke("vault_append", { dir, path, text }).catch((error) => {
+      console.error(error);
+      this.reportFailure("vault_append", error);
+    });
+    return true;
   }
 
   vaultWrite(dir: string, path: string, text: string) {
@@ -327,8 +331,12 @@ export class TauriCanvasClient {
     void invoke("artifact_delete", { artifactId }).catch(console.error);
   }
 
-  noteUpsert(noteId: string | null, boardId: string | undefined, col: string, text: string, pos?: number, due?: string) {
-    void invoke("note_upsert", { noteId, boardId, col, text, pos, due }).catch(console.error);
+  noteUpsert(noteId: string | null, boardId: string | undefined, col: string, text: string, pos?: number, due?: string): boolean {
+    void invoke("note_upsert", { noteId, boardId, col, text, pos, due }).catch((error) => {
+      console.error(error);
+      this.reportFailure("note_upsert", error);
+    });
+    return true;
   }
 
   noteDelete(noteId: string) {
@@ -367,8 +375,12 @@ export class TauriCanvasClient {
     void invoke("delete_account", { accountId }).catch(console.error);
   }
 
-  createBoard(name: string) {
-    invoke("create_board", { name }).catch(console.error);
+  createBoard(name: string): boolean {
+    void invoke("create_board", { name }).catch((error) => {
+      console.error(error);
+      this.reportFailure("create_board", error);
+    });
+    return true;
   }
 
   moveToBoard(nodeId: string, boardId: string) {

@@ -605,7 +605,7 @@ type BoardState = {
   offlinePtyResizes: Record<string, { cols: number; rows: number }>;
   connect: (token: string) => void;
   setActiveBoard: (boardId: string) => void;
-  createBoard: (name: string) => void;
+  createBoard: (name: string) => boolean;
   /** Pending client-side board duplication — consumed by board_created. */
   pendingBoardCopy: { src: string } | null;
   duplicateBoard: () => void;
@@ -629,7 +629,7 @@ type BoardState = {
   memoryCardsWrite: (scopeId: string, cards: SnapshotMemoryCard[]) => Promise<boolean>;
   digestNow: () => void;
   closeDigest: () => void;
-  noteUpsert: (noteId: string | null, col: string, text: string, pos?: number, due?: string) => void;
+  noteUpsert: (noteId: string | null, col: string, text: string, pos?: number, due?: string) => boolean;
   noteDelete: (noteId: string) => void;
   artifactCreate: (kind: string, title: string, path?: string, text?: string) => void;
   gitPush: (agentId: string) => void;
@@ -651,7 +651,7 @@ type BoardState = {
   vaultPeek: (path: string) => void;
   vaultAsset: (path: string) => void;
   vaultSearch: (query: string) => void;
-  vaultAppend: (path: string, text: string) => void;
+  vaultAppend: (path: string, text: string) => boolean;
   vaultWrite: (path: string, text: string) => void;
   vaultWriteAsset: (path: string, data: string, dir?: string) => Promise<{ path: string; confirmed: boolean }>;
   vaultDelete: (path: string) => void;
@@ -1738,8 +1738,8 @@ export const useBoard = create<BoardState>((set, get) => ({
   },
 
   createBoard: (name) => {
-    if (!client) { get().notify("daemon offline"); return; }
-    client.createBoard(name);
+    if (!client) { get().notify("daemon offline"); return false; }
+    return client.createBoard(name);
   },
 
   pendingBoardCopy: null,
@@ -1873,7 +1873,7 @@ export const useBoard = create<BoardState>((set, get) => ({
   },
   closeDigest: () => set({ digest: null, digestBoardId: null }),
   noteUpsert: (noteId, col, text, pos, due) =>
-    client?.noteUpsert(noteId, get().activeBoard ?? undefined, col, text, pos, due),
+    client?.noteUpsert(noteId, get().activeBoard ?? undefined, col, text, pos, due) ?? false,
   noteDelete: (noteId) => client?.noteDelete(noteId),
   gitPush: (agentId) => {
     if (!client) { get().notify("daemon offline"); return; }
@@ -1923,7 +1923,7 @@ export const useBoard = create<BoardState>((set, get) => ({
   vaultRead: (path) => client?.vaultRead(get().vaultDir, path),
   vaultPeek: (path) => client?.vaultPeek(get().vaultDir, path),
   vaultAsset: (path) => client?.vaultAsset(get().vaultDir, path),
-  vaultAppend: (path, text) => client?.vaultAppend(get().vaultDir, path, text),
+  vaultAppend: (path, text) => client?.vaultAppend(get().vaultDir, path, text) ?? false,
   vaultWrite: (path, text) => client?.vaultWrite(get().vaultDir, path, text),
   vaultWriteAsset: async (path, data, dir) => {
     const d = dir ?? get().vaultDir;
@@ -3592,13 +3592,19 @@ export const useBoard = create<BoardState>((set, get) => ({
               )]
             : []),
         ];
-        get().vaultAppend("canvas-dex.md", lines.join("\n"));
+        if (!get().vaultAppend("canvas-dex.md", lines.join("\n"))) {
+          reply("Obsidian recap was not sent — daemon connection is unavailable");
+          return;
+        }
         reply(
           `Obsidian recap write requested for ${boardName} in canvas-dex.md; waiting for daemon confirmation`,
         );
         return;
       }
-      get().vaultAppend("canvas-dex.md", `- ${stamp} — ${text}`);
+      if (!get().vaultAppend("canvas-dex.md", `- ${stamp} — ${text}`)) {
+        reply("Obsidian write was not sent — daemon connection is unavailable");
+        return;
+      }
       reply("Obsidian write requested for canvas-dex.md; waiting for daemon confirmation");
       return;
     }
@@ -3606,7 +3612,10 @@ export const useBoard = create<BoardState>((set, get) => ({
     if (nm && !/^(?:new\s)/.test(low)) {
       const text = t.replace(/^(?:note|todo|task)\s*[:=-]?\s*/i, "").trim();
       if (!daemonOnline()) return;
-      get().noteUpsert(null, "todo", text);
+      if (!get().noteUpsert(null, "todo", text)) {
+        reply("note request was not sent — daemon connection is unavailable");
+        return;
+      }
       reply(`note request sent: ${text.slice(0, 80)}; waiting for daemon confirmation`);
       return;
     }
@@ -3614,7 +3623,10 @@ export const useBoard = create<BoardState>((set, get) => ({
     if (nb) {
       const name = nb[1].replace(/[?.\s]+$/, "").trim();
       if (!daemonOnline()) return;
-      get().createBoard(name);
+      if (!get().createBoard(name)) {
+        reply("board creation was not sent — daemon connection is unavailable");
+        return;
+      }
       reply(`board creation requested for "${name}"; waiting for daemon confirmation`);
       return;
     }

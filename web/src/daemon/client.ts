@@ -318,8 +318,10 @@ export class CanvasClient {
     this.handlers.onError?.("Terminal connection is offline. Typed input was not sent; the latest resize will apply after reconnection.");
   }
 
-  private send(msg: object) {
-    if (this.ws.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(msg));
+  private send(msg: object): boolean {
+    if (this.ws.readyState !== WebSocket.OPEN) return false;
+    this.ws.send(JSON.stringify(msg));
+    return true;
   }
 
   private sendBinary(agentId: string, bytes: Uint8Array) {
@@ -395,8 +397,8 @@ export class CanvasClient {
     this.send({ cmd: "vault_asset", dir, path });
   }
 
-  vaultAppend(dir: string, path: string, text: string) {
-    this.send({ cmd: "vault_append", dir, path, text });
+  vaultAppend(dir: string, path: string, text: string): boolean {
+    return this.send({ cmd: "vault_append", dir, path, text });
   }
 
   vaultWrite(dir: string, path: string, text: string) {
@@ -530,8 +532,8 @@ export class CanvasClient {
     this.send({ cmd: "artifact_delete", artifact_id: artifactId });
   }
 
-  noteUpsert(noteId: string | null, boardId: string | undefined, col: string, text: string, pos?: number, due?: string) {
-    this.send({ cmd: "note_upsert", note_id: noteId, board_id: boardId, col, text, pos, due });
+  noteUpsert(noteId: string | null, boardId: string | undefined, col: string, text: string, pos?: number, due?: string): boolean {
+    return this.send({ cmd: "note_upsert", note_id: noteId, board_id: boardId, col, text, pos, due });
   }
 
   noteDelete(noteId: string) {
@@ -604,8 +606,8 @@ export class CanvasClient {
     this.send({ cmd: "create_workspace", name, repo, board_id: boardId ?? null });
   }
 
-  createBoard(name: string) {
-    this.send({ cmd: "create_board", name });
+  createBoard(name: string): boolean {
+    return this.send({ cmd: "create_board", name });
   }
 
   moveToBoard(nodeId: string, boardId: string) {
