@@ -2660,30 +2660,30 @@ export const useBoard = create<BoardState>((set, get) => ({
   quickRequest: (text) => {
     const t = text.trim().toLowerCase();
     const { bumpFont, undoMove, requestView, clearDone } = get();
-    if (/bigger|larger|increase|mas grande/.test(t)) {
+    if (/^(?:bigger|larger|increase text|bigger text|mas grande|más grande)$/.test(t)) {
       bumpFont(1);
       return `terminal font ${get().termFont}px`;
     }
-    if (/smaller|shrink|decrease|mas chica/.test(t)) {
+    if (/^(?:smaller|shrink|decrease text|smaller text|mas chica|más chica)$/.test(t)) {
       bumpFont(-1);
       return `terminal font ${get().termFont}px`;
     }
-    if (/undo (gather|grouping|tidy)/.test(t)) {
+    if (/^undo (?:gather|grouping|tidy)$/.test(t)) {
       get().undoGather();
       return "gather undone";
     }
-    if (/undo|deshacer/.test(t)) {
+    if (/^(?:undo|deshacer|deshacer movimiento)$/.test(t)) {
       if (get().lastGather) {
         get().undoGather();
         return "gather undone";
       }
       return undoMove() ? "undid last move" : "nothing to undo";
     }
-    if (/fit|reset view|zoom|overview/.test(t)) {
+    if (/^(?:fit|fit view|reset view|zoom to fit|overview|encuadrar|ajustar vista)$/.test(t)) {
       requestView();
       return "fitted view";
     }
-    if (/close terminals?|cerrar terms?/.test(t)) {
+    if (/^(?:close|cerrar) terminal(?:s|es)?(?: cards?)?$/.test(t)) {
       const board = get().activeBoard;
       const n = Object.keys(get().termNodes[board] ?? {}).length;
       const tm = { ...get().termNodes, [board]: {} };
@@ -2691,7 +2691,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       set({ termNodes: tm });
       return n ? `closed ${n} terminal card${n === 1 ? "" : "s"}` : "no terminal cards open";
     }
-    if (/close panels|close cards|cerrar/.test(t)) {
+    if (/^(?:close panels?|close all panels|close cards?|close all cards|cerrar panel(?:es)?|cerrar tarjetas?)$/.test(t)) {
       const board = get().activeBoard;
       const m = { ...get().panelNodes, [board]: {} };
       const tm = { ...get().termNodes, [board]: {} };
@@ -2700,11 +2700,11 @@ export const useBoard = create<BoardState>((set, get) => ({
       set({ panelNodes: m, termNodes: tm });
       return "closed all panels";
     }
-    if (/tidy|gather/.test(t)) {
+    if (/^(?:tidy|gather|organize cards|ordenar|agrupar tarjetas)$/.test(t)) {
       get().gatherLoose();
       return "gathered loose windows";
     }
-    if (/clear|clean/.test(t)) {
+    if (/^(?:clear|clean|clear done|clear finished|limpiar|limpiar terminados)$/.test(t)) {
       const n = clearDone();
       return n ? `cleared ${n} finished agent${n === 1 ? "" : "s"}` : "nothing to clear";
     }
@@ -2731,7 +2731,9 @@ export const useBoard = create<BoardState>((set, get) => ({
       "dex tickets": "tickets", tickets: "tickets", ticket: "tickets", notes: "notes",
       "mission map": "usage",
       artifacts: "artifacts", artifact: "artifacts",
-      obsidian: "vault", vault: "vault", files: "vault",
+      obsidian: "vault", vault: "vault", "vault browser": "vault",
+      files: "files", "file browser": "files",
+      explorer: "explorer", "code editor": "explorer", code: "explorer",
       settings: "settings", setting: "settings",
       skills: "skills", skill: "skills",
       tasks: "history", history: "history",
