@@ -30,4 +30,13 @@ describe("correlated delegation requests", () => {
     expect(takeLegacyDelegationRequest("orch", "worker-1")).toMatchObject(request);
     expect(takeDelegationRequest("legacy-request")).toBeUndefined();
   });
+
+  it("leaves ambiguous same-name legacy replies unclaimed", () => {
+    rememberDelegationRequest("legacy-a", { from: "orch", name: "worker", position: { x: 10, y: 20 } });
+    rememberDelegationRequest("legacy-b", { from: "orch", name: "Worker", position: { x: 30, y: 40 } });
+
+    expect(takeLegacyDelegationRequest("orch", "worker")).toBeUndefined();
+    expect(takeDelegationRequest("legacy-a")).toMatchObject({ position: { x: 10, y: 20 } });
+    expect(takeDelegationRequest("legacy-b")).toMatchObject({ position: { x: 30, y: 40 } });
+  });
 });

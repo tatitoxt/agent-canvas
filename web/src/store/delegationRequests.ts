@@ -30,16 +30,19 @@ export function takeDelegationRequest(requestId?: string, now = Date.now()) {
 /** A pre-correlation daemon omits request_id on success; recover a pending
  * placement by the stable parent/name pair when that legacy event arrives. */
 export function takeLegacyDelegationRequest(from: string, name: string, now = Date.now()) {
+  let match: [string, PendingDelegationRequest] | undefined;
   for (const [requestId, pending] of requests) {
     if (pending.expiresAt <= now) {
       requests.delete(requestId);
       continue;
     }
     if (pending.from === from && pending.name.toLowerCase() === name.toLowerCase()) {
-      requests.delete(requestId);
-      return pending;
+      if (match) return undefined;
+      match = [requestId, pending];
     }
   }
-  return undefined;
+  if (!match) return undefined;
+  requests.delete(match[0]);
+  return match[1];
 }
 
