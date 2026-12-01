@@ -465,6 +465,8 @@ const pendingAccts = new Map<string, string>();
 
 type ThreadLine = { role: "you" | "thread"; text: string; agentId?: string };
 const THREAD_KEY = "cv-thread-log";
+const threadKeyForCanvas = (canvasId: string | null | undefined) =>
+  canvasId ? `${THREAD_KEY}:${encodeURIComponent(canvasId)}` : THREAD_KEY;
 const MAX_THREAD_LINES = 60;
 const MAX_THREAD_LINE_CHARS = 24_000;
 const MAX_THREAD_STORAGE_CHARS = 400_000;
@@ -485,9 +487,9 @@ function threadLineForStorage(line: ThreadLine): ThreadLine {
   };
 }
 
-function loadThreadLog(): ThreadLine[] {
+function loadThreadLog(key = THREAD_KEY): ThreadLine[] {
   try {
-    const v = JSON.parse(localStorage.getItem(THREAD_KEY) ?? "[]");
+    const v = JSON.parse(localStorage.getItem(key) ?? "[]");
     if (!Array.isArray(v)) return [];
     return v
       .filter((line): line is ThreadLine =>
@@ -502,11 +504,37 @@ function loadThreadLog(): ThreadLine[] {
   }
 }
 
+function loadThreadLogForCanvas(
+  canvasId: string | null,
+  previousCanvasId: string | null,
+  currentLog: ThreadLine[],
+): ThreadLine[] {
+  if (!canvasId) return currentLog;
+  const key = threadKeyForCanvas(canvasId);
+  if (canvasId === previousCanvasId) return currentLog;
+  try {
+    const existing = localStorage.getItem(key);
+    if (existing !== null) return loadThreadLog(key);
+    // Claim the pre-canvas history once, then remove its global key so another
+    // repository opened in this browser cannot inherit the same Dex thread.
+    const legacy = localStorage.getItem(THREAD_KEY);
+    if (legacy !== null) {
+      localStorage.setItem(key, legacy);
+      localStorage.removeItem(THREAD_KEY);
+      return loadThreadLog(key);
+    }
+  } catch {
+    // Keep the current in-memory thread if storage is unavailable.
+  }
+  return [];
+}
+
 function logLine(
   log: ThreadLine[],
   role: ThreadLine["role"],
   text: string,
   agentId?: string,
+  storageKey = THREAD_KEY,
 ): ThreadLine[] {
   const next = [...log.slice(-(MAX_THREAD_LINES - 1)), { role, text, agentId }];
   try {
@@ -525,7 +553,7 @@ function logLine(
       persisted.unshift({ role: "thread", text: THREAD_HISTORY_TRUNCATED_NOTICE });
       serialized = JSON.stringify(persisted);
     }
-    localStorage.setItem(THREAD_KEY, serialized);
+    localStorage.setItem(storageKey, serialized);
   } catch {
     /* storage full — keep it in memory */
   }
@@ -1435,7 +1463,7 @@ export const useBoard = create<BoardState>((set, get) => ({
             delete approvalRequests[msg.agent_id];
             set({ approvals, approvalRequests });
             const name = get().agents[msg.agent_id]?.name ?? msg.agent_id;
-            set((s) => ({ threadLog: logLine(s.threadLog, "thread", `${msg.approved ? "approved" : "denied"} pending input for ${name}${line ? `: ${line}` : ""}`, msg.agent_id) }));
+            set((s) => ({ threadLog: logLine(s.threadLog, "thread", `${msg.approved ? "approved" : "denied"} pending input for ${name}${line ? `: ${line}` : ""}`, msg.agent_id, threadKeyForCanvas(s.canvasId)) }));
             break;
           }
           case "approval_failed": {
@@ -1445,7 +1473,7 @@ export const useBoard = create<BoardState>((set, get) => ({
             if (!msg.pending) delete approvals[msg.agent_id];
             set({ approvalRequests, approvals });
             const name = get().agents[msg.agent_id]?.name ?? msg.agent_id;
-            set((s) => ({ threadLog: logLine(s.threadLog, "thread", `${msg.pending ? "approval failed; retry available" : "approval expired or already resolved"} for ${name}: ${msg.message}`, msg.agent_id) }));
+            set((s) => ({ threadLog: logLine(s.threadLog, "thread", `${msg.pending ? "approval failed; retry available" : "approval expired or already resolved"} for ${name}: ${msg.message}`, msg.agent_id, threadKeyForCanvas(s.canvasId)) }));
             get().notify(msg.message);
             break;
           }
@@ -1630,6 +1658,7 @@ export const useBoard = create<BoardState>((set, get) => ({
               approvalAckSupported: msg.features?.includes("approval_ack") ?? false,
               repoUrl: msg.repo_url ?? null,
               canvasId: msg.canvas_id ?? null,
+              threadLog: loadThreadLogForCanvas(msg.canvas_id ?? null, get().canvasId, get().threadLog),
               processSuspendSupported: msg.features
                 ? msg.features.includes("process_suspend")
                 : !/^win/i.test(navigator.platform),
@@ -1767,7 +1796,7 @@ export const useBoard = create<BoardState>((set, get) => ({
               delete approvals[agentId];
               set({ approvals });
               const name = get().agents[agentId]?.name ?? agentId;
-              set((s) => ({ threadLog: logLine(s.threadLog, "thread", `approval expired or already resolved for ${name}`, agentId) }));
+              set((s) => ({ threadLog: logLine(s.threadLog, "thread", `approval expired or already resolved for ${name}`, agentId, threadKeyForCanvas(s.canvasId)) }));
             }
             get().notify(msg.message.startsWith("vault write-asset failed:") ? msg.message : `error — ${msg.message}`);
             console.error("[canvasd]", msg.message);
@@ -2863,7 +2892,7 @@ export const useBoard = create<BoardState>((set, get) => ({
     const cur = get().orchestrators[orchId];
     if (!cur || !text.trim()) return;
     const post = (r: string, aid?: string) =>
-      set((s) => ({ threadLog: logLine(s.threadLog, "thread", r, aid) }));
+      set((s) => ({ threadLog: logLine(s.threadLog, "thread", r, aid, threadKeyForCanvas(s.canvasId)) }));
     const WORDN: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6 };
     const m = text.trim().match(/^(?:spawn|deploy)\s+(?:(?:(\d+)|(one|two|three|four|five|six))\s+)?([\w-]+?)(?:\s+(?:agents?|consoles?|terminals?))?$/i);
     if (m) {
@@ -3329,9 +3358,9 @@ export const useBoard = create<BoardState>((set, get) => ({
   threadSend: (text) => {
     const t = text.trim();
     if (!t) return;
-    set((s) => ({ threadLog: logLine(s.threadLog, "you", t) }));
+    set((s) => ({ threadLog: logLine(s.threadLog, "you", t, undefined, threadKeyForCanvas(s.canvasId)) }));
     const reply = (r: string, aid?: string) =>
-      set((s) => ({ threadLog: logLine(s.threadLog, "thread", r, aid) }));
+      set((s) => ({ threadLog: logLine(s.threadLog, "thread", r, aid, threadKeyForCanvas(s.canvasId)) }));
     const low = t.toLowerCase();
     // These commands enqueue daemon work; their completion arrives later.
     const daemonOnline = () => {
@@ -3985,8 +4014,14 @@ export const useBoard = create<BoardState>((set, get) => ({
       return;
     }
     if (/^(?:clear|wipe) thread$/.test(low)) {
-      localStorage.removeItem(THREAD_KEY);
+      const storageKey = threadKeyForCanvas(get().canvasId);
+      localStorage.removeItem(storageKey);
       set({ threadLog: [{ role: "thread", text: "thread cleared" }] });
+      try {
+        localStorage.setItem(storageKey, JSON.stringify(get().threadLog));
+      } catch {
+        /* storage full — keep the confirmation in memory */
+      }
       return;
     }
     if (/^gather/.test(low)) {
