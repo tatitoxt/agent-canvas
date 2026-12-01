@@ -3629,8 +3629,12 @@ export const useBoard = create<BoardState>((set, get) => ({
         ptyBufferCursor(aid) ?? 0,
         agent?.output_bytes ?? 0,
       );
-      if (get().sendInput(aid, payload)) snaps.set(aid, { before, beforeEnd });
-      else failedTargets.push(agent?.name ?? aid);
+      if (get().sendInput(aid, payload)) {
+        // A newer Dex command supersedes the previous reply collection for
+        // this agent, just like direct @agent messages do.
+        activeReplyWatches.get(aid)?.();
+        snaps.set(aid, { before, beforeEnd });
+      } else failedTargets.push(agent?.name ?? aid);
     }
     // Replies land in the Dex thread — the orchestrator has no log of its own.
     for (const [aid, snap] of snaps) {
