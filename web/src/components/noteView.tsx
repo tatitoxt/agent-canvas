@@ -108,9 +108,12 @@ function mdInline(text: string, onLink?: (name: string, kind?: "wikilink", sourc
       const href = mm[2];
       if (/\.md(?:#[^)]*)?$/i.test(href)) {
         const resolved = resolveMarkdownPath(entries ?? [], href, sourcePath);
+        const missing = resolved.kind === "missing";
+        const ambiguous = resolved.kind === "ambiguous";
         out.push(
-          <a key={k++} onClick={() => resolved.kind === "found" && onLink?.(resolved.path + (href.includes("#") ? `#${href.split("#").slice(1).join("#")}` : ""), undefined, sourcePath)} title={href}
-            style={{ color: "var(--cv-accent)", cursor: "pointer", textDecoration: "none", borderBottom: "1px solid color-mix(in srgb, var(--cv-accent) 45%, transparent)" }}>
+          <a key={k++} onClick={() => resolved.kind === "found" && onLink?.(resolved.path + (href.includes("#") ? `#${href.split("#").slice(1).join("#")}` : ""), undefined, sourcePath)}
+            title={ambiguous ? `${href} (multiple matching notes)` : missing ? `${href} (note not found)` : href}
+            style={{ color: "var(--cv-accent)", cursor: resolved.kind === "found" ? "pointer" : "help", textDecoration: "none", opacity: resolved.kind === "found" ? 1 : 0.65, borderBottom: `1px ${resolved.kind === "found" ? "solid" : "dashed"} color-mix(in srgb, var(--cv-accent) 45%, transparent)` }}>
             {mm[1]}
           </a>,
         );
