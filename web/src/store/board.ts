@@ -556,7 +556,7 @@ type BoardState = {
   notify: (text: string) => void;
   dismissNotice: (id: number) => void;
   vaultList: (dir: string) => void;
-  vaultRefresh: () => Promise<string[]>;
+  vaultRefresh: (dir: string) => Promise<{ dir: string; entries: string[] } | null>;
   repoTree: (dir: string) => void;
   /** Directory the repo explorer opens to — set by per-agent file buttons. */
   explorerDir: string | null;
@@ -574,7 +574,7 @@ type BoardState = {
   vaultSearch: (query: string) => void;
   vaultAppend: (path: string, text: string) => void;
   vaultWrite: (path: string, text: string, baseText?: string) => Promise<boolean>;
-  vaultCreate: (path: string, text: string) => Promise<boolean>;
+  vaultCreate: (path: string, text: string, dir?: string) => Promise<boolean>;
   vaultOpen: (path: string) => void;
   vaultWriteAsset: (path: string, data: string, dir?: string) => Promise<{ path: string; confirmed: boolean }>;
   vaultDelete: (path: string) => Promise<boolean>;
@@ -1751,22 +1751,22 @@ export const useBoard = create<BoardState>((set, get) => ({
     try { localStorage.setItem("cv-vault-dir", dir); } catch { /* noop */ }
     client?.vaultList(dir);
   },
-  vaultRefresh: async () => {
-    const dir = get().vaultDir;
-    if (!dir || !client) return get().vaultEntries;
-    return new Promise<string[]>((resolve) => {
+  vaultRefresh: async (dir) => {
+    if (!dir || !client || get().vaultDir !== dir) return null;
+    return new Promise<{ dir: string; entries: string[] } | null>((resolve) => {
       let settled = false;
-      const finish = (entries: string[]) => {
+      const finish = (result: { dir: string; entries: string[] } | null) => {
         if (settled) return;
         settled = true;
         clearTimeout(timeout);
         unsubscribe();
-        resolve(entries);
+        resolve(result);
       };
       const unsubscribe = useBoard.subscribe((state, previous) => {
-        if (state.vaultDir === dir && state.vaultEntries !== previous.vaultEntries) finish(state.vaultEntries);
+        if (state.vaultDir !== dir) finish(null);
+        else if (state.vaultEntries !== previous.vaultEntries) finish({ dir, entries: state.vaultEntries });
       });
-      const timeout = window.setTimeout(() => finish(get().vaultEntries), 5_000);
+      const timeout = window.setTimeout(() => finish(null), 5_000);
       client?.vaultList(dir);
     });
   },
@@ -1821,13 +1821,14 @@ export const useBoard = create<BoardState>((set, get) => ({
       return false;
     }
   },
-  vaultCreate: async (path, text) => {
-    if (!client || !get().vaultDir) {
+  vaultCreate: async (path, text, dir) => {
+    const targetDir = dir ?? get().vaultDir;
+    if (!client || !targetDir) {
       get().notify("error — open a connected vault before creating a note.");
       return false;
     }
     try {
-      await client.vaultCreate(get().vaultDir, path, text);
+      await client.vaultCreate(targetDir, path, text);
       return true;
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);

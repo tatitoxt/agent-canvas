@@ -880,6 +880,7 @@ export function VaultPanel() {
   };
   const creatingNotes = useRef(new Set<string>());
   const openByName = async (name: string, kind?: "wikilink") => {
+    const originVault = vaultDir;
     // [[note#heading]] — Obsidian opens the note and scrolls to the heading.
     const [base, ...rest] = name.split("#");
     const anchor = rest.join("#").trim().toLowerCase();
@@ -893,6 +894,7 @@ export function VaultPanel() {
         if (!saved) return;
         setSplitDirty(false);
       }
+      if (!originVault || useBoard.getState().vaultDir !== originVault) return;
       if (anchor) setPendingAnchor({ path: hit, heading: anchor });
       vaultOpen(hit);
       return;
@@ -900,18 +902,20 @@ export function VaultPanel() {
     if (kind !== "wikilink") return;
     // The markdown renderer passes the target before `|alias`; only a missing
     // note target is eligible for creation.
-    if (!vaultDir || !targetName || targetName.startsWith("#")) return;
+    if (!originVault || !targetName || targetName.startsWith("#")) return;
     const raw = targetName.replace(/\\/g, "/");
     const safe = raw.replace(/\.md$/i, "");
     if (!safe || safe.startsWith("/") || safe.split("/").some((part) => !part || part === "." || part === "..") || /[<>:"|?*#%]/.test(safe)) return;
-    const refreshedEntries = await vaultRefresh();
-    const refreshedHit = resolveNotePath(refreshedEntries, targetName);
+    const refreshed = await vaultRefresh(originVault);
+    if (!refreshed || useBoard.getState().vaultDir !== originVault) return;
+    const refreshedHit = resolveNotePath(refreshed.entries, targetName);
     if (refreshedHit) {
       if (view === "split" && splitDirty && splitDraftRef.current?.path === vaultFile?.path) {
         const saved = await saveSplitDraft.current?.();
         if (!saved) return;
         setSplitDirty(false);
       }
+      if (useBoard.getState().vaultDir !== originVault) return;
       if (anchor) setPendingAnchor({ path: refreshedHit, heading: anchor });
       vaultOpen(refreshedHit);
       return;
@@ -920,7 +924,8 @@ export function VaultPanel() {
     if (creatingNotes.current.has(path)) return;
     creatingNotes.current.add(path);
     try {
-      const created = await vaultCreate(path, `# ${safe.split("/").at(-1)}\n`);
+      if (useBoard.getState().vaultDir !== originVault) return;
+      const created = await vaultCreate(path, `# ${safe.split("/").at(-1)}\n`, originVault);
       if (!created) return;
       const sourceFile = vaultFile;
       const draftNow = splitDraftRef.current;
@@ -935,8 +940,9 @@ export function VaultPanel() {
         }
         setSplitDirty(false);
       }
+      if (useBoard.getState().vaultDir !== originVault) return;
       if (anchor) setPendingAnchor({ path, heading: anchor });
-      vaultList(vaultDir);
+      vaultList(originVault);
       vaultOpen(path);
       if (sourceDraft !== null && sourceFile) setCurrentSplitDraft({ path: sourceFile.path, text: sourceDraft });
     } finally {
