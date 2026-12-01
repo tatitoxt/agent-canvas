@@ -3275,8 +3275,9 @@ export const useBoard = create<BoardState>((set, get) => ({
     const PANELS = ["inbox", "automations", "loops", "presets", "history", "accounts", "memory", "notes", "artifacts", "vault", "skills", "settings", "canvas", "usage"];
     const om = low.match(/^(?:open|show|go to)\s+([\w\s]+?)$/);
     if (om) {
-      const hit = PANELS.find((p) => om[1].trim().startsWith(p)) ??
-        (om[1].trim().startsWith("juice") ? "usage" : undefined);
+      const panelName = om[1].trim();
+      const hit = PANELS.find((p) => panelName === p) ??
+        (panelName === "juice" ? "usage" : undefined);
       if (hit) {
         get().requestNav(hit);
         reply(`opened ${hit}`);
