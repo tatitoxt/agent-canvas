@@ -3126,7 +3126,9 @@ export const useBoard = create<BoardState>((set, get) => ({
         if (!msg) reply(`@all needs a message`);
         else if (!live.length) reply("no live agents on this board");
         else {
-          const payload = new TextEncoder().encode(msg + "\n");
+          // Interactive PTYs submit with CR. LF is Ctrl+J in raw mode and
+          // can insert a newline without executing the requested message.
+          const payload = new TextEncoder().encode(msg + "\r");
           const snaps = new Map<string, Uint8Array | undefined>();
           for (const a of live) {
             snaps.set(a.id, get().ptyBuffers[a.id]);
@@ -3173,7 +3175,7 @@ export const useBoard = create<BoardState>((set, get) => ({
           const id = target.id;
           const name = label || target.name;
           const before = get().ptyBuffers[id];
-          get().sendInput(id, new TextEncoder().encode(msg + "\n"));
+          get().sendInput(id, new TextEncoder().encode(msg + "\r"));
           reply(`→ ${name}: ${msg.slice(0, 60)}`);
           watchReply(get, reply, id, name, before, msg);
         }
