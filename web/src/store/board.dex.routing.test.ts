@@ -32,4 +32,29 @@ describe("Dex terminal reference routing", () => {
     );
     vi.clearAllTimers();
   });
+
+  it("confirms a successful broadcast to connected agents in the Dex thread", () => {
+    vi.useFakeTimers();
+    const sendInput = vi.fn((_agentId: string, _bytes: Uint8Array) => true);
+    useBoard.setState({
+      activeBoard: "main",
+      agents: {
+        first: { id: "first", name: "Codex", command: "codex", status: "working", board_id: "main" },
+        second: { id: "second", name: "Claude", command: "claude", status: "working", board_id: "main" },
+      },
+      connected: true,
+      canvasId: "test-canvas",
+      edges: {},
+      orchestrators: { orch: { name: "Dex", board: "main", wired: ["first", "second"] } },
+      ptyBuffers: {},
+      sendInput,
+      threadLog: [],
+    } as never);
+
+    useBoard.getState().commandAgents("orch", "status update");
+
+    expect(sendInput).toHaveBeenCalledTimes(2);
+    expect(useBoard.getState().threadLog.at(-1)?.text).toBe("message sent to 2/2 connected agents");
+    vi.clearAllTimers();
+  });
 });

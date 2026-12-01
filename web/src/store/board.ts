@@ -3089,8 +3089,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       if (agent) watchReply(get, post, aid, agent.name, before, text.trim());
     }
     if (!snaps.size) post("terminal connection is offline — message not sent");
-    else if (snaps.size < liveTargets.length)
-      post(`message sent to ${snaps.size}/${liveTargets.length} connected agents`);
+    else post(`message sent to ${snaps.size}/${liveTargets.length} connected agents`);
   },
 
   quickRequest: (text) => {
