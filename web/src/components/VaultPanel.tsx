@@ -382,7 +382,7 @@ function SourceEditor({ path, text, vaultDir, onDraft, onDirtyChange, onSaveRequ
   const [saved, setSaved] = useState(text);
   const draftRef = useRef(text);
   const savedRef = useRef(text);
-  const syncedRef = useRef({ path, text });
+  const syncedRef = useRef({ path, text, vaultDir });
   const editorSession = useRef(0);
   const reloadRequested = useRef(false);
   const [suggest, setSuggest] = useState<{ query: string; start: number } | null>(null);
@@ -422,8 +422,8 @@ function SourceEditor({ path, text, vaultDir, onDraft, onDirtyChange, onSaveRequ
   }, [path]);
   useEffect(() => {
     const previous = syncedRef.current;
-    syncedRef.current = { path, text };
-    if (previous.path !== path) {
+    syncedRef.current = { path, text, vaultDir };
+    if (previous.path !== path || previous.vaultDir !== vaultDir) {
       // Switching notes starts a new editor session.
       editorSession.current++;
       reloadRequested.current = false;
@@ -457,7 +457,7 @@ function SourceEditor({ path, text, vaultDir, onDraft, onDirtyChange, onSaveRequ
       setSaved(text);
       onDirtyChange?.(false);
     }
-  }, [path, text]);
+  }, [path, text, vaultDir]);
   const dirty = draft !== saved;
   const reloadLatest = () => {
     if (reloadRequested.current) return;
@@ -817,6 +817,8 @@ export function VaultPanel() {
         vaultList(originVault);
         vaultOpen(path);
         notify(`daily note → ${path}`);
+      } else if (saved) {
+        notify(`daily note created in the previous vault → ${path}`);
       }
     }
   };
@@ -832,6 +834,8 @@ export function VaultPanel() {
       vaultOpen(path);
       setNewNote(false); setNewName("");
       notify(`created ${path}`);
+    } else if (saved) {
+      notify(`note created in the previous vault → ${path}`);
     }
   };
 
@@ -889,10 +893,6 @@ export function VaultPanel() {
     const [base, ...rest] = name.split("#");
     const anchor = rest.join("#").trim().toLowerCase();
     const targetName = base.trim();
-    if (kind === "wikilink" && isAttachmentTarget(targetName)) {
-      notify(`attachment links are not supported yet: ${targetName}`);
-      return;
-    }
     const source = sourcePath ?? vaultFile?.path;
     const hit = resolveNotePath(vaultEntries, targetName, source);
     if (hit.kind === "found") {
@@ -910,6 +910,10 @@ export function VaultPanel() {
     }
     if (hit.kind === "ambiguous") {
       notify(`ambiguous note link “${targetName}” — matches ${hit.candidates.join(", ")}`);
+      return;
+    }
+    if (kind === "wikilink" && isAttachmentTarget(targetName)) {
+      notify(`attachment links are not supported yet: ${targetName}`);
       return;
     }
     if (kind !== "wikilink") return;
@@ -970,11 +974,11 @@ export function VaultPanel() {
 
   // Embed resolution for ![[note]] / ![[img.png]] transclusion:
   // name → {path, cached text}. Images resolve by exact filename like Obsidian.
-  const resolveEmbed = (name: string) => {
+  const resolveEmbed = (name: string, sourcePath?: string) => {
     const isImg = IMAGE_RE.test(name);
     const hit = isImg
       ? vaultEntries.find((entry) => entry.toLocaleLowerCase() === name.toLocaleLowerCase() || entry.toLocaleLowerCase().endsWith(`/${name.toLocaleLowerCase()}`))
-      : (() => { const resolved = resolveNotePath(vaultEntries, name, vaultFile?.path); return resolved.kind === "found" ? resolved.path : undefined; })();
+      : (() => { const resolved = resolveNotePath(vaultEntries, name, sourcePath ?? vaultFile?.path); return resolved.kind === "found" ? resolved.path : undefined; })();
     return hit ? { path: hit, text: mdContents[hit] } : null;
   };
 

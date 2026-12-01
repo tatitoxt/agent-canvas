@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type React from "react";
 import { useBoard } from "../store/board";
-import { isAttachmentTarget, resolveNotePath } from "./notePath";
+import { isAttachmentTarget, resolveMarkdownPath, resolveNotePath } from "./notePath";
 
 /** A [[wikilink]] with Obsidian's hover page-preview: hovering ~400ms opens a
  * glass popover rendering the target note (fetched via vault_peek). Links to
@@ -11,7 +11,7 @@ function WikiLink({ name, shown, onLink, entries: suppliedEntries, sourcePath }:
   const entries = suppliedEntries ?? boardEntries;
   const resolution = resolveNotePath(entries, name.split("#")[0], sourcePath);
   const path = resolution.kind === "found" ? resolution.path : null;
-  const attachmentTarget = isAttachmentTarget(name.split("#")[0]);
+  const attachmentTarget = isAttachmentTarget(name.split("#")[0]) && !path;
   const text = useBoard((s) => (path ? s.mdContents[path] : undefined));
   const peek = useBoard((s) => s.vaultPeek);
   const [open, setOpen] = useState(false);
@@ -106,9 +106,10 @@ function mdInline(text: string, onLink?: (name: string, kind?: "wikilink", sourc
     } else if (t.startsWith("[")) {
       const mm = t.match(/\[([^\]]+)\]\(([^)]*)\)/)!;
       const href = mm[2];
-      if (/\.md$/.test(href)) {
+      if (/\.md(?:#[^)]*)?$/i.test(href)) {
+        const resolved = resolveMarkdownPath(entries ?? [], href, sourcePath);
         out.push(
-          <a key={k++} onClick={() => onLink?.(href, undefined, sourcePath)} title={href}
+          <a key={k++} onClick={() => resolved.kind === "found" && onLink?.(resolved.path + (href.includes("#") ? `#${href.split("#").slice(1).join("#")}` : ""), undefined, sourcePath)} title={href}
             style={{ color: "var(--cv-accent)", cursor: "pointer", textDecoration: "none", borderBottom: "1px solid color-mix(in srgb, var(--cv-accent) 45%, transparent)" }}>
             {mm[1]}
           </a>,
@@ -567,7 +568,7 @@ function NoteEmbed({ name, section, lookup, sourcePath, fetchPath, onLink, onTag
   if (!hit) {
     return (
       <div style={{ margin: "6px 0", fontSize: "var(--cv-text-xs)", color: "var(--cv-ink-faint)", fontStyle: "italic" }}>
-        ![[{name}]] — note not found
+        ![[{name}]] — {isAttachmentTarget(name) ? "attachment preview is not supported" : "note not found"}
       </div>
     );
   }

@@ -198,6 +198,8 @@ function Board() {
   const memoryCards = useBoard((s) => s.memoryCards);
   const moveShape = useBoard((s) => s.moveShape);
   const mdNodes = useBoard((s) => s.mdNodes);
+  const mdNodeVaults = useBoard((s) => s.mdNodeVaults);
+  const vaultDir = useBoard((s) => s.vaultDir);
   const mdNodeSizes = useBoard((s) => s.mdNodeSizes);
   const panelNodes = useBoard((s) => s.panelNodes);
   const termNodes = useBoard((s) => s.termNodes);
@@ -717,7 +719,7 @@ function Board() {
         style: { width: (mdNodeSizes[`${activeBoard}:${id}`] ?? mdNodeSizes[id])?.w ?? 340, height: (mdNodeSizes[`${activeBoard}:${id}`] ?? mdNodeSizes[id])?.h ?? 260 },
         zIndex: cardZ[id] ?? 0,
         className: motionClassFor(id).trim() || undefined,
-        data: { kind: "md" as const, id, path },
+        data: { kind: "md" as const, id, path, vaultDir: mdNodeVaults[id] ?? vaultDir },
       }),
     );
     const panelNs: Node<BoardNodeData>[] = Object.entries(panelNodes[activeBoard] ?? {}).map(
@@ -751,7 +753,7 @@ function Board() {
     return useMock
       ? [...initialNodes, ...shapeNs, ...mdNs, ...webNs, ...live, ...orchNs, ...panelNs, ...termNs]
       : [...wsNodes, ...shapeNs, ...mdNs, ...webNs, ...live, ...orchNs, ...panelNs, ...termNs];
-  }, [agents, positions, connected, workspaces, workspaceSizes, approvals, attention, activeBoard, webNodes, webNodeSizes, orchestrators, liveEdges, shapes, mdNodes, mdNodeSizes, panelNodes, termNodes, cardZ, agentSizes, gatherMotion]);
+  }, [agents, positions, connected, workspaces, workspaceSizes, approvals, attention, activeBoard, webNodes, webNodeSizes, orchestrators, liveEdges, shapes, mdNodes, mdNodeVaults, vaultDir, mdNodeSizes, panelNodes, termNodes, cardZ, agentSizes, gatherMotion]);
 
   // First-run canvas: connected to the daemon and not a single card on this
   // board — no agents, workspaces, panels, notes or shapes. Offline/demo never

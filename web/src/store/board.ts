@@ -590,6 +590,8 @@ type BoardState = {
   /** Live markdown nodes — vault files pinned on the board, re-polled
    * so an agent editing the file shows up live on the card. */
   mdNodes: Record<string, Record<string, string>>;
+  /** Origin vault for each pinned markdown card; legacy cards fall back to the selected vault. */
+  mdNodeVaults: Record<string, string>;
   /** Per-note canvas card dimensions, keyed by Markdown node ID. */
   mdNodeSizes: Record<string, { w: number; h: number }>;
   resizeMdNode: (id: string, w: number, h: number, persist?: boolean, boardId?: string, pos?: { x: number; y: number }) => void;
@@ -1747,7 +1749,13 @@ export const useBoard = create<BoardState>((set, get) => ({
     })),
   dismissNotice: (id) => set((s) => ({ notices: s.notices.filter((n) => n.id !== id) })),
   vaultList: (dir) => {
-    set({ vaultDir: dir, vaultFileTarget: null, vaultFile: null });
+    const changedVault = get().vaultDir !== dir;
+    set({
+      vaultDir: dir,
+      vaultFileTarget: null,
+      vaultFile: null,
+      ...(changedVault ? { vaultEntries: [], mdContents: {}, vaultAssets: {}, vaultHits: [] } : {}),
+    });
     try { localStorage.setItem("cv-vault-dir", dir); } catch { /* noop */ }
     client?.vaultList(dir);
   },
@@ -1909,6 +1917,9 @@ export const useBoard = create<BoardState>((set, get) => ({
 
   mdNodes: (() => {
     try { return JSON.parse(localStorage.getItem("cv-mdnodes") ?? "{}"); } catch { return {}; }
+  })(),
+  mdNodeVaults: (() => {
+    try { return JSON.parse(localStorage.getItem("cv-mdnode-vaults") ?? "{}"); } catch { return {}; }
   })(),
   mdNodeSizes: (() => {
     try { return JSON.parse(localStorage.getItem("cv-mdnodesizes") ?? "{}"); } catch { return {}; }
@@ -2190,20 +2201,24 @@ export const useBoard = create<BoardState>((set, get) => ({
   })(),
   mdNodeAdd: (path, anchor, at) => {
     const board = get().activeBoard;
-    const existing = Object.entries(get().mdNodes[board] ?? {}).find(([, notePath]) => notePath === path)?.[0];
+    const vaultDir = get().vaultDir;
+    const nodeVaults = get().mdNodeVaults;
+    const existing = Object.entries(get().mdNodes[board] ?? {}).find(([id, notePath]) => notePath === path && (nodeVaults[id] ?? vaultDir) === vaultDir)?.[0];
     if (existing) {
       get().requestFocus(existing);
       return;
     }
     const id = `md-${Math.random().toString(16).slice(2, 10)}`;
     const next = { ...get().mdNodes, [board]: { ...(get().mdNodes[board] ?? {}), [id]: path } };
+    const nextNodeVaults = { ...nodeVaults, [id]: vaultDir };
     localStorage.setItem("cv-mdnodes", JSON.stringify(next));
+    localStorage.setItem("cv-mdnode-vaults", JSON.stringify(nextNodeVaults));
     if (anchor) {
       const a = { ...get().anchors, [board]: { ...(get().anchors[board] ?? {}), [id]: anchor } };
       localStorage.setItem("cv-anchors", JSON.stringify(a));
       set({ anchors: a });
     }
-    set({ mdNodes: next });
+    set({ mdNodes: next, mdNodeVaults: nextNodeVaults });
     client?.moveNode(id, at?.x ?? 300 + Math.random() * 200, at?.y ?? 140 + Math.random() * 160);
     client?.vaultRead(get().vaultDir, path);
     // Pinning a note is an explicit user action — the card must surface
@@ -2216,8 +2231,11 @@ export const useBoard = create<BoardState>((set, get) => ({
     const m = { ...(get().mdNodes[board] ?? {}) };
     delete m[id];
     const next = { ...get().mdNodes, [board]: m };
+    const mdNodeVaults = { ...get().mdNodeVaults };
+    if (!Object.values(next).some((notes) => Object.prototype.hasOwnProperty.call(notes, id))) delete mdNodeVaults[id];
     localStorage.setItem("cv-mdnodes", JSON.stringify(next));
-    set({ mdNodes: next });
+    localStorage.setItem("cv-mdnode-vaults", JSON.stringify(mdNodeVaults));
+    set({ mdNodes: next, mdNodeVaults });
   },
   artifactCreate: (kind, title, path, text) =>
     client?.artifactCreate(get().activeBoard ?? undefined, kind, title, path, text),

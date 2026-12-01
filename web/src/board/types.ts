@@ -78,6 +78,7 @@ export type MdNodeData = {
   kind: "md";
   id: string;
   path: string;
+  vaultDir?: string;
 };
 
 export type PanelNodeData = {

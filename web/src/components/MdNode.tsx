@@ -31,6 +31,8 @@ export const MdNode = memo(function MdNode({ id, data, selected }: NodeProps<Nod
   const boardId = useBoard((s) => s.activeBoard);
   const vaultWrite = useBoard((s) => s.vaultWrite);
   const vaultDir = useBoard((s) => s.vaultDir);
+  const nodeVaultDir = data.vaultDir ?? vaultDir;
+  const vaultMismatch = vaultDir !== nodeVaultDir;
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(text ?? "");
   const draftRef = useRef(draft);
@@ -43,10 +45,14 @@ export const MdNode = memo(function MdNode({ id, data, selected }: NodeProps<Nod
   const basename = data.path.split("/").pop() ?? data.path;
   const saveDraft = async () => {
     if (saving || conflict || !dirty.current) return;
+    if (useBoard.getState().vaultDir !== nodeVaultDir) {
+      setSaveFailed(true);
+      return;
+    }
     const textToSave = draftRef.current;
     savingText.current = textToSave;
     setSaving(true);
-    const saved = await vaultWrite(data.path, textToSave, editBase.current, vaultDir);
+    const saved = await vaultWrite(data.path, textToSave, editBase.current, nodeVaultDir);
     setSaving(false);
     savingText.current = null;
     setSaveFailed(!saved);
@@ -81,22 +87,23 @@ export const MdNode = memo(function MdNode({ id, data, selected }: NodeProps<Nod
   }, [text]);
 
   useEffect(() => {
+    if (vaultMismatch) return;
     const tick = () => useBoard.getState().vaultRead(data.path);
     tick();
     const t = setInterval(tick, POLL_MS);
     return () => clearInterval(t);
-  }, [data.path]);
+  }, [data.path, nodeVaultDir, vaultMismatch]);
 
   const openLinkedNote = (name: string, _kind?: "wikilink", sourcePath?: string) => {
     const base = name.split("#")[0].trim();
     const resolved = resolveNotePath(entries, base, sourcePath ?? data.path);
-    if (resolved.kind === "found") useBoard.getState().vaultRead(resolved.path);
+    if (!vaultMismatch && resolved.kind === "found") useBoard.getState().vaultRead(resolved.path);
   };
   const resolveEmbed = (name: string, sourcePath?: string) => {
     const isImage = IMAGE_RE.test(name);
     const path = isImage
       ? entries.find((entry) => entry.toLocaleLowerCase() === name.toLocaleLowerCase() || entry.toLocaleLowerCase().endsWith(`/${name.toLocaleLowerCase()}`))
-      : (() => { const resolved = resolveNotePath(entries, name, sourcePath ?? data.path); return resolved.kind === "found" ? resolved.path : entries.find((entry) => entry.toLocaleLowerCase() === name.toLocaleLowerCase() || entry.toLocaleLowerCase().endsWith(`/${name.toLocaleLowerCase()}`)); })();
+      : (() => { const resolved = resolveNotePath(entries, name, sourcePath ?? data.path); return resolved.kind === "found" ? resolved.path : undefined; })();
     return path ? { path, text: useBoard.getState().mdContents[path] } : null;
   };
 
@@ -119,13 +126,13 @@ export const MdNode = memo(function MdNode({ id, data, selected }: NodeProps<Nod
         ) : (
           <>
             <span style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-waiting)" }}>LIVE VAULT</span>
-            <button className="nodrag" aria-label={`Edit ${basename}`} title="Edit this vault note" onClick={() => { draftRef.current = text ?? ""; setDraft(text ?? ""); editBase.current = text ?? ""; dirty.current = false; setConflict(false); setSaveFailed(false); setEditing(true); }} style={toolButton}>Edit</button>
+            <button className="nodrag" aria-label={`Edit ${basename}`} title={vaultMismatch ? "Switch to this note’s vault to edit it" : "Edit this vault note"} disabled={vaultMismatch} onClick={() => { draftRef.current = text ?? ""; setDraft(text ?? ""); editBase.current = text ?? ""; dirty.current = false; setConflict(false); setSaveFailed(false); setEditing(true); }} style={toolButton}>Edit</button>
           </>
         )}
         <button className="nodrag cv-card-btn cv-card-close" aria-label={`Remove ${basename} from board`} title="Remove from board" onClick={() => mdNodeRemove(id)}
           style={{ opacity: selected ? 1 : 0, pointerEvents: selected ? "auto" : "none" }}><Icon name="ph-x" size={12} /></button>
       </div>
-      {text == null ? <div style={{ padding: 12, color: "var(--cv-ink-faint)", fontSize: "var(--cv-text-xxs)" }}>Loading note…</div> : editing ? (
+      {vaultMismatch ? <div role="status" style={{ padding: 12, color: "var(--cv-waiting)", fontSize: "var(--cv-text-xxs)" }}>This pinned note belongs to another vault. Switch to its vault to read or edit it.</div> : text == null ? <div style={{ padding: 12, color: "var(--cv-ink-faint)", fontSize: "var(--cv-text-xxs)" }}>Loading note…</div> : editing ? (
         <textarea
           aria-label={`Edit ${basename}`}
           className="nodrag nowheel"

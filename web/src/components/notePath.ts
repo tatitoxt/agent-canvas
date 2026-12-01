@@ -73,3 +73,19 @@ export function resolveNotePath(entries: string[], name: string, sourcePath?: st
     /\.md$/i.test(entry) && noteKey(entry).split("/").at(-1) === basename,
   ));
 }
+
+/** Markdown links are file-relative paths, so never fall back to a note with
+ * the same basename elsewhere in the vault. */
+export function resolveMarkdownPath(entries: string[], name: string, sourcePath?: string): NotePathResolution {
+  const rawTarget = name.trim().split("#")[0];
+  const rooted = rawTarget.startsWith("/") || rawTarget.startsWith("\\");
+  const target = normalizePath(rawTarget);
+  if (!target) return { kind: "missing" };
+  const relative = !rooted && sourcePath ? sourceRelativePath(sourcePath, target) : target;
+  if (!relative) return { kind: "missing" };
+  const matches = entries.filter((entry) => /\.md$/i.test(entry) && noteKey(entry) === noteKey(relative));
+  const unique = [...new Set(matches)];
+  if (unique.length === 1) return { kind: "found", path: unique[0] };
+  if (unique.length > 1) return { kind: "ambiguous", candidates: unique };
+  return { kind: "missing" };
+}
