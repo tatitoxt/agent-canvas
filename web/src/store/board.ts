@@ -3563,8 +3563,14 @@ export const useBoard = create<BoardState>((set, get) => ({
         return;
       }
       // `go to <agent>` is also a natural focus command. Resolve it before
-      // falling back to panel aliases so agents named `Terminal N` work here.
+      // returning the panel router's unknown-command reply so agents named
+      // `Terminal N` work here. A registered panel alias keeps precedence.
       if (low.startsWith("go to ")) {
+        const panelReply = get().quickRequest(`open ${panelName}`);
+        if (panelReply.startsWith("opened ")) {
+          reply(panelReply);
+          return;
+        }
         const boardAgents = Object.values(get().agents).filter(
           (a) => (a.board_id ?? "main") === get().activeBoard,
         );
@@ -3579,6 +3585,8 @@ export const useBoard = create<BoardState>((set, get) => ({
           reply(ambiguity);
           return;
         }
+        reply(panelReply);
+        return;
       }
       reply(get().quickRequest(`open ${panelName}`));
       return;
