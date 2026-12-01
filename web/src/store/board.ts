@@ -460,6 +460,8 @@ type BoardState = {
   repoEntriesByDir: Record<string, string[]>;
   repoFiles: Record<string, { dir: string; path: string; text: string }>;
   repoFileVersions: Record<string, number>;
+  /** Path the user explicitly opened; background reads only update mdContents. */
+  vaultFileTarget: string | null;
   vaultFile: { path: string; text: string } | null;
   /** Latest vault full-text search hits. */
   vaultHits: { path: string; line: number; text: string }[];
@@ -571,6 +573,7 @@ type BoardState = {
   vaultSearch: (query: string) => void;
   vaultAppend: (path: string, text: string) => void;
   vaultWrite: (path: string, text: string, baseText?: string) => Promise<boolean>;
+  vaultOpen: (path: string) => void;
   vaultWriteAsset: (path: string, data: string, dir?: string) => Promise<{ path: string; confirmed: boolean }>;
   vaultDelete: (path: string) => Promise<boolean>;
   vaultRename: (path: string, newPath: string) => Promise<boolean>;
@@ -860,6 +863,7 @@ export const useBoard = create<BoardState>((set, get) => ({
   repoEntriesByDir: {},
   repoFiles: {},
   repoFileVersions: {},
+  vaultFileTarget: null,
   vaultFile: null,
   vaultHits: [],
   vaultKnown: [],
@@ -1470,12 +1474,15 @@ export const useBoard = create<BoardState>((set, get) => ({
           case "vault_discovered":
             set({ vaultKnown: msg.vaults });
             break;
-          case "vault_file":
-            set({
-              vaultFile: { path: msg.path, text: msg.text },
-              mdContents: { ...get().mdContents, [msg.path]: msg.text },
+          case "vault_file": {
+            set((current) => {
+              const mdContents = { ...current.mdContents, [msg.path]: msg.text };
+              return current.vaultFileTarget === msg.path
+                ? { vaultFile: { path: msg.path, text: msg.text }, mdContents }
+                : { mdContents };
             });
             break;
+          }
           case "vault_peeked":
             set({ mdContents: { ...get().mdContents, [msg.path]: msg.text } });
             break;
@@ -1738,7 +1745,7 @@ export const useBoard = create<BoardState>((set, get) => ({
     })),
   dismissNotice: (id) => set((s) => ({ notices: s.notices.filter((n) => n.id !== id) })),
   vaultList: (dir) => {
-    set({ vaultDir: dir });
+    set({ vaultDir: dir, vaultFileTarget: null, vaultFile: null });
     try { localStorage.setItem("cv-vault-dir", dir); } catch { /* noop */ }
     client?.vaultList(dir);
   },
@@ -1771,6 +1778,11 @@ export const useBoard = create<BoardState>((set, get) => ({
     client?.repoWrite(dir, path, text, baseText);
   },
   vaultRead: (path) => client?.vaultRead(get().vaultDir, path),
+  vaultOpen: (path) => {
+    const cached = get().mdContents[path];
+    set({ vaultFileTarget: path, vaultFile: cached === undefined ? null : { path, text: cached } });
+    client?.vaultRead(get().vaultDir, path);
+  },
   vaultPeek: (path) => client?.vaultPeek(get().vaultDir, path),
   vaultAsset: (path) => client?.vaultAsset(get().vaultDir, path),
   vaultAppend: (path, text) => client?.vaultAppend(get().vaultDir, path, text),
@@ -1830,7 +1842,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       get().notify(error instanceof Error ? error.message : String(error));
     }
   },
-  closeVaultFile: () => set({ vaultFile: null }),
+  closeVaultFile: () => set({ vaultFileTarget: null, vaultFile: null }),
   studioDocNow: () => client?.studioDoc(),
   closeStudioDoc: () => set({ studioDoc: null }),
   webNodeAdd: (url) => {

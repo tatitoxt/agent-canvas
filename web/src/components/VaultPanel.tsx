@@ -579,6 +579,7 @@ export function VaultPanel() {
   const vaultFile = useBoard((s) => s.vaultFile);
   const vaultList = useBoard((s) => s.vaultList);
   const vaultRead = useBoard((s) => s.vaultRead);
+  const vaultOpen = useBoard((s) => s.vaultOpen);
   const vaultPeek = useBoard((s) => s.vaultPeek);
   const vaultAsset = useBoard((s) => s.vaultAsset);
   const vaultAssets = useBoard((s) => s.vaultAssets);
@@ -702,7 +703,7 @@ export function VaultPanel() {
   // Click in the tree: .md opens the reader, an image opens a lightbox.
   const openEntry = (e: string) => {
     if (IMAGE_RE.test(e)) { setImgView(e); vaultAsset(e); }
-    else vaultRead(e);
+    else vaultOpen(e);
   };
 
   // Backlinks — Obsidian's "Linked mentions": fetch the vault graph when a
@@ -756,11 +757,12 @@ export function VaultPanel() {
     const stamp = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
     const path = `Daily/${stamp}.md`;
     if (vaultEntries.includes(path)) {
-      vaultRead(path);
+      vaultOpen(path);
     } else {
       const saved = await vaultWrite(path, `# ${stamp}\n\n`);
       if (saved) {
         vaultList(vaultDir);
+        vaultOpen(path);
         notify(`daily note → ${path}`);
       }
     }
@@ -773,6 +775,7 @@ export function VaultPanel() {
     const saved = await vaultWrite(path, `# ${name.split("/").pop()}\n`);
     if (saved) {
       vaultList(vaultDir);
+      vaultOpen(path);
       setNewNote(false); setNewName("");
       notify(`created ${path}`);
     }
@@ -831,7 +834,7 @@ export function VaultPanel() {
     const anchor = rest.join("#").trim().toLowerCase();
     const hit = resolveNotePath(vaultEntries, base.trim());
     if (hit) {
-      vaultRead(hit);
+      vaultOpen(hit);
       if (anchor) setPendingAnchor(anchor);
     }
   };
@@ -1129,7 +1132,7 @@ export function VaultPanel() {
             {[...bookmarks].filter((b) => vaultEntries.includes(b)).map((e) => (
               <button
                 key={`bm-${e}`}
-                onClick={() => vaultRead(e)}
+                onClick={() => vaultOpen(e)}
                 className={`vp-row${vaultFile?.path === e ? " vp-active" : ""}`}
                 style={{
                   display: "flex", alignItems: "center", gap: 4, width: "100%",
@@ -1162,7 +1165,7 @@ export function VaultPanel() {
             {recent.filter((r) => vaultEntries.includes(r) && !bookmarks.has(r)).slice(0, 5).map((e) => (
               <button
                 key={`rc-${e}`}
-                onClick={() => vaultRead(e)}
+                onClick={() => vaultOpen(e)}
                 className={`vp-row${vaultFile?.path === e ? " vp-active" : ""}`}
                 style={{
                   display: "flex", alignItems: "center", gap: 4, width: "100%",
@@ -1193,7 +1196,7 @@ export function VaultPanel() {
             {vaultHits.map((h, i) => (
               <button
                 key={`${h.path}:${h.line}:${i}`}
-                onClick={() => vaultRead(h.path)}
+                onClick={() => vaultOpen(h.path)}
                 style={{
                   display: "block",
                   width: "100%",
@@ -1397,7 +1400,7 @@ export function VaultPanel() {
                 const ls = vaultFile.text.split("\n");
                 ls[ln] = ls[ln].replace(/- \[[ xX]\]/, done ? "- [x]" : "- [ ]");
                 const saved = await vaultWrite(vaultFile.path, ls.join("\n"));
-                if (saved) vaultRead(vaultFile.path);
+                if (saved) vaultOpen(vaultFile.path);
               }}
             />
           )}
@@ -1453,7 +1456,7 @@ export function VaultPanel() {
               {backlinks.map((b) => (
                 <button
                   key={b}
-                  onClick={() => vaultRead(b)}
+                  onClick={() => vaultOpen(b)}
                   style={{ display: "block", background: "none", border: "none", cursor: "pointer", padding: "2px 0", fontSize: "var(--cv-text-xxs)", color: "var(--cv-accent)", textDecoration: "underline", textDecorationColor: "color-mix(in srgb, var(--cv-accent) 55%, transparent)", textUnderlineOffset: 2 }}
                 >
                   {b.replace(/\.md$/, "")}
@@ -1464,7 +1467,7 @@ export function VaultPanel() {
               {unlinked.map((h, i) => (
                 <button
                   key={`${h.path}:${h.line}:${i}`}
-                  onClick={() => vaultRead(h.path)}
+                  onClick={() => vaultOpen(h.path)}
                   title={`${h.path}:${h.line}`}
                   style={{ display: "block", width: "100%", textAlign: "left", background: "none", border: "none", cursor: "pointer", padding: "3px 0" }}
                 >
