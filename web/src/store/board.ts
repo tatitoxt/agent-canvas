@@ -1119,10 +1119,9 @@ type BoardState = {
   sendCardToBack: (id: string) => void;
   /** Close every panel + term card on the active board. */
   closeAllCards: () => void;
-  /** Set before spawning when the new agent should pop out as a term card
-   * at this flow position (right-click "New terminal"). Consumed once. */
-  pendingTermPos: { x: number; y: number } | null;
-  setPendingTermPos: (p: { x: number; y: number } | null) => void;
+  /** Spawn a uniquely named terminal and pop it out at this flow position. */
+  pendingTermPositions: Record<string, { x: number; y: number; expiresAt: number }>;
+  spawnTerminalAt: (p: { x: number; y: number }) => boolean;
   /** Same trick for the spawn chooser: right-click "New agent…" plants the
    * spawned card where the click landed. Consumed once. */
   /** Visible canvas rect in flow coords — synced from App's viewport so
@@ -1487,10 +1486,14 @@ export const useBoard = create<BoardState>((set, get) => ({
             });
             // A spawn that was asked for a canvas terminal card (right-click
             // "New terminal") pops out at the remembered spot.
-            const pend = msg.name === "terminal" ? get().pendingTermPos : null;
-            if (pend) {
-              set({ pendingTermPos: null });
-              get().openTermNode(msg.agent_id, pend);
+            const pendingTerminal = get().pendingTermPositions[msg.name];
+            if (pendingTerminal) {
+              const pendingTermPositions = { ...get().pendingTermPositions };
+              delete pendingTermPositions[msg.name];
+              set({ pendingTermPositions });
+              if (pendingTerminal.expiresAt > Date.now()) {
+                get().openTermNode(msg.agent_id, pendingTerminal);
+              }
             }
             const pSpawn = get().pendingSpawnPos;
             if (pSpawn) {
@@ -2220,9 +2223,13 @@ export const useBoard = create<BoardState>((set, get) => ({
         get().notify(`error — ${detail}`);
       },
       onSpawnError: (name: string) => {
-        // Only terminal-card requests own this one-shot canvas position.
-        // A failed unrelated agent spawn must not consume it.
-        if (name === "terminal") set({ pendingTermPos: null });
+        // Terminal placements are correlated by their unique spawn name, so
+        // a failed request cannot consume a concurrent terminal's position.
+        const pendingTermPositions = { ...get().pendingTermPositions };
+        if (pendingTermPositions[name]) {
+          delete pendingTermPositions[name];
+          set({ pendingTermPositions });
+        }
       },
       onClose: () => {
         client = null;
@@ -2665,8 +2672,29 @@ export const useBoard = create<BoardState>((set, get) => ({
     set({ panelNodes: next });
   },
   termNodes: {},
-  pendingTermPos: null,
-  setPendingTermPos: (p) => set({ pendingTermPos: p }),
+  pendingTermPositions: {},
+  spawnTerminalAt: (position) => {
+    const now = Date.now();
+    const pendingTermPositions = Object.fromEntries(
+      Object.entries(get().pendingTermPositions).filter(([, pending]) => pending.expiresAt > now),
+    );
+    const occupied = new Set([
+      ...Object.values(get().agents).map((agent) => agent.name.toLowerCase()),
+      ...Object.keys(pendingTermPositions).map((name) => name.toLowerCase()),
+    ]);
+    let name = "terminal";
+    let suffix = 2;
+    while (occupied.has(name.toLowerCase())) name = `terminal ${suffix++}`;
+
+    pendingTermPositions[name] = { ...position, expiresAt: now + 120_000 };
+    set({ pendingTermPositions });
+    if (get().spawn(name, "bash")) return true;
+
+    const remaining = { ...get().pendingTermPositions };
+    delete remaining[name];
+    set({ pendingTermPositions: remaining });
+    return false;
+  },
   viewportRect: null,
   lastGather: null,
   gatherMotion: null,
@@ -3499,9 +3527,7 @@ export const useBoard = create<BoardState>((set, get) => ({
     }
     if (/^(?:(?:new|spawn|open) )?terminal(?: card)?$/.test(t)) {
       if (!get().connected) return "daemon is offline — terminal not spawned; reconnect and try again";
-      get().setPendingTermPos({ x: 240 + Math.random() * 560, y: 120 + Math.random() * 240 });
-      if (!get().spawn("terminal", "bash")) {
-        get().setPendingTermPos(null);
+      if (!get().spawnTerminalAt({ x: 240 + Math.random() * 560, y: 120 + Math.random() * 240 })) {
         return "terminal spawn was not sent — daemon connection is unavailable";
       }
       return "terminal spawn request sent; waiting for daemon confirmation";

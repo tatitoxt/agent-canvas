@@ -1111,9 +1111,14 @@ fn spawn_agent_inner(
 fn shell_startup_failure(output: &[u8]) -> Option<String> {
     let text = String::from_utf8_lossy(output);
     let failure = text.lines().rev().find(|line| {
-        let line = line.to_ascii_lowercase();
-        line.contains("command not found")
-            || line.contains("no such file or directory")
+        let line = line.trim().to_ascii_lowercase();
+        // Bash reports a missing program at the launch `exec` boundary. Do
+        // not classify arbitrary command-not-found or missing-file output in
+        // the interactive CLI transcript as a failed agent startup.
+        (line.contains("exec:")
+            && (line.contains(": not found")
+                || line.contains("no such file or directory")
+                || line.contains("cannot execute")))
             || line.contains("is not recognized as an internal or external command")
     })?;
     let detail = failure

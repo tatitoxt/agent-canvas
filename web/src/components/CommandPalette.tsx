@@ -107,8 +107,7 @@ export function CommandPalette({
         cli: "bash",
         hint: "bash on the canvas",
         run: () => {
-          s.setPendingTermPos({ x: 240 + Math.random() * 560, y: 120 + Math.random() * 240 });
-          s.spawn("terminal", "bash");
+          s.spawnTerminalAt({ x: 240 + Math.random() * 560, y: 120 + Math.random() * 240 });
         },
       },
       { id: "font-up", group: "view", label: "bigger terminal text", run: () => s.bumpFont(1) },

@@ -59,8 +59,7 @@ export function PaneMenu({ x, y, onClose }: { x: number; y: number; onClose: () 
         onClick={() => {
           const p = screenToFlowPosition({ x, y });
           const b = useBoard.getState();
-          b.setPendingTermPos(clampToView(p, 560, 320));
-          b.spawn("terminal", "bash");
+          b.spawnTerminalAt(clampToView(p, 560, 320));
           onClose();
         }}
         style={{
