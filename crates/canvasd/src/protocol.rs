@@ -704,6 +704,8 @@ pub enum ServerMsg {
     },
     /// Vault file contents (VaultRead answer).
     VaultFile {
+        #[serde(default)]
+        dir: Option<String>,
         path: String,
         text: String,
     },
@@ -725,11 +727,15 @@ pub enum ServerMsg {
     /// Vault file contents for an embed (VaultPeek answer) — cached client-side,
     /// never replaces the open note.
     VaultPeeked {
+        #[serde(default)]
+        dir: Option<String>,
         path: String,
         text: String,
     },
     /// Binary vault asset (VaultAsset answer): base64 body + mime.
     VaultAssetData {
+        #[serde(default)]
+        dir: Option<String>,
         path: String,
         mime: String,
         data: String,

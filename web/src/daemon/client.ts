@@ -112,9 +112,9 @@ export type ServerMsg =
   | { type: "vault_listing"; dir: string; entries: string[] }
   | { type: "repo_listing"; dir: string; entries: string[] }
   | { type: "repo_file"; dir: string; path: string; text: string }
-  | { type: "vault_file"; path: string; text: string }
-  | { type: "vault_peeked"; path: string; text: string }
-  | { type: "vault_asset_data"; path: string; mime: string; data: string }
+  | { type: "vault_file"; dir?: string | null; path: string; text: string }
+  | { type: "vault_peeked"; dir?: string | null; path: string; text: string }
+  | { type: "vault_asset_data"; dir?: string | null; path: string; mime: string; data: string }
   | { type: "vault_asset_saved"; request_id: string | null; path: string }
   | { type: "vault_asset_failed"; request_id: string | null; message: string }
   | { type: "vault_hits"; dir: string; query: string; hits: { path: string; line: number; text: string }[] }

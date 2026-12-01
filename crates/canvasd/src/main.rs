@@ -2423,6 +2423,7 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                 if let Ok(file) = vault_sandbox_resolve(state, &dir, &new_path) {
                     if let Ok(text) = std::fs::read_to_string(file) {
                         send_control(ServerMsg::VaultFile {
+                            dir: Some(dir.clone()),
                             path: new_path.clone(),
                             text,
                         });
@@ -2541,7 +2542,11 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
         ClientMsg::VaultRead { dir, path } => match vault_sandbox_resolve(state, &dir, &path) {
             Ok(file) if path.ends_with(".md") && file.is_file() => {
                 match std::fs::read_to_string(&file) {
-                    Ok(text) => send_control(ServerMsg::VaultFile { path, text }),
+                    Ok(text) => send_control(ServerMsg::VaultFile {
+                        dir: Some(dir.clone()),
+                        path,
+                        text,
+                    }),
                     _ => send_control(ServerMsg::Error {
                         agent_id: None,
                         message: format!("vault read failed: {path}"),
@@ -2560,7 +2565,11 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
         ClientMsg::VaultPeek { dir, path } => match vault_sandbox_resolve(state, &dir, &path) {
             Ok(file) if path.ends_with(".md") && file.is_file() => {
                 match std::fs::read_to_string(&file) {
-                    Ok(text) => send_control(ServerMsg::VaultPeeked { path, text }),
+                    Ok(text) => send_control(ServerMsg::VaultPeeked {
+                        dir: Some(dir.clone()),
+                        path,
+                        text,
+                    }),
                     _ => send_control(ServerMsg::Error {
                         agent_id: None,
                         message: format!("vault peek failed: {path}"),
@@ -2593,6 +2602,7 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                     Ok(bytes) if bytes.len() <= 8 * 1024 * 1024 => {
                         let data = base64::engine::general_purpose::STANDARD.encode(bytes);
                         send_control(ServerMsg::VaultAssetData {
+                            dir: Some(dir.clone()),
                             path,
                             mime: mime.to_string(),
                             data,
@@ -2641,7 +2651,11 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                     std::fs::read_to_string(&file).map_err(|e| e.to_string())
                 })();
                 match result {
-                    Ok(text) => send_control(ServerMsg::VaultFile { path, text }),
+                    Ok(text) => send_control(ServerMsg::VaultFile {
+                        dir: Some(dir.clone()),
+                        path,
+                        text,
+                    }),
                     Err(e) => send_control(ServerMsg::Error {
                         agent_id: None,
                         message: format!("vault append failed: {e}"),
@@ -2672,6 +2686,7 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
             match result {
                 Ok(()) => {
                     send_control(ServerMsg::VaultFile {
+                        dir: Some(dir.clone()),
                         path: path.clone(),
                         text,
                     });

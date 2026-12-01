@@ -1987,15 +1987,18 @@ export const useBoard = create<BoardState>((set, get) => ({
             set({ vaultKnown: msg.vaults });
             break;
           case "vault_file":
+            if (msg.dir && msg.dir !== get().vaultDir) break;
             set((s) => ({
               ...(s.vaultFileRequestPath === msg.path ? { vaultFile: { path: msg.path, text: msg.text } } : {}),
               mdContents: { ...s.mdContents, [msg.path]: msg.text },
             }));
             break;
           case "vault_peeked":
+            if (msg.dir && msg.dir !== get().vaultDir) break;
             set({ mdContents: { ...get().mdContents, [msg.path]: msg.text } });
             break;
           case "vault_asset_data":
+            if (msg.dir && msg.dir !== get().vaultDir) break;
             set({ vaultAssets: { ...get().vaultAssets, [msg.path]: `data:${msg.mime};base64,${msg.data}` } });
             break;
           case "git_pushed": {
@@ -2304,7 +2307,7 @@ export const useBoard = create<BoardState>((set, get) => ({
   dismissNotice: (id) => set((s) => ({ notices: s.notices.filter((n) => n.id !== id) })),
   vaultList: (dir) => {
     set(dir !== get().vaultDir
-      ? { vaultDir: dir, vaultFile: null, vaultFileRequestPath: null }
+      ? { vaultDir: dir, vaultFile: null, vaultFileRequestPath: null, mdContents: {}, vaultAssets: {} }
       : { vaultDir: dir });
     try { localStorage.setItem("cv-vault-dir", dir); } catch { /* noop */ }
     client?.vaultList(dir);
