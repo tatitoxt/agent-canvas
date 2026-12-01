@@ -2303,17 +2303,27 @@ fn loop_targets(state: &CanvasState, board_id: &str, target: &str) -> Vec<String
 
 /// Fire a loop: write its instruction to every resolved target — gated
 /// exactly like the automation prompt (supervised + sensitive → held).
-fn fire_loop(state: &CanvasState, row: &canvasd::store::LoopRow, manual: bool) {
-    let (loop_id, board_id, target, instruction, _, _, _, _, _, _, _) = row;
-    let ids = loop_targets(state, board_id, target);
+fn fire_loop(state: &CanvasState, row: &canvasd::store::LoopRow, manual: bool) -> Vec<String> {
+    let (loop_id, board_id, target, instruction, trigger, _, _, _, _, _, _, _) = row;
+    let idle = trigger == "idle" && !manual;
+    let ids = loop_targets(state, board_id, target)
+        .into_iter()
+        .filter(|id| !state.pending_inputs.lock().unwrap().contains_key(id))
+        .filter(|id| !idle || (state.agents.status(id) == Some("idle")
+            && state.agents.silent_for(id).unwrap_or(0) >= 30))
+        .collect::<Vec<_>>();
+    if ids.is_empty() { return Vec::new(); }
     let claimed = if manual {
         state.store.loop_claim_manual_run(loop_id)
+    } else if idle {
+        state.store.loop_idle_fired(loop_id, 30)
     } else {
         state.store.loop_fired(loop_id)
     };
-    if ids.is_empty() || !claimed.unwrap_or(false) {
-        return;
+    if !claimed.unwrap_or(false) {
+        return Vec::new();
     }
+    let mut dispatched = Vec::new();
     for id in ids {
         let bytes = format!("{instruction}\n");
         // Same supervised-input gate as operator input and automation prompts.
@@ -2324,8 +2334,11 @@ fn fire_loop(state: &CanvasState, row: &canvasd::store::LoopRow, manual: bool) {
                 message: "loop prompt dispatch failed; the firing still consumed one attempt"
                     .into(),
             });
+        } else {
+            dispatched.push(id);
         }
     }
+    dispatched
 }
 
 #[tauri::command]
@@ -3816,6 +3829,10 @@ fn main() {
                 // Edge detection for 'match' loops — fire once per
                 // appearance of the pattern, not every tick.
                 let mut match_seen: HashMap<String, bool> = HashMap::new();
+                // Avoid replaying the same idle prompt until PTY output
+                // resumes, even if the CLI remains silent after injection.
+                let mut idle_loop_fired: std::collections::HashSet<String> =
+                    std::collections::HashSet::new();
                 let mut tick = tokio::time::interval(std::time::Duration::from_secs(1));
                 let mut tick_n: u32 = 0;
                 loop {
@@ -3988,6 +4005,9 @@ fn main() {
                         if last.get(&id) != Some(&status) {
                             let prev = last.get(&id).copied();
                             last.insert(id.clone(), status);
+                            if status == "working" {
+                                idle_loop_fired.retain(|key| !key.ends_with(&format!(":{id}")));
+                            }
                             // 'idle' loops: working→quiet transition gets
                             // the next instruction.
                             if prev == Some("working") && status == "idle" {
@@ -4023,6 +4043,27 @@ fn main() {
                                     source: StatusSource::for_status(status),
                                 },
                             );
+                        }
+                    }
+                    // Idle status is a two-second heuristic; keep checking
+                    // until the loop's 30-second quiet window has elapsed.
+                    if let Ok(rows) = state.store.loops_enabled() {
+                        let idle_agents = state.agents.statuses().into_iter()
+                            .filter(|(_, status)| *status == "idle")
+                            .map(|(id, _)| id)
+                            .collect::<Vec<_>>();
+                        for id in idle_agents {
+                            for row in rows.iter().filter(|r| r.4 == "idle" && (r.2 == id || r.2 == "*")) {
+                                let key = format!("{}:{id}", row.0);
+                                if idle_loop_fired.contains(&key) { continue; }
+                                if row.2 == "*" && !loop_targets(&state, &row.1, "*").contains(&id) { continue; }
+                                let dispatched = fire_loop(&state, row, false);
+                                if !dispatched.is_empty() {
+                                    for target_id in dispatched {
+                                        idle_loop_fired.insert(format!("{}:{target_id}", row.0));
+                                    }
+                                }
+                            }
                         }
                     }
                 }

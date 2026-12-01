@@ -284,6 +284,7 @@ pub fn loop_to_snapshot(
         run_count,
         enabled,
         last_fired_at,
+        _idle_quiet_secs,
     ): store::LoopRow,
 ) -> protocol::SnapshotLoop {
     protocol::SnapshotLoop {

@@ -295,11 +295,13 @@ fn gated_write(state: &Arc<AppState>, agent_id: &str, bytes: &[u8]) -> bool {
                 }));
                 return true;
             }
-            state
-                .pending_inputs
-                .lock()
-                .unwrap()
-                .insert(agent_id.to_string(), bytes.to_vec());
+            {
+                let mut pending = state.pending_inputs.lock().unwrap();
+                if pending.contains_key(agent_id) {
+                    return false;
+                }
+                pending.insert(agent_id.to_string(), bytes.to_vec());
+            }
             let _ = state.events.send(Event::Control(ServerMsg::NeedsApproval {
                 agent_id: agent_id.to_string(),
                 line,
@@ -3268,20 +3270,37 @@ fn loop_targets(state: &Arc<AppState>, board_id: &str, target: &str) -> Vec<Stri
 
 /// Fire a loop: write its instruction (gated, so a supervised console
 /// still gets its approval gate) to every resolved target.
-fn fire_loop(state: &Arc<AppState>, row: &store::LoopRow, manual: bool) {
-    let (loop_id, board_id, target, instruction, _, _, _, _, _, _, _) = row;
-    let ids = loop_targets(state, board_id, target);
+fn fire_loop(state: &Arc<AppState>, row: &store::LoopRow, manual: bool) -> Vec<String> {
+    let (loop_id, board_id, target, instruction, trigger, _, _, _, _, _, _, _) = row;
+    let idle = trigger == "idle" && !manual;
+    let ids = loop_targets(state, board_id, target)
+        .into_iter()
+        .filter(|id| !state.pending_inputs.lock().unwrap().contains_key(id))
+        .filter(|id| {
+            !idle
+                || (state.agents.status(id) == Some("idle")
+                    && state.agents.silent_for(id).unwrap_or(0) >= 30)
+        })
+        .collect::<Vec<_>>();
+    if ids.is_empty() {
+        return Vec::new();
+    }
     let claimed = if manual {
         state.store.loop_claim_manual_run(loop_id)
+    } else if idle {
+        state.store.loop_idle_fired(loop_id, 30)
     } else {
         state.store.loop_fired(loop_id)
     };
-    if ids.is_empty() || !claimed.unwrap_or(false) {
-        return;
+    if !claimed.unwrap_or(false) {
+        return Vec::new();
     }
     let bytes = format!("{instruction}\n");
+    let mut dispatched = Vec::new();
     for id in &ids {
-        if !gated_write(state, id, bytes.as_bytes()) {
+        if gated_write(state, id, bytes.as_bytes()) {
+            dispatched.push(id.clone());
+        } else {
             let _ = state.events.send(Event::Control(ServerMsg::Error {
                 agent_id: Some(id.clone()),
                 message: "loop prompt dispatch failed; the firing still consumed one attempt"
@@ -3289,6 +3308,7 @@ fn fire_loop(state: &Arc<AppState>, row: &store::LoopRow, manual: bool) {
             }));
         }
     }
+    dispatched
 }
 
 /// Shared by the manual RunAutomation arm and the schedule ticker:
@@ -3659,6 +3679,10 @@ async fn main() -> Result<()> {
             // sticky pattern fires once, not every tick.
             let mut match_seen: std::collections::HashMap<String, bool> =
                 std::collections::HashMap::new();
+            // Do not repeat an idle prompt merely because no PTY output
+            // arrived; reset this latch only after the agent works again.
+            let mut idle_loop_fired: std::collections::HashSet<String> =
+                std::collections::HashSet::new();
             let mut last_line: std::collections::HashMap<String, String> =
                 std::collections::HashMap::new();
             let mut last_diff: std::collections::HashMap<String, (Vec<String>, String)> =
@@ -3812,6 +3836,9 @@ async fn main() -> Result<()> {
                     if last.get(&id) != Some(&status) {
                         let prev = last.get(&id).copied();
                         last.insert(id.clone(), status);
+                        if status == "working" {
+                            idle_loop_fired.retain(|key| !key.ends_with(&format!(":{id}")));
+                        }
                         // 'idle' loops: an agent that was working and just
                         // went quiet gets its next instruction — Symvibe's
                         // "keep them moving" autopilot.
@@ -3851,6 +3878,39 @@ async fn main() -> Result<()> {
                             status: s,
                             source: canvasd::protocol::StatusSource::for_status(status),
                         }));
+                    }
+                }
+                // Recheck idle loops each tick: the status flips to `idle`
+                // after two seconds, while dispatch itself requires the full
+                // persisted quiet window (30 seconds by default).
+                if let Ok(rows) = store.loops_enabled() {
+                    let idle_agents = agents
+                        .statuses()
+                        .into_iter()
+                        .filter(|(_, status)| *status == "idle")
+                        .map(|(id, _)| id)
+                        .collect::<Vec<_>>();
+                    for id in idle_agents {
+                        for row in rows
+                            .iter()
+                            .filter(|r| r.4 == "idle" && (r.2 == id || r.2 == "*"))
+                        {
+                            let key = format!("{}:{id}", row.0);
+                            if idle_loop_fired.contains(&key) {
+                                continue;
+                            }
+                            if row.2 == "*"
+                                && !loop_targets(&sched_state, &row.1, "*").contains(&id)
+                            {
+                                continue;
+                            }
+                            let dispatched = fire_loop(&sched_state, row, false);
+                            if !dispatched.is_empty() {
+                                for target_id in dispatched {
+                                    idle_loop_fired.insert(format!("{}:{target_id}", row.0));
+                                }
+                            }
+                        }
                     }
                 }
             }

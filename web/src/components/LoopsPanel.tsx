@@ -177,7 +177,7 @@ export function LoopsPanel() {
             </select>
             {trigger === "idle" && (
               <div role="note" style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)", lineHeight: 1.45, padding: "0 2px 8px" }}>
-                Idle is inferred from terminal silence and may trigger while the CLI is still thinking.
+                Idle is inferred from terminal output. This loop waits for 30 seconds of silence and will not overwrite a pending approval.
               </div>
             )}
             {trigger === "interval" && (

@@ -799,6 +799,15 @@ impl AgentManager {
             .map(|a| a.last_output_at.lock().unwrap().elapsed().as_secs())
     }
 
+    /// Current heuristic status for one live agent.
+    pub fn status(&self, id: &str) -> Option<&'static str> {
+        self.agents
+            .lock()
+            .unwrap()
+            .get(id)
+            .map(Agent::derived_status)
+    }
+
     pub fn set_hang_notified(&self, id: &str, notified: bool) {
         if let Some(m) = self.automation_meta.lock().unwrap().get_mut(id) {
             m.hang_notified = notified;

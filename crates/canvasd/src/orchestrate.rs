@@ -244,10 +244,13 @@ impl Orchestrator {
                     });
                     return Ok(InputDisposition::Denied);
                 }
-                self.pending_inputs
-                    .lock()
-                    .unwrap()
-                    .insert(agent_id.to_string(), bytes.to_vec());
+                {
+                    let mut pending = self.pending_inputs.lock().unwrap();
+                    if pending.contains_key(agent_id) {
+                        return Err("an approval is already pending for this agent".to_string());
+                    }
+                    pending.insert(agent_id.to_string(), bytes.to_vec());
+                }
                 self.emit_control(ServerMsg::NeedsApproval {
                     agent_id: agent_id.to_string(),
                     line,
