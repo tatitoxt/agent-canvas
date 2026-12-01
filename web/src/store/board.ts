@@ -4091,14 +4091,16 @@ export const useBoard = create<BoardState>((set, get) => ({
           const payload = new TextEncoder().encode(msg + "\r");
           const snaps = new Map<string, { before: Uint8Array | undefined; beforeEnd: number }>();
           for (const a of live) {
-            activeReplyWatches.get(a.id)?.();
             const before = get().ptyBuffers[a.id];
             const beforeEnd = Math.max(
               ptyBufferWindow(before)?.end ?? 0,
               ptyBufferCursor(a.id) ?? 0,
               a.output_bytes ?? 0,
             );
-            if (get().sendInput(a.id, payload)) snaps.set(a.id, { before, beforeEnd });
+            if (get().sendInput(a.id, payload)) {
+              activeReplyWatches.get(a.id)?.();
+              snaps.set(a.id, { before, beforeEnd });
+            }
           }
           const sent = live.filter((a) => snaps.has(a.id));
           if (!sent.length) {
@@ -4143,7 +4145,6 @@ export const useBoard = create<BoardState>((set, get) => ({
         else {
           const id = target.id;
           const name = label || target.name;
-          activeReplyWatches.get(id)?.();
           const before = get().ptyBuffers[id];
           const beforeEnd = Math.max(
             ptyBufferWindow(before)?.end ?? 0,
@@ -4154,6 +4155,7 @@ export const useBoard = create<BoardState>((set, get) => ({
             reply("terminal connection is offline; message not sent");
             return;
           }
+          activeReplyWatches.get(id)?.();
           reply(`input enqueued for ${name}; collecting reply: ${msg.slice(0, 60)}`);
           watchReply(get, reply, id, name, before, msg, beforeEnd);
         }
