@@ -468,13 +468,20 @@ const THREAD_KEY = "cv-thread-log";
 const MAX_THREAD_LINES = 60;
 const MAX_THREAD_LINE_CHARS = 24_000;
 const MAX_THREAD_STORAGE_CHARS = 400_000;
+const THREAD_HISTORY_TRUNCATED_NOTICE = "Older Dex messages were omitted from saved history to fit local storage limits.";
 
 function threadLineForStorage(line: ThreadLine): ThreadLine {
   if (line.text.length <= MAX_THREAD_LINE_CHARS) return line;
   const half = Math.floor((MAX_THREAD_LINE_CHARS - 48) / 2);
+  let head = line.text.slice(0, half);
+  let tail = line.text.slice(-half);
+  const headEnd = head.charCodeAt(head.length - 1);
+  const tailStart = tail.charCodeAt(0);
+  if (headEnd >= 0xd800 && headEnd <= 0xdbff) head = head.slice(0, -1);
+  if (tailStart >= 0xdc00 && tailStart <= 0xdfff) tail = tail.slice(1);
   return {
     ...line,
-    text: `${line.text.slice(0, half)}\n… middle omitted from saved thread history …\n${line.text.slice(-half)}`,
+    text: `${head}\n… middle omitted from saved thread history …\n${tail}`,
   };
 }
 
@@ -503,10 +510,19 @@ function logLine(
 ): ThreadLine[] {
   const next = [...log.slice(-(MAX_THREAD_LINES - 1)), { role, text, agentId }];
   try {
-    const persisted = next.map(threadLineForStorage);
+    const hadTruncationNotice = next.some((line) => line.text === THREAD_HISTORY_TRUNCATED_NOTICE);
+    const persisted = next
+      .filter((line) => line.text !== THREAD_HISTORY_TRUNCATED_NOTICE)
+      .map(threadLineForStorage);
+    let dropped = 0;
     let serialized = JSON.stringify(persisted);
-    while (serialized.length > MAX_THREAD_STORAGE_CHARS && persisted.length > 1) {
+    while (serialized.length > MAX_THREAD_STORAGE_CHARS - 256 && persisted.length > 1) {
       persisted.shift();
+      dropped++;
+      serialized = JSON.stringify(persisted);
+    }
+    if (hadTruncationNotice || dropped > 0) {
+      persisted.unshift({ role: "thread", text: THREAD_HISTORY_TRUNCATED_NOTICE });
       serialized = JSON.stringify(persisted);
     }
     localStorage.setItem(THREAD_KEY, serialized);
