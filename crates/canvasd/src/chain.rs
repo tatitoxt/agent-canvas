@@ -25,21 +25,56 @@ pub fn command_cli(command: &str) -> &str {
 /// Session-descriptor args: flags binding a command to its provider's own
 /// conversation store (`claude --resume <id>`, `codex resume --last`,
 /// `opencode --continue`, `gemini --resume latest`).
+/// Value flags drop the flag and its value token; `-c` is Claude's
+/// --continue (bare) and Codex's --config (valued) — treating it as valued
+/// keeps `codex -c model=x` from leaking `model=x` as a stray positional.
 const SESSION_VALUE_FLAGS: &[&str] = &[
     "--resume",
     "--session",
     "--session-id",
     "--continue-session",
-];
-const SESSION_BARE_ARGS: &[&str] = &[
-    "--continue",
-    "--fork-session",
-    "--last",
     "-c",
-    "resume",
-    "continue",
-    "latest",
 ];
+/// Flag-form descriptors dropped wherever they appear (`--continue`,
+/// `codex resume --last`, `claude --fork-session`).
+const SESSION_BARE_ARGS: &[&str] = &["--continue", "--fork-session", "--last"];
+/// Positional subcommand descriptors, stripped only as the first arg token
+/// (`codex resume`, `opencode continue`). Anywhere later they could be a
+/// flag's value (`--model latest` keeps `latest`), so they are left alone.
+const SESSION_SUBCOMMANDS: &[&str] = &["resume", "continue"];
+
+/// Whitespace tokenizer that keeps quoted runs (`"a b"`, `'a b'`) as single
+/// tokens, quotes included — a naive `split_whitespace` would both corrupt
+/// quoted args and strip descriptor-looking words out of literal text.
+fn split_args(rest: &str) -> Vec<&str> {
+    let bytes = rest.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i == bytes.len() {
+            break;
+        }
+        let start = i;
+        let mut quote = 0u8;
+        while i < bytes.len() && (quote != 0 || !bytes[i].is_ascii_whitespace()) {
+            if quote == 0 && (bytes[i] == b'"' || bytes[i] == b'\'') {
+                quote = bytes[i];
+            } else if quote != 0 && bytes[i] == quote {
+                quote = 0;
+            }
+            i += 1;
+        }
+        out.push(&rest[start..i]);
+    }
+    out
+}
+
+fn is_plain_token(tok: &str) -> bool {
+    !tok.starts_with('-') && !tok.starts_with('"') && !tok.starts_with('\'')
+}
 
 /// Swap the leading CLI token of a command for a chain fallback. Portable
 /// arguments are kept; session-descriptor args are dropped — carried over
@@ -50,27 +85,44 @@ pub fn substitute_cli(command: &str, cli: &str) -> String {
     let rest = command
         .trim_start_matches(command_cli(command))
         .trim_start();
+    let tokens = split_args(rest);
     let mut kept: Vec<&str> = Vec::new();
-    let mut tokens = rest.split_whitespace().peekable();
-    while let Some(tok) = tokens.next() {
-        if SESSION_VALUE_FLAGS.contains(&tok) {
-            // Drop the flag and, when present, its value token (a following
-            // flag is left for the next pass).
-            if tokens.peek().is_some_and(|next| !next.starts_with('-')) {
-                tokens.next();
+    let mut i = 0;
+    while i < tokens.len() {
+        let tok = tokens[i];
+        // Quoted tokens are opaque literal args, never descriptors.
+        if tok.starts_with('"') || tok.starts_with('\'') {
+            kept.push(tok);
+            i += 1;
+            continue;
+        }
+        // `--flag=value` and bare `--flag` resolve to the same flag name.
+        let flag = tok.split_once('=').map(|(f, _)| f).unwrap_or(tok);
+        if SESSION_VALUE_FLAGS.contains(&flag) {
+            // Drop the flag and, when present, its plain value token (a
+            // following flag or quoted arg is left for the next pass).
+            if tokens.get(i + 1).is_some_and(|next| is_plain_token(next)) {
+                i += 1;
             }
+            i += 1;
             continue;
         }
-        if tok
-            .split_once('=')
-            .is_some_and(|(flag, _)| SESSION_VALUE_FLAGS.contains(&flag))
-        {
+        if SESSION_BARE_ARGS.contains(&flag) {
+            i += 1;
             continue;
         }
-        if SESSION_BARE_ARGS.contains(&tok) {
+        // Leading subcommand descriptors (`codex resume`, `opencode
+        // continue`) drop the word and a following plain session id, so
+        // `codex resume <id>` cannot leak a foreign id to the replacement.
+        if kept.is_empty() && SESSION_SUBCOMMANDS.contains(&tok) {
+            if tokens.get(i + 1).is_some_and(|next| is_plain_token(next)) {
+                i += 1;
+            }
+            i += 1;
             continue;
         }
         kept.push(tok);
+        i += 1;
     }
     if kept.is_empty() {
         cli.to_string()
@@ -148,6 +200,7 @@ mod tests {
         assert_eq!(substitute_cli("claude -c", "codex"), "codex");
         assert_eq!(substitute_cli("claude --fork-session", "codex"), "codex");
         assert_eq!(substitute_cli("codex resume --last", "claude"), "claude");
+        assert_eq!(substitute_cli("codex resume abc-123", "claude"), "claude");
         assert_eq!(substitute_cli("gemini --resume latest", "claude"), "claude");
         assert_eq!(
             substitute_cli("opencode --mini --continue", "codex"),
@@ -163,6 +216,25 @@ mod tests {
             substitute_cli("claude --model opus --resume", "codex"),
             "codex --model opus"
         );
+        // Descriptor words are only stripped as a leading subcommand — as a
+        // later token they may be another flag's value and are kept.
+        assert_eq!(
+            substitute_cli("claude --model latest", "codex"),
+            "codex --model latest"
+        );
+        assert_eq!(
+            substitute_cli("claude --tag continue", "codex"),
+            "codex --tag continue"
+        );
+        // Quoted args are opaque: descriptor-looking words inside them stay.
+        assert_eq!(
+            substitute_cli("claude -p \"please resume the work\"", "codex"),
+            "codex -p \"please resume the work\""
+        );
+        // Codex `-c k=v` (config) drops with its value, not just the flag.
+        assert_eq!(substitute_cli("codex -c model=x", "claude"), "claude");
+        // `=`-joined bare descriptors drop too.
+        assert_eq!(substitute_cli("claude --continue=x", "codex"), "codex");
     }
 
     #[test]
