@@ -834,20 +834,24 @@ export function VaultPanel() {
     // [[note#heading]] — Obsidian opens the note and scrolls to the heading.
     const [base, ...rest] = name.split("#");
     const anchor = rest.join("#").trim().toLowerCase();
-    const hit = resolveNotePath(vaultEntries, base.trim());
+    const targetName = base.trim();
+    const hit = resolveNotePath(vaultEntries, targetName);
     if (hit) {
       if (anchor) setPendingAnchor(anchor);
       vaultOpen(hit);
       return;
     }
-    const raw = base.trim().replace(/\\/g, "/");
+    // The markdown renderer passes the target before `|alias`; only a missing
+    // note target is eligible for creation.
+    if (!vaultDir || !targetName || targetName.startsWith("#")) return;
+    const raw = targetName.replace(/\\/g, "/");
     const safe = raw.replace(/\.md$/i, "");
-    if (!safe || safe.startsWith("/") || safe.split("/").some((part) => !part || part === "." || part === "..") || /[<>:"|?*#]/.test(safe)) return;
+    if (!safe || safe.startsWith("/") || safe.split("/").some((part) => !part || part === "." || part === "..") || /[<>:"|?*#%]/.test(safe)) return;
     const path = `${safe}.md`;
     if (creatingNotes.current.has(path)) return;
     creatingNotes.current.add(path);
     try {
-      const created = await vaultCreate(path, "");
+      const created = await vaultCreate(path, `# ${safe.split("/").at(-1)}\n`);
       if (!created) return;
       if (anchor) setPendingAnchor(anchor);
       vaultList(vaultDir);
