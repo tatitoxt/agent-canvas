@@ -229,7 +229,18 @@ describe("offline PTY resize survives client replacement", () => {
     socket.control({ type: "vault_file", path: "notes/next.md", text: "next" });
     expect(useBoard.getState().vaultFile).toEqual({ path: "notes/next.md", text: "next" });
 
-    useBoard.getState().vaultRename("notes/next.md", "notes/renamed.md");
+    socket.control({ ...snapshotMsg([]), features: ["vault_mutation_ack"] });
+    const renamed = useBoard.getState().vaultRename("notes/next.md", "notes/renamed.md");
+    await flush();
+    const renameRequest = [...socket.sent].reverse()
+      .map((raw) => JSON.parse(String(raw)) as { cmd?: string; request_id?: string })
+      .find((m) => m.cmd === "vault_rename");
+    if (!renameRequest?.request_id) throw new Error("rename request was not sent");
+    socket.control({
+      type: "vault_mutation_result", request_id: renameRequest.request_id, operation: "rename",
+      success: true, path: "notes/next.md", new_path: "notes/renamed.md",
+    });
+    await renamed;
     socket.control({ type: "vault_file", path: "notes/renamed.md", text: "next" });
     expect(useBoard.getState().vaultFile).toEqual({ path: "notes/renamed.md", text: "next" });
 

@@ -177,12 +177,16 @@ pub enum ClientMsg {
     VaultDelete {
         dir: String,
         path: String,
+        #[serde(default)]
+        request_id: Option<String>,
     },
     /// Rename/move a markdown file inside the vault (root-scoped, .md only).
     VaultRename {
         dir: String,
         path: String,
         new_path: String,
+        #[serde(default)]
+        request_id: Option<String>,
     },
     /// Build the whole-vault link graph (all notes + resolved links).
     VaultGraph {
@@ -709,6 +713,15 @@ pub enum ServerMsg {
         success: bool,
         error: Option<String>,
     },
+    /// Correlated completion for a vault delete or rename operation.
+    VaultMutationResult {
+        request_id: String,
+        operation: String,
+        success: bool,
+        error: Option<String>,
+        path: String,
+        new_path: Option<String>,
+    },
     /// Vault file contents for an embed (VaultPeek answer) — cached client-side,
     /// never replaces the open note.
     VaultPeeked {
@@ -1056,6 +1069,29 @@ mod vault_write_protocol_tests {
                 request_id: Some(request_id),
                 ..
             } if base == "original" && request_id == "write-1"
+        ));
+    }
+
+    #[test]
+    fn vault_mutations_accept_legacy_and_correlated_requests() {
+        let legacy: ClientMsg =
+            serde_json::from_str(r#"{"cmd":"vault_delete","dir":"/vault","path":"note.md"}"#)
+                .unwrap();
+        assert!(matches!(
+            legacy,
+            ClientMsg::VaultDelete {
+                request_id: None,
+                ..
+            }
+        ));
+
+        let correlated: ClientMsg = serde_json::from_str(
+            r#"{"cmd":"vault_rename","dir":"/vault","path":"old.md","new_path":"new.md","request_id":"rename-1"}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            correlated,
+            ClientMsg::VaultRename { request_id: Some(id), .. } if id == "rename-1"
         ));
     }
 }

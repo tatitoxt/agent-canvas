@@ -248,6 +248,56 @@ describe("CanvasClient vault markdown write acknowledgements", () => {
   });
 });
 
+describe("CanvasClient vault rename/delete acknowledgements", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  function createClient() {
+    const client = new CanvasClient("test-token", { onControl: () => {}, onPty: () => {} });
+    const socket = MockWebSocket.instance;
+    socket.readyState = MockWebSocket.OPEN;
+    return { client, socket };
+  }
+
+  it("waits for a correlated delete result", async () => {
+    vi.stubGlobal("WebSocket", MockWebSocket);
+    const { client, socket } = createClient();
+    socket.onmessage?.({ data: JSON.stringify({ type: "snapshot", features: ["vault_mutation_ack"] }) } as MessageEvent);
+
+    const deleted = client.vaultDelete("/vault", "note.md");
+    await Promise.resolve();
+    const request = JSON.parse(socket.send.mock.calls[0][0] as string) as { request_id: string };
+    expect(request).toMatchObject({ cmd: "vault_delete", dir: "/vault", path: "note.md" });
+    socket.onmessage?.({ data: JSON.stringify({
+      type: "vault_mutation_result", request_id: request.request_id, operation: "delete", success: true, path: "note.md",
+    }) } as MessageEvent);
+    await expect(deleted).resolves.toBeUndefined();
+  });
+
+  it("rejects rename when the daemon refuses it and requires capability before sending", async () => {
+    vi.stubGlobal("WebSocket", MockWebSocket);
+    const { client, socket } = createClient();
+    socket.onmessage?.({ data: JSON.stringify({ type: "snapshot", features: ["vault_mutation_ack"] }) } as MessageEvent);
+
+    const renamed = client.vaultRename("/vault", "old.md", "new.md");
+    await Promise.resolve();
+    const request = JSON.parse(socket.send.mock.calls[0][0] as string) as { request_id: string };
+    socket.onmessage?.({ data: JSON.stringify({
+      type: "vault_mutation_result", request_id: request.request_id, operation: "rename", success: false,
+      path: "old.md", new_path: "new.md", error: "destination exists",
+    }) } as MessageEvent);
+    await expect(renamed).rejects.toThrow("destination exists");
+
+    const oldClient = new CanvasClient("test-token", { onControl: () => {}, onPty: () => {} });
+    socket.onmessage?.({ data: JSON.stringify({ type: "snapshot", features: [] }) } as MessageEvent);
+    const sentBefore = socket.send.mock.calls.length;
+    await expect(oldClient.vaultDelete("/vault", "other.md")).rejects.toThrow("cannot confirm");
+    expect(socket.send).toHaveBeenCalledTimes(sentBefore);
+  });
+});
+
 describe("CanvasClient project memory acknowledgements", () => {
   afterEach(() => {
     vi.unstubAllGlobals();

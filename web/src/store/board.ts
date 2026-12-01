@@ -992,8 +992,8 @@ type BoardState = {
   vaultWrite: (path: string, text: string, baseText?: string, createOnly?: boolean) => Promise<boolean>;
   vaultCreateAndOpen: (path: string, text: string) => Promise<boolean>;
   vaultWriteAsset: (path: string, data: string, dir?: string) => Promise<{ path: string; confirmed: boolean }>;
-  vaultDelete: (path: string) => void;
-  vaultRename: (path: string, newPath: string) => void;
+  vaultDelete: (path: string) => Promise<boolean>;
+  vaultRename: (path: string, newPath: string) => Promise<boolean>;
   vaultGraphReq: () => void;
   vaultGraph: { nodes: string[]; edges: [string, string][] } | null;
   vaultDiscover: () => void;
@@ -2372,10 +2372,32 @@ export const useBoard = create<BoardState>((set, get) => ({
     if (!client) throw new Error("Canvas daemon is not connected; attachment was not sent.");
     return client.vaultWriteAsset(d, path, data);
   },
-  vaultDelete: (path) => client?.vaultDelete(get().vaultDir, path),
-  vaultRename: (path, newPath) => {
-    set({ vaultFileRequestPath: newPath });
-    client?.vaultRename(get().vaultDir, path, newPath);
+  vaultDelete: async (path) => {
+    if (!client || !get().vaultDir) {
+      get().notify("Vault is not connected; delete was not sent.");
+      return false;
+    }
+    try {
+      await client.vaultDelete(get().vaultDir, path);
+      return true;
+    } catch (error) {
+      get().notify(`Vault delete failed: ${error instanceof Error ? error.message : String(error)}`);
+      return false;
+    }
+  },
+  vaultRename: async (path, newPath) => {
+    if (!client || !get().vaultDir) {
+      get().notify("Vault is not connected; rename was not sent.");
+      return false;
+    }
+    try {
+      await client.vaultRename(get().vaultDir, path, newPath);
+      get().vaultRead(newPath);
+      return true;
+    } catch (error) {
+      get().notify(`Vault rename failed: ${error instanceof Error ? error.message : String(error)}`);
+      return false;
+    }
   },
   vaultGraphReq: () => client?.vaultGraph(get().vaultDir),
   vaultGraph: null,

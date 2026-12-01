@@ -9,6 +9,21 @@ import { TauriCanvasClient } from "./tauriClient";
 describe("Tauri PTY startup replay", () => {
   beforeEach(() => vi.resetAllMocks());
 
+  it("resolves vault mutations only on invoke success and propagates failures", async () => {
+    tauriMocks.listen.mockImplementation(async () => () => {});
+    tauriMocks.invoke.mockImplementation((cmd: string) => {
+      if (cmd === "vault_delete") return Promise.resolve();
+      if (cmd === "vault_rename") return Promise.reject(new Error("destination exists"));
+      return Promise.resolve(null);
+    });
+    const client = new TauriCanvasClient({ onControl: () => {}, onPty: () => {} });
+
+    await expect(client.vaultDelete("/vault", "note.md")).resolves.toBeUndefined();
+    await expect(client.vaultRename("/vault", "old.md", "new.md")).rejects.toThrow("destination exists");
+    expect(tauriMocks.invoke).toHaveBeenCalledWith("vault_delete", { dir: "/vault", path: "note.md" });
+    expect(tauriMocks.invoke).toHaveBeenCalledWith("vault_rename", { dir: "/vault", path: "old.md", newPath: "new.md" });
+  });
+
   it("waits for listeners, applies the snapshot, then delivers queued PTY history", async () => {
     const eventHandlers: Record<string, (event: { payload: any }) => void> = {};
     tauriMocks.listen.mockImplementation(async (name: string, handler: (event: { payload: any }) => void) => {

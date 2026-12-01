@@ -358,11 +358,11 @@ export class TauriCanvasClient {
     return { path, confirmed: true };
   }
 
-  vaultDelete(dir: string, path: string) {
-    void invoke("vault_delete", { dir, path }).catch(console.error);
+  async vaultDelete(dir: string, path: string): Promise<void> {
+    await invoke("vault_delete", { dir, path });
   }
-  vaultRename(dir: string, path: string, newPath: string) {
-    void invoke("vault_rename", { dir, path, newPath }).catch(console.error);
+  async vaultRename(dir: string, path: string, newPath: string): Promise<void> {
+    await invoke("vault_rename", { dir, path, newPath });
   }
   vaultGraph(dir: string) {
     void invoke("vault_graph", { dir }).catch(console.error);

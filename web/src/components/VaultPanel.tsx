@@ -796,7 +796,7 @@ export function VaultPanel() {
   const onDeleteFile = async (p: string) => {
     if (armedDel === p) {
       if (vaultFile?.path === p && !await saveBeforeNoteChange()) return;
-      vaultDelete(p);
+      if (!await vaultDelete(p)) return;
       setArmedDel(null);
       if (vaultFile?.path === p) {
         closeVaultFile();
@@ -822,7 +822,10 @@ export function VaultPanel() {
         renameCommit.current = false;
         return;
       }
-      await vaultRename(vaultFile.path, `${name}.md`);
+      if (!await vaultRename(vaultFile.path, `${name}.md`)) {
+        renameCommit.current = false;
+        return;
+      }
       notify(`renamed → ${name}.md`);
     }
     setRenaming(false);
