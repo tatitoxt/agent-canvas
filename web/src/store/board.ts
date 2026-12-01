@@ -3236,12 +3236,12 @@ export const useBoard = create<BoardState>((set, get) => ({
     }
     if (/^pause(?:\s+all)?$/.test(low)) {
       get().pauseAll(get().activeBoard);
-      reply("pause requested for every agent on this board; check status for confirmation (unsupported on Windows)");
+      reply("pause request sent to live agents on this board; watch daemon notifications for the result (unsupported on Windows)");
       return;
     }
     if (/^resume(?:\s+all)?$/.test(low)) {
       get().resumeAll(get().activeBoard);
-      reply("resume requested for every agent on this board; check status for confirmation (unsupported on Windows)");
+      reply("resume request sent to live agents on this board; watch daemon notifications for the result (unsupported on Windows)");
       return;
     }
     const pm = low.match(/^(?:apply|use|load) preset\s+(.+)$/);
