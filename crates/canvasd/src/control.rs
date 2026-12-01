@@ -1139,26 +1139,29 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
                         message: "delegate parent does not match the authenticated agent".into(),
                     });
                 } else {
-                    orchestrator.emit_error(None, "delegate parent does not match the authenticated agent");
+                    orchestrator.emit_error(
+                        None,
+                        "delegate parent does not match the authenticated agent",
+                    );
                 }
             } else {
                 let rejected_name = name.clone();
                 let rejected_from = from.clone();
                 let rejected_request_id = request_id.clone();
                 let result = orchestrator.delegate(DelegateParams {
-                            from,
-                            name,
-                            command,
-                            task,
-                            cwd,
-                            workspace_id,
-                            permission,
-                            account_id,
-                            board_id,
-                            initial_input,
-                            request_id,
-                            allow_unpersisted_parent: matches!(identity, ControlIdentity::Operator),
-                        });
+                    from,
+                    name,
+                    command,
+                    task,
+                    cwd,
+                    workspace_id,
+                    permission,
+                    account_id,
+                    board_id,
+                    initial_input,
+                    request_id,
+                    allow_unpersisted_parent: matches!(identity, ControlIdentity::Operator),
+                });
                 if let Err(message) = result {
                     if let Some(request_id) = rejected_request_id {
                         orchestrator.emit_control(ServerMsg::DelegationRejected {

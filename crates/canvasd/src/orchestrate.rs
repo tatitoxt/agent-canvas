@@ -639,8 +639,8 @@ impl Orchestrator {
         }
         // The persisted command is the one that actually launched, which may
         // be a fallback substitute of the requested one.
-        let session_matches_provider = prepared_session.is_some()
-            && command_cli(&cmd_attempt) == command_cli(command);
+        let session_matches_provider =
+            prepared_session.is_some() && command_cli(&cmd_attempt) == command_cli(command);
         let command = if session_matches_provider {
             prepared_session
                 .as_ref()
@@ -678,7 +678,9 @@ impl Orchestrator {
             return Err(format!("failed to persist agent working directory: {e}"));
         }
         if session_matches_provider {
-            let prepared = prepared_session.as_ref().expect("matching prepared session exists");
+            let prepared = prepared_session
+                .as_ref()
+                .expect("matching prepared session exists");
             if let Err(e) = self.store.set_agent_session(&id, &prepared.descriptor) {
                 self.cleanup_unregistered_agent(&id);
                 return Err(format!(

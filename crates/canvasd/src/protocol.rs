@@ -1062,13 +1062,21 @@ mod vault_write_protocol_tests {
             r#"{"cmd":"delegate","from":"orch-1","name":"worker","command":"claude","task":"review","cwd":"."}"#,
         )
         .unwrap();
-        assert!(matches!(legacy, ClientMsg::Delegate { request_id: None, .. }));
+        assert!(matches!(
+            legacy,
+            ClientMsg::Delegate {
+                request_id: None,
+                ..
+            }
+        ));
 
         let correlated: ClientMsg = serde_json::from_str(
             r#"{"cmd":"delegate","from":"orch-1","name":"worker","command":"claude","task":"review","cwd":".","request_id":"delegate-1"}"#,
         )
         .unwrap();
-        assert!(matches!(correlated, ClientMsg::Delegate { request_id: Some(id), .. } if id == "delegate-1"));
+        assert!(
+            matches!(correlated, ClientMsg::Delegate { request_id: Some(id), .. } if id == "delegate-1")
+        );
 
         let rejected = serde_json::to_value(ServerMsg::DelegationRejected {
             request_id: "delegate-1".into(),
