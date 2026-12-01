@@ -3956,7 +3956,7 @@ export const useBoard = create<BoardState>((set, get) => ({
         // hidden by an old attention flag. Other live states may be inferred
         // from PTY silence, so mark that uncertainty in Dex's summary.
         const status = a.status === "exited"
-          ? "done"
+          ? "exited"
           : a.paused
             ? "paused"
             : get().attention[a.id]
