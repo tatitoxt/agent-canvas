@@ -3703,7 +3703,7 @@ export const useBoard = create<BoardState>((set, get) => ({
         "I speak: @Terminal N <msg> · @all <msg> · check Terminal N · " +
           "approve/deny Terminal N · spawn <cli> · kill Terminal N · kill all · " +
           "pause/resume · board/new board <name> · apply/save preset <n> · " +
-          "open <panel> · focus <name> · gather · hide chrome · " +
+          "open <panel> · focus <name> · gather · hide/show chrome · " +
           "obsidian <note> · pdf <topic> · share <artifact> · handoff <agent> · parallel N <cli> <task> · permission <agent> <level> · status · summary",
       );
       return;
@@ -3718,9 +3718,14 @@ export const useBoard = create<BoardState>((set, get) => ({
       reply("gathered the loose windows into a group");
       return;
     }
-    if (/^hide (?:chrome|panels|menus|ui)/.test(low)) {
-      get().toggleChrome();
+    if (/^hide (?:chrome|panels|menus|ui)$/.test(low)) {
+      set({ chromeHidden: true });
       reply("chrome hidden — the eye button brings it back");
+      return;
+    }
+    if (/^show (?:chrome|panels|menus|ui)$/.test(low)) {
+      set({ chromeHidden: false });
+      reply("chrome shown");
       return;
     }
     const st = low.match(/^(?:spawn|deploy)\s+([\w-]+)\s+(?:to|with task|task)\s+(.+)$/);
