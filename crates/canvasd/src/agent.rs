@@ -28,6 +28,16 @@ pub fn has_output_after_prompt_echo(baseline: &str, current: &str, prompt: &str)
                 || ('\u{2500}'..='\u{259f}').contains(&c))
         })
     }
+    fn normalize_terminal_text(text: &str) -> String {
+        let mut normalized = String::with_capacity(text.len());
+        for c in text.chars() {
+            if c.is_whitespace() || ('\u{2500}'..='\u{259f}').contains(&c) {
+                continue;
+            }
+            normalized.push(c);
+        }
+        normalized
+    }
     fn recent(text: &str) -> &str {
         let mut start = text.len().saturating_sub(4096);
         while !text.is_char_boundary(start) {
@@ -46,10 +56,23 @@ pub fn has_output_after_prompt_echo(baseline: &str, current: &str, prompt: &str)
                 && baseline[baseline.len() - n..] == current[..*n]
         })
         .unwrap_or(0);
-    let appended = &current[overlap..];
-    let echoed_prompt = prompt.trim_end_matches(['\r', '\n']);
-    let Some(echo_at) = appended.find(echoed_prompt) else {
-        return has_substantive_output(appended);
+    let appended = normalize_terminal_text(&current[overlap..]);
+    let echoed_prompt = normalize_terminal_text(prompt.trim_end_matches(['\r', '\n']));
+    if echoed_prompt.is_empty() {
+        return false;
+    }
+    let Some(echo_at) = appended.find(&echoed_prompt) else {
+        let max_prefix = appended.len().min(echoed_prompt.len());
+        for n in (1..=max_prefix).rev() {
+            if !appended.is_char_boundary(appended.len() - n)
+                || !echoed_prompt.is_char_boundary(n)
+                || !appended.ends_with(&echoed_prompt[..n])
+            {
+                continue;
+            }
+            return has_substantive_output(&appended[..appended.len() - n]);
+        }
+        return has_substantive_output(&appended);
     };
     let prefix = &appended[..echo_at];
     let remainder = &appended[echo_at + echoed_prompt.len()..];
