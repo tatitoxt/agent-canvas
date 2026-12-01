@@ -703,13 +703,14 @@ impl Orchestrator {
             Some(vec![command.clone()]),
             None,
         );
-        let (id, board, ready) = match resumed {
-            Ok(value) => value,
+        let resumed = match resumed {
+            Ok(resumed) => resumed,
             Err(error) => {
                 let _ = self.store.agent_resume_failed(agent_id);
                 return Err(error);
             }
         };
+        let (id, board, ready) = resumed;
         let worktree = self
             .agents
             .worktree(&id)
@@ -1134,6 +1135,36 @@ mod resume_tests {
         assert_eq!(store.agents_snapshot().unwrap()[0].0, resumed_id);
         assert_eq!(store.agents_snapshot().unwrap()[0].4, "idle");
         agents.kill(&resumed_id).unwrap();
+    }
+
+    #[tokio::test]
+    async fn failed_resume_restores_exited_status() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        let store = Arc::new(Store::open(&root).unwrap());
+        store
+            .agent_spawned(
+                "resume-failed-id",
+                "opencode",
+                "opencode",
+                ".canvas-worktrees/resume-failed-id",
+                None,
+                "auto",
+                None,
+                None,
+            )
+            .unwrap();
+        store.agent_status("resume-failed-id", "exited").unwrap();
+        let agents = Arc::new(AgentManager::new());
+        let orchestrator = Orchestrator::new(store.clone(), agents, root, tokio_task_spawner());
+
+        let error = orchestrator
+            .resume_existing_agent("resume-failed-id")
+            .unwrap_err();
+
+        assert!(!error.is_empty());
+        assert_eq!(store.agents_snapshot().unwrap()[0].4, "exited");
     }
 
     #[tokio::test]
