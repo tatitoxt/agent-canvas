@@ -11,7 +11,13 @@ import { planGatherLayout, type GatherRect } from "./gatherLayout";
 import { describeAgentCommands, resolveAgentCommand } from "../agentChoices";
 
 const DEX_HELP =
-  "Dex commands: @<agent> <message> · @all <message> · check/focus <agent> · approve/deny <agent> · spawn <cli> · parallel N <cli> <task> · kill <agent>/kill all · pause/resume [all|<agent>] · board/new board <name> · open <panel> · run <automation> · apply/save preset <name> · handoff <agent> · permission <agent> <level> · Obsidian <note> · PDF <topic> · share <artifact> · status · dossier/summary · fit view · gather · undo · hide/show chrome · bigger/smaller text · close panels · clear done · help";
+  [
+    "Agents: @<agent> <msg> · @all <msg> · check/focus <agent> · approve/deny <agent>",
+    "Run: spawn <cli> · parallel N <cli> <task> · kill <agent|all> · pause/resume [<agent|all>]",
+    "Boards: switch to/board <name> · new board <name> · apply/save preset <name> · status · dossier/summary",
+    "Canvas: open <panel> · fit view · gather · undo · hide/show chrome · bigger/smaller text · close panels · clear done",
+    "Tools: run <automation> · handoff <agent> [to <cli>] · permission <agent> <level> · Obsidian <note> · PDF <topic> · share <artifact>",
+  ].join("\n");
 
 function describeDexHelp() {
   return [
