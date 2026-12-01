@@ -35,9 +35,32 @@ pub fn write_text_if_unchanged(
     std::fs::write(path, text).map_err(|error| error.to_string())
 }
 
+/// Create a new vault note without replacing a file another editor may have
+/// created since the latest vault listing.
+pub fn create_text_if_absent(path: &Path, text: &str) -> Result<(), String> {
+    use std::io::Write;
+
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::AlreadyExists {
+                "file already exists; reload before creating".to_string()
+            } else {
+                error.to_string()
+            }
+        })?;
+    file.write_all(text.as_bytes())
+        .map_err(|error| error.to_string())
+}
+
 #[cfg(test)]
 mod checked_write_tests {
-    use super::write_text_if_unchanged;
+    use super::{create_text_if_absent, write_text_if_unchanged};
 
     #[test]
     fn external_edit_is_preserved_when_the_loaded_base_is_stale() {
@@ -81,6 +104,26 @@ mod checked_write_tests {
         let created = dir.path().join("new").join("note.md");
         write_text_if_unchanged(&created, "first draft", None).unwrap();
         assert_eq!(std::fs::read_to_string(created).unwrap(), "first draft");
+    }
+
+    #[test]
+    fn exclusive_create_preserves_a_note_created_by_another_editor() {
+        let dir = tempfile::tempdir().unwrap();
+        let note = dir.path().join("nested").join("note.md");
+        std::fs::create_dir_all(note.parent().unwrap()).unwrap();
+        std::fs::write(&note, "written in Obsidian").unwrap();
+
+        let error = create_text_if_absent(&note, "# note\n").unwrap_err();
+
+        assert!(error.contains("already exists"));
+        assert_eq!(
+            std::fs::read_to_string(note).unwrap(),
+            "written in Obsidian"
+        );
+
+        let fresh = dir.path().join("new").join("note.md");
+        create_text_if_absent(&fresh, "# new note\n").unwrap();
+        assert_eq!(std::fs::read_to_string(fresh).unwrap(), "# new note\n");
     }
 }
 

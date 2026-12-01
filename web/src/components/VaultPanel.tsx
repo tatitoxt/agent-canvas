@@ -728,7 +728,7 @@ export function VaultPanel() {
     if (vaultEntries.includes(path)) {
       vaultRead(path);
     } else {
-      if (!await vaultWrite(path, `# ${stamp}\n\n`)) return;
+      if (!await vaultWrite(path, `# ${stamp}\n\n`, undefined, true)) return;
       setTimeout(() => vaultList(vaultDir), 150);
       notify(`daily note → ${path}`);
     }
@@ -742,7 +742,7 @@ export function VaultPanel() {
       notify(`note already exists: ${path}`);
       return;
     }
-    if (!await vaultWrite(path, `# ${name.split("/").pop()}\n`)) return;
+    if (!await vaultWrite(path, `# ${name.split("/").pop()}\n`, undefined, true)) return;
     setTimeout(() => vaultList(vaultDir), 150);
     setNewNote(false); setNewName("");
     notify(`created ${name}.md`);
@@ -817,7 +817,13 @@ export function VaultPanel() {
       return;
     }
     const title = path.split("/").pop()!;
-    if (!await vaultWrite(`${path}.md`, `# ${title}\n`)) return;
+    if (!await vaultWrite(`${path}.md`, `# ${title}\n`, undefined, true)) {
+      // A concurrent Obsidian create can win after the last VaultListing.
+      // Read the on-disk note so the link still opens without clobbering it.
+      vaultRead(`${path}.md`);
+      if (anchor) setPendingAnchor(anchor);
+      return;
+    }
     if (anchor) setPendingAnchor(anchor);
     vaultList(vaultDir);
     vaultRead(`${path}.md`);

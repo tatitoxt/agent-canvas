@@ -1580,12 +1580,17 @@ fn vault_write(
     path: String,
     text: String,
     base_text: Option<String>,
+    create_only: Option<bool>,
 ) -> Result<(), String> {
     if !path.ends_with(".md") {
         return Err(format!("vault write refused: {path}"));
     }
     let file = vault_sandbox_resolve(&state.allowed_roots, &dir, &path)?;
-    canvasd::vault::write_text_if_unchanged(&file, &text, base_text.as_deref())?;
+    if create_only.unwrap_or(false) {
+        canvasd::vault::create_text_if_absent(&file, &text)?;
+    } else {
+        canvasd::vault::write_text_if_unchanged(&file, &text, base_text.as_deref())?;
+    }
     emit_control(&app, &ServerMsg::VaultFile { path, text });
     Ok(())
 }

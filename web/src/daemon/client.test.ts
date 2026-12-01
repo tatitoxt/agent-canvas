@@ -200,6 +200,29 @@ describe("CanvasClient vault markdown write acknowledgements", () => {
     expect(socket.send).not.toHaveBeenCalled();
   });
 
+  it("refuses an exclusive create when the daemon cannot prevent replacement", async () => {
+    vi.stubGlobal("WebSocket", MockWebSocket);
+    const { client, socket } = createClient();
+    socket.onmessage?.({ data: JSON.stringify({ type: "snapshot", features: ["vault_write_ack"] }) } as MessageEvent);
+
+    await expect(client.vaultWrite("/vault", "note.md", "# note\n", undefined, true)).rejects.toThrow("cannot safely create notes");
+    expect(socket.send).not.toHaveBeenCalled();
+  });
+
+  it("sends exclusive-create mode only to a capable daemon", async () => {
+    vi.stubGlobal("WebSocket", MockWebSocket);
+    const { client, socket } = createClient();
+    socket.onmessage?.({
+      data: JSON.stringify({ type: "snapshot", features: ["vault_write_ack", "vault_create_exclusive"] }),
+    } as MessageEvent);
+
+    const saved = client.vaultWrite("/vault", "note.md", "# note\n", undefined, true);
+    const request = JSON.parse(socket.send.mock.calls[0][0] as string) as { request_id: string };
+    expect(JSON.parse(socket.send.mock.calls[0][0] as string)).toMatchObject({ create_only: true });
+    socket.onmessage?.({ data: JSON.stringify({ type: "vault_write_result", request_id: request.request_id, success: true, error: null }) } as MessageEvent);
+    await expect(saved).resolves.toBe(true);
+  });
+
   it("resolves only after the matching daemon write acknowledgement", async () => {
     vi.stubGlobal("WebSocket", MockWebSocket);
     const { client, socket } = createClient();

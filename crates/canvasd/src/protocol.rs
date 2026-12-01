@@ -159,6 +159,8 @@ pub enum ClientMsg {
         #[serde(default)]
         base_text: Option<String>,
         #[serde(default)]
+        create_only: bool,
+        #[serde(default)]
         request_id: Option<String>,
     },
     /// Write a binary file into the vault (base64 body) — OS drag & drop
