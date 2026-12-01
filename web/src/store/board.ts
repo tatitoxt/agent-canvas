@@ -400,31 +400,32 @@ export type AcctLedger = {
 
 const ACCT_LEDGER_KEY = "cv-acct-usage-v1";
 
-function loadLedger(): AcctLedger {
-  const blank: AcctLedger = { week: isoWeek(), bytes: {}, fired: {}, caps: {} };
-  try {
-    const raw = localStorage.getItem(ACCT_LEDGER_KEY);
-    if (!raw) return blank;
-    const l = { ...blank, ...(JSON.parse(raw) as AcctLedger) };
-    l.caps ??= {};
-    if (l.week !== isoWeek()) {
-      l.week = isoWeek();
-      l.bytes = {};
-      l.fired = {};
-    }
-    return l;
-  } catch {
-    return blank;
-  }
+function blankLedger(): AcctLedger {
+  return { week: isoWeek(), bytes: {}, fired: {}, caps: {} };
 }
 
-let ledgerFlushAt = 0;
-function saveLedger(l: AcctLedger, force = false) {
+function normalizeLedger(value: AcctLedger): AcctLedger {
+  const blank = blankLedger();
+  const l = { ...blank, ...value };
+  l.bytes ??= {};
+  l.fired ??= {};
+  l.caps ??= {};
+  if (l.week !== isoWeek()) {
+    l.week = isoWeek();
+    l.bytes = {};
+    l.fired = {};
+  }
+  return l;
+}
+
+const ledgerFlushAt = new Map<string, number>();
+function saveLedger(l: AcctLedger, force = false, key: string | null = ACCT_LEDGER_KEY) {
+  if (!key) return;
   const now = Date.now();
-  if (!force && now - ledgerFlushAt < 1500) return;
-  ledgerFlushAt = now;
+  if (!force && now - (ledgerFlushAt.get(key) ?? 0) < 1500) return;
+  ledgerFlushAt.set(key, now);
   try {
-    localStorage.setItem(ACCT_LEDGER_KEY, JSON.stringify(l));
+    localStorage.setItem(key, JSON.stringify(l));
   } catch {
     /* storage full or private mode — metering stays in-memory */
   }
@@ -468,8 +469,6 @@ const THREAD_KEY = "cv-thread-log";
 const ORCHESTRATORS_KEY = "canvas:orchestrators";
 const threadKeyForCanvas = (canvasId: string | null | undefined) =>
   canvasId ? `${THREAD_KEY}:${encodeURIComponent(canvasId)}` : null;
-const orchestratorsKeyForCanvas = (canvasId: string | null | undefined) =>
-  canvasId ? `${ORCHESTRATORS_KEY}:${encodeURIComponent(canvasId)}` : null;
 const MAX_THREAD_LINES = 60;
 const MAX_THREAD_LINE_CHARS = 24_000;
 const MAX_THREAD_STORAGE_CHARS = 400_000;
@@ -516,6 +515,7 @@ function loadThreadLogForCanvas(
   const key = threadKeyForCanvas(canvasId);
   if (!key) return currentLog;
   if (canvasId === previousCanvasId) return currentLog;
+  const pendingLog = previousCanvasId === null ? currentLog : [];
   try {
     const existing = localStorage.getItem(key);
     const legacy = localStorage.getItem(THREAD_KEY);
@@ -529,14 +529,62 @@ function loadThreadLogForCanvas(
     if (legacy !== null) localStorage.removeItem(THREAD_KEY);
     // Messages sent before the first snapshot were memory-only. Keep them
     // after loading or migrating the durable history for this canvas.
-    for (const line of currentLog) {
+    for (const line of pendingLog) {
       thread = logLine(thread ?? [], line.role, line.text, line.agentId, key);
     }
-    return thread ?? currentLog;
+    return thread ?? pendingLog;
   } catch {
     // Keep the current in-memory thread if storage is unavailable.
   }
-  return currentLog;
+  return pendingLog;
+}
+
+function canvasStorageKey(baseKey: string, canvasId: string | null | undefined) {
+  return canvasId ? `${baseKey}:${encodeURIComponent(canvasId)}` : null;
+}
+
+function persistCanvasValue<T>(baseKey: string, canvasId: string | null | undefined, value: T) {
+  const key = canvasStorageKey(baseKey, canvasId);
+  if (!key) return;
+  try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* memory remains authoritative */ }
+}
+
+function loadCanvasValue<T>(baseKey: string, canvasId: string | null, previousCanvasId: string | null, current: T): T {
+  const key = canvasStorageKey(baseKey, canvasId);
+  if (!key || canvasId === previousCanvasId) return current;
+  const mergePending = (restored: T): T => {
+    if (previousCanvasId !== null || !current || typeof current !== "object" || !restored || typeof restored !== "object") return restored;
+    const merged = { ...(restored as Record<string, unknown>) };
+    for (const [entryKey, pending] of Object.entries(current as Record<string, unknown>)) {
+      const existing = merged[entryKey];
+      merged[entryKey] = pending && existing && typeof pending === "object" && typeof existing === "object" && !Array.isArray(pending) && !Array.isArray(existing)
+        ? { ...(existing as Record<string, unknown>), ...(pending as Record<string, unknown>) }
+        : pending;
+    }
+    const value = merged as T;
+    if (Object.keys(current as Record<string, unknown>).length > 0) persistCanvasValue(baseKey, canvasId, value);
+    return value;
+  };
+  try {
+    const scoped = localStorage.getItem(key);
+    const legacy = localStorage.getItem(baseKey);
+    if (scoped !== null) {
+      if (legacy !== null) localStorage.removeItem(baseKey);
+      return mergePending(JSON.parse(scoped) as T);
+    }
+    if (legacy !== null) {
+      localStorage.setItem(key, legacy);
+      localStorage.removeItem(baseKey);
+      return mergePending(JSON.parse(legacy) as T);
+    }
+    if (previousCanvasId !== null) return {} as T;
+    if (current && typeof current === "object" && Object.keys(current).length > 0) {
+      persistCanvasValue(baseKey, canvasId, current);
+    }
+  } catch {
+    /* keep the current in-memory value when storage is unavailable or invalid */
+  }
+  return current;
 }
 
 function loadOrchestratorsForCanvas(
@@ -544,33 +592,33 @@ function loadOrchestratorsForCanvas(
   previousCanvasId: string | null,
   current: BoardState["orchestrators"],
 ): BoardState["orchestrators"] {
-  const key = orchestratorsKeyForCanvas(canvasId);
-  if (!key || canvasId === previousCanvasId) return current;
-  try {
-    const scoped = localStorage.getItem(key);
-    const legacy = localStorage.getItem(ORCHESTRATORS_KEY);
-    if (scoped !== null) {
-      if (legacy !== null) localStorage.removeItem(ORCHESTRATORS_KEY);
-      return JSON.parse(scoped);
-    }
-    if (legacy !== null) {
-      localStorage.setItem(key, legacy);
-      localStorage.removeItem(ORCHESTRATORS_KEY);
-      return JSON.parse(legacy);
-    }
-    if (Object.keys(current).length > 0) {
-      localStorage.setItem(key, JSON.stringify(current));
-    }
-  } catch {
-    /* keep the current in-memory orchestrators when storage is unavailable */
-  }
-  return current;
+  return loadCanvasValue(ORCHESTRATORS_KEY, canvasId, previousCanvasId, current);
 }
 
 function persistOrchestrators(canvasId: string | null, value: BoardState["orchestrators"]) {
-  const key = orchestratorsKeyForCanvas(canvasId);
-  if (!key) return;
-  try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* memory remains authoritative */ }
+  persistCanvasValue(ORCHESTRATORS_KEY, canvasId, value);
+}
+
+function loadLedgerForCanvas(canvasId: string | null, previousCanvasId: string | null, current: AcctLedger) {
+  if (!canvasId || canvasId === previousCanvasId) return current;
+  return normalizeLedger(loadCanvasValue(ACCT_LEDGER_KEY, canvasId, previousCanvasId, current));
+}
+
+function normalizeSavedShapes(raw: BoardState["shapes"]): BoardState["shapes"] {
+  for (const board of Object.values(raw)) {
+    for (const [id, shape] of Object.entries(board)) {
+      const sh = shape as typeof shape & { anchor?: string; title?: string; group?: boolean };
+      if (sh.kind === "rect" && /^Group \d+$/.test(sh.text ?? "")) sh.group = true;
+      if (sh.kind === "sticky" && (sh.anchor || id.startsWith("card-"))) {
+        sh.kind = "pin";
+        const lines = sh.text.split("\n");
+        sh.title = sh.title ?? lines[0]?.slice(0, 60) ?? "pinned";
+        sh.text = lines.slice(lines[1]?.trim() === "" ? 2 : 1).join("\n");
+        sh.color = "#f5a524";
+      }
+    }
+  }
+  return raw;
 }
 
 function logLine(
@@ -1137,24 +1185,18 @@ export const useBoard = create<BoardState>((set, get) => ({
     document.documentElement.dataset.theme = t;
     set({ theme: t });
   },
-  webNodes: (() => {
-    try { return JSON.parse(localStorage.getItem("cv-webnodes") ?? "{}"); } catch { return {}; }
-  })(),
-  webNodeSizes: (() => {
-    try { return JSON.parse(localStorage.getItem("cv-webnodesizes") ?? "{}"); } catch { return {}; }
-  })(),
+  webNodes: {},
+  webNodeSizes: {},
   resizeWebNode: (id, w, h, persist = true, boardId = get().activeBoard, pos) => {
     const next = { ...get().webNodeSizes, [`${boardId}:${id}`]: { w: Math.max(320, w), h: Math.max(220, h) } };
-    if (persist) localStorage.setItem("cv-webnodesizes", JSON.stringify(next));
+    if (persist) persistCanvasValue("cv-webnodesizes", get().canvasId, next);
     set({ webNodeSizes: next, ...(pos ? { positions: { ...get().positions, [id]: pos } } : {}) });
     if (persist && pos) client?.moveNode(id, pos.x, pos.y);
   },
   notes: {},
   artifacts: {},
   positions: {},
-  agentSizes: (() => {
-    try { return JSON.parse(localStorage.getItem("cv-agentsizes") ?? "{}"); } catch { return {}; }
-  })(),
+  agentSizes: {},
   resizingAgents: {},
   markAgentResizing: (id, resizing) => set((s) => {
     if (resizing) return { resizingAgents: { ...s.resizingAgents, [id]: true } };
@@ -1164,16 +1206,14 @@ export const useBoard = create<BoardState>((set, get) => ({
   }),
   resizeAgentCard: (id, w, h, persist = true, pos) => {
     const next = { ...get().agentSizes, [id]: { w, h } };
-    if (persist) localStorage.setItem("cv-agentsizes", JSON.stringify(next));
+    if (persist) persistCanvasValue("cv-agentsizes", get().canvasId, next);
     set({ agentSizes: next, ...(pos ? { positions: { ...get().positions, [id]: pos } } : {}) });
     if (persist && pos) client?.moveNode(id, pos.x, pos.y);
   },
-  workspaceSizes: (() => {
-    try { return JSON.parse(localStorage.getItem("cv-workspacesizes") ?? "{}"); } catch { return {}; }
-  })(),
+  workspaceSizes: {},
   resizeWorkspace: (id, w, h, pos) => {
     const next = { ...get().workspaceSizes, [id]: { w: Math.max(520, w), h: Math.max(320, h) } };
-    localStorage.setItem("cv-workspacesizes", JSON.stringify(next));
+    persistCanvasValue("cv-workspacesizes", get().canvasId, next);
     set({ workspaceSizes: next, ...(pos ? { positions: { ...get().positions, [id]: pos } } : {}) });
     if (pos) client?.moveNode(id, pos.x, pos.y);
   },
@@ -1196,7 +1236,7 @@ export const useBoard = create<BoardState>((set, get) => ({
   ptySize: {},
   offlinePtyResizes: {},
   sessionUse: {},
-  acctLedger: loadLedger(),
+  acctLedger: blankLedger(),
 
   connect: (token: string) => {
     const t = token || TOKEN;
@@ -1315,7 +1355,7 @@ export const useBoard = create<BoardState>((set, get) => ({
               const dst = msg.board_id;
               const clone = <T,>(all: Record<string, Record<string, T>>, key: string) => {
                 const next = { ...all, [dst]: { ...(all[dst] ?? {}), ...(all[src] ?? {}) } };
-                localStorage.setItem(key, JSON.stringify(next));
+              persistCanvasValue(key, get().canvasId, next);
                 return next;
               };
               const shapes = clone(get().shapes, "cv-shapes");
@@ -1325,7 +1365,7 @@ export const useBoard = create<BoardState>((set, get) => ({
                 const size = mdNodeSizes[`${src}:${id}`] ?? mdNodeSizes[id];
                 if (size) mdNodeSizes[`${dst}:${id}`] = { ...size };
               }
-              localStorage.setItem("cv-mdnodesizes", JSON.stringify(mdNodeSizes));
+              persistCanvasValue("cv-mdnodesizes", get().canvasId, mdNodeSizes);
               const panelNodes = clone(get().panelNodes, "cv-panelnodes");
               const webNodes = clone(get().webNodes, "cv-webnodes");
               // positions is a flat id → {x,y} map: copy the entries for the
@@ -1663,7 +1703,10 @@ export const useBoard = create<BoardState>((set, get) => ({
             );
             // Drop canvas terminal cards whose agent no longer exists
             // (killed server-side) — a card would show a dead shell.
-            const termNodes = { ...get().termNodes };
+            const snapshotCanvasId = msg.canvas_id ?? null;
+            const previousCanvasId = get().canvasId;
+            const scopedTermNodes = loadCanvasValue("cv-termnodes", snapshotCanvasId, previousCanvasId, get().termNodes);
+            const termNodes = { ...scopedTermNodes };
             let tnTouched = false;
             for (const [boardId, m] of Object.entries(termNodes)) {
               for (const id of Object.keys(m)) {
@@ -1675,7 +1718,7 @@ export const useBoard = create<BoardState>((set, get) => ({
                 }
               }
             }
-            if (tnTouched) localStorage.setItem("cv-termnodes", JSON.stringify(termNodes));
+            if (tnTouched) persistCanvasValue("cv-termnodes", snapshotCanvasId, termNodes);
             // A reconnect replays each live PTY's rolling tail. Clear that
             // session's old xterm and preview first so the replay rebuilds
             // them once instead of appending duplicate history. Exited-agent
@@ -1701,9 +1744,22 @@ export const useBoard = create<BoardState>((set, get) => ({
               approvalRequests: {},
               approvalAckSupported: msg.features?.includes("approval_ack") ?? false,
               repoUrl: msg.repo_url ?? null,
-              canvasId: msg.canvas_id ?? null,
-              threadLog: loadThreadLogForCanvas(msg.canvas_id ?? null, get().canvasId, get().threadLog),
-              orchestrators: loadOrchestratorsForCanvas(msg.canvas_id ?? null, get().canvasId, get().orchestrators),
+              canvasId: snapshotCanvasId,
+              threadLog: loadThreadLogForCanvas(snapshotCanvasId, previousCanvasId, get().threadLog),
+              orchestrators: loadOrchestratorsForCanvas(snapshotCanvasId, previousCanvasId, get().orchestrators),
+              webNodes: loadCanvasValue("cv-webnodes", snapshotCanvasId, previousCanvasId, get().webNodes),
+              webNodeSizes: loadCanvasValue("cv-webnodesizes", snapshotCanvasId, previousCanvasId, get().webNodeSizes),
+              agentSizes: loadCanvasValue("cv-agentsizes", snapshotCanvasId, previousCanvasId, get().agentSizes),
+              workspaceSizes: loadCanvasValue("cv-workspacesizes", snapshotCanvasId, previousCanvasId, get().workspaceSizes),
+              mdNodes: loadCanvasValue("cv-mdnodes", snapshotCanvasId, previousCanvasId, get().mdNodes),
+              mdNodeSizes: loadCanvasValue("cv-mdnodesizes", snapshotCanvasId, previousCanvasId, get().mdNodeSizes),
+              panelNodes: loadCanvasValue("cv-panelnodes", snapshotCanvasId, previousCanvasId, get().panelNodes),
+              termNodes,
+              cardZ: loadCanvasValue("cv-cardz", snapshotCanvasId, previousCanvasId, get().cardZ),
+              presets: loadCanvasValue("cv-presets", snapshotCanvasId, previousCanvasId, get().presets),
+              shapes: normalizeSavedShapes(loadCanvasValue("cv-shapes", snapshotCanvasId, previousCanvasId, get().shapes)),
+              anchors: loadCanvasValue("cv-anchors", snapshotCanvasId, previousCanvasId, get().anchors),
+              acctLedger: loadLedgerForCanvas(snapshotCanvasId, previousCanvasId, get().acctLedger),
               processSuspendSupported: msg.features
                 ? msg.features.includes("process_suspend")
                 : !/^win/i.test(navigator.platform),
@@ -2036,7 +2092,7 @@ export const useBoard = create<BoardState>((set, get) => ({
         }
       }
       const next: AcctLedger = { ...l, bytes, fired };
-      saveLedger(next);
+      saveLedger(next, false, canvasStorageKey(ACCT_LEDGER_KEY, get().canvasId));
       set({ acctLedger: next, sessionUse });
       notifications.forEach((text) => get().notify(text));
     }, METER_FLUSH_MS);
@@ -2045,7 +2101,7 @@ export const useBoard = create<BoardState>((set, get) => ({
     const l = { ...get().acctLedger, caps: { ...get().acctLedger.caps } };
     if (kb == null || !(kb > 0)) delete l.caps[key];
     else l.caps[key] = Math.round(kb);
-    saveLedger(l, true);
+    saveLedger(l, true, canvasStorageKey(ACCT_LEDGER_KEY, get().canvasId));
     set({ acctLedger: l });
   },
   memoryRead: (nodeId) => client?.memoryRead(nodeId),
@@ -2144,7 +2200,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       webNodes: { ...st.webNodes, [board]: { ...(st.webNodes[board] ?? {}), [id]: url } },
     }));
     const next = get().webNodes;
-    localStorage.setItem("cv-webnodes", JSON.stringify(next));
+    persistCanvasValue("cv-webnodes", get().canvasId, next);
     client?.moveNode(id, 300 + Math.random() * 200, 140 + Math.random() * 160);
     get().requestFocus(id);
   },
@@ -2155,29 +2211,23 @@ export const useBoard = create<BoardState>((set, get) => ({
       delete m[id];
       return { webNodes: { ...st.webNodes, [board]: m } };
     });
-    localStorage.setItem("cv-webnodes", JSON.stringify(get().webNodes));
+    persistCanvasValue("cv-webnodes", get().canvasId, get().webNodes);
     const sizeKey = `${board}:${id}`;
     const sizes = { ...get().webNodeSizes };
     delete sizes[sizeKey];
-    localStorage.setItem("cv-webnodesizes", JSON.stringify(sizes));
+    persistCanvasValue("cv-webnodesizes", get().canvasId, sizes);
     set({ webNodeSizes: sizes });
   },
 
-  mdNodes: (() => {
-    try { return JSON.parse(localStorage.getItem("cv-mdnodes") ?? "{}"); } catch { return {}; }
-  })(),
-  mdNodeSizes: (() => {
-    try { return JSON.parse(localStorage.getItem("cv-mdnodesizes") ?? "{}"); } catch { return {}; }
-  })(),
+  mdNodes: {},
+  mdNodeSizes: {},
   resizeMdNode: (id, w, h, persist = true, boardId = get().activeBoard, pos) => {
     const next = { ...get().mdNodeSizes, [`${boardId}:${id}`]: { w: Math.max(260, w), h: Math.max(180, h) } };
-    if (persist) localStorage.setItem("cv-mdnodesizes", JSON.stringify(next));
+    if (persist) persistCanvasValue("cv-mdnodesizes", get().canvasId, next);
     set({ mdNodeSizes: next, ...(pos ? { positions: { ...get().positions, [id]: pos } } : {}) });
     if (persist && pos) client?.moveNode(id, pos.x, pos.y);
   },
-  panelNodes: (() => {
-    try { return JSON.parse(localStorage.getItem("cv-panelnodes") ?? "{}"); } catch { return {}; }
-  })(),
+  panelNodes: {},
   openPanelNode: (panel, pos, size) => {
     const board = get().activeBoard;
     const id = `panel-${panel}`;
@@ -2187,7 +2237,7 @@ export const useBoard = create<BoardState>((set, get) => ({
     const def = size ?? { w: meta?.w ?? 340, h: meta?.h ?? 440 };
     const m = { ...(get().panelNodes[board] ?? {}), [id]: { panel, x: pos?.x ?? 380 + Math.random() * 120, y: pos?.y ?? 140 + Math.random() * 80, ...def } };
     const next = { ...get().panelNodes, [board]: m };
-    localStorage.setItem("cv-panelnodes", JSON.stringify(next));
+    persistCanvasValue("cv-panelnodes", get().canvasId, next);
     set({ panelNodes: next });
     get().bringCardToFront(id);
   },
@@ -2196,7 +2246,7 @@ export const useBoard = create<BoardState>((set, get) => ({
     const m = { ...(get().panelNodes[board] ?? {}) };
     delete m[id];
     const next = { ...get().panelNodes, [board]: m };
-    localStorage.setItem("cv-panelnodes", JSON.stringify(next));
+    persistCanvasValue("cv-panelnodes", get().canvasId, next);
     set({ panelNodes: next });
   },
   movePanelNode: (id, x, y) => {
@@ -2204,7 +2254,7 @@ export const useBoard = create<BoardState>((set, get) => ({
     const n = get().panelNodes[board]?.[id];
     if (!n) return;
     const next = { ...get().panelNodes, [board]: { ...get().panelNodes[board], [id]: { ...n, x, y } } };
-    localStorage.setItem("cv-panelnodes", JSON.stringify(next));
+    persistCanvasValue("cv-panelnodes", get().canvasId, next);
     set({ panelNodes: next });
   },
   resizePanelNode: (id, w, h, pos) => {
@@ -2217,7 +2267,7 @@ export const useBoard = create<BoardState>((set, get) => ({
     const cw = Math.max(w, meta?.minW ?? 0);
     const ch = Math.max(h, meta?.minH ?? 0);
     const next = { ...get().panelNodes, [board]: { ...get().panelNodes[board], [id]: { ...n, ...(pos ?? {}), w: cw, h: ch } } };
-    localStorage.setItem("cv-panelnodes", JSON.stringify(next));
+    persistCanvasValue("cv-panelnodes", get().canvasId, next);
     set({ panelNodes: next });
   },
   collapsePanelNode: (id) => {
@@ -2229,7 +2279,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       ? { ...n, collapsed: false, h: n.expandH ?? n.h }
       : { ...n, collapsed: true, expandH: n.h, h: 34 };
     const next = { ...get().panelNodes, [board]: { ...get().panelNodes[board], [id]: m } };
-    localStorage.setItem("cv-panelnodes", JSON.stringify(next));
+    persistCanvasValue("cv-panelnodes", get().canvasId, next);
     set({ panelNodes: next });
   },
   maximizePanelNode: (id, viewRect) => {
@@ -2250,12 +2300,10 @@ export const useBoard = create<BoardState>((set, get) => ({
           ...(viewRect ?? {}),
         };
     const next = { ...get().panelNodes, [board]: { ...get().panelNodes[board], [id]: m } };
-    localStorage.setItem("cv-panelnodes", JSON.stringify(next));
+    persistCanvasValue("cv-panelnodes", get().canvasId, next);
     set({ panelNodes: next });
   },
-  termNodes: (() => {
-    try { return JSON.parse(localStorage.getItem("cv-termnodes") ?? "{}"); } catch { return {}; }
-  })(),
+  termNodes: {},
   pendingTermPos: null,
   setPendingTermPos: (p) => set({ pendingTermPos: p }),
   viewportRect: null,
@@ -2293,7 +2341,7 @@ export const useBoard = create<BoardState>((set, get) => ({
     }
     const m = { ...(get().termNodes[board] ?? {}), [id]: { x: fx, y: fy, w: 560, h: 320 } };
     const next = { ...get().termNodes, [board]: m };
-    localStorage.setItem("cv-termnodes", JSON.stringify(next));
+    persistCanvasValue("cv-termnodes", get().canvasId, next);
     set({ termNodes: next });
     get().bringCardToFront(id);
   },
@@ -2302,7 +2350,7 @@ export const useBoard = create<BoardState>((set, get) => ({
     const m = { ...(get().termNodes[board] ?? {}) };
     delete m[id];
     const next = { ...get().termNodes, [board]: m };
-    localStorage.setItem("cv-termnodes", JSON.stringify(next));
+    persistCanvasValue("cv-termnodes", get().canvasId, next);
     set({ termNodes: next });
   },
   moveTermNode: (id, x, y) => {
@@ -2310,7 +2358,7 @@ export const useBoard = create<BoardState>((set, get) => ({
     const n = get().termNodes[board]?.[id];
     if (!n) return;
     const next = { ...get().termNodes, [board]: { ...get().termNodes[board], [id]: { ...n, x, y } } };
-    localStorage.setItem("cv-termnodes", JSON.stringify(next));
+    persistCanvasValue("cv-termnodes", get().canvasId, next);
     set({ termNodes: next });
   },
   resizeTermNode: (id, w, h, pos) => {
@@ -2318,7 +2366,7 @@ export const useBoard = create<BoardState>((set, get) => ({
     const n = get().termNodes[board]?.[id];
     if (!n) return;
     const next = { ...get().termNodes, [board]: { ...get().termNodes[board], [id]: { ...n, ...(pos ?? {}), w, h } } };
-    localStorage.setItem("cv-termnodes", JSON.stringify(next));
+    persistCanvasValue("cv-termnodes", get().canvasId, next);
     set({ termNodes: next });
   },
   collapseTermNode: (id) => {
@@ -2329,7 +2377,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       ? { ...n, collapsed: false, h: n.expandH ?? n.h }
       : { ...n, collapsed: true, expandH: n.h, h: 34 };
     const next = { ...get().termNodes, [board]: { ...get().termNodes[board], [id]: m } };
-    localStorage.setItem("cv-termnodes", JSON.stringify(next));
+    persistCanvasValue("cv-termnodes", get().canvasId, next);
     set({ termNodes: next });
   },
   maximizeTermNode: (id, viewRect) => {
@@ -2346,7 +2394,7 @@ export const useBoard = create<BoardState>((set, get) => ({
           ...(viewRect ?? {}),
         };
     const next = { ...get().termNodes, [board]: { ...get().termNodes[board], [id]: m } };
-    localStorage.setItem("cv-termnodes", JSON.stringify(next));
+    persistCanvasValue("cv-termnodes", get().canvasId, next);
     set({ termNodes: next });
   },
   splitPanelCard: (id, dir) => {
@@ -2362,13 +2410,11 @@ export const useBoard = create<BoardState>((set, get) => ({
     const { maximized: _mx, prevRect: _pr, ...rest } = n;
     const m = { ...(get().panelNodes[board] ?? {}), [newId]: { ...rest, ...off } };
     const next = { ...get().panelNodes, [board]: m };
-    localStorage.setItem("cv-panelnodes", JSON.stringify(next));
+    persistCanvasValue("cv-panelnodes", get().canvasId, next);
     set({ panelNodes: next });
     get().requestFocus(newId);
   },
-  cardZ: (() => {
-    try { return JSON.parse(localStorage.getItem("cv-cardz") ?? "{}"); } catch { return {}; }
-  })(),
+  cardZ: {},
   toggleCardLock: (id) => {
     const board = get().activeBoard;
     const map = id.startsWith("panel-") ? "panelNodes" : id.startsWith("term-") ? "termNodes" : null;
@@ -2377,28 +2423,28 @@ export const useBoard = create<BoardState>((set, get) => ({
     if (!n) return;
     const next = { ...(get() as never as Record<string, Record<string, Record<string, { locked?: boolean }>>>)[map],
       [board]: { ...(get() as never as Record<string, Record<string, Record<string, { locked?: boolean }>>>)[map][board], [id]: { ...n, locked: !n.locked } } };
-    localStorage.setItem(`cv-${map === "panelNodes" ? "panelnodes" : "termnodes"}`, JSON.stringify(next));
+    persistCanvasValue(map === "panelNodes" ? "cv-panelnodes" : "cv-termnodes", get().canvasId, next);
     set({ [map]: next } as Partial<BoardState>);
     get().notify(n.locked ? "card unlocked" : "card locked in place");
   },
   bringCardToFront: (id) => {
     const z = Math.max(0, ...Object.values(get().cardZ)) + 1;
     const next = { ...get().cardZ, [id]: z };
-    localStorage.setItem("cv-cardz", JSON.stringify(next));
+    persistCanvasValue("cv-cardz", get().canvasId, next);
     set({ cardZ: next });
   },
   sendCardToBack: (id) => {
     const z = Math.min(0, ...Object.values(get().cardZ)) - 1;
     const next = { ...get().cardZ, [id]: z };
-    localStorage.setItem("cv-cardz", JSON.stringify(next));
+    persistCanvasValue("cv-cardz", get().canvasId, next);
     set({ cardZ: next });
   },
   closeAllCards: () => {
     const board = get().activeBoard;
     const m = { ...get().panelNodes, [board]: {} };
     const tm = { ...get().termNodes, [board]: {} };
-    localStorage.setItem("cv-panelnodes", JSON.stringify(m));
-    localStorage.setItem("cv-termnodes", JSON.stringify(tm));
+    persistCanvasValue("cv-panelnodes", get().canvasId, m);
+    persistCanvasValue("cv-termnodes", get().canvasId, tm);
     set({ panelNodes: m, termNodes: tm });
   },
   /** Move a client-side card (term- / panel- / shape- / md- / web- / orch-)
@@ -2419,7 +2465,7 @@ export const useBoard = create<BoardState>((set, get) => ({
         ? (all[boardId] ?? {})
         : { ...(all[boardId] ?? {}), [id]: item };
       const next = { ...all, [board]: src, [boardId]: dst };
-      localStorage.setItem(key, JSON.stringify(next));
+      persistCanvasValue(key, get().canvasId, next);
       return next;
     };
     const prefix = id.slice(0, id.indexOf("-") + 1);
@@ -2441,9 +2487,7 @@ export const useBoard = create<BoardState>((set, get) => ({
   },
   mdContents: {},
   vaultAssets: {},
-  anchors: (() => {
-    try { return JSON.parse(localStorage.getItem("cv-anchors") ?? "{}"); } catch { return {}; }
-  })(),
+  anchors: {},
   mdNodeAdd: (path, anchor, at) => {
     const board = get().activeBoard;
     const existing = Object.entries(get().mdNodes[board] ?? {}).find(([, notePath]) => notePath === path)?.[0];
@@ -2453,10 +2497,10 @@ export const useBoard = create<BoardState>((set, get) => ({
     }
     const id = `md-${Math.random().toString(16).slice(2, 10)}`;
     const next = { ...get().mdNodes, [board]: { ...(get().mdNodes[board] ?? {}), [id]: path } };
-    localStorage.setItem("cv-mdnodes", JSON.stringify(next));
+    persistCanvasValue("cv-mdnodes", get().canvasId, next);
     if (anchor) {
       const a = { ...get().anchors, [board]: { ...(get().anchors[board] ?? {}), [id]: anchor } };
-      localStorage.setItem("cv-anchors", JSON.stringify(a));
+      persistCanvasValue("cv-anchors", get().canvasId, a);
       set({ anchors: a });
     }
     set({ mdNodes: next });
@@ -2472,7 +2516,7 @@ export const useBoard = create<BoardState>((set, get) => ({
     const m = { ...(get().mdNodes[board] ?? {}) };
     delete m[id];
     const next = { ...get().mdNodes, [board]: m };
-    localStorage.setItem("cv-mdnodes", JSON.stringify(next));
+    persistCanvasValue("cv-mdnodes", get().canvasId, next);
     set({ mdNodes: next });
   },
   artifactCreate: (kind, title, path, text) =>
@@ -2699,7 +2743,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       }
       if (touched) {
         const tAll = { ...get().termNodes, [board]: tn };
-        localStorage.setItem("cv-termnodes", JSON.stringify(tAll));
+        persistCanvasValue("cv-termnodes", get().canvasId, tAll);
         set({ agents: next, termNodes: tAll });
       } else {
         set({ agents: next });
@@ -2732,9 +2776,7 @@ export const useBoard = create<BoardState>((set, get) => ({
   pauseAgent: (agentId) => client?.pauseAgent(agentId),
   continueAgent: (agentId) => client?.continueAgent(agentId),
 
-  presets: (() => {
-    try { return JSON.parse(localStorage.getItem("cv-presets") ?? "{}"); } catch { return {}; }
-  })(),
+  presets: {},
 
   savePreset: (name) => {
     const { activeBoard, positions, agents, presets } = get();
@@ -2749,7 +2791,7 @@ export const useBoard = create<BoardState>((set, get) => ({
     const boardPresets = { ...(presets[activeBoard] ?? {}) };
     boardPresets[name] = { agents: roster };
     const next = { ...presets, [activeBoard]: boardPresets };
-    localStorage.setItem("cv-presets", JSON.stringify(next));
+    persistCanvasValue("cv-presets", get().canvasId, next);
     set({ presets: next, notice: `preset "${name}" saved` });
   },
 
@@ -2781,32 +2823,11 @@ export const useBoard = create<BoardState>((set, get) => ({
     const boardPresets = { ...(presets[activeBoard] ?? {}) };
     delete boardPresets[name];
     const next = { ...presets, [activeBoard]: boardPresets };
-    localStorage.setItem("cv-presets", JSON.stringify(next));
+    persistCanvasValue("cv-presets", get().canvasId, next);
     set({ presets: next });
   },
 
-  shapes: (() => {
-    try {
-      const raw = JSON.parse(localStorage.getItem("cv-shapes") ?? "{}");
-      // migrate old pinned stickies to glass pin cards — first pins were
-      // stickies with an anchor, the very first had the "card-" id prefix
-      for (const board of Object.values(raw)) {
-        for (const [id, sh] of Object.entries(board as Record<string, { kind: string; anchor?: string; title?: string; text: string; color: string; group?: boolean }>)) {
-          // Frames created before the structural-region treatment did not
-          // carry the marker; their generated labels make the intent clear.
-          if (sh.kind === "rect" && /^Group \d+$/.test(sh.text ?? "")) sh.group = true;
-          if (sh.kind === "sticky" && (sh.anchor || id.startsWith("card-"))) {
-            sh.kind = "pin";
-            const lines = sh.text.split("\n");
-            sh.title = sh.title ?? lines[0]?.slice(0, 60) ?? "pinned";
-            sh.text = lines.slice(lines[1]?.trim() === "" ? 2 : 1).join("\n");
-            sh.color = "#f5a524";
-          }
-        }
-      }
-      return raw;
-    } catch { return {}; }
-  })(),
+  shapes: {},
 
   addShape: (kind) => {
     const { activeBoard, shapes, viewportRect } = get();
@@ -2830,7 +2851,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       text: "",
     };
     const next = { ...shapes, [activeBoard]: { ...(shapes[activeBoard] ?? {}), [id]: def } };
-    localStorage.setItem("cv-shapes", JSON.stringify(next));
+    persistCanvasValue("cv-shapes", get().canvasId, next);
     set({ shapes: next });
   },
 
@@ -2850,10 +2871,10 @@ export const useBoard = create<BoardState>((set, get) => ({
       anchor,
     };
     const next = { ...shapes, [activeBoard]: { ...(shapes[activeBoard] ?? {}), [id]: def } };
-    localStorage.setItem("cv-shapes", JSON.stringify(next));
+    persistCanvasValue("cv-shapes", get().canvasId, next);
     if (anchor) {
       const a = { ...get().anchors, [activeBoard]: { ...(get().anchors[activeBoard] ?? {}), [id]: anchor } };
-      localStorage.setItem("cv-anchors", JSON.stringify(a));
+      persistCanvasValue("cv-anchors", get().canvasId, a);
       set({ shapes: next, anchors: a });
     } else {
       set({ shapes: next });
@@ -2868,7 +2889,7 @@ export const useBoard = create<BoardState>((set, get) => ({
     const s = shapes[activeBoard]?.[id];
     if (!s) return;
     const next = { ...shapes, [activeBoard]: { ...shapes[activeBoard], [id]: { ...s, x, y } } };
-    localStorage.setItem("cv-shapes", JSON.stringify(next));
+    persistCanvasValue("cv-shapes", get().canvasId, next);
     set({ shapes: next });
   },
 
@@ -2877,7 +2898,7 @@ export const useBoard = create<BoardState>((set, get) => ({
     const s = shapes[activeBoard]?.[id];
     if (!s) return;
     const next = { ...shapes, [activeBoard]: { ...shapes[activeBoard], [id]: { ...s, ...patch } } };
-    if (persist) localStorage.setItem("cv-shapes", JSON.stringify(next));
+    if (persist) persistCanvasValue("cv-shapes", get().canvasId, next);
     set({ shapes: next });
   },
 
@@ -2886,7 +2907,7 @@ export const useBoard = create<BoardState>((set, get) => ({
     const boardShapes = { ...(shapes[activeBoard] ?? {}) };
     delete boardShapes[id];
     const next = { ...shapes, [activeBoard]: boardShapes };
-    localStorage.setItem("cv-shapes", JSON.stringify(next));
+    persistCanvasValue("cv-shapes", get().canvasId, next);
     set({ shapes: next });
   },
 
@@ -3028,7 +3049,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       const board = get().activeBoard;
       const n = Object.keys(get().termNodes[board] ?? {}).length;
       const tm = { ...get().termNodes, [board]: {} };
-      localStorage.setItem("cv-termnodes", JSON.stringify(tm));
+      persistCanvasValue("cv-termnodes", get().canvasId, tm);
       set({ termNodes: tm });
       return n ? `closed ${n} terminal card${n === 1 ? "" : "s"}` : "no terminal cards open";
     }
@@ -3036,8 +3057,8 @@ export const useBoard = create<BoardState>((set, get) => ({
       const board = get().activeBoard;
       const m = { ...get().panelNodes, [board]: {} };
       const tm = { ...get().termNodes, [board]: {} };
-      localStorage.setItem("cv-panelnodes", JSON.stringify(m));
-      localStorage.setItem("cv-termnodes", JSON.stringify(tm));
+      persistCanvasValue("cv-panelnodes", get().canvasId, m);
+      persistCanvasValue("cv-termnodes", get().canvasId, tm);
       set({ panelNodes: m, termNodes: tm });
       return "closed all panels";
     }
@@ -3349,7 +3370,7 @@ export const useBoard = create<BoardState>((set, get) => ({
         const boardShapes = { ...(get().shapes[g.board] ?? {}) };
         delete boardShapes[g.frameId];
         const next = { ...get().shapes, [g.board]: boardShapes };
-        localStorage.setItem("cv-shapes", JSON.stringify(next));
+        persistCanvasValue("cv-shapes", get().canvasId, next);
         set((s) => {
           const leavingShapes = { ...s.leavingShapes };
           delete leavingShapes[g.frameId];
@@ -3376,7 +3397,7 @@ export const useBoard = create<BoardState>((set, get) => ({
     const id = `shape-${Math.random().toString(36).slice(2, 10)}`;
     const def = { id, kind: "rect" as const, x, y, w, h, color: "#e8b25a", text: `Group ${n}`, group: true };
     const next = { ...shapes, [activeBoard]: { ...(shapes[activeBoard] ?? {}), [id]: def } };
-    localStorage.setItem("cv-shapes", JSON.stringify(next));
+    persistCanvasValue("cv-shapes", get().canvasId, next);
     set({ shapes: next });
     return `Group ${n}`;
   },
@@ -3522,8 +3543,8 @@ export const useBoard = create<BoardState>((set, get) => ({
       const board = get().activeBoard;
       const m = { ...get().panelNodes, [board]: {} };
       const tm = { ...get().termNodes, [board]: {} };
-      localStorage.setItem("cv-panelnodes", JSON.stringify(m));
-      localStorage.setItem("cv-termnodes", JSON.stringify(tm));
+      persistCanvasValue("cv-panelnodes", get().canvasId, m);
+      persistCanvasValue("cv-termnodes", get().canvasId, tm);
       set({ panelNodes: m, termNodes: tm });
       reply("closed all cards");
       return;
