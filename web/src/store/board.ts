@@ -260,6 +260,14 @@ function watchReply(
         finish(out, "completed");
         return;
       }
+      if (Date.now() - startedAt >= 30_000) {
+        if (out) {
+          post(`… ${name}: completion was signaled, but terminal output did not settle within 30 seconds; latest output (partial): ${out}`, agentId);
+        } else {
+          finish("", "completed");
+        }
+        return;
+      }
       setTimeout(poll, 500);
       return;
     }
