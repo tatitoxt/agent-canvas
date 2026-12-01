@@ -2779,6 +2779,11 @@ export const useBoard = create<BoardState>((set, get) => ({
   quickRequest: (text) => {
     const t = text.trim().toLowerCase();
     const { bumpFont, undoMove, requestView, clearDone } = get();
+    if (/^(?:hide|show) (?:chrome|panels|menus|ui)$/.test(t)) {
+      const hidden = t.startsWith("hide ");
+      set({ chromeHidden: hidden });
+      return hidden ? "chrome hidden — the eye button brings it back" : "chrome shown";
+    }
     if (/^(?:bigger|larger|increase text|bigger text|mas grande|más grande)$/.test(t)) {
       bumpFont(1);
       return `terminal font ${get().termFont}px`;
