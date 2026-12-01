@@ -69,6 +69,67 @@ pub fn create_text_if_absent(path: &Path, text: &str) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
+/// Move a vault note into `.trash` without ever replacing an earlier trash
+/// entry. `create_new` reserves each destination atomically, including when
+/// two app processes delete notes with the same basename at the same time.
+pub fn move_note_to_trash(source: &Path, trash_dir: &Path) -> Result<PathBuf, String> {
+    use std::io::{ErrorKind, Write};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let _write_guard = GUARDED_WRITE_LOCK
+        .get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let file_name = source.file_name().ok_or("bad name")?;
+    let stem = source.file_stem().ok_or("bad name")?.to_string_lossy();
+    let extension = source
+        .extension()
+        .map(|value| value.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "md".to_string());
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|error| error.to_string())?
+        .as_nanos();
+    std::fs::create_dir_all(trash_dir).map_err(|error| error.to_string())?;
+
+    for attempt in 0..10_000_u32 {
+        let candidate = match attempt {
+            0 => file_name.to_os_string(),
+            1 => format!("{stem}.{stamp}.{extension}").into(),
+            suffix => format!("{stem}.{stamp}-{}.{extension}", suffix - 1).into(),
+        };
+        let destination = trash_dir.join(candidate);
+        let mut reserved = match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&destination)
+        {
+            Ok(file) => file,
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error.to_string()),
+        };
+
+        let copy_result = (|| -> std::io::Result<()> {
+            let mut source_file = std::fs::File::open(source)?;
+            std::io::copy(&mut source_file, &mut reserved)?;
+            reserved.flush()?;
+            reserved.sync_all()
+        })();
+        drop(reserved);
+        if let Err(error) = copy_result {
+            let _ = std::fs::remove_file(&destination);
+            return Err(error.to_string());
+        }
+        if let Err(error) = std::fs::remove_file(source) {
+            let _ = std::fs::remove_file(&destination);
+            return Err(error.to_string());
+        }
+        return Ok(destination);
+    }
+
+    Err("could not reserve a unique vault trash path".into())
+}
+
 #[cfg(test)]
 mod checked_write_tests {
     use super::{create_text_if_absent, write_text_if_unchanged};

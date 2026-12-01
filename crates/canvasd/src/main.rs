@@ -2389,18 +2389,8 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                     {
                         Err("vault delete refused: .trash is a symlink".into())
                     } else {
-                        let base = file.file_name().unwrap_or_default();
-                        let mut dest = trash.join(base);
-                        if dest.exists() {
-                            let stamp = std::time::SystemTime::now()
-                                .duration_since(std::time::UNIX_EPOCH)
-                                .map(|d| d.as_secs())
-                                .unwrap_or(0);
-                            let stem = file.file_stem().unwrap_or_default().to_string_lossy();
-                            dest = trash.join(format!("{stem}.{stamp}.md"));
-                        }
-                        std::fs::create_dir_all(&trash)
-                            .and_then(|_| std::fs::rename(&file, &dest))
+                        canvasd::vault::move_note_to_trash(&file, &trash)
+                            .map(|_| ())
                             .map_err(|e| format!("vault delete failed: {e}"))
                     }
                 }

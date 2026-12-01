@@ -1540,18 +1540,8 @@ fn vault_delete(
     {
         return Err("vault delete refused: .trash is a symlink".into());
     }
-    let base = file.file_name().ok_or("bad name")?;
-    let mut dest = trash.join(base);
-    if dest.exists() {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(|e| e.to_string())?
-            .as_secs();
-        let stem = file.file_stem().ok_or("bad name")?.to_string_lossy();
-        dest = trash.join(format!("{stem}.{stamp}.md"));
-    }
-    std::fs::create_dir_all(&trash).map_err(|e| e.to_string())?;
-    std::fs::rename(&file, &dest).map_err(|e| e.to_string())?;
+    canvasd::vault::move_note_to_trash(&file, &trash)
+        .map_err(|error| format!("vault delete failed: {error}"))?;
     emit_vault_listing(&app, state.inner(), dir);
     Ok(())
 }
