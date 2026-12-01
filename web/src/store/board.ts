@@ -13,6 +13,30 @@ import { describeAgentCommands, resolveAgentCommand } from "../agentChoices";
 const DEX_HELP =
   "Dex commands: @<agent> <message> · @all <message> · check/focus <agent> · approve/deny <agent> · spawn <cli> · parallel N <cli> <task> · kill/pause/resume <agent> · open <panel> · board <name> · status · run <automation> · Obsidian <note> · help";
 
+const DEX_PANEL_ALIASES: Record<string, string> = {
+  ...Object.fromEntries(Object.keys(PANEL_META).map((panel) => [panel, panel])),
+  inbox: "inbox", notifications: "inbox",
+  automations: "automations", automation: "automations",
+  loops: "loops", loop: "loops",
+  presets: "presets", preset: "presets",
+  thread: "thread",
+  accounts: "accounts", account: "accounts",
+  juice: "usage", usage: "usage",
+  memory: "memory",
+  "pull requests": "prs", prs: "prs", pr: "prs",
+  "github actions": "actions", "source control": "sc",
+  issues: "issues", issue: "issues",
+  "dex tickets": "tickets", tickets: "tickets", ticket: "tickets", notes: "notes",
+  "mission map": "usage",
+  artifacts: "artifacts", artifact: "artifacts",
+  obsidian: "vault", vault: "vault", "vault browser": "vault",
+  files: "files", "file browser": "files",
+  explorer: "explorer", "code editor": "explorer", code: "explorer",
+  settings: "settings", setting: "settings",
+  skills: "skills", skill: "skills",
+  tasks: "history", history: "history",
+};
+
 export type LiveAgent = {
   id: string;
   name: string;
@@ -2912,31 +2936,8 @@ export const useBoard = create<BoardState>((set, get) => ({
       get().setSpawnOpen(true);
       return "opening the agent spawner";
     }
-    const panelAlias: Record<string, string> = {
-      ...Object.fromEntries(Object.keys(PANEL_META).map((panel) => [panel, panel])),
-      inbox: "inbox", notifications: "inbox",
-      automations: "automations", automation: "automations",
-      loops: "loops", loop: "loops",
-      presets: "presets", preset: "presets",
-      thread: "thread",
-      accounts: "accounts", account: "accounts",
-      juice: "usage", usage: "usage",
-      memory: "memory",
-      "pull requests": "prs", prs: "prs", pr: "prs",
-      "github actions": "actions", "source control": "sc",
-      issues: "issues", issue: "issues",
-      "dex tickets": "tickets", tickets: "tickets", ticket: "tickets", notes: "notes",
-      "mission map": "usage",
-      artifacts: "artifacts", artifact: "artifacts",
-      obsidian: "vault", vault: "vault", "vault browser": "vault",
-      files: "files", "file browser": "files",
-      explorer: "explorer", "code editor": "explorer", code: "explorer",
-      settings: "settings", setting: "settings",
-      skills: "skills", skill: "skills",
-      tasks: "history", history: "history",
-    };
     if (/^(?:help|commands|ayuda|comandos|\?)$/.test(t)) {
-      const panels = Object.keys(panelAlias).sort().join(", ");
+      const panels = Object.keys(DEX_PANEL_ALIASES).sort().join(", ");
       return [
         DEX_HELP,
         `Panels: ${panels}`,
@@ -2945,8 +2946,8 @@ export const useBoard = create<BoardState>((set, get) => ({
       ].join("\n");
     }
     const pm = t.match(/^(?:open |show )?(.+)$/);
-    if (pm && panelAlias[pm[1]]) {
-      get().openPanelNode(panelAlias[pm[1]]);
+    if (pm && DEX_PANEL_ALIASES[pm[1]]) {
+      get().openPanelNode(DEX_PANEL_ALIASES[pm[1]]);
       return `opened ${pm[1]}`;
     }
     return `I didn't recognize that command. ${DEX_HELP}`;
@@ -3569,9 +3570,10 @@ export const useBoard = create<BoardState>((set, get) => ({
       // returning the panel router's unknown-command reply so agents named
       // `Terminal N` work here. A registered panel alias keeps precedence.
       if (low.startsWith("go to ")) {
-        const panelReply = get().quickRequest(`open ${panelName}`);
-        if (panelReply.startsWith("opened ")) {
-          reply(panelReply);
+        const panelAlias = DEX_PANEL_ALIASES[panelName.toLowerCase()];
+        if (panelAlias) {
+          get().openPanelNode(panelAlias);
+          reply(`opened ${panelName}`);
           return;
         }
         const boardAgents = Object.values(get().agents).filter(
@@ -3588,7 +3590,7 @@ export const useBoard = create<BoardState>((set, get) => ({
           reply(ambiguity);
           return;
         }
-        reply(panelReply);
+        reply(`I didn't recognize that command. ${DEX_HELP}`);
         return;
       }
       reply(get().quickRequest(`open ${panelName}`));
