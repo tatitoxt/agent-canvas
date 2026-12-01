@@ -1479,7 +1479,10 @@ export const useBoard = create<BoardState>((set, get) => ({
             set({ vaultKnown: msg.vaults });
             break;
           case "vault_file": {
-            if (msg.dir !== get().vaultDir) break;
+            // Older canvasd processes may remain alive across a web reload and
+            // omit dir. Accept those replies for compatibility; new daemons
+            // include dir, so stale cross-vault responses remain discardable.
+            if (msg.dir !== undefined && msg.dir !== get().vaultDir) break;
             set((current) => {
               const mdContents = { ...current.mdContents, [msg.path]: msg.text };
               return current.vaultFileTarget === msg.path
@@ -1489,11 +1492,11 @@ export const useBoard = create<BoardState>((set, get) => ({
             break;
           }
           case "vault_peeked":
-            if (msg.dir !== get().vaultDir) break;
+            if (msg.dir !== undefined && msg.dir !== get().vaultDir) break;
             set({ mdContents: { ...get().mdContents, [msg.path]: msg.text } });
             break;
           case "vault_asset_data":
-            if (msg.dir !== get().vaultDir) break;
+            if (msg.dir !== undefined && msg.dir !== get().vaultDir) break;
             set({ vaultAssets: { ...get().vaultAssets, [msg.path]: `data:${msg.mime};base64,${msg.data}` } });
             break;
           case "git_pushed": {

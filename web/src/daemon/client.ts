@@ -105,11 +105,11 @@ export type ServerMsg =
   | { type: "vault_listing"; dir: string; entries: string[] }
   | { type: "repo_listing"; dir: string; entries: string[] }
   | { type: "repo_file"; dir: string; path: string; text: string }
-  | { type: "vault_file"; dir: string; path: string; text: string }
+  | { type: "vault_file"; dir?: string; path: string; text: string }
   | { type: "vault_write_result"; request_id: string; path: string; success: boolean; error?: string | null }
   | { type: "vault_mutation_result"; request_id: string; operation: "delete" | "rename"; path: string; new_path?: string | null; success: boolean; error?: string | null }
-  | { type: "vault_peeked"; dir: string; path: string; text: string }
-  | { type: "vault_asset_data"; dir: string; path: string; mime: string; data: string }
+  | { type: "vault_peeked"; dir?: string; path: string; text: string }
+  | { type: "vault_asset_data"; dir?: string; path: string; mime: string; data: string }
   | { type: "vault_asset_saved"; request_id: string | null; path: string }
   | { type: "vault_asset_failed"; request_id: string | null; message: string }
   | { type: "vault_hits"; dir: string; query: string; hits: { path: string; line: number; text: string }[] }
