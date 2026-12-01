@@ -5,6 +5,7 @@ import { resolveNotePath } from "./notePath";
 import { useBoard } from "../store/board";
 import { countRender } from "../lib/renderProbe";
 import { Icon } from "./icons";
+import { normalizeVaultRoot } from "../board/vaultIdentity";
 
 /** The Obsidian-style reading view is the heavy half of the old VaultPanel —
  * it lazy-loads so vault rendering stays out of the base canvas bundle.
@@ -25,11 +26,12 @@ const IMAGE_RE = /\.(png|jpe?g|gif|webp|svg|ico)$/i;
 export const MdNode = memo(function MdNode({ id, data, selected }: NodeProps<Node<MdNodeData>>) {
   countRender("MdNode", id);
   const activeVaultDir = useBoard((s) => s.vaultDir);
-  const vaultMatches = Boolean(data.vaultDir) && data.vaultDir === activeVaultDir;
+  const vaultMatches = Boolean(activeVaultDir && data.vaultDir) && normalizeVaultRoot(data.vaultDir ?? "") === normalizeVaultRoot(activeVaultDir);
   const vaultIdentityKnown = Boolean(data.vaultDir);
   const text = useBoard((s) => vaultMatches ? s.mdContents[data.path] : undefined);
   const entries = useBoard((s) => s.vaultEntries);
   const mdNodeRemove = useBoard((s) => s.mdNodeRemove);
+  const mdNodeBindVault = useBoard((s) => s.mdNodeBindVault);
   const resizeMdNode = useBoard((s) => s.resizeMdNode);
   const boardId = useBoard((s) => s.activeBoard);
   const vaultWrite = useBoard((s) => s.vaultWrite);
@@ -98,7 +100,7 @@ export const MdNode = memo(function MdNode({ id, data, selected }: NodeProps<Nod
         <button className="nodrag cv-card-btn cv-card-close" aria-label={`Remove ${basename} from board`} title="Remove from board" onClick={() => mdNodeRemove(id)}
           style={{ opacity: selected ? 1 : 0, pointerEvents: selected ? "auto" : "none" }}><Icon name="ph-x" size={12} /></button>
       </div>
-      {!vaultMatches ? <div style={{ padding: 12, color: "var(--cv-ink-faint)", fontSize: "var(--cv-text-xxs)" }}>{vaultIdentityKnown ? "This note is pinned from another vault. Switch the Obsidian vault to view or edit it." : "Resolving this saved note to the active vault before enabling edits…"}</div> : text == null ? <div style={{ padding: 12, color: "var(--cv-ink-faint)", fontSize: "var(--cv-text-xxs)" }}>Loading note…</div> : editing ? (
+      {!vaultMatches ? <div style={{ padding: 12, color: "var(--cv-ink-faint)", fontSize: "var(--cv-text-xxs)", display: "flex", flexDirection: "column", gap: 8 }}>{vaultIdentityKnown ? "This note is pinned from another vault. Switch the Obsidian vault to view or edit it." : <><span>This older pin has no saved vault identity. Switch to its original vault before binding it; a same-path note in another vault may be different.</span><button className="nodrag" disabled={!activeVaultDir} onClick={() => mdNodeBindVault(id)} style={toolButton}>Bind to current vault</button></>}</div> : text == null ? <div style={{ padding: 12, color: "var(--cv-ink-faint)", fontSize: "var(--cv-text-xxs)" }}>Loading note…</div> : editing ? (
         <textarea
           aria-label={`Edit ${basename}`}
           className="nodrag nowheel"

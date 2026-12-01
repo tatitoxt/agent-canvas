@@ -38,6 +38,7 @@ import { TermNode } from "./board/TermNode";
 import { AGENT_CARD_GAP, DEFAULT_AGENT_CARD_SIZE, getAgentSpawnPositions, orderedAgents, useBoard } from "./store/board";
 import { minimapNodeColor } from "./board/minimap";
 import { countRender } from "./lib/renderProbe";
+import { saveVaultDraftsBeforeUnmount } from "./board/vaultDraftRegistry";
 import type { BoardNodeData } from "./board/types";
 
 /** On-demand overlays: each ships in its own chunk and loads the first time
@@ -571,7 +572,10 @@ function Board() {
           // need the explicit kill confirm, never a bare Delete.
           const b = useBoard.getState();
           for (const s of selRef.current) {
-            if (s.id.startsWith("panel-")) b.closePanelNode(s.id);
+            if (s.id.startsWith("panel-")) {
+              if (b.panelNodes[b.activeBoard]?.[s.id]?.panel === "vault") continue;
+              b.closePanelNode(s.id);
+            }
             else if (s.id.startsWith("term-")) b.closeTermNode(s.id);
           }
         }
@@ -1423,13 +1427,21 @@ function Board() {
         selectionKeyCode={null}
         multiSelectionKeyCode="Shift"
         deleteKeyCode={["Backspace", "Delete"]}
+        onBeforeDelete={async ({ nodes }) => {
+          const panels = useBoard.getState().panelNodes[useBoard.getState().activeBoard] ?? {};
+          const vaultIds = nodes.filter((node) => panels[node.id]?.panel === "vault").map((node) => node.id);
+          for (const id of vaultIds) {
+            if (!await saveVaultDraftsBeforeUnmount(id)) return false;
+          }
+          return true;
+        }}
         onNodesDelete={(deleted) => {
           const st = useBoard.getState();
           for (const n of deleted) {
             if (n.type === "shape") st.deleteShape(n.id);
             else if (n.type === "md") st.mdNodeRemove(n.id);
             else if (n.type === "web") st.webNodeRemove(n.id);
-            else if (n.type === "panel") st.closePanelNode(n.id);
+            else if (n.type === "panel") st.closePanelNode(n.id, true);
           }
         }}
         onSelectionChange={onSelectionChange}

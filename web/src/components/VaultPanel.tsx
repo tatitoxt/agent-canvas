@@ -462,7 +462,6 @@ function SourceEditor({ path, text, onDraft, registerSave, onResolveConflict }: 
       setDraft(current);
       setSaved(current);
       setSaveError(null);
-      setEditorTransitioning(false);
       onDraft?.(syncedRef.current.path, current);
     };
     registerSave?.(path, save, getUnsavedDraft, discardDraft, setEditorTransitioning, reloadCurrent);
@@ -618,6 +617,7 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
   const vaultEntries = useBoard((s) => s.vaultEntries);
   const vaultFile = useBoard((s) => s.vaultFile);
   const vaultFileRequestPath = useBoard((s) => s.vaultFileRequestPath);
+  const vaultReadFailure = useBoard((s) => s.vaultReadFailure);
   const vaultList = useBoard((s) => s.vaultList);
   const vaultRead = useBoard((s) => s.vaultRead);
   const vaultCreateAndOpen = useBoard((s) => s.vaultCreateAndOpen);
@@ -722,7 +722,7 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
         !document.querySelector("[data-vault-rename-input]") &&
         state.vaultFileRequestPath == null
       ) {
-        vaultRead(vaultFile.path);
+        vaultRead(vaultFile.path, false);
       }
     }, 1800);
     return () => window.clearInterval(timer);
@@ -772,15 +772,16 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
     }
   };
   useEffect(() => {
-    // A matching response or a failed read clears the request. Release the
-    // previous note's editor lock even when the selected path did not change.
+    // Release only after a successful read. A failed read leaves Source
+    // locked against saving from its stale base until retry or navigation.
     if (vaultFileRequestPath != null) return;
     const path = useBoard.getState().vaultFile?.path;
     if (!path) return;
+    if (vaultReadFailure?.dir === vaultDir && vaultReadFailure.path === path) return;
     for (const editor of vaultDraftSavers.values()) {
       if (editor.path === path) editor.setTransitioning(false);
     }
-  }, [vaultFileRequestPath]);
+  }, [vaultFileRequestPath, vaultReadFailure, vaultDir]);
   const openNote = async (path: string) => {
     if (useBoard.getState().vaultFile?.path === path) return;
     if (!await saveBeforeNoteChange()) return;
@@ -1474,6 +1475,11 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
                 style={{ flex: "1 1 120px", minWidth: 96, fontSize: "var(--cv-text-xxs)", fontWeight: 500, color: "var(--cv-ink-faint)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", cursor: "text" }}
               >
                 {vaultFile.path.replace(/\.md$/, "").split("/").join(" › ")}
+              </span>
+            )}
+            {vaultReadFailure?.dir === vaultDir && vaultReadFailure.path === vaultFile.path && (
+              <span role="alert" style={{ color: "var(--cv-blocked)", fontSize: "var(--cv-text-xxs)" }}>
+                Note read failed. <button className="cv-mini-btn" style={actionBtn} title={vaultReadFailure.message} onClick={() => vaultRead(vaultFile.path, true)}>Retry</button>
               </span>
             )}
             <div style={{ display: "flex", gap: 5, alignItems: "center", flexWrap: "wrap", flex: "0 1 auto", marginLeft: "auto" }}>

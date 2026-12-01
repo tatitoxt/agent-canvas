@@ -6,7 +6,8 @@ import { PANEL_META } from "../components/panelMeta";
 import { replayedPtyBytes } from "../board/ptyAccounting";
 import { ptyBufferCursor, ptyBufferWindow, recordPtyBuffer, resetPtyBufferWindow, seedPtyBufferWindow } from "../board/ptyBufferMeta";
 import { resetScreen } from "../board/ptyScreen";
-import { saveVaultDraftsBeforeUnmount } from "../board/vaultDraftRegistry";
+import { saveVaultDraftsBeforeUnmount, unlockVaultDrafts } from "../board/vaultDraftRegistry";
+import { normalizeVaultRoot } from "../board/vaultIdentity";
 import { initialNodes } from "../board/mockData";
 import { planGatherLayout, type GatherRect } from "./gatherLayout";
 import { DELEGATION_REQUEST_TTL_MS, rememberDelegationRequest, takeDelegationRequest, takeLegacyDelegationRequest } from "./delegationRequests";
@@ -1002,6 +1003,7 @@ type BoardState = {
   /** Path the user most recently opened in the vault editor. Late file
    * responses still update embedded note content but cannot steal the editor. */
   vaultFileRequestPath: string | null;
+  vaultReadFailure: { dir: string; path: string; message: string } | null;
   /** Latest vault full-text search hits. */
   vaultHits: { path: string; line: number; text: string }[];
   /** Obsidian vaults discovered on this machine (obsidian.json + markers). */
@@ -1062,7 +1064,7 @@ type BoardState = {
    * them. */
   offlinePtyResizes: Record<string, { cols: number; rows: number }>;
   connect: (token: string) => void;
-  setActiveBoard: (boardId: string) => void;
+  setActiveBoard: (boardId: string, draftsSaved?: boolean) => void;
   createBoard: (name: string) => boolean;
   /** Pending client-side board duplication — consumed by board_created. */
   pendingBoardCopy: { src: string } | null;
@@ -1105,7 +1107,7 @@ type BoardState = {
   acknowledgeExplorerRequest: (id: number) => void;
   repoRead: (dir: string, path: string) => void;
   repoWrite: (dir: string, path: string, text: string, baseText: string) => void;
-  vaultRead: (path: string) => void;
+  vaultRead: (path: string, force?: boolean) => void;
   vaultPeek: (path: string) => void;
   vaultAsset: (path: string) => void;
   vaultSearch: (query: string) => void;
@@ -1136,12 +1138,13 @@ type BoardState = {
   vaultAssets: Record<string, string>;
   mdNodeAdd: (path: string, anchor?: string, at?: { x: number; y: number }) => void;
   mdNodeRemove: (id: string) => void;
+  mdNodeBindVault: (id: string) => void;
   /** Tool panels living ON the canvas as nodes (Deska "Add to board") —
    * each renders the live panel UI inside a card: movable, resizable,
    * closable. Keyed per board; node id is `panel-<key>`. */
   panelNodes: Record<string, Record<string, { panel: string; x: number; y: number; w: number; h: number; collapsed?: boolean; expandH?: number; locked?: boolean; maximized?: boolean; prevRect?: { x: number; y: number; w: number; h: number } }>>;
   openPanelNode: (panel: string, pos?: { x: number; y: number }, size?: { w: number; h: number }) => void;
-  closePanelNode: (id: string) => void;
+  closePanelNode: (id: string, draftsSaved?: boolean) => void;
   movePanelNode: (id: string, x: number, y: number) => void;
   resizePanelNode: (id: string, w: number, h: number, pos?: { x: number; y: number }) => void;
   collapsePanelNode: (id: string) => void;
@@ -1421,6 +1424,7 @@ export const useBoard = create<BoardState>((set, get) => ({
   repoFileVersions: {},
   vaultFile: null,
   vaultFileRequestPath: null,
+  vaultReadFailure: null,
   vaultHits: [],
   vaultKnown: [],
   studioDoc: null,
@@ -2118,26 +2122,7 @@ export const useBoard = create<BoardState>((set, get) => ({
             set({ studioDoc: msg.text });
             break;
           case "vault_listing":
-            if (msg.dir === get().vaultDir) {
-              const mdNodeVaults = { ...get().mdNodeVaults };
-              let vaultBindingsChanged = false;
-              for (const [boardId, nodes] of Object.entries(get().mdNodes)) {
-                const bound = { ...(mdNodeVaults[boardId] ?? {}) };
-                for (const nodeId of Object.keys(nodes)) {
-                  if (!bound[nodeId]) {
-                    bound[nodeId] = msg.dir;
-                    vaultBindingsChanged = true;
-                  }
-                }
-                if (Object.keys(bound).length > 0) mdNodeVaults[boardId] = bound;
-              }
-              if (vaultBindingsChanged) {
-                persistCanvasValue("cv-mdnode-vaults", get().canvasId, mdNodeVaults);
-                set({ vaultEntries: msg.entries, mdNodeVaults });
-              } else {
-                set({ vaultEntries: msg.entries });
-              }
-            }
+            if (msg.dir === get().vaultDir) set({ vaultEntries: msg.entries });
             break;
           case "repo_listing":
             // Both panels may browse at once. Keep each response under its
@@ -2172,6 +2157,7 @@ export const useBoard = create<BoardState>((set, get) => ({
                 ...(isCurrentRequest ? {
                   vaultFile: { path: msg.path, text: msg.text },
                   vaultFileRequestPath: null,
+                  vaultReadFailure: null,
                 } : {}),
                 mdContents: { ...s.mdContents, [msg.path]: msg.text },
               };
@@ -2179,7 +2165,7 @@ export const useBoard = create<BoardState>((set, get) => ({
             break;
           case "vault_read_failed":
             if (msg.dir === get().vaultDir && msg.path === get().vaultFileRequestPath) {
-              set({ vaultFileRequestPath: null });
+              set({ vaultFileRequestPath: null, vaultReadFailure: { dir: msg.dir, path: msg.path, message: "Could not read this note. Retry after checking that the file still exists." } });
             }
             break;
           case "vault_peeked":
@@ -2242,7 +2228,7 @@ export const useBoard = create<BoardState>((set, get) => ({
           case "error": {
             const failedVaultRead = msg.message.match(/^vault read failed: (.+)$/);
             if (failedVaultRead && get().vaultFileRequestPath === failedVaultRead[1]) {
-              set({ vaultFileRequestPath: null });
+              set({ vaultFileRequestPath: null, vaultReadFailure: { dir: get().vaultDir, path: failedVaultRead[1], message: msg.message } });
             }
             if (msg.agent_id && /no pending input to (?:approve|deny)/i.test(msg.message)) {
               const agentId = msg.agent_id;
@@ -2342,8 +2328,19 @@ export const useBoard = create<BoardState>((set, get) => ({
     });
   },
 
-  setActiveBoard: (boardId) => {
+  setActiveBoard: (boardId, draftsSaved = false) => {
+    const currentBoard = get().activeBoard;
+    if (boardId === currentBoard) return;
+    const vaultPanelIds = Object.entries(get().panelNodes[currentBoard] ?? {}).filter(([, node]) => node.panel === "vault").map(([id]) => id);
+    if (vaultPanelIds.length > 0 && !draftsSaved) {
+      void saveVaultDraftsBeforeUnmount(vaultPanelIds).then((saved) => {
+        if (saved && get().activeBoard === currentBoard) get().setActiveBoard(boardId, true);
+        else if (saved) unlockVaultDrafts(vaultPanelIds);
+      });
+      return;
+    }
     set({ activeBoard: boardId });
+    unlockVaultDrafts(vaultPanelIds);
     try {
       const u = new URL(location.href);
       u.searchParams.set("board", boardId);
@@ -2510,7 +2507,7 @@ export const useBoard = create<BoardState>((set, get) => ({
   dismissNotice: (id) => set((s) => ({ notices: s.notices.filter((n) => n.id !== id) })),
   vaultList: (dir) => {
     set(dir !== get().vaultDir
-      ? { vaultDir: dir, vaultFile: null, vaultFileRequestPath: null, mdContents: {}, vaultAssets: {} }
+      ? { vaultDir: dir, vaultFile: null, vaultFileRequestPath: null, vaultReadFailure: null, mdContents: {}, vaultAssets: {} }
       : { vaultDir: dir });
     try { localStorage.setItem("cv-vault-dir", dir); } catch { /* noop */ }
     client?.vaultList(dir);
@@ -2543,9 +2540,17 @@ export const useBoard = create<BoardState>((set, get) => ({
     set({ notice: null });
     client?.repoWrite(dir, path, text, baseText);
   },
-  vaultRead: (path) => {
-    set({ vaultFileRequestPath: path });
-    client?.vaultRead(get().vaultDir, path);
+  vaultRead: (path, force = true) => {
+    const dir = get().vaultDir;
+    const failure = get().vaultReadFailure;
+    if (get().vaultFileRequestPath === path) return;
+    if (!force && failure?.dir === dir && failure.path === path) return;
+    if (!client) {
+      set({ vaultFileRequestPath: null, vaultReadFailure: { dir, path, message: "Canvas is offline; note could not be read." } });
+      return;
+    }
+    set({ vaultFileRequestPath: path, vaultReadFailure: null });
+    client.vaultRead(dir, path);
   },
   vaultPeek: (path) => client?.vaultPeek(get().vaultDir, path),
   vaultAsset: (path) => client?.vaultAsset(get().vaultDir, path),
@@ -2592,13 +2597,16 @@ export const useBoard = create<BoardState>((set, get) => ({
     }
   },
   vaultRename: async (path, newPath) => {
-    if (!client || !get().vaultDir) {
+    const dir = get().vaultDir;
+    if (!client || !dir) {
       get().notify("Vault is not connected; rename was not sent.");
       return false;
     }
     try {
-      await client.vaultRename(get().vaultDir, path, newPath);
-      get().vaultRead(newPath);
+      await client.vaultRename(dir, path, newPath);
+      // A slow rename ACK must not pull the user back to a note after they
+      // have navigated elsewhere or switched vaults in the meantime.
+      if (get().vaultDir === dir && get().vaultFile?.path === path) get().vaultRead(newPath);
       return true;
     } catch (error) {
       get().notify(`Vault rename failed: ${error instanceof Error ? error.message : String(error)}`);
@@ -2623,7 +2631,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       get().notify(error instanceof Error ? error.message : String(error));
     }
   },
-  closeVaultFile: () => set({ vaultFile: null, vaultFileRequestPath: null }),
+  closeVaultFile: () => set({ vaultFile: null, vaultFileRequestPath: null, vaultReadFailure: null }),
   studioDocNow: (boardId) => client?.studioDoc(boardId ?? get().activeBoard),
   closeStudioDoc: () => set({ studioDoc: null }),
   webNodeAdd: (url) => {
@@ -2675,10 +2683,10 @@ export const useBoard = create<BoardState>((set, get) => ({
     set({ panelNodes: next });
     get().bringCardToFront(id);
   },
-  closePanelNode: (id) => {
+  closePanelNode: (id, draftsSaved = false) => {
     const board = get().activeBoard;
     const panel = get().panelNodes[board]?.[id]?.panel;
-    if (panel === "vault") {
+    if (panel === "vault" && !draftsSaved) {
       void saveVaultDraftsBeforeUnmount(id).then((saved) => {
         if (!saved) return;
         const currentBoard = board;
@@ -2687,6 +2695,7 @@ export const useBoard = create<BoardState>((set, get) => ({
         const next = { ...get().panelNodes, [currentBoard]: panels };
         persistCanvasValue("cv-panelnodes", get().canvasId, next);
         set({ panelNodes: next });
+        unlockVaultDrafts(id);
       });
       return;
     }
@@ -2731,6 +2740,7 @@ export const useBoard = create<BoardState>((set, get) => ({
         const next = { ...get().panelNodes, [currentBoard]: { ...get().panelNodes[currentBoard], [id]: collapsed } };
         persistCanvasValue("cv-panelnodes", get().canvasId, next);
         set({ panelNodes: next });
+        unlockVaultDrafts(id);
       });
       return;
     }
@@ -2932,6 +2942,7 @@ export const useBoard = create<BoardState>((set, get) => ({
         persistCanvasValue("cv-panelnodes", get().canvasId, panels);
         persistCanvasValue("cv-termnodes", get().canvasId, terminals);
         set({ panelNodes: panels, termNodes: terminals });
+        unlockVaultDrafts(vaultPanelIds);
       });
       return;
     }
@@ -2951,6 +2962,7 @@ export const useBoard = create<BoardState>((set, get) => ({
     if (panel === "vault" && !draftsSaved) {
       void saveVaultDraftsBeforeUnmount(id).then((saved) => {
         if (saved && get().activeBoard === board) get().moveCardToBoard(id, boardId, true);
+        else if (saved) unlockVaultDrafts(id);
       });
       return;
     }
@@ -2987,6 +2999,7 @@ export const useBoard = create<BoardState>((set, get) => ({
     }
     else return;
     get().setActiveBoard(boardId);
+    unlockVaultDrafts(id);
     get().requestFocus(id);
   },
   mdContents: {},
@@ -2995,9 +3008,10 @@ export const useBoard = create<BoardState>((set, get) => ({
   mdNodeAdd: (path, anchor, at) => {
     const board = get().activeBoard;
     const vaultDir = get().vaultDir || undefined;
-    const existing = Object.entries(get().mdNodes[board] ?? {}).find(([id, notePath]) =>
-      notePath === path && (get().mdNodeVaults[board]?.[id] ?? vaultDir) === vaultDir,
-    )?.[0];
+    const existing = Object.entries(get().mdNodes[board] ?? {}).find(([id, notePath]) => {
+      const boundVault = get().mdNodeVaults[board]?.[id];
+      return notePath === path && Boolean(vaultDir && boundVault) && normalizeVaultRoot(boundVault ?? "") === normalizeVaultRoot(vaultDir ?? "");
+    })?.[0];
     if (existing) {
       get().requestFocus(existing);
       return;
@@ -3007,7 +3021,9 @@ export const useBoard = create<BoardState>((set, get) => ({
     persistCanvasValue("cv-mdnodes", get().canvasId, next);
     const vaults = { ...get().mdNodeVaults, [board]: { ...(get().mdNodeVaults[board] ?? {}), ...(vaultDir ? { [id]: vaultDir } : {}) } };
     persistCanvasValue("cv-mdnode-vaults", get().canvasId, vaults);
-    set({ mdNodeVaults: vaults });
+    const contents = { ...get().mdContents };
+    delete contents[path];
+    set({ mdNodeVaults: vaults, mdContents: contents });
     if (anchor) {
       const a = { ...get().anchors, [board]: { ...(get().anchors[board] ?? {}), [id]: anchor } };
       persistCanvasValue("cv-anchors", get().canvasId, a);
@@ -3032,6 +3048,18 @@ export const useBoard = create<BoardState>((set, get) => ({
     const nextVaults = { ...get().mdNodeVaults, [board]: vaults };
     persistCanvasValue("cv-mdnode-vaults", get().canvasId, nextVaults);
     set({ mdNodes: next, mdNodeVaults: nextVaults });
+  },
+  mdNodeBindVault: (id) => {
+    const board = get().activeBoard;
+    const vaultDir = get().vaultDir;
+    const path = get().mdNodes[board]?.[id];
+    if (!vaultDir || !path) return;
+    const nextVaults = { ...get().mdNodeVaults, [board]: { ...(get().mdNodeVaults[board] ?? {}), [id]: vaultDir } };
+    persistCanvasValue("cv-mdnode-vaults", get().canvasId, nextVaults);
+    const contents = { ...get().mdContents };
+    delete contents[path];
+    set({ mdNodeVaults: nextVaults, mdContents: contents });
+    client?.vaultRead(vaultDir, path);
   },
   artifactCreate: (kind, title, path, text) =>
     client?.artifactCreate(get().activeBoard ?? undefined, kind, title, path, text),
