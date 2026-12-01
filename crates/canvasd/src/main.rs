@@ -3270,7 +3270,7 @@ fn loop_targets(state: &Arc<AppState>, board_id: &str, target: &str) -> Vec<Stri
 
 /// Fire a loop: write its instruction (gated, so a supervised console
 /// still gets its approval gate) to every resolved target.
-fn fire_loop(state: &Arc<AppState>, row: &store::LoopRow, manual: bool) -> Vec<String> {
+fn fire_loop(state: &Arc<AppState>, row: &store::LoopRow, manual: bool) -> Vec<(String, String)> {
     let (loop_id, board_id, target, instruction, trigger, _, _, _, _, _, _, _) = row;
     let idle = trigger == "idle" && !manual;
     let quiet_window_secs = row.11.unwrap_or(30).max(0) as u64;
@@ -3299,8 +3299,9 @@ fn fire_loop(state: &Arc<AppState>, row: &store::LoopRow, manual: bool) -> Vec<S
     let bytes = format!("{instruction}\n");
     let mut dispatched = Vec::new();
     for id in &ids {
+        let baseline = state.agents.tail_text(id).unwrap_or_default();
         if gated_write(state, id, bytes.as_bytes()) {
-            dispatched.push(id.clone());
+            dispatched.push((id.clone(), baseline));
         } else {
             let _ = state.events.send(Event::Control(ServerMsg::Error {
                 agent_id: Some(id.clone()),
@@ -3682,8 +3683,8 @@ async fn main() -> Result<()> {
                 std::collections::HashMap::new();
             // Do not repeat an idle prompt merely because no PTY output
             // arrived; reset this latch only after the agent works again.
-            let mut idle_loop_fired: std::collections::HashSet<String> =
-                std::collections::HashSet::new();
+            let mut idle_loop_fired: std::collections::HashMap<String, (String, String, String)> =
+                std::collections::HashMap::new();
             let mut last_line: std::collections::HashMap<String, String> =
                 std::collections::HashMap::new();
             let mut last_diff: std::collections::HashMap<String, (Vec<String>, String)> =
@@ -3837,9 +3838,6 @@ async fn main() -> Result<()> {
                     if last.get(&id) != Some(&status) {
                         let prev = last.get(&id).copied();
                         last.insert(id.clone(), status);
-                        if status == "working" {
-                            idle_loop_fired.retain(|key| !key.ends_with(&format!(":{id}")));
-                        }
                         // 'idle' loops: an agent that was working and just
                         // went quiet gets its next instruction — Symvibe's
                         // "keep them moving" autopilot.
@@ -3885,6 +3883,17 @@ async fn main() -> Result<()> {
                 // after two seconds, while dispatch itself requires the full
                 // persisted quiet window (30 seconds by default).
                 if let Ok(rows) = store.loops_enabled() {
+                    let rearmed = idle_loop_fired
+                        .iter()
+                        .filter_map(|(key, (agent_id, baseline, prompt))| {
+                            let current = agents.tail_text(agent_id)?;
+                            canvasd::agent::has_output_after_prompt_echo(baseline, &current, prompt)
+                                .then(|| key.clone())
+                        })
+                        .collect::<Vec<_>>();
+                    for key in rearmed {
+                        idle_loop_fired.remove(&key);
+                    }
                     let idle_agents = agents
                         .statuses()
                         .into_iter()
@@ -3897,7 +3906,7 @@ async fn main() -> Result<()> {
                             .filter(|r| r.4 == "idle" && (r.2 == id || r.2 == "*"))
                         {
                             let key = format!("{}:{id}", row.0);
-                            if idle_loop_fired.contains(&key) {
+                            if idle_loop_fired.contains_key(&key) {
                                 continue;
                             }
                             if row.2 == "*"
@@ -3906,10 +3915,11 @@ async fn main() -> Result<()> {
                                 continue;
                             }
                             let dispatched = fire_loop(&sched_state, row, false);
-                            if !dispatched.is_empty() {
-                                for target_id in dispatched {
-                                    idle_loop_fired.insert(format!("{}:{target_id}", row.0));
-                                }
+                            for (target_id, baseline) in dispatched {
+                                idle_loop_fired.insert(
+                                    format!("{}:{target_id}", row.0),
+                                    (target_id, baseline, row.3.clone()),
+                                );
                             }
                         }
                     }

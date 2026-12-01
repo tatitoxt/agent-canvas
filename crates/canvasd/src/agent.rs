@@ -15,6 +15,34 @@ use tracing::info;
 
 pub type AgentId = String;
 
+/// Whether terminal output after an injected prompt contains anything beyond
+/// the terminal's possible local echo of that prompt. Used to re-arm idle
+/// loops only after the CLI has responded, not after PTY echo alone.
+pub fn has_output_after_prompt_echo(baseline: &str, current: &str, prompt: &str) -> bool {
+    fn recent(text: &str) -> &str {
+        let mut start = text.len().saturating_sub(4096);
+        while !text.is_char_boundary(start) {
+            start += 1;
+        }
+        &text[start..]
+    }
+    let baseline = recent(baseline);
+    let current = recent(current);
+    let max_overlap = baseline.len().min(current.len());
+    let overlap = (0..=max_overlap)
+        .rev()
+        .find(|n| {
+            baseline.is_char_boundary(baseline.len() - n)
+                && current.is_char_boundary(*n)
+                && baseline[baseline.len() - n..] == current[..*n]
+        })
+        .unwrap_or(0);
+    let appended = &current[overlap..];
+    let echoed_prompt = prompt.trim_end_matches(['\r', '\n']);
+    let remainder = appended.strip_prefix(echoed_prompt).unwrap_or(appended);
+    !remainder.trim().is_empty()
+}
+
 pub struct Agent {
     #[allow(dead_code)]
     pub id: AgentId,
