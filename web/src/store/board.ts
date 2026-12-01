@@ -752,7 +752,7 @@ type BoardState = {
   kill: (agentId: string) => boolean;
   /** Hand off a finished agent's work: spawn a same-CLI successor whose first
    * input is a brief (who it replaces, branch/files it left, tail of output). */
-  handoff: (agentId: string, cli?: string) => void;
+  handoff: (agentId: string, cli?: string) => boolean;
   approveInput: (agentId: string) => Promise<boolean>;
   denyInput: (agentId: string) => Promise<boolean>;
   /** Approve the held input AND lift the agent to "auto" so later
@@ -2369,7 +2369,7 @@ export const useBoard = create<BoardState>((set, get) => ({
 
   handoff: (agentId, cli) => {
     const a = get().agents[agentId];
-    if (!a) return;
+    if (!a) return false;
     const buf = get().ptyBuffers[agentId];
     const tail = buf
       ? new TextDecoder()
@@ -2396,8 +2396,11 @@ export const useBoard = create<BoardState>((set, get) => ({
       .join("\n");
     // The handoff IS a delegation: wire the edge predecessor → successor and
     // type the brief once the CLI boots.
-    client?.delegate(agentId, name, cmd, `handoff from ${a.name}`, ".", a.workspace_id ?? undefined, a.permission, undefined, undefined, brief);
+    if (!client?.delegate(agentId, name, cmd, `handoff from ${a.name}`, ".", a.workspace_id ?? undefined, a.permission, undefined, undefined, brief)) {
+      return false;
+    }
     get().notify(`handoff: ${a.name} → ${name}`);
+    return true;
   },
 
   approveInput: async (agentId) => {
@@ -3592,7 +3595,10 @@ export const useBoard = create<BoardState>((set, get) => ({
         reply(describeAgentMatch(boardAgents, q));
       } else {
         if (!daemonOnline()) return;
-        get().handoff(hit.agent.id, hoff[2]);
+        if (!get().handoff(hit.agent.id, hoff[2])) {
+          reply("handoff request was not sent — daemon connection is unavailable; reconnect and try again");
+          return;
+        }
         reply(`handoff request sent for ${hit.label} → ${hit.agent.name.replace(/-next(-\d+)?$/, "")}-next (${hoff[2] ?? hit.agent.command ?? "same cli"}); waiting for daemon confirmation`);
       }
       return;
