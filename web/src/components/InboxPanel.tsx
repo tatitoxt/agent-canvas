@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useBoard } from "../store/board";
 import { panelRoot } from "./panelChrome";
 import { EmptyState } from "./EmptyState";
@@ -29,6 +29,7 @@ const groupLabel: React.CSSProperties = {
  * waiting on input, blocked runs, delegations still in flight. */
 export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void }) {
   const [batchAction, setBatchAction] = useState<"approveInput" | "denyInput" | null>(null);
+  const batchInProgress = useRef(false);
   const agents = useBoard((s) => s.agents);
   const activityLines = useBoard((s) => s.activityLines);
   const edges = useBoard((s) => s.edges);
@@ -49,7 +50,8 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
   }));
   const actionableHeld = held.filter((h) => !h.pending);
   const sendApprovals = async (action: "approveInput" | "denyInput", label: string) => {
-    if (batchAction) return;
+    if (batchInProgress.current) return;
+    batchInProgress.current = true;
     setBatchAction(action);
     let sent = 0;
     try {
@@ -63,6 +65,7 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
           : `${label}: ${sent} sent, ${failed} failed — reconnect and retry`,
       );
     } finally {
+      batchInProgress.current = false;
       setBatchAction(null);
     }
   };
