@@ -3499,6 +3499,12 @@ async fn main() -> Result<()> {
     {
         let tdir = repo_root.join(".canvas").join("transcripts");
         for (edge_id, to_node) in store.unresolved_delegations().unwrap_or_default() {
+            let files = store
+                .agent_worktree_abs(&to_node, &repo_root)
+                .ok()
+                .flatten()
+                .map(|worktree| dirty_file_count(&worktree))
+                .unwrap_or(0);
             let path = tdir.join(format!("{to_node}.bin"));
             let summary = std::fs::read(&path)
                 .ok()
@@ -3509,7 +3515,13 @@ async fn main() -> Result<()> {
                 .and_then(|t| canvas_result_line(&t))
                 .map(|s| s.trim().to_string());
             if let Some(summary) = summary {
-                let _ = store.delegation_resolved(&edge_id, &summary, 0);
+                let _ = store.delegation_resolved(&edge_id, &summary, files);
+            } else {
+                // The daemon has marked every prior process exited above. If
+                // its transcript has no completion marker, close the edge as
+                // failed instead of restoring a delegation that can never
+                // return after this restart.
+                let _ = store.delegation_failed(&edge_id, files);
             }
         }
     }
