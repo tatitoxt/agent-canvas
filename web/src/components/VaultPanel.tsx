@@ -580,6 +580,7 @@ export function VaultPanel() {
   const vaultList = useBoard((s) => s.vaultList);
   const vaultRead = useBoard((s) => s.vaultRead);
   const vaultOpen = useBoard((s) => s.vaultOpen);
+  const vaultCreate = useBoard((s) => s.vaultCreate);
   const vaultPeek = useBoard((s) => s.vaultPeek);
   const vaultAsset = useBoard((s) => s.vaultAsset);
   const vaultAssets = useBoard((s) => s.vaultAssets);
@@ -828,14 +829,31 @@ export function VaultPanel() {
     state.requestView();
     notify("Added the live note window to the board.");
   };
-  const openByName = (name: string) => {
+  const creatingNotes = useRef(new Set<string>());
+  const openByName = async (name: string) => {
     // [[note#heading]] — Obsidian opens the note and scrolls to the heading.
     const [base, ...rest] = name.split("#");
     const anchor = rest.join("#").trim().toLowerCase();
     const hit = resolveNotePath(vaultEntries, base.trim());
     if (hit) {
-      vaultOpen(hit);
       if (anchor) setPendingAnchor(anchor);
+      vaultOpen(hit);
+      return;
+    }
+    const raw = base.trim().replace(/\\/g, "/");
+    const safe = raw.replace(/\.md$/i, "");
+    if (!safe || safe.startsWith("/") || safe.split("/").some((part) => !part || part === "." || part === "..") || /[<>:"|?*#]/.test(safe)) return;
+    const path = `${safe}.md`;
+    if (creatingNotes.current.has(path)) return;
+    creatingNotes.current.add(path);
+    try {
+      const created = await vaultCreate(path, "");
+      if (!created) return;
+      if (anchor) setPendingAnchor(anchor);
+      vaultList(vaultDir);
+      vaultOpen(path);
+    } finally {
+      creatingNotes.current.delete(path);
     }
   };
 

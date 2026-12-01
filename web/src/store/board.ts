@@ -573,6 +573,7 @@ type BoardState = {
   vaultSearch: (query: string) => void;
   vaultAppend: (path: string, text: string) => void;
   vaultWrite: (path: string, text: string, baseText?: string) => Promise<boolean>;
+  vaultCreate: (path: string, text: string) => Promise<boolean>;
   vaultOpen: (path: string) => void;
   vaultWriteAsset: (path: string, data: string, dir?: string) => Promise<{ path: string; confirmed: boolean }>;
   vaultDelete: (path: string) => Promise<boolean>;
@@ -1797,6 +1798,20 @@ export const useBoard = create<BoardState>((set, get) => ({
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
       get().notify(`error — vault note was not saved: ${detail}`);
+      return false;
+    }
+  },
+  vaultCreate: async (path, text) => {
+    if (!client || !get().vaultDir) {
+      get().notify("error — open a connected vault before creating a note.");
+      return false;
+    }
+    try {
+      await client.vaultCreate(get().vaultDir, path, text);
+      return true;
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      get().notify(`error — note was not created: ${detail}`);
       return false;
     }
   },

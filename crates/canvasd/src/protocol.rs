@@ -163,6 +163,15 @@ pub enum ClientMsg {
         #[serde(default)]
         request_id: Option<String>,
     },
+    /// Create a markdown note only when its path does not already exist.
+    /// Used for unresolved wikilinks so opening one can never truncate a note.
+    VaultCreate {
+        dir: String,
+        path: String,
+        text: String,
+        #[serde(default)]
+        request_id: Option<String>,
+    },
     /// Write a binary file into the vault (base64 body) — OS drag & drop
     /// of attachments (images, pdfs, anything). Root-scoped, no `..`,
     /// 8 MiB decoded cap, name deduped with `-N` on collision.

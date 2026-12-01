@@ -1602,6 +1602,31 @@ fn vault_write(
     Ok(())
 }
 
+#[tauri::command]
+fn vault_create(
+    app: AppHandle,
+    state: State<'_, CanvasState>,
+    dir: String,
+    path: String,
+    text: String,
+) -> Result<(), String> {
+    if !path.ends_with(".md") {
+        return Err("vault create refused".into());
+    }
+    let file = vault_sandbox_resolve(&state.allowed_roots, &dir, &path)?;
+    if let Some(parent) = file.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    use std::io::Write as _;
+    let mut out = std::fs::OpenOptions::new().write(true).create_new(true).open(&file)
+        .map_err(|e| if e.kind() == std::io::ErrorKind::AlreadyExists {
+            "note already exists; it was not changed".to_string()
+        } else { e.to_string() })?;
+    out.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+    emit_control(&app, &ServerMsg::VaultFile { path, text });
+    Ok(())
+}
+
 /// Sandbox and write a base64-encoded vault asset. Split from the Tauri
 /// command so the traversal/symlink/dedupe behavior is directly unit-testable
 /// without constructing an AppHandle.
@@ -4024,6 +4049,7 @@ fn main() {
             vault_asset,
             vault_append,
             vault_write,
+            vault_create,
             vault_write_asset,
             vault_delete,
             vault_rename,

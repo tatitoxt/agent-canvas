@@ -213,6 +213,7 @@ export class CanvasClient {
   private pendingMemoryCardWrites = new Map<string, { resolve: () => void; reject: (error: Error) => void; timeout: number }>();
   private supportsVaultAssetAck = false;
   private supportsVaultWriteAck = false;
+  private supportsVaultCreateAck = false;
   private supportsVaultMutationAck = false;
   private supportsMemoryWriteAck = false;
   private supportsMemoryCards = false;
@@ -234,6 +235,7 @@ export class CanvasClient {
         if (msg.type === "snapshot") {
           this.supportsVaultAssetAck = msg.features?.includes("vault_asset_ack") ?? false;
           this.supportsVaultWriteAck = msg.features?.includes("vault_write_ack") ?? false;
+          this.supportsVaultCreateAck = msg.features?.includes("vault_create_ack") ?? false;
           this.supportsVaultMutationAck = msg.features?.includes("vault_mutation_ack") ?? false;
           this.supportsMemoryWriteAck = msg.features?.includes("memory_write_ack") ?? false;
           this.supportsMemoryCards = msg.features?.includes("memory_cards") ?? false;
@@ -438,6 +440,26 @@ export class CanvasClient {
       this.pendingVaultWrites.set(requestId, { resolve, reject, timeout });
       try {
         this.ws.send(JSON.stringify({ cmd: "vault_write", dir, path, text, base_text: baseText, request_id: requestId }));
+      } catch (error) {
+        clearTimeout(timeout);
+        this.pendingVaultWrites.delete(requestId);
+        reject(error instanceof Error ? error : new Error(String(error)));
+      }
+    });
+  }
+
+  vaultCreate(dir: string, path: string, text: string): Promise<void> {
+    if (!this.supportsVaultCreateAck) return Promise.reject(new Error("This Canvas daemon cannot safely confirm note creation; reconnect or update the daemon."));
+    if (this.ws.readyState !== WebSocket.OPEN) return Promise.reject(new Error("Canvas is offline; note was not created."));
+    const requestId = globalThis.crypto?.randomUUID?.() ?? `vault-create-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    return new Promise<void>((resolve, reject) => {
+      const timeout = window.setTimeout(() => {
+        this.pendingVaultWrites.delete(requestId);
+        reject(new Error(`Timed out waiting for ${path} to be created.`));
+      }, 10_000);
+      this.pendingVaultWrites.set(requestId, { resolve, reject, timeout });
+      try {
+        this.ws.send(JSON.stringify({ cmd: "vault_create", dir, path, text, request_id: requestId }));
       } catch (error) {
         clearTimeout(timeout);
         this.pendingVaultWrites.delete(requestId);
