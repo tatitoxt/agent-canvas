@@ -361,8 +361,10 @@ export class CanvasClient {
     this.send({ cmd: "fresh_agent_session", agent_id: agentId });
   }
 
-  studioDoc() {
-    this.send({ cmd: "studio_doc" });
+  studioDoc(boardId?: string) {
+    if (this.ws.readyState !== WebSocket.OPEN) return false;
+    this.send({ cmd: "studio_doc", board_id: boardId ?? "main" });
+    return true;
   }
 
   vaultList(dir: string) {

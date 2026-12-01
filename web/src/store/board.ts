@@ -717,7 +717,7 @@ type BoardState = {
   resizeTermNode: (id: string, w: number, h: number, pos?: { x: number; y: number }) => void;
   collapseTermNode: (id: string) => void;
   maximizeTermNode: (id: string, viewRect?: { x: number; y: number; w: number; h: number }) => void;
-  studioDocNow: () => void;
+  studioDocNow: (boardId?: string) => boolean | undefined;
   closeStudioDoc: () => void;
   artifactDelete: (artifactId: string) => void;
   createWorkspace: (name: string, repo: string) => void;
@@ -1945,7 +1945,7 @@ export const useBoard = create<BoardState>((set, get) => ({
     }
   },
   closeVaultFile: () => set({ vaultFile: null }),
-  studioDocNow: () => client?.studioDoc(),
+  studioDocNow: (boardId) => client?.studioDoc(boardId ?? get().activeBoard),
   closeStudioDoc: () => set({ studioDoc: null }),
   webNodeAdd: (url) => {
     const board = get().activeBoard;
@@ -3704,7 +3704,7 @@ export const useBoard = create<BoardState>((set, get) => ({
           "approve/deny Terminal N · spawn <cli> · kill Terminal N · kill all · " +
           "pause/resume · board/new board <name> · apply/save preset <n> · " +
           "open <panel> · focus <name> · gather · hide/show chrome · " +
-          "obsidian <note> · pdf <topic> · share <artifact> · handoff <agent> · parallel N <cli> <task> · permission <agent> <level> · status · summary",
+          "obsidian <note> · pdf <topic> · share <artifact> · handoff <agent> · parallel N <cli> <task> · permission <agent> <level> · status · dossier/summary",
       );
       return;
     }
@@ -3735,9 +3735,16 @@ export const useBoard = create<BoardState>((set, get) => ({
       reply(`spawn request sent for ${st[1]} with task: "${st[2].slice(0, 60)}"; waiting for daemon confirmation`);
       return;
     }
-    if (/summari|digest|recap/.test(low)) {
-      get().studioDocNow();
-      reply("built the board dossier");
+    if (/^(?:dossier|summary|summarize|summarise|digest|recap)(?:\s+(?:of\s+)?(?:this\s+)?(?:board|project|repo))?[?.!]*$/.test(low)) {
+      if (!daemonOnline()) return;
+      const boardId = get().activeBoard;
+      const sent = get().studioDocNow(boardId);
+      if (!sent) {
+        reply("board dossier request was not sent — daemon connection is unavailable");
+        return;
+      }
+      const boardName = get().boards[boardId] ?? boardId;
+      reply(`board dossier requested for ${boardName}; it will open in Studio when ready`);
       return;
     }
     const r = get().quickRequest(t);

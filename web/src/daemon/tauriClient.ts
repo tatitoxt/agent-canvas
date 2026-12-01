@@ -237,8 +237,11 @@ export class TauriCanvasClient {
     );
   }
 
-  studioDoc() {
-    void invoke("studio_doc", {}).catch(console.error);
+  studioDoc(boardId?: string) {
+    void invoke("studio_doc", { boardId: boardId ?? "main" }).catch((error) =>
+      this.reportFailure("studio_doc", error),
+    );
+    return true;
   }
 
   vaultList(dir: string) {
