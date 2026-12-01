@@ -4085,7 +4085,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       }
       return;
     }
-    const sp = low.match(/^save preset\s+(.+)$/);
+    const sp = t.match(/^save preset\s+(.+)$/i);
     if (sp) {
       get().savePreset(sp[1].trim());
       reply(`saved preset "${sp[1].trim()}"`);
@@ -4136,7 +4136,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       reply(get().quickRequest(`open ${panelName}`));
       return;
     }
-    const pdfm = low.match(/^(?:pdf|export\s+pdf)\s+(.+)$/);
+    const pdfm = t.match(/^(?:pdf|export\s+pdf)\s+(.+)$/i);
     if (pdfm) {
       const q = pdfm[1].replace(/[?.\s]+$/, "").trim();
       void import("../lib/boardDocs").then(({ buildDoc, buildAskDoc }) =>
@@ -4323,7 +4323,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       reply(`note request sent: ${text.slice(0, 80)}; waiting for daemon confirmation`);
       return;
     }
-    const nb = low.match(/^new\s+(?:board|space)\s+(.+)$/);
+    const nb = t.match(/^new\s+(?:board|space)\s+(.+)$/i);
     if (nb) {
       const name = nb[1].replace(/[?.\s]+$/, "").trim();
       if (!daemonOnline()) return;
