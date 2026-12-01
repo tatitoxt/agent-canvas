@@ -616,6 +616,7 @@ export function VaultPanel() {
   const vaultDir = useBoard((s) => s.vaultDir);
   const vaultEntries = useBoard((s) => s.vaultEntries);
   const vaultFile = useBoard((s) => s.vaultFile);
+  const vaultFileRequestPath = useBoard((s) => s.vaultFileRequestPath);
   const vaultList = useBoard((s) => s.vaultList);
   const vaultRead = useBoard((s) => s.vaultRead);
   const vaultCreateAndOpen = useBoard((s) => s.vaultCreateAndOpen);
@@ -725,12 +726,14 @@ export function VaultPanel() {
   }, []);
   const copyDraftsAndReload = async (path: string) => {
     const editors = [...vaultDraftSavers.values()].filter((editor) => editor.path === path);
+    for (const editor of editors) editor.setTransitioning(true);
     const drafts = editors.map((editor) => editor.draft()).filter((draft): draft is string => draft !== null);
     if (drafts.length > 0) {
       const backup = drafts.map((draft, index) => `--- ${path} · draft ${index + 1} ---\n${draft}`).join("\n\n");
       try {
         await navigator.clipboard.writeText(backup);
       } catch {
+        for (const editor of editors) editor.setTransitioning(false);
         notify("Could not copy the drafts; they are still in the editor.");
         return;
       }
@@ -759,6 +762,16 @@ export function VaultPanel() {
       if (editor.path === target) editor.setTransitioning(false);
     }
   };
+  useEffect(() => {
+    // A matching response or a failed read clears the request. Release the
+    // previous note's editor lock even when the selected path did not change.
+    if (vaultFileRequestPath != null) return;
+    const path = useBoard.getState().vaultFile?.path;
+    if (!path) return;
+    for (const editor of vaultDraftSavers.values()) {
+      if (editor.path === path) editor.setTransitioning(false);
+    }
+  }, [vaultFileRequestPath]);
   const openNote = async (path: string) => {
     if (useBoard.getState().vaultFile?.path === path) return;
     if (!await saveBeforeNoteChange()) return;
@@ -847,6 +860,7 @@ export function VaultPanel() {
     const d = new Date();
     const stamp = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
     const path = `Daily/${stamp}.md`;
+    if (useBoard.getState().vaultFile?.path === path) return;
     if (vaultEntries.includes(path)) {
       if (!await saveBeforeNoteChange()) return;
       vaultRead(path);

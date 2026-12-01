@@ -2171,7 +2171,11 @@ export const useBoard = create<BoardState>((set, get) => ({
             });
             break;
           }
-          case "error":
+          case "error": {
+            const failedVaultRead = msg.message.match(/^vault read failed: (.+)$/);
+            if (failedVaultRead && get().vaultFileRequestPath === failedVaultRead[1]) {
+              set({ vaultFileRequestPath: null });
+            }
             if (msg.agent_id && /no pending input to (?:approve|deny)/i.test(msg.message)) {
               const agentId = msg.agent_id;
               const approvals = { ...get().approvals };
@@ -2183,6 +2187,7 @@ export const useBoard = create<BoardState>((set, get) => ({
             get().notify(msg.message.startsWith("vault write-asset failed:") ? msg.message : `error — ${msg.message}`);
             console.error("[canvasd]", msg.message);
             break;
+          }
           case "agent_control_result": {
             if (msg.agent_id && (msg.action === "paused" || msg.action === "resumed")) {
               const current = get().agents[msg.agent_id];
