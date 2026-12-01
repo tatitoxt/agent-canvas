@@ -344,16 +344,16 @@ export class CanvasClient {
     this.handlers.onError?.("Control connection is offline. The action was not sent; try again after reconnection.");
   }
 
-  private send(msg: object): boolean {
+  private send(msg: object, reportOffline = true): boolean {
     if (this.ws.readyState !== WebSocket.OPEN) {
-      this.reportControlOffline();
+      if (reportOffline) this.reportControlOffline();
       return false;
     }
     try {
       this.ws.send(JSON.stringify(msg));
       return true;
     } catch {
-      this.reportControlOffline();
+      if (reportOffline) this.reportControlOffline();
       return false;
     }
   }
@@ -439,7 +439,10 @@ export class CanvasClient {
   vaultWrite(dir: string, path: string, text: string): Promise<boolean> {
     if (!this.supportsVaultWriteAck) {
       // Older daemons can accept the write, but cannot prove that it reached disk.
-      return Promise.resolve(this.send({ cmd: "vault_write", dir, path, text }) && false);
+      if (!this.send({ cmd: "vault_write", dir, path, text }, false)) {
+        return Promise.reject(new Error("Vault connection is offline; note was not sent."));
+      }
+      return Promise.resolve(false);
     }
     const requestId = globalThis.crypto?.randomUUID?.() ?? `vault-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     return new Promise((resolve, reject) => {
@@ -452,7 +455,7 @@ export class CanvasClient {
         reject,
         timeout,
       });
-      if (!this.send({ cmd: "vault_write", dir, path, text, request_id: requestId })) {
+      if (!this.send({ cmd: "vault_write", dir, path, text, request_id: requestId }, false)) {
         clearTimeout(timeout);
         this.pendingVaultWrites.delete(requestId);
         reject(new Error("Vault connection is offline; note was not sent."));

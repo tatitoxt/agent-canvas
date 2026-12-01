@@ -182,6 +182,15 @@ describe("CanvasClient vault markdown write acknowledgements", () => {
     });
   });
 
+  it("rejects a legacy write that could not be sent", async () => {
+    vi.stubGlobal("WebSocket", MockWebSocket);
+    const { client, socket } = createClient();
+    socket.onmessage?.({ data: JSON.stringify({ type: "snapshot", features: [] }) } as MessageEvent);
+    socket.readyState = MockWebSocket.CLOSED;
+
+    await expect(client.vaultWrite("/vault", "note.md", "draft")).rejects.toThrow("note was not sent");
+  });
+
   it("resolves only after the matching daemon write acknowledgement", async () => {
     vi.stubGlobal("WebSocket", MockWebSocket);
     const { client, socket } = createClient();
