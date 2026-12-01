@@ -3177,7 +3177,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       if (!hit) reply(`no agent matches "${q}"`);
       else {
         get().kill(hit.agent.id);
-        reply(`killed ${hit.label}`);
+        reply(`kill requested for ${hit.label}; confirm it in the board if prompted`);
       }
       return;
     }
@@ -3217,7 +3217,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       const board = get().activeBoard;
       const ids = Object.values(get().agents).filter((a) => a.board_id === board).map((a) => a.id);
       for (const id of ids) get().kill(id);
-      reply(`killed ${ids.length} agent${ids.length === 1 ? "" : "s"}`);
+      reply(`kill requested for ${ids.length} agent${ids.length === 1 ? "" : "s"}; confirm each in the board if prompted`);
       return;
     }
     const individualPauseResume = low.match(/^(pause|resume)\s+(.+)$/);
@@ -3236,12 +3236,12 @@ export const useBoard = create<BoardState>((set, get) => ({
     }
     if (/^pause(?:\s+all)?$/.test(low)) {
       get().pauseAll(get().activeBoard);
-      reply("paused every agent on this board");
+      reply("pause requested for every agent on this board; check status for confirmation (unsupported on Windows)");
       return;
     }
     if (/^resume(?:\s+all)?$/.test(low)) {
       get().resumeAll(get().activeBoard);
-      reply("resumed every agent");
+      reply("resume requested for every agent on this board; check status for confirmation (unsupported on Windows)");
       return;
     }
     const pm = low.match(/^(?:apply|use|load) preset\s+(.+)$/);
