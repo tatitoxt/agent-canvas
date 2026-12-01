@@ -413,7 +413,10 @@ function SourceEditor({ path, text, onDraft, registerSave }: { path: string; tex
   useEffect(() => {
     registerSave?.(async () => {
       if (draftRef.current === savedRef.current) return true;
-      if (savingRef.current) return false;
+      if (savingRef.current) {
+        notify("A vault save is still in progress; try again when it finishes.");
+        return false;
+      }
       const savedPath = syncedRef.current.path;
       const snapshot = draftRef.current;
       savingRef.current = true;
@@ -790,11 +793,15 @@ export function VaultPanel() {
     notify(`created ${name}.md`);
   };
 
-  const onDeleteFile = (p: string) => {
+  const onDeleteFile = async (p: string) => {
     if (armedDel === p) {
+      if (vaultFile?.path === p && !await saveBeforeNoteChange()) return;
       vaultDelete(p);
       setArmedDel(null);
-      if (vaultFile?.path === p) closeVaultFile();
+      if (vaultFile?.path === p) {
+        closeVaultFile();
+        setSplitDraft(null);
+      }
       notify(`deleted ${p}`);
     } else {
       setArmedDel(p);
@@ -1361,7 +1368,17 @@ export function VaultPanel() {
               <button className="cv-mini-btn" style={actionBtn} title="Export as PDF (saved to artifacts)" onClick={exportFile}>
                 <Icon name="ph-export" size={11} /> Export PDF
               </button>
-              <button style={{ border: "none", background: "none", color: "var(--cv-ink-dim)", cursor: "pointer", fontSize: "var(--cv-text-md)" }} onClick={closeVaultFile}>
+              <button
+                title="Close note (save unsaved changes first)"
+                style={{ border: "none", background: "none", color: "var(--cv-ink-dim)", cursor: "pointer", fontSize: "var(--cv-text-md)" }}
+                onClick={() => {
+                  void (async () => {
+                    if (!await saveBeforeNoteChange()) return;
+                    closeVaultFile();
+                    setSplitDraft(null);
+                  })();
+                }}
+              >
                 ×
               </button>
             </div>
