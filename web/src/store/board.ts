@@ -1487,7 +1487,7 @@ export const useBoard = create<BoardState>((set, get) => ({
             });
             // A spawn that was asked for a canvas terminal card (right-click
             // "New terminal") pops out at the remembered spot.
-            const pend = get().pendingTermPos;
+            const pend = msg.name === "terminal" ? get().pendingTermPos : null;
             if (pend) {
               set({ pendingTermPos: null });
               get().openTermNode(msg.agent_id, pend);
@@ -2218,6 +2218,11 @@ export const useBoard = create<BoardState>((set, get) => ({
       onError: (message: string) => {
         const detail = message.length > 240 ? `${message.slice(0, 240)}…` : message;
         get().notify(`error — ${detail}`);
+      },
+      onSpawnError: (name: string) => {
+        // Only terminal-card requests own this one-shot canvas position.
+        // A failed unrelated agent spawn must not consume it.
+        if (name === "terminal") set({ pendingTermPos: null });
       },
       onClose: () => {
         client = null;
@@ -3494,8 +3499,11 @@ export const useBoard = create<BoardState>((set, get) => ({
     }
     if (/^(?:(?:new|spawn|open) )?terminal(?: card)?$/.test(t)) {
       if (!get().connected) return "daemon is offline — terminal not spawned; reconnect and try again";
-      if (!get().spawn("terminal", "bash")) return "terminal spawn was not sent — daemon connection is unavailable";
       get().setPendingTermPos({ x: 240 + Math.random() * 560, y: 120 + Math.random() * 240 });
+      if (!get().spawn("terminal", "bash")) {
+        get().setPendingTermPos(null);
+        return "terminal spawn was not sent — daemon connection is unavailable";
+      }
       return "terminal spawn request sent; waiting for daemon confirmation";
     }
     if (/^(?:(?:new|spawn|open) )?agent(?: spawner)?$/.test(t)) {

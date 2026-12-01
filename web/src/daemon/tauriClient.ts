@@ -113,7 +113,10 @@ export class TauriCanvasClient {
 
   spawnAgent(name: string, command: string, cwd = ".", workspaceId?: string, permission?: string, boardId?: string, accountId?: string, initialInput?: string): boolean {
     void invoke("spawn_agent", { name, command, cwd, workspaceId: workspaceId ?? null, permission: permission ?? null, boardId: boardId ?? null, accountId: accountId ?? null, initialInput: initialInput ?? null }).catch(
-      (e) => this.reportFailure("spawn_agent", e),
+      (e) => {
+        this.handlers.onSpawnError?.(name);
+        this.reportFailure("spawn_agent", e);
+      },
     );
     return true;
   }

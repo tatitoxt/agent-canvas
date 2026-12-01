@@ -207,6 +207,8 @@ export type Handlers = {
    * Tauri invoke, a socket that refused the write. The board surfaces these
    * as operator-visible notices instead of a silent console.error. */
   onError?: (message: string) => void;
+  /** A native spawn invoke can fail before the daemon emits a control event. */
+  onSpawnError?: (name: string) => void;
 };
 
 export class CanvasClient {
