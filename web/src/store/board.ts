@@ -3426,11 +3426,11 @@ export const useBoard = create<BoardState>((set, get) => ({
       set({ chromeHidden: hidden });
       return hidden ? "chrome hidden — the eye button brings it back" : "chrome shown";
     }
-    if (/^(?:bigger|larger|increase text|bigger text|mas grande|más grande)$/.test(t)) {
+    if (/^(?:bigger|larger|increase text|bigger text|bigger terminal text|mas grande|más grande)$/.test(t)) {
       bumpFont(1);
       return `terminal font ${get().termFont}px`;
     }
-    if (/^(?:smaller|shrink|decrease text|smaller text|mas chica|más chica)$/.test(t)) {
+    if (/^(?:smaller|shrink|decrease text|smaller text|smaller terminal text|mas chica|más chica)$/.test(t)) {
       bumpFont(-1);
       return `terminal font ${get().termFont}px`;
     }
@@ -3470,7 +3470,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       const n = get().gatherLoose();
       return n === null ? "couldn't find room to gather the loose windows" : n ? `gathered ${n} loose window${n === 1 ? "" : "s"}` : "no loose windows to gather";
     }
-    if (/^(?:clear|clean|clear done|clear finished|limpiar|limpiar terminados)$/.test(t)) {
+    if (/^(?:clear|clean|clear done|clear finished|clear done agents|clear exited agents(?: on this board)?|limpiar|limpiar terminados)$/.test(t)) {
       if (!get().connected) return "daemon offline — reconnect before clearing finished agents";
       const n = clearDone();
       return n ? `cleared ${n} finished agent${n === 1 ? "" : "s"}` : "nothing to clear";
@@ -4079,7 +4079,7 @@ export const useBoard = create<BoardState>((set, get) => ({
           : get().continueAgent(hit.agent.id);
         void Promise.resolve(request).then((sent) => {
           if (!sent) {
-            reply(`${action} request was not sent to ${hit.label} — reconnect and try again`);
+            reply(`${action} request failed for ${hit.label}; check the daemon notification for the reason`);
             return;
           }
           reply(`${action} request sent to ${hit.label}; watch daemon notifications for the result`);
@@ -4092,7 +4092,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       void Promise.resolve(get().pauseAll(get().activeBoard)).then((sent) => {
         reply(sent
           ? "pause request sent to live agents on this board; watch daemon notifications for the result"
-          : "pause request was not sent — reconnect and try again");
+          : "pause request failed; check the daemon notification for the reason");
       });
       return;
     }
@@ -4114,7 +4114,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       void Promise.resolve(get().resumeAll(get().activeBoard)).then((sent) => {
         reply(sent
           ? `resume request sent to live agents on this board${exited.length ? `; ${exited.length} exited conversation${exited.length === 1 ? "" : "s"} not included — use resume session <agent>` : ""}; watch daemon notifications for the result`
-          : "resume request was not sent — reconnect and try again");
+          : "resume request failed; check the daemon notification for the reason");
       });
       return;
     }

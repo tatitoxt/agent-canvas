@@ -707,7 +707,13 @@ export function VaultPanel() {
       // Vault panels share the selected-file store. Any other panel instance
       // can otherwise refresh that file while this instance has a rename
       // input mounted, detaching the focused draft during typing.
-      if (!document.querySelector("[data-vault-rename-input]")) vaultRead(vaultFile.path);
+      const state = useBoard.getState();
+      if (
+        !document.querySelector("[data-vault-rename-input]") &&
+        state.vaultFileRequestPath == null
+      ) {
+        vaultRead(vaultFile.path);
+      }
     }, 1800);
     return () => window.clearInterval(timer);
   }, [view, vaultFile?.path, vaultRead, renaming]);
