@@ -8,6 +8,7 @@ import { ptyBufferWindow, recordPtyBuffer, resetPtyBufferWindow } from "../board
 import { resetScreen } from "../board/ptyScreen";
 import { initialNodes } from "../board/mockData";
 import { planGatherLayout, type GatherRect } from "./gatherLayout";
+import { DELEGATION_REQUEST_TTL_MS, rememberDelegationRequest, takeDelegationRequest, takeLegacyDelegationRequest } from "./delegationRequests";
 import { describeAgentCommands, resolveAgentCommand } from "../agentChoices";
 
 const DEX_HELP =
@@ -19,22 +20,29 @@ const DEX_HELP =
     "Tools: run <automation> · handoff <agent> [to <cli>] · permission <agent> <level> · Obsidian <note> · PDF <topic> · share <artifact>",
   ].join("\n");
 
-// Reservation closes the dispatch → `spawned` event gap: two fast parallel
-// commands must not allocate the same display names before the daemon has
-// returned child IDs. Stale reservations expire in case a spawn is rejected.
-const pendingAgentNames = new Map<string, number>();
+// Reservation closes the dispatch → daemon-ack gap: concurrent commands must
+// not allocate the same display name before a correlated delegation result.
+// Stale reservations expire if an older daemon cannot return that result.
+const pendingAgentNames = new Map<string, { expiresAt: number; requestId?: string }>();
 const PENDING_AGENT_NAME_TTL_MS = 120_000;
+
+function clearPendingAgentName(name: string, requestId?: string) {
+  const key = name.toLowerCase();
+  const reservation = pendingAgentNames.get(key);
+  if (!reservation || (requestId && reservation.requestId !== requestId)) return;
+  pendingAgentNames.delete(key);
+}
 
 function reserveAgentName(base: string, existing: Set<string>) {
   const now = Date.now();
-  for (const [name, expiresAt] of pendingAgentNames) {
-    if (expiresAt <= now) pendingAgentNames.delete(name);
+  for (const [name, reservation] of pendingAgentNames) {
+    if (reservation.expiresAt <= now) pendingAgentNames.delete(name);
   }
   const occupied = (name: string) => existing.has(name.toLowerCase()) || pendingAgentNames.has(name.toLowerCase());
   let name = base;
   let suffix = 2;
   while (occupied(name)) name = `${base}-${suffix++}`;
-  pendingAgentNames.set(name.toLowerCase(), now + PENDING_AGENT_NAME_TTL_MS);
+  pendingAgentNames.set(name.toLowerCase(), { expiresAt: now + PENDING_AGENT_NAME_TTL_MS });
   return name;
 }
 
@@ -907,9 +915,6 @@ type BoardState = {
   /** Workspace frame dimensions are local UI state, keyed by workspace ID. */
   workspaceSizes: Record<string, { w: number; h: number }>;
   resizeWorkspace: (id: string, w: number, h: number, pos?: { x: number; y: number }) => void;
-  /** Drop position for a delegation child, keyed by parent agent id —
-   * applied when the delegation message names the child. */
-  pendingPositions: Record<string, { x: number; y: number }>;
   /** agent_id → held command line awaiting operator approval (supervised). */
   approvals: Record<string, string>;
   /** Decisions sent to the daemon and awaiting a correlated approval event. */
@@ -1061,7 +1066,7 @@ type BoardState = {
   closeStudioDoc: () => void;
   artifactDelete: (artifactId: string) => void;
   createWorkspace: (name: string, repo: string) => void;
-  delegate: (from: string, name: string, command: string, task: string, permission?: string, position?: { x: number; y: number }, boardId?: string, requestId?: string) => boolean;
+  delegate: (from: string, name: string, command: string, task: string, permission?: string, position?: { x: number; y: number }, boardId?: string, requestId?: string, initialInput?: string, purpose?: "handoff", workspaceId?: string) => boolean;
   kill: (agentId: string) => boolean;
   /** Hand off a finished agent's work: spawn a same-CLI successor whose first
    * input is a brief (who it replaces, branch/files it left, tail of output). */
@@ -1340,7 +1345,6 @@ export const useBoard = create<BoardState>((set, get) => ({
     set({ workspaceSizes: next, ...(pos ? { positions: { ...get().positions, [id]: pos } } : {}) });
     if (pos) client?.moveNode(id, pos.x, pos.y);
   },
-  pendingPositions: {},
   approvals: {},
   approvalRequests: {},
   termFont: (() => {
@@ -1372,7 +1376,6 @@ export const useBoard = create<BoardState>((set, get) => ({
         const { agents, edges } = get();
         switch (msg.type) {
           case "spawned": {
-            pendingAgentNames.delete(msg.name.toLowerCase());
             // Chain fallback replacements arrive with "(fallback: cli)" in
             // the name — surface the substitution so a silent CLI swap never
             // goes unnoticed.
@@ -1701,12 +1704,14 @@ export const useBoard = create<BoardState>((set, get) => ({
             break;
           }
           case "delegation": {
-            const pending = get().pendingPositions[msg.from];
-            if (pending) {
-              const next = { ...get().pendingPositions };
-              delete next[msg.from];
-              set({ pendingPositions: next });
-              get().moveNode(msg.to, pending.x, pending.y);
+            const childName = get().agents[msg.to]?.name ?? msg.to;
+            const pending = takeDelegationRequest(msg.request_id ?? undefined)
+              ?? takeLegacyDelegationRequest(msg.from, childName);
+            clearPendingAgentName(childName, msg.request_id ?? undefined);
+            if (pending?.position) get().moveNode(msg.to, pending.position.x, pending.position.y);
+            if (pending?.purpose === "handoff") {
+              const parentName = get().agents[msg.from]?.name ?? msg.from;
+              get().notify(`handoff: ${parentName} → ${childName}`);
             }
             set({
               edges: {
@@ -1735,12 +1740,15 @@ export const useBoard = create<BoardState>((set, get) => ({
             break;
           }
           case "delegation_rejected": {
-            pendingAgentNames.delete(msg.name.toLowerCase());
-            const orchestrator = get().orchestrators[msg.from];
+            const pending = takeDelegationRequest(msg.request_id);
+            const name = pending?.name ?? msg.name;
+            clearPendingAgentName(name, msg.request_id);
+            const from = pending?.from ?? msg.from;
+            const orchestrator = get().orchestrators[from];
             if (orchestrator) {
-              set((s) => ({ threadLog: logLine(s.threadLog, "thread", `parallel worker ${msg.name} failed to start: ${msg.message}`, undefined, threadKeyForCanvas(s.canvasId)) }));
+              set((s) => ({ threadLog: logLine(s.threadLog, "thread", `parallel worker ${name} failed to start: ${msg.message}`, undefined, threadKeyForCanvas(s.canvasId)) }));
             }
-            get().notify(`could not start ${msg.name}: ${msg.message}`);
+            get().notify(`could not start ${name}: ${msg.message}`);
             break;
           }
           case "result": {
@@ -2794,13 +2802,16 @@ export const useBoard = create<BoardState>((set, get) => ({
 
   createWorkspace: (name, repo) => client?.createWorkspace(name, repo, get().activeBoard),
 
-  delegate: (from, name, command, task, permission, position, boardId, requestId) => {
+  delegate: (from, name, command, task, permission, position, boardId, requestId, initialInput, purpose, workspaceId) => {
     const correlationId = requestId ?? `delegate-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-    if (!client?.delegate(from, name, command, task, ".", undefined, permission, undefined, boardId, undefined, correlationId)) {
+    rememberDelegationRequest(correlationId, { from, name, position, purpose });
+    const nameKey = name.toLowerCase();
+    const reservation = pendingAgentNames.get(nameKey);
+    if (reservation) pendingAgentNames.set(nameKey, { ...reservation, requestId: correlationId, expiresAt: Date.now() + DELEGATION_REQUEST_TTL_MS });
+    if (!client?.delegate(from, name, command, task, ".", workspaceId, permission, undefined, boardId, initialInput, correlationId)) {
+      takeDelegationRequest(correlationId);
+      clearPendingAgentName(name, correlationId);
       return false;
-    }
-    if (position) {
-      set((s) => ({ pendingPositions: { ...s.pendingPositions, [from]: position } }));
     }
     return true;
   },
@@ -2839,10 +2850,9 @@ export const useBoard = create<BoardState>((set, get) => ({
       .join("\n");
     // The handoff IS a delegation: wire the edge predecessor → successor and
     // type the brief once the CLI boots.
-    if (!client?.delegate(agentId, name, cmd, `handoff from ${a.name}`, ".", a.workspace_id ?? undefined, a.permission, undefined, undefined, brief)) {
+    if (!get().delegate(agentId, name, cmd, `handoff from ${a.name}`, a.permission, undefined, undefined, undefined, brief, "handoff", a.workspace_id ?? undefined)) {
       return false;
     }
-    get().notify(`handoff: ${a.name} → ${name}`);
     return true;
   },
 
@@ -3225,11 +3235,10 @@ export const useBoard = create<BoardState>((set, get) => ({
       let sent = 0;
       for (let i = 0; i < count; i++) {
         const baseName = n > 1 || existingNames.has(role) ? `${role}-${i + 1}` : role;
-        let nm = baseName;
-        let suffix = 2;
-        while (existingNames.has(nm.toLowerCase())) nm = `${baseName}-${suffix++}`;
+        const nm = reserveAgentName(baseName, existingNames);
         existingNames.add(nm.toLowerCase());
         if (get().delegate(orchId, nm, cli, `You are ${role} ${i + 1} on the team — await the next message.`, undefined, undefined, cur.board)) sent++;
+        else clearPendingAgentName(nm);
       }
       if (!sent) post("daemon connection is offline — no agents spawned; reconnect and try again");
       else {
@@ -3265,7 +3274,7 @@ export const useBoard = create<BoardState>((set, get) => ({
         existingNames.add(nm.toLowerCase());
         const instruction = `You are ${role} ${i + 1} of ${count}, working in parallel. Complete this task independently. When finished, print exactly one final line in this format so the orchestrator can collect your result: CANVAS_RESULT: <concise findings or outcome>. Do not print that marker before the work is complete.\n\nTask:\n${task}`;
         if (get().delegate(orchId, nm, cli, instruction, undefined, undefined, cur.board)) sent++;
-        else pendingAgentNames.delete(nm.toLowerCase());
+        else clearPendingAgentName(nm);
       }
       if (!sent) post("daemon connection is offline — no agents spawned; reconnect and try again");
       else {
