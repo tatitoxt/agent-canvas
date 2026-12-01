@@ -1586,8 +1586,10 @@ fn vault_write(
     }
     let file = vault_sandbox_resolve(&state.allowed_roots, &dir, &path)?;
     if let Some(base_text) = base_text {
-        let current = std::fs::read_to_string(&file)
-            .map_err(|_| "vault note changed or was removed since it was loaded; reload before saving".to_string())?;
+        let current = std::fs::read_to_string(&file).map_err(|_| {
+            "vault note changed or was removed since it was loaded; reload before saving"
+                .to_string()
+        })?;
         if current != base_text {
             return Err("vault note changed since it was loaded; reload before saving".into());
         }
