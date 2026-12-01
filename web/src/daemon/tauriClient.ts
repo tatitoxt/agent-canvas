@@ -152,8 +152,14 @@ export class TauriCanvasClient {
     }
   }
 
-  setPermission(agentId: string, permission: string) {
-    void invoke("set_permission", { agentId, permission }).catch(console.error);
+  async setPermission(agentId: string, permission: string): Promise<boolean> {
+    try {
+      await invoke("set_permission", { agentId, permission });
+      return true;
+    } catch (error) {
+      this.reportFailure("set permission", error);
+      return false;
+    }
   }
 
   createAutomation(a: {

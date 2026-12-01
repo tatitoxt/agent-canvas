@@ -735,8 +735,8 @@ export class CanvasClient {
   }
 
   /** "Always allow" — move the agent up the permission ladder in place. */
-  setPermission(agentId: string, permission: string) {
-    this.send({ cmd: "set_permission", agent_id: agentId, permission });
+  setPermission(agentId: string, permission: string): boolean {
+    return this.send({ cmd: "set_permission", agent_id: agentId, permission });
   }
 
   delegate(from: string, name: string, command: string, task: string, cwd = ".", workspaceId?: string, permission?: string, accountId?: string, boardId?: string, initialInput?: string): boolean {

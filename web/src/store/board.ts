@@ -757,8 +757,8 @@ type BoardState = {
   denyInput: (agentId: string) => Promise<boolean>;
   /** Approve the held input AND lift the agent to "auto" so later
    * commands stop asking (Deska "always allow"). */
-  approveAlways: (agentId: string) => void;
-  setPermission: (agentId: string, permission: string) => void;
+  approveAlways: (agentId: string) => Promise<boolean>;
+  setPermission: (agentId: string, permission: string) => boolean | Promise<boolean> | undefined;
   /** Dismiss one automation alert row (or every alert with id "*"). */
   dismissAlert: (agentId: string) => void;
   /** Clear returned delegation rows from the inbox. */
@@ -2442,16 +2442,23 @@ export const useBoard = create<BoardState>((set, get) => ({
     return true;
   },
 
-  approveAlways: (agentId) => {
-    void get().approveInput(agentId).then((sent) => {
-      if (!sent) return;
-      client?.setPermission(agentId, "auto");
-      const next = { ...get().approvals };
-      delete next[agentId];
-      const agents = { ...get().agents };
-      if (agents[agentId]) agents[agentId] = { ...agents[agentId], permission: "auto" };
-      set({ approvals: next, agents });
-    });
+  approveAlways: async (agentId) => {
+    const sent = await get().approveInput(agentId);
+    if (!sent) {
+      get().notify("approval failed — reconnect and try again");
+      return false;
+    }
+    const permissionSent = await (client?.setPermission(agentId, "auto") ?? false);
+    if (!permissionSent) {
+      get().notify("command approved, but auto permission could not be set");
+      return false;
+    }
+    const next = { ...get().approvals };
+    delete next[agentId];
+    const agents = { ...get().agents };
+    if (agents[agentId]) agents[agentId] = { ...agents[agentId], permission: "auto" };
+    set({ approvals: next, agents });
+    return true;
   },
 
   setPermission: (agentId, permission) => client?.setPermission(agentId, permission),

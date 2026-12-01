@@ -46,6 +46,18 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
     pending: Boolean(approvalRequests[id]),
   }));
   const actionableHeld = held.filter((h) => !h.pending);
+  const sendApprovals = async (action: "approveInput" | "denyInput", label: string) => {
+    let sent = 0;
+    for (const item of actionableHeld) {
+      if (await useBoard.getState()[action](item.id)) sent += 1;
+    }
+    const failed = actionableHeld.length - sent;
+    useBoard.getState().notify(
+      failed === 0
+        ? `${label}: ${sent} command${sent === 1 ? "" : "s"} sent`
+        : `${label}: ${sent} sent, ${failed} failed — reconnect and retry`,
+    );
+  };
   const needsYou = Object.values(agents).filter((a) => a.status === "blocked");
   const possiblyWaiting = Object.values(agents).filter(
     (a) => a.status === "waiting" && a.statusSource !== "process" && a.statusSource !== "canvas",
@@ -113,7 +125,7 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
                     title="approve every held command"
                     style={{ border: "none", background: "none", cursor: "pointer", fontSize: "var(--cv-text-xxs)", fontWeight: 600, color: "var(--cv-done)" }}
                     disabled={actionableHeld.length === 0}
-                    onClick={() => actionableHeld.forEach((h) => useBoard.getState().approveInput(h.id))}
+                    onClick={() => void sendApprovals("approveInput", "Approve all")}
                   >
                     {actionableHeld.length === 0 ? "sending…" : "approve all"}
                   </button>
@@ -121,7 +133,7 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
                     title="deny every held command"
                     style={{ border: "none", background: "none", cursor: "pointer", fontSize: "var(--cv-text-xxs)", fontWeight: 600, color: "var(--cv-danger, #c66)" }}
                     disabled={actionableHeld.length === 0}
-                    onClick={() => actionableHeld.forEach((h) => useBoard.getState().denyInput(h.id))}
+                    onClick={() => void sendApprovals("denyInput", "Deny all")}
                   >
                     {actionableHeld.length === 0 ? "sending…" : "deny all"}
                   </button>
