@@ -1174,7 +1174,12 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>) {
                     }
                     // [id_len][agent_id][payload] — client typing into a PTY.
                     if let Some((id, payload)) = decode_pty_frame(&frame) {
-                        let _ = gated_write(&state, id, payload);
+                        if !gated_write(&state, id, payload) {
+                            let _ = state.events.send(Event::Control(ServerMsg::Error {
+                                agent_id: Some(id.to_string()),
+                                message: "PTY input was rejected; resolve any pending approval or retry if the session is available.".into(),
+                            }));
+                        }
                     }
                 }
                 Some(Ok(Message::Ping(_))) | Some(Ok(Message::Pong(_))) => {}
