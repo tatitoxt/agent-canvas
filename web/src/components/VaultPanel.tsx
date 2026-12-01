@@ -381,6 +381,7 @@ function SourceEditor({ path, text, onDraft }: { path: string; text: string; onD
   const draftRef = useRef(text);
   const savedRef = useRef(text);
   const syncedRef = useRef({ path, text });
+  const editorSession = useRef(0);
   const reloadRequested = useRef(false);
   const [suggest, setSuggest] = useState<{ query: string; start: number } | null>(null);
   const [sel, setSel] = useState(0);
@@ -392,7 +393,10 @@ function SourceEditor({ path, text, onDraft }: { path: string; text: string; onD
     syncedRef.current = { path, text };
     if (previous.path !== path) {
       // Switching notes starts a new editor session.
+      editorSession.current++;
       reloadRequested.current = false;
+      setSaving(false);
+      setSaveStatus("");
       draftRef.current = text;
       savedRef.current = text;
       setDraft(text);
@@ -422,30 +426,37 @@ function SourceEditor({ path, text, onDraft }: { path: string; text: string; onD
   const dirty = draft !== saved;
   const reloadLatest = () => {
     if (reloadRequested.current) return;
+    const session = editorSession.current;
     reloadRequested.current = true;
     setSaveStatus("loading latest version…");
     vaultRead(path);
     window.setTimeout(() => {
-      if (!reloadRequested.current) return;
+      if (session !== editorSession.current || !reloadRequested.current) return;
       reloadRequested.current = false;
       setSaveStatus("could not reload latest version; check the vault connection");
     }, 10_000);
   };
   const saveDraft = async () => {
     if (saving || !dirty) return;
+    const session = editorSession.current;
+    const savePath = path;
     const text = draft;
     setSaving(true);
     setSaveStatus("saving…");
-    const success = await vaultWrite(path, text, savedRef.current);
+    const success = await vaultWrite(savePath, text, savedRef.current);
+    if (session !== editorSession.current || syncedRef.current.path !== savePath) {
+      if (success) notify(`saved → ${savePath}`);
+      return;
+    }
     if (success) {
       savedRef.current = text;
       setSaved(text);
       if (draftRef.current === text) {
         setSaveStatus("saved");
-        notify(`saved → ${path}`);
+        notify(`saved → ${savePath}`);
       } else {
         setSaveStatus("saved; newer edits remain unsaved");
-        notify(`saved → ${path}; newer edits remain unsaved`);
+        notify(`saved → ${savePath}; newer edits remain unsaved`);
       }
     } else if (!success) {
       setSaveStatus("not saved — reload latest version before retrying");
