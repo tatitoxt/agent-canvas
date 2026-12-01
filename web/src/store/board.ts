@@ -16,11 +16,12 @@ const DEX_MAX_PARALLEL_AGENTS = 8;
 const DEX_HELP =
   [
     "Agents: @<agent> <msg> · @all <msg> · check/focus <agent> · approve/deny <agent>",
-    `Run: spawn <cli> · parallel <N> <cli> <task> (up to ${DEX_MAX_PARALLEL_AGENTS} agents) · kill <agent|all> · pause/resume <agent|all> · resume session <agent>`,
+    `Run: spawn <cli> task <text> · parallel <N> <cli> <task> (up to ${DEX_MAX_PARALLEL_AGENTS} agents)`,
+    "Control: kill <agent|all> · pause/resume <agent|all> · resume session <agent>",
     "Boards: switch to/board <name> · new board <name> · apply/save preset <name> · status · dossier/summary",
     "Canvas: open <panel> · fit view · gather · undo · hide/show chrome · bigger/smaller text · close panels · clear done",
     "Tools: run <automation> · handoff <agent> [to <cli>] · permission <agent> <level> · Obsidian <note> · PDF <topic> · share <artifact>",
-  ].join("\n");
+  ].join("\n\n");
 
 // Reservation closes the dispatch → daemon-ack gap: concurrent commands must
 // not allocate the same display name before a correlated delegation result.
