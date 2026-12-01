@@ -3562,6 +3562,19 @@ export const useBoard = create<BoardState>((set, get) => ({
         reply(`opened ${hit}`);
         return;
       }
+      // `go to <agent>` is also a natural focus command. Resolve it before
+      // falling back to panel aliases so agents named `Terminal N` work here.
+      if (low.startsWith("go to ")) {
+        const boardAgents = Object.values(get().agents).filter(
+          (a) => (a.board_id ?? "main") === get().activeBoard,
+        );
+        const agent = resolveAgent(boardAgents, panelName);
+        if (agent) {
+          get().requestFocus(agent.agent.id);
+          reply(`focusing ${agent.label}`);
+          return;
+        }
+      }
       reply(get().quickRequest(`open ${panelName}`));
       return;
     }
