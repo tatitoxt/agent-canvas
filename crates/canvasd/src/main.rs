@@ -1390,6 +1390,65 @@ fn finish_vault_mutation(
     }
 }
 
+#[cfg(test)]
+mod vault_mutation_ack_tests {
+    use super::{finish_vault_mutation, ServerMsg};
+    use std::cell::RefCell;
+
+    #[test]
+    fn correlated_mutations_return_success_or_failure_to_the_requester() {
+        let messages = RefCell::new(Vec::new());
+        let send = |message| messages.borrow_mut().push(message);
+
+        finish_vault_mutation(
+            &send,
+            Some("delete-1".into()),
+            "delete",
+            "note.md".into(),
+            None,
+            Ok(()),
+        );
+        finish_vault_mutation(
+            &send,
+            Some("rename-1".into()),
+            "rename",
+            "old.md".into(),
+            Some("new.md".into()),
+            Err("destination exists".into()),
+        );
+
+        let messages = messages.into_inner();
+        assert!(matches!(
+            &messages[0],
+            ServerMsg::VaultMutationResult { request_id, operation, success: true, path, new_path: None, error: None }
+                if request_id == "delete-1" && operation == "delete" && path == "note.md"
+        ));
+        assert!(matches!(
+            &messages[1],
+            ServerMsg::VaultMutationResult { request_id, operation, success: false, path, new_path: Some(new_path), error: Some(error) }
+                if request_id == "rename-1" && operation == "rename" && path == "old.md" && new_path == "new.md" && error == "destination exists"
+        ));
+    }
+
+    #[test]
+    fn legacy_mutation_errors_remain_visible_as_generic_errors() {
+        let messages = RefCell::new(Vec::new());
+        let send = |message| messages.borrow_mut().push(message);
+        finish_vault_mutation(
+            &send,
+            None,
+            "delete",
+            "note.md".into(),
+            None,
+            Err("disk full".into()),
+        );
+        assert!(matches!(
+            messages.into_inner().as_slice(),
+            [ServerMsg::Error { agent_id: None, message }] if message == "disk full"
+        ));
+    }
+}
+
 fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(ServerMsg)) {
     let msg: ClientMsg = match serde_json::from_str(text) {
         Ok(m) => m,
