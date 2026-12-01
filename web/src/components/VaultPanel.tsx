@@ -373,6 +373,7 @@ function FileTree({ entries, collapsed, toggle, vaultFile, onOpen, onPin, onBook
  *  edits and saves the whole file back to the vault via vault_write. */
 function SourceEditor({ path, text, onDraft }: { path: string; text: string; onDraft?: (v: string) => void }) {
   const vaultWrite = useBoard((st) => st.vaultWrite);
+  const vaultRead = useBoard((st) => st.vaultRead);
   const notify = useBoard((st) => st.notify);
   const entries = useBoard((st) => st.vaultEntries);
   const [draft, setDraft] = useState(text);
@@ -380,6 +381,7 @@ function SourceEditor({ path, text, onDraft }: { path: string; text: string; onD
   const draftRef = useRef(text);
   const savedRef = useRef(text);
   const syncedRef = useRef({ path, text });
+  const reloadRequested = useRef(false);
   const [suggest, setSuggest] = useState<{ query: string; start: number } | null>(null);
   const [sel, setSel] = useState(0);
   const [saving, setSaving] = useState(false);
@@ -390,11 +392,21 @@ function SourceEditor({ path, text, onDraft }: { path: string; text: string; onD
     syncedRef.current = { path, text };
     if (previous.path !== path) {
       // Switching notes starts a new editor session.
+      reloadRequested.current = false;
       draftRef.current = text;
       savedRef.current = text;
       setDraft(text);
       setSaved(text);
       setSuggest(null);
+      return;
+    }
+    if (reloadRequested.current && previous.text !== text) {
+      reloadRequested.current = false;
+      draftRef.current = text;
+      savedRef.current = text;
+      setDraft(text);
+      setSaved(text);
+      setSaveStatus("reloaded latest version");
       return;
     }
     if (previous.text !== text && draftRef.current === savedRef.current && draftRef.current === previous.text) {
@@ -408,17 +420,33 @@ function SourceEditor({ path, text, onDraft }: { path: string; text: string; onD
     }
   }, [path, text]);
   const dirty = draft !== saved;
+  const reloadLatest = () => {
+    if (reloadRequested.current) return;
+    reloadRequested.current = true;
+    setSaveStatus("loading latest version…");
+    vaultRead(path);
+    window.setTimeout(() => {
+      if (!reloadRequested.current) return;
+      reloadRequested.current = false;
+      setSaveStatus("could not reload latest version; check the vault connection");
+    }, 10_000);
+  };
   const saveDraft = async () => {
     if (saving || !dirty) return;
     const text = draft;
     setSaving(true);
     setSaveStatus("saving…");
     const success = await vaultWrite(path, text, savedRef.current);
-    if (success && draftRef.current === text) {
+    if (success) {
       savedRef.current = text;
       setSaved(text);
-      setSaveStatus("saved");
-      notify(`saved → ${path}`);
+      if (draftRef.current === text) {
+        setSaveStatus("saved");
+        notify(`saved → ${path}`);
+      } else {
+        setSaveStatus("saved; newer edits remain unsaved");
+        notify(`saved → ${path}; newer edits remain unsaved`);
+      }
     } else if (!success) {
       setSaveStatus("not saved — reload latest version before retrying");
     }
@@ -524,6 +552,7 @@ function SourceEditor({ path, text, onDraft }: { path: string; text: string; onD
           {saving ? "saving…" : dirty ? "save to vault ⌘S" : "saved"}
         </button>
         {saveStatus && <span role="status" style={{ fontSize: "var(--cv-text-xxs)", color: saveStatus.startsWith("not") ? "var(--cv-blocked)" : "var(--cv-ink-faint)" }}>{saveStatus}</span>}
+        {saveStatus.startsWith("not saved") && <button onClick={reloadLatest} disabled={reloadRequested.current} style={{ padding: "2px 8px", borderRadius: 8, border: "1px solid var(--cv-glass-edge)", background: "var(--cv-glass-hi)", color: "var(--cv-ink)", fontSize: "var(--cv-text-xxs)", cursor: reloadRequested.current ? "default" : "pointer" }}>reload latest</button>}
         {dirty && <span style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)" }}>unsaved changes</span>}
       </div>
     </div>
