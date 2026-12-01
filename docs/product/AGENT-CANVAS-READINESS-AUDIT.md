@@ -19,8 +19,8 @@
 | Boards/spaces switching | — | `NavRail.tsx` `SpacesBubble`, `store.rs` `boards` | ✅ | core | — |
 | Minimap | https://deska.dev/inbox | `web/src/board/minimap.ts`, `minimap.test.ts` | ✅ | med | — |
 | Presets / saved layouts | https://www.symvibe.com/docs/presets | `web/src/components/PresetsPanel.tsx` | ✅ | med | — |
-| Undo (80-step) | https://www.symvibe.com/docs/board | — | ❌ | low | P2 |
-| Alignment guides / snapping | https://www.symvibe.com/docs/board | `web/src/board/` (no guide logic found) | ❓ | low | P2 |
+| Undo (80-step) | https://www.symvibe.com/docs/board | `undoMove` + `moveHistory` (≤50 entries, Cmd+Z) reverses deliberate card moves only (`board.ts:2158-2184`) | 🟡 | low | P2 |
+| Alignment guides / snapping | https://www.symvibe.com/docs/board | opt-in `snapAlign` setting snaps dropped cards to nearby cards in `onNodeDragStop` (`App.tsx:998-1008`); no guide-line rendering | 🟡 | low | P2 |
 | Crash-safe hourly snapshots | https://www.symvibe.com/docs/workspaces | DB persists continuously; no versioned snapshots | 🟡 | low | P2 |
 | Themes / appearance | https://deska.dev/appearance | `SettingsPanel.tsx`, CSS vars | 🟡 | low | P2 |
 
@@ -59,7 +59,7 @@
 | Loops (recurring/idle/match triggers) | https://www.symvibe.com/docs/loops | `LoopsPanel.tsx`, `store.rs` loops (interval/idle/match) | ✅ | med | — |
 | Self-retiring loop goals | https://www.symvibe.com/docs/loops | triggers exist; no goal-met exit check found | 🟡 | low | P2 |
 | Automations (saved guardrailed runs) | https://deska.dev/automations | `AutomationsPanel.tsx`, `store.rs` automations (`idle_secs`, `on_approval`, `interval_secs`) | ✅ | med | — |
-| Automation run history/analytics | https://deska.dev/automations | persisted runs, no per-run timeline/success-rate UI found | 🟡 | low | P2 |
+| Automation run history/analytics | https://deska.dev/automations | `automation_ran` (`store.rs:929-939`) stamps only `last_run_at`/`next_run_at` — no per-run rows, so no timeline/success-rate possible | 🟡 | low | P2 |
 | Team/role grouping | https://www.symvibe.com/docs/teams | `TeamBuilder.tsx`, orchestrator group targets (PR #119 `b540cb4`) | ✅ | med | — |
 | Dex sees/acts on panels (toolbox) | https://deska.dev/ask-deska | Dex is a board-local command parser, not an LLM with panel awareness | 🟡 | med | P2 |
 | Hosted planner fallback | https://www.symvibe.com/docs/orders | none — fully local parser (by design, local-first) | ❌ | low | P2 |
@@ -75,12 +75,12 @@
 | Kanban notes | https://www.symvibe.com/docs/notes | `NotesPanel.tsx`, `notes` table `store.rs:217-253` (cols, pos, due) | ✅ | med | — |
 | Markdown nodes on canvas | — | `MdNode.tsx`, `noteView.tsx` | ✅ | med | — |
 | Live .md cards re-reading disk | https://www.symvibe.com/docs/files | memory/md nodes render saved text; live disk re-read not confirmed | 🟡 | low | P2 |
-| Checklists / to-do | https://www.symvibe.com/docs/notes | kanban notes cover workflow; no checkbox syntax | 🟡 | low | P2 |
+| Checklists / to-do | https://www.symvibe.com/docs/notes | vault Reading view renders `- [ ]`/`- [x]` tasks and toggling writes back via `vaultWrite` (`noteView.tsx:344-355`, `VaultPanel.tsx:1266-1270`); kanban notes cover workflow | ✅ | low | — |
 | Calendar | https://www.symvibe.com/docs/notes | `CalendarPanel.tsx`, notes `due` column | ✅ | low | — |
 | Sticky notes / text boxes | https://www.symvibe.com/docs/notes | `ShapeNode.tsx` shapes + MdNode | 🟡 | low | P2 |
 | File explorer (repo) | https://deska.dev/canvas | `RepoExplorerPanel.tsx`; PR #119 adds `FilesPanel.tsx` (browse/preview, separated from Obsidian vault) | ✅ (+PR) | med | — |
 | Code editor | https://deska.dev/editor | PR #119: `CodeEditorSurface.tsx`, `codeLanguage.ts`; main: none | 🟡 (PR) | med | P1 |
-| Wiki-link graph | https://www.symvibe.com/docs/markdown | vault graph ring (`VaultPanel.tsx:173-197`); no `[[link]]` parsing confirmed | 🟡 | low | P2 |
+| Wiki-link graph | https://www.symvibe.com/docs/markdown | `GraphView` parses `[[links]]` and `[text](file.md)`, resolves them against vault entries (`VaultPanel.tsx:96-119`) | ✅ | low | — |
 
 ## 5. Artifacts
 
@@ -104,7 +104,7 @@
 | Memory cards placed on canvas | https://www.symvibe.com/docs/memory | `memoryCards` (`board.ts:449,1516,2163`, `SnapshotMemoryCard`); PR #119: place on canvas (`4fff914`), wires to target consoles (`15799ef`), group targets (`b540cb4`) | ✅ (+PR) | high | — |
 | Memory → Obsidian export | https://deska.dev/notes | PR #119: linked-card export to vault (`fe33762`, test `e2e`) | 🟡 (PR) | med | P1 |
 | Memory scans (agent-proposed facts) | https://www.symvibe.com/docs/memory | manual `memoryWrite`; no scan/proposal flow | ❌ | med | P2 |
-| Dex/thread history persistence | https://www.symvibe.com/docs/command-bar | thread + snapshot persisted in SQLite | ✅ | med | — |
+| Dex/thread history persistence | https://www.symvibe.com/docs/command-bar | Dex thread kept client-side in `localStorage` (last ~60 lines, `board.ts:329-341`); board snapshot in SQLite — thread not restorable from the daemon DB alone | 🟡 | med | P1 |
 | Per-turn undo / pre-turn restore | https://deska.dev/approvals | — | ❌ | med | P2 |
 | Live-agent reattach across daemon restart | https://deska.dev/tasks | ROADMAP Stage 2 explicitly "next": `mark_all_exited` on boot (`main.rs`); transcripts survive, PTYs don't | ❌ | high | P0 |
 | Voice orders / dictation / TTS | https://www.symvibe.com/docs/voice · https://deska.dev/docs/voice | — | ❌ | low | P2 |
@@ -130,7 +130,8 @@ Per the audit request, these are **deliberately left as questions**, not work it
 - **External sources crawled 2026-11-30.** Deska docs lack a changelog (version refs "Deska 2.0" / desktop 2.1.0); Symvibe docs are versioned 1.0.46 while its changelog reaches 1.1.4 — several Symvibe features (per-agent worktrees, agent teams) are changelog-documented only and marked accordingly.
 - **PR #119 is a 129-commit stack**, not a single fix; rows marked "(PR)" exist only on that branch and are not on `main`.
 - **"Not verified" cells** mean the docs claim could not be mapped to code within this audit's depth — not proof of absence.
-- No E2E was run for this audit (per request); status is from code and docs, not runtime behavior.
+- Post-publish, six automated-review flags were triaged and the rows corrected (undo, alignment snap, checklists, wiki-link graph, Dex thread storage, automation history): all were real corrections of understated or misstated evidence.
+- No manual E2E was run for this audit (per the request's "no hagas E2E"). However, the PR's automatic CI did run the repo's e2e suite and is green 7/7 (canvasd, web, tauri-ubuntu, tauri-macos, canvasd-windows-check, e2e, Devin Review). Status is from code and docs, not runtime behavior verified by this audit.
 
 ---
 
@@ -148,7 +149,7 @@ Full matrix: `docs/product/AGENT-CANVAS-READINESS-AUDIT.md` (PR pending).
 - Permission ladder (supervised→full), supervised input gate, destructive gate
 - Dex command bar: natural-language multi-spawn, orchestrator cards, delegation edges
 - Agents self-orchestrate via canvasctl control socket
-- Obsidian vault browser with auto-discovery, read/write/search/graph
+- Obsidian vault browser with auto-discovery, read/write/search/graph, `[[wiki-link]]` graph and Markdown checklists
 - Kanban notes + calendar + markdown/shape nodes
 - Memory: `.canvas/memory.md` injected as CANVAS_MEMORY; memory cards on canvas (PR #119 adds wires to consoles + Obsidian export)
 - Automations + loops; Inbox; delegation history/replay
@@ -160,6 +161,7 @@ Full matrix: `docs/product/AGENT-CANVAS-READINESS-AUDIT.md` (PR pending).
 - Usage/token gauges (today: output_bytes only) — P1
 - Artifact versioning, per-element comments, publish-with-audiences — P1/P2
 - Issue trackers beyond GitHub; forwards/digest pipelines — P1/P2
+- Dex thread history persists only in browser localStorage (~60 lines) — P1
 - Forwards digest chains; self-retiring loop goals; agent memory scans — P2
 
 ## Not present (by design or deferred)
