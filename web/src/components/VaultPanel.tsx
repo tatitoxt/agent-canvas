@@ -7,7 +7,7 @@ import { buildDoc, buildAskDoc } from "../lib/boardDocs";
 import { Icon } from "./icons";
 import { EmptyState } from "./EmptyState";
 import { ReadingView, IMAGE_RE } from "./noteView";
-import { resolveNotePath } from "./notePath";
+import { isAttachmentTarget, resolveNotePath } from "./notePath";
 import { GeneratePdfMenu } from "./GeneratePdfMenu";
 
 const tabBtn = (on: boolean): React.CSSProperties => ({
@@ -97,7 +97,7 @@ function GraphView({ text, path, entries, onOpen }: {
   text: string;
   path: string;
   entries: string[];
-  onOpen: (name: string, kind?: "wikilink") => void;
+  onOpen: (name: string, kind?: "wikilink", sourcePath?: string) => void;
 }) {
   const [hover, setHover] = useState<string | null>(null);
   const links = [...new Set(
@@ -107,8 +107,10 @@ function GraphView({ text, path, entries, onOpen }: {
     [...text.matchAll(/\[([^\]]+)\]\(([^)]+\.md)\)/g)].map((m) => m[2].trim()),
   )];
   const all = [...new Set([...links.map((name) => ({ name, kind: "wikilink" as const })), ...mdLinks.map((name) => ({ name, kind: "markdown" as const }))])];
-  const resolve = (name: string) =>
-    entries.find((e) => e === name || e.endsWith(`/${name}.md`) || e === `${name}.md` || e.replace(/\.md$/, "") === name);
+  const resolve = (name: string) => {
+    const result = resolveNotePath(entries, name.split("#")[0], path);
+    return result.kind === "found" ? result.path : undefined;
+  };
 
   const W = 560, H = 520, cx = W / 2, cy = H / 2;
   const R = Math.min(210, 90 + all.length * 9);
@@ -140,7 +142,7 @@ function GraphView({ text, path, entries, onOpen }: {
           />
         ))}
         {sats.map((s) => (
-          <g key={s.name} onClick={() => onOpen(s.name, s.kind === "wikilink" ? "wikilink" : undefined)} style={{ cursor: "pointer" }}
+          <g key={s.name} onClick={() => onOpen(s.name, s.kind === "wikilink" ? "wikilink" : undefined, path)} style={{ cursor: "pointer" }}
             onMouseEnter={() => setHover(s.name)} onMouseLeave={() => setHover(null)}>
             <circle
               cx={s.x} cy={s.y} r={hover === s.name ? 6 : 4.5}
@@ -885,6 +887,10 @@ export function VaultPanel() {
     const [base, ...rest] = name.split("#");
     const anchor = rest.join("#").trim().toLowerCase();
     const targetName = base.trim();
+    if (kind === "wikilink" && isAttachmentTarget(targetName)) {
+      notify(`attachment links are not supported yet: ${targetName}`);
+      return;
+    }
     const source = sourcePath ?? vaultFile?.path;
     const hit = resolveNotePath(vaultEntries, targetName, source);
     if (hit.kind === "found") {

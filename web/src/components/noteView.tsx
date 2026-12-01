@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type React from "react";
 import { useBoard } from "../store/board";
-import { resolveNotePath } from "./notePath";
+import { isAttachmentTarget, resolveNotePath } from "./notePath";
 
 /** A [[wikilink]] with Obsidian's hover page-preview: hovering ~400ms opens a
  * glass popover rendering the target note (fetched via vault_peek). Links to
@@ -11,6 +11,7 @@ function WikiLink({ name, shown, onLink, entries: suppliedEntries, sourcePath }:
   const entries = suppliedEntries ?? boardEntries;
   const resolution = resolveNotePath(entries, name.split("#")[0], sourcePath);
   const path = resolution.kind === "found" ? resolution.path : null;
+  const attachmentTarget = isAttachmentTarget(name.split("#")[0]);
   const text = useBoard((s) => (path ? s.mdContents[path] : undefined));
   const peek = useBoard((s) => s.vaultPeek);
   const [open, setOpen] = useState(false);
@@ -27,7 +28,7 @@ function WikiLink({ name, shown, onLink, entries: suppliedEntries, sourcePath }:
     <span style={{ position: "relative" }} onMouseEnter={enter} onMouseLeave={leave}>
       <a
         onClick={() => onLink?.(name, "wikilink", sourcePath)}
-        title={resolution.kind === "ambiguous" ? `${name} (multiple matching notes)` : unresolved ? `${name} (not created yet)` : name}
+        title={attachmentTarget ? `${name} (attachment links are not supported yet)` : resolution.kind === "ambiguous" ? `${name} (multiple matching notes)` : unresolved ? `${name} (not created yet)` : name}
         style={{
           color: "var(--cv-accent)", cursor: "pointer", textDecoration: "none",
           opacity: unresolved ? 0.55 : 1,
@@ -52,7 +53,9 @@ function WikiLink({ name, shown, onLink, entries: suppliedEntries, sourcePath }:
           <div style={{ fontSize: "var(--cv-text-xxs)", fontWeight: 700, color: "var(--cv-accent)", marginBottom: 4 }}>
             {(path ?? name).replace(/\.md$/, "")}
           </div>
-          {resolution.kind === "ambiguous" ? (
+          {attachmentTarget ? (
+            <div style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)", fontStyle: "italic" }}>attachment links are not supported yet</div>
+          ) : resolution.kind === "ambiguous" ? (
             <div style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)", fontStyle: "italic" }}>multiple notes match; add a folder path to resolve this link</div>
           ) : unresolved ? (
             <div style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)", fontStyle: "italic" }}>note not created yet</div>
