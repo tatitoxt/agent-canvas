@@ -1502,13 +1502,14 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                 });
                 return;
             }
-            let Some(prepared) = canvasd::cli_session::prepare_session(&row.2) else {
-                send_control(ServerMsg::Error {
-                    agent_id: Some(agent_id),
-                    message: "fresh sessions are not supported for this command".into(),
-                });
-                return;
-            };
+            // Known providers receive a fresh provider session descriptor.
+            // Plain shells and custom commands have no conversation adapter,
+            // but can still start a new process using their stored command.
+            let prepared = canvasd::cli_session::prepare_session(&row.2);
+            let launch_command = prepared
+                .as_ref()
+                .map(|session| session.launch_command.clone())
+                .unwrap_or_else(|| row.2.clone());
             if let Err(error) = state.store.agent_resume_started(&agent_id) {
                 send_control(ServerMsg::Error {
                     agent_id: Some(agent_id),
@@ -1520,19 +1521,22 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                 state,
                 Some(&row.0),
                 &row.1,
-                &prepared.launch_command,
+                &launch_command,
                 ".",
                 row.5.as_deref(),
                 &row.6,
                 row.7.as_deref(),
                 row.8.as_deref(),
                 None,
-                Some(vec![prepared.launch_command.clone()]),
+                Some(vec![launch_command.clone()]),
                 None,
             ) {
                 Ok((id, board, ready)) => {
-                    if let Err(error) = state.store.set_agent_session(&id, &prepared.descriptor) {
-                        warn!(%error, "failed to persist fresh provider session descriptor");
+                    let session = prepared.map(|prepared| prepared.descriptor);
+                    if let Some(descriptor) = session.as_ref() {
+                        if let Err(error) = state.store.set_agent_session(&id, descriptor) {
+                            warn!(%error, "failed to persist fresh provider session descriptor");
+                        }
                     }
                     let _ = ready.send(());
                     let worktree = state
@@ -1548,7 +1552,7 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                         board_id: board.or(row.7),
                         fallback_from: None,
                         worktree,
-                        session: Some(prepared.descriptor),
+                        session,
                     });
                 }
                 Err(error) => {
