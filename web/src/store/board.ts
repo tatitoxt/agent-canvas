@@ -3527,20 +3527,34 @@ export const useBoard = create<BoardState>((set, get) => ({
       }
       const stamp = new Date().toISOString().slice(0, 16).replace("T", " ");
       if (/^(?:summary|recap|status|digest)$/.test(text.toLowerCase())) {
-        const agents = Object.values(get().agents);
+        const { activeBoard, agents: allAgents, boards, notes: allNotes } = get();
+        const boardAgents = Object.values(allAgents).filter(
+          (a) => (a.board_id ?? "main") === activeBoard,
+        );
+        const boardNotes = Object.values(allNotes ?? {}).filter(
+          (n) => n.board_id === activeBoard,
+        );
+        const boardName = boards[activeBoard] ?? activeBoard;
         const lines = [
-          `## ${stamp} — board recap`,
-          ...agents.map(
-            (a) => `- ${a.name} · ${a.command ?? "?"} · ${a.status}`,
-          ),
-          ...(Object.values(get().notes ?? {}).length
-            ? ["", "### open notes", ...Object.values(get().notes ?? {}).map(
+          `## ${stamp} — ${boardName} recap`,
+          ...boardAgents.map((a) => {
+            const status = a.statusSource === "heuristic"
+              ? `${a.status} (inferred from terminal)`
+              : a.statusSource === "stored"
+                ? `${a.status} (restored; verify)`
+                : a.status;
+            return `- ${a.name} · ${a.command ?? "?"} · ${status}`;
+          }),
+          ...(boardNotes.length
+            ? ["", "### open notes", ...boardNotes.map(
                 (n) => `- [${n.col}] ${n.text}`,
               )]
             : []),
         ];
         get().vaultAppend("canvas-dex.md", lines.join("\n"));
-        reply("Obsidian recap write requested for canvas-dex.md; waiting for daemon confirmation");
+        reply(
+          `Obsidian recap write requested for ${boardName} in canvas-dex.md; waiting for daemon confirmation`,
+        );
         return;
       }
       get().vaultAppend("canvas-dex.md", `- ${stamp} — ${text}`);
