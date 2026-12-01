@@ -2,8 +2,8 @@
 //! `<repo>/.canvas/board.db`. Boards also export to JSON for diffing/git.
 
 use anyhow::Result;
-use rusqlite::{Connection, OptionalExtension};
-use std::path::Path;
+use rusqlite::{Connection, Error as SqliteError, ErrorCode, OptionalExtension};
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 /// Row of the agents table: (id, name, command, worktree, status,
@@ -184,7 +184,22 @@ impl Store {
     pub fn open(repo_root: &Path) -> Result<Self> {
         let dir = repo_root.join(".canvas");
         std::fs::create_dir_all(&dir)?;
-        let conn = Connection::open(dir.join("board.db"))?;
+        let db_path = dir.join("board.db");
+        let opened = match Self::open_database(&db_path) {
+            Ok(store) => return Ok(store),
+            Err(error) if is_corrupt_database(&error) => {
+                let quarantined = quarantine_database(&db_path)?;
+                tracing::error!(database = %db_path.display(), quarantined = %quarantined.display(), error = %error,
+                    "Canvas database was corrupt; preserved it and created a fresh local board");
+                Self::open_database(&db_path)?
+            }
+            Err(error) => return Err(error.into()),
+        };
+        Ok(opened)
+    }
+
+    fn open_database(db_path: &Path) -> Result<Self> {
+        let conn = Connection::open(db_path)?;
         conn.execute_batch(
             "PRAGMA journal_mode=WAL;
              CREATE TABLE IF NOT EXISTS agents (
@@ -230,11 +245,6 @@ impl Store {
              );
              INSERT OR IGNORE INTO metadata (key, value)
                VALUES ('canvas_id', lower(hex(randomblob(16))));",
-        )?;
-        let canvas_id = conn.query_row(
-            "SELECT value FROM metadata WHERE key = 'canvas_id'",
-            [],
-            |row| row.get(0),
         )?;
         // Migrations: v0 → v1 adds agents.workspace_id (agents live inside
         // user-created workspaces that coexist on one canvas).
@@ -465,6 +475,11 @@ impl Store {
             }
             conn.execute_batch("PRAGMA user_version = 16;")?;
         }
+        let canvas_id = conn.query_row(
+            "SELECT value FROM metadata WHERE key = 'canvas_id'",
+            [],
+            |row| row.get(0),
+        )?;
         Ok(Self {
             conn: Mutex::new(conn),
             canvas_id,
@@ -1434,4 +1449,95 @@ impl Store {
         let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, (r.get(1)?, r.get(2)?))))?;
         Ok(rows.collect::<rusqlite::Result<std::collections::HashMap<_, _>>>()?)
     }
+}
+
+#[cfg(test)]
+mod corruption_tests {
+    use super::Store;
+
+    #[test]
+    fn corrupt_database_is_preserved_and_recreated() {
+        let root =
+            std::env::temp_dir().join(format!("canvas-corrupt-store-{}", uuid::Uuid::new_v4()));
+        let dir = root.join(".canvas");
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("board.db");
+        std::fs::write(&db, b"not a sqlite database").unwrap();
+
+        let store = Store::open(&root).expect("store should recover from a corrupt database");
+        assert!(!store.canvas_id().is_empty());
+        assert_eq!(store.agents_snapshot().unwrap().len(), 0);
+        let quarantined = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .find(|path| {
+                path.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("board.db.corrupt-")
+            })
+            .expect("corrupt database should be preserved under a quarantine name");
+        assert_eq!(
+            std::fs::read(quarantined).unwrap(),
+            b"not a sqlite database"
+        );
+        assert!(db.exists(), "a fresh board database should be created");
+        drop(store);
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+fn is_corrupt_database(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        matches!(cause.downcast_ref::<SqliteError>(),
+            Some(SqliteError::SqliteFailure(code, _))
+                if matches!(code.code, ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase))
+    })
+}
+
+fn quarantine_database(db_path: &Path) -> Result<PathBuf> {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_secs();
+    let parent = db_path.parent().unwrap_or_else(|| Path::new("."));
+    let filename = db_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("board.db");
+    let mut suffix = 0u32;
+    let (quarantine, sidecars) = loop {
+        let extra = if suffix == 0 {
+            String::new()
+        } else {
+            format!("-{suffix}")
+        };
+        let quarantine = parent.join(format!("{filename}.corrupt-{stamp}{extra}"));
+        let sidecars = [
+            (
+                db_path.with_extension("db-wal"),
+                PathBuf::from(format!("{}-wal", quarantine.display())),
+            ),
+            (
+                db_path.with_extension("db-shm"),
+                PathBuf::from(format!("{}-shm", quarantine.display())),
+            ),
+        ];
+        if !quarantine.exists() && sidecars.iter().all(|(_, target)| !target.exists()) {
+            break (quarantine, sidecars);
+        }
+        suffix = suffix
+            .checked_add(1)
+            .ok_or_else(|| anyhow::anyhow!("could not find a unique quarantine filename"))?;
+    };
+    std::fs::rename(db_path, &quarantine)?;
+    for (source, target) in sidecars {
+        if source.exists() {
+            if let Err(error) = std::fs::rename(&source, &target) {
+                let _ = std::fs::rename(&quarantine, db_path);
+                return Err(error.into());
+            }
+        }
+    }
+    Ok(quarantine)
 }
