@@ -779,7 +779,7 @@ type BoardState = {
   focusSpawn: () => void;
   /** Deska's "Gather loose windows into groups" — pulls every unwired,
    * unparented agent card into a tight grid and reframes the view. */
-  gatherLoose: () => void;
+  gatherLoose: () => number | null;
   /** Snapshot of the last gather for undo — positions before the moves
    * plus the frame it created. */
   lastGather: { board: string; items: { id: string; kind: "agent" | "panel" | "term" | "md" | "web"; x: number; y: number }[]; frameId: string } | null;
@@ -2832,8 +2832,8 @@ export const useBoard = create<BoardState>((set, get) => ({
       return "closed all panels";
     }
     if (/^(?:tidy|gather|organize cards|ordenar|agrupar tarjetas)$/.test(t)) {
-      get().gatherLoose();
-      return "gathered loose windows";
+      const n = get().gatherLoose();
+      return n === null ? "couldn't find room to gather the loose windows" : n ? `gathered ${n} loose window${n === 1 ? "" : "s"}` : "no loose windows to gather";
     }
     if (/^(?:clear|clean|clear done|clear finished|limpiar|limpiar terminados)$/.test(t)) {
       if (!get().connected) return "daemon offline — reconnect before clearing finished agents";
@@ -3018,7 +3018,7 @@ export const useBoard = create<BoardState>((set, get) => ({
     }
     if (!loose.length) {
       get().notify("gather — no loose windows");
-      return;
+      return 0;
     }
 
     // Snapshot every loose position before moving a single card — undo
@@ -3109,8 +3109,8 @@ export const useBoard = create<BoardState>((set, get) => ({
       bottom: px(76),
     });
     if (!plan) {
-      get().notify("gather — no loose windows");
-      return;
+      get().notify("gather — couldn't find room for the loose windows");
+      return null;
     }
 
     const token = Date.now() + Math.random();
@@ -3133,6 +3133,7 @@ export const useBoard = create<BoardState>((set, get) => ({
     setTimeout(() => {
       if (get().gatherMotion?.token === token) set({ gatherMotion: null });
     }, 330);
+    return loose.length;
   },
   undoGather: () => {
     const g = get().lastGather;
@@ -3792,8 +3793,8 @@ export const useBoard = create<BoardState>((set, get) => ({
       return;
     }
     if (/^gather/.test(low)) {
-      get().gatherLoose();
-      reply("gathered the loose windows into a group");
+      const n = get().gatherLoose();
+      reply(n === null ? "couldn't find room to gather the loose windows" : n ? `gathered ${n} loose window${n === 1 ? "" : "s"} into a group` : "no loose windows to gather");
       return;
     }
     if (/^hide (?:chrome|panels|menus|ui)$/.test(low)) {
