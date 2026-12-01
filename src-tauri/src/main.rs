@@ -1398,7 +1398,14 @@ fn vault_read(
         return Err("not a markdown file in the vault".into());
     }
     let text = std::fs::read_to_string(&file).map_err(|e| e.to_string())?;
-    emit_control(&app, &ServerMsg::VaultFile { dir: Some(dir), path, text });
+    emit_control(
+        &app,
+        &ServerMsg::VaultFile {
+            dir: Some(dir),
+            path,
+            text,
+        },
+    );
     Ok(())
 }
 
@@ -1418,7 +1425,14 @@ fn vault_peek(
         return Err("not a markdown file in the vault".into());
     }
     let text = std::fs::read_to_string(&file).map_err(|e| e.to_string())?;
-    emit_control(&app, &ServerMsg::VaultPeeked { dir: Some(dir), path, text });
+    emit_control(
+        &app,
+        &ServerMsg::VaultPeeked {
+            dir: Some(dir),
+            path,
+            text,
+        },
+    );
     Ok(())
 }
 
@@ -1490,7 +1504,14 @@ fn vault_append(
         .map_err(|e| e.to_string())?;
     writeln!(f, "{text}").map_err(|e| e.to_string())?;
     let text = std::fs::read_to_string(&file).map_err(|e| e.to_string())?;
-    emit_control(&app, &ServerMsg::VaultFile { dir: Some(dir), path, text });
+    emit_control(
+        &app,
+        &ServerMsg::VaultFile {
+            dir: Some(dir),
+            path,
+            text,
+        },
+    );
     Ok(())
 }
 
@@ -1593,7 +1614,14 @@ fn vault_write(
     } else {
         canvasd::vault::write_text_if_unchanged(&file, &text, base_text.as_deref())?;
     }
-    emit_control(&app, &ServerMsg::VaultFile { dir: Some(dir), path, text });
+    emit_control(
+        &app,
+        &ServerMsg::VaultFile {
+            dir: Some(dir),
+            path,
+            text,
+        },
+    );
     Ok(())
 }
 
