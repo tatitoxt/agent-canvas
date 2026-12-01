@@ -35,6 +35,7 @@ const CLIS = [
 
 export function TeamBuilder({ onClose }: { onClose: () => void }) {
   const spawn = useBoard((s) => s.spawn);
+  const notify = useBoard((s) => s.notify);
   const activeBoard = useBoard((s) => s.activeBoard);
   const [roleCounts, setRoleCounts] = useState<Record<string, number>>({});
   const [cli, setCli] = useState("codex");
@@ -50,12 +51,26 @@ export function TeamBuilder({ onClose }: { onClose: () => void }) {
     });
 
   const spawnAll = () => {
+    let sent = 0;
+    const rejected: string[] = [];
     for (const [role, n] of Object.entries(roleCounts)) {
       for (let i = 1; i <= n; i++) {
-        spawn(`${role}-${i}`, cli);
+        const name = `${role}-${i}`;
+        if (spawn(name, cli)) sent++;
+        else rejected.push(name);
       }
     }
-    onClose();
+    if (rejected.length === 0) {
+      notify(`Team dispatched: ${sent} ${cli} agent${sent === 1 ? "" : "s"} queued on board “${activeBoard}”.`);
+      onClose();
+      return;
+    }
+    notify(
+      sent > 0
+        ? `Team partially dispatched: ${sent} queued; could not queue ${rejected.join(", ")}.`
+        : `Team not dispatched: could not queue ${rejected.join(", ")}.`,
+    );
+    if (sent > 0) onClose();
   };
 
   return (
