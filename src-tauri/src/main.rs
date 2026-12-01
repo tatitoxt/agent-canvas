@@ -1398,7 +1398,7 @@ fn vault_read(
         return Err("not a markdown file in the vault".into());
     }
     let text = std::fs::read_to_string(&file).map_err(|e| e.to_string())?;
-    emit_control(&app, &ServerMsg::VaultFile { path, text });
+    emit_control(&app, &ServerMsg::VaultFile { dir, path, text });
     Ok(())
 }
 
@@ -1418,7 +1418,7 @@ fn vault_peek(
         return Err("not a markdown file in the vault".into());
     }
     let text = std::fs::read_to_string(&file).map_err(|e| e.to_string())?;
-    emit_control(&app, &ServerMsg::VaultPeeked { path, text });
+    emit_control(&app, &ServerMsg::VaultPeeked { dir, path, text });
     Ok(())
 }
 
@@ -1458,6 +1458,7 @@ fn vault_asset(
     emit_control(
         &app,
         &ServerMsg::VaultAssetData {
+            dir,
             path,
             mime: mime.to_string(),
             data,
@@ -1489,7 +1490,7 @@ fn vault_append(
         .map_err(|e| e.to_string())?;
     writeln!(f, "{text}").map_err(|e| e.to_string())?;
     let text = std::fs::read_to_string(&file).map_err(|e| e.to_string())?;
-    emit_control(&app, &ServerMsg::VaultFile { path, text });
+    emit_control(&app, &ServerMsg::VaultFile { dir, path, text });
     Ok(())
 }
 
@@ -1564,6 +1565,7 @@ fn vault_rename(
     emit_control(
         &app,
         &ServerMsg::VaultFile {
+            dir: dir.clone(),
             path: new_path,
             text,
         },
@@ -1598,7 +1600,7 @@ fn vault_write(
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     std::fs::write(&file, &text).map_err(|e| e.to_string())?;
-    emit_control(&app, &ServerMsg::VaultFile { path, text });
+    emit_control(&app, &ServerMsg::VaultFile { dir, path, text });
     Ok(())
 }
 
@@ -1630,7 +1632,7 @@ fn vault_create(
             }
         })?;
     out.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
-    emit_control(&app, &ServerMsg::VaultFile { path, text });
+    emit_control(&app, &ServerMsg::VaultFile { dir, path, text });
     Ok(())
 }
 
