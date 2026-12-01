@@ -3863,12 +3863,17 @@ export const useBoard = create<BoardState>((set, get) => ({
           const id = target.id;
           const name = label || target.name;
           const before = get().ptyBuffers[id];
+          const beforeEnd = Math.max(
+            ptyBufferWindow(before)?.end ?? 0,
+            ptyBufferCursor(id) ?? 0,
+            target.output_bytes ?? 0,
+          );
           if (!get().sendInput(id, new TextEncoder().encode(msg + "\r"))) {
             reply("terminal connection is offline; message not sent");
             return;
           }
           reply(`input enqueued for ${name}; collecting reply: ${msg.slice(0, 60)}`);
-          watchReply(get, reply, id, name, before, msg);
+          watchReply(get, reply, id, name, before, msg, beforeEnd);
         }
       }
       return;
