@@ -1379,6 +1379,23 @@ export const useBoard = create<BoardState>((set, get) => ({
                 },
               },
             });
+            // Delegation results arrive asynchronously as a `result` event
+            // after the child prints CANVAS_RESULT. Keep the orchestrator
+            // thread useful for Dex commands by announcing the child here;
+            // its authoritative summary is appended by the result handler.
+            const delegatedBy = Object.keys(get().orchestrators).find((orchId) =>
+              Object.values(get().edges).some((edge) => edge.from === orchId && edge.to === msg.agent_id),
+            );
+            if (delegatedBy) {
+              const task = Object.values(get().edges).find((edge) => edge.to === msg.agent_id)?.task;
+              set((s) => ({ threadLog: logLine(
+                s.threadLog,
+                "thread",
+                `parallel worker ${msg.name} started${task ? ` for: ${task.slice(0, 160)}` : ""}; waiting for CANVAS_RESULT`,
+                msg.agent_id,
+                threadKeyForCanvas(s.canvasId),
+              ) }));
+            }
             // A spawn that was asked for a canvas terminal card (right-click
             // "New terminal") pops out at the remembered spot.
             const pend = get().pendingTermPos;
@@ -1707,6 +1724,16 @@ export const useBoard = create<BoardState>((set, get) => ({
             if (edge) {
               const to = get().agents[edge.to]?.name ?? edge.to;
               sysNotify(`${to} returned`, msg.summary ?? "delegation done", edge.to);
+              const orchestrator = get().orchestrators[edge.from];
+              if (orchestrator) {
+                set((s) => ({ threadLog: logLine(
+                  s.threadLog,
+                  "thread",
+                  `parallel worker ${to} returned: ${msg.summary || "completed"}${msg.files ? ` (${msg.files} changed file${msg.files === 1 ? "" : "s"})` : ""}`,
+                  edge.to,
+                  threadKeyForCanvas(s.canvasId),
+                ) }));
+              }
               set({
                 edges: {
                   ...edges,
@@ -1724,6 +1751,17 @@ export const useBoard = create<BoardState>((set, get) => ({
           case "delegation_failed": {
             const edge = edges[msg.edge_id];
             if (edge) {
+              const orchestrator = get().orchestrators[edge.from];
+              if (orchestrator) {
+                const name = get().agents[edge.to]?.name ?? edge.to;
+                set((s) => ({ threadLog: logLine(
+                  s.threadLog,
+                  "thread",
+                  `parallel worker ${name} failed before returning a result`,
+                  edge.to,
+                  threadKeyForCanvas(s.canvasId),
+                ) }));
+              }
               set({
                 edges: {
                   ...edges,
