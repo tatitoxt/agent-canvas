@@ -1618,10 +1618,17 @@ fn vault_create(
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     use std::io::Write as _;
-    let mut out = std::fs::OpenOptions::new().write(true).create_new(true).open(&file)
-        .map_err(|e| if e.kind() == std::io::ErrorKind::AlreadyExists {
-            "note already exists; it was not changed".to_string()
-        } else { e.to_string() })?;
+    let mut out = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&file)
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::AlreadyExists {
+                "note already exists; it was not changed".to_string()
+            } else {
+                e.to_string()
+            }
+        })?;
     out.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
     emit_control(&app, &ServerMsg::VaultFile { path, text });
     Ok(())
