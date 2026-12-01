@@ -3497,8 +3497,13 @@ export const useBoard = create<BoardState>((set, get) => ({
     const statusQuestion = low.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
     if (/^(?:status|how are we|report|board state|what(?:'s| is) happening|what(?:'s| is) running|what agents are running|list agents|agent status|what needs attention|who needs me|what needs my attention|que esta pasando|que esta corriendo|que agentes estan corriendo|quien necesita mi atencion|que necesita mi atencion|estado de agentes)\??$/.test(statusQuestion)) {
       const boardId = get().activeBoard;
-      const as = Object.values(get().agents).filter((a) => (a.board_id ?? "main") === boardId);
-      if (!as.length) { reply("no agents on this board — 'spawn <cli>' to start"); return; }
+      const runningQuery = /^(?:what(?:'s| is) running|what agents are running|que esta corriendo|que agentes estan corriendo)\??$/.test(statusQuestion);
+      const boardAgents = Object.values(get().agents).filter((a) => (a.board_id ?? "main") === boardId);
+      const as = runningQuery ? boardAgents.filter((a) => a.status !== "exited") : boardAgents;
+      if (!as.length) {
+        reply(runningQuery ? "no live agents on this board" : "no agents on this board — 'spawn <cli>' to start");
+        return;
+      }
       const stateOf = (a: LiveAgent) => get().attention[a.id]
         ? "blocked"
         : a.paused
@@ -3515,7 +3520,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       const names = pending.map((id) => get().agents[id]?.name ?? id).slice(0, 3);
       const boardName = get().boards[boardId] ?? boardId;
       const summary = [...by].map(([k, v]) => `${v} ${k}`).join(", ");
-      reply(`${boardName}: ${as.length} agent${as.length === 1 ? "" : "s"} — ${summary}` +
+      reply(`${boardName}: ${as.length} ${runningQuery ? "live agent" : "agent"}${as.length === 1 ? "" : "s"} — ${summary}` +
         (pending.length ? `; ${pending.length} approval${pending.length === 1 ? "" : "s"} needed${names.length ? ` (${names.join(", ")}${pending.length > names.length ? ", …" : ""})` : ""}` : ""));
       return;
     }
