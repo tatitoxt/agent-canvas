@@ -44,7 +44,7 @@ export const MdNode = memo(function MdNode({ id, data, selected }: NodeProps<Nod
   }, [text]);
 
   useEffect(() => {
-    const tick = () => useBoard.getState().vaultRead(data.path);
+    const tick = () => useBoard.getState().vaultPeek(data.path);
     tick();
     const t = setInterval(tick, POLL_MS);
     return () => clearInterval(t);

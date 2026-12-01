@@ -447,7 +447,12 @@ impl Orchestrator {
                 // Held input keyed to a dead agent can never be approved —
                 // drop it. On fallback the re-injection re-holds against the
                 // replacement through the gate.
-                watcher.pending_inputs.lock().unwrap().remove(&id);
+                if watcher.pending_inputs.lock().unwrap().remove(&id).is_some() {
+                    watcher.emit_control(ServerMsg::ApprovalResolved {
+                        agent_id: id.clone(),
+                        approved: false,
+                    });
+                }
                 // Close delegation tickets waiting on this agent: last-chance
                 // CANVAS_RESULT scan, else fail so the board isn't stuck in
                 // flight. Skipped when the agent fell back — its ticket moved

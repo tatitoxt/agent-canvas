@@ -884,7 +884,12 @@ fn spawn_agent_inner(
             // Held input keyed to a dead agent can never be approved —
             // drop it. On fallback the re-injection re-holds against the
             // replacement through the gate.
-            inputs2.lock().unwrap().remove(&id);
+            if inputs2.lock().unwrap().remove(&id).is_some() {
+                let _ = ev2.send(Event::Control(ServerMsg::ApprovalResolved {
+                    agent_id: id.clone(),
+                    approved: false,
+                }));
+            }
             // A dead agent is never "hung": drop its automation guardrails
             // so the hang ticker doesn't fire a spurious idle alert for it.
             // On fallback the guardrails already ride the replacement.
