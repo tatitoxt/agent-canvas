@@ -103,7 +103,8 @@ function newOutput(
   } else if (before && before.length === buf.length && buf.length > 0) {
     // Without absolute offsets, a full fixed-size buffer may be a ring window
     // that rolled over. Find the largest suffix of the old window matching a
-    // prefix of the new one; never call the entire new ring an appended reply.
+    // prefix of the new one. If there is no overlap, the delta is unknowable,
+    // so surface truncation without inventing the whole new ring as a reply.
     const prefix = new Uint32Array(buf.length);
     for (let i = 1, k = 0; i < buf.length; i++) {
       while (k > 0 && buf[i] !== buf[k]) k = prefix[k - 1];
@@ -115,7 +116,8 @@ function newOutput(
       while (overlap > 0 && (overlap === buf.length || byte !== buf[overlap])) overlap = prefix[overlap - 1];
       if (byte === buf[overlap]) overlap++;
     }
-    if (overlap < buf.length) appended = buf.subarray(overlap);
+    if (overlap > 0 && overlap < buf.length) appended = buf.subarray(overlap);
+    else if (overlap === 0) truncated = true;
   } else if (before) {
     const n = Math.min(before.length, buf.length);
     let d = 0;
