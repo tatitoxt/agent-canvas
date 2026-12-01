@@ -2306,13 +2306,14 @@ fn loop_targets(state: &CanvasState, board_id: &str, target: &str) -> Vec<String
 fn fire_loop(state: &CanvasState, row: &canvasd::store::LoopRow, manual: bool) -> Vec<String> {
     let (loop_id, board_id, target, instruction, trigger, _, _, _, _, _, _, _) = row;
     let idle = trigger == "idle" && !manual;
+    let quiet_window_secs = row.11.unwrap_or(30).max(0) as u64;
     let ids = loop_targets(state, board_id, target)
         .into_iter()
         .filter(|id| !state.pending_inputs.lock().unwrap().contains_key(id))
         .filter(|id| {
             !idle
                 || (state.agents.status(id) == Some("idle")
-                    && state.agents.silent_for(id).unwrap_or(0) >= 30)
+                    && state.agents.silent_for(id).unwrap_or(0) >= quiet_window_secs)
         })
         .collect::<Vec<_>>();
     if ids.is_empty() {
@@ -2321,7 +2322,7 @@ fn fire_loop(state: &CanvasState, row: &canvasd::store::LoopRow, manual: bool) -
     let claimed = if manual {
         state.store.loop_claim_manual_run(loop_id)
     } else if idle {
-        state.store.loop_idle_fired(loop_id, 30)
+        state.store.loop_idle_fired(loop_id, quiet_window_secs)
     } else {
         state.store.loop_fired(loop_id)
     };
