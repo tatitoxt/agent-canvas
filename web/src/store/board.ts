@@ -231,6 +231,7 @@ function watchReply(
   let previewPosted = false;
   let changedAt = startedAt;
   let sawActiveAfterSend = initial?.status !== "done";
+  let doneSince: number | null = null;
   const finish = (out: string, reason: "completed" | "exited" | "missing" | "timeout") => {
     const detail = reason === "exited" ? "agent exited" : reason === "missing" ? "agent is no longer available" : reason === "timeout" ? "no reply was captured within 30 seconds" : "agent reported done";
     if (out) post(`← ${name}: ${out}${reason === "completed" ? "" : ` (partial; ${detail})`}`, agentId);
@@ -243,20 +244,26 @@ function watchReply(
       finish(out, agent ? "exited" : "missing");
       return;
     }
+    if (out !== lastOutput) {
+      lastOutput = out;
+      changedAt = Date.now();
+      previewPosted = false;
+    }
     if (agent.status !== "done") sawActiveAfterSend = true;
     if (
       sawActiveAfterSend &&
       agent.status === "done" &&
       (agent.statusSource === "hook" || agent.statusSource === "canvas")
     ) {
-      finish(out, "completed");
+      doneSince ??= Date.now();
+      if (Date.now() - Math.max(doneSince, changedAt) >= 1500) {
+        finish(out, "completed");
+        return;
+      }
+      setTimeout(poll, 500);
       return;
     }
-    if (out !== lastOutput) {
-      lastOutput = out;
-      changedAt = Date.now();
-      previewPosted = false;
-    }
+    doneSince = null;
     if (out && !previewPosted && Date.now() - changedAt >= 1500) {
       post(`… ${name}: still monitoring; latest output (partial): ${out}`, agentId);
       previewPosted = true;
