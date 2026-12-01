@@ -24,7 +24,9 @@ const IMAGE_RE = /\.(png|jpe?g|gif|webp|svg|ico)$/i;
 
 export const MdNode = memo(function MdNode({ id, data, selected }: NodeProps<Node<MdNodeData>>) {
   countRender("MdNode", id);
-  const text = useBoard((s) => s.mdContents[data.path]);
+  const activeVaultDir = useBoard((s) => s.vaultDir);
+  const vaultMatches = !data.vaultDir || data.vaultDir === activeVaultDir;
+  const text = useBoard((s) => vaultMatches ? s.mdContents[data.path] : undefined);
   const entries = useBoard((s) => s.vaultEntries);
   const mdNodeRemove = useBoard((s) => s.mdNodeRemove);
   const resizeMdNode = useBoard((s) => s.resizeMdNode);
@@ -44,11 +46,12 @@ export const MdNode = memo(function MdNode({ id, data, selected }: NodeProps<Nod
   }, [text]);
 
   useEffect(() => {
+    if (!vaultMatches) return;
     const tick = () => useBoard.getState().vaultPeek(data.path);
     tick();
     const t = setInterval(tick, POLL_MS);
     return () => clearInterval(t);
-  }, [data.path]);
+  }, [data.path, data.vaultDir, activeVaultDir, vaultMatches]);
 
   const openLinkedNote = (name: string) => {
     const base = name.split("#")[0].trim();
@@ -87,14 +90,14 @@ export const MdNode = memo(function MdNode({ id, data, selected }: NodeProps<Nod
           </>
         ) : (
           <>
-            <span style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-waiting)" }}>LIVE VAULT</span>
-            <button className="nodrag" aria-label={`Edit ${basename}`} title="Edit this vault note" onClick={() => { setDraft(text ?? ""); editBase.current = text ?? ""; dirty.current = false; setConflict(false); setEditing(true); }} style={toolButton}>Edit</button>
+            <span style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-waiting)" }}>{vaultMatches ? "LIVE VAULT" : "OTHER VAULT"}</span>
+            {vaultMatches && <button className="nodrag" aria-label={`Edit ${basename}`} title="Edit this vault note" onClick={() => { setDraft(text ?? ""); editBase.current = text ?? ""; dirty.current = false; setConflict(false); setEditing(true); }} style={toolButton}>Edit</button>}
           </>
         )}
         <button className="nodrag cv-card-btn cv-card-close" aria-label={`Remove ${basename} from board`} title="Remove from board" onClick={() => mdNodeRemove(id)}
           style={{ opacity: selected ? 1 : 0, pointerEvents: selected ? "auto" : "none" }}><Icon name="ph-x" size={12} /></button>
       </div>
-      {text == null ? <div style={{ padding: 12, color: "var(--cv-ink-faint)", fontSize: "var(--cv-text-xxs)" }}>Loading note…</div> : editing ? (
+      {!vaultMatches ? <div style={{ padding: 12, color: "var(--cv-ink-faint)", fontSize: "var(--cv-text-xxs)" }}>This note is pinned from another vault. Switch the Obsidian vault to view or edit it.</div> : text == null ? <div style={{ padding: 12, color: "var(--cv-ink-faint)", fontSize: "var(--cv-text-xxs)" }}>Loading note…</div> : editing ? (
         <textarea
           aria-label={`Edit ${basename}`}
           className="nodrag nowheel"

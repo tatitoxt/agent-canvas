@@ -1125,6 +1125,8 @@ type BoardState = {
   /** Live markdown nodes — vault files pinned on the board, re-polled
    * so an agent editing the file shows up live on the card. */
   mdNodes: Record<string, Record<string, string>>;
+  /** Local vault identity for each pinned note (board -> node id -> vault root). */
+  mdNodeVaults: Record<string, Record<string, string>>;
   /** Per-note canvas card dimensions, keyed by Markdown node ID. */
   mdNodeSizes: Record<string, { w: number; h: number }>;
   resizeMdNode: (id: string, w: number, h: number, persist?: boolean, boardId?: string, pos?: { x: number; y: number }) => void;
@@ -1609,6 +1611,7 @@ export const useBoard = create<BoardState>((set, get) => ({
               };
               const shapes = clone(get().shapes, "cv-shapes");
               const mdNodes = clone(get().mdNodes, "cv-mdnodes");
+              const mdNodeVaults = clone(get().mdNodeVaults, "cv-mdnode-vaults");
               const mdNodeSizes = { ...get().mdNodeSizes };
               for (const id of Object.keys(mdNodes[dst] ?? {})) {
                 const size = mdNodeSizes[`${src}:${id}`] ?? mdNodeSizes[id];
@@ -1628,7 +1631,7 @@ export const useBoard = create<BoardState>((set, get) => ({
               ]) {
                 if (positions[id]) positions[id] = { ...positions[id] };
               }
-              set({ shapes, mdNodes, mdNodeSizes, panelNodes, webNodes, positions });
+              set({ shapes, mdNodes, mdNodeVaults, mdNodeSizes, panelNodes, webNodes, positions });
               get().setActiveBoard(dst);
               get().notify(`board duplicated — cards copied (agents stay on ${get().boards[src] ?? src})`);
             }
@@ -2063,6 +2066,7 @@ export const useBoard = create<BoardState>((set, get) => ({
               agentSizes: loadCanvasValue("cv-agentsizes", snapshotCanvasId, previousCanvasId, get().agentSizes),
               workspaceSizes: loadCanvasValue("cv-workspacesizes", snapshotCanvasId, previousCanvasId, get().workspaceSizes),
               mdNodes: loadCanvasValue("cv-mdnodes", snapshotCanvasId, previousCanvasId, get().mdNodes),
+              mdNodeVaults: loadCanvasValue("cv-mdnode-vaults", snapshotCanvasId, previousCanvasId, get().mdNodeVaults),
               mdNodeSizes: loadCanvasValue("cv-mdnodesizes", snapshotCanvasId, previousCanvasId, get().mdNodeSizes),
               panelNodes: loadCanvasValue("cv-panelnodes", snapshotCanvasId, previousCanvasId, get().panelNodes),
               termNodes,
@@ -2624,6 +2628,7 @@ export const useBoard = create<BoardState>((set, get) => ({
   },
 
   mdNodes: {},
+  mdNodeVaults: {},
   mdNodeSizes: {},
   resizeMdNode: (id, w, h, persist = true, boardId = get().activeBoard, pos) => {
     const next = { ...get().mdNodeSizes, [`${boardId}:${id}`]: { w: Math.max(260, w), h: Math.max(180, h) } };
@@ -2897,7 +2902,10 @@ export const useBoard = create<BoardState>((set, get) => ({
     if (prefix === "term-") set({ termNodes: move(get().termNodes, "cv-termnodes") });
     else if (prefix === "panel-") set({ panelNodes: move(get().panelNodes, "cv-panelnodes") });
     else if (prefix === "shape-") set({ shapes: move(get().shapes, "cv-shapes") });
-    else if (prefix === "md-") set({ mdNodes: move(get().mdNodes, "cv-mdnodes") });
+    else if (prefix === "md-") set({
+      mdNodes: move(get().mdNodes, "cv-mdnodes"),
+      mdNodeVaults: move(get().mdNodeVaults, "cv-mdnode-vaults"),
+    });
     else if (prefix === "web-") set({ webNodes: move(get().webNodes, "cv-webnodes") });
     else if (prefix === "orch-") {
       const orch = get().orchestrators[id];
@@ -2915,7 +2923,10 @@ export const useBoard = create<BoardState>((set, get) => ({
   anchors: {},
   mdNodeAdd: (path, anchor, at) => {
     const board = get().activeBoard;
-    const existing = Object.entries(get().mdNodes[board] ?? {}).find(([, notePath]) => notePath === path)?.[0];
+    const vaultDir = get().vaultDir || undefined;
+    const existing = Object.entries(get().mdNodes[board] ?? {}).find(([id, notePath]) =>
+      notePath === path && (get().mdNodeVaults[board]?.[id] ?? vaultDir) === vaultDir,
+    )?.[0];
     if (existing) {
       get().requestFocus(existing);
       return;
@@ -2923,6 +2934,9 @@ export const useBoard = create<BoardState>((set, get) => ({
     const id = `md-${Math.random().toString(16).slice(2, 10)}`;
     const next = { ...get().mdNodes, [board]: { ...(get().mdNodes[board] ?? {}), [id]: path } };
     persistCanvasValue("cv-mdnodes", get().canvasId, next);
+    const vaults = { ...get().mdNodeVaults, [board]: { ...(get().mdNodeVaults[board] ?? {}), ...(vaultDir ? { [id]: vaultDir } : {}) } };
+    persistCanvasValue("cv-mdnode-vaults", get().canvasId, vaults);
+    set({ mdNodeVaults: vaults });
     if (anchor) {
       const a = { ...get().anchors, [board]: { ...(get().anchors[board] ?? {}), [id]: anchor } };
       persistCanvasValue("cv-anchors", get().canvasId, a);
@@ -2942,7 +2956,11 @@ export const useBoard = create<BoardState>((set, get) => ({
     delete m[id];
     const next = { ...get().mdNodes, [board]: m };
     persistCanvasValue("cv-mdnodes", get().canvasId, next);
-    set({ mdNodes: next });
+    const vaults = { ...(get().mdNodeVaults[board] ?? {}) };
+    delete vaults[id];
+    const nextVaults = { ...get().mdNodeVaults, [board]: vaults };
+    persistCanvasValue("cv-mdnode-vaults", get().canvasId, nextVaults);
+    set({ mdNodes: next, mdNodeVaults: nextVaults });
   },
   artifactCreate: (kind, title, path, text) =>
     client?.artifactCreate(get().activeBoard ?? undefined, kind, title, path, text),

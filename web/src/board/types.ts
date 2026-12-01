@@ -80,6 +80,8 @@ export type MdNodeData = {
   kind: "md";
   id: string;
   path: string;
+  /** Vault root this pinned note belongs to; legacy cards inherit the active vault. */
+  vaultDir?: string;
 };
 
 export type PanelNodeData = {
