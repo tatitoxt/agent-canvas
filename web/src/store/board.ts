@@ -2652,6 +2652,8 @@ export const useBoard = create<BoardState>((set, get) => ({
   commandAgents: (orchId, text) => {
     const cur = get().orchestrators[orchId];
     if (!cur || !text.trim()) return;
+    const post = (r: string, aid?: string) =>
+      set((s) => ({ threadLog: logLine(s.threadLog, "thread", r, aid) }));
     const WORDN: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6 };
     const m = text.trim().match(/^(?:spawn|deploy)\s+(?:(?:(\d+)|(one|two|three|four|five|six))\s+)?([\w-]+?)(?:\s+(?:agents?|consoles?|terminals?))?$/i);
     if (m) {
@@ -2663,11 +2665,11 @@ export const useBoard = create<BoardState>((set, get) => ({
         "qwen", "hermes", "kimi", "vibe", "pi", "antigravity", "terminal",
       ]);
       if (!KNOWN.has(word)) {
-        set((s) => ({ threadLog: logLine(s.threadLog, "thread", `unsupported CLI \"${word}\" — no agent spawned; use help to see command syntax`) }));
+        post(`unsupported CLI \"${word}\" — no agent spawned; use help to see command syntax`);
         return;
       }
       if (!get().connected) {
-        set((s) => ({ threadLog: logLine(s.threadLog, "thread", "daemon is offline — no agents spawned; reconnect and try again") }));
+        post("daemon is offline — no agents spawned; reconnect and try again");
         return;
       }
       const cli = word === "terminal" ? "bash" : word;
@@ -2678,19 +2680,29 @@ export const useBoard = create<BoardState>((set, get) => ({
       }
       return;
     }
+    if (!get().connected) {
+      post("daemon is offline — message not sent; reconnect and try again");
+      return;
+    }
     const payload = new TextEncoder().encode(`${text.trim()}\r`);
     // Broadcast to wired consoles + every agent this orchestrator spawned.
     const targets = new Set(cur.wired);
     for (const e of Object.values(get().edges))
       if (e.from === orchId) targets.add(e.to);
+    const liveTargets = [...targets].filter((aid) => {
+      const agent = get().agents[aid];
+      return agent && agent.status !== "exited";
+    });
+    if (!liveTargets.length) {
+      post("no live agents are connected to this orchestrator; wire or spawn an agent first");
+      return;
+    }
     const snaps = new Map<string, Uint8Array | undefined>();
-    for (const aid of targets) {
+    for (const aid of liveTargets) {
       snaps.set(aid, get().ptyBuffers[aid]);
       get().sendInput(aid, payload);
     }
     // Replies land in the Dex thread — the orchestrator has no log of its own.
-    const post = (r: string, aid?: string) =>
-      set((s) => ({ threadLog: logLine(s.threadLog, "thread", r, aid) }));
     for (const [aid, before] of snaps) {
       const agent = get().agents[aid];
       if (agent) watchReply(get, post, aid, agent.name, before, text.trim());
