@@ -5,7 +5,84 @@
 //! lists the same vault.
 
 use crate::protocol::VaultLocation;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+/// Write a markdown file only if its on-disk contents still match the base
+/// observed by the editor. `None` is reserved for legacy/unconditional writes
+/// and creation flows that have no previously loaded version.
+pub fn write_text_if_unchanged(
+    path: &Path,
+    text: &str,
+    base_text: Option<&str>,
+) -> Result<(), String> {
+    if let Some(base_text) = base_text {
+        match std::fs::read_to_string(path) {
+            Ok(current) if current == base_text => {}
+            Ok(_) => return Err("file changed on disk; reload before saving".into()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Err("file was removed from disk; reload before saving".into());
+            }
+            Err(error) => {
+                return Err(format!(
+                    "could not verify current file before saving: {error}"
+                ));
+            }
+        }
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    std::fs::write(path, text).map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod checked_write_tests {
+    use super::write_text_if_unchanged;
+
+    #[test]
+    fn external_edit_is_preserved_when_the_loaded_base_is_stale() {
+        let dir = tempfile::tempdir().unwrap();
+        let note = dir.path().join("note.md");
+        std::fs::write(&note, "edited in Obsidian").unwrap();
+
+        let result = write_text_if_unchanged(&note, "canvas draft", Some("original"));
+
+        assert_eq!(
+            result,
+            Err("file changed on disk; reload before saving".into())
+        );
+        assert_eq!(std::fs::read_to_string(note).unwrap(), "edited in Obsidian");
+    }
+
+    #[test]
+    fn an_externally_removed_note_is_not_silently_recreated() {
+        let dir = tempfile::tempdir().unwrap();
+        let note = dir.path().join("note.md");
+
+        let result = write_text_if_unchanged(&note, "canvas draft", Some("original"));
+
+        assert_eq!(
+            result,
+            Err("file was removed from disk; reload before saving".into())
+        );
+        assert!(!note.exists());
+    }
+
+    #[test]
+    fn unchanged_notes_save_and_new_notes_can_be_created() {
+        let dir = tempfile::tempdir().unwrap();
+        let note = dir.path().join("nested").join("note.md");
+        std::fs::create_dir_all(note.parent().unwrap()).unwrap();
+        std::fs::write(&note, "original").unwrap();
+
+        write_text_if_unchanged(&note, "updated", Some("original")).unwrap();
+        assert_eq!(std::fs::read_to_string(&note).unwrap(), "updated");
+
+        let created = dir.path().join("new").join("note.md");
+        write_text_if_unchanged(&created, "first draft", None).unwrap();
+        assert_eq!(std::fs::read_to_string(created).unwrap(), "first draft");
+    }
+}
 
 /// Every place Obsidian might keep its vault registry on any platform.
 /// This is a candidate scan — entries for other platforms simply never

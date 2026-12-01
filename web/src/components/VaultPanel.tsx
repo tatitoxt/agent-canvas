@@ -418,7 +418,7 @@ function SourceEditor({ path, text, onDraft }: { path: string; text: string; onD
     setSaving(true);
     setSaveError(null);
     try {
-      const confirmed = await vaultWrite(savedPath, snapshot);
+      const confirmed = await vaultWrite(savedPath, snapshot, savedRef.current);
       if (!confirmed) {
         setSaveError("Write was not confirmed; your draft is still here.");
         return;
@@ -737,7 +737,12 @@ export function VaultPanel() {
   const createNote = async () => {
     const name = newName.trim().replace(/\.md$/i, "").replace(/[\\:*?"<>|]/g, "-");
     if (!name || !vaultDir) return;
-    if (!await vaultWrite(`${name}.md`, `# ${name.split("/").pop()}\n`)) return;
+    const path = `${name}.md`;
+    if (vaultEntries.some((entry) => entry.toLowerCase() === path.toLowerCase())) {
+      notify(`note already exists: ${path}`);
+      return;
+    }
+    if (!await vaultWrite(path, `# ${name.split("/").pop()}\n`)) return;
     setTimeout(() => vaultList(vaultDir), 150);
     setNewNote(false); setNewName("");
     notify(`created ${name}.md`);
@@ -1359,7 +1364,7 @@ export function VaultPanel() {
               onToggleTask={(ln, done) => {
                 const ls = vaultFile.text.split("\n");
                 ls[ln] = ls[ln].replace(/- \[[ xX]\]/, done ? "- [x]" : "- [ ]");
-                void vaultWrite(vaultFile.path, ls.join("\n"));
+                void vaultWrite(vaultFile.path, ls.join("\n"), vaultFile.text);
               }}
             />
           )}

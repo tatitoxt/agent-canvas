@@ -2631,6 +2631,7 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
             dir,
             path,
             text,
+            base_text,
             request_id,
         } => {
             let result = (|| -> Result<(), String> {
@@ -2638,10 +2639,7 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                     return Err(format!("vault write refused: {path}"));
                 }
                 let file = vault_sandbox_resolve(state, &dir, &path)?;
-                if let Some(parent) = file.parent() {
-                    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-                }
-                std::fs::write(&file, &text).map_err(|e| e.to_string())
+                canvasd::vault::write_text_if_unchanged(&file, &text, base_text.as_deref())
             })();
 
             match result {

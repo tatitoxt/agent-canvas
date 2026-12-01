@@ -191,27 +191,37 @@ describe("CanvasClient vault markdown write acknowledgements", () => {
     await expect(client.vaultWrite("/vault", "note.md", "draft")).rejects.toThrow("note was not sent");
   });
 
-  it("resolves only after the matching daemon write acknowledgement", async () => {
+  it("refuses a guarded overwrite when the daemon lacks conflict protection", async () => {
     vi.stubGlobal("WebSocket", MockWebSocket);
     const { client, socket } = createClient();
     socket.onmessage?.({ data: JSON.stringify({ type: "snapshot", features: ["vault_write_ack"] }) } as MessageEvent);
 
-    const saved = client.vaultWrite("/vault", "note.md", "draft");
+    await expect(client.vaultWrite("/vault", "note.md", "draft", "original")).rejects.toThrow("cannot protect notes from external edits");
+    expect(socket.send).not.toHaveBeenCalled();
+  });
+
+  it("resolves only after the matching daemon write acknowledgement", async () => {
+    vi.stubGlobal("WebSocket", MockWebSocket);
+    const { client, socket } = createClient();
+    socket.onmessage?.({ data: JSON.stringify({ type: "snapshot", features: ["vault_write_ack", "vault_write_conflict_check"] }) } as MessageEvent);
+
+    const saved = client.vaultWrite("/vault", "note.md", "draft", "original");
     const request = JSON.parse(socket.send.mock.calls[0][0] as string) as { request_id: string };
     expect(request.request_id).toBeTruthy();
+    expect(JSON.parse(socket.send.mock.calls[0][0] as string)).toMatchObject({ base_text: "original" });
     socket.onmessage?.({ data: JSON.stringify({ type: "vault_write_result", request_id: request.request_id, success: true, error: null }) } as MessageEvent);
     await expect(saved).resolves.toBe(true);
   });
 
-  it("rejects a write acknowledgement carrying the disk error", async () => {
+  it("surfaces an external-edit conflict from the daemon", async () => {
     vi.stubGlobal("WebSocket", MockWebSocket);
     const { client, socket } = createClient();
-    socket.onmessage?.({ data: JSON.stringify({ type: "snapshot", features: ["vault_write_ack"] }) } as MessageEvent);
+    socket.onmessage?.({ data: JSON.stringify({ type: "snapshot", features: ["vault_write_ack", "vault_write_conflict_check"] }) } as MessageEvent);
 
-    const saved = client.vaultWrite("/vault", "note.md", "draft");
+    const saved = client.vaultWrite("/vault", "note.md", "draft", "original");
     const request = JSON.parse(socket.send.mock.calls[0][0] as string) as { request_id: string };
-    socket.onmessage?.({ data: JSON.stringify({ type: "vault_write_result", request_id: request.request_id, success: false, error: "permission denied" }) } as MessageEvent);
-    await expect(saved).rejects.toThrow("permission denied");
+    socket.onmessage?.({ data: JSON.stringify({ type: "vault_write_result", request_id: request.request_id, success: false, error: "file changed on disk; reload before saving" }) } as MessageEvent);
+    await expect(saved).rejects.toThrow("file changed on disk; reload before saving");
   });
 });
 

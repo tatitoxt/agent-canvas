@@ -219,6 +219,7 @@ export class CanvasClient {
   private pendingMemoryCardWrites = new Map<string, { resolve: () => void; reject: (error: Error) => void; timeout: number }>();
   private supportsVaultAssetAck = false;
   private supportsVaultWriteAck = false;
+  private supportsVaultWriteConflictCheck = false;
   private supportsMemoryWriteAck = false;
   private supportsMemoryCards = false;
   private vaultAssetTokens = 7.5 * 1024 * 1024;
@@ -239,6 +240,7 @@ export class CanvasClient {
         if (msg.type === "snapshot") {
           this.supportsVaultAssetAck = msg.features?.includes("vault_asset_ack") ?? false;
           this.supportsVaultWriteAck = msg.features?.includes("vault_write_ack") ?? false;
+          this.supportsVaultWriteConflictCheck = msg.features?.includes("vault_write_conflict_check") ?? false;
           this.supportsMemoryWriteAck = msg.features?.includes("memory_write_ack") ?? false;
           this.supportsMemoryCards = msg.features?.includes("memory_cards") ?? false;
         }
@@ -436,10 +438,14 @@ export class CanvasClient {
     return this.send({ cmd: "vault_append", dir, path, text });
   }
 
-  vaultWrite(dir: string, path: string, text: string): Promise<boolean> {
+  vaultWrite(dir: string, path: string, text: string, baseText?: string): Promise<boolean> {
+    if (baseText !== undefined && !this.supportsVaultWriteConflictCheck) {
+      return Promise.reject(new Error("This daemon cannot protect notes from external edits; restart it before saving."));
+    }
+    const base = baseText === undefined ? {} : { base_text: baseText };
     if (!this.supportsVaultWriteAck) {
       // Older daemons can accept the write, but cannot prove that it reached disk.
-      if (!this.send({ cmd: "vault_write", dir, path, text }, false)) {
+      if (!this.send({ cmd: "vault_write", dir, path, text, ...base }, false)) {
         return Promise.reject(new Error("Vault connection is offline; note was not sent."));
       }
       return Promise.resolve(false);
@@ -455,7 +461,7 @@ export class CanvasClient {
         reject,
         timeout,
       });
-      if (!this.send({ cmd: "vault_write", dir, path, text, request_id: requestId }, false)) {
+      if (!this.send({ cmd: "vault_write", dir, path, text, ...base, request_id: requestId }, false)) {
         clearTimeout(timeout);
         this.pendingVaultWrites.delete(requestId);
         reject(new Error("Vault connection is offline; note was not sent."));

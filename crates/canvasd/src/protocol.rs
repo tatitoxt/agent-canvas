@@ -157,6 +157,8 @@ pub enum ClientMsg {
         path: String,
         text: String,
         #[serde(default)]
+        base_text: Option<String>,
+        #[serde(default)]
         request_id: Option<String>,
     },
     /// Write a binary file into the vault (base64 body) — OS drag & drop
@@ -1015,4 +1017,43 @@ pub fn decode_pty_frame(frame: &[u8]) -> Option<(&str, &[u8])> {
     let (id, payload) = rest.split_at_checked(len as usize)?;
     let id = std::str::from_utf8(id).ok()?;
     Some((id, payload))
+}
+
+#[cfg(test)]
+mod vault_write_protocol_tests {
+    use super::ClientMsg;
+
+    #[test]
+    fn vault_write_accepts_legacy_messages_without_a_base_or_request_id() {
+        let message: ClientMsg = serde_json::from_str(
+            r#"{"cmd":"vault_write","dir":"/vault","path":"note.md","text":"draft"}"#,
+        )
+        .unwrap();
+
+        assert!(matches!(
+            message,
+            ClientMsg::VaultWrite {
+                base_text: None,
+                request_id: None,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn vault_write_accepts_a_conflict_base_and_ack_id_together() {
+        let message: ClientMsg = serde_json::from_str(
+            r#"{"cmd":"vault_write","dir":"/vault","path":"note.md","text":"draft","base_text":"original","request_id":"write-1"}"#,
+        )
+        .unwrap();
+
+        assert!(matches!(
+            message,
+            ClientMsg::VaultWrite {
+                base_text: Some(base),
+                request_id: Some(request_id),
+                ..
+            } if base == "original" && request_id == "write-1"
+        ));
+    }
 }

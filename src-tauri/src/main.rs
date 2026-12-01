@@ -1579,15 +1579,13 @@ fn vault_write(
     dir: String,
     path: String,
     text: String,
+    base_text: Option<String>,
 ) -> Result<(), String> {
     if !path.ends_with(".md") {
         return Err(format!("vault write refused: {path}"));
     }
     let file = vault_sandbox_resolve(&state.allowed_roots, &dir, &path)?;
-    if let Some(parent) = file.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    std::fs::write(&file, &text).map_err(|e| e.to_string())?;
+    canvasd::vault::write_text_if_unchanged(&file, &text, base_text.as_deref())?;
     emit_control(&app, &ServerMsg::VaultFile { path, text });
     Ok(())
 }

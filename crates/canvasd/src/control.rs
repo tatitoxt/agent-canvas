@@ -538,6 +538,7 @@ fn snapshot_features() -> Vec<String> {
     let mut features = vec![
         "vault_asset_ack".to_string(),
         "vault_write_ack".to_string(),
+        "vault_write_conflict_check".to_string(),
         "memory_write_ack".to_string(),
         "memory_cards".to_string(),
         "approval_ack".to_string(),
@@ -1497,6 +1498,13 @@ mod tests {
                 .any(|feature| feature == "process_suspend"),
             cfg!(unix)
         );
+    }
+
+    #[test]
+    fn snapshot_advertises_vault_conflict_protection() {
+        assert!(snapshot_features()
+            .iter()
+            .any(|feature| feature == "vault_write_conflict_check"));
     }
 
     #[test]

@@ -182,7 +182,13 @@ export function BoardTabs() {
           );
           const md = `# Board snapshot — ${name}\n_${new Date().toLocaleString()}_\n\n## Agents\n${rows.join("\n") || "- none"}\n\n## Delegations\n${dels.join("\n") || "- none"}\n`;
           const path = `Canvas/Snapshot - ${name}.md`;
-          void st.vaultWrite(path, md).then((confirmed) => {
+          const baseText = st.mdContents[path];
+          if (st.vaultEntries.includes(path) && baseText === undefined) {
+            st.vaultRead(path);
+            st.notify("Loading the existing snapshot first; save again after it opens.");
+            return;
+          }
+          void st.vaultWrite(path, md, baseText).then((confirmed) => {
             if (confirmed) st.notify(`snapshot saved → ${path}`);
           }).catch(() => {});
         }}

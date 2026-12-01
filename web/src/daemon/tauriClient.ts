@@ -327,8 +327,8 @@ export class TauriCanvasClient {
     return true;
   }
 
-  async vaultWrite(dir: string, path: string, text: string): Promise<boolean> {
-    await invoke("vault_write", { dir, path, text });
+  async vaultWrite(dir: string, path: string, text: string, baseText?: string): Promise<boolean> {
+    await invoke("vault_write", { dir, path, text, baseText: baseText ?? null });
     return true;
   }
 
