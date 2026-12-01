@@ -466,7 +466,7 @@ const pendingAccts = new Map<string, string>();
 type ThreadLine = { role: "you" | "thread"; text: string; agentId?: string };
 const THREAD_KEY = "cv-thread-log";
 const threadKeyForCanvas = (canvasId: string | null | undefined) =>
-  canvasId ? `${THREAD_KEY}:${encodeURIComponent(canvasId)}` : THREAD_KEY;
+  canvasId ? `${THREAD_KEY}:${encodeURIComponent(canvasId)}` : null;
 const MAX_THREAD_LINES = 60;
 const MAX_THREAD_LINE_CHARS = 24_000;
 const MAX_THREAD_STORAGE_CHARS = 400_000;
@@ -511,22 +511,29 @@ function loadThreadLogForCanvas(
 ): ThreadLine[] {
   if (!canvasId) return currentLog;
   const key = threadKeyForCanvas(canvasId);
+  if (!key) return currentLog;
   if (canvasId === previousCanvasId) return currentLog;
   try {
     const existing = localStorage.getItem(key);
-    if (existing !== null) return loadThreadLog(key);
-    // Claim the pre-canvas history once, then remove its global key so another
-    // repository opened in this browser cannot inherit the same Dex thread.
     const legacy = localStorage.getItem(THREAD_KEY);
-    if (legacy !== null) {
+    let thread = existing === null && legacy !== null ? null : loadThreadLog(key);
+    if (thread === null && legacy !== null) {
+      // Claim the pre-canvas history once, then remove its global key so
+      // another repository opened in this browser cannot inherit it.
       localStorage.setItem(key, legacy);
-      localStorage.removeItem(THREAD_KEY);
-      return loadThreadLog(key);
+      thread = loadThreadLog(key);
     }
+    if (legacy !== null) localStorage.removeItem(THREAD_KEY);
+    // Messages sent before the first snapshot were memory-only. Keep them
+    // after loading or migrating the durable history for this canvas.
+    for (const line of currentLog) {
+      thread = logLine(thread ?? [], line.role, line.text, line.agentId, key);
+    }
+    return thread ?? currentLog;
   } catch {
     // Keep the current in-memory thread if storage is unavailable.
   }
-  return [];
+  return currentLog;
 }
 
 function logLine(
@@ -534,7 +541,7 @@ function logLine(
   role: ThreadLine["role"],
   text: string,
   agentId?: string,
-  storageKey = THREAD_KEY,
+  storageKey: string | null = THREAD_KEY,
 ): ThreadLine[] {
   const next = [...log.slice(-(MAX_THREAD_LINES - 1)), { role, text, agentId }];
   try {
@@ -553,7 +560,7 @@ function logLine(
       persisted.unshift({ role: "thread", text: THREAD_HISTORY_TRUNCATED_NOTICE });
       serialized = JSON.stringify(persisted);
     }
-    localStorage.setItem(storageKey, serialized);
+    if (storageKey) localStorage.setItem(storageKey, serialized);
   } catch {
     /* storage full — keep it in memory */
   }
@@ -3032,7 +3039,7 @@ export const useBoard = create<BoardState>((set, get) => ({
     return `I didn't recognize that command. ${DEX_HELP}`;
   },
 
-  threadLog: loadThreadLog(),
+  threadLog: [],
   navRequest: null,
   ghCounts: {},
   requestNav: (key) => set((s) => ({ navRequest: { key, n: (s.navRequest?.n ?? 0) + 1 } })),
@@ -4028,12 +4035,14 @@ export const useBoard = create<BoardState>((set, get) => ({
     }
     if (/^(?:clear|wipe) thread$/.test(low)) {
       const storageKey = threadKeyForCanvas(get().canvasId);
-      localStorage.removeItem(storageKey);
+      if (storageKey) localStorage.removeItem(storageKey);
       set({ threadLog: [{ role: "thread", text: "thread cleared" }] });
-      try {
-        localStorage.setItem(storageKey, JSON.stringify(get().threadLog));
-      } catch {
-        /* storage full — keep the confirmation in memory */
+      if (storageKey) {
+        try {
+          localStorage.setItem(storageKey, JSON.stringify(get().threadLog));
+        } catch {
+          /* storage full — keep the confirmation in memory */
+        }
       }
       return;
     }
