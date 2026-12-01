@@ -3574,6 +3574,11 @@ export const useBoard = create<BoardState>((set, get) => ({
           reply(`focusing ${agent.label}`);
           return;
         }
+        const ambiguity = describeAgentMatch(boardAgents, panelName);
+        if (!ambiguity.startsWith("no agent matches ")) {
+          reply(ambiguity);
+          return;
+        }
       }
       reply(get().quickRequest(`open ${panelName}`));
       return;
