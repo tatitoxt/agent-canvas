@@ -1462,8 +1462,16 @@ export const useBoard = create<BoardState>((set, get) => ({
               const liveAgents = new Set(
                 msg.agents.filter((a) => a.status !== "exited").map((a) => a.agent_id),
               );
-              for (const [agentId, size] of Object.entries(queuedResizes)) {
-                if (liveAgents.has(agentId)) client?.resize(agentId, size.cols, size.rows);
+              const latestSizes = get().ptySize;
+              for (const [agentId, queuedSize] of Object.entries(queuedResizes)) {
+                if (!liveAgents.has(agentId)) continue;
+                // The socket can open before this snapshot arrives. A user
+                // may resize during that gap, sending a newer size directly
+                // while the old offline size is still queued. Replay the
+                // latest local dimensions so that stale queue entry cannot
+                // overwrite the resize made after reconnect.
+                const size = latestSizes[agentId] ?? queuedSize;
+                client?.resize(agentId, size.cols, size.rows);
               }
               set({ offlinePtyResizes: {} });
             }
