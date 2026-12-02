@@ -25,7 +25,7 @@ test("artifact rows expand into a live markdown preview and collapse back", asyn
   await artifacts.getByRole("button", { name: "create" }).click();
 
   // Narrow the library to exactly this artifact (retries leave rows behind).
-  await artifacts.getByPlaceholder("Search artifacts or ask Dex").fill(title);
+  await artifacts.getByPlaceholder("Search artifacts (press Enter to ask Dex if none match)").fill(title);
   const row = artifacts.locator("div", { hasText: title }).last();
 
   // Clicking the row expands a rendered markdown preview — bold becomes
