@@ -2089,6 +2089,7 @@ mod tests {
         let state = ControlSocketState {
             orchestrator: orchestrator.clone(),
             auth: ControlAuth::new("operator-token".to_string()),
+            ws_slots: new_control_ws_slots(),
         };
         let mut rx = orchestrator.subscribe_control();
 

@@ -108,6 +108,7 @@ export function ArtifactsPanel() {
   const [hydratedScope, setHydratedScope] = useState<string | null>(null);
   const currentScope = useRef<string | null>(null);
   const [recovery, setRecovery] = useState<{ destination: string; source: string } | null>(null);
+  const draftReady = hydratedScope === draftScope;
   const { kind, title, text } = draft;
   const setKind = (kind: string) => updateDraft((current) => ({ ...current, kind }));
   const setTitle = (title: string) => updateDraft((current) => ({ ...current, title }));
