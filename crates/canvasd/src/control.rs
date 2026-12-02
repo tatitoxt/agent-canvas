@@ -7,7 +7,7 @@
 //! WebSocket framing contract cannot drift apart.
 
 use crate::agent::{
-    dirty_diff, dirty_files, last_visible_line, sensitive_line, worktree_branch, AgentManager,
+    dirty_diff, dirty_files, last_visible_line_for, sensitive_line, worktree_branch, AgentManager,
 };
 use crate::orchestrate::{DelegateParams, Orchestrator, SpawnParams};
 use crate::protocol::{self, ClientMsg, ServerMsg};
@@ -1048,9 +1048,10 @@ fn digest(orchestrator: &Orchestrator, board_id: Option<&str>) {
             .scrollback(id)
             .map(|b| String::from_utf8_lossy(&b).to_string())
             .unwrap_or_default();
+        let cli = orchestrator.agents.cli_kind(id);
         let lines: Vec<String> = tail
             .lines()
-            .filter_map(last_visible_line)
+            .filter_map(|l| last_visible_line_for(cli, l))
             .filter(|l| !l.is_empty())
             .collect();
         for l in lines.iter().rev().take(6).rev() {

@@ -19,8 +19,8 @@ use axum::{
 };
 use base64::Engine;
 use canvasd::agent::{
-    canvas_result_line, dirty_diff, dirty_file_count, dirty_files, last_visible_line,
-    sensitive_line, worktree_branch, AgentManager,
+    canvas_result_line_for, dirty_diff, dirty_file_count, dirty_files, last_visible_line_for,
+    sensitive_line, worktree_branch, AgentManager, CliKind,
 };
 use canvasd::chain::{command_cli, substitute_cli};
 use canvasd::control::{
@@ -1057,10 +1057,11 @@ fn spawn_agent_inner(
             // exit inside the same second — before the ticker runs. The
             // transcript on disk still has the line.
             if let Some(edge_id) = pending.lock().unwrap().remove(&id) {
+                let cli = agents3.cli_kind(&id);
                 let summary = agents3
                     .scrollback(&id)
                     .map(|b| String::from_utf8_lossy(&b).to_string())
-                    .and_then(|t| canvas_result_line(&t))
+                    .and_then(|t| canvas_result_line_for(cli, &t))
                     .map(|s| s.trim().to_string());
                 // Files the child left dirty in its worktree — kept on
                 // the ticket for the failed path too.
@@ -3596,9 +3597,10 @@ fn handle_client_msg_scoped(
                     .scrollback(id)
                     .map(|b| String::from_utf8_lossy(&b).to_string())
                     .unwrap_or_default();
+                let cli = state.agents.cli_kind(id);
                 let lines: Vec<String> = tail
                     .lines()
-                    .filter_map(canvasd::agent::last_visible_line)
+                    .filter_map(|l| canvasd::agent::last_visible_line_for(cli, l))
                     .filter(|l| !l.is_empty())
                     .collect();
                 for l in lines.iter().rev().take(6).rev() {
@@ -4308,7 +4310,16 @@ async fn main() -> Result<()> {
                     let tail = &b[b.len().saturating_sub(8192)..];
                     String::from_utf8_lossy(tail).to_string()
                 })
-                .and_then(|t| canvas_result_line(&t))
+                .and_then(|t| {
+                    let cli = store
+                        .agents_snapshot()
+                        .unwrap_or_default()
+                        .into_iter()
+                        .find(|a| a.0 == to_node)
+                        .map(|a| CliKind::from_command(&a.2))
+                        .unwrap_or(CliKind::Unknown);
+                    canvas_result_line_for(cli, &t)
+                })
                 .map(|s| s.trim().to_string());
             if let Some(summary) = summary {
                 let _ = store.delegation_resolved(&edge_id, &summary, files);
@@ -4533,7 +4544,9 @@ async fn main() -> Result<()> {
                                         .scrollback(agent_id)
                                         .map(|b| String::from_utf8_lossy(&b).to_string())
                                 })
-                                .and_then(|t| canvas_result_line(&t));
+                                .and_then(|t| {
+                                    canvas_result_line_for(agents.cli_kind(agent_id), &t)
+                                });
                             if let Some(summary) = summary {
                                 resolved.push((
                                     agent_id.clone(),
@@ -4562,7 +4575,9 @@ async fn main() -> Result<()> {
                 // Activity pass: broadcast the agent's latest PTY line
                 // when it changed — the node card previews live output.
                 for id in agents.ids() {
-                    let line = agents.tail_text(&id).and_then(|t| last_visible_line(&t));
+                    let line = agents
+                        .tail_text(&id)
+                        .and_then(|t| last_visible_line_for(agents.cli_kind(&id), &t));
                     if let Some(line) = line {
                         if last_line.get(&id) != Some(&line) {
                             last_line.insert(id.clone(), line.clone());
