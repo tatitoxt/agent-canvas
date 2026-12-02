@@ -566,7 +566,12 @@ async fn daemon_restart_restores_exited_agent_snapshot_and_terminal_scrollback()
     .await
     .unwrap();
     assert!(
-        collect_pty_until(&mut ws, Duration::from_secs(5), b"still-alive-after-restart").await,
+        collect_pty_until(
+            &mut ws,
+            Duration::from_secs(5),
+            b"still-alive-after-restart"
+        )
+        .await,
         "reattached shell should accept input after daemon restart"
     );
 }

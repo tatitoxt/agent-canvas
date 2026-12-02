@@ -394,7 +394,10 @@ impl Agent {
 
     pub fn kill(&self) {
         #[cfg(unix)]
-        if let Transport::Shim { control, child_pid, .. } = &self.transport {
+        if let Transport::Shim {
+            control, child_pid, ..
+        } = &self.transport
+        {
             // Ask the shim to tear the session down cleanly; the killpg
             // below is the belt-and-braces fallback when the shim is wedged.
             let _ = crate::shim_proto::write_frame(
@@ -531,9 +534,7 @@ impl Agent {
                 matches!(child.lock().unwrap().try_wait(), Ok(None))
             }
             #[cfg(unix)]
-            Transport::Shim { exited, .. } => {
-                !exited.load(std::sync::atomic::Ordering::SeqCst)
-            }
+            Transport::Shim { exited, .. } => !exited.load(std::sync::atomic::Ordering::SeqCst),
         }
     }
 }
@@ -865,12 +866,7 @@ impl PtySink {
 /// socket) can block. FIFO order is preserved by the single consumer;
 /// when the child is killed the write errors out and the thread exits,
 /// which makes every future send fail fast.
-fn spawn_writer(
-    sink: PtySink,
-) -> (
-    std::sync::mpsc::Sender<PendingPtyWrite>,
-    Arc<AtomicUsize>,
-) {
+fn spawn_writer(sink: PtySink) -> (std::sync::mpsc::Sender<PendingPtyWrite>, Arc<AtomicUsize>) {
     let (writer_tx, writer_rx) = std::sync::mpsc::channel::<PendingPtyWrite>();
     let writer_pending_bytes = Arc::new(AtomicUsize::new(0));
     std::thread::spawn(move || {
@@ -1104,7 +1100,15 @@ impl AgentManager {
         };
 
         match self.attach_shim(
-            id, name, command, worktree, permission, out_tx, exit_tx, replay_disk, 75,
+            id,
+            name,
+            command,
+            worktree,
+            permission,
+            out_tx,
+            exit_tx,
+            replay_disk,
+            75,
         ) {
             Ok(result) => Ok(result),
             Err(error) => {
@@ -1202,10 +1206,7 @@ impl AgentManager {
             replay_disk,
             suspended: std::sync::atomic::AtomicBool::new(false),
         };
-        self.agents
-            .lock()
-            .unwrap()
-            .insert(id.to_string(), agent);
+        self.agents.lock().unwrap().insert(id.to_string(), agent);
         info!(agent_id = %id, name, command, "agent attached via shim");
         Ok(Some(id.to_string()))
     }
@@ -1394,7 +1395,10 @@ impl AgentManager {
         let extra_path_entries = self.path_entries.lock().unwrap().clone();
         if let Some(prefix) = control_path_prefix(&extra_path_entries) {
             // Read by unix_shell_script after login profiles have run.
-            env.push(("CANVAS_PATH_PREPEND".into(), prefix.to_string_lossy().to_string()));
+            env.push((
+                "CANVAS_PATH_PREPEND".into(),
+                prefix.to_string_lossy().to_string(),
+            ));
         }
         if let Some(path) = path_with_exe_dir(&extra_path_entries) {
             env.push(("PATH".into(), path.to_string_lossy().to_string()));
@@ -2914,12 +2918,26 @@ mod tests {
         let (out_tx, mut out_rx) = mpsc::unbounded_channel();
         let (exit_tx, _exit_rx) = mpsc::unbounded_channel();
         manager
-            .spawn_with_id(id, "sup", "cat", ".", &dir, "supervised", out_tx, exit_tx, &[])
+            .spawn_with_id(
+                id,
+                "sup",
+                "cat",
+                ".",
+                &dir,
+                "supervised",
+                out_tx,
+                exit_tx,
+                &[],
+            )
             .unwrap();
         manager.write(id, b"echo boot-marker\n").unwrap();
         assert!(
-            drain_until(&mut out_rx, "boot-marker", std::time::Duration::from_secs(10))
-                .contains("boot-marker"),
+            drain_until(
+                &mut out_rx,
+                "boot-marker",
+                std::time::Duration::from_secs(10)
+            )
+            .contains("boot-marker"),
             "shim-backed shell did not echo input"
         );
         // The recorded child pid proves the SAME shell survives — a respawn
@@ -2941,7 +2959,17 @@ mod tests {
         let (out_tx2, mut out_rx2) = mpsc::unbounded_channel();
         let (exit_tx2, mut exit_rx2) = mpsc::unbounded_channel();
         manager2
-            .spawn_with_id(id, "sup", "cat", ".", &dir, "supervised", out_tx2, exit_tx2, &[])
+            .spawn_with_id(
+                id,
+                "sup",
+                "cat",
+                ".",
+                &dir,
+                "supervised",
+                out_tx2,
+                exit_tx2,
+                &[],
+            )
             .unwrap();
         let pid_after = match &manager2.agents.lock().unwrap()[id].transport {
             Transport::Shim { child_pid, .. } => *child_pid,
@@ -2951,8 +2979,12 @@ mod tests {
         // IO flows through the reattached socket.
         manager2.write(id, b"echo after-restart\n").unwrap();
         assert!(
-            drain_until(&mut out_rx2, "after-restart", std::time::Duration::from_secs(10))
-                .contains("after-restart"),
+            drain_until(
+                &mut out_rx2,
+                "after-restart",
+                std::time::Duration::from_secs(10)
+            )
+            .contains("after-restart"),
             "no output through the reattached socket"
         );
         // Output that ran while the daemon was down sits in the transcript.

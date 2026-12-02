@@ -97,8 +97,8 @@ mod imp {
         let spec_path = PathBuf::from(arg_value(&args, "--spec")?);
         let transcript_path = PathBuf::from(arg_value(&args, "--transcript")?);
 
-        let spec: SpawnSpec = serde_json::from_slice(&std::fs::read(&spec_path)?)
-            .context("invalid spawn spec")?;
+        let spec: SpawnSpec =
+            serde_json::from_slice(&std::fs::read(&spec_path)?).context("invalid spawn spec")?;
         // Consume the spec: a reconnecting daemon must never replay it.
         let _ = std::fs::remove_file(&spec_path);
 
@@ -191,9 +191,7 @@ mod imp {
         });
 
         // Serve clients until the child is gone and nobody is attached.
-        while !(shared.exited.load(Ordering::SeqCst)
-            && shared.clients.lock().unwrap().is_empty())
-        {
+        while !(shared.exited.load(Ordering::SeqCst) && shared.clients.lock().unwrap().is_empty()) {
             match listener.accept() {
                 Ok((stream, _)) => {
                     let conn_id = shared.next_conn.fetch_add(1, Ordering::SeqCst);
@@ -212,11 +210,7 @@ mod imp {
                     if shared.exited.load(Ordering::SeqCst) {
                         let _ = write_frame(&mut peer, TAG_EXIT, b"{}");
                     }
-                    shared
-                        .clients
-                        .lock()
-                        .unwrap()
-                        .insert(conn_id, peer);
+                    shared.clients.lock().unwrap().insert(conn_id, peer);
                     let s = shared.clone();
                     std::thread::spawn(move || {
                         let mut stream = stream;
@@ -233,7 +227,8 @@ mod imp {
                                     }
                                 }
                                 Ok(Some((TAG_RESIZE, data))) => {
-                                    if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&data)
+                                    if let Ok(v) =
+                                        serde_json::from_slice::<serde_json::Value>(&data)
                                     {
                                         let cols = v["cols"].as_u64().unwrap_or(80) as u16;
                                         let rows = v["rows"].as_u64().unwrap_or(24) as u16;
