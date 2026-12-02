@@ -16,7 +16,7 @@ test("Pencil markup can be exited from its toolbar, Tools, and Escape", async ({
 
   let tools = await openTools(page);
   await tools.getByRole("button", { name: "Pencil markups" }).click();
-  const exit = page.getByRole("button", { name: /done esc/ });
+  const exit = page.getByRole("button", { name: "Turn off pencil" });
   await expect(exit).toBeVisible();
 
   // The mode overlay must not swallow its own exit button.
