@@ -1142,7 +1142,6 @@ test("Pencil and Region shot modes have working visible and Escape exits", async
   await page.keyboard.press("Escape");
   await expect(page.getByTestId("region-shot-overlay")).toHaveCount(0);
 });
-});
 
 test("Add to canvas closes Tools and mounts a live Inbox panel", async ({ page }) => {
   await boot(page);
