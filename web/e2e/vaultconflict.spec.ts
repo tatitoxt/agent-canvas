@@ -81,7 +81,7 @@ test("vault panel editor keeps dirty draft on external save, flags conflict, res
   // Reflexive Ctrl+S must NOT overwrite the other copy: the daemon refuses
   // the stale-base write and the editor keeps the draft with an alert.
   await editor.press("Control+s");
-  await expect(panel.getByRole("alert")).toContainText("Write was not confirmed; your draft is still here.", { timeout: 8_000 });
+  await expect(panel.getByRole("alert")).toContainText("Save not confirmed. Your draft is still here", { timeout: 8_000 });
   await page.waitForTimeout(400);
   expect(readFileSync(resolve(vault, `${note}.md`), "utf8")).toContain(`pinned window edit ${uniq}`);
   expect(readFileSync(resolve(vault, `${note}.md`), "utf8")).not.toContain(`vault panel draft ${uniq}`);
@@ -142,7 +142,7 @@ test("offline save never masquerades as saved — draft survives for retry after
   await page.evaluate(() => (window as any).__canvasSockets[0].close());
   await expect(page.getByTestId("daemon-status")).toHaveAttribute("aria-label", /offline|demo/i, { timeout: 10_000 });
   await panel.getByRole("button", { name: /save to vault/ }).click();
-  await expect(panel.getByRole("alert")).toContainText("Write was not confirmed; your draft is still here.", { timeout: 6_000 });
+  await expect(panel.getByRole("alert")).toContainText("Save not confirmed. Your draft is still here", { timeout: 6_000 });
   await expect(editor).toHaveValue(new RegExp(`offline draft ${uniq}`));
   expect(readFileSync(resolve(vault, `${note}.md`), "utf8")).not.toContain(`offline draft ${uniq}`);
 
