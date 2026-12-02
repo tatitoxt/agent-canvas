@@ -274,9 +274,11 @@ enum Transport {
     },
     #[cfg(unix)]
     Shim {
-        /// Framed control channel (resize / signal / kill). Output arrives
+        /// Framed control channel (resize / signal / kill). Shared with the
+        /// stdin sink: frames must serialize or interleaved writes desync
+        /// the shim's reader. Output arrives
         /// on the reader thread's own stream clone.
-        control: Mutex<std::os::unix::net::UnixStream>,
+        control: Arc<Mutex<std::os::unix::net::UnixStream>>,
         child_pid: Option<u32>,
         /// Flipped by the reader thread on an exit frame or socket EOF.
         exited: Arc<std::sync::atomic::AtomicBool>,
@@ -844,7 +846,7 @@ fn restored_tail(transcript_path: &Path) -> Vec<u8> {
 enum PtySink {
     Pty(Box<dyn Write + Send>),
     #[cfg(unix)]
-    Sock(std::os::unix::net::UnixStream),
+    Sock(Arc<Mutex<std::os::unix::net::UnixStream>>),
 }
 
 impl PtySink {
@@ -856,7 +858,14 @@ impl PtySink {
             }
             #[cfg(unix)]
             PtySink::Sock(s) => {
-                crate::shim_proto::write_frame(s, crate::shim_proto::TAG_STDIN, data)
+                // The lock covers the whole frame so control frames
+                // (resize/signal/kill) on the same socket can't interleave
+                // with the stdin stream's multi-write frame.
+                crate::shim_proto::write_frame(
+                    &mut *s.lock().unwrap(),
+                    crate::shim_proto::TAG_STDIN,
+                    data,
+                )
             }
         }
     }
@@ -1050,19 +1059,52 @@ impl AgentManager {
             return Ok(None);
         };
         let dir = shim_dir(&self.transcript_dir.lock().unwrap());
-        std::fs::create_dir_all(&dir)?;
+        // 0700: the dir holds the control socket AND the spawn spec, which
+        // carries the operator launch token in `env`. Other local accounts
+        // must not reach either one.
+        let mut builder = std::fs::DirBuilder::new();
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder.create(&dir)?;
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
         let sock = sock_path(&dir, id);
         let spec_file = spec_path(&dir, id);
         let transcript = self.transcript_path(id);
+        // The shell may outlive this daemon; canvasctl re-reads this file
+        // for the fresh port/token instead of trusting its stale env.
+        let runtime = runtime_path(&dir, id);
+        let mut env = env.to_vec();
+        env.push((
+            "CANVAS_STATE_FILE".into(),
+            runtime.to_string_lossy().to_string(),
+        ));
         let spec = SpawnSpec {
             program: "/bin/bash".into(),
             args: vec!["-lc".into(), unix_shell_script(command)],
             cwd: spawn_dir.to_path_buf(),
-            env: env.to_vec(),
+            env: env.clone(),
             cols: 80,
             rows: 24,
         };
-        std::fs::write(&spec_file, serde_json::to_vec(&spec)?)?;
+        let port = env
+            .iter()
+            .find(|(k, _)| k == "CANVAS_PORT")
+            .and_then(|(_, v)| v.parse::<u16>().ok());
+        let token = env.iter().find(|(k, _)| k == "CANVAS_TOKEN");
+        if let (Some(port), Some((_, token))) = (port, token) {
+            let _ = write_runtime_file(&runtime, port, token);
+        }
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            let mut f = std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(&spec_file)?;
+            f.write_all(&serde_json::to_vec(&spec)?)?;
+            f.sync_data()?;
+        }
 
         // Detached: its own session, stdio to a shim log — the daemon is
         // free to die without taking the agent's PTY with it.
@@ -1169,9 +1211,19 @@ impl AgentManager {
         let ready: serde_json::Value = serde_json::from_slice(&ready)?;
         let child_pid = ready["child_pid"].as_u64().map(|p| p as u32);
         let pgid = ready["pgid"].as_u64().map(|p| p as u32);
+        // A shell paused (SIGSTOP) when the daemon died comes back
+        // suspended=false; without SIGCONT its foreground work would stay
+        // frozen while Resume All thinks nothing is paused. killpg covers
+        // both the shell's group and a stopped foreground pipeline.
+        if let Some(g) = pgid {
+            unsafe { libc::killpg(g as libc::pid_t, libc::SIGCONT) };
+        }
 
-        let control = stream.try_clone()?;
-        let sink = stream.try_clone()?;
+        // One mutex for BOTH directions of the control socket: stdin frames
+        // from the writer thread and resize/signal/kill frames share the
+        // same byte stream, so every write_frame must hold the same lock.
+        let control = Arc::new(Mutex::new(stream.try_clone()?));
+        let sink = PtySink::Sock(control.clone());
         let exited = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let last_output_at = Arc::new(Mutex::new(std::time::Instant::now()));
         let transcript = self.transcript_path(id);
@@ -1185,7 +1237,7 @@ impl AgentManager {
             out_tx,
             exit_tx,
         );
-        let (writer_tx, writer_pending_bytes) = spawn_writer(PtySink::Sock(sink));
+        let (writer_tx, writer_pending_bytes) = spawn_writer(sink);
         let agent = Agent {
             id: id.to_string(),
             name: name.to_string(),
@@ -1196,7 +1248,7 @@ impl AgentManager {
             writer_tx,
             writer_pending_bytes,
             transport: Transport::Shim {
-                control: Mutex::new(control),
+                control,
                 child_pid,
                 exited,
             },

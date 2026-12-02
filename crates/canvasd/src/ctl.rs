@@ -34,9 +34,30 @@ type Ws =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 async fn connect() -> Result<Ws> {
-    let port =
-        std::env::var("CANVAS_PORT").context("CANVAS_PORT not set (not inside a canvas PTY?)")?;
-    let token = std::env::var("CANVAS_TOKEN").context("CANVAS_TOKEN not set")?;
+    // The state file (refreshed by the daemon on every boot) wins over env:
+    // a shell reattached after a daemon restart carries the dead launch
+    // token, while the file always holds the live one.
+    let (port, token) = if let Ok(path) = std::env::var("CANVAS_STATE_FILE") {
+        let text = std::fs::read_to_string(&path)
+            .with_context(|| format!("cannot read CANVAS_STATE_FILE {path}"))?;
+        let v: Value = serde_json::from_str(&text).context("invalid CANVAS_STATE_FILE")?;
+        (
+            v["port"]
+                .as_u64()
+                .map(|p| p.to_string())
+                .context("CANVAS_STATE_FILE missing port")?,
+            v["token"]
+                .as_str()
+                .context("CANVAS_STATE_FILE missing token")?
+                .to_string(),
+        )
+    } else {
+        (
+            std::env::var("CANVAS_PORT")
+                .context("CANVAS_PORT not set (not inside a canvas PTY?)")?,
+            std::env::var("CANVAS_TOKEN").context("CANVAS_TOKEN not set")?,
+        )
+    };
     let url = format!("ws://127.0.0.1:{port}/ws?token={token}");
     let (ws, _) = connect_async(url)
         .await

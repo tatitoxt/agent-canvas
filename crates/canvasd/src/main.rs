@@ -4294,6 +4294,10 @@ async fn main() -> Result<()> {
     // every earlier launch token dies with its daemon.
     // Sweep: children that printed CANVAS_RESULT while the daemon was
     // down still resolve — their transcript files survived the restart.
+    // Delegations without a result marker are NOT failed yet: a supervised
+    // shell may still be alive and about to be reattached below, in which
+    // case it can still deliver its result.
+    let mut stale_delegations: Vec<(String, String, u32)> = Vec::new();
     {
         let tdir = repo_root.join(".canvas").join("transcripts");
         for (edge_id, to_node) in store.unresolved_delegations().unwrap_or_default() {
@@ -4324,11 +4328,7 @@ async fn main() -> Result<()> {
             if let Some(summary) = summary {
                 let _ = store.delegation_resolved(&edge_id, &summary, files);
             } else {
-                // The daemon has marked every prior process exited above. If
-                // its transcript has no completion marker, close the edge as
-                // failed instead of restoring a delegation that can never
-                // return after this restart.
-                let _ = store.delegation_failed(&edge_id, files);
+                stale_delegations.push((edge_id, to_node, files));
             }
         }
     }
@@ -4524,6 +4524,16 @@ async fn main() -> Result<()> {
             ) {
                 continue;
             }
+            // Fresh operator credentials for canvasctl inside the
+            // reattached shell — its env still carries the dead launch
+            // token (and possibly a different port).
+            let sdir =
+                canvasd::shim_proto::shim_dir(&state.repo_root.join(".canvas").join("transcripts"));
+            let _ = canvasd::shim_proto::write_runtime_file(
+                &canvasd::shim_proto::runtime_path(&sdir, &id),
+                addr.port(),
+                &token,
+            );
             info!(agent_id = %id, "re-attached to supervised agent shell");
             let ev = state.events.clone();
             tokio::spawn(async move {
@@ -4545,6 +4555,17 @@ async fn main() -> Result<()> {
                     }));
                 }
             });
+        }
+    }
+    // Delegations that never produced a result are failed only when their
+    // agent is genuinely gone — a reattached supervised shell can still
+    // print CANVAS_RESULT and resolve the edge through the live watcher.
+    let live: std::collections::HashMap<String, &str> =
+        state.agents.statuses().into_iter().collect();
+    for (edge_id, to_node, files) in stale_delegations {
+        let still_live = live.get(&to_node).map(|s| *s != "exited").unwrap_or(false);
+        if !still_live {
+            let _ = state.store.delegation_failed(&edge_id, files);
         }
     }
     // Status ticker: re-derive every agent's status each second and emit a

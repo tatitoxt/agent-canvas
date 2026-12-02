@@ -25,7 +25,11 @@ mod imp {
 
     struct Shared {
         clients: Mutex<HashMap<u64, UnixStream>>,
-        writer: Mutex<Box<dyn Write + Send>>,
+        /// STDIN frames land here instead of being written inline: a paste
+        /// that fills a stopped/paused child's PTY input buffer would
+        /// otherwise block the connection reader, which is also the only
+        /// place resize/signal/kill frames get handled.
+        stdin_tx: std::sync::mpsc::Sender<Vec<u8>>,
         master: Mutex<Box<dyn portable_pty::MasterPty + Send>>,
         child: Mutex<Box<dyn portable_pty::Child + Send + Sync>>,
         transcript: Mutex<std::fs::File>,
@@ -122,7 +126,20 @@ mod imp {
         let pgid = pair.master.process_group_leader().map(|p| p as u32);
         let child_pid = child.process_id();
         let mut reader = pair.master.try_clone_reader()?;
-        let writer = pair.master.take_writer()?;
+        let mut writer = pair.master.take_writer()?;
+        let (stdin_tx, stdin_rx) = std::sync::mpsc::channel::<Vec<u8>>();
+        // The single writer thread: the only place a PTY write may block.
+        std::thread::spawn(move || {
+            while let Ok(data) = stdin_rx.recv() {
+                if writer
+                    .write_all(&data)
+                    .and_then(|_| writer.flush())
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
 
         if let Some(parent) = transcript_path.parent() {
             let _ = std::fs::create_dir_all(parent);
@@ -141,7 +158,7 @@ mod imp {
 
         let shared = Arc::new(Shared {
             clients: Mutex::new(HashMap::new()),
-            writer: Mutex::new(writer),
+            stdin_tx,
             master: Mutex::new(pair.master),
             child: Mutex::new(child),
             transcript: Mutex::new(transcript),
@@ -217,12 +234,11 @@ mod imp {
                         loop {
                             match read_frame(&mut stream) {
                                 Ok(Some((TAG_STDIN, data))) => {
-                                    let mut writer = s.writer.lock().unwrap();
-                                    if writer
-                                        .write_all(&data)
-                                        .and_then(|_| writer.flush())
-                                        .is_err()
-                                    {
+                                    // Enqueue only — the dedicated writer
+                                    // thread does the (possibly blocking)
+                                    // PTY write so this reader keeps
+                                    // serving resize/signal/kill.
+                                    if s.stdin_tx.send(data).is_err() {
                                         break;
                                     }
                                 }

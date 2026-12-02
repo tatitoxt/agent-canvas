@@ -62,6 +62,30 @@ pub fn log_path(shim_dir: &Path, agent_id: &str) -> PathBuf {
     shim_dir.join(format!("{agent_id}.log"))
 }
 
+/// Fresh port/token for canvasctl, rewritten by the daemon on every boot:
+/// a reattached shell's env still carries the launch-time token, which a
+/// restarted daemon no longer accepts — the file is how it learns the new
+/// one. `CANVAS_STATE_FILE` points here.
+pub fn runtime_path(shim_dir: &Path, agent_id: &str) -> PathBuf {
+    shim_dir.join(format!("{agent_id}.runtime.json"))
+}
+
+/// Write `{port, token}` for canvasctl to pick up. 0600: it is a live
+/// operator credential.
+#[cfg(unix)]
+pub fn write_runtime_file(path: &Path, port: u16, token: &str) -> std::io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let body = serde_json::json!({"port": port, "token": token});
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)?;
+    f.write_all(body.to_string().as_bytes())?;
+    f.sync_data()
+}
+
 /// `None` when the peer went away mid-frame; callers treat that like a
 /// closed connection rather than a protocol error.
 pub fn read_frame(r: &mut impl Read) -> std::io::Result<Option<(u8, Vec<u8>)>> {
@@ -81,8 +105,13 @@ pub fn read_frame(r: &mut impl Read) -> std::io::Result<Option<(u8, Vec<u8>)>> {
 }
 
 pub fn write_frame(w: &mut impl Write, tag: u8, payload: &[u8]) -> std::io::Result<()> {
-    w.write_all(&[tag])?;
-    w.write_all(&(payload.len() as u32).to_le_bytes())?;
-    w.write_all(payload)?;
+    // Single contiguous write: callers serialize frames on one stream, and
+    // a one-shot buffer keeps the kernel from splitting the frame even if
+    // a different fd-level writer raced the lock-free tail.
+    let mut frame = Vec::with_capacity(5 + payload.len());
+    frame.push(tag);
+    frame.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    frame.extend_from_slice(payload);
+    w.write_all(&frame)?;
     w.flush()
 }
