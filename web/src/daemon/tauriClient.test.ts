@@ -157,4 +157,83 @@ describe("Tauri PTY startup replay", () => {
     await vi.waitFor(() => expect(errors).toHaveLength(1));
     expect(errors[0]).toBe("no such workspace");
   });
+
+  it.each([
+    ["pause_all", "pauseAll"],
+    ["resume_all", "resumeAll"],
+  ] as const)("surfaces a rejected %s invoke through onError", async (command, method) => {
+    tauriMocks.listen.mockImplementation(async () => () => {});
+    tauriMocks.invoke.mockImplementation((cmd: string) => {
+      if (cmd === "snapshot") return Promise.resolve({ type: "snapshot" });
+      if (cmd === command) return Promise.reject("Pause and resume are not supported on Windows yet");
+      return Promise.resolve(null);
+    });
+    const errors: string[] = [];
+    const client = new TauriCanvasClient({
+      onControl: () => {},
+      onPty: () => {},
+      onError: (message) => errors.push(message),
+    });
+
+    client[method]("main");
+    await vi.waitFor(() => expect(errors).toEqual(["Pause and resume are not supported on Windows yet"]));
+    expect(tauriMocks.invoke).toHaveBeenCalledWith(command, { boardId: "main" });
+  });
+
+  it("surfaces a rejected PTY resize invoke through onError", async () => {
+    tauriMocks.listen.mockImplementation(async () => () => {});
+    tauriMocks.invoke.mockImplementation((cmd: string) => {
+      if (cmd === "snapshot") return Promise.resolve({ type: "snapshot" });
+      if (cmd === "pty_resize") return Promise.reject(new Error("PTY already exited"));
+      return Promise.resolve(null);
+    });
+    const errors: string[] = [];
+    const client = new TauriCanvasClient({
+      onControl: () => {},
+      onPty: () => {},
+      onError: (message) => errors.push(message),
+    });
+
+    client.resize("agent-a", 120, 40);
+    await vi.waitFor(() => expect(errors).toEqual(["PTY already exited"]));
+    expect(tauriMocks.invoke).toHaveBeenCalledWith("pty_resize", {
+      agentId: "agent-a",
+      cols: 120,
+      rows: 40,
+    });
+  });
+
+  it("surfaces repeated PTY input failures once until a write succeeds", async () => {
+    tauriMocks.listen.mockImplementation(async () => () => {});
+    let failInput = true;
+    tauriMocks.invoke.mockImplementation((cmd: string) => {
+      if (cmd === "snapshot") return Promise.resolve({ type: "snapshot" });
+      if (cmd === "pty_input") return failInput ? Promise.reject(new Error("PTY write failed")) : Promise.resolve(null);
+      return Promise.resolve(null);
+    });
+    const errors: string[] = [];
+    const client = new TauriCanvasClient({
+      onControl: () => {},
+      onPty: () => {},
+      onError: (message) => errors.push(message),
+    });
+
+    client.ptyInput("agent-a", new TextEncoder().encode("ls\n"));
+    await vi.waitFor(() => expect(errors).toEqual(["PTY write failed"]));
+    client.ptyInput("agent-a", new TextEncoder().encode("pwd\n"));
+    await vi.waitFor(() => expect(tauriMocks.invoke).toHaveBeenCalledTimes(3));
+    expect(errors).toEqual(["PTY write failed"]);
+
+    failInput = false;
+    client.ptyInput("agent-a", new TextEncoder().encode("echo recovered\n"));
+    await vi.waitFor(() => expect(tauriMocks.invoke).toHaveBeenCalledTimes(4));
+    await Promise.resolve();
+    failInput = true;
+    client.ptyInput("agent-a", new TextEncoder().encode("ls\n"));
+    await vi.waitFor(() => expect(errors).toEqual(["PTY write failed", "PTY write failed"]));
+    expect(tauriMocks.invoke).toHaveBeenCalledWith("pty_input", {
+      agentId: "agent-a",
+      data: "bHMK",
+    });
+  });
 });

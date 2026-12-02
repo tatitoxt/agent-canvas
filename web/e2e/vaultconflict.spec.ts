@@ -20,7 +20,7 @@ async function boot(page: import("@playwright/test").Page) {
 }
 
 async function openVaultPanelSource(page: import("@playwright/test").Page, note: string) {
-  await page.locator("button[title='Files — open your Obsidian vault']").click();
+  await page.locator("button[title*='your real vault']").click();
   const explorer = page.locator(".react-flow__node-panel [data-panel='vault']").first();
   await expect(explorer).toBeVisible();
   const fileRow = explorer.locator("button.vault-file").filter({ hasText: note });

@@ -8,6 +8,17 @@ use base64::Engine;
 
 /// Published bytes are capped — shares are artifacts, not file transfer.
 pub const MAX_SHARE_BYTES: usize = 8 * 1024 * 1024;
+/// Bound the in-memory share cache for the lifetime of one runtime.
+pub const MAX_SHARED_ARTIFACTS: usize = 128;
+pub const MAX_SHARED_BYTES: usize = 64 * 1024 * 1024;
+
+/// Check the aggregate count and byte budget before retaining another share.
+pub fn can_store_share(existing_count: usize, existing_bytes: usize, new_bytes: usize) -> bool {
+    existing_count < MAX_SHARED_ARTIFACTS
+        && existing_bytes
+            .checked_add(new_bytes)
+            .is_some_and(|total| total <= MAX_SHARED_BYTES)
+}
 
 /// Unguessable share id: 16 hex chars of a v4 uuid (64 bits). The id is
 /// the capability — the serving endpoint is unauthenticated by design, so
@@ -184,6 +195,19 @@ mod tests {
         // Exactly at the cap is fine — the limit is a cap, not a fencepost.
         let at_cap = base64::engine::general_purpose::STANDARD.encode(vec![0u8; MAX_SHARE_BYTES]);
         assert!(decode_body(&at_cap).is_ok());
+    }
+
+    #[test]
+    fn share_cache_budget_caps_count_bytes_and_overflow() {
+        assert!(can_store_share(0, 0, MAX_SHARE_BYTES));
+        assert!(!can_store_share(MAX_SHARED_ARTIFACTS, 0, 0));
+        assert!(!can_store_share(0, MAX_SHARED_BYTES, 1));
+        assert!(can_store_share(
+            0,
+            MAX_SHARED_BYTES - MAX_SHARE_BYTES,
+            MAX_SHARE_BYTES
+        ));
+        assert!(!can_store_share(0, usize::MAX, 1));
     }
 
     #[test]

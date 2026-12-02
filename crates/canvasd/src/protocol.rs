@@ -29,6 +29,16 @@ pub enum ClientMsg {
         #[serde(default)]
         initial_input: Option<String>,
     },
+    /// Explicitly continue a provider conversation for an exited agent when
+    /// a verified adapter exists. The node/worktree identity is preserved.
+    ResumeAgent {
+        agent_id: String,
+    },
+    /// Start a new provider conversation in the same exited agent node and
+    /// worktree, leaving its captured transcript intact.
+    FreshAgentSession {
+        agent_id: String,
+    },
     /// Create a workspace container — user-defined project groupings that
     /// coexist spatially on the same canvas.
     CreateWorkspace {
@@ -146,6 +156,12 @@ pub enum ClientMsg {
         dir: String,
         path: String,
         text: String,
+        /// If supplied, the write is accepted only while disk still matches
+        /// the text this editor originally loaded.
+        #[serde(default)]
+        base_text: Option<String>,
+        #[serde(default)]
+        request_id: Option<String>,
     },
     /// Write a binary file into the vault (base64 body) — OS drag & drop
     /// of attachments (images, pdfs, anything). Root-scoped, no `..`,
@@ -154,17 +170,23 @@ pub enum ClientMsg {
         dir: String,
         path: String,
         data: String,
+        #[serde(default)]
+        request_id: Option<String>,
     },
     /// Delete a markdown file from the vault (root-scoped, .md only).
     VaultDelete {
         dir: String,
         path: String,
+        #[serde(default)]
+        request_id: Option<String>,
     },
     /// Rename/move a markdown file inside the vault (root-scoped, .md only).
     VaultRename {
         dir: String,
         path: String,
         new_path: String,
+        #[serde(default)]
+        request_id: Option<String>,
     },
     /// Build the whole-vault link graph (all notes + resolved links).
     VaultGraph {
@@ -217,6 +239,19 @@ pub enum ClientMsg {
     MemoryWrite {
         node_id: String,
         text: String,
+        #[serde(default)]
+        request_id: Option<String>,
+    },
+    /// Read categorized project-memory cards for one repo/workspace scope.
+    MemoryCardsRead {
+        scope_id: String,
+    },
+    /// Replace the typed cards for one repo/workspace scope.
+    MemoryCardsWrite {
+        scope_id: String,
+        cards: Vec<SnapshotMemoryCard>,
+        #[serde(default)]
+        request_id: Option<String>,
     },
     /// Delete a workspace — refused while it holds live agents; dead
     /// agents are detached and stay on the canvas.
@@ -411,6 +446,8 @@ pub enum ServerMsg {
         /// live spawns need it too or the client only learns it on reconnect.
         #[serde(default)]
         worktree: Option<String>,
+        #[serde(default)]
+        session: Option<crate::cli_session::SessionDescriptor>,
     },
     Status {
         agent_id: String,
@@ -445,6 +482,12 @@ pub enum ServerMsg {
     },
     AutomationSaved {
         automation: SnapshotAutomation,
+    },
+    /// An automation finished registering a run; includes its persisted run timestamp.
+    AutomationRan {
+        automation_id: String,
+        last_run_at: Option<String>,
+        next_run_at: Option<String>,
     },
     AutomationDeleted {
         automation_id: String,
@@ -532,6 +575,13 @@ pub enum ServerMsg {
     /// Board state replay sent once when a client connects: every agent the
     /// board knows (live and dead) plus saved node positions.
     Snapshot {
+        /// Additive wire capabilities advertised to clients. Older daemons
+        /// omit this field, which keeps attachment writes backward-compatible.
+        #[serde(default)]
+        features: Vec<String>,
+        /// Stable opaque id for the SQLite database backing this canvas.
+        #[serde(default)]
+        canvas_id: String,
         boards: Vec<SnapshotBoard>,
         agents: Vec<SnapshotAgent>,
         delegations: Vec<SnapshotDelegation>,
@@ -571,6 +621,24 @@ pub enum ServerMsg {
     Memory {
         node_id: String,
         text: String,
+    },
+    /// Correlated result for a MemoryWrite that carries a request id.
+    MemoryWriteResult {
+        request_id: String,
+        node_id: String,
+        success: bool,
+        error: Option<String>,
+    },
+    /// Typed memory cards for a repo/workspace scope.
+    MemoryCards {
+        scope_id: String,
+        cards: Vec<SnapshotMemoryCard>,
+    },
+    MemoryCardsWriteResult {
+        request_id: String,
+        scope_id: String,
+        success: bool,
+        error: Option<String>,
     },
     /// Session digest markdown (Digest answer).
     SessionDigest {
@@ -623,6 +691,22 @@ pub enum ServerMsg {
         path: String,
         text: String,
     },
+    /// Correlated result for a vault markdown write.
+    VaultWriteResult {
+        request_id: String,
+        path: String,
+        success: bool,
+        error: Option<String>,
+    },
+    /// Correlated result for vault delete/rename operations.
+    VaultMutationResult {
+        request_id: String,
+        operation: String,
+        path: String,
+        new_path: Option<String>,
+        success: bool,
+        error: Option<String>,
+    },
     /// Vault file contents for an embed (VaultPeek answer) — cached client-side,
     /// never replaces the open note.
     VaultPeeked {
@@ -634,6 +718,16 @@ pub enum ServerMsg {
         path: String,
         mime: String,
         data: String,
+    },
+    /// Correlated acknowledgement for a completed binary attachment write.
+    VaultAssetSaved {
+        request_id: Option<String>,
+        path: String,
+    },
+    /// Correlated failure for a rejected binary attachment write.
+    VaultAssetFailed {
+        request_id: Option<String>,
+        message: String,
     },
     /// Vault search hits (VaultSearch answer).
     VaultHits {
@@ -755,6 +849,50 @@ pub struct SnapshotNote {
     pub due: Option<String>,
 }
 
+/// Structured project memory; intentionally separate from Kanban notes.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SnapshotMemoryCard {
+    pub card_id: String,
+    pub scope_id: String,
+    pub category: String,
+    pub title: String,
+    pub content: String,
+    #[serde(default)]
+    pub targets: Vec<String>,
+}
+
+pub fn validate_memory_card(card: &SnapshotMemoryCard, scope_id: &str) -> Result<(), String> {
+    const CATEGORIES: [&str; 6] = [
+        "Architecture",
+        "Structure",
+        "Commands",
+        "Conventions",
+        "Gotchas",
+        "Context",
+    ];
+    if card.scope_id != scope_id || card.card_id.trim().is_empty() {
+        return Err("memory card scope and id are required".into());
+    }
+    if !CATEGORIES.contains(&card.category.as_str()) {
+        return Err("unsupported memory card category".into());
+    }
+    if card.title.chars().count() > 200 {
+        return Err("memory card title exceeds 200 characters".into());
+    }
+    if card.content.trim().is_empty() || card.content.len() > 64 * 1024 {
+        return Err("memory card content must be non-empty and at most 64 KiB".into());
+    }
+    if card.targets.len() > 32
+        || card
+            .targets
+            .iter()
+            .any(|id| id.trim().is_empty() || id.len() > 128)
+    {
+        return Err("memory card targets must contain at most 32 valid target ids".into());
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct SnapshotAccount {
     pub account_id: String,
@@ -814,6 +952,8 @@ pub struct SnapshotAgent {
     pub files: u32,
     pub paths: Vec<String>,
     pub branch: String,
+    #[serde(default)]
+    pub session: Option<crate::cli_session::SessionDescriptor>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

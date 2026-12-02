@@ -76,6 +76,8 @@ pub struct Agent {
     writer_pending_bytes: Arc<AtomicUsize>,
     master: Mutex<Box<dyn portable_pty::MasterPty + Send>>,
     child: Mutex<Box<dyn Child + Send + Sync>>,
+    #[cfg(unix)]
+    process_group_leader: Option<u32>,
     /// Last PTY activity + rolling tail for status derivation. Shared with
     /// the reader thread via Arc so output updates land on the live agent.
     pub last_output_at: Arc<Mutex<std::time::Instant>>,
@@ -176,7 +178,27 @@ impl Agent {
     }
 
     pub fn kill(&self) {
+        #[cfg(windows)]
+        if let Some(pid) = self.child.lock().unwrap().process_id() {
+            if let Err(error) = kill_windows_process_tree(pid) {
+                tracing::warn!(pid, %error, "failed to terminate agent process tree");
+            }
+        }
+
         let _ = self.child.lock().unwrap().kill();
+
+        #[cfg(unix)]
+        if let Some(pgid) = self.process_group_leader {
+            // portable-pty starts each PTY in its own session/process group.
+            // Kill the group so commands launched by the CLI do not outlive it.
+            let result = unsafe { libc::kill(-(pgid as libc::pid_t), libc::SIGKILL) };
+            if result != 0 {
+                let error = std::io::Error::last_os_error();
+                if error.raw_os_error() != Some(libc::ESRCH) {
+                    tracing::warn!(pgid, %error, "failed to terminate agent process group");
+                }
+            }
+        }
     }
 
     /// SIGSTOP/SIGCONT the PTY foreground work — Symvibe's "pause all".
@@ -247,6 +269,25 @@ impl Agent {
     pub fn is_alive(&self) -> bool {
         matches!(self.child.lock().unwrap().try_wait(), Ok(None))
     }
+}
+
+#[cfg(windows)]
+fn kill_windows_process_tree(pid: u32) -> Result<()> {
+    let system_root = std::env::var_os("SystemRoot")
+        .context("SystemRoot is unavailable; cannot locate taskkill.exe")?;
+    let taskkill = PathBuf::from(system_root)
+        .join("System32")
+        .join("taskkill.exe");
+    let output = std::process::Command::new(taskkill)
+        .args(["/PID", &pid.to_string(), "/T", "/F"])
+        .output()
+        .context("failed to start taskkill.exe")?;
+    anyhow::ensure!(
+        output.status.success(),
+        "taskkill.exe failed: {}",
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    Ok(())
 }
 
 /// Automation run policy attached to a spawned agent (Deska-style
@@ -538,8 +579,41 @@ impl AgentManager {
         exit_tx: mpsc::UnboundedSender<AgentId>,
         pty_env: &[(String, String)],
     ) -> Result<AgentId> {
-        let rel = sanitize_relpath(cwd)?;
         let id = uuid_like();
+        self.spawn_with_id(
+            &id, name, command, cwd, repo_root, permission, out_tx, exit_tx, pty_env,
+        )
+    }
+
+    /// Spawn a new PTY for a previously persisted agent identity. The caller
+    /// must explicitly authorize resume and ensure no process is live for it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_with_id(
+        &self,
+        id: &str,
+        name: &str,
+        command: &str,
+        cwd: &str,
+        repo_root: &Path,
+        permission: &str,
+        out_tx: mpsc::UnboundedSender<(AgentId, Vec<u8>)>,
+        exit_tx: mpsc::UnboundedSender<AgentId>,
+        pty_env: &[(String, String)],
+    ) -> Result<AgentId> {
+        let rel = sanitize_relpath(cwd)?;
+        {
+            let mut agents = self.agents.lock().unwrap();
+            if let Some(previous) = agents.get(id) {
+                if previous.is_alive() {
+                    anyhow::bail!("agent process is already active");
+                }
+                // Exited PTYs remain in the manager for their transcript and
+                // status card. Replace that stale handle only after confirming
+                // the child is gone; the durable transcript remains on disk.
+                agents.remove(id);
+            }
+        }
+        let id = id.to_string();
         let worktree = ensure_worktree(repo_root, &id, name)?;
         let spawn_dir = worktree.join(&rel);
 
@@ -613,6 +687,8 @@ impl AgentManager {
 
         let child = pair.slave.spawn_command(cmd)?;
         drop(pair.slave);
+        #[cfg(unix)]
+        let process_group_leader = pair.master.process_group_leader().map(|pid| pid as u32);
 
         let mut reader = pair.master.try_clone_reader()?;
         let writer = pair.master.take_writer()?;
@@ -635,15 +711,18 @@ impl AgentManager {
 
         let agent_id = id.clone();
         let last_output_at = Arc::new(Mutex::new(std::time::Instant::now()));
-        let tail = Arc::new(Mutex::new(Vec::new()));
+        let transcript_dir = self.transcript_dir.lock().unwrap().clone();
+        let transcript_path = transcript_dir.join(format!("{id}.bin"));
+        let restored_tail = std::fs::read(&transcript_path)
+            .map(|data| data[data.len().saturating_sub(65_536)..].to_vec())
+            .unwrap_or_default();
+        let tail = Arc::new(Mutex::new(restored_tail));
         let last_for_reader = last_output_at.clone();
         let tail_for_reader = tail.clone();
         let id_for_reader = id.clone();
-        let transcript_dir = self.transcript_dir.lock().unwrap().clone();
         std::thread::spawn(move || {
             let mut buf = [0u8; 8192];
             let _ = std::fs::create_dir_all(&transcript_dir);
-            let transcript_path = transcript_dir.join(format!("{}.bin", id_for_reader));
             loop {
                 match reader.read(&mut buf) {
                     Ok(0) | Err(_) => {
@@ -684,6 +763,8 @@ impl AgentManager {
             writer_pending_bytes,
             master: Mutex::new(pair.master),
             child: Mutex::new(child),
+            #[cfg(unix)]
+            process_group_leader,
             last_output_at,
             tail,
         };
@@ -705,19 +786,34 @@ impl AgentManager {
     }
 
     /// Suspend/resume a set of live agents (pause-all on a board).
-    /// Returns how many were actually signalled.
-    pub fn suspend_many(&self, ids: &[String]) -> usize {
+    /// Returns how many were actually signalled, or an error when the platform
+    /// cannot suspend the targeted agent processes.
+    pub fn suspend_many(&self, ids: &[String]) -> Result<usize, String> {
         let agents = self.agents.lock().unwrap();
-        ids.iter()
+        if let Some(error) =
+            pause_resume_support_error(cfg!(windows), ids.iter().any(|id| agents.contains_key(id)))
+        {
+            return Err(error.into());
+        }
+        let count = ids
+            .iter()
             .filter(|id| agents.get(*id).map(|a| a.suspend()).unwrap_or(false))
-            .count()
+            .count();
+        Ok(count)
     }
 
-    pub fn resume_many(&self, ids: &[String]) -> usize {
+    pub fn resume_many(&self, ids: &[String]) -> Result<usize, String> {
         let agents = self.agents.lock().unwrap();
-        ids.iter()
+        if let Some(error) =
+            pause_resume_support_error(cfg!(windows), ids.iter().any(|id| agents.contains_key(id)))
+        {
+            return Err(error.into());
+        }
+        let count = ids
+            .iter()
             .filter(|id| agents.get(*id).map(|a| a.resume()).unwrap_or(false))
-            .count()
+            .count();
+        Ok(count)
     }
 
     /// Kill is gated: callers must have received an explicit ConfirmDestructive
@@ -865,6 +961,10 @@ impl AgentManager {
             .get(id)
             .map(|a| String::from_utf8_lossy(&a.tail.lock().unwrap()).to_string())
     }
+}
+
+fn pause_resume_support_error(windows: bool, has_agent_targets: bool) -> Option<&'static str> {
+    (windows && has_agent_targets).then_some("Pause and resume are not supported on Windows yet")
 }
 
 /// Last non-empty PTY line with ANSI sequences stripped — the one-line
@@ -1104,6 +1204,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn pause_resume_reports_platform_limit_only_for_live_windows_agents() {
+        assert_eq!(
+            pause_resume_support_error(true, true),
+            Some("Pause and resume are not supported on Windows yet")
+        );
+        assert_eq!(pause_resume_support_error(true, false), None);
+        assert_eq!(pause_resume_support_error(false, true), None);
+    }
+
+    #[test]
     fn registered_path_entry_is_prepended_after_the_exe_dir() {
         let extra = PathBuf::from("/tmp/canvas-test-shim-dir");
         let path = path_with_exe_dir(std::slice::from_ref(&extra)).unwrap();
@@ -1300,6 +1410,134 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn kill_terminates_descendants_in_the_pty_process_group() {
+        use std::time::{Duration, Instant};
+
+        let repo = git_temp_root();
+        assert!(git(&["init"], &repo).status.success());
+        let pid_file = repo.join("descendant.pid");
+        let command = format!(
+            "sh -c 'trap \"\" HUP; sleep 60 & echo $! > \"{}\"; wait'",
+            pid_file.display()
+        );
+        let mgr = AgentManager::new();
+        let (out_tx, out_rx) = mpsc::unbounded_channel();
+        let (exit_tx, exit_rx) = mpsc::unbounded_channel();
+        let id = mgr
+            .spawn(
+                "Kill-tree",
+                &command,
+                ".",
+                &repo,
+                "full",
+                out_tx,
+                exit_tx,
+                &[],
+            )
+            .unwrap();
+        let _keep_receivers_alive = (out_rx, exit_rx);
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !pid_file.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        let child_pid: i32 = std::fs::read_to_string(&pid_file)
+            .expect("agent should write descendant PID")
+            .trim()
+            .parse()
+            .unwrap();
+
+        mgr.kill(&id).unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let status = std::process::Command::new("ps")
+                .args(["-o", "stat=", "-p", &child_pid.to_string()])
+                .output()
+                .unwrap();
+            let state = String::from_utf8_lossy(&status.stdout).trim().to_string();
+            if state.is_empty() || state.starts_with('Z') {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "descendant {child_pid} still alive: {state}"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        std::fs::remove_dir_all(&repo).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn kill_terminates_descendants_on_windows() {
+        use std::time::{Duration, Instant};
+
+        let repo = git_temp_root();
+        assert!(git(&["init"], &repo).status.success());
+        let pid_file = repo.join("descendant.pid");
+        let script = repo.join("spawn-child.ps1");
+        std::fs::write(
+            &script,
+            "$child = Start-Process -FilePath $env:ComSpec -ArgumentList '/c','ping -t 127.0.0.1 > nul' -PassThru; Set-Content -Path $env:CANVAS_TEST_CHILD_PID -Value $child.Id; while ($true) { Start-Sleep -Seconds 1 }",
+        )
+        .unwrap();
+        let command = format!(
+            "powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"{}\"",
+            script.display()
+        );
+        let mgr = AgentManager::new();
+        let (out_tx, out_rx) = mpsc::unbounded_channel();
+        let (exit_tx, exit_rx) = mpsc::unbounded_channel();
+        let id = mgr
+            .spawn_with_id(
+                "windows-kill-tree-test",
+                "Kill-tree",
+                &command,
+                ".",
+                &repo,
+                "full",
+                out_tx,
+                exit_tx,
+                &[(
+                    "CANVAS_TEST_CHILD_PID".into(),
+                    pid_file.to_string_lossy().into_owned(),
+                )],
+            )
+            .unwrap();
+        let _keep_receivers_alive = (out_rx, exit_rx);
+
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !pid_file.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let child_pid = std::fs::read_to_string(&pid_file)
+            .expect("agent should write descendant PID")
+            .trim()
+            .to_string();
+        mgr.kill(&id).unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let output = std::process::Command::new("tasklist.exe")
+                .args(["/FI", &format!("PID eq {child_pid}"), "/FO", "CSV", "/NH"])
+                .output()
+                .unwrap();
+            let listing = String::from_utf8_lossy(&output.stdout);
+            if !listing.contains(&format!("\"{child_pid}\"")) {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "descendant {child_pid} still running"
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        std::fs::remove_dir_all(&repo).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn large_write_never_blocks_resume() {
         use std::time::{Duration, Instant};
 
@@ -1311,7 +1549,7 @@ mod tests {
         let (id, out_rx, exit_rx) = spawn_cat(&mgr, &repo);
         // Let `cat` exec and block on stdin before we freeze it.
         std::thread::sleep(Duration::from_millis(500));
-        assert_eq!(mgr.suspend_many(&[id.clone()]), 1);
+        assert_eq!(mgr.suspend_many(std::slice::from_ref(&id)).unwrap(), 1);
 
         // 256 KiB is far beyond the kernel PTY input buffer (~4-64 KiB), so
         // a direct write_all would stall until the child drains — and the
@@ -1354,7 +1592,7 @@ mod tests {
             // MUST still return — before the fix it waited on the same
             // agents-map lock.
             let t = Instant::now();
-            let n = mgr.resume_many(&[id.clone()]);
+            let n = mgr.resume_many(std::slice::from_ref(&id)).unwrap();
             assert_eq!(n, 1);
             assert!(
                 t.elapsed() < Duration::from_secs(2),

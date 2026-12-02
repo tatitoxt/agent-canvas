@@ -15,7 +15,7 @@ use crate::store::{self, Store};
 use anyhow::Result;
 use axum::{
     extract::{
-        ws::{Message, WebSocket},
+        ws::{close_code, CloseFrame, Message, WebSocket},
         Query, State, WebSocketUpgrade,
     },
     http::StatusCode,
@@ -28,7 +28,140 @@ use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+const WS_CONTROL_BURST_MESSAGES: f64 = 120.0;
+const WS_CONTROL_MESSAGES_PER_SECOND: f64 = 10.0;
+const WS_CONTROL_BURST_BYTES: f64 = 8.0 * 1024.0 * 1024.0;
+const WS_CONTROL_BYTES_PER_SECOND: f64 = 2.0 * 1024.0 * 1024.0;
+const WS_PTY_BURST_BYTES: f64 = 8.0 * 1024.0 * 1024.0;
+const WS_PTY_BYTES_PER_SECOND: f64 = 1024.0 * 1024.0;
+
+struct TokenBucket {
+    tokens: f64,
+    capacity: f64,
+    refill_per_second: f64,
+    last_refill: Instant,
+}
+
+impl TokenBucket {
+    fn new(capacity: f64, refill_per_second: f64, now: Instant) -> Self {
+        Self {
+            tokens: capacity,
+            capacity,
+            refill_per_second,
+            last_refill: now,
+        }
+    }
+
+    fn take(&mut self, amount: f64, now: Instant) -> bool {
+        self.refill(now);
+        if self.tokens < amount {
+            return false;
+        }
+        self.tokens -= amount;
+        true
+    }
+
+    fn refill(&mut self, now: Instant) {
+        let elapsed = now.duration_since(self.last_refill).as_secs_f64();
+        self.tokens = (self.tokens + elapsed * self.refill_per_second).min(self.capacity);
+        self.last_refill = now;
+    }
+}
+
+/// Shared daemon-wide input quotas. Control commands and PTY data have
+/// separate budgets so a large terminal paste cannot starve canvas actions,
+/// while the full 8 MiB WebSocket frame cap remains available as a one-frame
+/// burst. Sharing the buckets prevents additional authenticated sockets from
+/// multiplying the process's input budget.
+pub struct WsIngressLimiter {
+    control_messages: TokenBucket,
+    control_bytes: TokenBucket,
+    pty_bytes: TokenBucket,
+}
+
+/// Cloneable handle used by every authenticated WebSocket in this daemon.
+#[derive(Clone)]
+pub struct SharedWsIngressLimiter(Arc<Mutex<WsIngressLimiter>>);
+
+impl SharedWsIngressLimiter {
+    pub fn new() -> Self {
+        Self(Arc::new(Mutex::new(WsIngressLimiter::new())))
+    }
+
+    pub fn allow_control(&self, bytes: usize) -> bool {
+        self.0
+            .lock()
+            .map(|mut limiter| limiter.allow_control(bytes))
+            .unwrap_or(false)
+    }
+
+    pub fn allow_pty(&self, bytes: usize) -> bool {
+        self.0
+            .lock()
+            .map(|mut limiter| limiter.allow_pty(bytes))
+            .unwrap_or(false)
+    }
+}
+
+impl Default for SharedWsIngressLimiter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl WsIngressLimiter {
+    pub fn new() -> Self {
+        Self::at(Instant::now())
+    }
+
+    fn at(now: Instant) -> Self {
+        Self {
+            control_messages: TokenBucket::new(
+                WS_CONTROL_BURST_MESSAGES,
+                WS_CONTROL_MESSAGES_PER_SECOND,
+                now,
+            ),
+            control_bytes: TokenBucket::new(
+                WS_CONTROL_BURST_BYTES,
+                WS_CONTROL_BYTES_PER_SECOND,
+                now,
+            ),
+            pty_bytes: TokenBucket::new(WS_PTY_BURST_BYTES, WS_PTY_BYTES_PER_SECOND, now),
+        }
+    }
+
+    pub fn allow_control(&mut self, bytes: usize) -> bool {
+        self.allow_control_at(bytes, Instant::now())
+    }
+
+    pub fn allow_pty(&mut self, bytes: usize) -> bool {
+        self.allow_pty_at(bytes, Instant::now())
+    }
+
+    fn allow_control_at(&mut self, bytes: usize, now: Instant) -> bool {
+        self.control_messages.refill(now);
+        self.control_bytes.refill(now);
+        if self.control_messages.tokens < 1.0 || self.control_bytes.tokens < bytes as f64 {
+            return false;
+        }
+        self.control_messages.tokens -= 1.0;
+        self.control_bytes.tokens -= bytes as f64;
+        true
+    }
+
+    fn allow_pty_at(&mut self, bytes: usize, now: Instant) -> bool {
+        self.pty_bytes.take(bytes as f64, now)
+    }
+}
+
+impl Default for WsIngressLimiter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 /// Constant-time token compare — avoids early-exit leaks on the auth path.
 pub fn token_eq(a: &str, b: &str) -> bool {
@@ -263,7 +396,7 @@ pub fn snapshot_message(
                         .copied()
                         .unwrap_or(status.as_str())
                         .to_string(),
-                    agent_id: id,
+                    agent_id: id.clone(),
                     name,
                     command,
                     worktree,
@@ -275,12 +408,15 @@ pub fn snapshot_message(
                     files,
                     paths,
                     branch,
+                    session: store.agent_session(&id).ok().flatten(),
                 }
             },
         )
         .collect();
 
     Ok(ServerMsg::Snapshot {
+        features: snapshot_features(),
+        canvas_id: store.canvas_id().to_string(),
         boards: store
             .boards_snapshot()
             .unwrap_or_default()
@@ -387,6 +523,19 @@ pub fn snapshot_message(
     })
 }
 
+fn snapshot_features() -> Vec<String> {
+    let mut features = vec![
+        "vault_asset_ack".to_string(),
+        "vault_write_ack".to_string(),
+        "vault_mutation_ack".to_string(),
+        "memory_write_ack".to_string(),
+        "memory_cards".to_string(),
+    ];
+    #[cfg(unix)]
+    features.push("process_suspend".to_string());
+    features
+}
+
 #[derive(Clone)]
 struct ControlSocketState {
     orchestrator: Orchestrator,
@@ -487,6 +636,7 @@ async fn handle_socket(
     // client disconnects, a quiet task parked on broadcast.recv would otherwise
     // leak for the lifetime of the process.
     let (mut sender, mut receiver) = socket.split();
+    let mut ingress = WsIngressLimiter::new();
     loop {
         tokio::select! {
             control = control_rx.recv() => match control {
@@ -516,9 +666,45 @@ async fn handle_socket(
             },
             msg = receiver.next() => match msg {
                 Some(Ok(Message::Text(text))) => {
+                    if !ingress.allow_control(text.len()) {
+                        let close = CloseFrame {
+                            code: close_code::POLICY,
+                            reason: "control input rate exceeded".into(),
+                        };
+                        if sender.send(Message::Close(Some(close))).await.is_ok() {
+                            let _ = tokio::time::timeout(Duration::from_millis(300), async {
+                                while let Some(message) = receiver.next().await {
+                                    match message {
+                                        Ok(Message::Close(_)) | Err(_) => break,
+                                        Ok(_) => continue,
+                                    }
+                                }
+                            })
+                            .await;
+                        }
+                        break;
+                    }
                     handle_client_msg(&text, &state, &identity);
                 }
                 Some(Ok(Message::Binary(frame))) => {
+                    if !ingress.allow_pty(frame.len()) {
+                        let close = CloseFrame {
+                            code: close_code::POLICY,
+                            reason: "terminal input rate exceeded".into(),
+                        };
+                        if sender.send(Message::Close(Some(close))).await.is_ok() {
+                            let _ = tokio::time::timeout(Duration::from_millis(300), async {
+                                while let Some(message) = receiver.next().await {
+                                    match message {
+                                        Ok(Message::Close(_)) | Err(_) => break,
+                                        Ok(_) => continue,
+                                    }
+                                }
+                            })
+                            .await;
+                        }
+                        break;
+                    }
                     // [id_len][agent_id][payload] — client typing into a PTY.
                     if let Some((id, payload)) = protocol::decode_pty_frame(&frame) {
                         let _ = state.orchestrator.gated_write(id, payload);
@@ -693,6 +879,69 @@ fn memory_write(orchestrator: &Orchestrator, node_id: String, text: String) -> R
     Ok(())
 }
 
+fn memory_cards_read(orchestrator: &Orchestrator, scope_id: String) -> Result<(), String> {
+    validate_memory_scope(orchestrator, &scope_id)?;
+    let cards = orchestrator
+        .store
+        .memory_cards_snapshot(&scope_id)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(|(card_id, scope_id, category, title, content, targets)| {
+            Ok(protocol::SnapshotMemoryCard {
+                card_id,
+                scope_id,
+                category,
+                title,
+                content,
+                targets: serde_json::from_str(&targets).map_err(|e| e.to_string())?,
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    orchestrator.emit_control(ServerMsg::MemoryCards { scope_id, cards });
+    Ok(())
+}
+
+fn memory_cards_write(
+    orchestrator: &Orchestrator,
+    scope_id: String,
+    cards: Vec<protocol::SnapshotMemoryCard>,
+) -> Result<(), String> {
+    validate_memory_scope(orchestrator, &scope_id)?;
+    let mut rows = Vec::with_capacity(cards.len());
+    for card in cards {
+        protocol::validate_memory_card(&card, &scope_id)?;
+        let targets = serde_json::to_string(&card.targets).map_err(|e| e.to_string())?;
+        rows.push((
+            card.card_id,
+            card.category,
+            card.title,
+            card.content,
+            targets,
+        ));
+    }
+    orchestrator
+        .store
+        .memory_cards_replace(&scope_id, &rows)
+        .map_err(|e| e.to_string())?;
+    memory_cards_read(orchestrator, scope_id)
+}
+
+fn validate_memory_scope(orchestrator: &Orchestrator, scope_id: &str) -> Result<(), String> {
+    if scope_id == "main"
+        || scope_id == "all"
+        || orchestrator
+            .store
+            .workspace_repo(scope_id)
+            .ok()
+            .flatten()
+            .is_some()
+    {
+        Ok(())
+    } else {
+        Err("unknown memory scope".into())
+    }
+}
+
 fn transcript(orchestrator: &Orchestrator, agent_id: String) -> Result<(), String> {
     match orchestrator.agents.scrollback(&agent_id) {
         Some(buf) if !buf.is_empty() => {
@@ -824,6 +1073,23 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
                 orchestrator.spawn_node(params).map(|_| ()),
                 None,
             )
+        }
+        ClientMsg::ResumeAgent { agent_id } => {
+            if matches!(identity, ControlIdentity::Agent(_)) {
+                orchestrator.emit_error(Some(agent_id), "resume_agent requires operator identity");
+            } else if let Err(error) = orchestrator.resume_existing_agent(&agent_id) {
+                orchestrator.emit_error(Some(agent_id), error);
+            }
+        }
+        ClientMsg::FreshAgentSession { agent_id } => {
+            if matches!(identity, ControlIdentity::Agent(_)) {
+                orchestrator.emit_error(
+                    Some(agent_id),
+                    "fresh_agent_session requires operator identity",
+                );
+            } else if let Err(error) = orchestrator.fresh_agent_session(&agent_id) {
+                orchestrator.emit_error(Some(agent_id), error);
+            }
         }
         ClientMsg::Delegate {
             from,
@@ -1028,11 +1294,63 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
             None,
         ),
         ClientMsg::MemoryRead { node_id } => memory_read(orchestrator, node_id),
-        ClientMsg::MemoryWrite { node_id, text } => report(
-            orchestrator,
-            memory_write(orchestrator, node_id, text),
-            None,
-        ),
+        ClientMsg::MemoryWrite {
+            node_id,
+            text,
+            request_id,
+        } => {
+            let result = memory_write(orchestrator, node_id.clone(), text);
+            if let Some(request_id) = request_id {
+                let (success, error) = match result {
+                    Ok(()) => (true, None),
+                    Err(error) => (false, Some(error)),
+                };
+                orchestrator.emit_control(ServerMsg::MemoryWriteResult {
+                    request_id,
+                    node_id,
+                    success,
+                    error,
+                });
+            } else {
+                report(orchestrator, result, None);
+            }
+        }
+        ClientMsg::MemoryCardsRead { scope_id } => {
+            if matches!(identity, ControlIdentity::Agent(_)) {
+                orchestrator.emit_error(None, "memory_cards_read requires operator identity");
+            } else {
+                report(
+                    orchestrator,
+                    memory_cards_read(orchestrator, scope_id),
+                    None,
+                )
+            }
+        }
+        ClientMsg::MemoryCardsWrite {
+            scope_id,
+            cards,
+            request_id,
+        } => {
+            if matches!(identity, ControlIdentity::Agent(_)) {
+                orchestrator.emit_error(None, "memory_cards_write requires operator identity");
+            } else {
+                let result = memory_cards_write(orchestrator, scope_id.clone(), cards);
+                if let Some(request_id) = request_id {
+                    let (success, error) = match result {
+                        Ok(()) => (true, None),
+                        Err(error) => (false, Some(error)),
+                    };
+                    orchestrator.emit_control(ServerMsg::MemoryCardsWriteResult {
+                        request_id,
+                        scope_id,
+                        success,
+                        error,
+                    });
+                } else {
+                    report(orchestrator, result, None);
+                }
+            }
+        }
         ClientMsg::Transcript { agent_id } => {
             let id = agent_id.clone();
             report(orchestrator, transcript(orchestrator, agent_id), Some(id))
@@ -1044,17 +1362,23 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
         ClientMsg::Digest => digest(orchestrator),
         ClientMsg::PauseAll { board_id } => {
             let board = board_id.unwrap_or_else(|| "main".to_string());
-            let n = orchestrator
+            let result = orchestrator
                 .agents
                 .suspend_many(&live_targets(orchestrator, &board));
-            orchestrator.emit_control(ServerMsg::AgentProcessesPaused { count: n });
+            match result {
+                Ok(n) => orchestrator.emit_control(ServerMsg::AgentProcessesPaused { count: n }),
+                Err(error) => orchestrator.emit_error(None, error),
+            }
         }
         ClientMsg::ResumeAll { board_id } => {
             let board = board_id.unwrap_or_else(|| "main".to_string());
-            let n = orchestrator
+            let result = orchestrator
                 .agents
                 .resume_many(&live_targets(orchestrator, &board));
-            orchestrator.emit_control(ServerMsg::AgentProcessesResumed { count: n });
+            match result {
+                Ok(n) => orchestrator.emit_control(ServerMsg::AgentProcessesResumed { count: n }),
+                Err(error) => orchestrator.emit_error(None, error),
+            }
         }
 
         // Deliberately out of the native control-socket v1 scope. These are
@@ -1097,6 +1421,77 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn snapshot_advertises_process_suspend_only_on_supported_platforms() {
+        assert_eq!(
+            snapshot_features()
+                .iter()
+                .any(|feature| feature == "process_suspend"),
+            cfg!(unix)
+        );
+    }
+
+    #[test]
+    fn websocket_control_input_is_limited_per_bucket_and_refills() {
+        let now = Instant::now();
+        let mut limiter = WsIngressLimiter::at(now);
+
+        for _ in 0..WS_CONTROL_BURST_MESSAGES as usize {
+            assert!(limiter.allow_control_at(32, now));
+        }
+        assert!(!limiter.allow_control_at(32, now));
+        assert!(limiter.allow_control_at(32, now + Duration::from_millis(100)));
+    }
+
+    #[test]
+    fn shared_websocket_quota_cannot_be_multiplied_by_cloning_connections() {
+        let now = Instant::now();
+        let shared = SharedWsIngressLimiter(Arc::new(Mutex::new(WsIngressLimiter::at(now))));
+        let first_connection = shared.clone();
+        let second_connection = shared.clone();
+
+        for _ in 0..WS_CONTROL_BURST_MESSAGES as usize {
+            assert!(first_connection.0.lock().unwrap().allow_control_at(32, now));
+        }
+        assert!(!second_connection
+            .0
+            .lock()
+            .unwrap()
+            .allow_control_at(32, now));
+        assert!(second_connection
+            .0
+            .lock()
+            .unwrap()
+            .allow_control_at(32, now + Duration::from_millis(100)));
+
+        let pty_quota = SharedWsIngressLimiter(Arc::new(Mutex::new(WsIngressLimiter::at(now))));
+        let first_connection = pty_quota.clone();
+        let second_connection = pty_quota.clone();
+        let frame = 1024 * 1024;
+        for _ in 0..8 {
+            assert!(first_connection.0.lock().unwrap().allow_pty_at(frame, now));
+        }
+        assert!(!second_connection.0.lock().unwrap().allow_pty_at(frame, now));
+        assert!(second_connection
+            .0
+            .lock()
+            .unwrap()
+            .allow_pty_at(frame, now + Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn websocket_pty_and_control_budgets_are_separate_with_full_frame_burst() {
+        let now = Instant::now();
+        let mut limiter = WsIngressLimiter::at(now);
+        let max_frame = 8 * 1024 * 1024;
+
+        assert!(limiter.allow_pty_at(max_frame, now));
+        assert!(!limiter.allow_pty_at(1, now));
+        assert!(limiter.allow_control_at(64, now));
+        assert!(limiter.allow_pty_at(1024 * 1024, now + Duration::from_secs(1)));
+    }
 
     #[test]
     fn token_compare_is_exact_and_constant_shape() {

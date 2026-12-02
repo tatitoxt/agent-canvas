@@ -16,6 +16,22 @@ fn temp_repo(_tag: &str) -> std::path::PathBuf {
     path
 }
 
+#[test]
+fn canvas_id_is_stable_for_a_database_and_unique_between_databases() {
+    let repo_a = temp_repo("canvas-id-a");
+    let repo_b = temp_repo("canvas-id-b");
+
+    let first = Store::open(&repo_a).unwrap().canvas_id().to_string();
+    let reopened = Store::open(&repo_a).unwrap().canvas_id().to_string();
+    let other = Store::open(&repo_b).unwrap().canvas_id().to_string();
+
+    assert_eq!(first, reopened, "reopening a database must preserve its id");
+    assert_ne!(
+        first, other,
+        "separate canvas databases must not share drafts"
+    );
+}
+
 // ---------- permission ladder ----------
 
 #[test]
@@ -108,6 +124,36 @@ fn agent_lifecycle_roundtrip() {
 }
 
 #[test]
+fn restarting_agent_preserves_identity_command_and_worktree() {
+    let dir = temp_repo("agent-restart");
+    let store = Store::open(&dir).unwrap();
+    store
+        .agent_spawned(
+            "resume-id",
+            "worker",
+            "opencode",
+            ".canvas-worktrees/resume-id",
+            None,
+            "auto",
+            None,
+            None,
+        )
+        .unwrap();
+    store.agent_status("resume-id", "exited").unwrap();
+
+    store.agent_resume_started("resume-id").unwrap();
+    assert!(store.agent_resume_started("resume-id").is_err());
+    store.agent_restarted("resume-id").unwrap();
+    let rows = store.agents_snapshot().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].0, "resume-id");
+    assert_eq!(rows[0].1, "worker");
+    assert_eq!(rows[0].2, "opencode");
+    assert_eq!(rows[0].3, ".canvas-worktrees/resume-id");
+    assert_eq!(rows[0].4, "idle");
+}
+
+#[test]
 fn boards_rename_delete_rules() {
     let dir = temp_repo("boards");
     let store = Store::open(&dir).unwrap();
@@ -152,6 +198,25 @@ fn node_rename_hits_agents_and_workspaces() {
     assert!(store.node_renamed("w1", "ws-new").unwrap());
     assert!(!store.node_renamed("ghost", "x").unwrap());
     assert_eq!(store.agents_snapshot().unwrap()[0].1, "new");
+}
+
+#[test]
+fn sqlite_store_keeps_sql_shaped_user_text_as_data() {
+    let dir = temp_repo("sql-data");
+    let store = Store::open(&dir).unwrap();
+    store
+        .agent_spawned("a1", "first", "bash", "/tmp/wt1", None, "auto", None, None)
+        .unwrap();
+    store
+        .agent_spawned("a2", "second", "bash", "/tmp/wt2", None, "auto", None, None)
+        .unwrap();
+
+    let payload = "renamed' OR 1=1 --";
+    assert!(store.node_renamed("a1", payload).unwrap());
+
+    let agents = store.agents_snapshot().unwrap();
+    assert_eq!(agents.iter().find(|a| a.0 == "a1").unwrap().1, payload);
+    assert_eq!(agents.iter().find(|a| a.0 == "a2").unwrap().1, "second");
 }
 
 #[test]

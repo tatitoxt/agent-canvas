@@ -262,17 +262,20 @@ function ExtrasBubble({ side, onSelect }: { side: "left" | "right"; onSelect: (k
         >
           <div className="cv-section-label" style={sectionLabel}>Extras</div>
           {[
-            ["monitor", "VS Code", "bridge — soon"],
+            ["explorer", "Code Editor", "open this repo in the canvas explorer"],
             ["vault", "Obsidian vault", "open vault panel"],
             ["thread", "Discord bridge", "chat relay — soon"],
-            ["automations", "GitHub Actions", "watch runs — soon"],
+            ["automations", "GitHub Actions", "recent workflow runs"],
           ].map(([icon, label, hint]) => (
             <button
               key={label}
               style={menuRow}
               title={hint}
               onClick={() => {
-                if (label === "Obsidian vault") onSelect("vault");
+                if (label === "Code Editor") onSelect("explorer");
+                else if (label === "Obsidian vault") onSelect("vault");
+                else if (label === "GitHub Actions") onSelect("actions");
+                else return;
                 setOpen(false);
               }}
               onMouseEnter={(e) => hoverRow(e, true)}
@@ -310,10 +313,12 @@ export const NavRail = memo(function NavRail({ active, onSelect }: { active: str
   const railRef = useRef<HTMLDivElement>(null);
   const tools: { icon?: string; img?: string; label: string; hint: string; onClick: () => void; key?: string; color?: string; fact?: string; badgeN?: number }[] = [
     { icon: "git", label: "Source Control", hint: `worktrees, push an agent's branch${gitAgents.length ? ` — ${gitAgents.length} live` : ""}`, onClick: () => onSelect("sc"), key: "sc", badgeN: gitAgents.length },
+    { icon: "files", label: "Files", hint: "browse and preview workspace files", onClick: () => onSelect("files"), key: "files" },
     { img: "/obsidian.svg", label: "Obsidian", hint: "your real vault — 'obsidian <note>' in Dex writes to it", onClick: () => onSelect("vault"), key: "vault", color: "#8B5CF6" },
     ...(repoUrl ? [
       { icon: "github", label: "Pull requests", hint: "live list from the repo's GitHub", onClick: () => onSelect("prs"), key: "prs", fact: ghCounts.prs != null ? `${ghCounts.prs} open` : undefined },
       { icon: "github", label: "Issues", hint: "live list from the repo's GitHub", onClick: () => onSelect("issues"), key: "issues", fact: ghCounts.issues != null ? `${ghCounts.issues} open` : undefined },
+      { icon: "automations", label: "GitHub Actions", hint: "recent workflow runs from the repo's GitHub", onClick: () => onSelect("actions"), key: "actions" },
     ] as const : []),
     { icon: "ticket", label: "Dex Tickets", hint: "delegations, status, results and changed files", onClick: () => onSelect("tickets"), key: "tickets" },
     { icon: "notes", label: "Notes", hint: "notes and tasks on the board", onClick: () => onSelect("notes"), key: "notes", fact: noteCount ? `${noteCount}` : undefined },
@@ -583,7 +588,7 @@ export const RightRail = memo(function RightRail() {
 /** Bottom dock — the wide Dex pill sits dead-center at the bottom of
  * the screen. A 3-column grid keeps it exactly on the 50% axis:
  * create on its left, the small round inbox on its right. */
-export const BottomDock = memo(function BottomDock({ active, onSelect }: { active: string; onSelect: (key: string) => void }) {
+export const BottomDock = memo(function BottomDock({ active, onSelect, onOpenFiles }: { active: string; onSelect: (key: string) => void; onOpenFiles: () => void }) {
   const activeBoard = useBoard((s) => s.activeBoard);
   const agents = useBoard((s) => s.agents);
   const panelNodes = useBoard((s) => s.panelNodes);
@@ -642,50 +647,77 @@ export const BottomDock = memo(function BottomDock({ active, onSelect }: { activ
       }}
     >
       {/* ── left of Dex · create ──────────────────────────── */}
-      <div style={{ justifySelf: "end", display: "flex", alignItems: "flex-end", gap: 8, marginRight: 16, pointerEvents: "auto" }}>
+      <div className="cv-bottom-dock-shortcuts-wrap" style={{ justifySelf: "end", display: "flex", alignItems: "flex-end", gap: 8, marginRight: 16, pointerEvents: "auto" }}>
         <nav className="glass cv-bottom-dock-actions" aria-label="Canvas shortcuts" style={{ ...bubbleRow, padding: "4px 6px", gap: 4, borderRadius: 999 }}>
           <button
+            className="cv-dock-shortcut"
             title="New task — open the spawn chooser (lives on the Orchestrator)"
+            aria-label="New task"
             onClick={() => useBoard.getState().focusSpawn()}
             style={{ ...btn(false), borderRadius: 999 }}
           >
             <Icon name="newtask" size={16} />
             <span className="cv-bottom-dock-label">New task</span>
+            <span className="cv-dock-tooltip" aria-hidden="true">New task — open the spawn chooser</span>
           </button>
           <button
-            title="Files — open your Obsidian vault"
-            onClick={() => onSelect("vault")}
-            style={{ ...btn(active === "vault"), borderRadius: 999 }}
+            className="cv-dock-shortcut"
+            title="Files — browse files in the current workspace"
+            aria-label="Files"
+            data-testid="dock-files"
+            onClick={onOpenFiles}
+            style={{ ...btn(false), borderRadius: 999 }}
           >
-            <Icon name="vault" size={16} />
+            <Icon name="files" size={16} />
             <span className="cv-bottom-dock-label">Files</span>
+            <span className="cv-dock-tooltip" aria-hidden="true">Files — browse files in the current workspace</span>
           </button>
           <button
+            className="cv-dock-shortcut"
             title="Terminal — spawn a plain shell"
+            aria-label="Terminal"
+            data-testid="dock-terminal"
             onClick={() => useBoard.getState().spawn("Terminal", "bash")}
             style={{ ...btn(false), borderRadius: 999 }}
           >
             <Icon name="terminal" size={16} />
             {terminalCount > 0 && <span aria-label={`${terminalCount} open terminal${terminalCount === 1 ? "" : "s"}`} style={badge("var(--cv-accent)")}>{terminalCount}</span>}
             <span className="cv-bottom-dock-label">Terminal</span>
+            <span className="cv-dock-tooltip" aria-hidden="true">Terminal — spawn a plain shell</span>
           </button>
           <button
-            title="Code Editor — open the workspace file tree and code viewer"
+            className="cv-dock-shortcut"
+            title="Code editor — open the workspace file tree and code viewer"
+            aria-label="Code editor"
+            data-testid="dock-code-editor"
             onClick={() => onSelect("explorer")}
             style={{ ...btn(active === "explorer"), borderRadius: 999 }}
           >
             <Icon name="code" size={16} />
             {editorCount > 0 && <span aria-label={`${editorCount} open code editor${editorCount === 1 ? "" : "s"}`} style={{ ...badge("var(--cv-glass-hi)"), color: "var(--cv-ink)" }}>{editorCount}</span>}
             <span className="cv-bottom-dock-label">Code editor</span>
+            <span className="cv-dock-tooltip" aria-hidden="true">Code editor — open the workspace file tree and code viewer</span>
+          </button>
+          <button
+            className="cv-dock-shortcut"
+            title="Pull requests — review the connected GitHub repository"
+            aria-label="Pull requests"
+            data-testid="dock-pull-requests"
+            onClick={() => onSelect("prs")}
+            style={{ ...btn(active === "prs"), borderRadius: 999 }}
+          >
+            <Icon name="github" size={15} />
+            <span className="cv-bottom-dock-label">Pull requests</span>
+            <span className="cv-dock-tooltip" aria-hidden="true">Pull requests — review the connected GitHub repository</span>
           </button>
 
         </nav>
       </div>
 
       {/* ── dead center · Dex (a real input — Enter sends) ── */}
-      <div style={{ justifySelf: "center", pointerEvents: "auto" }}>
+      <div className="cv-bottom-dock-dex-wrap" style={{ justifySelf: "center", pointerEvents: "auto" }}>
         <div
-          className="glass"
+          className="glass cv-bottom-dock-dex"
           title="Ask Dex — command the board in plain words"
           style={{
             display: "flex",
@@ -738,6 +770,7 @@ export const BottomDock = memo(function BottomDock({ active, onSelect }: { activ
           />
           {SR && (
             <button
+              className="cv-bottom-dock-dictate"
               title={listening ? "Stop dictation" : "Dictate — speak a command"}
               onClick={(e) => { e.stopPropagation(); toggleListen(); }}
               style={{ ...miniBtn(listening), borderRadius: 999, color: listening ? "var(--cv-danger, #e06c75)" : undefined }}

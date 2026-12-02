@@ -96,9 +96,9 @@ export function TeamBuilder({ onClose }: { onClose: () => void }) {
             >
               <span style={{ color: "var(--cv-accent)", fontSize: "var(--cv-text-xs)" }}>{r.glyph}</span>
               <span style={{ flex: 1, fontSize: "var(--cv-text-xs)", color: "var(--cv-ink)" }}>{r.label}</span>
-              <button aria-label={`Remove one ${r.label} — Decrease ${r.label} count`} title={`Decrease ${r.label} count`} onClick={() => bump(r.key, -1)} style={{ background: "none", border: "none", color: "var(--cv-ink-dim)", cursor: "pointer", fontSize: "var(--cv-text-xs)" }}>−</button>
-              <span style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink)", minWidth: 10, textAlign: "center" }}>{n}</span>
-              <button aria-label={`Add one ${r.label} — Increase ${r.label} count`} title={`Increase ${r.label} count`} onClick={() => bump(r.key, 1)} style={{ background: "none", border: "none", color: "var(--cv-ink)", cursor: "pointer", fontSize: "var(--cv-text-xs)" }}>+</button>
+              <button aria-label={`Remove one ${r.label} agent — Decrease ${r.label} count`} title={`Decrease ${r.label} count`} onClick={() => bump(r.key, -1)} style={{ background: "none", border: "none", color: "var(--cv-ink-dim)", cursor: "pointer", fontSize: "var(--cv-text-xs)" }}>−</button>
+              <span aria-label={`${r.label} agents`} style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink)", minWidth: 10, textAlign: "center" }}>{n}</span>
+              <button aria-label={`Add one ${r.label} agent — Increase ${r.label} count`} title={`Increase ${r.label} count`} onClick={() => bump(r.key, 1)} style={{ background: "none", border: "none", color: "var(--cv-ink)", cursor: "pointer", fontSize: "var(--cv-text-xs)" }}>+</button>
             </div>
           );
         })}

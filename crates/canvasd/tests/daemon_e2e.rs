@@ -5,7 +5,6 @@
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader};
-use std::net::TcpListener;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 use tokio_tungstenite::tungstenite::Message;
@@ -40,18 +39,28 @@ impl Daemon {
         std::fs::create_dir_all(&home).unwrap();
         let _ = std::fs::remove_dir_all(&repo);
         std::fs::create_dir_all(&repo).unwrap();
-        Command::new("git")
+        let git_init = Command::new("git")
             .args(["init", "-q"])
             .current_dir(&repo)
             .output()
-            .unwrap();
+            .expect("run git init");
+        assert!(
+            git_init.status.success(),
+            "git init failed: {}",
+            String::from_utf8_lossy(&git_init.stderr)
+        );
         std::fs::write(repo.join("seed.txt"), "seed").unwrap();
-        Command::new("git")
+        let git_add = Command::new("git")
             .args(["add", "."])
             .current_dir(&repo)
             .output()
-            .unwrap();
-        Command::new("git")
+            .expect("run git add");
+        assert!(
+            git_add.status.success(),
+            "git add failed: {}",
+            String::from_utf8_lossy(&git_add.stderr)
+        );
+        let git_commit = Command::new("git")
             .args(["commit", "-qm", "seed"])
             .current_dir(&repo)
             .env("GIT_AUTHOR_NAME", "e2e")
@@ -59,7 +68,12 @@ impl Daemon {
             .env("GIT_COMMITTER_NAME", "e2e")
             .env("GIT_COMMITTER_EMAIL", "e2e@canvas")
             .output()
-            .unwrap();
+            .expect("run git commit");
+        assert!(
+            git_commit.status.success(),
+            "git commit failed: {}",
+            String::from_utf8_lossy(&git_commit.stderr)
+        );
 
         let (child, port, token) = Self::spawn_process(&repo, &home);
         Self {
@@ -72,13 +86,8 @@ impl Daemon {
     }
 
     fn spawn_process(repo: &std::path::Path, home: &std::path::Path) -> (Child, u16, String) {
-        let port = TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
         let mut child = Command::new(env!("CARGO_BIN_EXE_canvasd"))
-            .env("CANVASD_PORT", port.to_string())
+            .env("CANVASD_PORT", "0")
             .env("CANVAS_REPO", repo)
             .env("HOME", home)
             // Keep user-config resolution inside the temp home too: on a
@@ -92,15 +101,25 @@ impl Daemon {
         let stdout = child.stdout.take().unwrap();
         let mut lines = BufReader::new(stdout).lines();
         let mut token = String::new();
-        // Token is printed on stdout at startup: `CANVASD_TOKEN=<hex>`.
+        let mut port = 0;
+        // Startup prints the actual bound port and session token. Port 0
+        // delegates race-free ephemeral selection to the daemon's listener.
         for _ in 0..50 {
             let line = lines.next().unwrap().unwrap();
             if let Some(t) = line.strip_prefix("CANVASD_TOKEN=") {
                 token = t.trim().to_string();
+            } else if let Some(p) = line.strip_prefix("CANVASD_PORT=") {
+                port = p
+                    .trim()
+                    .parse()
+                    .expect("canvasd printed a valid bound port");
+            }
+            if !token.is_empty() && port != 0 {
                 break;
             }
         }
         assert!(!token.is_empty(), "canvasd never printed its session token");
+        assert_ne!(port, 0, "canvasd never printed its bound port");
         (child, port, token)
     }
 
@@ -188,6 +207,85 @@ async fn rejects_bad_token() {
     let d = Daemon::start();
     let r = tokio_tungstenite::connect_async(d.ws_url("nope")).await;
     assert!(r.is_err(), "a wrong session token must not upgrade to WS");
+}
+
+#[tokio::test]
+async fn main_socket_closes_a_bursty_control_flood_with_policy_code() {
+    use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+
+    let d = Daemon::start();
+    let (mut ws, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .unwrap();
+    let snapshot = next_ctrl(&mut ws, Duration::from_secs(2))
+        .await
+        .expect("main socket should send its initial snapshot");
+    assert_eq!(
+        snapshot.get("type").and_then(Value::as_str),
+        Some("snapshot")
+    );
+
+    for _ in 0..160 {
+        ws.send(Message::Text("not-json".into())).await.unwrap();
+    }
+
+    let close_code = tokio::time::timeout(Duration::from_secs(2), async {
+        while let Some(Ok(message)) = ws.next().await {
+            if let Message::Close(Some(frame)) = message {
+                return Some(frame.code);
+            }
+        }
+        None
+    })
+    .await
+    .expect("rate-limited socket should close promptly");
+    assert_eq!(close_code, Some(CloseCode::Policy));
+}
+
+#[tokio::test]
+async fn authenticated_websocket_connections_share_one_control_budget() {
+    use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+
+    let d = Daemon::start();
+    let (mut first, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .unwrap();
+    let (mut second, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .unwrap();
+    for ws in [&mut first, &mut second] {
+        let snapshot = next_ctrl(ws, Duration::from_secs(2))
+            .await
+            .expect("each authenticated socket should receive a snapshot");
+        assert_eq!(snapshot["type"], "snapshot");
+    }
+
+    // Consume the full burst on one connection and wait for each daemon
+    // response so the next assertion cannot race server-side processing.
+    for _ in 0..120 {
+        first.send(Message::Text("not-json".into())).await.unwrap();
+        let response = next_ctrl(&mut first, Duration::from_secs(2))
+            .await
+            .expect("malformed input should receive an error");
+        assert!(response["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("bad message"));
+    }
+
+    // A second valid-token socket cannot reset or multiply the process quota.
+    second.send(Message::Text("not-json".into())).await.unwrap();
+    let close_code = tokio::time::timeout(Duration::from_secs(2), async {
+        while let Some(Ok(message)) = second.next().await {
+            if let Message::Close(Some(frame)) = message {
+                return Some(frame.code);
+            }
+        }
+        None
+    })
+    .await
+    .expect("shared-budget socket should close promptly");
+    assert_eq!(close_code, Some(CloseCode::Policy));
 }
 
 #[tokio::test]
@@ -643,6 +741,101 @@ async fn collect_pty_until(ws: &mut Ws, timeout: Duration, needle: &[u8]) -> boo
 }
 
 #[tokio::test]
+async fn typed_memory_cards_roundtrip_through_the_real_daemon_protocol() {
+    let d = Daemon::start();
+    let (mut ws, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .unwrap();
+    let _ = next_ctrl(&mut ws, Duration::from_secs(3)).await;
+
+    ws.send(Message::Text(
+        json!({
+            "cmd":"memory_cards_write",
+            "scope_id":"main",
+            "request_id":"memory-write-1",
+            "cards":[{
+                "card_id":"card-1",
+                "scope_id":"main",
+                "category":"Gotchas",
+                "title":"Build wrapper",
+                "content":"Run the workspace wrapper before packaging.",
+                "targets":["agent-1"]
+            }]
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let seen = collect_until(&mut ws, Duration::from_secs(5), |m| {
+        m["type"] == "memory_cards_write_result" && m["request_id"] == "memory-write-1"
+    })
+    .await;
+    let result = seen
+        .iter()
+        .find(|m| m["type"] == "memory_cards_write_result")
+        .unwrap();
+    assert_eq!(result["success"], true);
+    let cards = seen.iter().find(|m| m["type"] == "memory_cards").unwrap();
+    assert_eq!(cards["scope_id"], "main");
+    assert_eq!(cards["cards"][0]["category"], "Gotchas");
+    assert_eq!(cards["cards"][0]["targets"][0], "agent-1");
+
+    ws.send(Message::Text(
+        json!({"cmd":"memory_cards_read","scope_id":"main"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let read = collect_until(&mut ws, Duration::from_secs(5), |m| {
+        m["type"] == "memory_cards"
+    })
+    .await;
+    assert_eq!(
+        read.last().unwrap()["cards"][0]["content"],
+        "Run the workspace wrapper before packaging."
+    );
+
+    ws.send(Message::Text(json!({
+        "cmd":"memory_cards_write", "scope_id":"missing-workspace", "request_id":"memory-write-2", "cards":[]
+    }).to_string().into())).await.unwrap();
+    let rejected = collect_until(&mut ws, Duration::from_secs(5), |m| {
+        m["type"] == "memory_cards_write_result" && m["request_id"] == "memory-write-2"
+    })
+    .await;
+    let result = rejected
+        .iter()
+        .find(|m| m["type"] == "memory_cards_write_result")
+        .unwrap();
+    assert_eq!(result["success"], false);
+    assert!(result["error"]
+        .as_str()
+        .unwrap()
+        .contains("unknown memory scope"));
+
+    ws.send(Message::Text(
+        json!({
+            "cmd":"memory_cards_write", "scope_id":"main", "request_id":"memory-write-3",
+            "cards":[{"card_id":"bad-card", "scope_id":"main", "category":"Other", "title":"", "content":"x", "targets":[]}]
+        }).to_string().into(),
+    )).await.unwrap();
+    let invalid = collect_until(&mut ws, Duration::from_secs(5), |m| {
+        m["type"] == "memory_cards_write_result" && m["request_id"] == "memory-write-3"
+    })
+    .await;
+    let result = invalid
+        .iter()
+        .find(|m| m["type"] == "memory_cards_write_result")
+        .unwrap();
+    assert_eq!(result["success"], false);
+    assert!(result["error"]
+        .as_str()
+        .unwrap()
+        .contains("unsupported memory card category"));
+}
+
+#[tokio::test]
 async fn supervised_input_is_gated_until_approved() {
     let d = Daemon::start();
     let (mut ws, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
@@ -1070,6 +1263,45 @@ async fn share_and_export_roundtrip_over_http() {
     assert!(res.starts_with("HTTP/1.1 200"), "export failed: {res}");
     assert!(res.contains("\"version\":1"), "got: {res}");
     assert!(res.contains("\"boards\""), "got: {res}");
+}
+
+#[tokio::test]
+async fn share_http_rejects_publication_when_runtime_budget_is_full() {
+    let d = Daemon::start();
+    let auth = format!("Bearer {}", d.token);
+    let payload =
+        json!({"title":"e2e digest","mime":"application/pdf","b64":"JVBERi1lMmUtYnl0ZXM="})
+            .to_string();
+    let headers = [
+        ("Authorization", auth.as_str()),
+        ("Content-Type", "application/json"),
+    ];
+    {
+        let response = raw_http(d.port, "POST", "/api/share", &headers, payload.as_bytes()).await;
+        assert!(
+            response.starts_with("HTTP/1.1 200"),
+            "first share failed: {response}"
+        );
+    }
+    // Fill the process-local entry-count budget using small PDFs. Share cache
+    // is intentionally in-memory, so the route should reject with a clear 429.
+    for index in 1..canvasd::share::MAX_SHARED_ARTIFACTS {
+        let body = json!({"title":format!("e2e {index}"),"mime":"application/pdf","b64":"JVBERi1lMmUtYnl0ZXM="}).to_string();
+        let response = raw_http(d.port, "POST", "/api/share", &headers, body.as_bytes()).await;
+        assert!(
+            response.starts_with("HTTP/1.1 200"),
+            "share {index} failed: {response}"
+        );
+    }
+    let response = raw_http(d.port, "POST", "/api/share", &headers, payload.as_bytes()).await;
+    assert!(
+        response.starts_with("HTTP/1.1 429"),
+        "capacity response should be 429: {response}"
+    );
+    assert!(
+        response.contains("share storage limit reached"),
+        "capacity message missing: {response}"
+    );
 }
 
 #[tokio::test]

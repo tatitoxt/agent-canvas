@@ -1,6 +1,13 @@
 // Typed WebSocket client for canvasd.
 // Control frames: JSON text. PTY frames: binary [id_len][id][payload].
 
+export type SessionDescriptor = {
+  provider: string;
+  adapter_version: number;
+  session_id?: string | null;
+  strategy: string;
+};
+
 export type SnapshotAgent = {
   agent_id: string;
   name: string;
@@ -18,6 +25,7 @@ export type SnapshotAgent = {
   files?: number;
   paths?: string[];
   branch?: string;
+  session?: SessionDescriptor | null;
 };
 
 export type SnapshotArtifact = {
@@ -40,6 +48,15 @@ export type SnapshotNote = {
   pos: number;
 };
 
+export type SnapshotMemoryCard = {
+  card_id: string;
+  scope_id: string;
+  category: string;
+  title: string;
+  content: string;
+  targets: string[];
+};
+
 export type SnapshotAccount = {
   account_id: string;
   cli: string;
@@ -51,7 +68,7 @@ export type SnapshotAccount = {
 
 export type ServerMsg =
   | { type: "notice"; message: string }
-  | { type: "spawned"; agent_id: string; name: string; command?: string; permission?: string; workspace_id?: string | null; board_id?: string | null; fallback_from?: string | null; worktree?: string | null }
+  | { type: "spawned"; agent_id: string; name: string; command?: string; permission?: string; workspace_id?: string | null; board_id?: string | null; fallback_from?: string | null; worktree?: string | null; session?: SessionDescriptor | null }
   | { type: "workspace_created"; workspace_id: string; name: string; repo: string; board_id?: string | null }
   | { type: "board_created"; board_id: string; name: string }
   | { type: "board_moved"; node_id: string; board_id: string }
@@ -71,12 +88,16 @@ export type ServerMsg =
   | { type: "needs_approval"; agent_id: string; line: string }
   | { type: "needs_attention"; agent_id: string; reason: string }
   | { type: "automation_saved"; automation: AutomationDef }
+  | { type: "automation_ran"; automation_id: string; last_run_at?: string | null; next_run_at?: string | null }
   | { type: "automation_deleted"; automation_id: string }
   | { type: "loop_saved"; l: LoopDef }
   | { type: "loop_deleted"; loop_id: string }
   | { type: "account_created"; account_id: string; cli: string; label: string; env?: string | null }
   | { type: "account_deleted"; account_id: string }
   | { type: "memory"; node_id: string; text: string }
+  | { type: "memory_cards"; scope_id: string; cards: SnapshotMemoryCard[] }
+  | { type: "memory_cards_write_result"; request_id: string; scope_id: string; success: boolean; error?: string | null }
+  | { type: "memory_write_result"; request_id: string; node_id: string; success: boolean; error?: string | null }
   | { type: "session_digest"; text: string }
   | { type: "note_upserted"; note: SnapshotNote }
   | { type: "note_deleted"; note_id: string }
@@ -88,8 +109,12 @@ export type ServerMsg =
   | { type: "repo_listing"; dir: string; entries: string[] }
   | { type: "repo_file"; dir: string; path: string; text: string }
   | { type: "vault_file"; path: string; text: string }
+  | { type: "vault_write_result"; request_id: string; path: string; success: boolean; error?: string | null }
+  | { type: "vault_mutation_result"; request_id: string; operation: "delete" | "rename"; path: string; new_path?: string | null; success: boolean; error?: string | null }
   | { type: "vault_peeked"; path: string; text: string }
   | { type: "vault_asset_data"; path: string; mime: string; data: string }
+  | { type: "vault_asset_saved"; request_id: string | null; path: string }
+  | { type: "vault_asset_failed"; request_id: string | null; message: string }
   | { type: "vault_hits"; dir: string; query: string; hits: { path: string; line: number; text: string }[] }
   | { type: "vault_graph"; dir: string; nodes: string[]; edges: [string, string][] }
   | { type: "vault_discovered"; vaults: { name: string; path: string }[] }
@@ -98,6 +123,10 @@ export type ServerMsg =
   | { type: "delegation_failed"; edge_id: string }
   | {
       type: "snapshot";
+      /** Additive protocol features let newer clients safely talk to older
+       * daemons without waiting for acknowledgements they cannot send. */
+      features?: string[];
+      canvas_id?: string;
       boards?: { board_id: string; name: string }[];
       agents: SnapshotAgent[];
       delegations?: SnapshotDelegation[];
@@ -120,6 +149,8 @@ export type SnapshotWorkspace = {
   board_id?: string | null;
   agent_chain?: string[] | null;
 };
+
+export type VaultAssetWriteResult = { path: string; confirmed: boolean };
 
 export type SnapshotDelegation = {
   edge_id: string;
@@ -176,6 +207,20 @@ export type Handlers = {
 export class CanvasClient {
   private ws: WebSocket;
   private handlers: Handlers;
+  private offlineTerminalNoticeShown = false;
+  private pendingPtyResizes = new Map<string, { cols: number; rows: number }>();
+  private pendingVaultAssets = new Map<string, { resolve: (result: VaultAssetWriteResult) => void; reject: (error: Error) => void; timeout: number }>();
+  private pendingVaultWrites = new Map<string, { resolve: () => void; reject: (error: Error) => void; timeout: number }>();
+  private pendingVaultMutations = new Map<string, { resolve: () => void; reject: (error: Error) => void; timeout: number }>();
+  private pendingMemoryWrites = new Map<string, { nodeId: string; text: string; resolve: () => void; reject: (error: Error) => void; timeout: number }>();
+  private pendingMemoryCardWrites = new Map<string, { resolve: () => void; reject: (error: Error) => void; timeout: number }>();
+  private supportsVaultAssetAck = false;
+  private supportsVaultWriteAck = false;
+  private supportsVaultMutationAck = false;
+  private supportsMemoryWriteAck = false;
+  private supportsMemoryCards = false;
+  private vaultAssetTokens = 7.5 * 1024 * 1024;
+  private vaultAssetTokenAt = performance.now();
 
   constructor(token: string, handlers: Handlers) {
     this.handlers = handlers;
@@ -188,7 +233,73 @@ export class CanvasClient {
     this.ws.binaryType = "arraybuffer";
     this.ws.onmessage = (ev) => {
       if (typeof ev.data === "string") {
-        this.handlers.onControl(JSON.parse(ev.data) as ServerMsg);
+        const msg = JSON.parse(ev.data) as ServerMsg;
+        if (msg.type === "snapshot") {
+          this.supportsVaultAssetAck = msg.features?.includes("vault_asset_ack") ?? false;
+          this.supportsVaultWriteAck = msg.features?.includes("vault_write_ack") ?? false;
+          this.supportsVaultMutationAck = msg.features?.includes("vault_mutation_ack") ?? false;
+          this.supportsMemoryWriteAck = msg.features?.includes("memory_write_ack") ?? false;
+          this.supportsMemoryCards = msg.features?.includes("memory_cards") ?? false;
+        }
+        if (msg.type === "vault_asset_saved" && msg.request_id) {
+          const pending = this.pendingVaultAssets.get(msg.request_id);
+          if (pending) {
+            clearTimeout(pending.timeout);
+            this.pendingVaultAssets.delete(msg.request_id);
+            pending.resolve({ path: msg.path, confirmed: true });
+          }
+        } else if (msg.type === "vault_asset_failed" && msg.request_id) {
+          const pending = this.pendingVaultAssets.get(msg.request_id);
+          if (pending) {
+            clearTimeout(pending.timeout);
+            this.pendingVaultAssets.delete(msg.request_id);
+            pending.reject(new Error(msg.message));
+          }
+        }
+        if (msg.type === "vault_write_result") {
+          const pending = this.pendingVaultWrites.get(msg.request_id);
+          if (pending) {
+            clearTimeout(pending.timeout);
+            this.pendingVaultWrites.delete(msg.request_id);
+            if (msg.success) pending.resolve();
+            else pending.reject(new Error(msg.error || `Could not save ${msg.path}.`));
+          }
+        }
+        if (msg.type === "vault_mutation_result") {
+          const pending = this.pendingVaultMutations.get(msg.request_id);
+          if (pending) {
+            clearTimeout(pending.timeout);
+            this.pendingVaultMutations.delete(msg.request_id);
+            if (msg.success) pending.resolve();
+            else pending.reject(new Error(msg.error || `Vault ${msg.operation} failed for ${msg.path}.`));
+          }
+        }
+        if (msg.type === "memory_write_result") {
+          const pending = this.pendingMemoryWrites.get(msg.request_id);
+          if (pending) {
+            clearTimeout(pending.timeout);
+            this.pendingMemoryWrites.delete(msg.request_id);
+            if (msg.success) pending.resolve();
+            else pending.reject(new Error(msg.error || "Memory could not be saved."));
+          }
+        } else if (msg.type === "memory_cards_write_result") {
+          const pending = this.pendingMemoryCardWrites.get(msg.request_id);
+          if (pending) {
+            clearTimeout(pending.timeout);
+            this.pendingMemoryCardWrites.delete(msg.request_id);
+            if (msg.success) pending.resolve();
+            else pending.reject(new Error(msg.error || "Memory cards could not be saved."));
+          }
+        } else if (msg.type === "memory" && !this.supportsMemoryWriteAck) {
+          for (const [requestId, pending] of this.pendingMemoryWrites) {
+            if (pending.nodeId === msg.node_id && pending.text === msg.text) {
+              clearTimeout(pending.timeout);
+              this.pendingMemoryWrites.delete(requestId);
+              pending.resolve();
+            }
+          }
+        }
+        this.handlers.onControl(msg);
       } else {
         const buf = new Uint8Array(ev.data as ArrayBuffer);
         const len = buf[0];
@@ -196,7 +307,47 @@ export class CanvasClient {
         this.handlers.onPty(id, buf.subarray(1 + len));
       }
     };
-    this.ws.onclose = () => this.handlers.onClose?.();
+    this.ws.onopen = () => {
+      this.offlineTerminalNoticeShown = false;
+      for (const [agentId, size] of this.pendingPtyResizes) {
+        this.ws.send(JSON.stringify({ cmd: "pty_resize", agent_id: agentId, ...size }));
+      }
+      this.pendingPtyResizes.clear();
+    };
+    this.ws.onclose = () => {
+      for (const [id, pending] of this.pendingVaultAssets) {
+        clearTimeout(pending.timeout);
+        pending.reject(new Error("Connection closed before the attachment was confirmed."));
+        this.pendingVaultAssets.delete(id);
+      }
+      for (const [id, pending] of this.pendingVaultWrites) {
+        clearTimeout(pending.timeout);
+        pending.reject(new Error("Connection closed before the vault write was confirmed."));
+        this.pendingVaultWrites.delete(id);
+      }
+      for (const [id, pending] of this.pendingVaultMutations) {
+        clearTimeout(pending.timeout);
+        pending.reject(new Error("Connection closed before confirmation; refresh the vault before retrying because the change may have completed."));
+        this.pendingVaultMutations.delete(id);
+      }
+      for (const [id, pending] of this.pendingMemoryWrites) {
+        clearTimeout(pending.timeout);
+        pending.reject(new Error("Connection closed before project memory was confirmed."));
+        this.pendingMemoryWrites.delete(id);
+      }
+      for (const [id, pending] of this.pendingMemoryCardWrites) {
+        clearTimeout(pending.timeout);
+        pending.reject(new Error("Connection closed before memory cards were confirmed."));
+        this.pendingMemoryCardWrites.delete(id);
+      }
+      this.handlers.onClose?.();
+    };
+  }
+
+  private reportTerminalOffline() {
+    if (this.offlineTerminalNoticeShown) return;
+    this.offlineTerminalNoticeShown = true;
+    this.handlers.onError?.("Terminal connection is offline. Typed input was not sent; the latest resize will apply after reconnection.");
   }
 
   private send(msg: object) {
@@ -204,7 +355,10 @@ export class CanvasClient {
   }
 
   private sendBinary(agentId: string, bytes: Uint8Array) {
-    if (this.ws.readyState !== WebSocket.OPEN) return;
+    if (this.ws.readyState !== WebSocket.OPEN) {
+      this.reportTerminalOffline();
+      return;
+    }
     const id = new TextEncoder().encode(agentId);
     const frame = new Uint8Array(1 + id.length + bytes.length);
     frame[0] = id.length;
@@ -230,6 +384,13 @@ export class CanvasClient {
 
   spawnAgent(name: string, command: string, cwd = ".", workspaceId?: string, permission?: string, boardId?: string, accountId?: string, initialInput?: string) {
     this.send({ cmd: "spawn_agent", name, command, cwd, workspace_id: workspaceId ?? null, permission: permission ?? null, board_id: boardId ?? null, account_id: accountId ?? null, initial_input: initialInput ?? null });
+  }
+
+  resumeAgent(agentId: string) {
+    this.send({ cmd: "resume_agent", agent_id: agentId });
+  }
+  freshAgentSession(agentId: string) {
+    this.send({ cmd: "fresh_agent_session", agent_id: agentId });
   }
 
   studioDoc() {
@@ -268,19 +429,137 @@ export class CanvasClient {
     this.send({ cmd: "vault_append", dir, path, text });
   }
 
-  vaultWrite(dir: string, path: string, text: string) {
-    this.send({ cmd: "vault_write", dir, path, text });
+  vaultWrite(dir: string, path: string, text: string, baseText?: string): Promise<void> {
+    if (!this.supportsVaultWriteAck) return Promise.reject(new Error("This Canvas daemon cannot confirm vault writes; reconnect or update the daemon."));
+    if (this.ws.readyState !== WebSocket.OPEN) return Promise.reject(new Error("Canvas is offline; vault note was not saved."));
+    const requestId = globalThis.crypto?.randomUUID?.() ?? `vault-write-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    return new Promise<void>((resolve, reject) => {
+      const timeout = window.setTimeout(() => {
+        this.pendingVaultWrites.delete(requestId);
+        reject(new Error(`Timed out waiting for ${path} to be saved.`));
+      }, 10_000);
+      this.pendingVaultWrites.set(requestId, { resolve, reject, timeout });
+      try {
+        this.ws.send(JSON.stringify({ cmd: "vault_write", dir, path, text, base_text: baseText, request_id: requestId }));
+      } catch (error) {
+        clearTimeout(timeout);
+        this.pendingVaultWrites.delete(requestId);
+        reject(error instanceof Error ? error : new Error(String(error)));
+      }
+    });
   }
 
-  vaultWriteAsset(dir: string, path: string, data: string) {
-    this.send({ cmd: "vault_write_asset", dir, path, data });
+  private async waitForVaultAssetBudget(frameBytes: number) {
+    const burst = 7.5 * 1024 * 1024; // keep headroom under canvasd's 8 MiB control burst
+    const refillPerMs = (2 * 1024 * 1024) / 1000;
+    if (frameBytes > burst) throw new Error("Attachment frame exceeds the browser upload limit.");
+    while (true) {
+      const now = performance.now();
+      this.vaultAssetTokens = Math.min(burst, this.vaultAssetTokens + (now - this.vaultAssetTokenAt) * refillPerMs);
+      this.vaultAssetTokenAt = now;
+      if (this.vaultAssetTokens >= frameBytes) {
+        this.vaultAssetTokens -= frameBytes;
+        return;
+      }
+      await new Promise((resolve) => window.setTimeout(resolve, Math.ceil((frameBytes - this.vaultAssetTokens) / refillPerMs)));
+    }
   }
 
-  vaultDelete(dir: string, path: string) {
-    this.send({ cmd: "vault_delete", dir, path });
+  async vaultWriteAsset(dir: string, path: string, data: string): Promise<VaultAssetWriteResult> {
+    // A legacy daemon ignores request_id and never replies with a correlated
+    // acknowledgement. Send the compatible frame shape and report it as
+    // unconfirmed instead of timing out (which can provoke duplicate drops).
+    if (!this.supportsVaultAssetAck) {
+      const frame = JSON.stringify({ cmd: "vault_write_asset", dir, path, data });
+      await this.waitForVaultAssetBudget(new TextEncoder().encode(frame).byteLength);
+      if (this.ws.readyState !== WebSocket.OPEN) throw new Error("Connection closed before the attachment could be sent.");
+      return new Promise<VaultAssetWriteResult>((resolve, reject) => {
+        const onMessage = (ev: MessageEvent) => {
+          if (typeof ev.data !== "string") return;
+          let msg: ServerMsg;
+          try { msg = JSON.parse(ev.data) as ServerMsg; } catch { return; }
+          if (msg.type === "error" && msg.message.startsWith("vault write-asset failed:")) {
+            cleanup();
+            reject(new Error(msg.message));
+            return;
+          }
+          if (msg.type === "vault_asset_saved" && !msg.request_id) {
+            cleanup();
+            resolve({ path: msg.path, confirmed: true });
+          }
+        };
+        const cleanup = () => {
+          clearTimeout(timeout);
+          if (typeof this.ws.removeEventListener === "function") {
+            this.ws.removeEventListener("message", onMessage);
+          } else if (this.ws.onmessage === onMessage) {
+            this.ws.onmessage = null;
+          }
+        };
+        const timeout = window.setTimeout(() => {
+          cleanup();
+          resolve({ path, confirmed: false });
+        }, 1_500);
+        if (typeof this.ws.addEventListener === "function" && typeof this.ws.removeEventListener === "function") {
+          this.ws.addEventListener("message", onMessage);
+        } else {
+          const previous = this.ws.onmessage;
+          this.ws.onmessage = (event) => {
+            previous?.call(this.ws, event);
+            onMessage(event);
+          };
+        }
+        try { this.ws.send(frame); }
+        catch (error) {
+          cleanup();
+          reject(error instanceof Error ? error : new Error(String(error)));
+        }
+      });
+    }
+    const requestId = globalThis.crypto?.randomUUID?.() ?? `asset-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const frame = JSON.stringify({ cmd: "vault_write_asset", dir, path, data, request_id: requestId });
+    await this.waitForVaultAssetBudget(new TextEncoder().encode(frame).byteLength);
+    if (this.ws.readyState !== WebSocket.OPEN) throw new Error("Connection closed before the attachment could be sent.");
+    return new Promise<VaultAssetWriteResult>((resolve, reject) => {
+      const timeout = window.setTimeout(() => {
+        this.pendingVaultAssets.delete(requestId);
+        reject(new Error("Timed out waiting for the vault to confirm this attachment."));
+      }, 60_000);
+      this.pendingVaultAssets.set(requestId, { resolve, reject, timeout });
+      try {
+        this.ws.send(frame);
+      } catch (error) {
+        clearTimeout(timeout);
+        this.pendingVaultAssets.delete(requestId);
+        reject(error instanceof Error ? error : new Error(String(error)));
+      }
+    });
   }
-  vaultRename(dir: string, path: string, newPath: string) {
-    this.send({ cmd: "vault_rename", dir, path, new_path: newPath });
+
+  vaultDelete(dir: string, path: string): Promise<void> {
+    return this.vaultMutation("delete", { cmd: "vault_delete", dir, path }, path);
+  }
+  vaultRename(dir: string, path: string, newPath: string): Promise<void> {
+    return this.vaultMutation("rename", { cmd: "vault_rename", dir, path, new_path: newPath }, path);
+  }
+  private vaultMutation(operation: "delete" | "rename", message: Record<string, unknown>, path: string): Promise<void> {
+    if (!this.supportsVaultMutationAck) return Promise.reject(new Error("This Canvas daemon cannot confirm vault changes; reconnect or update the daemon."));
+    if (this.ws.readyState !== WebSocket.OPEN) return Promise.reject(new Error("Canvas is offline; the vault was not changed."));
+    const requestId = globalThis.crypto?.randomUUID?.() ?? `vault-${operation}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    return new Promise<void>((resolve, reject) => {
+      const timeout = window.setTimeout(() => {
+        this.pendingVaultMutations.delete(requestId);
+        reject(new Error(`No confirmation arrived for vault ${operation} of ${path}; refresh the vault before retrying because the change may have completed.`));
+      }, 10_000);
+      this.pendingVaultMutations.set(requestId, { resolve, reject, timeout });
+      try {
+        this.ws.send(JSON.stringify({ ...message, request_id: requestId }));
+      } catch (error) {
+        clearTimeout(timeout);
+        this.pendingVaultMutations.delete(requestId);
+        reject(error instanceof Error ? error : new Error(String(error)));
+      }
+    });
   }
   vaultGraph(dir: string) {
     this.send({ cmd: "vault_graph", dir });
@@ -332,8 +611,50 @@ export class CanvasClient {
     this.send({ cmd: "memory_read", node_id: nodeId });
   }
 
-  memoryWrite(nodeId: string, text: string) {
-    this.send({ cmd: "memory_write", node_id: nodeId, text });
+  memoryWrite(nodeId: string, text: string): Promise<void> {
+    if (this.ws.readyState !== WebSocket.OPEN) {
+      return Promise.reject(new Error("Canvas is offline; project memory was not saved."));
+    }
+    const requestId = globalThis.crypto?.randomUUID?.() ?? `memory-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    return new Promise<void>((resolve, reject) => {
+      const timeout = window.setTimeout(() => {
+        this.pendingMemoryWrites.delete(requestId);
+        reject(new Error("Timed out waiting for project memory to be saved."));
+      }, 10_000);
+      this.pendingMemoryWrites.set(requestId, { nodeId, text, resolve, reject, timeout });
+      try {
+        this.ws.send(JSON.stringify({ cmd: "memory_write", node_id: nodeId, text, request_id: requestId }));
+      } catch (error) {
+        clearTimeout(timeout);
+        this.pendingMemoryWrites.delete(requestId);
+        reject(error instanceof Error ? error : new Error(String(error)));
+      }
+    });
+  }
+
+  memoryCardsRead(scopeId: string) {
+    if (this.supportsMemoryCards) this.send({ cmd: "memory_cards_read", scope_id: scopeId });
+    else this.handlers.onError?.("This Canvas daemon does not support typed memory cards.");
+  }
+
+  memoryCardsWrite(scopeId: string, cards: SnapshotMemoryCard[]): Promise<void> {
+    if (!this.supportsMemoryCards) return Promise.reject(new Error("This Canvas daemon does not support typed memory cards."));
+    if (this.ws.readyState !== WebSocket.OPEN) return Promise.reject(new Error("Canvas is offline; memory cards were not saved."));
+    const requestId = globalThis.crypto?.randomUUID?.() ?? `memory-cards-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    return new Promise<void>((resolve, reject) => {
+      const timeout = window.setTimeout(() => {
+        this.pendingMemoryCardWrites.delete(requestId);
+        reject(new Error("Timed out waiting for memory cards to be saved."));
+      }, 10_000);
+      this.pendingMemoryCardWrites.set(requestId, { resolve, reject, timeout });
+      try {
+        this.ws.send(JSON.stringify({ cmd: "memory_cards_write", scope_id: scopeId, cards, request_id: requestId }));
+      } catch (error) {
+        clearTimeout(timeout);
+        this.pendingMemoryCardWrites.delete(requestId);
+        reject(error instanceof Error ? error : new Error(String(error)));
+      }
+    });
   }
 
   createAccount(cli: string, label: string, env?: string) {
@@ -386,8 +707,13 @@ export class CanvasClient {
   }
 
   resize(agentId: string, cols: number, rows: number, requestId?: string): boolean {
-    if (this.ws.readyState !== WebSocket.OPEN) return false;
-    this.ws.send(JSON.stringify({ cmd: "pty_resize", agent_id: agentId, cols, rows, request_id: requestId }));
+    if (this.ws.readyState !== WebSocket.OPEN) {
+      this.pendingPtyResizes.set(agentId, { cols, rows });
+      this.reportTerminalOffline();
+      return false;
+    }
+    this.pendingPtyResizes.delete(agentId);
+    this.send({ cmd: "pty_resize", agent_id: agentId, cols, rows, request_id: requestId });
     return true;
   }
 

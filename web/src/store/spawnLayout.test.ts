@@ -22,6 +22,13 @@ describe("agent spawn layout", () => {
     }
   });
 
+  it("reserves enough room for naturally sized terminal cards", () => {
+    const points = getAgentSpawnPositions(2, viewport, []);
+    const [a, b] = points;
+    expect(points).toHaveLength(2);
+    expect(a.x + 506 + 18 <= b.x || b.x + 506 + 18 <= a.x || a.y + 347 + 18 <= b.y || b.y + 347 + 18 <= a.y).toBe(true);
+  });
+
   it("moves the spawn origin back inside the viewport", () => {
     const [point] = getAgentSpawnPositions(1, viewport, [], size, { x: 5000, y: -900 });
     expect(point.x).toBeLessThanOrEqual(viewport.right - size.w - 12);

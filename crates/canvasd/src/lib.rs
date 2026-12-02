@@ -4,6 +4,7 @@
 
 pub mod agent;
 pub mod chain;
+pub mod cli_session;
 pub mod control;
 pub mod ctl;
 pub mod detect;

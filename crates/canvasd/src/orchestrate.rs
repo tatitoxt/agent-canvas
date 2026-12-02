@@ -280,6 +280,45 @@ impl Orchestrator {
         chain_override: Option<Vec<String>>,
         automation: Option<(u64, bool)>,
     ) -> Result<(String, Option<String>, RegistrationGate), String> {
+        self.spawn_internal(
+            None,
+            name,
+            command,
+            cwd,
+            workspace_id,
+            permission,
+            board_id,
+            account_id,
+            initial_input,
+            chain_override,
+            automation,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_internal(
+        &self,
+        existing_id: Option<&str>,
+        name: &str,
+        command: &str,
+        cwd: &str,
+        workspace_id: Option<&str>,
+        permission: &str,
+        board_id: Option<&str>,
+        account_id: Option<&str>,
+        initial_input: Option<&str>,
+        chain_override: Option<Vec<String>>,
+        automation: Option<(u64, bool)>,
+    ) -> Result<(String, Option<String>, RegistrationGate), String> {
+        let prepared_session = if existing_id.is_none() {
+            crate::cli_session::prepare_session(command)
+        } else {
+            None
+        };
+        let launch_command = prepared_session
+            .as_ref()
+            .map(|prepared| prepared.launch_command.as_str())
+            .unwrap_or(command);
         let (out_tx, mut out_rx) = mpsc::unbounded_channel::<(String, Vec<u8>)>();
         let (exit_tx, mut exit_rx) = mpsc::unbounded_channel::<String>();
         // The exit watcher waits on this gate before processing any exit —
@@ -392,6 +431,7 @@ impl Orchestrator {
                                 board_id: new_board.or(fb.board_id.clone()),
                                 fallback_from: Some(command_cli(&fb.command).to_string()),
                                 worktree: wt,
+                                session: None,
                             });
                         }
                     }
@@ -508,23 +548,44 @@ impl Orchestrator {
         let chain =
             chain_override.unwrap_or_else(|| chain_for_spawn(configured, command_cli(command)));
         let mut remaining: Vec<String> = chain.iter().skip(1).cloned().collect();
-        let mut cmd_attempt = command.to_string();
+        let mut cmd_attempt = launch_command.to_string();
         let id = loop {
-            match self.agents.spawn(
-                name,
-                &cmd_attempt,
-                cwd,
-                &repo_root,
-                permission,
-                out_tx.clone(),
-                exit_tx.clone(),
-                &pty_env,
-            ) {
+            let spawned = if let Some(existing_id) = existing_id {
+                self.agents.spawn_with_id(
+                    existing_id,
+                    name,
+                    &cmd_attempt,
+                    cwd,
+                    &repo_root,
+                    permission,
+                    out_tx.clone(),
+                    exit_tx.clone(),
+                    &pty_env,
+                )
+            } else {
+                self.agents.spawn(
+                    name,
+                    &cmd_attempt,
+                    cwd,
+                    &repo_root,
+                    permission,
+                    out_tx.clone(),
+                    exit_tx.clone(),
+                    &pty_env,
+                )
+            };
+            match spawned {
                 Ok(id) => break id,
                 Err(e) => {
                     if let Some(next) = remaining.first().cloned() {
                         tracing::warn!(error = %e, cli = %command_cli(&cmd_attempt), fallback = %next, "spawn failed — trying fallback CLI");
-                        cmd_attempt = substitute_cli(&cmd_attempt, &next);
+                        cmd_attempt = substitute_cli(
+                            prepared_session
+                                .as_ref()
+                                .map(|_| command)
+                                .unwrap_or(&cmd_attempt),
+                            &next,
+                        );
                         remaining.remove(0);
                         continue;
                     }
@@ -545,7 +606,11 @@ impl Orchestrator {
                 FallbackState {
                     spawned_at: std::time::Instant::now(),
                     name: name.to_string(),
-                    command: cmd_attempt.clone(),
+                    command: if prepared_session.is_some() {
+                        command.to_string()
+                    } else {
+                        cmd_attempt.clone()
+                    },
                     cwd: cwd.to_string(),
                     workspace_id: workspace_id.map(str::to_string),
                     permission: permission.to_string(),
@@ -559,24 +624,155 @@ impl Orchestrator {
         }
         // The persisted command is the one that actually launched, which may
         // be a fallback substitute of the requested one.
-        let command = cmd_attempt.as_str();
+        let command = prepared_session
+            .as_ref()
+            .map(|prepared| prepared.display_command.as_str())
+            .unwrap_or(cmd_attempt.as_str());
         // Board: explicit, else the workspace's board, else 'main'.
         let board = board_id
             .map(|b| b.to_string())
             .or_else(|| workspace_id.and_then(|w| self.store.workspace_board(w).ok().flatten()));
-        if let Err(e) = self.store.agent_spawned(
-            &id,
-            name,
-            command,
-            &format!(".canvas-worktrees/{id}"),
-            workspace_id,
-            permission,
-            board.as_deref(),
-            account_id,
-        ) {
+        let persist = if existing_id.is_some() {
+            self.store.agent_restarted(&id)
+        } else {
+            self.store.agent_spawned(
+                &id,
+                name,
+                command,
+                &format!(".canvas-worktrees/{id}"),
+                workspace_id,
+                permission,
+                board.as_deref(),
+                account_id,
+            )
+        };
+        if let Err(e) = persist {
             tracing::warn!(error = %e, "failed to persist agent");
         }
+        if let Some(prepared) = &prepared_session {
+            if let Err(e) = self.store.set_agent_session(&id, &prepared.descriptor) {
+                tracing::warn!(error = %e, "failed to persist provider session descriptor");
+            }
+        }
         Ok((id, board, ready_tx))
+    }
+
+    /// Explicitly continue a persisted provider conversation while preserving
+    /// the canvas node and worktree identity.
+    pub fn resume_existing_agent(&self, agent_id: &str) -> Result<String, String> {
+        let row = self
+            .store
+            .agents_snapshot()
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .find(|row| row.0 == agent_id)
+            .ok_or_else(|| "agent session not found".to_string())?;
+        if row.4 != "exited" {
+            return Err("only an exited agent can be resumed".into());
+        }
+        let session = self.store.agent_session(agent_id).ok().flatten();
+        let command = crate::cli_session::resume_session_command(&row.2, session.as_ref())
+            .ok_or_else(|| "conversation resume is not supported for this command".to_string())?;
+        self.store
+            .agent_resume_started(agent_id)
+            .map_err(|e| e.to_string())?;
+        let resumed = self.spawn_internal(
+            Some(&row.0),
+            &row.1,
+            &command,
+            ".",
+            row.5.as_deref(),
+            &row.6,
+            row.7.as_deref(),
+            row.8.as_deref(),
+            None,
+            Some(vec![command.clone()]),
+            None,
+        );
+        let (id, board, ready) = match resumed {
+            Ok(value) => value,
+            Err(error) => {
+                let _ = self.store.agent_resume_failed(agent_id);
+                return Err(error);
+            }
+        };
+        let worktree = self
+            .agents
+            .worktree(&id)
+            .map(|p| p.to_string_lossy().to_string());
+        self.emit_control(ServerMsg::Spawned {
+            agent_id: id.clone(),
+            name: row.1,
+            command: row.2,
+            permission: row.6,
+            workspace_id: row.5,
+            board_id: board.or(row.7),
+            fallback_from: None,
+            worktree,
+            session,
+        });
+        let _ = ready.send(());
+        Ok(id)
+    }
+
+    /// Start a new Claude conversation in the same node/worktree. The stored
+    /// provider identity is replaced only after the PTY spawn succeeds.
+    pub fn fresh_agent_session(&self, agent_id: &str) -> Result<String, String> {
+        let row = self
+            .store
+            .agents_snapshot()
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .find(|row| row.0 == agent_id)
+            .ok_or_else(|| "agent session not found".to_string())?;
+        if row.4 != "exited" {
+            return Err("only an exited agent can start a fresh session".into());
+        }
+        let prepared = crate::cli_session::prepare_session(&row.2)
+            .ok_or_else(|| "fresh sessions are not supported for this command".to_string())?;
+        self.store
+            .agent_resume_started(agent_id)
+            .map_err(|e| e.to_string())?;
+        let resumed = self.spawn_internal(
+            Some(&row.0),
+            &row.1,
+            &prepared.launch_command,
+            ".",
+            row.5.as_deref(),
+            &row.6,
+            row.7.as_deref(),
+            row.8.as_deref(),
+            None,
+            Some(vec![prepared.launch_command.clone()]),
+            None,
+        );
+        let (id, board, ready) = match resumed {
+            Ok(value) => value,
+            Err(error) => {
+                let _ = self.store.agent_resume_failed(agent_id);
+                return Err(error);
+            }
+        };
+        if let Err(error) = self.store.set_agent_session(&id, &prepared.descriptor) {
+            tracing::warn!(%error, "failed to persist fresh provider session descriptor");
+        }
+        let worktree = self
+            .agents
+            .worktree(&id)
+            .map(|p| p.to_string_lossy().to_string());
+        self.emit_control(ServerMsg::Spawned {
+            agent_id: id.clone(),
+            name: row.1,
+            command: row.2,
+            permission: row.6,
+            workspace_id: row.5,
+            board_id: board.or(row.7),
+            fallback_from: None,
+            worktree,
+            session: Some(prepared.descriptor),
+        });
+        let _ = ready.send(());
+        Ok(id)
     }
 
     /// Normal node spawn: low-level spawn + quick-request injection + Spawned event.
@@ -628,6 +824,7 @@ impl Orchestrator {
             board_id: board,
             fallback_from: None,
             worktree: wt,
+            session: self.store.agent_session(&id).ok().flatten(),
         });
         Ok(id)
     }
@@ -700,6 +897,7 @@ impl Orchestrator {
             board_id: board,
             fallback_from: None,
             worktree: wt,
+            session: self.store.agent_session(&id).ok().flatten(),
         });
         self.emit_control(ServerMsg::Delegation {
             edge_id,
@@ -806,5 +1004,365 @@ impl Orchestrator {
             Some(b) => self.agents.write(agent_id, &b).map_err(|e| e.to_string()),
             None => Err("no pending input to approve".to_string()),
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod resume_tests {
+    use super::*;
+    use crate::{agent::AgentManager, store::Store};
+    use std::{os::unix::fs::PermissionsExt, process::Command, time::Duration};
+
+    #[tokio::test]
+    async fn resumes_opencode_with_same_node_worktree_and_saved_transcript() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        for args in [
+            vec!["init"],
+            vec!["config", "user.email", "canvas@test"],
+            vec!["config", "user.name", "Canvas Test"],
+        ] {
+            assert!(Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(args)
+                .status()
+                .unwrap()
+                .success());
+        }
+        std::fs::write(root.join("README.md"), "fixture\n").unwrap();
+        assert!(Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(["add", "README.md"])
+            .status()
+            .unwrap()
+            .success());
+        assert!(Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(["commit", "-m", "fixture"])
+            .status()
+            .unwrap()
+            .success());
+
+        let shim_dir = temp.path().join("bin");
+        std::fs::create_dir_all(&shim_dir).unwrap();
+        let args_path = temp.path().join("opencode-args.txt");
+        let shim = shim_dir.join("opencode");
+        std::fs::write(&shim, "#!/bin/sh\nprintf '%s\\n' \"$*\" > \"$CANVAS_TEST_ARGS\"\nprintf 'simulated resume output\\n'\nsleep 30\n").unwrap();
+        std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let store = Arc::new(Store::open(&root).unwrap());
+        store
+            .agent_spawned(
+                "resume-stable-id",
+                "opencode",
+                "opencode",
+                ".canvas-worktrees/resume-stable-id",
+                None,
+                "auto",
+                None,
+                None,
+            )
+            .unwrap();
+        store.agent_status("resume-stable-id", "exited").unwrap();
+        let agents = Arc::new(AgentManager::new());
+        agents.prepend_path_entry(&shim_dir);
+        agents.set_env("CANVAS_TEST_ARGS", args_path.to_string_lossy().as_ref());
+        let transcript_dir = root.join(".canvas/transcripts");
+        std::fs::create_dir_all(&transcript_dir).unwrap();
+        std::fs::write(
+            transcript_dir.join("resume-stable-id.bin"),
+            b"previous conversation tail\n",
+        )
+        .unwrap();
+        agents.set_transcript_dir(&transcript_dir);
+        let orchestrator = Orchestrator::new(
+            store.clone(),
+            agents.clone(),
+            root.clone(),
+            tokio_task_spawner(),
+        );
+        let mut controls = orchestrator.subscribe_control();
+
+        let resumed_id = orchestrator
+            .resume_existing_agent("resume-stable-id")
+            .unwrap();
+        assert_eq!(resumed_id, "resume-stable-id");
+        let event = tokio::time::timeout(Duration::from_secs(2), controls.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(event, ServerMsg::Spawned { ref agent_id, ref command, .. } if agent_id == "resume-stable-id" && command == "opencode")
+        );
+        let worktree = agents.worktree(&resumed_id).unwrap();
+        assert_eq!(worktree, root.join(".canvas-worktrees/resume-stable-id"));
+        assert!(
+            String::from_utf8_lossy(&agents.scrollback(&resumed_id).unwrap())
+                .contains("previous conversation tail")
+        );
+
+        for _ in 0..100 {
+            if args_path.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(
+            std::fs::read_to_string(&args_path).unwrap().trim(),
+            "--mini --continue"
+        );
+        assert_eq!(store.agents_snapshot().unwrap()[0].0, resumed_id);
+        assert_eq!(store.agents_snapshot().unwrap()[0].4, "idle");
+        agents.kill(&resumed_id).unwrap();
+    }
+
+    #[tokio::test]
+    async fn resumes_codex_in_same_node_worktree_with_saved_transcript() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        for args in [
+            vec!["init"],
+            vec!["config", "user.email", "canvas@test"],
+            vec!["config", "user.name", "Canvas Test"],
+        ] {
+            assert!(Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(args)
+                .status()
+                .unwrap()
+                .success());
+        }
+        std::fs::write(root.join("README.md"), "fixture\n").unwrap();
+        assert!(Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(["add", "README.md"])
+            .status()
+            .unwrap()
+            .success());
+        assert!(Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(["commit", "-m", "fixture"])
+            .status()
+            .unwrap()
+            .success());
+
+        let shim_dir = temp.path().join("bin");
+        std::fs::create_dir_all(&shim_dir).unwrap();
+        let args_path = temp.path().join("codex-args.txt");
+        let shim = shim_dir.join("codex");
+        std::fs::write(
+            &shim,
+            "#!/bin/sh\nprintf '%s|%s\\n' \"$*\" \"$PWD\" > \"$CANVAS_TEST_ARGS\"\nprintf 'simulated Codex continuation output\\n'\nsleep 30\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let prepared = crate::cli_session::prepare_session("codex").unwrap();
+        let store = Arc::new(Store::open(&root).unwrap());
+        store
+            .agent_spawned(
+                "codex-resume-stable-id",
+                "codex",
+                "codex",
+                ".canvas-worktrees/codex-resume-stable-id",
+                None,
+                "auto",
+                None,
+                None,
+            )
+            .unwrap();
+        store
+            .agent_status("codex-resume-stable-id", "exited")
+            .unwrap();
+        store
+            .set_agent_session("codex-resume-stable-id", &prepared.descriptor)
+            .unwrap();
+
+        let agents = Arc::new(AgentManager::new());
+        agents.prepend_path_entry(&shim_dir);
+        agents.set_env("CANVAS_TEST_ARGS", args_path.to_string_lossy().as_ref());
+        let transcript_dir = root.join(".canvas/transcripts");
+        std::fs::create_dir_all(&transcript_dir).unwrap();
+        std::fs::write(
+            transcript_dir.join("codex-resume-stable-id.bin"),
+            b"previous Codex conversation tail\n",
+        )
+        .unwrap();
+        agents.set_transcript_dir(&transcript_dir);
+        let orchestrator = Orchestrator::new(
+            store.clone(),
+            agents.clone(),
+            root.clone(),
+            tokio_task_spawner(),
+        );
+
+        let resumed_id = orchestrator
+            .resume_existing_agent("codex-resume-stable-id")
+            .unwrap();
+        assert_eq!(resumed_id, "codex-resume-stable-id");
+        let worktree = agents.worktree(&resumed_id).unwrap();
+        assert_eq!(
+            std::fs::canonicalize(&worktree).unwrap(),
+            std::fs::canonicalize(root.join(".canvas-worktrees/codex-resume-stable-id")).unwrap()
+        );
+        assert!(
+            String::from_utf8_lossy(&agents.scrollback(&resumed_id).unwrap())
+                .contains("previous Codex conversation tail")
+        );
+
+        for _ in 0..100 {
+            if args_path.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let invocation = std::fs::read_to_string(&args_path).unwrap();
+        let (args, cwd) = invocation.trim().split_once('|').unwrap();
+        assert_eq!(args, "resume --last");
+        assert_eq!(
+            std::fs::canonicalize(PathBuf::from(cwd)).unwrap(),
+            std::fs::canonicalize(worktree).unwrap()
+        );
+        assert_eq!(store.agents_snapshot().unwrap()[0].0, resumed_id);
+        agents.kill(&resumed_id).unwrap();
+    }
+
+    #[tokio::test]
+    async fn resumes_claude_with_persisted_explicit_session_id() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        for args in [
+            vec!["init"],
+            vec!["config", "user.email", "canvas@test"],
+            vec!["config", "user.name", "Canvas Test"],
+        ] {
+            assert!(Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(args)
+                .status()
+                .unwrap()
+                .success());
+        }
+        std::fs::write(root.join("README.md"), "fixture\n").unwrap();
+        assert!(Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(["add", "README.md"])
+            .status()
+            .unwrap()
+            .success());
+        assert!(Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(["commit", "-m", "fixture"])
+            .status()
+            .unwrap()
+            .success());
+
+        let shim_dir = temp.path().join("bin");
+        std::fs::create_dir_all(&shim_dir).unwrap();
+        let args_path = temp.path().join("claude-args.txt");
+        let shim = shim_dir.join("claude");
+        std::fs::write(&shim, "#!/bin/sh\nprintf '%s\\n' \"$*\" > \"$CANVAS_TEST_ARGS\"\nif [ \"$1\" = \"--resume\" ]; then printf 'Error: session ID not found\\n'; exit 1; fi\nprintf 'simulated fresh Claude session\\n'\nsleep 30\n").unwrap();
+        std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let store = Arc::new(Store::open(&root).unwrap());
+        let descriptor = crate::cli_session::prepare_session("claude")
+            .unwrap()
+            .descriptor;
+        store
+            .agent_spawned(
+                "claude-stable-id",
+                "Claude",
+                "claude",
+                ".canvas-worktrees/claude-stable-id",
+                None,
+                "auto",
+                None,
+                None,
+            )
+            .unwrap();
+        store
+            .set_agent_session("claude-stable-id", &descriptor)
+            .unwrap();
+        store.agent_status("claude-stable-id", "exited").unwrap();
+        let agents = Arc::new(AgentManager::new());
+        agents.prepend_path_entry(&shim_dir);
+        agents.set_env("CANVAS_TEST_ARGS", args_path.to_string_lossy().as_ref());
+        let transcript_dir = root.join(".canvas/transcripts");
+        std::fs::create_dir_all(&transcript_dir).unwrap();
+        std::fs::write(
+            transcript_dir.join("claude-stable-id.bin"),
+            b"prior Claude transcript\n",
+        )
+        .unwrap();
+        agents.set_transcript_dir(&transcript_dir);
+        let orchestrator = Orchestrator::new(
+            store.clone(),
+            agents.clone(),
+            root.clone(),
+            tokio_task_spawner(),
+        );
+        let resumed_id = orchestrator
+            .resume_existing_agent("claude-stable-id")
+            .unwrap();
+        assert_eq!(resumed_id, "claude-stable-id");
+        assert_eq!(
+            store.agent_session(&resumed_id).unwrap(),
+            Some(descriptor.clone())
+        );
+        for _ in 0..100 {
+            if args_path.exists() && store.agents_snapshot().unwrap()[0].4 == "exited" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(store.agents_snapshot().unwrap()[0].4, "exited");
+        let id = descriptor.session_id.unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&args_path).unwrap().trim(),
+            format!("--resume {id}")
+        );
+        let stale_transcript =
+            String::from_utf8_lossy(&agents.scrollback(&resumed_id).unwrap()).to_string();
+        assert!(stale_transcript.contains("prior Claude transcript"));
+        assert!(stale_transcript.contains("session ID not found"));
+        let fresh_id = orchestrator
+            .fresh_agent_session("claude-stable-id")
+            .unwrap();
+        assert_eq!(fresh_id, resumed_id);
+        let fresh_session = store.agent_session(&fresh_id).unwrap().unwrap();
+        let fresh_provider_id = fresh_session.session_id.unwrap();
+        assert_ne!(fresh_provider_id, id);
+        for _ in 0..100 {
+            let args = std::fs::read_to_string(&args_path).unwrap_or_default();
+            if args.contains(&fresh_provider_id) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(
+            std::fs::read_to_string(&args_path).unwrap().trim(),
+            format!("--session-id {fresh_provider_id}")
+        );
+        assert_eq!(
+            agents.worktree(&fresh_id).unwrap(),
+            root.join(".canvas-worktrees/claude-stable-id")
+        );
+        assert!(
+            String::from_utf8_lossy(&agents.scrollback(&fresh_id).unwrap())
+                .contains("prior Claude transcript")
+        );
+        agents.kill(&fresh_id).unwrap();
     }
 }

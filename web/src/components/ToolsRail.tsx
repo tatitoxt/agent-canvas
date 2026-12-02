@@ -11,6 +11,7 @@ const PANEL_ITEMS = [
   { key: "inbox", icon: "inbox", label: "Inbox", hint: "tasks and agent requests" },
   { key: "sc", icon: "git", label: "Source Control", hint: "branches, changed files and push" },
   { key: "prs", icon: "github", label: "Pull requests", hint: "review and merge requests" },
+  { key: "files", icon: "files", label: "Files", hint: "browse and preview workspace files" },
   { key: "explorer", icon: "explorer", label: "Explorer", hint: "browse repository files and preview code" },
   { key: "vault", icon: "vault", label: "Obsidian", hint: "browse and edit your live vault" },
   { key: "tickets", icon: "ticket", label: "Dex Tickets", hint: "delegations and task outcomes" },
@@ -101,6 +102,7 @@ export function ToolsMenu({
   const spawnOrchestrator = useBoard((s) => s.spawnOrchestrator);
   const pauseAll = useBoard((s) => s.pauseAll);
   const resumeAll = useBoard((s) => s.resumeAll);
+  const processSuspendSupported = useBoard((s) => s.processSuspendSupported);
   const gatherLoose = useBoard((s) => s.gatherLoose);
   const summaries = useBoard((s) => s.panelSummaries);
   const togglePanelSummaries = useBoard((s) => s.togglePanelSummaries);
@@ -119,13 +121,16 @@ export function ToolsMenu({
 
   const dismiss = () => { if (!pinned) setOpen(false); };
 
-  const item = (icon: string, label: string, onClick: () => void, hint?: string, on?: boolean, keepSub = false) => (
+  const item = (icon: string, label: string, onClick: () => void, hint?: string, on?: boolean, keepSub = false, disabled = false) => (
     <button
       key={label}
-      style={{ ...rowBtn, color: on ? "var(--cv-accent)" : "var(--cv-ink)" }}
+      disabled={disabled}
+      aria-disabled={disabled || undefined}
+      style={{ ...rowBtn, color: on ? "var(--cv-accent)" : "var(--cv-ink)", opacity: disabled ? 0.5 : 1, cursor: disabled ? "not-allowed" : "pointer" }}
       title={hint}
       aria-pressed={on == null ? undefined : on}
       onClick={() => {
+        if (disabled) return;
         onClick();
         if (!keepSub) setSub(null);
       }}
@@ -224,8 +229,8 @@ export function ToolsMenu({
             </div>
           )}
           {item("web", "Open a page", () => { setLauncherOpen(true); dismiss(); }, "web nodes on canvas")}
-          {item("pause", "Pause all", () => { pauseAll(activeBoard); dismiss(); }, "SIGSTOP every agent")}
-          {item("play", "Resume all", () => { resumeAll(activeBoard); dismiss(); })}
+          {item("pause", "Pause all", () => { pauseAll(activeBoard); dismiss(); }, processSuspendSupported ? "Suspend all agent processes" : "Pause and resume are not supported on Windows yet", false, false, !processSuspendSupported)}
+          {item("play", "Resume all", () => { resumeAll(activeBoard); dismiss(); }, processSuspendSupported ? "Resume suspended agent processes" : "Pause and resume are not supported on Windows yet", false, false, !processSuspendSupported)}
           {item("gather", "Gather loose windows", () => { gatherLoose(); dismiss(); }, "into a group")}
           {item("eye", "Panel summaries", () => togglePanelSummaries(), summaries ? "on" : "off", summaries)}
           <div className="cv-section-label" style={sectionLabel}>Capture</div>

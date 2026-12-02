@@ -170,7 +170,7 @@ export function BoardTabs() {
         </button>
       )}
       <button
-        onClick={() => {
+        onClick={async () => {
           const st = useBoard.getState();
           if (!st.vaultDir) { st.notify("mount a vault first — File Explorer panel"); return; }
           const name = boards[activeBoard] ?? activeBoard;
@@ -182,8 +182,7 @@ export function BoardTabs() {
           );
           const md = `# Board snapshot — ${name}\n_${new Date().toLocaleString()}_\n\n## Agents\n${rows.join("\n") || "- none"}\n\n## Delegations\n${dels.join("\n") || "- none"}\n`;
           const path = `Canvas/Snapshot - ${name}.md`;
-          st.vaultWrite(path, md);
-          st.notify(`snapshot saved → ${path}`);
+          if (await st.vaultWrite(path, md)) st.notify(`snapshot saved → ${path}`);
         }}
         title="save this board's state as a note in the vault (Canvas/Snapshot - <board>.md)"
         style={{

@@ -4,6 +4,22 @@ import tailwindcss from "@tailwindcss/vite";
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
+  build: {
+    rollupOptions: {
+      output: {
+        // React's runtime changes far less often than the canvas. Keeping it
+        // in a stable shared chunk avoids invalidating the browser cache when
+        // app code changes and keeps the entry chunk below Vite's warning
+        // threshold without delaying any code required for the initial view.
+        manualChunks(id) {
+          const normalized = id.replaceAll("\\", "/");
+          if (/\/node_modules\/(?:react|react-dom|scheduler)\//.test(normalized)) {
+            return "react-runtime";
+          }
+        },
+      },
+    },
+  },
   server: {
     port: 5173,
     proxy: {
