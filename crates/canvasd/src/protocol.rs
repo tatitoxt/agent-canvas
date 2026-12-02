@@ -387,6 +387,12 @@ pub enum ClientMsg {
     ResumeAll {
         board_id: Option<String>,
     },
+    /// Re-launch an exited agent in its existing worktree with its saved
+    /// command — the durable-session path after a daemon/app restart. The
+    /// node keeps its id, layout, edges and transcript; only the PTY is new.
+    RespawnAgent {
+        agent_id: String,
+    },
     /// Suspend or continue one live agent. Availability follows the
     /// authorization policy of the enclosing control transport.
     PauseAgent {
@@ -1014,6 +1020,10 @@ pub struct SnapshotAgent {
     pub files: u32,
     pub paths: Vec<String>,
     pub branch: String,
+    /// Exited agent whose worktree and command survived — it can be
+    /// relaunched in place via `respawn_agent`. The UI shows the
+    /// one-click resume affordance only when this is true.
+    pub resumable: bool,
     #[serde(default)]
     pub session: Option<crate::cli_session::SessionDescriptor>,
 }

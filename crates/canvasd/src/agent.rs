@@ -146,6 +146,10 @@ pub struct Agent {
     /// the reader thread via Arc so output updates land on the live agent.
     pub last_output_at: Arc<Mutex<std::time::Instant>>,
     pub tail: Arc<Mutex<Vec<u8>>>,
+    /// True for a respawned PTY: its transcript file holds the whole
+    /// session (old output plus everything appended since), so scrollback
+    /// reads the file instead of the live tail.
+    pub replay_disk: bool,
     /// Whether this process was successfully suspended by the operator.
     suspended: std::sync::atomic::AtomicBool,
 }
@@ -699,6 +703,7 @@ impl AgentManager {
         pty_env: &[(String, String)],
     ) -> Result<AgentId> {
         let rel = sanitize_relpath(cwd)?;
+        let mut replay_disk = false;
         {
             let mut agents = self.agents.lock().unwrap();
             if let Some(previous) = agents.get(id) {
@@ -709,12 +714,49 @@ impl AgentManager {
                 // status card. Replace that stale handle only after confirming
                 // the child is gone; the durable transcript remains on disk.
                 agents.remove(id);
+                // The transcript file holds the earlier session plus whatever
+                // the new PTY prints — scrollback replays from disk.
+                replay_disk = true;
             }
         }
         let id = id.to_string();
         let worktree = ensure_worktree(repo_root, &id, name)?;
-        let spawn_dir = worktree.join(&rel);
+        let mut spawn_dir = worktree.join(&rel);
+        // A renamed/deleted launch subdirectory must not silently land the
+        // PTY in $HOME (portable-pty's fallback) — relaunch at the root.
+        if !spawn_dir.is_dir() {
+            spawn_dir = worktree.clone();
+        }
+        self.launch(
+            id,
+            name,
+            command,
+            &spawn_dir,
+            worktree,
+            permission,
+            out_tx,
+            exit_tx,
+            pty_env,
+            replay_disk,
+        )
+    }
 
+    /// Shared PTY launch: env-allowlisted shell command, dedicated
+    /// reader/writer threads, agent registered in the live map.
+    #[allow(clippy::too_many_arguments)]
+    fn launch(
+        &self,
+        id: String,
+        name: &str,
+        command: &str,
+        spawn_dir: &Path,
+        worktree: PathBuf,
+        permission: &str,
+        out_tx: mpsc::UnboundedSender<(AgentId, Vec<u8>)>,
+        exit_tx: mpsc::UnboundedSender<AgentId>,
+        pty_env: &[(String, String)],
+        replay_disk: bool,
+    ) -> Result<AgentId> {
         let pty_system = native_pty_system();
         let pair = pty_system.openpty(PtySize {
             rows: 24,
@@ -725,7 +767,7 @@ impl AgentManager {
 
         // Allowlisted env: the PTY does not inherit arbitrary session env.
         let mut cmd = shell_command(command);
-        cmd.cwd(&spawn_dir);
+        cmd.cwd(spawn_dir);
         cmd.env("TERM", "xterm-256color");
         cmd.env("CANVAS_AGENT_ID", &id);
         // The PTY's HOME comes from the portable resolver: $HOME verbatim
@@ -865,6 +907,7 @@ impl AgentManager {
             process_group_leader,
             last_output_at,
             tail,
+            replay_disk,
             suspended: std::sync::atomic::AtomicBool::new(false),
         };
         self.agents.lock().unwrap().insert(agent_id.clone(), agent);
@@ -993,7 +1036,14 @@ impl AgentManager {
             return None;
         }
         if let Some(a) = self.agents.lock().unwrap().get(id) {
-            return Some(a.tail.lock().unwrap().clone());
+            if !a.replay_disk {
+                let tail = a.tail.lock().unwrap().clone();
+                if !tail.is_empty() {
+                    return Some(tail);
+                }
+            }
+            // A respawned agent replays from its transcript file — it holds
+            // the earlier session plus everything the new PTY printed since.
         }
         let path = self
             .transcript_dir
@@ -1432,6 +1482,67 @@ mod tests {
         assert!(sanitize_relpath("/tmp").is_err());
         assert!(sanitize_relpath("a/../b").is_err());
         assert!(sanitize_relpath("src/lib").is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn respawn_reuses_id_and_replays_transcript() {
+        let dir = git_temp_root();
+        let transcripts = dir.join("transcripts");
+        std::fs::create_dir_all(&transcripts).unwrap();
+        // An existing worktree dir is reused as-is — no `git worktree add`.
+        let id = "agent-respawn01";
+        let worktree = dir.join(".canvas-worktrees").join(id);
+        std::fs::create_dir_all(&worktree).unwrap();
+        std::fs::write(
+            transcripts.join(format!("{id}.bin")),
+            b"old session output\r\n",
+        )
+        .unwrap();
+
+        let manager = AgentManager::new();
+        manager.set_transcript_dir(transcripts.clone());
+        let (out_tx, _out_rx) = mpsc::unbounded_channel();
+        let (exit_tx, _exit_rx) = mpsc::unbounded_channel();
+        manager
+            .spawn_with_id(
+                id,
+                "respawned",
+                "sleep 30",
+                ".",
+                &dir,
+                "supervised",
+                out_tx,
+                exit_tx,
+                &[],
+            )
+            .unwrap();
+        // Same id is live again, in the same worktree.
+        assert!(manager.statuses().iter().any(|(a, _)| a == id));
+        assert_eq!(manager.worktree(id).as_deref(), Some(worktree.as_path()));
+        // The new tail is empty, so scrollback falls back to the saved
+        // transcript — reconnects still get the earlier session.
+        assert!(manager
+            .scrollback(id)
+            .map(|b| b.starts_with(b"old session output"))
+            .unwrap_or(false));
+        // A live id cannot be respawned a second time.
+        let (out_tx, _out_rx) = mpsc::unbounded_channel();
+        let (exit_tx, _exit_rx) = mpsc::unbounded_channel();
+        assert!(manager
+            .spawn_with_id(
+                id,
+                "again",
+                "echo nope",
+                ".",
+                &dir,
+                "supervised",
+                out_tx,
+                exit_tx,
+                &[]
+            )
+            .is_err());
+        manager.kill(id).unwrap();
     }
 
     fn git_temp_root() -> PathBuf {

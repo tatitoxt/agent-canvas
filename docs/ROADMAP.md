@@ -84,8 +84,12 @@ files that implement it; "next" items are staged, not committed.
 
 **Stage 2 — durable sessions**
 - Today: DB + transcripts survive restarts; live PTYs do not
-  (`mark_all_exited` on boot — `main.rs`). Next: reattach live agents
-  across daemon restarts (persist spawn args + PTY hand-off).
+  (`mark_all_exited` on boot — `main.rs`). Exited agents restore
+  `resumable` when their worktree is intact and get one-click
+  `respawn_agent` — same id, worktree, command and scrollback (true
+  PTY reattach is impossible once the owning process died). Next:
+  keep agent shells alive under a detached supervisor so a daemon
+  restart can re-attach rather than respawn.
 
 **Stage 3 — machines & bridges**
 - The Topbar machine menu already stubs `Cloud box` and `Phone`

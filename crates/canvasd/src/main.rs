@@ -52,6 +52,10 @@ struct AppState {
     pending_fallbacks: Arc<std::sync::Mutex<std::collections::HashMap<String, FallbackState>>>,
     /// agent_id → held PTY input bytes a supervised agent needs approval for.
     pending_inputs: Arc<std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>>,
+    /// `loop_id:agent_id` → the match pattern was present on the previous
+    /// tick — edge detection so a sticky pattern fires once per presence,
+    /// and respawn can reset it for a revived agent.
+    match_seen: Arc<std::sync::Mutex<std::collections::HashMap<String, bool>>>,
     /// Published artifacts: share id → (title, mime, bytes). Served at
     /// /share/{id} without auth — the 128-bit id is the capability.
     shares: ShareMap,
@@ -541,64 +545,6 @@ fn vault_list_entries(root: &PathBuf) -> Vec<String> {
     entries
 }
 
-fn vault_delete_file(state: &AppState, dir: &str, path: &str) -> Result<Vec<String>, String> {
-    let file = vault_sandbox_resolve(state, dir, path)?;
-    let root = vault_sandbox_dir(state, dir)?;
-    if !path.ends_with(".md") || !file.is_file() {
-        return Err(format!("vault delete refused: {path}"));
-    }
-    let trash = root.join(".trash");
-    if std::fs::symlink_metadata(&trash)
-        .map(|m| m.file_type().is_symlink())
-        .unwrap_or(false)
-    {
-        return Err("vault delete refused: .trash is a symlink".into());
-    }
-    let base = file.file_name().ok_or("vault file has no name")?;
-    let mut dest = trash.join(base);
-    if dest.exists() {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(|e| e.to_string())?
-            .as_secs();
-        let stem = file.file_stem().unwrap_or_default().to_string_lossy();
-        dest = trash.join(format!("{stem}.{stamp}.md"));
-    }
-    std::fs::create_dir_all(&trash).map_err(|e| format!("vault delete failed: {e}"))?;
-    std::fs::rename(&file, &dest).map_err(|e| format!("vault delete failed: {e}"))?;
-    let mut entries = vault_list_entries(&root);
-    entries.truncate(2000);
-    Ok(entries)
-}
-
-fn vault_rename_file(
-    state: &AppState,
-    dir: &str,
-    path: &str,
-    new_path: &str,
-) -> Result<(Option<String>, Vec<String>), String> {
-    let from = vault_sandbox_resolve(state, dir, path)?;
-    let to = vault_sandbox_resolve(state, dir, new_path)?;
-    if !path.ends_with(".md") || !new_path.ends_with(".md") || !from.is_file() {
-        return Err(format!("vault rename refused: {path}"));
-    }
-    if to.exists() {
-        return Err(format!("vault rename refused: {new_path} already exists"));
-    }
-    let root = vault_sandbox_dir(state, dir)?;
-    if let Some(parent) = to.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("vault rename failed: {e}"))?;
-    }
-    std::fs::rename(&from, &to).map_err(|e| format!("vault rename failed: {e}"))?;
-    // A readback failure cannot turn a completed filesystem rename into a
-    // failed mutation. The client keeps its already-open text and updates
-    // only the path when the correlated success arrives.
-    let text = std::fs::read_to_string(&to).ok();
-    let mut entries = vault_list_entries(&root);
-    entries.truncate(2000);
-    Ok((text, entries))
-}
-
 /// Recursively list ALL files under a repo root for the explorer panel.
 /// Same discipline as the vault walker: no dotfiles, no heavy build
 /// dirs, never follow symlinks, capped.
@@ -1023,6 +969,7 @@ fn spawn_agent_inner(
             }));
         }
     });
+
     let repo_root = match workspace_id.and_then(|w| state.store.workspace_repo(w).ok().flatten()) {
         Some(repo) => PathBuf::from(repo),
         None => state.repo_root.clone(),
@@ -1184,6 +1131,84 @@ fn spawn_agent_inner(
         }
     }
     Ok((id, board, ready_tx))
+}
+
+/// Re-launch an exited agent in place: same id, same worktree, same
+/// command — the durable-session answer to a daemon restart, and the
+/// generic counterpart to provider-aware resume: it restarts ANY
+/// command, not just the CLIs `cli_session` knows. True PTY reattach
+/// is impossible once the owning process died (the master fd is
+/// gone); respawn is the honest version of "the session came back".
+fn respawn_agent(state: &Arc<AppState>, agent_id: &str) -> Result<()> {
+    let (id, name, command, _wt, status, workspace_id, permission, board_id, account_id) = state
+        .store
+        .agent_record(agent_id)?
+        .ok_or_else(|| anyhow::anyhow!("no such agent"))?;
+    if status != "exited" {
+        anyhow::bail!("agent is still running");
+    }
+    let worktree = state
+        .store
+        .agent_worktree_abs(&id, &state.repo_root)?
+        .ok_or_else(|| anyhow::anyhow!("agent has no recorded worktree"))?;
+    if !worktree.is_dir() {
+        anyhow::bail!("worktree is gone — spawn a new agent instead");
+    }
+    // Launch in the subdirectory the original spawn used — the row
+    // stores it as `cwd` (v16), the same field resume paths honor.
+    let spawn_rel = state
+        .store
+        .agent_cwd(&id)
+        .unwrap_or_else(|_| ".".to_string());
+    let (id, board, ready) = spawn_agent_inner(
+        state,
+        Some(&id),
+        &name,
+        &command,
+        &spawn_rel,
+        workspace_id.as_deref(),
+        &permission,
+        board_id.as_deref(),
+        account_id.as_deref(),
+        None,
+        Some(vec![command.clone()]),
+        None,
+    )?;
+    // A reused id keeps stale match-edge state: clear every `*:{id}` flag
+    // so a trigger printed by the new process can fire again.
+    {
+        let mut seen = state.match_seen.lock().unwrap();
+        let suffix = format!(":{id}");
+        seen.retain(|k, _| !k.ends_with(&suffix));
+    }
+    // Registration is complete — release the exit watcher.
+    let _ = ready.send(());
+    let _ = state.events.send(Event::Control(ServerMsg::Spawned {
+        agent_id: id.clone(),
+        name,
+        command,
+        permission,
+        workspace_id,
+        board_id: board.or(board_id),
+        fallback_from: None,
+        worktree: Some(worktree.to_string_lossy().to_string()),
+        session: state.store.agent_session(&id).ok().flatten(),
+    }));
+    // Attached terminals render the earlier session's scrollback — the
+    // transcript file still holds it (respawned agents replay from disk)
+    // and pushing it through PtyOutput keeps it out of the live tail,
+    // where loop tickers would re-match stale output.
+    if let Some(bytes) = state.agents.scrollback(&id) {
+        if !bytes.is_empty() {
+            let _ = state.events.send(Event::PtyOutput(id.clone(), bytes));
+        }
+    }
+    let _ = state.events.send(Event::Control(ServerMsg::Status {
+        agent_id: id,
+        status: AgentStatus::Idle,
+        source: crate::protocol::StatusSource::Process,
+    }));
+    Ok(())
 }
 
 fn shell_startup_failure(output: &[u8]) -> Option<String> {
@@ -2431,6 +2456,13 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                 }),
             }
         }
+        ClientMsg::RespawnAgent { agent_id } => match respawn_agent(state, &agent_id) {
+            Ok(()) => {}
+            Err(e) => send_control(ServerMsg::Error {
+                agent_id: Some(agent_id),
+                message: e.to_string(),
+            }),
+        },
         ClientMsg::Transcript { agent_id } => {
             // Dead agents keep no live PTY — replay their on-disk
             // transcript through the normal output channel.
@@ -4005,6 +4037,7 @@ async fn main() -> Result<()> {
             std::collections::HashMap::new(),
         )),
         pending_inputs: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+        match_seen: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         shares: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         allowed_roots: std::sync::Arc::new(std::sync::Mutex::new(allowed_roots)),
     });
@@ -4078,11 +4111,9 @@ async fn main() -> Result<()> {
         tokio::spawn(async move {
             let mut last: std::collections::HashMap<String, &'static str> =
                 std::collections::HashMap::new();
-            // Edge detection for 'match' loops: loop_id:agent_id → the
-            // pattern was present in the tail on the previous pass, so a
-            // sticky pattern fires once, not every tick.
-            let mut match_seen: std::collections::HashMap<String, bool> =
-                std::collections::HashMap::new();
+            // Edge detection for 'match' loops lives in AppState so a
+            // respawned agent's stale `seen` flags can be cleared — the
+            // revived PTY must be able to re-fire its own triggers.
             // Do not repeat an idle prompt merely because no PTY output
             // arrived; reset this latch only after the agent works again.
             let mut idle_loop_fired: std::collections::HashMap<String, (String, String, String)> =
@@ -4225,10 +4256,11 @@ async fn main() -> Result<()> {
                                             .tail_text(&id)
                                             .map(|t| t.contains(pat))
                                             .unwrap_or(false);
-                                        if hit && !match_seen.get(&key).copied().unwrap_or(false) {
+                                        let mut seen = sched_state.match_seen.lock().unwrap();
+                                        if hit && !seen.get(&key).copied().unwrap_or(false) {
                                             fire_loop(&sched_state, row, false);
                                         }
-                                        match_seen.insert(key, hit);
+                                        seen.insert(key, hit);
                                     }
                                 }
                             }
@@ -4464,6 +4496,7 @@ mod vault_write_asset_sandbox_tests {
             pending_results: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             pending_fallbacks: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             pending_inputs: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            match_seen: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             shares: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             allowed_roots: Arc::new(std::sync::Mutex::new(vec![
                 std::fs::canonicalize(repo).unwrap()

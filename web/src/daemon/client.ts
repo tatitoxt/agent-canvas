@@ -27,6 +27,8 @@ export type SnapshotAgent = {
   files?: number;
   paths?: string[];
   branch?: string;
+  /** Exited + worktree intact — the board offers one-click respawn. */
+  resumable?: boolean;
   session?: SessionDescriptor | null;
 };
 
@@ -858,6 +860,12 @@ export class CanvasClient {
 
   delegate(from: string, name: string, command: string, task: string, cwd = ".", workspaceId?: string, permission?: string, accountId?: string, boardId?: string, initialInput?: string, requestId?: string): boolean {
     return this.send({ cmd: "delegate", from, name, command, task, cwd, workspace_id: workspaceId ?? null, permission: permission ?? null, account_id: accountId ?? null, board_id: boardId ?? null, initial_input: initialInput ?? null, request_id: requestId ?? null });
+  }
+
+  /** Re-launch an exited agent in its saved worktree — same id,
+   * transcript and uncommitted work (durable-session resume). */
+  respawnAgent(agentId: string) {
+    this.send({ cmd: "respawn_agent", agent_id: agentId });
   }
 
   /** Ask the daemon to replay an (exited) agent's saved transcript

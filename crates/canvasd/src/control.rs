@@ -395,6 +395,20 @@ pub fn snapshot_message(
                         (paths.len() as u32, paths, worktree_branch(&w))
                     })
                     .unwrap_or_default();
+                // A dead agent is resumable when everything its respawn
+                // needs survived: a recorded worktree that still exists on
+                // disk and the command it ran. An entry can outlive its
+                // shell — it reports "exited" once the process is gone, so
+                // only a still-running derived status blocks the resume.
+                let running = live.get(&id).map(|s| *s != "exited").unwrap_or(false);
+                let resumable = !running
+                    && status == "exited"
+                    && store
+                        .agent_worktree_abs(&id, repo_root)
+                        .ok()
+                        .flatten()
+                        .map(|w| w.is_dir())
+                        .unwrap_or(false);
                 protocol::SnapshotAgent {
                     paused: live.get(&id).copied() == Some("paused"),
                     status_source: live
@@ -419,6 +433,7 @@ pub fn snapshot_message(
                     files,
                     paths,
                     branch,
+                    resumable,
                     session: store.agent_session(&id).ok().flatten(),
                 }
             },
@@ -1357,6 +1372,17 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
                 report(orchestrator, result, None);
             }
         }
+        // Respawning is an operator gesture: a token-bearing agent could
+        // otherwise relaunch a more-privileged exited session and inherit
+        // work it was never cleared to touch.
+        ClientMsg::RespawnAgent { agent_id } => {
+            if matches!(identity, ControlIdentity::Agent(_)) {
+                unsupported(orchestrator, "respawn_agent")
+            } else {
+                let id = agent_id.clone();
+                report(orchestrator, orchestrator.respawn(&agent_id), Some(id))
+            }
+        }
         ClientMsg::MemoryCardsRead { scope_id } => {
             if matches!(identity, ControlIdentity::Agent(_)) {
                 orchestrator.emit_error(None, "memory_cards_read requires operator identity");
@@ -1446,7 +1472,9 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
                     .agents
                     .suspend_many(&live_targets(orchestrator, &board));
                 match result {
-                    Ok(n) => orchestrator.emit_control(ServerMsg::AgentProcessesPaused { count: n }),
+                    Ok(n) => {
+                        orchestrator.emit_control(ServerMsg::AgentProcessesPaused { count: n })
+                    }
                     Err(error) => orchestrator.emit_error(None, error),
                 }
             }
@@ -1460,7 +1488,9 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
                     .agents
                     .resume_many(&live_targets(orchestrator, &board));
                 match result {
-                    Ok(n) => orchestrator.emit_control(ServerMsg::AgentProcessesResumed { count: n }),
+                    Ok(n) => {
+                        orchestrator.emit_control(ServerMsg::AgentProcessesResumed { count: n })
+                    }
                     Err(error) => orchestrator.emit_error(None, error),
                 }
             }
