@@ -560,7 +560,7 @@ test("terminal drawer toolbar controls split, restore, files, clipboard, and dic
   await expect(drawer.locator("button[title='dictate into this terminal']")).toBeVisible();
 });
 
-test("terminal drawer toolbar controls split, restore, files, clipboard, and dictation", async ({ page, context }) => {
+=> {
   await page.addInitScript(() => {
     class FakeRecognition {
       continuous = false;
@@ -1030,7 +1030,7 @@ test("two canvas clients keep one live PTY attached while either client resizes"
   await expect(secondPage.locator(".terminal-drawer .xterm-rows").first()).toContainText(marker, { timeout: 8_000 });
 });
 
-test("two canvas clients keep one live PTY attached while either client resizes", async ({ page }) => {
+=> {
   await boot(page);
 
   // A second page connects to the same real daemon and board, like opening
@@ -1325,7 +1325,6 @@ test("reconnecting rebuilds a live terminal from scrollback without duplicate hi
   await expect(page.locator("[data-testid='daemon-status']")).toHaveAttribute("aria-label", "Canvas daemon connected", { timeout: 12_000 });
   await expect.poll(markerCount).toBe(beforeReconnect);
 });
-
 
 test("Inbox can release a held command into the live terminal", async ({ page }) => {
   test.setTimeout(30_000);

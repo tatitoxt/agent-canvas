@@ -515,7 +515,7 @@ test("Extras opens Code Editor in the repo explorer and leaves unavailable integ
   await expect(page.locator(".cv-menu")).toHaveCount(0);
 });
 
-test("Extras opens Code Editor in the repo explorer and leaves unavailable integrations visible", async ({ page }) => {
+=> {
   await boot(page);
   await page.locator("button[title^='Extras —']").click();
   const menu = page.locator(".cv-menu").filter({ hasText: "Extras" }).first();
@@ -1613,7 +1613,7 @@ test("Artifacts PDF menu exports each board document template and custom prompt"
   await expect(panel.getByRole("button", { name: "+ new" })).toBeVisible();
 });
 
-test("Artifacts actions save to Obsidian, publish, download PDFs, and delete", async ({ page }) => {
+=> {
   const { vault } = await boot(page);
   await page.locator("button[title^='Tools —']").click();
   const tools = page.getByRole("dialog", { name: "Tools panel" });
@@ -1652,7 +1652,7 @@ test("Artifacts actions save to Obsidian, publish, download PDFs, and delete", a
   await expect(heading).toBeHidden();
 });
 
-test("Artifacts PDF menu exports each board document template and custom prompt", async ({ page }) => {
+=> {
   await boot(page);
 
   await page.locator("button[title^='Tools —']").click();
