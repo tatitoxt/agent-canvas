@@ -229,8 +229,8 @@ export function ToolsMenu({
             </div>
           )}
           {item("web", "Open a page", () => { setLauncherOpen(true); dismiss(); }, "web nodes on canvas")}
-          {item("pause", "Pause all", () => { pauseAll(activeBoard); dismiss(); }, processSuspendSupported ? "Suspend all agent processes" : "Pause and resume are not supported on Windows yet", false, false, !processSuspendSupported)}
-          {item("play", "Resume all", () => { resumeAll(activeBoard); dismiss(); }, processSuspendSupported ? "Resume suspended agent processes" : "Pause and resume are not supported on Windows yet", false, false, !processSuspendSupported)}
+          {item("pause", "Pause all", () => { pauseAll(activeBoard); dismiss(); }, processSuspendSupported ? "Suspend all agent processes" : "Pause and resume are not supported on Windows", false, false, !processSuspendSupported)}
+          {item("play", "Resume all", () => { resumeAll(activeBoard); dismiss(); }, processSuspendSupported ? "Resume suspended agent processes" : "Pause and resume are not supported on Windows", false, false, !processSuspendSupported)}
           {item("gather", "Gather loose windows", () => { gatherLoose(); dismiss(); }, "into a group")}
           {item("eye", "Panel summaries", () => togglePanelSummaries(), summaries ? "on" : "off", summaries)}
           <div className="cv-section-label" style={sectionLabel}>Capture</div>

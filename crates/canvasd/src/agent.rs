@@ -1122,7 +1122,7 @@ impl AgentManager {
 }
 
 fn pause_resume_support_error(windows: bool, has_agent_targets: bool) -> Option<&'static str> {
-    (windows && has_agent_targets).then_some("Pause and resume are not supported on Windows yet")
+    (windows && has_agent_targets).then_some("Pause and resume are not supported on Windows")
 }
 
 /// Last non-empty PTY line with ANSI sequences stripped — the one-line
@@ -1365,7 +1365,7 @@ mod tests {
     fn pause_resume_reports_platform_limit_only_for_live_windows_agents() {
         assert_eq!(
             pause_resume_support_error(true, true),
-            Some("Pause and resume are not supported on Windows yet")
+            Some("Pause and resume are not supported on Windows")
         );
         assert_eq!(pause_resume_support_error(true, false), None);
         assert_eq!(pause_resume_support_error(false, true), None);
