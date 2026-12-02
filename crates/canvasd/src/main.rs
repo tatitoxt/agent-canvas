@@ -36,8 +36,12 @@ use tracing::{info, warn};
 
 type AgentId = String;
 
-/// Published artifacts: share id → (title, mime, bytes).
-type ShareMap = Arc<std::sync::Mutex<std::collections::HashMap<String, (String, String, Vec<u8>)>>>;
+/// Published artifacts: share id → (title, mime, bytes, access key).
+/// The access key is a per-share credential minted at publish time — it
+/// opens only that artifact, unlike a daemon token, so share links can
+/// be handed out on exposed daemons without leaking board access.
+type ShareMap =
+    Arc<std::sync::Mutex<std::collections::HashMap<String, (String, String, Vec<u8>, String)>>>;
 
 #[derive(Clone)]
 struct AppState {
@@ -488,7 +492,6 @@ struct ShareIn {
 /// capped at 8 MB.
 async fn share_create(
     State(state): State<Arc<AppState>>,
-    headers: axum::http::HeaderMap,
     Json(input): Json<ShareIn>,
 ) -> axum::response::Response {
     let body = match canvasd::share::decode_body(&input.b64) {
@@ -503,25 +506,21 @@ async fn share_create(
     let id = canvasd::share::new_share_id();
     let title = canvasd::share::normalize_title(&input.title);
     let mime = canvasd::share::normalize_mime(&input.mime);
+    let access_key = generate_token();
     let mut shares = state.shares.lock().unwrap();
     let stored_bytes = shares
         .values()
-        .map(|(_, _, bytes)| bytes.len())
+        .map(|(_, _, bytes, _)| bytes.len())
         .fold(0usize, usize::saturating_add);
     if !canvasd::share::can_store_share(shares.len(), stored_bytes, body.len()) {
         return (StatusCode::TOO_MANY_REQUESTS, "share storage limit reached").into_response();
     }
-    shares.insert(id.clone(), (title, mime, body));
-    // Exposed daemons token-gate share fetches, so the returned link
-    // carries the caller's own credential — the URL the UI copies must
-    // actually open. Loopback links stay bare.
+    shares.insert(id.clone(), (title, mime, body, access_key.clone()));
+    // Exposed daemons gate share fetches, so the returned link carries a
+    // per-share access key — the URL the UI copies must actually open,
+    // without handing recipients a daemon token. Loopback links stay bare.
     let url = if state.exposed {
-        let presented = headers
-            .get(header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.strip_prefix("Bearer "))
-            .unwrap_or_default();
-        format!("/share/{id}?token={presented}")
+        format!("/share/{id}?key={access_key}")
     } else {
         format!("/share/{id}")
     };
@@ -538,41 +537,52 @@ async fn export_state(State(state): State<Arc<AppState>>) -> impl IntoResponse {
 #[derive(Debug, Deserialize)]
 struct ShareGetQuery {
     token: Option<String>,
+    key: Option<String>,
 }
 
 /// GET /share/{id} — on loopback the unguessable 16-hex id is the
 /// capability (token-free, by design). When the daemon is exposed
-/// (non-loopback bind) a valid token — `?token=` or `Authorization:
-/// Bearer`, any scope — is required so a LAN/WAN listener cannot leak
-/// shared content. Streams the stored bytes with their mime type.
+/// (non-loopback bind) the fetch needs a credential: `?key=` (the
+/// per-share access key embedded in the link share_create returns),
+/// `?token=`, or `Authorization: Bearer` with any valid scope — so a
+/// LAN/WAN listener cannot leak shared content, and recipients of a
+/// link get the artifact, not board access. Streams the stored bytes
+/// with their mime type.
 async fn share_get(
     State(state): State<Arc<AppState>>,
     axum::extract::Path(id): axum::extract::Path<String>,
     headers: axum::http::HeaderMap,
     Query(q): Query<ShareGetQuery>,
 ) -> axum::response::Response {
+    let doc = state.shares.lock().unwrap().get(&id).cloned();
     if state.exposed {
-        let presented = headers
-            .get(header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.strip_prefix("Bearer "))
-            .map(str::to_string)
-            .or(q.token);
-        let authorized = presented
-            .as_deref()
-            .and_then(|t| resolve_scope(&state, t))
-            .is_some();
+        // A share-scoped key opens only its own artifact; a daemon token
+        // (any scope) opens them all — the operator browsing a link.
+        let authorized = match &doc {
+            Some((_, _, _, key)) if q.key.as_deref() == Some(key.as_str()) => true,
+            _ => {
+                let presented = headers
+                    .get(header::AUTHORIZATION)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| v.strip_prefix("Bearer "))
+                    .map(str::to_string)
+                    .or(q.token);
+                presented
+                    .as_deref()
+                    .and_then(|t| resolve_scope(&state, t))
+                    .is_some()
+            }
+        };
         if !authorized {
             return (
                 StatusCode::UNAUTHORIZED,
-                "share links require a token while the daemon is exposed",
+                "share links require a credential while the daemon is exposed",
             )
                 .into_response();
         }
     }
-    let doc = state.shares.lock().unwrap().get(&id).cloned();
     match doc {
-        Some((title, mime, body)) => {
+        Some((title, mime, body, _)) => {
             // Active content (html, svg, …) must never execute in the
             // daemon's origin — serve_as degrades it to an attachment.
             let (ctype, disp) = canvasd::share::serve_as(&title, &mime);
@@ -5308,13 +5318,19 @@ mod exposure_tests {
         })
     }
 
-    fn seed_share(state: &AppState) -> String {
+    fn seed_share(state: &AppState) -> (String, String) {
         let id = canvasd::share::new_share_id();
+        let key = "share-key".to_string();
         state.shares.lock().unwrap().insert(
             id.clone(),
-            ("report".into(), "application/pdf".into(), b"bytes".to_vec()),
+            (
+                "report".into(),
+                "application/pdf".into(),
+                b"bytes".to_vec(),
+                key.clone(),
+            ),
         );
-        id
+        (id, key)
     }
 
     async fn call_share(
@@ -5322,12 +5338,13 @@ mod exposure_tests {
         id: &str,
         headers: axum::http::HeaderMap,
         token: Option<String>,
+        key: Option<String>,
     ) -> axum::response::Response {
         share_get(
             State(state.clone()),
             axum::extract::Path(id.to_string()),
             headers,
-            Query(ShareGetQuery { token }),
+            Query(ShareGetQuery { token, key }),
         )
         .await
     }
@@ -5336,8 +5353,8 @@ mod exposure_tests {
     async fn loopback_serves_shares_without_a_token() {
         let tmp = tempfile::tempdir().unwrap();
         let state = state_for_repo(tmp.path(), false);
-        let id = seed_share(&state);
-        let res = call_share(&state, &id, Default::default(), None).await;
+        let (id, _key) = seed_share(&state);
+        let res = call_share(&state, &id, Default::default(), None, None).await;
         assert_eq!(res.status(), StatusCode::OK);
     }
 
@@ -5345,33 +5362,55 @@ mod exposure_tests {
     async fn exposed_daemon_requires_a_token_for_shares() {
         let tmp = tempfile::tempdir().unwrap();
         let state = state_for_repo(tmp.path(), true);
-        let id = seed_share(&state);
+        let (id, _key) = seed_share(&state);
 
         // No credential at all.
-        let res = call_share(&state, &id, Default::default(), None).await;
+        let res = call_share(&state, &id, Default::default(), None, None).await;
         assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
         // A bogus credential.
-        let res = call_share(&state, &id, Default::default(), Some("bogus".into())).await;
+        let res = call_share(&state, &id, Default::default(), Some("bogus".into()), None).await;
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+        // A key minted for a different share does not open this one.
+        let res = call_share(
+            &state,
+            &id,
+            Default::default(),
+            None,
+            Some("wrong-key".into()),
+        )
+        .await;
         assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
         // Unknown ids stay 404-shaped only after auth passes — the gate
         // runs first so an exposed daemon does not oracle share ids.
-        let res = call_share(&state, "deadbeefdeadbeef", Default::default(), None).await;
+        let res = call_share(&state, "deadbeefdeadbeef", Default::default(), None, None).await;
         assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn exposed_share_key_opens_only_its_own_artifact() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = state_for_repo(tmp.path(), true);
+        let (id, key) = seed_share(&state);
+
+        // The per-share key opens the artifact with no daemon token —
+        // this is the credential the publish link carries.
+        let res = call_share(&state, &id, Default::default(), None, Some(key)).await;
+        assert_eq!(res.status(), StatusCode::OK);
     }
 
     #[tokio::test]
     async fn exposed_daemon_serves_shares_to_any_valid_scope() {
         let tmp = tempfile::tempdir().unwrap();
         let state = state_for_repo(tmp.path(), true);
-        let id = seed_share(&state);
+        let (id, _key) = seed_share(&state);
 
         // Query token (operator launch token — how the UI opens links).
-        let res = call_share(&state, &id, Default::default(), Some("test".into())).await;
+        let res = call_share(&state, &id, Default::default(), Some("test".into()), None).await;
         assert_eq!(res.status(), StatusCode::OK);
 
         // Observer scope is enough: shares are read-only content.
         state.store.token_insert("obs", "observer", None).unwrap();
-        let res = call_share(&state, &id, Default::default(), Some("obs".into())).await;
+        let res = call_share(&state, &id, Default::default(), Some("obs".into()), None).await;
         assert_eq!(res.status(), StatusCode::OK);
 
         // Bearer header works for non-browser callers.
@@ -5380,12 +5419,12 @@ mod exposure_tests {
             header::AUTHORIZATION,
             HeaderValue::from_static("Bearer test"),
         );
-        let res = call_share(&state, &id, headers, None).await;
+        let res = call_share(&state, &id, headers, None, None).await;
         assert_eq!(res.status(), StatusCode::OK);
 
         // Revoked tokens stop working.
         state.store.token_revoked("obs").unwrap();
-        let res = call_share(&state, &id, Default::default(), Some("obs".into())).await;
+        let res = call_share(&state, &id, Default::default(), Some("obs".into()), None).await;
         assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
     }
 

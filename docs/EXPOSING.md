@@ -11,9 +11,9 @@ private socket.
 
 | Behavior | Loopback (default) | Exposed (`CANVASD_HOST` non-loopback) |
 |---|---|---|
-| `GET /share/{id}` | Token-free: the unguessable 16-hex id is the capability | `401` unless a valid token is presented (`?token=` or `Authorization: Bearer`, any scope) |
+| `GET /share/{id}` | Token-free: the unguessable 16-hex id is the capability | `401` unless a credential is presented: `?key=` (the per-share access key embedded in the publish link), `?token=`, or `Authorization: Bearer` (any scope) |
 | CORS | Permissive (vite dev, LAN hostnames) | Deny-by-default; only origins in `CANVASD_CORS_ORIGINS` are allowed |
-| `/ws` clients | Rate-limited per message/byte | Same, plus a cap on concurrent sockets (`CANVASD_MAX_WS_CLIENTS`, default 32) |
+| `/ws` clients | Rate-limited per message/byte | Same, plus a cap on concurrent non-operator sockets (`CANVASD_MAX_WS_CLIENTS`, default 32) and a dead-peer ping watchdog |
 
 Exposed mode logs a startup warning so a stray `CANVASD_HOST` does not go
 unnoticed.
@@ -79,10 +79,10 @@ for the socket.
 
 1. `CANVASD_HOST=127.0.0.1`, Caddy/nginx terminates TLS in front.
 2. Distribute scoped tokens, never the launch token.
-3. Share links for outside viewers: keep the daemon loopback-only for
-   token-free links, or expose mode + `?token=` links — there is no
-   per-share credential; decide per deployment whether link secrecy is
-   enough.
+3. Share links for outside viewers: in exposed mode the publish link
+   carries a per-share `?key=` that opens only that artifact — safe to
+   hand out. On loopback links stay token-free; decide per deployment
+   whether link secrecy is enough for the recipients you share with.
 4. `CANVASD_MAX_WS_CLIENTS` sized to your real client count.
 5. `CANVASD_CORS_ORIGINS` only if another origin genuinely calls the API
    (otherwise leave empty).

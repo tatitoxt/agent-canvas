@@ -183,7 +183,7 @@ that limitation in mind until native lifecycle hooks are available.
 | `GET /ws?token=…`         | token                   | The channel above. |
 | `GET /api/github/{*rest}?…` | `Authorization: Bearer` | Proxies `api.github.com` via `gh api` when `gh` is installed (authenticated), `curl` otherwise. |
 | `POST /api/share`         | `Authorization: Bearer` | Publish base64 artifact bytes (decoded cap 8 MB) → `{id, url}`. Lives only while the daemon runs. |
-| `GET /share/{id}`         | — (loopback) / token (exposed) | On loopback the unguessable 16-hex id is the capability. When the daemon binds a non-loopback address (`CANVASD_HOST`), a valid token (`?token=` or `Authorization: Bearer`, any scope) is required — see [EXPOSING.md](EXPOSING.md). |
+| `GET /share/{id}`         | — (loopback) / `?key=` or token (exposed) | On loopback the unguessable 16-hex id is the capability. When the daemon binds a non-loopback address (`CANVASD_HOST`), a credential is required: the per-share `?key=` embedded in the publish link, `?token=`, or `Authorization: Bearer` (any scope) — see [EXPOSING.md](EXPOSING.md). |
 | `GET /api/export`         | `Authorization: Bearer` | Full board-state dump (boards, layout, agents, workspaces, delegations), `version: 1`. |
 | `POST /api/tokens`        | `Authorization: Bearer` (operator) | Mint a scoped token. Body `{scope: "operator"\|"observer", ttl_secs?: int}` → `{token, scope, expires_at}`. |
 | `POST /api/tokens/revoke` | `Authorization: Bearer` (operator) | Revoke a minted token. Body `{token}` → `{revoked: true}`. The launch token cannot be revoked. |
