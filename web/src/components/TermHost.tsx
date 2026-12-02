@@ -7,8 +7,8 @@ import { useBoard } from "../store/board";
 import { PtyWriteBuffer } from "../board/ptyWriteBuffer";
 import { observeNearViewport } from "../lib/nearViewport";
 import { countRender } from "../lib/renderProbe";
-import { PtyResizeCoalescer } from "./ptyResizeCoalescer";
 import { requiresPasteConfirmation, terminalPasteLineCount } from "../board/terminalPasteGuard";
+import { sendPtyResize, updatePtyConnection } from "./ptyResize";
 
 /** The xterm core shared by the bottom drawer (TerminalPanel) and the
  * canvas terminal card (TermNode): mounts the emulator, replays the
@@ -23,12 +23,6 @@ const DECOR = { matchBackground: "#5c4316", matchOverviewRuler: "#f5a524", activ
  * over the width and corrupting reflow. */
 type Mirror = { term: Terminal; fit: FitAddon; host: HTMLDivElement };
 const mirrors = new Map<string, Set<Mirror>>();
-
-/** PTY resize is expensive end to end: coalesce mousemove bursts so the
- * shell receives at most one size update per 140ms. */
-const ptyResize = new PtyResizeCoalescer((agentId, cols, rows) => {
-  useBoard.getState().resizePty(agentId, cols, rows);
-});
 
 function syncMirroredSize(agentId: string) {
   const set = mirrors.get(agentId);
@@ -46,7 +40,7 @@ function syncMirroredSize(agentId: string) {
     if (m.term.cols !== cols || m.term.rows !== rows) m.term.resize(cols, rows);
   }
   if (useBoard.getState().agents[agentId]?.status !== "exited") {
-    ptyResize.schedule(agentId, cols, rows);
+    sendPtyResize(agentId, cols, rows);
   }
 }
 
@@ -56,6 +50,7 @@ export const TermHost = memo(function TermHost({ agentId }: { agentId: string })
   const termRef = useRef<Terminal | null>(null);
   const searchRef = useRef<SearchAddon | null>(null);
   const termFont = useBoard((s) => s.termFont);
+  const connected = useBoard((s) => s.connected);
   // In-terminal find — a mini bar over the buffer (next/prev, Enter=next).
   const [findOpen, setFindOpen] = useState(false);
   const [findQ, setFindQ] = useState("");
@@ -70,6 +65,10 @@ export const TermHost = memo(function TermHost({ agentId }: { agentId: string })
   useEffect(() => {
     if (pendingPaste !== null) cancelPasteRef.current?.focus();
   }, [pendingPaste]);
+
+  useEffect(() => {
+    updatePtyConnection(agentId, connected);
+  }, [agentId, connected]);
 
   // Keep terminal shortcuts scoped to this pane. In particular, Cmd/Ctrl+F
   // should search scrollback without sending control characters to a TUI.
@@ -183,7 +182,6 @@ export const TermHost = memo(function TermHost({ agentId }: { agentId: string })
       ro.disconnect();
       mirrors.get(agentId)?.delete(mirror);
       syncMirroredSize(agentId);
-      ptyResize.release(agentId, Boolean(mirrors.get(agentId)?.size));
       term.dispose();
       termRef.current = null;
       searchRef.current = null;
@@ -361,7 +359,7 @@ export const TermHost = memo(function TermHost({ agentId }: { agentId: string })
           </div>
         </div>
       )}
-      <div ref={hostRef} className="min-h-0 min-w-0 flex-1" style={{ minWidth: 0 }} />
+      <div data-testid="terminal-xterm-host" ref={hostRef} className="min-h-0 min-w-0 flex-1" style={{ minWidth: 0 }} />
       <div
         className="nodrag"
         style={{ position: "absolute", top: findOpen ? 30 : 6, right: 8, display: findOpen ? "none" : "flex", gap: 4, alignItems: "center", zIndex: 5 }}

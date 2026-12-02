@@ -24,6 +24,26 @@ describe("Tauri PTY startup replay", () => {
     expect(tauriMocks.invoke).toHaveBeenCalledWith("vault_rename", { dir: "/vault", path: "old.md", newPath: "new.md" });
   });
 
+  it("settles a native resize only after the command succeeds", async () => {
+    tauriMocks.listen.mockImplementation(async () => () => {});
+    let resolveResize!: () => void;
+    tauriMocks.invoke.mockImplementation((cmd: string) => {
+      if (cmd === "snapshot") return Promise.resolve({ type: "snapshot" });
+      if (cmd === "pty_resize") return new Promise<void>((resolve) => { resolveResize = resolve; });
+      return Promise.resolve(null);
+    });
+    const controls: unknown[] = [];
+    const client = new TauriCanvasClient({ onControl: (message) => controls.push(message), onPty: () => {} });
+
+    const resize = client.resize("agent-a", 91, 23, "resize-1");
+    await vi.waitFor(() => expect(tauriMocks.invoke).toHaveBeenCalledWith("pty_resize", { agentId: "agent-a", cols: 91, rows: 23 }));
+    expect(controls).toEqual([]);
+
+    resolveResize();
+    await expect(resize).resolves.toBe(true);
+    expect(controls).toContainEqual({ type: "pty_resized", agent_id: "agent-a", request_id: "resize-1" });
+  });
+
   it("waits for listeners, applies the snapshot, then delivers queued PTY history", async () => {
     const eventHandlers: Record<string, (event: { payload: any }) => void> = {};
     tauriMocks.listen.mockImplementation(async (name: string, handler: (event: { payload: any }) => void) => {
@@ -38,14 +58,18 @@ describe("Tauri PTY startup replay", () => {
       onControl: (message) => { if (message.type === "snapshot") order.push("snapshot"); },
       onPty: (_agentId, bytes) => { expect(new TextDecoder().decode(bytes)).toBe("history"); order.push("pty"); },
     });
+    let ready = false;
+    void client.whenOpen().then(() => { ready = true; });
 
     await vi.waitFor(() => expect(tauriMocks.invoke).toHaveBeenCalledWith("snapshot"));
     eventHandlers["canvas://pty"]({ payload: { agent_id: "agent-a", data: "aGlzdG9yeQ==" } });
     expect(order).toEqual([]);
+    expect(ready).toBe(false);
 
     resolveSnapshot({ type: "snapshot" });
     await client.whenOpen();
     await vi.waitFor(() => expect(order).toEqual(["snapshot", "pty"]));
+    await vi.waitFor(() => expect(ready).toBe(true));
 
     eventHandlers["canvas://pty"]({ payload: { agent_id: "agent-a", data: "aGlzdG9yeQ==" } });
     expect(order).toEqual(["snapshot", "pty", "pty"]);
@@ -110,6 +134,29 @@ describe("Tauri PTY startup replay", () => {
     client.spawnAgent("Terminal", "bash");
     await vi.waitFor(() => expect(errors).toHaveLength(1));
     expect(errors[0]).toContain("git worktree add failed");
+  });
+
+  it("routes a rejected PTY input invoke to the terminal-specific control error", async () => {
+    tauriMocks.listen.mockImplementation(async () => () => {});
+    tauriMocks.invoke.mockImplementation((cmd: string) => {
+      if (cmd === "snapshot") return Promise.resolve({ type: "snapshot" });
+      if (cmd === "pty_input") return Promise.reject(new Error("pty input queue is full (1024 KiB limit)"));
+      return Promise.resolve(null);
+    });
+    const controls: any[] = [];
+    const client = new TauriCanvasClient({
+      onControl: (message) => controls.push(message),
+      onPty: () => {},
+    });
+
+    await vi.waitFor(() => expect(controls.some((message) => message.type === "snapshot")).toBe(true));
+    client.ptyInput("agent-7", new TextEncoder().encode("paste"));
+    await vi.waitFor(() => expect(controls.some((message) => message.type === "error")).toBe(true));
+    expect(controls.filter((message) => message.type === "error")).toEqual([{
+      type: "error",
+      agent_id: "agent-7",
+      message: "pty input queue is full (1024 KiB limit)",
+    }]);
   });
 
   it("surfaces delegate rejections and formats non-string rejection reasons", async () => {

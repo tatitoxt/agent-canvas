@@ -75,10 +75,21 @@ impl Daemon {
             String::from_utf8_lossy(&git_commit.stderr)
         );
 
+        let (child, port, token) = Self::spawn_process(&repo, &home);
+        Self {
+            child,
+            port,
+            token,
+            repo,
+            home,
+        }
+    }
+
+    fn spawn_process(repo: &std::path::Path, home: &std::path::Path) -> (Child, u16, String) {
         let mut child = Command::new(env!("CARGO_BIN_EXE_canvasd"))
             .env("CANVASD_PORT", "0")
-            .env("CANVAS_REPO", &repo)
-            .env("HOME", &home)
+            .env("CANVAS_REPO", repo)
+            .env("HOME", home)
             // Keep user-config resolution inside the temp home too: on a
             // Linux dev machine with XDG_CONFIG_HOME set, vault writes
             // would otherwise escape into the real config dir.
@@ -109,13 +120,16 @@ impl Daemon {
         }
         assert!(!token.is_empty(), "canvasd never printed its session token");
         assert_ne!(port, 0, "canvasd never printed its bound port");
-        Self {
-            child,
-            port,
-            token,
-            repo,
-            home,
-        }
+        (child, port, token)
+    }
+
+    fn restart(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let (child, port, token) = Self::spawn_process(&self.repo, &self.home);
+        self.child = child;
+        self.port = port;
+        self.token = token;
     }
 
     fn ws_url(&self, token: &str) -> String {
@@ -275,6 +289,68 @@ async fn authenticated_websocket_connections_share_one_control_budget() {
 }
 
 #[tokio::test]
+async fn oversized_pty_input_reports_queue_limit_to_the_client() {
+    let d = Daemon::start();
+    let (mut ws, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .expect("ws connect");
+    let _snapshot = next_ctrl(&mut ws, Duration::from_secs(5))
+        .await
+        .expect("initial snapshot");
+
+    ws.send(Message::Text(
+        json!({
+            "cmd": "spawn_agent",
+            "name": "queue-limit-e2e",
+            "command": "cat",
+            "cwd": ".",
+            "permission": "auto"
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let seen = collect_until(&mut ws, Duration::from_secs(5), |message| {
+        message["type"] == "spawned"
+    })
+    .await;
+    let agent_id = seen
+        .iter()
+        .find(|message| message["type"] == "spawned")
+        .expect("agent spawned")["agent_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // The backend caps pending input at 1 MiB; this oversized paste is
+    // rejected before allocation into the writer queue and surfaced over the
+    // same binary-input path used by the live xterm.
+    let oversized = vec![b'x'; 1024 * 1024 + 1];
+    ws.send(Message::Binary(pty_frame(&agent_id, &oversized).into()))
+        .await
+        .unwrap();
+    let seen = collect_until(&mut ws, Duration::from_secs(5), |message| {
+        message["type"] == "error"
+            && message["message"]
+                .as_str()
+                .unwrap_or("")
+                .contains("pty input queue is full")
+    })
+    .await;
+    assert!(
+        seen.iter().any(|message| {
+            message["type"] == "error"
+                && message["message"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("pty input queue is full")
+        }),
+        "the client should see why PTY input was rejected; got {seen:?}"
+    );
+}
+
+#[tokio::test]
 async fn end_to_end_agent_lifecycle() {
     let d = Daemon::start();
     let (mut ws, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
@@ -380,6 +456,106 @@ async fn end_to_end_agent_lifecycle() {
         seen.iter()
             .any(|m| m["type"] == "status" && m["status"] == "exited"),
         "confirmed kill must exit the agent"
+    );
+}
+
+#[tokio::test]
+async fn daemon_restart_restores_exited_agent_snapshot_and_terminal_scrollback() {
+    let mut d = Daemon::start();
+    let (mut ws, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .expect("initial ws connect");
+    let snap = next_ctrl(&mut ws, Duration::from_secs(5)).await.unwrap();
+    assert_eq!(snap["type"], "snapshot");
+
+    ws.send(Message::Text(
+        json!({"cmd":"create_workspace","name":"restart-e2e","repo":d.repo.to_str().unwrap()})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let seen = collect_until(&mut ws, Duration::from_secs(3), |m| {
+        m["type"] == "workspace_created"
+    })
+    .await;
+    let workspace_id = seen
+        .iter()
+        .find(|m| m["type"] == "workspace_created")
+        .unwrap()["workspace_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    ws.send(Message::Text(
+        json!({
+            "cmd": "spawn_agent", "name": "restart-agent", "command": "bash",
+            "cwd": ".", "workspace_id": workspace_id, "permission": "auto"
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let seen = collect_until(&mut ws, Duration::from_secs(5), |m| m["type"] == "spawned").await;
+    let agent_id = seen.iter().find(|m| m["type"] == "spawned").unwrap()["agent_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    const MARKER: &[u8] = b"terminal-history-survives-daemon-restart";
+    let mut command = b"printf '\\n".to_vec();
+    command.extend_from_slice(MARKER);
+    command.extend_from_slice(b"\\n'\n");
+    ws.send(Message::Binary(pty_frame(&agent_id, &command).into()))
+        .await
+        .unwrap();
+    assert!(
+        collect_pty_until(&mut ws, Duration::from_secs(5), MARKER).await,
+        "terminal should echo the marker before daemon shutdown"
+    );
+    let transcript = d
+        .repo
+        .join(".canvas")
+        .join("transcripts")
+        .join(format!("{agent_id}.bin"));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline
+        && !std::fs::read(&transcript)
+            .map(|bytes| bytes.windows(MARKER.len()).any(|window| window == MARKER))
+            .unwrap_or(false)
+    {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(
+        std::fs::read(&transcript)
+            .unwrap()
+            .windows(MARKER.len())
+            .any(|window| window == MARKER),
+        "terminal output must be flushed to the persistent transcript before restart"
+    );
+
+    let _ = ws.close(None).await;
+    d.restart();
+    let (mut ws, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .expect("reconnected ws after daemon restart");
+    let snap = next_ctrl(&mut ws, Duration::from_secs(5)).await.unwrap();
+    assert_eq!(snap["type"], "snapshot");
+    let agent = snap["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|agent| agent["agent_id"] == agent_id)
+        .expect("snapshot should retain the agent record");
+    assert_eq!(agent["status"], "exited");
+    assert!(
+        agent["output_bytes"].as_u64().unwrap_or(0) > 0,
+        "snapshot should report persisted terminal output"
+    );
+    assert!(
+        collect_pty_until(&mut ws, Duration::from_secs(5), MARKER).await,
+        "terminal scrollback should replay from disk after process restart"
     );
 }
 
@@ -1025,6 +1201,11 @@ async fn share_and_export_roundtrip_over_http() {
         res.contains("content-disposition: inline; filename=\"e2e digest.pdf\""),
         "got: {res}"
     );
+    assert!(
+        res.to_ascii_lowercase()
+            .contains("x-content-type-options: nosniff"),
+        "got: {res}"
+    );
     assert!(res.contains("%PDF-e2e-bytes"), "body missing: {res}");
 
     // Unknown ids 404 with the same message either shell serves.
@@ -1121,6 +1302,75 @@ async fn share_http_rejects_publication_when_runtime_budget_is_full() {
         response.contains("share storage limit reached"),
         "capacity message missing: {response}"
     );
+}
+
+#[tokio::test]
+async fn public_share_active_content_is_downloaded_not_rendered() {
+    use base64::Engine;
+
+    let d = Daemon::start();
+    let auth = format!("Bearer {}", d.token);
+    for (title, mime, content) in [
+        (
+            "proof.html",
+            "text/html",
+            "<script>document.title='xss'</script>",
+        ),
+        (
+            "icon.svg",
+            "image/svg+xml",
+            "<svg onload=\"alert(1)\"></svg>",
+        ),
+    ] {
+        let payload = json!({
+            "title": title,
+            "mime": mime,
+            "b64": base64::engine::general_purpose::STANDARD.encode(content),
+        })
+        .to_string();
+        let created = raw_http(
+            d.port,
+            "POST",
+            "/api/share",
+            &[
+                ("Authorization", auth.as_str()),
+                ("Content-Type", "application/json"),
+            ],
+            payload.as_bytes(),
+        )
+        .await;
+        assert!(created.starts_with("HTTP/1.1 200"), "{created}");
+        let body = created.split("\r\n\r\n").nth(1).unwrap_or("");
+        let share_path = serde_json::from_str::<Value>(body).unwrap()["url"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        // A browser following the public URL must receive a download with
+        // the original name, never an executable HTML/SVG response.
+        let response = raw_http(d.port, "GET", &share_path, &[], b"").await;
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+        let headers = response
+            .split("\r\n\r\n")
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        assert!(
+            headers.contains("content-type: application/octet-stream"),
+            "{headers}"
+        );
+        assert!(
+            headers.contains(&format!(
+                "content-disposition: attachment; filename=\"{title}\""
+            )),
+            "{headers}"
+        );
+        assert!(
+            headers.contains("x-content-type-options: nosniff"),
+            "{headers}"
+        );
+        assert!(response.contains(content), "body missing: {response}");
+    }
 }
 
 /// Install fake CLIs the PTY's login shell resolves first: ~/.bash_profile

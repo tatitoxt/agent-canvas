@@ -1,5 +1,5 @@
 import { memo, useEffect, useRef, useState } from "react";
-import { AGENT_CARD_GAP, DEFAULT_AGENT_CARD_SIZE, getAgentSpawnPositions, orderedAgents, useBoard } from "../store/board";
+import { AGENT_CARD_GAP, DEFAULT_AGENT_CARD_SIZE, getAgentSpawnPositions, useBoard } from "../store/board";
 import { isTauri } from "../daemon/tauriClient";
 import { Icon } from "./icons";
 import { ToolsMenu, type ToolsMenuActions } from "./ToolsRail";

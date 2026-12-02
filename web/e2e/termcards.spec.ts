@@ -77,6 +77,48 @@ test("agent card terminal control is keyboard-operable", async ({ page }) => {
   await expect(page.locator(".terminal-drawer .xterm").first()).toBeVisible({ timeout: 5_000 });
 });
 
+test("PTY queue-limit errors are shown in the terminal that caused them", async ({ page }) => {
+  const { port, token } = await boot(page);
+  await spawnTerm(page);
+  const card = page.locator(".agent-card").first();
+  await card.locator("[data-testid='agent-card-header']").click();
+  await card.locator("[title='Open terminal']").click();
+  const drawer = page.locator(".terminal-drawer").first();
+  await expect(drawer.locator(".xterm")).toBeVisible({ timeout: 5_000 });
+  const agentId = await card.locator("[data-testid='agent-card-header']").evaluate((el) =>
+    el.closest(".react-flow__node")?.getAttribute("data-id")?.replace(/^agent-/, ""),
+  );
+  expect(agentId).toBeTruthy();
+
+  await page.evaluate(({ port, token, agentId }) => new Promise<void>((resolve, reject) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?token=${token}`);
+    const timeout = window.setTimeout(() => reject(new Error("canvasd did not report the PTY queue limit")), 10_000);
+    ws.onmessage = (event) => {
+      if (typeof event.data !== "string") return;
+      const message = JSON.parse(event.data);
+      if (message.type === "error" && message.agent_id === agentId && /queue/i.test(message.message)) {
+        window.clearTimeout(timeout);
+        ws.close();
+        resolve();
+      }
+    };
+    ws.onerror = () => reject(new Error("test websocket failed"));
+    ws.onopen = () => {
+      const id = new TextEncoder().encode(agentId!);
+      const frame = new Uint8Array(1 + id.length + 1024 * 1024 + 1);
+      frame[0] = id.length;
+      frame.set(id, 1);
+      frame.fill(120, 1 + id.length);
+      ws.send(frame);
+    };
+  }), { port, token, agentId });
+
+  const error = drawer.getByTestId("terminal-error");
+  await expect(error).toContainText(/queue/i);
+  await error.getByRole("button", { name: "Dismiss terminal error" }).click();
+  await expect(error).toHaveCount(0);
+});
+
 test("agent cards resize from their canvas handles", async ({ page }) => {
   await boot(page);
   await spawnTerm(page);
@@ -107,8 +149,16 @@ test("agent card terminal preview emphasizes the latest visible row", async ({ p
   await card.locator("[data-testid='agent-card-header']").click();
   await expect(card.locator("[title='Open terminal']")).toBeVisible();
   await card.locator("[title='Open terminal']").click();
+  // Staged assertions: the drawer opening is synchronous store state, but
+  // the xterm element hangs off two chained lazy chunks (TerminalPanel
+  // itself is React.lazy with a null fallback, then LazyTermHost inside
+  // it) — the only unbounded, load-sensitive part of the path. Asserting
+  // the drawer frame first keeps "drawer never opened" distinct from
+  // "xterm chunk slow under suite load", and the emulator gets a generous
+  // budget for the cold chunk fetch on a fresh page.
+  await expect(page.locator(".terminal-drawer").first()).toBeVisible({ timeout: 5_000 });
   const terminal = page.locator(".terminal-drawer .xterm").first();
-  await expect(terminal).toBeVisible({ timeout: 5_000 });
+  await expect(terminal).toBeVisible({ timeout: 15_000 });
   await terminal.click();
   await page.keyboard.type("printf '\\033[1;32mpreview-latest-row\\033[0m\\n'");
   await page.keyboard.press("Enter");
@@ -231,9 +281,22 @@ test("pop out creates a canvas term card; put back returns it to the drawer", as
   // put back — the card closes and the terminal lives in the drawer again.
   // Card chrome is only interactive while the card is selected; the header
   // strip left of the title selects without triggering a control.
-  await termCard.click({ position: { x: 200, y: 15 } });
-  await termCard.locator("button[title*='Put back']").first().click();
-  await expect(page.locator(".react-flow__node-term")).toHaveCount(0);
+  // The put-back control is only interactive while the card is selected.
+  // Under suite load a single strip click can land on chrome still
+  // mid-transition (the maximize/restore round-trip just re-rendered it)
+  // and the card never gets selected — then put-back no-ops and the card
+  // stays open. Retry the selection click until the state actually lands,
+  // and poll the close assertion instead of a fixed 700ms wait + count.
+  await expect(async () => {
+    if (!(await termCard.evaluate((el) => el.classList.contains("selected")))) {
+      await termCard.click({ position: { x: 200, y: 15 } });
+    }
+    expect(await termCard.evaluate((el) => el.classList.contains("selected"))).toBe(true);
+  }).toPass({ timeout: 6_000 });
+  const putBack = termCard.locator("button[title*='Put back']").first();
+  await expect(putBack).toBeVisible({ timeout: 5_000 });
+  await putBack.click();
+  await expect(page.locator(".react-flow__node-term")).toHaveCount(0, { timeout: 5_000 });
 });
 
 test("shift+click multi-select selects two nodes", async ({ page }) => {
@@ -322,6 +385,175 @@ test("split right shows two live xterm panes in the drawer", async ({ page }) =>
   // The second pane auto-picks the other agent on the board — both xterm
   // panes render live inside the drawer.
   await expect(page.locator(".terminal-drawer .xterm")).toHaveCount(2, { timeout: 6_000 });
+
+  const primary = page.getByTestId("terminal-split-primary");
+  const separator = page.getByRole("separator", { name: "Resize split terminals" });
+  await expect(separator).toHaveAttribute("aria-orientation", "vertical");
+  const before = await primary.boundingBox();
+  const grip = await separator.boundingBox();
+  expect(before).not.toBeNull();
+  expect(grip).not.toBeNull();
+  await page.mouse.move(grip!.x + grip!.width / 2, grip!.y + grip!.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(grip!.x + grip!.width / 2 + 65, grip!.y + grip!.height / 2, { steps: 8 });
+  await page.mouse.up();
+  await expect.poll(async () => (await primary.boundingBox())?.width ?? 0).toBeGreaterThan(before!.width + 35);
+  const savedRatio = await page.evaluate(() => Number(localStorage.getItem("cv-terminal-split-ratio")));
+  expect(savedRatio).toBeGreaterThan(0.5);
+  expect(savedRatio).toBeLessThanOrEqual(0.8);
+
+  // The ratio belongs to the drawer preference, so remounting a drawer must
+  // restore it before the user resizes again.
+  await page.locator(".terminal-drawer > div").first().getByRole("button").last().click();
+  await expect(page.locator(".terminal-drawer")).toHaveCount(0);
+  await openDrawer(page);
+  await page.locator(".terminal-drawer button[title*='split right']").click();
+  await expect(page.getByRole("separator", { name: "Resize split terminals" })).toHaveAttribute("aria-valuenow", String(Math.round(savedRatio * 100)));
+
+  await page.locator(".terminal-drawer button[title*='split down']").click();
+  const horizontalSeparator = page.getByRole("separator", { name: "Resize split terminals" });
+  await expect(horizontalSeparator).toHaveAttribute("aria-orientation", "horizontal");
+  const primaryDown = page.getByTestId("terminal-split-primary");
+  const beforeDown = await primaryDown.boundingBox();
+  const downGrip = await horizontalSeparator.boundingBox();
+  expect(beforeDown).not.toBeNull();
+  expect(downGrip).not.toBeNull();
+  await page.mouse.move(downGrip!.x + downGrip!.width / 2, downGrip!.y + downGrip!.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(downGrip!.x + downGrip!.width / 2, downGrip!.y + downGrip!.height / 2 + 45, { steps: 6 });
+  await page.mouse.up();
+  await expect.poll(async () => (await primaryDown.boundingBox())?.height ?? 0).toBeGreaterThan(beforeDown!.height + 20);
+});
+
+test("split down stacks a second live pane below the first", async ({ page }) => {
+  await boot(page);
+  await spawnTerm(page);
+  await spawnTerm(page);
+  await openDrawer(page);
+  const splitBtn = page.locator("button[title*='split down']").first();
+  await expect(splitBtn).toBeVisible({ timeout: 5_000 });
+  await splitBtn.click();
+  const panes = page.locator(".terminal-drawer .xterm");
+  await expect(panes).toHaveCount(2, { timeout: 6_000 });
+  // down = vertical arrangement: the second pane sits BELOW the first,
+  // not beside it — that's what distinguishes it from split right.
+  const b0 = await panes.nth(0).boundingBox();
+  const b1 = await panes.nth(1).boundingBox();
+  expect(b0).not.toBeNull();
+  expect(b1).not.toBeNull();
+  expect(b1!.y).toBeGreaterThan(b0!.y + b0!.height - 40);
+  // PTY-level: typing into the second pane produces output in ITS rows,
+  // and the first pane stays clean — the panes are independent sessions.
+  await panes.nth(1).click();
+  await page.keyboard.type("printf 'split-down-pane-two\n'");
+  await page.keyboard.press("Enter");
+  await expect(panes.nth(1).locator(".xterm-rows")).toContainText("split-down-pane-two", { timeout: 8_000 });
+  await expect(panes.nth(0).locator(".xterm-rows")).not.toContainText("split-down-pane-two");
+});
+
+test("split with a NEW terminal spawns an independent shell in the pane", async ({ page }) => {
+  await boot(page);
+  await spawnTerm(page);
+  await openDrawer(page);
+  const agentsBefore = await page.locator(".react-flow__node-agent").count();
+  await page.locator("button[title*='split right']").first().click();
+  // With a single agent on the board the pane has no mirror — the NEW
+  // button is the way to fill it.
+  await expect(page.locator(".terminal-drawer")).toContainText("no second agent", { timeout: 5_000 });
+  await page.locator("button[title*='split with a NEW independent terminal']").click();
+  // A fresh bash agent is spawned (and lands on the canvas), then the
+  // pane auto-assigns it once the daemon reports it.
+  await expect.poll(async () => page.locator(".react-flow__node-agent").count(), { timeout: 8_000 }).toBe(agentsBefore + 1);
+  const panes = page.locator(".terminal-drawer .xterm");
+  await expect(panes).toHaveCount(2, { timeout: 8_000 });
+  // PTY-level: the new pane is a live independent shell.
+  await panes.nth(1).click();
+  await page.keyboard.type("printf 'split-new-shell-alive\n'");
+  await page.keyboard.press("Enter");
+  await expect(panes.nth(1).locator(".xterm-rows")).toContainText("split-new-shell-alive", { timeout: 8_000 });
+  await expect(panes.nth(0).locator(".xterm-rows")).not.toContainText("split-new-shell-alive");
+});
+
+test("close split returns the drawer to a single pane", async ({ page }) => {
+  await boot(page);
+  await spawnTerm(page);
+  await spawnTerm(page);
+  await openDrawer(page);
+  await page.locator("button[title*='split right']").first().click();
+  const panes = page.locator(".terminal-drawer .xterm");
+  await expect(panes).toHaveCount(2, { timeout: 6_000 });
+  await page.locator("button[title='close split']").click();
+  await expect(panes).toHaveCount(1, { timeout: 5_000 });
+  // The surviving pane is the original terminal and still takes input.
+  await panes.first().click();
+  await page.keyboard.type("printf 'after-close-split\n'");
+  await page.keyboard.press("Enter");
+  await expect(panes.first().locator(".xterm-rows")).toContainText("after-close-split", { timeout: 8_000 });
+});
+
+test("terminal drawer toolbar controls split, restore, files, clipboard, and dictation", async ({ page, context }) => {
+  await page.addInitScript(() => {
+    class FakeRecognition {
+      continuous = false;
+      interimResults = false;
+      onend: (() => void) | null = null;
+      start() { (window as any).__fakeSpeechRecognition = this; }
+      stop() { this.onend?.(); }
+    }
+    (window as any).SpeechRecognition = FakeRecognition;
+  });
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await boot(page);
+  await spawnTerm(page);
+  await spawnTerm(page);
+  await openDrawer(page);
+  const drawer = page.locator(".terminal-drawer").first();
+
+  await drawer.hover();
+  await drawer.locator("button[title='split down — second terminal below this one']").click();
+  await expect(drawer.locator(".xterm")).toHaveCount(2);
+  await expect(drawer.locator(":scope > div.min-h-0.flex-1")).toHaveCSS("flex-direction", "column");
+  await drawer.locator("button[title='close split']").click();
+  await expect(drawer.locator(".xterm")).toHaveCount(1);
+
+  await drawer.locator("button[title='split right — second terminal beside this one']").click();
+  await expect(drawer.locator(".xterm")).toHaveCount(2);
+  await drawer.locator("button[title='split with a NEW independent terminal — fresh bash shell in this pane']").click();
+  const splitPicker = drawer.locator("select[title='which agent this pane shows']");
+  await expect(splitPicker.locator("option")).toHaveCount(3, { timeout: 8_000 });
+  await expect(splitPicker.locator("option:checked")).toContainText("split-term-");
+  await drawer.locator("button[title='close split']").click();
+  await expect(drawer.locator(".xterm")).toHaveCount(1);
+
+  const original = await drawer.boundingBox();
+  await drawer.locator("button[title='maximize — full terminal']").click();
+  await expect(drawer).toHaveCSS("position", "fixed");
+  await drawer.locator("button[title='restore']").click();
+  await expect(drawer).toHaveCSS("position", "absolute");
+  await expect.poll(async () => {
+    const restored = await drawer.boundingBox();
+    return Math.abs(restored!.width - original!.width) + Math.abs(restored!.height - original!.height);
+  }).toBeLessThan(4);
+
+  await drawer.getByTitle("files — open this agent's worktree in the repo explorer").click();
+  await expect(page.locator(".react-flow__node-panel [data-panel='explorer']").first()).toBeVisible();
+
+  const terminal = drawer.locator(".xterm").first();
+  await terminal.click();
+  await page.keyboard.type("printf 'toolbar-clipboard-e2e\\n'");
+  await page.keyboard.press("Enter");
+  await expect(drawer.locator(".xterm-rows")).toContainText("toolbar-clipboard-e2e", { timeout: 8_000 });
+  // xterm paints the echoed command before the coalesced board preview does;
+  // clipboard copy reads the shared PTY buffer, so wait for its flush window.
+  await page.waitForTimeout(250);
+  await drawer.hover();
+  await drawer.locator("button[title='copy terminal output to clipboard']").click();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toContain("toolbar-clipboard-e2e");
+
+  await drawer.locator("button[title='dictate into this terminal']").click();
+  await expect(drawer.locator("button[title='stop dictation']")).toBeVisible();
+  await drawer.locator("button[title='stop dictation']").click();
+  await expect(drawer.locator("button[title='dictate into this terminal']")).toBeVisible();
 });
 
 test("terminal drawer toolbar controls split, restore, files, clipboard, and dictation", async ({ page, context }) => {
@@ -471,6 +703,34 @@ test("Tools Pause all suspends PTY commands until Resume all", async ({ page }) 
   await expect(page.locator(".terminal-drawer .xterm-rows")).toContainText("resume-mark", { timeout: 8_000 });
 });
 
+test("terminal card reflects live running/waiting state and the model announced by its PTY", async ({ page }) => {
+  await boot(page);
+  await spawnTerm(page);
+  await openDrawer(page);
+
+  const card = page.locator(".agent-card").first();
+  const status = card.getByTestId("agent-card-status");
+  const terminal = page.locator(".terminal-drawer .xterm").first();
+  const rows = page.locator(".terminal-drawer .xterm-rows");
+  await expect(terminal).toBeVisible();
+  await terminal.click();
+  await expect(status).toHaveText(/waiting/i, { timeout: 8_000 });
+
+  // A continuously emitting shell process exercises the real status path
+  // without invoking a provider CLI or consuming model usage.
+  await page.keyboard.type("while :; do printf 'status-running-pulse\\n'; sleep 0.25; done");
+  await page.keyboard.press("Enter");
+  await expect(rows).toContainText("status-running-pulse", { timeout: 5_000 });
+  await expect(status).toHaveText(/running/i, { timeout: 5_000 });
+
+  await page.keyboard.press("Control+c");
+  await expect(status).toHaveText(/waiting/i, { timeout: 8_000 });
+  await page.keyboard.type("printf 'GPT-6.2-e2e\\n'");
+  await page.keyboard.press("Enter");
+  await expect(rows).toContainText("GPT-6.2-e2e", { timeout: 8_000 });
+  await expect(card).toContainText("GPT-6.2-e2e", { timeout: 8_000 });
+});
+
 test("terminal search shortcut finds scrollback and Escape returns focus to the TUI", async ({ page }) => {
   await boot(page);
   await spawnTerm(page);
@@ -613,20 +873,208 @@ test("terminal drawer resizes and keeps its PTY interactive", async ({ page }) =
   const panel = handle.locator("xpath=..");
   const before = await panel.boundingBox();
   const grip = await handle.boundingBox();
+  const host = page.getByTestId("terminal-xterm-host").first();
+  const hostBefore = await host.boundingBox();
   expect(before).not.toBeNull();
   expect(grip).not.toBeNull();
+  expect(hostBefore).not.toBeNull();
+  const terminal = page.locator(".xterm").first();
+  await terminal.click();
+  const rows = page.locator(".terminal-drawer .xterm-rows");
+  const readPtySize = async (marker: string) => {
+    await page.keyboard.type(`printf '${marker} '; stty size`);
+    await page.keyboard.press("Enter");
+    await expect(rows).toContainText(marker, { timeout: 8_000 });
+    await expect.poll(async () => rows.innerText()).toMatch(new RegExp(`${marker}\\s+\\d+\\s+\\d+`));
+    const text = await rows.innerText();
+    const match = text.match(new RegExp(`${marker}\\s+(\\d+)\\s+(\\d+)`));
+    expect(match, `expected ${marker} followed by PTY rows and columns in: ${text}`).not.toBeNull();
+    return { rows: Number(match![1]), cols: Number(match![2]) };
+  };
+  const sizeBefore = await readPtySize("PTY_SIZE_BEFORE");
+
   await page.mouse.move(grip!.x + grip!.width / 2, grip!.y + grip!.height / 2);
   await page.mouse.down();
   await page.mouse.move(grip!.x + grip!.width / 2 + 90, grip!.y + grip!.height / 2 + 60);
   await page.mouse.up();
   await expect.poll(async () => (await panel.boundingBox())?.width ?? 0).toBeGreaterThan(before!.width + 50);
   await expect.poll(async () => (await panel.boundingBox())?.height ?? 0).toBeGreaterThan(before!.height + 30);
+  await expect.poll(async () => (await host.boundingBox())?.height ?? 0).toBeGreaterThan(hostBefore!.height + 20);
 
-  const terminal = page.locator(".xterm").first();
   await terminal.click();
   await page.keyboard.type("printf 'resized-terminal-e2e-ok\\n'");
   await page.keyboard.press("Enter");
-  await expect(page.locator(".xterm-rows")).toContainText("resized-terminal-e2e-ok", { timeout: 8_000 });
+  await expect(rows).toContainText("resized-terminal-e2e-ok", { timeout: 8_000 });
+  const sizeAfter = await readPtySize("PTY_SIZE_AFTER");
+  expect(sizeAfter.rows).toBeGreaterThan(sizeBefore.rows);
+  expect(sizeAfter.cols).toBeGreaterThan(sizeBefore.cols);
+});
+
+test("two canvas clients keep one live PTY attached while either client resizes", async ({ page }) => {
+  await boot(page);
+
+  // A second page connects to the same real daemon and board, like opening
+  // the workspace in another window. Its drawer resize changes the shared
+  // PTY geometry, but must not detach the first page or stop PTY output from
+  // reaching both mounted xterms.
+  const secondPage = await page.context().newPage();
+  await secondPage.setViewportSize({ width: 1024, height: 768 });
+  await boot(secondPage);
+  await secondPage.locator("button[title='Terminal — spawn a plain shell']").first().click();
+  await expect(secondPage.locator(".agent-card").first()).toBeVisible({ timeout: 8_000 });
+  // A live command proves this is an interactive PTY rather than a restored
+  // or completed terminal transcript before adding the mirrored client.
+  const secondCard = secondPage.locator(".agent-card").first();
+  await secondCard.getByTestId("agent-steering-input").fill("printf 'resize-pty-live\\n'");
+  await secondCard.getByTestId("agent-steering-input").press("Enter");
+  await expect(secondCard.getByTestId("agent-terminal-preview")).toContainText("resize-pty-live", { timeout: 8_000 });
+  await openDrawer(secondPage);
+  await openDrawer(page);
+
+  const firstTerminal = page.locator(".terminal-drawer .xterm").first();
+  const secondTerminal = secondPage.locator(".terminal-drawer .xterm").first();
+  await expect(firstTerminal).toBeVisible();
+  await expect(secondTerminal).toBeVisible();
+
+  // Leave room around the second drawer so both grow and shrink drags can
+  // move freely without being clipped by the browser viewport.
+  await secondPage.addStyleTag({ content: `
+    .terminal-drawer { left: 0 !important; bottom: auto !important; top: 100px !important; }
+  ` });
+
+  const readPtySize = async (clientPage: import("@playwright/test").Page, terminal: import("@playwright/test").Locator, marker: string) => {
+    await terminal.click();
+    await clientPage.keyboard.type(`printf '\\n${marker}\\n'; stty size; printf '%s\\n' '${marker}-end'`);
+    await clientPage.keyboard.press("Enter");
+    const rows = terminal.locator(".xterm-rows");
+    await expect(rows).toContainText(`${marker}-end`, { timeout: 8_000 });
+    const screen = await rows.textContent() ?? "";
+    const end = screen.indexOf(`${marker}-end`);
+    const outputMarker = screen.lastIndexOf(marker, end - 1);
+    const size = screen.slice(outputMarker + marker.length, end).match(/(\d+)\s+(\d+)/);
+    expect(size, `PTY reported its size between ${marker} markers`).not.toBeNull();
+    return { rows: Number(size![1]), cols: Number(size![2]) };
+  };
+
+  let latestPtyMarker = "";
+  const waitForPtySize = async (predicate: (size: { rows: number; cols: number }) => boolean, label: string) => {
+    let size = { rows: 0, cols: 0 };
+    await expect.poll(async () => {
+      latestPtyMarker = `pty-size-${label}-${Date.now()}`;
+      size = await readPtySize(page, firstTerminal, latestPtyMarker);
+      return predicate(size);
+    }, { timeout: 5_000, intervals: [180, 250, 350, 500] }).toBe(true);
+    return size;
+  };
+
+  const beforeSize = await readPtySize(page, firstTerminal, `pty-size-before-${Date.now()}`);
+
+  const handle = secondPage.getByTestId("terminal-resize-handle");
+  const panel = handle.locator("xpath=..");
+  const resizeDrawer = async (dx: number, dy: number) => {
+    const before = await panel.boundingBox();
+    const grip = await handle.boundingBox();
+    expect(before).not.toBeNull();
+    expect(grip).not.toBeNull();
+    await secondPage.mouse.move(grip!.x + grip!.width / 2, grip!.y + grip!.height / 2);
+    await secondPage.mouse.down();
+    await secondPage.mouse.move(grip!.x + grip!.width / 2 + dx, grip!.y + grip!.height / 2 + dy, { steps: 8 });
+    await secondPage.mouse.up();
+    const width = expect.poll(async () => (await panel.boundingBox())?.width ?? 0);
+    const height = expect.poll(async () => (await panel.boundingBox())?.height ?? 0);
+    if (dx < 0) await width.toBeLessThan(before!.width - Math.max(20, Math.abs(dx) * 0.55));
+    else await width.toBeGreaterThan(before!.width + Math.max(20, dx * 0.55));
+    if (dy < 0) await height.toBeLessThan(before!.height - Math.max(15, Math.abs(dy) * 0.55));
+    else await height.toBeGreaterThan(before!.height + Math.max(15, dy * 0.55));
+  };
+
+  // Wait for both FitAddons to settle and choose a baseline after initial
+  // mount resizes. The shared PTY uses the smallest mirrored dimensions.
+  await secondPage.waitForTimeout(350);
+  const settledSize = await readPtySize(page, firstTerminal, `pty-size-settled-${Date.now()}`);
+  expect(settledSize.rows).toBeLessThanOrEqual(beforeSize.rows);
+  expect(settledSize.cols).toBeLessThanOrEqual(beforeSize.cols);
+
+  // Shrink the second viewport until it is the shared minimum, then assert
+  // the real PTY reports that smaller size through stty on the first client.
+  await resizeDrawer(-84, -56);
+  const smallerSize = await waitForPtySize(
+    (size) => size.rows < settledSize.rows && size.cols < settledSize.cols,
+    "smaller",
+  );
+  expect(smallerSize.rows).toBeLessThan(settledSize.rows);
+  expect(smallerSize.cols).toBeLessThan(settledSize.cols);
+  await expect(secondPage.locator(".terminal-drawer .xterm-rows").first()).toContainText(`${smallerSize.rows} ${smallerSize.cols}`, { timeout: 8_000 });
+
+  // Grow the same limiting pane and verify the shared PTY follows both axes.
+  await resizeDrawer(150, 100);
+
+  const afterSize = await waitForPtySize(
+    (size) => size.rows > smallerSize.rows && size.cols > smallerSize.cols,
+    "after-grow",
+  );
+  expect(afterSize.rows).toBeGreaterThan(smallerSize.rows);
+  expect(afterSize.cols).toBeGreaterThan(smallerSize.cols);
+  // The resized PTY is shared server state: the other attached terminal must
+  // receive the same size query output as the first client.
+  await expect(secondPage.locator(".terminal-drawer .xterm-rows").first()).toContainText(latestPtyMarker, { timeout: 8_000 });
+  await expect(secondPage.locator(".terminal-drawer .xterm-rows").first()).toContainText(`${afterSize.rows} ${afterSize.cols}`, { timeout: 8_000 });
+
+  const marker = `shared-pty-resize-${Date.now()}`;
+  await firstTerminal.click();
+  await page.keyboard.type(`printf '%s\\n' '${marker}'`);
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".terminal-drawer .xterm-rows").first()).toContainText(marker, { timeout: 8_000 });
+  await expect(secondPage.locator(".terminal-drawer .xterm-rows").first()).toContainText(marker, { timeout: 8_000 });
+});
+
+test("terminal drawer resize cleans up when pointer interaction is cancelled", async ({ page }) => {
+  await boot(page);
+  await spawnTerm(page);
+  await openDrawer(page);
+  const handle = page.getByTestId("terminal-resize-handle");
+  const panel = handle.locator("xpath=..");
+  const initial = await panel.boundingBox();
+  const grip = await handle.boundingBox();
+  expect(initial).not.toBeNull();
+  expect(grip).not.toBeNull();
+
+  await page.mouse.move(grip!.x + 2, grip!.y + 2);
+  await page.mouse.down();
+  await page.mouse.move(grip!.x + 72, grip!.y + 52);
+  await page.evaluate(() => window.dispatchEvent(new PointerEvent("pointercancel", { bubbles: true })));
+  const cancelled = await panel.boundingBox();
+  expect(cancelled!.width).toBeGreaterThan(initial!.width + 30);
+
+  // Once cancelled, subsequent pointer motion must not keep resizing the drawer.
+  await page.mouse.move(grip!.x + 170, grip!.y + 140);
+  await page.mouse.up();
+  await expect.poll(async () => (await panel.boundingBox())?.width ?? 0).toBeCloseTo(cancelled!.width, 0);
+  await expect.poll(async () => (await panel.boundingBox())?.height ?? 0).toBeCloseTo(cancelled!.height, 0);
+});
+
+test("Escape cancels drawer resize even while xterm keeps focus", async ({ page }) => {
+  await boot(page);
+  await spawnTerm(page);
+  await openDrawer(page);
+  const handle = page.getByTestId("terminal-resize-handle");
+  const panel = handle.locator("xpath=..");
+  const terminal = page.locator(".terminal-drawer .xterm").first();
+  await terminal.click();
+  const grip = await handle.boundingBox();
+  const initial = await panel.boundingBox();
+  expect(grip).not.toBeNull();
+  expect(initial).not.toBeNull();
+
+  await page.mouse.move(grip!.x + 2, grip!.y + 2);
+  await page.mouse.down();
+  await page.mouse.move(grip!.x + 72, grip!.y + 52);
+  await page.keyboard.press("Escape");
+  const cancelled = await panel.boundingBox();
+  await page.mouse.move(grip!.x + 170, grip!.y + 140);
+  await page.mouse.up();
+  await expect.poll(async () => (await panel.boundingBox())?.width ?? 0).toBeCloseTo(cancelled!.width, 0);
+  await expect.poll(async () => (await panel.boundingBox())?.height ?? 0).toBeCloseTo(cancelled!.height, 0);
 });
 
 test("two canvas clients keep one live PTY attached while either client resizes", async ({ page }) => {
@@ -821,7 +1269,10 @@ test("reconnecting rebuilds a live terminal from scrollback without duplicate hi
   await expect.poll(markerCount).toBeGreaterThan(0);
   const beforeReconnect = await markerCount();
 
-  await page.evaluate(() => (window as any).__canvasSockets[0].close());
+  await page.evaluate(() => {
+    const socket = (window as any).__canvasSockets[0] as WebSocket;
+    socket.close();
+  });
   await page.waitForFunction(() => (window as any).__canvasSockets.length >= 2, { timeout: 12_000 });
   await expect(page.locator("[data-testid='daemon-status']")).toHaveAttribute("aria-label", "Canvas daemon connected", { timeout: 12_000 });
   await expect.poll(markerCount).toBe(beforeReconnect);
@@ -1018,4 +1469,267 @@ test("exited Gemini node continues its conversation in the same worktree", async
   } finally {
     socket.close();
   }
+});
+
+test("PTY resize made while disconnected is replayed after reconnect", async ({ page }) => {
+  await page.addInitScript(() => {
+    const NativeWebSocket = window.WebSocket;
+    const sockets: WebSocket[] = [];
+    Object.defineProperty(window, "__canvasSockets", { value: sockets });
+    window.WebSocket = new Proxy(NativeWebSocket, {
+      construct(target, args) {
+        const socket = Reflect.construct(target, args) as WebSocket;
+        sockets.push(socket);
+        return socket;
+      },
+    });
+  });
+  await boot(page);
+  await spawnTerm(page);
+  await openDrawer(page);
+  const terminal = page.locator(".terminal-drawer .xterm").first();
+  const rows = page.locator(".terminal-drawer .xterm-rows");
+  const runSizeProbe = async (label: string) => {
+    await terminal.click();
+    await page.keyboard.type(`printf '${label}:'; stty size`);
+    await page.keyboard.press("Enter");
+    await expect(rows).toContainText(`${label}:`, { timeout: 8_000 });
+    const text = await rows.innerText();
+    const match = text.match(new RegExp(`${label}:(\\d+)\\s+(\\d+)`));
+    if (!match) throw new Error(`Could not read PTY size from terminal output: ${text}`);
+    return { rows: Number(match[1]), cols: Number(match[2]) };
+  };
+
+  const before = await runSizeProbe("before-size");
+  await page.evaluate(() => (window as any).__canvasSockets[0].close());
+  await page.waitForFunction(() => (window as any).__canvasSockets[0].readyState === WebSocket.CLOSED, { timeout: 5_000 });
+  await page.waitForTimeout(100);
+
+  const handle = page.getByTestId("terminal-resize-handle");
+  const panel = handle.locator("xpath=..");
+  const beforeBox = await panel.boundingBox();
+  const grip = await handle.boundingBox();
+  expect(beforeBox).not.toBeNull();
+  expect(grip).not.toBeNull();
+  await page.mouse.move(grip!.x + grip!.width / 2, grip!.y + grip!.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(grip!.x + grip!.width / 2 + 180, grip!.y + grip!.height / 2 + 100, { steps: 8 });
+  await page.mouse.up();
+  await expect.poll(async () => (await panel.boundingBox())?.width ?? 0).toBeGreaterThan(beforeBox!.width + 100);
+  await expect.poll(async () => (await panel.boundingBox())?.height ?? 0).toBeGreaterThan(beforeBox!.height + 50);
+
+  await page.waitForFunction(() => (window as any).__canvasSockets.length >= 2, { timeout: 12_000 });
+  await expect(page.locator("[data-testid='daemon-status']")).toHaveAttribute("aria-label", "Canvas daemon connected", { timeout: 12_000 });
+  const after = await runSizeProbe("after-size");
+  expect(after.cols, "reconnected PTY should adopt the wider terminal").toBeGreaterThan(before.cols);
+  expect(after.rows, "reconnected PTY should adopt the taller terminal").toBeGreaterThan(before.rows);
+});
+
+test("PTY resize stays pending until the daemon ACK arrives", async ({ page }) => {
+  await page.addInitScript(() => {
+    const NativeWebSocket = window.WebSocket;
+    const sockets: WebSocket[] = [];
+    Object.defineProperties(window, {
+      __canvasSockets: { value: sockets },
+      __resizeFrames: { value: [] },
+      __resizeAckDropped: { value: 0, writable: true },
+      __dropResizeAcks: { value: false, writable: true },
+    });
+    window.WebSocket = new Proxy(NativeWebSocket, {
+      construct(target, args) {
+        const socket = Reflect.construct(target, args) as WebSocket;
+        sockets.push(socket);
+        const send = socket.send.bind(socket);
+        socket.send = (data) => {
+          if (typeof data === "string") {
+            const message = JSON.parse(data);
+            if (message.cmd === "pty_resize") (window as any).__resizeFrames.push(message);
+          }
+          send(data);
+        };
+        const onmessage = Object.getOwnPropertyDescriptor(NativeWebSocket.prototype, "onmessage");
+        if (onmessage?.get && onmessage.set) {
+          Object.defineProperty(socket, "onmessage", {
+            configurable: true,
+            get() { return onmessage.get!.call(socket); },
+            set(value) {
+              if (typeof value === "function") {
+                onmessage.set!.call(socket, (event: MessageEvent) => {
+                if (typeof event.data === "string") {
+                  const message = JSON.parse(event.data);
+                  if (message.type === "pty_resized" && (window as any).__dropResizeAcks) {
+                    (window as any).__resizeAckDropped += 1;
+                    return;
+                  }
+                }
+                  value.call(socket, event);
+                });
+              } else {
+                onmessage.set!.call(socket, value);
+              }
+            },
+          });
+        }
+        return socket;
+      },
+    });
+  });
+  await boot(page);
+  await spawnTerm(page);
+  await openDrawer(page);
+
+  await page.evaluate(() => { (window as any).__dropResizeAcks = true; });
+  const handle = page.getByTestId("terminal-resize-handle");
+  const panel = handle.locator("xpath=..");
+  const beforeBox = await panel.boundingBox();
+  const grip = await handle.boundingBox();
+  expect(beforeBox).not.toBeNull();
+  expect(grip).not.toBeNull();
+  await page.mouse.move(grip!.x + grip!.width / 2, grip!.y + grip!.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(grip!.x + grip!.width / 2 + 160, grip!.y + grip!.height / 2 + 90, { steps: 8 });
+  await page.mouse.up();
+  await expect.poll(async () => (await panel.boundingBox())?.width ?? 0).toBeGreaterThan(beforeBox!.width + 80);
+  await expect.poll(() => page.evaluate(() => (window as any).__resizeAckDropped)).toBeGreaterThan(0);
+
+  // The daemon already applied the first request, but the browser never saw
+  // its ACK. Reconnect must replay it instead of treating WebSocket.send as
+  // proof of application.
+  await page.evaluate(() => (window as any).__canvasSockets[0].close());
+  await page.waitForFunction(() => (window as any).__canvasSockets.length >= 2, { timeout: 12_000 });
+  await expect(page.locator("[data-testid='daemon-status']")).toHaveAttribute("aria-label", "Canvas daemon connected", { timeout: 12_000 });
+  await expect.poll(() => page.evaluate(() => (window as any).__resizeFrames.length)).toBeGreaterThan(1);
+  await page.evaluate(() => { (window as any).__dropResizeAcks = false; });
+});
+
+test("reconnecting a terminal tab without a pending resize does not overwrite another tab's PTY size", async ({ browser }) => {
+  const tabA = await browser.newPage();
+  const tabB = await browser.newPage();
+  for (const page of [tabA, tabB]) {
+    await page.addInitScript(() => {
+      const NativeWebSocket = window.WebSocket;
+      const sockets: WebSocket[] = [];
+      const resizeFrames: unknown[] = [];
+      Object.defineProperties(window, {
+        __canvasSockets: { value: sockets },
+        __ptyResizeFrames: { value: resizeFrames },
+      });
+      window.WebSocket = new Proxy(NativeWebSocket, {
+        construct(target, args) {
+          const socket = Reflect.construct(target, args) as WebSocket;
+          sockets.push(socket);
+          const send = socket.send.bind(socket);
+          socket.send = (data) => {
+            if (typeof data === "string") {
+              const message = JSON.parse(data);
+              if (message.cmd === "pty_resize") resizeFrames.push(message);
+            }
+            send(data);
+          };
+          return socket;
+        },
+      });
+    });
+  }
+  await boot(tabA);
+  await spawnTerm(tabA);
+  const node = tabA.locator(".react-flow__node-agent").first();
+  await expect(node).toBeVisible();
+  const agentId = await node.getAttribute("data-id");
+  expect(agentId).toBeTruthy();
+  const open = async (page: import("@playwright/test").Page) => {
+    const card = page.locator(`.react-flow__node[data-id="${agentId}"]`);
+    await expect(card).toBeVisible({ timeout: 8_000 });
+    const rect = await card.boundingBox();
+    expect(rect).not.toBeNull();
+    await page.mouse.click(rect!.x + 30, rect!.y + 30, { button: "right" });
+    await page.locator(".cv-menu").getByRole("button", { name: "open terminal" }).click();
+    const terminal = page.locator(".terminal-drawer .xterm").first();
+    await expect(terminal).toBeVisible({ timeout: 8_000 });
+    return terminal;
+  };
+  const termA = await open(tabA);
+  const stackInfo = stack();
+  await tabB.goto(`http://127.0.0.1:${stackInfo.port}/?token=${stackInfo.token}`);
+  await expect(tabB.locator(".react-flow")).toBeVisible({ timeout: 15_000 });
+  const termB = await open(tabB);
+  const resizeTabB = tabB.getByTestId("terminal-resize-handle");
+  const initialPanelBox = await resizeTabB.locator("xpath=..").boundingBox();
+  const initialGrip = await resizeTabB.boundingBox();
+  expect(initialPanelBox).not.toBeNull();
+  expect(initialGrip).not.toBeNull();
+  await tabB.mouse.move(initialGrip!.x + initialGrip!.width / 2, initialGrip!.y + initialGrip!.height / 2);
+  await tabB.mouse.down();
+  await tabB.mouse.move(initialGrip!.x + initialGrip!.width / 2 + 140, initialGrip!.y + initialGrip!.height / 2 + 60, { steps: 6 });
+  await tabB.mouse.up();
+  await expect.poll(async () => (await resizeTabB.locator("xpath=..").boundingBox())?.width ?? 0).toBeGreaterThan(initialPanelBox!.width + 100);
+  await expect.poll(async () => (await resizeTabB.locator("xpath=..").boundingBox())?.height ?? 0).toBeGreaterThan(initialPanelBox!.height + 40);
+  const noPendingResize = (page: import("@playwright/test").Page) =>
+    page.evaluate((id) => !(window as any).useBoard?.getState().pendingPtyResize[id], agentId);
+  await expect.poll(() => noPendingResize(tabA)).toBe(true);
+  await expect.poll(() => noPendingResize(tabB)).toBe(true);
+  const sizeOn = async (page: import("@playwright/test").Page, terminal: import("@playwright/test").Locator, marker: string) => {
+    await terminal.click();
+    await page.keyboard.type(`printf '${marker}:'; stty size`);
+    await page.keyboard.press("Enter");
+    const rows = page.locator(".terminal-drawer .xterm-rows");
+    await expect(rows).toContainText(`${marker}:`, { timeout: 8_000 });
+    const text = await rows.innerText();
+    const match = text.match(new RegExp(`${marker}:(\\d+)\\s+(\\d+)`));
+    if (!match) throw new Error(`Could not read PTY dimensions: ${text}`);
+    return { rows: Number(match[1]), cols: Number(match[2]) };
+  };
+  const initial = await sizeOn(tabA, termA, "shared-before");
+  const disconnect = async (page: import("@playwright/test").Page) => {
+    await page.evaluate(() => (window as any).__canvasSockets[0].close());
+    await page.waitForFunction(() => (window as any).__canvasSockets[0].readyState === WebSocket.CLOSED, { timeout: 5_000 });
+  };
+  await disconnect(tabA);
+  const handle = resizeTabB;
+  const beforeBox = await handle.locator("xpath=..").boundingBox();
+  const grip = await handle.boundingBox();
+  expect(beforeBox).not.toBeNull();
+  expect(grip).not.toBeNull();
+  await tabB.mouse.move(grip!.x + grip!.width / 2, grip!.y + grip!.height / 2);
+  await tabB.mouse.down();
+  await tabB.mouse.move(grip!.x + grip!.width / 2 + 180, grip!.y + grip!.height / 2 + 100, { steps: 8 });
+  await tabB.mouse.up();
+  await expect.poll(async () => (await handle.locator("xpath=..").boundingBox())?.width ?? 0).toBeGreaterThan(beforeBox!.width + 100);
+  await expect.poll(async () => (await handle.locator("xpath=..").boundingBox())?.height ?? 0).toBeGreaterThan(beforeBox!.height + 50);
+  const newSharedSize = await sizeOn(tabB, termB, "shared-after-tab-b-resize");
+  await expect.poll(() => noPendingResize(tabB)).toBe(true);
+  expect(newSharedSize.cols).toBeGreaterThan(initial.cols);
+  expect(newSharedSize.rows).toBeGreaterThan(initial.rows);
+  await disconnect(tabB);
+  const resizeFramesBeforeTabAReconnect = await tabA.evaluate(() => (window as any).__ptyResizeFrames.length);
+  await tabA.waitForFunction(() => (window as any).__canvasSockets.length >= 2, { timeout: 12_000 });
+  await expect(tabA.locator("[data-testid='daemon-status']")).toHaveAttribute("aria-label", "Canvas daemon connected", { timeout: 12_000 });
+
+  // Reconnect status chrome can briefly change the drawer's measured height.
+  // This is observer churn, not a user resize; it must not overwrite tab B's
+  // newer dimensions on the shared PTY.
+  await tabA.locator(".terminal-drawer").evaluate((drawer) => {
+    const previousHeight = (drawer as HTMLElement).style.height;
+    (drawer as HTMLElement).style.height = "240px";
+    window.setTimeout(() => { (drawer as HTMLElement).style.height = previousHeight; }, 160);
+  });
+  await tabA.waitForTimeout(750);
+  await expect.poll(() => tabA.evaluate(() => (window as any).__ptyResizeFrames.length)).toBe(resizeFramesBeforeTabAReconnect);
+  const afterTabAReconnect = await tabA.evaluate(async () => {
+    const terminal = document.querySelector(".terminal-drawer .xterm") as HTMLElement | null;
+    if (!terminal) throw new Error("terminal drawer missing after reconnect");
+    terminal.focus();
+    const textarea = terminal.querySelector("textarea.xterm-helper-textarea") as HTMLTextAreaElement | null;
+    if (!textarea) throw new Error("xterm input missing after reconnect");
+    textarea.value = "";
+    textarea.dispatchEvent(new InputEvent("input", { bubbles: true, data: "", inputType: "insertText" }));
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const screen = terminal.querySelector(".xterm-screen") as HTMLElement | null;
+    return { width: screen?.clientWidth, height: screen?.clientHeight };
+  });
+  expect(afterTabAReconnect.width).toBeGreaterThan(0);
+  expect(afterTabAReconnect.height).toBeGreaterThan(0);
+  expect(await tabA.evaluate(() => (window as any).__ptyResizeFrames.length)).toBe(resizeFramesBeforeTabAReconnect);
+  await tabA.close();
+  await tabB.close();
 });

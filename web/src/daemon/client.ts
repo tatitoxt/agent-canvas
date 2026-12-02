@@ -69,6 +69,7 @@ export type SnapshotAccount = {
 };
 
 export type ServerMsg =
+  | { type: "notice"; message: string }
   | { type: "spawned"; agent_id: string; name: string; command?: string; permission?: string; workspace_id?: string | null; board_id?: string | null; fallback_from?: string | null; worktree?: string | null; session?: SessionDescriptor | null }
   | { type: "workspace_created"; workspace_id: string; name: string; repo: string; board_id?: string | null }
   | { type: "board_created"; board_id: string; name: string }
@@ -86,6 +87,8 @@ export type ServerMsg =
   | { type: "diff"; agent_id: string; files: number; paths?: string[]; branch?: string }
   | { type: "error"; agent_id: string | null; message: string }
   | { type: "agent_control_result"; agent_id: string | null; action: string; affected: number }
+  | { type: "agent_processes_paused" | "agent_processes_resumed"; count: number }
+  | { type: "pty_resized"; agent_id: string; request_id: string }
   | { type: "needs_approval"; agent_id: string; line: string }
   | { type: "approval_resolved"; agent_id: string; approved: boolean }
   | { type: "approval_failed"; agent_id: string; pending: boolean; message: string }
@@ -98,11 +101,8 @@ export type ServerMsg =
   | { type: "account_created"; account_id: string; cli: string; label: string; env?: string | null }
   | { type: "account_deleted"; account_id: string }
   | { type: "memory"; node_id: string; text: string }
-  | { type: "memory_cards"; scope_id: string; cards: SnapshotMemoryCard[] }
-  | { type: "memory_cards_write_result"; request_id: string; scope_id: string; success: boolean; error?: string | null }
-  | { type: "memory_write_result"; request_id: string; node_id: string; success: boolean; error?: string | null }
-  | { type: "vault_write_result"; request_id: string; success: boolean; error?: string | null }
-  | { type: "vault_mutation_result"; request_id: string; operation: "delete" | "rename"; success: boolean; error?: string | null; path: string; new_path?: string | null }
+  | { type: "vault_write_result"; request_id: string; path: string; success: boolean; error?: string | null }
+  | { type: "vault_mutation_result"; request_id: string; operation: "delete" | "rename"; path: string; new_path?: string | null; success: boolean; error?: string | null }
   | { type: "session_digest"; board_id: string; text: string }
   | { type: "note_upserted"; note: SnapshotNote }
   | { type: "note_deleted"; note_id: string }
@@ -117,8 +117,6 @@ export type ServerMsg =
   | { type: "vault_read_failed"; dir: string; path: string }
   | { type: "vault_peeked"; dir?: string | null; path: string; text: string }
   | { type: "vault_asset_data"; dir?: string | null; path: string; mime: string; data: string }
-  | { type: "vault_asset_saved"; request_id: string | null; path: string }
-  | { type: "vault_asset_failed"; request_id: string | null; message: string }
   | { type: "vault_hits"; dir: string; query: string; hits: { path: string; line: number; text: string }[] }
   | { type: "vault_graph"; dir: string; nodes: string[]; edges: [string, string][] }
   | { type: "vault_discovered"; vaults: { name: string; path: string }[] }
@@ -336,7 +334,7 @@ export class CanvasClient {
       }
       for (const [id, pending] of this.pendingVaultMutations) {
         clearTimeout(pending.timeout);
-        pending.reject(new Error("Connection closed before the vault operation was confirmed."));
+        pending.reject(new Error("Connection closed before confirmation; refresh the vault before retrying because the change may have completed."));
         this.pendingVaultMutations.delete(id);
       }
       for (const [id, pending] of this.pendingVaultAssets) {
@@ -356,6 +354,12 @@ export class CanvasClient {
       }
       this.handlers.onClose?.();
     };
+  }
+
+  private reportTerminalOffline() {
+    if (this.offlineTerminalNoticeShown) return;
+    this.offlineTerminalNoticeShown = true;
+    this.handlers.onError?.("Terminal connection is offline. Typed input was not sent; the latest resize will apply after reconnection.");
   }
 
   private reportTerminalOffline() {
@@ -757,14 +761,15 @@ export class CanvasClient {
     return this.sendBinary(agentId, bytes);
   }
 
-  resize(agentId: string, cols: number, rows: number) {
+  resize(agentId: string, cols: number, rows: number, requestId?: string): boolean {
     if (this.ws.readyState !== WebSocket.OPEN) {
       this.pendingPtyResizes.set(agentId, { cols, rows });
       this.reportTerminalOffline();
-      return;
+      return false;
     }
     this.pendingPtyResizes.delete(agentId);
-    this.send({ cmd: "pty_resize", agent_id: agentId, cols, rows });
+    this.send({ cmd: "pty_resize", agent_id: agentId, cols, rows, request_id: requestId });
+    return true;
   }
 
   /** The only way to kill: explicit destructive confirmation. */

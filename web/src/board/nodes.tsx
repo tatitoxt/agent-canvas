@@ -204,8 +204,22 @@ function AgentTaskLine({ agentId, status, staticTask }: { agentId?: string; stat
   );
 }
 
-export const AgentNode = memo(function AgentNode({ id, data, selected, width, height }: NodeProps<Node<AgentNodeData>>) {
+export const AgentNode = memo(function AgentNode({ id, data, selected, width, height, dragging }: NodeProps<Node<AgentNodeData>>) {
   countRender("AgentNode", id);
+  // Release settle: React Flow removes .dragging on drop and the pickup
+  // animation would snap the card back instantly. The dragging prop flips
+  // false here on release, so the surface gets one quick spring-back
+  // keyframe — purely cosmetic, removed after it runs.
+  const [settling, setSettling] = useState(false);
+  const wasDragging = useRef(false);
+  useEffect(() => {
+    if (wasDragging.current && !dragging) {
+      setSettling(true);
+      const t = setTimeout(() => setSettling(false), 240);
+      return () => clearTimeout(t);
+    }
+    wasDragging.current = dragging ?? false;
+  }, [dragging]);
   const meta = cliMeta(data.cli);
   const { ref: cardRef, near: nearViewport } = useNearViewport<HTMLDivElement>();
   const summaries = useBoard((s) => s.panelSummaries);
@@ -318,7 +332,7 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
     <div
       ref={cardRef}
       data-near-viewport={nearViewport ? "true" : "false"}
-      className={`glass-panel agent-card ${live && !selected ? "card-ring" : ""} ${data.status === "waiting" ? "node-waiting" : ""}`}
+      className={`glass-panel agent-card ${live && !selected ? "card-ring" : ""} ${data.status === "waiting" ? "node-waiting" : ""}${settling ? " cv-node-release" : ""}`}
       style={{
         position: "relative",
         width: cardWidth,
@@ -806,6 +820,7 @@ const EMPTY_WIRED: string[] = [];
 export const OrchestratorNode = memo(function OrchestratorNode({
   data,
   id,
+  selected,
 }: NodeProps<Node<OrchestratorNodeData>>) {
   countRender("OrchestratorNode", id);
   const orchId = data.id ?? id;
@@ -848,15 +863,30 @@ export const OrchestratorNode = memo(function OrchestratorNode({
     <div
       className="glass-panel"
       style={{
-        width: 292,
+        width: "100%",
+        height: "100%",
+        minWidth: 0,
+        minHeight: 0,
         padding: 0,
         overflow: "hidden",
+        display: "flex",
+        flexDirection: "column",
         borderColor: wiring ? "var(--cv-accent)" : "var(--cv-glass-edge)",
         boxShadow: wiring
           ? "0 0 0 1px var(--cv-accent), 0 0 18px color-mix(in srgb, var(--cv-accent) 18%, transparent), var(--cv-card-shadow)"
           : "var(--cv-card-shadow)",
       }}
     >
+      <NodeResizer
+        isVisible={selected}
+        minWidth={292}
+        minHeight={190}
+        handleClassName="cv-node-resize-handle"
+        lineClassName="cv-node-resize-line"
+        onResizeEnd={(_, p) =>
+          useBoard.getState().resizeOrchestrator(data.id ?? id, Math.round(p.width), Math.round(p.height), true, undefined, { x: p.x, y: p.y })
+        }
+      />
       <Handle type="target" position={Position.Left} />
       {/* command-deck header: accent tile + name + spawn/connect */}
       <div
@@ -865,6 +895,7 @@ export const OrchestratorNode = memo(function OrchestratorNode({
           alignItems: "center",
           gap: 9,
           padding: "10px 12px",
+          flex: "none",
           borderBottom: "1px solid var(--cv-glass-edge)",
           background:
             "linear-gradient(180deg, color-mix(in srgb, var(--cv-accent) 6%, transparent), transparent)",
@@ -935,7 +966,7 @@ export const OrchestratorNode = memo(function OrchestratorNode({
         </button>
       </div>
 
-      <div style={{ padding: "9px 12px 12px" }}>
+      <div className="nowheel" style={{ padding: "9px 12px 12px", flex: 1, overflowY: "auto", minHeight: 0 }}>
         {wiring ? (
           <div style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-accent)", marginBottom: 8 }}>
             click agent cards to wire them — done when finished

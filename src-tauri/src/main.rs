@@ -1599,10 +1599,17 @@ fn vault_write(
         return Err(format!("vault write refused: {path}"));
     }
     let file = vault_sandbox_resolve(&state.allowed_roots, &dir, &path)?;
-    if create_only.unwrap_or(false) {
-        canvasd::vault::create_text_if_absent(&file, &text)?;
-    } else {
-        canvasd::vault::write_text_if_unchanged(&file, &text, base_text.as_deref())?;
+    if let Some(base_text) = base_text {
+        let current = std::fs::read_to_string(&file).map_err(|_| {
+            "vault note changed or was removed since it was loaded; reload before saving"
+                .to_string()
+        })?;
+        if current != base_text {
+            return Err("vault note changed since it was loaded; reload before saving".into());
+        }
+    }
+    if let Some(parent) = file.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     emit_control(
         &app,
@@ -2699,14 +2706,30 @@ fn delete_automation(
 }
 
 #[tauri::command]
-fn pty_input(state: State<'_, CanvasState>, agent_id: String, data: String) -> Result<(), String> {
+fn pty_input(
+    app: AppHandle,
+    state: State<'_, CanvasState>,
+    agent_id: String,
+    data: String,
+) -> Result<(), String> {
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(&data)
         .map_err(|e| e.to_string())?;
-    if gated_write(&state, &agent_id, &bytes) {
-        Ok(())
-    } else {
-        Err("pty write failed".to_string())
+    match state
+        .orchestrator
+        .gated_write_disposition(&agent_id, &bytes)
+    {
+        Ok(_) => Ok(()),
+        Err(message) => {
+            emit_control(
+                &app,
+                &ServerMsg::Error {
+                    agent_id: Some(agent_id),
+                    message: message.clone(),
+                },
+            );
+            Err(message)
+        }
     }
 }
 
@@ -3148,17 +3171,23 @@ async fn share_server_get(
     use axum::response::IntoResponse;
     let doc = state.shares.lock().unwrap().get(&id).cloned();
     match doc {
-        Some((title, mime, body)) => (
-            [
-                (axum::http::header::CONTENT_TYPE, mime),
-                (
-                    axum::http::header::CONTENT_DISPOSITION,
-                    canvasd::share::content_disposition(&title),
-                ),
-            ],
-            axum::body::Body::from(body),
-        )
-            .into_response(),
+        Some((title, mime, body)) => {
+            // Same policy as the daemon: active content never executes in
+            // the share server's origin — it degrades to an attachment.
+            let (ctype, disp) = canvasd::share::serve_as(&title, &mime);
+            (
+                [
+                    (axum::http::header::CONTENT_TYPE, ctype),
+                    (axum::http::header::CONTENT_DISPOSITION, disp),
+                    (
+                        axum::http::header::X_CONTENT_TYPE_OPTIONS,
+                        "nosniff".to_string(),
+                    ),
+                ],
+                axum::body::Body::from(body),
+            )
+                .into_response()
+        }
         None => (
             axum::http::StatusCode::NOT_FOUND,
             "share not found — it lives only while the app runs",

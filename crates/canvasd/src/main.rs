@@ -309,7 +309,16 @@ fn gated_write(state: &Arc<AppState>, agent_id: &str, bytes: &[u8]) -> bool {
             return true;
         }
     }
-    state.agents.write(agent_id, bytes).is_ok()
+    match state.agents.write(agent_id, bytes) {
+        Ok(()) => true,
+        Err(error) => {
+            let _ = state.events.send(Event::Control(ServerMsg::Error {
+                agent_id: Some(agent_id.to_string()),
+                message: error.to_string(),
+            }));
+            false
+        }
+    }
 }
 
 /// Enqueue an approved payload without opening a gap in the approval gate.
@@ -457,17 +466,23 @@ async fn share_get(
 ) -> axum::response::Response {
     let doc = state.shares.lock().unwrap().get(&id).cloned();
     match doc {
-        Some((title, mime, body)) => (
-            [
-                (header::CONTENT_TYPE, mime),
-                (
-                    header::CONTENT_DISPOSITION,
-                    canvasd::share::content_disposition(&title),
-                ),
-            ],
-            axum::body::Body::from(body),
-        )
-            .into_response(),
+        Some((title, mime, body)) => {
+            // Active content (html, svg, …) must never execute in the
+            // daemon's origin — serve_as degrades it to an attachment.
+            let (ctype, disp) = canvasd::share::serve_as(&title, &mime);
+            (
+                [
+                    (header::CONTENT_TYPE, ctype),
+                    (header::CONTENT_DISPOSITION, disp),
+                    // Belt-and-braces for the inline types too: even a
+                    // mislabeled share is rendered exactly as served,
+                    // never sniffed up into html.
+                    (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+                ],
+                axum::body::Body::from(body),
+            )
+                .into_response()
+        }
         None => (
             StatusCode::NOT_FOUND,
             "share not found — it lives only while the app runs",
@@ -524,6 +539,64 @@ fn vault_list_entries(root: &PathBuf) -> Vec<String> {
     }
     entries.sort();
     entries
+}
+
+fn vault_delete_file(state: &AppState, dir: &str, path: &str) -> Result<Vec<String>, String> {
+    let file = vault_sandbox_resolve(state, dir, path)?;
+    let root = vault_sandbox_dir(state, dir)?;
+    if !path.ends_with(".md") || !file.is_file() {
+        return Err(format!("vault delete refused: {path}"));
+    }
+    let trash = root.join(".trash");
+    if std::fs::symlink_metadata(&trash)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+    {
+        return Err("vault delete refused: .trash is a symlink".into());
+    }
+    let base = file.file_name().ok_or("vault file has no name")?;
+    let mut dest = trash.join(base);
+    if dest.exists() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|e| e.to_string())?
+            .as_secs();
+        let stem = file.file_stem().unwrap_or_default().to_string_lossy();
+        dest = trash.join(format!("{stem}.{stamp}.md"));
+    }
+    std::fs::create_dir_all(&trash).map_err(|e| format!("vault delete failed: {e}"))?;
+    std::fs::rename(&file, &dest).map_err(|e| format!("vault delete failed: {e}"))?;
+    let mut entries = vault_list_entries(&root);
+    entries.truncate(2000);
+    Ok(entries)
+}
+
+fn vault_rename_file(
+    state: &AppState,
+    dir: &str,
+    path: &str,
+    new_path: &str,
+) -> Result<(Option<String>, Vec<String>), String> {
+    let from = vault_sandbox_resolve(state, dir, path)?;
+    let to = vault_sandbox_resolve(state, dir, new_path)?;
+    if !path.ends_with(".md") || !new_path.ends_with(".md") || !from.is_file() {
+        return Err(format!("vault rename refused: {path}"));
+    }
+    if to.exists() {
+        return Err(format!("vault rename refused: {new_path} already exists"));
+    }
+    let root = vault_sandbox_dir(state, dir)?;
+    if let Some(parent) = to.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("vault rename failed: {e}"))?;
+    }
+    std::fs::rename(&from, &to).map_err(|e| format!("vault rename failed: {e}"))?;
+    // A readback failure cannot turn a completed filesystem rename into a
+    // failed mutation. The client keeps its already-open text and updates
+    // only the path when the correlated success arrives.
+    let text = std::fs::read_to_string(&to).ok();
+    let mut entries = vault_list_entries(&root);
+    entries.truncate(2000);
+    Ok((text, entries))
 }
 
 /// Recursively list ALL files under a repo root for the explorer panel.
@@ -1105,6 +1178,11 @@ fn spawn_agent_inner(
             ));
         }
     }
+    if let Some(prepared) = &prepared_session {
+        if let Err(e) = state.store.set_agent_session(&id, &prepared.descriptor) {
+            warn!(error = %e, "failed to persist provider session descriptor");
+        }
+    }
     Ok((id, board, ready_tx))
 }
 
@@ -1171,7 +1249,25 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>) {
     }
     // Transcript replay: buffered PTY scrollback so a reconnected
     // terminal shows its history instead of a blank screen.
+    let mut replayed = std::collections::HashSet::new();
     for id in state.agents.list() {
+        replayed.insert(id.clone());
+        if let Some(buf) = state.agents.scrollback(&id) {
+            if !buf.is_empty() {
+                let _ = socket
+                    .send(Message::Binary(encode_pty_frame(&id, &buf).into()))
+                    .await;
+            }
+        }
+    }
+    // Agents from earlier daemon runs no longer exist in AgentManager,
+    // but their persisted transcript is still the terminal history the
+    // board snapshot advertises. Replay those buffers too so a restored
+    // terminal does not open as a blank pane after app restart.
+    for (id, ..) in state.store.agents_snapshot().unwrap_or_default() {
+        if replayed.contains(&id) {
+            continue;
+        }
         if let Some(buf) = state.agents.scrollback(&id) {
             if !buf.is_empty() {
                 let _ = socket
@@ -1949,12 +2045,7 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
         ClientMsg::PtyInput { agent_id, data } => {
             match base64::engine::general_purpose::STANDARD.decode(&data) {
                 Ok(bytes) => {
-                    if !gated_write(state, &agent_id, &bytes) {
-                        send_control(ServerMsg::Error {
-                            agent_id: Some(agent_id),
-                            message: "pty write failed".to_string(),
-                        });
-                    }
+                    gated_write(state, &agent_id, &bytes);
                 }
                 Err(e) => send_control(ServerMsg::Error {
                     agent_id: Some(agent_id),
@@ -2009,14 +2100,21 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
             agent_id,
             cols,
             rows,
-        } => {
-            if let Err(e) = state.agents.resize(&agent_id, cols, rows) {
-                send_control(ServerMsg::Error {
-                    agent_id: Some(agent_id),
-                    message: e.to_string(),
-                });
+            request_id,
+        } => match state.agents.resize(&agent_id, cols, rows) {
+            Ok(()) => {
+                if let Some(request_id) = request_id {
+                    send_control(ServerMsg::PtyResized {
+                        agent_id,
+                        request_id,
+                    });
+                }
             }
-        }
+            Err(e) => send_control(ServerMsg::Error {
+                agent_id: Some(agent_id),
+                message: e.to_string(),
+            }),
+        },
         ClientMsg::ConfirmDestructive { agent_id, action } => {
             // The ONLY path to destructive actions — never prompt text.
             match action.as_str() {
@@ -2316,11 +2414,7 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
         ClientMsg::PauseAll { board_id } => {
             let board = board_id.unwrap_or_else(|| "main".to_string());
             match state.agents.suspend_many(&loop_targets(state, &board, "*")) {
-                Ok(affected) => send_control(ServerMsg::AgentControlResult {
-                    agent_id: None,
-                    action: "paused".into(),
-                    affected,
-                }),
+                Ok(n) => send_control(ServerMsg::AgentProcessesPaused { count: n }),
                 Err(message) => send_control(ServerMsg::Error {
                     agent_id: None,
                     message,
@@ -2330,11 +2424,7 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
         ClientMsg::ResumeAll { board_id } => {
             let board = board_id.unwrap_or_else(|| "main".to_string());
             match state.agents.resume_many(&loop_targets(state, &board, "*")) {
-                Ok(affected) => send_control(ServerMsg::AgentControlResult {
-                    agent_id: None,
-                    action: "resumed".into(),
-                    affected,
-                }),
+                Ok(n) => send_control(ServerMsg::AgentProcessesResumed { count: n }),
                 Err(message) => send_control(ServerMsg::Error {
                     agent_id: None,
                     message,
@@ -2794,6 +2884,7 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                     if let Some(request_id) = request_id {
                         send_control(ServerMsg::VaultWriteResult {
                             request_id,
+                            path: path.clone(),
                             success: true,
                             error: None,
                         });
@@ -2803,6 +2894,7 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                     if let Some(request_id) = request_id {
                         send_control(ServerMsg::VaultWriteResult {
                             request_id,
+                            path: path.clone(),
                             success: false,
                             error: Some(error),
                         });

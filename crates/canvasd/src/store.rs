@@ -475,7 +475,7 @@ impl Store {
             }
             conn.execute_batch("PRAGMA user_version = 16;")?;
         }
-        let canvas_id = conn.query_row(
+        let canvas_id: String = conn.query_row(
             "SELECT value FROM metadata WHERE key = 'canvas_id'",
             [],
             |row| row.get(0),

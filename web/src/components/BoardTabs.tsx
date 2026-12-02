@@ -170,7 +170,7 @@ export function BoardTabs() {
         </button>
       )}
       <button
-        onClick={() => {
+        onClick={async () => {
           const st = useBoard.getState();
           if (!st.vaultDir) { st.notify("mount a vault first — File Explorer panel"); return; }
           const name = boards[activeBoard] ?? activeBoard;

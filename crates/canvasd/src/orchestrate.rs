@@ -185,6 +185,12 @@ impl Orchestrator {
         });
     }
 
+    pub fn emit_notice(&self, message: impl Into<String>) {
+        self.emit_control(ServerMsg::Notice {
+            message: message.into(),
+        });
+    }
+
     pub fn emit_pty(&self, agent_id: &str, bytes: &[u8]) {
         let _ = self.pty_events.send((agent_id.to_string(), bytes.to_vec()));
     }
@@ -686,6 +692,11 @@ impl Orchestrator {
                 return Err(format!(
                     "failed to persist provider session before announcing spawn: {e}"
                 ));
+            }
+        }
+        if let Some(prepared) = &prepared_session {
+            if let Err(e) = self.store.set_agent_session(&id, &prepared.descriptor) {
+                tracing::warn!(error = %e, "failed to persist provider session descriptor");
             }
         }
         Ok((id, board, ready_tx))

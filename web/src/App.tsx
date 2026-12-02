@@ -194,6 +194,7 @@ function Board() {
   const attention = useBoard((s) => s.attention);
   const webNodes = useBoard((s) => s.webNodes);
   const webNodeSizes = useBoard((s) => s.webNodeSizes);
+  const orchSizes = useBoard((s) => s.orchSizes);
   const orchestrators = useBoard((s) => s.orchestrators);
   const shapes = useBoard((s) => s.shapes);
   const memoryCards = useBoard((s) => s.memoryCards);
@@ -216,11 +217,19 @@ function Board() {
   // Markup pencil — freehand strokes drawn over the canvas (screen coords),
   // baked into the PNG when a shot exports.
   const [pencil, setPencil] = useState(false);
+  const [pencilColor, setPencilColor] = useState("#e8b25a");
+  const pencilColors = [
+    { name: "Gold", value: "#e8b25a" },
+    { name: "Coral", value: "#ff7048" },
+    { name: "Mint", value: "#58d6bd" },
+    { name: "Blue", value: "#6ea8ff" },
+    { name: "White", value: "#f4f1eb" },
+  ];
   const [strokes, setStrokes] = useState<Array<Array<{ x: number; y: number }>>>([]);
   const [drawing, setDrawing] = useState<Array<{ x: number; y: number }> | null>(null);
 
   const composeShot = useCallback(
-    async (dataUrl: string, screenRect: { x1: number; y1: number; x2: number; y2: number }, name: string) => {
+    async (dataUrl: string, viewport: { x: number; y: number; zoom: number }, name: string) => {
       const img = new Image();
       img.src = dataUrl;
       await img.decode();
@@ -229,26 +238,27 @@ function Board() {
       const ctx = cv.getContext("2d");
       if (!ctx) return;
       ctx.drawImage(img, 0, 0);
-      const sx = img.width / (screenRect.x2 - screenRect.x1);
-      const sy = img.height / (screenRect.y2 - screenRect.y1);
-      ctx.strokeStyle = "#e8b25a";
+      ctx.strokeStyle = pencilColor;
       ctx.lineWidth = 3;
       ctx.lineJoin = ctx.lineCap = "round";
       for (const st of strokes) {
         if (st.length < 2) continue;
         ctx.beginPath();
-        ctx.moveTo((st[0].x - screenRect.x1) * sx, (st[0].y - screenRect.y1) * sy);
-        for (const p of st.slice(1)) ctx.lineTo((p.x - screenRect.x1) * sx, (p.y - screenRect.y1) * sy);
+        const first = screenToFlowPosition({ x: st[0].x, y: st[0].y });
+        ctx.moveTo(first.x * viewport.zoom + viewport.x, first.y * viewport.zoom + viewport.y);
+        for (const p of st.slice(1)) {
+          const flow = screenToFlowPosition({ x: p.x, y: p.y });
+          ctx.lineTo(flow.x * viewport.zoom + viewport.x, flow.y * viewport.zoom + viewport.y);
+        }
         ctx.stroke();
       }
       const a = document.createElement("a");
       a.download = name;
       a.href = cv.toDataURL("image/png");
       a.click();
-    }, [strokes]);
+    }, [strokes, pencilColor, screenToFlowPosition]);
   const shotCanvas = useCallback(async () => {
     const ns = getNodes();
-    if (ns.length === 0) return;
     const bounds = getNodesBounds(ns);
     const w = Math.min(2400, Math.max(800, Math.ceil(bounds.width) + 240));
     const h = Math.min(2400, Math.max(600, Math.ceil(bounds.height) + 240));
@@ -266,10 +276,7 @@ function Board() {
         transform: `translate(${vp.x}px, ${vp.y}px) scale(${vp.zoom})`,
       },
     });
-    const a = document.createElement("a");
-    a.download = `canvas-${new Date().toISOString().replace(/[:.]/g, "-")}.png`;
-    a.href = dataUrl;
-    a.click();
+    void composeShot(dataUrl, vp, `canvas-${new Date().toISOString().replace(/[:.]/g, "-")}.png`);
   }, [getNodes, composeShot]);
   const viewCmdN = useBoard((s) => s.viewCmdN);
   useEffect(() => {
@@ -442,9 +449,9 @@ function Board() {
       height: h,
       style: { width: `${w}px`, height: `${h}px`, transform: `translate(${v.x}px, ${v.y}px) scale(${v.zoom})` },
     });
-    void composeShot(dataUrl, r, `canvas-region-${Date.now()}.png`);
+    void composeShot(dataUrl, v, `canvas-region-${Date.now()}.png`);
     useBoard.getState().notify(`region shot — ${picked.length} node(s)`);
-  }, [getNodes]);
+  }, [getNodes, composeShot]);
   // Connect on load when a token is present — no manual "connect" click.
   useEffect(() => {
     useBoard.getState().connect("");
@@ -464,7 +471,7 @@ function Board() {
         confirmClose: async (activeCount) => {
           const { confirm } = await import("@tauri-apps/plugin-dialog");
           return confirm(
-            `You have ${activeCount} active agent terminal${activeCount === 1 ? "" : "s"}. Live terminal activity cannot be restored after Canvas restarts. Transcripts and workspace files remain on disk; supported CLI conversations can be continued from their agent cards after reopening. Close Canvas anyway?`,
+            `You have ${activeCount} active agent terminal${activeCount === 1 ? "" : "s"}. Live sessions cannot be restored after Canvas restarts; transcripts and workspace files remain on disk. Close Canvas anyway?`,
             { title: "Active agent sessions", kind: "warning", okLabel: "Close Canvas", cancelLabel: "Keep open" },
           );
         },
@@ -714,6 +721,7 @@ function Board() {
         type: "orchestrator" as const,
       deletable: false,
         position: positions[id] ?? { x: 420, y: 80 },
+        style: { width: orchSizes[`${activeBoard}:${id}`]?.w ?? 292, height: orchSizes[`${activeBoard}:${id}`]?.h ?? 190 },
         className: motionClassFor(id).trim() || undefined,
         data: {
           kind: "orchestrator" as const,
@@ -773,10 +781,24 @@ function Board() {
     // Demo mock only when the daemon was never connected AND there's no
     // persisted state — a transient disconnect keeps the real board.
     const useMock = !connected && Object.keys(agents).length === 0;
+    // The demo fixture orchestrator is a resizable canvas window like any
+    // other — without this the resize writes sizes nothing reads and the
+    // card snaps back on release.
+    const demoNs = initialNodes.map((n) =>
+      n.type === "orchestrator"
+        ? {
+            ...n,
+            // A left/top-edge resize moves the origin too — positions holds
+            // it, the fixture's static x/y would snap the dragged edge back.
+            position: positions[n.id] ?? n.position,
+            style: { width: orchSizes[`${activeBoard}:${n.id}`]?.w ?? 292, height: orchSizes[`${activeBoard}:${n.id}`]?.h ?? 190 },
+          }
+        : n,
+    );
     return useMock
-      ? [...initialNodes, ...shapeNs, ...mdNs, ...webNs, ...live, ...orchNs, ...panelNs, ...termNs]
+      ? [...demoNs, ...shapeNs, ...mdNs, ...webNs, ...live, ...orchNs, ...panelNs, ...termNs]
       : [...wsNodes, ...shapeNs, ...mdNs, ...webNs, ...live, ...orchNs, ...panelNs, ...termNs];
-  }, [agents, positions, connected, workspaces, workspaceSizes, approvals, attention, activeBoard, webNodes, webNodeSizes, orchestrators, liveEdges, shapes, mdNodes, mdNodeVaults, mdNodeSizes, panelNodes, termNodes, cardZ, agentSizes, gatherMotion]);
+  }, [agents, positions, connected, workspaces, workspaceSizes, approvals, attention, activeBoard, webNodes, webNodeSizes, orchSizes, orchestrators, liveEdges, shapes, mdNodes, mdNodeVaults, mdNodeSizes, panelNodes, termNodes, cardZ, agentSizes, gatherMotion]);
 
   // First-run canvas: connected to the daemon and not a single card on this
   // board — no agents, workspaces, panels, notes or shapes. Offline/demo never
@@ -1023,9 +1045,8 @@ function Board() {
       let path = `${safe}.md`;
       const existing = new Set(useBoard.getState().vaultEntries.map((e) => e.toLowerCase()));
       for (let n = 2; existing.has(path.toLowerCase()); n++) path = `${safe}-${n}.md`;
-      void useBoard.getState().vaultWrite(path, body).then((confirmed) => {
-        if (confirmed) useBoard.getState().mdNodeAdd(path, undefined, { x: pt.x + fi * 28, y: pt.y + fi * 28 });
-      }).catch(() => {});
+      const saved = await useBoard.getState().vaultWrite(path, body);
+      if (saved) useBoard.getState().mdNodeAdd(path, undefined, { x: pt.x + fi * 28, y: pt.y + fi * 28 });
     }
   }, [screenToFlowPosition]);
 
@@ -1252,6 +1273,7 @@ function Board() {
       )}
       {pencil && (
         <div
+          data-testid="pencil-overlay"
           /* The overlay must capture the pointer at all times — the old
              `drawing ? auto : none` trick made it impossible to ever START a
              stroke (mousedown always fell through to the canvas), so the mode
@@ -1278,7 +1300,7 @@ function Board() {
                 key={i}
                 points={st.map((p) => `${p.x},${p.y}`).join(" ")}
                 fill="none"
-                stroke="#e8b25a"
+                stroke={pencilColor}
                 strokeWidth={3}
                 strokeLinejoin="round"
                 strokeLinecap="round"
@@ -1309,6 +1331,29 @@ function Board() {
             <span style={{ fontSize: "var(--cv-text-xs)", fontWeight: 600, color: "var(--cv-ink)" }}>Pencil</span>
             <span style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)", fontWeight: 500 }}>drag to mark up the canvas</span>
             <span style={{ width: 1, height: 16, background: "var(--cv-glass-edge)" }} />
+            <div role="group" aria-label="Pencil color" style={{ display: "flex", alignItems: "center", gap: 5 }}>
+              {pencilColors.map((color) => (
+                <button
+                  key={color.value}
+                  type="button"
+                  aria-label={`${color.name} pencil color`}
+                  aria-pressed={pencilColor === color.value}
+                  title={`${color.name} pencil color`}
+                  onClick={(e) => { e.stopPropagation(); setPencilColor(color.value); }}
+                  style={{
+                    width: 17,
+                    height: 17,
+                    padding: 0,
+                    borderRadius: "50%",
+                    border: pencilColor === color.value ? "2px solid var(--cv-ink)" : "1px solid var(--cv-glass-edge)",
+                    background: color.value,
+                    boxShadow: pencilColor === color.value ? "0 0 0 2px var(--cv-accent)" : "none",
+                    cursor: "pointer",
+                  }}
+                />
+              ))}
+            </div>
+            <span style={{ width: 1, height: 16, background: "var(--cv-glass-edge)" }} />
             <button
               title="Clear every stroke"
               style={{ border: "none", background: "transparent", fontSize: "var(--cv-text-xxs)", padding: "4px 9px", cursor: "pointer", color: strokes.length ? "var(--cv-ink-dim)" : "var(--cv-ink-faint)", borderRadius: 999, fontWeight: 500 }}
@@ -1320,6 +1365,7 @@ function Board() {
             </button>
             <button
               title="Turn off pencil — same as Esc or the Pencil item in Tools"
+              aria-label="Turn off pencil"
               style={{
                 border: "none",
                 background: "var(--cv-accent-dim)",
@@ -1343,6 +1389,7 @@ function Board() {
       )}
       {shotMode && (
         <div
+          data-testid="region-shot-overlay"
           style={{
             position: "absolute",
             inset: 0,

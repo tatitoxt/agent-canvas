@@ -128,6 +128,13 @@ export class TauriCanvasClient {
     void invoke("fresh_agent_session", { agentId }).catch((e) => this.reportFailure("fresh_agent_session", e));
   }
 
+  resumeAgent(agentId: string) {
+    void invoke("resume_agent", { agentId }).catch((e) => this.reportFailure("resume_agent", e));
+  }
+  freshAgentSession(agentId: string) {
+    void invoke("fresh_agent_session", { agentId }).catch((e) => this.reportFailure("fresh_agent_session", e));
+  }
+
   createWorkspace(name: string, repo: string, boardId?: string) {
     void invoke("create_workspace", { name, repo, boardId: boardId ?? null }).catch(console.error);
   }
@@ -139,10 +146,16 @@ export class TauriCanvasClient {
     return true;
   }
 
-  resize(agentId: string, cols: number, rows: number) {
-    void invoke("pty_resize", { agentId, cols, rows })
-      .then(() => this.clearPtyFailures("pty_resize", agentId))
-      .catch((error) => this.reportPtyFailure("pty_resize", agentId, error));
+
+  resize(agentId: string, cols: number, rows: number, requestId?: string): Promise<boolean> {
+    return invoke("pty_resize", { agentId, cols, rows }).then(() => {
+      this.clearPtyFailures("pty_resize", agentId);
+      if (requestId) this.handlers.onControl({ type: "pty_resized", agent_id: agentId, request_id: requestId });
+      return true;
+    }, (error) => {
+      this.reportPtyFailure("pty_resize", agentId, error);
+      return false;
+    });
   }
 
   confirmDestructive(agentId: string, action: "kill" | "forget") {

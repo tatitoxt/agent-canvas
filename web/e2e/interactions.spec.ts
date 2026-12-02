@@ -16,6 +16,44 @@ async function spawnTerm(page: import("@playwright/test").Page) {
   await expect(page.locator(".react-flow__node-agent").first()).toBeVisible({ timeout: 10_000 });
 }
 
+test("dragging a card gives tactile pickup feedback and respects reduced motion", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await boot(page);
+  await spawnTerm(page);
+  const node = page.locator(".react-flow__node-agent").first();
+  const surface = node.locator(":scope > .glass-panel");
+  await expect(surface).toBeVisible({ timeout: 8_000 });
+
+  const dragAndReadAnimation = async () => {
+    const box = await surface.boundingBox();
+    if (!box) throw new Error("agent card has no box");
+    const x = box.x + 42;
+    const y = box.y + 13;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 34, y + 20, { steps: 3 });
+    await expect(node).toHaveClass(/dragging/);
+    return surface.evaluate((el) => {
+      const style = getComputedStyle(el);
+      return { animationName: style.animationName, scale: style.scale, opacity: Number(style.opacity) };
+    });
+  };
+
+  const pickup = await dragAndReadAnimation();
+  expect(pickup.animationName).toBe("cv-node-pickup");
+  expect(pickup.opacity).toBeGreaterThan(0.8);
+  await expect.poll(async () =>
+    Number.parseFloat(await surface.evaluate((el) => getComputedStyle(el).scale)),
+  ).toBeGreaterThan(1);
+  await page.mouse.up();
+
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const reduced = await dragAndReadAnimation();
+  expect(reduced.animationName).toBe("none");
+  expect(reduced.scale).toBe("none");
+  await page.mouse.up();
+});
+
 test("click on an agent card selects it — no drawer duplicate appears", async ({ page }) => {
   await boot(page);
   await spawnTerm(page);
@@ -101,3 +139,39 @@ test("pin to the screen docks a panel at the right edge, visible and persisted",
   await expect(page.locator(".react-flow__node-panel").first()).toBeVisible({ timeout: 6_000 });
 });
 
+
+test("releasing a dragged agent card settles with a quick spring-back and respects reduced motion", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await boot(page);
+  await spawnTerm(page);
+  const node = page.locator(".react-flow__node-agent").first();
+  const surface = node.locator(":scope > .glass-panel");
+  await expect(surface).toBeVisible({ timeout: 8_000 });
+
+  const dragAndRelease = async () => {
+    const box = await surface.boundingBox();
+    if (!box) throw new Error("agent card has no box");
+    const x = box.x + 42;
+    const y = box.y + 13;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 34, y + 20, { steps: 3 });
+    await expect(node).toHaveClass(/dragging/);
+    await page.mouse.up();
+    await expect(node).not.toHaveClass(/dragging/);
+    return surface.evaluate((el) => getComputedStyle(el).animationName);
+  };
+
+  // The release settle runs right after the drop…
+  expect(await dragAndRelease()).toBe("cv-node-release");
+  // …and it fully clears: no lingering animation or scale once settled.
+  await expect
+    .poll(async () => surface.evaluate((el) => getComputedStyle(el).animationName), { timeout: 2_000 })
+    .toBe("none");
+  const resting = await surface.evaluate((el) => getComputedStyle(el).scale);
+  expect(resting === "none" || Number.parseFloat(resting) === 1).toBe(true);
+
+  // Reduced motion: neither pickup nor release animation may run.
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  expect(await dragAndRelease()).toBe("none");
+});

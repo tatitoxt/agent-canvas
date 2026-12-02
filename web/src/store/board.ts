@@ -991,6 +991,9 @@ type BoardState = {
   /** Transient toast — latest info/error line shown bottom-right. */
   notice: string | null;
   notices: { id: number; text: string }[];
+  /** Latest PTY transport error per agent, so queue/input failures stay with the terminal that caused them. */
+  terminalErrors: Record<string, string>;
+  dismissTerminalError: (agentId: string) => void;
   /** Obsidian-style vault browser state. */
   vaultDir: string;
   vaultEntries: string[];
@@ -999,6 +1002,8 @@ type BoardState = {
   repoEntriesByDir: Record<string, string[]>;
   repoFiles: Record<string, { dir: string; path: string; text: string }>;
   repoFileVersions: Record<string, number>;
+  /** Path the user explicitly opened; background reads only update mdContents. */
+  vaultFileTarget: string | null;
   vaultFile: { path: string; text: string } | null;
   /** Path the user most recently opened in the vault editor. Late file
    * responses still update embedded note content but cannot steal the editor. */
@@ -1015,6 +1020,10 @@ type BoardState = {
   /** Per-page canvas window dimensions, keyed by board and web node id. */
   webNodeSizes: Record<string, { w: number; h: number }>;
   resizeWebNode: (id: string, w: number, h: number, persist?: boolean, boardId?: string, pos?: { x: number; y: number }) => void;
+  /** Orchestrator card dimensions, keyed by board and orchestrator id —
+   * the canvas resizes every window, command decks included. */
+  orchSizes: Record<string, { w: number; h: number }>;
+  resizeOrchestrator: (id: string, w: number, h: number, persist?: boolean, boardId?: string, pos?: { x: number; y: number }) => void;
   /** UI theme — swaps the seed tokens; glass derives via color-mix. */
   theme: string;
   setTheme: (t: string) => void;
@@ -1063,6 +1072,8 @@ type BoardState = {
    * keystrokes into a shell that kept running would be worse than dropping
    * them. */
   offlinePtyResizes: Record<string, { cols: number; rows: number }>;
+  /** Latest resize not accepted by the transport yet; only these are replayed after reconnect. */
+  pendingPtyResize: Record<string, { cols: number; rows: number; requestId: string }>;
   connect: (token: string) => void;
   setActiveBoard: (boardId: string, draftsSaved?: boolean) => void;
   createBoard: (name: string) => boolean;
@@ -1078,7 +1089,7 @@ type BoardState = {
   /** agent_id → latest fetched unified diff text. */
   diffTexts: Record<string, string>;
   requestDiff: (agentId: string) => void;
-  spawn: (name: string, command: string, workspaceId?: string, permission?: string, accountId?: string, initialInput?: string) => boolean;
+  spawn: (name: string, command: string, workspaceId?: string, permission?: string, accountId?: string, initialInput?: string) => void;
   resumeAgent: (agentId: string) => void;
   freshAgentSession: (agentId: string) => void;
   createAccount: (cli: string, label: string, env?: string) => void;
@@ -1137,9 +1148,12 @@ type BoardState = {
   mdContents: Record<string, string>;
   /** Binary vault assets (images) as data URLs — filled by vault_asset. */
   vaultAssets: Record<string, string>;
-  mdNodeAdd: (path: string, anchor?: string, at?: { x: number; y: number }) => void;
+  mdNodeAdd: (path: string, anchor?: string, at?: { x: number; y: number }, heading?: { line: number; title: string }) => void;
   mdNodeRemove: (id: string) => void;
   mdNodeBindVault: (id: string) => void;
+  /** Heading anchor (normalized lowercase title) a markdown window was
+   * pinned at — the window scrolls there on mount. Keyed board -> node id. */
+  mdHeadings: Record<string, Record<string, { line: number; title: string }>>;
   /** Tool panels living ON the canvas as nodes (Deska "Add to board") —
    * each renders the live panel UI inside a card: movable, resizable,
    * closable. Keyed per board; node id is `panel-<key>`. */
@@ -1314,6 +1328,7 @@ type BoardState = {
   addShape: (kind: import("../board/types").ShapeKind) => void;
   /** Pin arbitrary content onto the canvas as a card (Deska's "Open in canvas"). */
   pinCard: (title: string, body: string, color?: string, anchor?: string, pos?: { x: number; y: number }) => void;
+  pinArtifact: (artifact: import("../daemon/client").SnapshotArtifact, pos?: { x: number; y: number }) => void;
   /** nodeId -> panel key the card was pinned from (dashed anchor cable). */
   anchors: Record<string, Record<string, string>>;
   moveShape: (id: string, x: number, y: number) => void;
@@ -1418,11 +1433,13 @@ export const useBoard = create<BoardState>((set, get) => ({
   digestBoardId: null,
   notice: null,
   notices: [],
+  terminalErrors: {},
   vaultDir: "",
   vaultEntries: [],
   repoEntriesByDir: {},
   repoFiles: {},
   repoFileVersions: {},
+  vaultFileTarget: null,
   vaultFile: null,
   vaultFileRequestPath: null,
   vaultReadFailure: null,
@@ -1441,6 +1458,15 @@ export const useBoard = create<BoardState>((set, get) => ({
     const next = { ...get().webNodeSizes, [`${boardId}:${id}`]: { w: Math.max(320, w), h: Math.max(220, h) } };
     if (persist) persistCanvasValue("cv-webnodesizes", get().canvasId, next);
     set({ webNodeSizes: next, ...(pos ? { positions: { ...get().positions, [id]: pos } } : {}) });
+    if (persist && pos) client?.moveNode(id, pos.x, pos.y);
+  },
+  orchSizes: (() => {
+    try { return JSON.parse(localStorage.getItem("cv-orchsizes") ?? "{}"); } catch { return {}; }
+  })(),
+  resizeOrchestrator: (id, w, h, persist = true, boardId = get().activeBoard, pos) => {
+    const next = { ...get().orchSizes, [`${boardId}:${id}`]: { w: Math.max(292, w), h: Math.max(190, h) } };
+    if (persist) localStorage.setItem("cv-orchsizes", JSON.stringify(next));
+    set({ orchSizes: next, ...(pos ? { positions: { ...get().positions, [id]: pos } } : {}) });
     if (persist && pos) client?.moveNode(id, pos.x, pos.y);
   },
   notes: {},
@@ -1484,6 +1510,8 @@ export const useBoard = create<BoardState>((set, get) => ({
   ptyBuffers: {},
   ptySize: {},
   offlinePtyResizes: {},
+  offlinePtyResizes: {},
+  pendingPtyResize: {},
   sessionUse: {},
   acctLedger: blankLedger(),
 
@@ -1497,6 +1525,9 @@ export const useBoard = create<BoardState>((set, get) => ({
       onControl: (msg: ServerMsg) => {
         const { agents, edges } = get();
         switch (msg.type) {
+          case "notice":
+            get().notify(msg.message);
+            break;
           case "spawned": {
             // Chain fallback replacements arrive with "(fallback: cli)" in
             // the name — surface the substitution so a silent CLI swap never
@@ -1689,6 +1720,11 @@ export const useBoard = create<BoardState>((set, get) => ({
           }
           case "status":
             if (agents[msg.agent_id]) {
+              if (msg.status === "exited") {
+                const pendingPtyResize = { ...get().pendingPtyResize };
+                delete pendingPtyResize[msg.agent_id];
+                set({ pendingPtyResize });
+              }
               set({
                 agents: {
                   ...agents,
@@ -1976,6 +2012,9 @@ export const useBoard = create<BoardState>((set, get) => ({
                 },
               ]),
             );
+            const pendingPtyResize = Object.fromEntries(
+              Object.entries(get().pendingPtyResize).filter(([agentId]) => agents[agentId]),
+            );
             const accounts = Object.fromEntries(
               (msg.accounts ?? []).map((a) => [a.account_id, a]),
             );
@@ -2056,6 +2095,7 @@ export const useBoard = create<BoardState>((set, get) => ({
             }
             set({
               agents,
+              pendingPtyResize,
               ptyBuffers,
               positions,
               edges,
@@ -2171,6 +2211,7 @@ export const useBoard = create<BoardState>((set, get) => ({
               set({ vaultFileRequestPath: null, vaultReadFailure: { dir: msg.dir, path: msg.path, message: "Could not read this note. Retry after checking that the file still exists." } });
             }
             break;
+          }
           case "vault_peeked":
             if (msg.dir && msg.dir !== get().vaultDir) break;
             set({ mdContents: { ...get().mdContents, [msg.path]: msg.text } });
@@ -2205,6 +2246,12 @@ export const useBoard = create<BoardState>((set, get) => ({
           }
           case "session_digest":
             set({ digest: msg.text, digestBoardId: msg.board_id });
+            break;
+          case "agent_processes_paused":
+            get().notify(`paused ${msg.count} agents`);
+            break;
+          case "agent_processes_resumed":
+            get().notify(`resumed ${msg.count} agents`);
             break;
           case "memory": {
             set((st) => ({ memories: { ...st.memories, [msg.node_id]: msg.text } }));
@@ -2301,6 +2348,42 @@ export const useBoard = create<BoardState>((set, get) => ({
     void connection.whenOpen().then(() => {
       if (client !== connection) return;
       set({ connected: true });
+      // Only replay a resize that the transport rejected while offline. A
+      // resize accepted on this socket is already authoritative at the
+      // daemon; replaying this tab's old geometry could overwrite a newer
+      // resize from another tab sharing the same PTY.
+      const state = get();
+      const pending = state.pendingPtyResize;
+      for (const [agentId, size] of Object.entries(pending)) {
+        const requestId = crypto.randomUUID();
+        if (!state.agents[agentId] || state.agents[agentId].status === "exited") {
+          const rest = { ...get().pendingPtyResize };
+          delete rest[agentId];
+          set({ pendingPtyResize: rest });
+          continue;
+        }
+        const accepted = openingClient.resize(agentId, size.cols, size.rows, requestId);
+        if (accepted instanceof Promise) {
+          void accepted.then((ok) => {
+            const latest = get().pendingPtyResize[agentId];
+            if (ok && latest?.requestId === requestId) {
+              const rest = { ...get().pendingPtyResize };
+              delete rest[agentId];
+              set({ pendingPtyResize: rest });
+            }
+          });
+        } else if (accepted && isTauri()) {
+          // The native invoke resolves only after Rust applied the resize.
+          // WebSocket `send()` only queues bytes locally; keep that request
+          // pending until the daemon's matching `pty_resized` control frame.
+          const latest = get().pendingPtyResize[agentId];
+          if (latest?.requestId === requestId) {
+            const rest = { ...get().pendingPtyResize };
+            delete rest[agentId];
+            set({ pendingPtyResize: rest });
+          }
+        }
+      }
       // Re-mount the saved vault after (re)connect — a vaultList() sent
       // before the socket opens would be silently dropped.
       const dir = get().vaultDir || (() => {
@@ -2394,6 +2477,15 @@ export const useBoard = create<BoardState>((set, get) => ({
     if (acct) pendingAccts.set(name, acct.label);
     else pendingAccts.delete(name);
     return true;
+  },
+
+  resumeAgent: (agentId) => {
+    if (!client) { get().notify("daemon offline — can't resume this conversation"); return; }
+    client.resumeAgent(agentId);
+  },
+  freshAgentSession: (agentId) => {
+    if (!client) { get().notify("daemon offline — can't start a fresh conversation"); return; }
+    client.freshAgentSession(agentId);
   },
 
   resumeAgent: (agentId) => {
@@ -2509,10 +2601,18 @@ export const useBoard = create<BoardState>((set, get) => ({
         : s.notices,
     })),
   dismissNotice: (id) => set((s) => ({ notices: s.notices.filter((n) => n.id !== id) })),
+  dismissTerminalError: (agentId) => set((s) => {
+    if (!s.terminalErrors[agentId]) return s;
+    const terminalErrors = { ...s.terminalErrors };
+    delete terminalErrors[agentId];
+    return { terminalErrors };
+  }),
   vaultList: (dir) => {
-    set(dir !== get().vaultDir
-      ? { vaultDir: dir, vaultFile: null, vaultFileRequestPath: null, vaultReadFailure: null, mdContents: {}, vaultAssets: {} }
-      : { vaultDir: dir });
+    // Switching vaults drops the open note; re-listing the same vault (the
+    // reconnect remount) must keep it — a draft in flight belongs to the
+    // editor, not the listing.
+    if (dir !== get().vaultDir) set({ vaultFileTarget: null, vaultFile: null });
+    set({ vaultDir: dir });
     try { localStorage.setItem("cv-vault-dir", dir); } catch { /* noop */ }
     client?.vaultList(dir);
   },
@@ -2680,9 +2780,15 @@ export const useBoard = create<BoardState>((set, get) => ({
     set({ webNodeSizes: sizes });
   },
 
-  mdNodes: {},
-  mdNodeVaults: {},
-  mdNodeSizes: {},
+  mdNodes: (() => {
+    try { return JSON.parse(localStorage.getItem("cv-mdnodes") ?? "{}"); } catch { return {}; }
+  })(),
+  mdNodeSizes: (() => {
+    try { return JSON.parse(localStorage.getItem("cv-mdnodesizes") ?? "{}"); } catch { return {}; }
+  })(),
+  mdHeadings: (() => {
+    try { return JSON.parse(localStorage.getItem("cv-mdheadings") ?? "{}"); } catch { return {}; }
+  })(),
   resizeMdNode: (id, w, h, persist = true, boardId = get().activeBoard, pos) => {
     const next = { ...get().mdNodeSizes, [`${boardId}:${id}`]: { w: Math.max(260, w), h: Math.max(180, h) } };
     if (persist) persistCanvasValue("cv-mdnodesizes", get().canvasId, next);
@@ -3003,20 +3109,34 @@ export const useBoard = create<BoardState>((set, get) => ({
       persistCanvasValue(key, get().canvasId, next);
       return next;
     };
+    // Canvas window sizes key on `${board}:${id}` — a card crossing boards
+    // must carry its dimensions or the destination shows the default size.
+    const migrateSize = (field: "webNodeSizes" | "orchSizes", key: string) => {
+      const all = { ...get()[field] };
+      const srcKey = `${board}:${id}`;
+      if (!(srcKey in all)) return;
+      const dstKey = `${boardId}:${id}`;
+      if (!(dstKey in all)) all[dstKey] = all[srcKey];
+      delete all[srcKey];
+      localStorage.setItem(key, JSON.stringify(all));
+      set({ [field]: all } as Partial<BoardState>);
+    };
+    const prefix = id.slice(0, id.indexOf("-") + 1);
     if (prefix === "term-") set({ termNodes: move(get().termNodes, "cv-termnodes") });
     else if (prefix === "panel-") set({ panelNodes: move(get().panelNodes, "cv-panelnodes") });
     else if (prefix === "shape-") set({ shapes: move(get().shapes, "cv-shapes") });
-    else if (prefix === "md-") set({
-      mdNodes: move(get().mdNodes, "cv-mdnodes"),
-      mdNodeVaults: move(get().mdNodeVaults, "cv-mdnode-vaults"),
-    });
-    else if (prefix === "web-") set({ webNodes: move(get().webNodes, "cv-webnodes") });
+    else if (prefix === "md-") set({ mdNodes: move(get().mdNodes, "cv-mdnodes") });
+    else if (prefix === "web-") {
+      set({ webNodes: move(get().webNodes, "cv-webnodes") });
+      migrateSize("webNodeSizes", "cv-webnodesizes");
+    }
     else if (prefix === "orch-") {
       const orch = get().orchestrators[id];
       if (!orch) return;
       const orchestrators = { ...get().orchestrators, [id]: { ...orch, board: boardId } };
       persistOrchestrators(get().canvasId, orchestrators);
       set({ orchestrators });
+      migrateSize("orchSizes", "cv-orchsizes");
     }
     else return;
     get().setActiveBoard(boardId);
@@ -3025,8 +3145,10 @@ export const useBoard = create<BoardState>((set, get) => ({
   },
   mdContents: {},
   vaultAssets: {},
-  anchors: {},
-  mdNodeAdd: (path, anchor, at) => {
+  anchors: (() => {
+    try { return JSON.parse(localStorage.getItem("cv-anchors") ?? "{}"); } catch { return {}; }
+  })(),
+  mdNodeAdd: (path, anchor, at, heading) => {
     const board = get().activeBoard;
     const vaultDir = get().vaultDir || undefined;
     const existing = Object.entries(get().mdNodes[board] ?? {}).find(([id, notePath]) => {
@@ -3050,8 +3172,18 @@ export const useBoard = create<BoardState>((set, get) => ({
       persistCanvasValue("cv-anchors", get().canvasId, a);
       set({ anchors: a });
     }
-    set({ mdNodes: next });
-    client?.moveNode(id, at?.x ?? 300 + Math.random() * 200, at?.y ?? 140 + Math.random() * 160);
+    if (heading) {
+      const hs = { ...get().mdHeadings, [board]: { ...(get().mdHeadings[board] ?? {}), [id]: heading } };
+      localStorage.setItem("cv-mdheadings", JSON.stringify(hs));
+      set({ mdHeadings: hs });
+    }
+    // Echo the position locally the same instant — web nodes already do this;
+    // waiting for the daemon's layout replay left pinned notes at the fallback
+    // spot until a reload.
+    const px = at?.x ?? 300 + Math.random() * 200;
+    const py = at?.y ?? 140 + Math.random() * 160;
+    set({ mdNodes: next, positions: { ...get().positions, [id]: { x: px, y: py } } });
+    client?.moveNode(id, px, py);
     client?.vaultRead(get().vaultDir, path);
     // Pinning a note is an explicit user action — the card must surface
     // above the board instead of landing underneath existing agent cards,
@@ -3452,6 +3584,34 @@ export const useBoard = create<BoardState>((set, get) => ({
     get().bringCardToFront(id);
   },
 
+  pinArtifact: (artifact, pos) => {
+    const { activeBoard, shapes } = get();
+    const existing = Object.values(shapes[activeBoard] ?? {}).find((shape) => shape.artifactId === artifact.artifact_id);
+    if (existing) {
+      get().requestFocus(existing.id);
+      return;
+    }
+    const id = `artifact-${artifact.artifact_id}`;
+    const def = {
+      id,
+      kind: "artifact" as const,
+      x: pos?.x ?? 320 + Math.random() * 240,
+      y: pos?.y ?? 220 + Math.random() * 160,
+      w: 440,
+      h: 320,
+      color: "#7ba3cf",
+      title: artifact.title,
+      text: artifact.text ?? artifact.path ?? "",
+      artifactId: artifact.artifact_id,
+      artifactKind: artifact.kind,
+      anchor: "artifacts",
+    };
+    const next = { ...shapes, [activeBoard]: { ...(shapes[activeBoard] ?? {}), [id]: def } };
+    localStorage.setItem("cv-shapes", JSON.stringify(next));
+    set({ shapes: next });
+    get().bringCardToFront(id);
+  },
+
   moveShape: (id, x, y) => {
     const { activeBoard, shapes } = get();
     const s = shapes[activeBoard]?.[id];
@@ -3766,6 +3926,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       workspaces,
       workspaceSizes,
       orchestrators,
+      orchSizes,
     } = get();
     const wired = new Set(Object.values(edges).flatMap((e) => [e.from, e.to]));
     // A card is "loose" when its center isn't already inside a group frame.
@@ -3910,7 +4071,8 @@ export const useBoard = create<BoardState>((set, get) => ({
     for (const [id, o] of Object.entries(orchestrators)) {
       if (o.board !== activeBoard) continue;
       const p = positions[id] ?? { x: 420, y: 80 };
-      const measured = measureNode(id, 292, 190);
+      const size = orchSizes[`${activeBoard}:${id}`];
+      const measured = measureNode(id, size?.w ?? 292, size?.h ?? 190);
       addObstacle(p.x, p.y, measured.w, measured.h);
     }
     for (const [id, n] of Object.entries(panelNodes[activeBoard] ?? {})) {

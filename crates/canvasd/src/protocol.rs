@@ -269,6 +269,8 @@ pub enum ClientMsg {
         agent_id: String,
         cols: u16,
         rows: u16,
+        #[serde(default)]
+        request_id: Option<String>,
     },
     KillAgent {
         agent_id: String,
@@ -535,6 +537,20 @@ pub enum ServerMsg {
         name: String,
         message: String,
     },
+    /// Neutral operator feedback for successful actions, distinct from errors.
+    Notice {
+        message: String,
+    },
+    AgentProcessesPaused {
+        count: usize,
+    },
+    AgentProcessesResumed {
+        count: usize,
+    },
+    PtyResized {
+        agent_id: String,
+        request_id: String,
+    },
     Delegation {
         #[serde(default)]
         request_id: Option<String>,
@@ -721,20 +737,21 @@ pub enum ServerMsg {
         path: String,
         text: String,
     },
-    /// Correlated result for a markdown vault write.
+    /// Correlated result for a vault markdown write.
     VaultWriteResult {
         request_id: String,
+        path: String,
         success: bool,
         error: Option<String>,
     },
-    /// Correlated completion for a vault delete or rename operation.
+    /// Correlated result for vault delete/rename operations.
     VaultMutationResult {
         request_id: String,
         operation: String,
-        success: bool,
-        error: Option<String>,
         path: String,
         new_path: Option<String>,
+        success: bool,
+        error: Option<String>,
     },
     /// Vault file contents for an embed (VaultPeek answer) — cached client-side,
     /// never replaces the open note.
