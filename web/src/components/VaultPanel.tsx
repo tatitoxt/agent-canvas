@@ -377,11 +377,124 @@ function SourceEditor({ path, text, onDraft }: { path: string; text: string; onD
   const entries = useBoard((st) => st.vaultEntries);
   const [draft, setDraft] = useState(text);
   const [saved, setSaved] = useState(text);
+  const [conflict, setConflict] = useState(false);
   const [suggest, setSuggest] = useState<{ query: string; start: number } | null>(null);
   const [sel, setSel] = useState(0);
   const taRef = useRef<HTMLTextAreaElement>(null);
-  useEffect(() => { setDraft(text); setSaved(text); setSuggest(null); }, [path, text]);
+  // The file copy this editing session is based on — the draft is a diff
+  // against it. A vault read matching it is our own save echo (or no change);
+  // anything newer while the editor is dirty came from another writer.
+  const editBase = useRef(text);
+  const sessionPath = useRef(path);
+  useEffect(() => {
+    if (sessionPath.current !== path) {
+      // Switching notes starts a new editing session. The preview must
+      // follow even when the user never typed here — otherwise it keeps
+      // showing the previous note's discarded draft (splitDraft is keyed
+      // by path and matches again as soon as the user navigates back).
+      sessionPath.current = path;
+      editBase.current = text;
+      inFlight.current = null;
+      setSaveState("idle");
+      setDraft(text);
+      setSaved(text);
+      onDraft?.(text);
+      setSuggest(null);
+      setConflict(false);
+      return;
+    }
+    if (inFlight.current !== null && text === inFlight.current) {
+      // The daemon echoed exactly the bytes we sent — the write landed.
+      // Only NOW is it saved: editBase advances and the conflict clears.
+      inFlight.current = null;
+      editBase.current = text;
+      setSaved(text);
+      setSaveState("idle");
+      setConflict(false);
+      notify(`saved → ${path}`);
+      return;
+    }
+    // Saving is single-flight, so any other text — even mid-flight — is an
+    // external write and must be reconciled now. Ignoring it would hide the
+    // newer edit forever if the ack never arrives, and the next save would
+    // overwrite it without a conflict warning.
+    if (text === editBase.current) return;
+    if (draft !== saved && text === draft) {
+      // Late echo of a save whose timeout already fired (or a retry that
+      // landed): the file now holds exactly the draft — nothing to lose by
+      // confirming it, and it must NOT read as a conflict.
+      editBase.current = text;
+      setSaved(text);
+      setSaveState("idle");
+      setConflict(false);
+      return;
+    }
+    if (draft === saved) {
+      // Clean editor follows the file — nothing of ours to lose.
+      editBase.current = text;
+      setDraft(text);
+      setSaved(text);
+      onDraft?.(text);
+      return;
+    }
+    // Dirty editor + a file that changed outside this session: keep the
+    // draft and flag the conflict instead of silently erasing either copy.
+    // Saving stays blocked until the user picks a side explicitly.
+    setConflict(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [path, text]);
+  useEffect(() => { onDraft?.(text); /* mount: re-assert this session as the preview source */ // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const dirty = draft !== saved;
+
+  // Saves are fire-and-forget on every transport — the only proof the write
+  // landed is the daemon's vault_file echo carrying exactly the bytes sent.
+  // Until that echo arrives the draft stays dirty (and the conflict, if any,
+  // stays flagged), so an offline or failed write never masquerades as saved.
+  const [saveState, setSaveState] = useState<"idle" | "saving" | "failed">("idle");
+  const inFlight = useRef<string | null>(null);
+  const connected = useBoard((st) => st.connected);
+
+  const saveDraft = () => {
+    if (saveState === "saving") return;
+    // Nothing to write — and a no-change echo would never retrigger the sync
+    // effect. In a conflict the write is still meaningful even when the draft
+    // matches the session base: the vault holds the OTHER version, and
+    // "overwrite anyway" is the explicit way to replace it.
+    if (draft === saved && !conflict) return;
+    if (!connected) {
+      // The write would vanish silently into a dead socket — keep everything
+      // exactly as it is so the draft survives for a retry after reconnect.
+      setSaveState("failed");
+      notify("offline — the draft is untouched; reconnect and save again");
+      return;
+    }
+    inFlight.current = draft;
+    setSaveState("saving");
+    vaultWrite(path, draft);
+  };
+
+  // A save that never gets acknowledged (socket died mid-write, daemon
+  // error) must not spin forever: after a few seconds surface the failure.
+  // The draft is still dirty at that point, so retrying is always safe.
+  useEffect(() => {
+    if (saveState !== "saving") return;
+    const t = window.setTimeout(() => {
+      inFlight.current = null;
+      setSaveState((st) => (st === "saving" ? "failed" : st));
+    }, 6_000);
+    return () => window.clearTimeout(t);
+  }, [saveState]);
+  const adoptVaultCopy = () => {
+    editBase.current = text;
+    setDraft(text);
+    setSaved(text);
+    onDraft?.(text);
+    // Suggestions carry offsets into the discarded draft — accepting one
+    // now would splice a link into the wrong position of the vault copy.
+    setSuggest(null);
+    setConflict(false);
+  };
 
   const notes = useMemo(() => entries.filter((e) => e.endsWith(".md")).map((e) => e.replace(/\.md$/, "")), [entries]);
   const matches = suggest
@@ -424,9 +537,9 @@ function SourceEditor({ path, text, onDraft }: { path: string; text: string; onD
           }
           if ((e.metaKey || e.ctrlKey) && e.key === "s") {
             e.preventDefault();
-            vaultWrite(path, draft);
-            setSaved(draft);
-            notify(`saved → ${path}`);
+            // A conflicted draft needs an explicit choice in the conflict
+            // bar — a reflexive ⌘S must not silently overwrite the other copy.
+            if (!conflict && saveState !== "saving") saveDraft();
           }
         }}
         spellCheck={false}
@@ -467,20 +580,44 @@ function SourceEditor({ path, text, onDraft }: { path: string; text: string; onD
           ))}
         </div>
       )}
+      {conflict && (
+        <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 6, padding: "5px 10px", borderRadius: 10, border: "1px solid color-mix(in srgb, var(--cv-blocked) 45%, transparent)", background: "color-mix(in srgb, var(--cv-blocked) 10%, transparent)" }}>
+          <span role="status" style={{ flex: 1, fontSize: "var(--cv-text-xxs)", color: "var(--cv-blocked)" }}>
+            changed outside this editor — your draft is kept; saving is paused until you pick a side
+          </span>
+          <button
+            onClick={adoptVaultCopy}
+            style={{ padding: "2px 10px", borderRadius: 8, fontSize: "var(--cv-text-xxs)", cursor: "pointer", border: "1px solid var(--cv-glass-edge)", background: "var(--cv-glass-hi)", color: "var(--cv-ink-dim)" }}
+          >
+            use vault copy
+          </button>
+          <button
+            onClick={saveDraft}
+            style={{ padding: "2px 10px", borderRadius: 8, fontSize: "var(--cv-text-xxs)", cursor: "pointer", border: "1px solid color-mix(in srgb, var(--cv-blocked) 55%, transparent)", background: "color-mix(in srgb, var(--cv-blocked) 18%, transparent)", color: "var(--cv-blocked)" }}
+          >
+            overwrite anyway
+          </button>
+        </div>
+      )}
       <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 6 }}>
         <button
-          onClick={() => { vaultWrite(path, draft); setSaved(draft); notify(`saved → ${path}`); }}
-          disabled={!dirty}
+          onClick={saveDraft}
+          disabled={!dirty || conflict || saveState === "saving"}
           style={{
-            padding: "3px 12px", borderRadius: 10, fontSize: "var(--cv-text-xxs)", cursor: dirty ? "pointer" : "default",
+            padding: "3px 12px", borderRadius: 10, fontSize: "var(--cv-text-xxs)", cursor: dirty && !conflict && saveState !== "saving" ? "pointer" : "default",
             border: "1px solid var(--cv-glass-edge)",
-            background: dirty ? "rgba(255,196,66,.2)" : "var(--cv-glass-hi)",
-            color: dirty ? "var(--cv-amber)" : "var(--cv-ink-faint)",
+            background: dirty && !conflict ? "rgba(255,196,66,.2)" : "var(--cv-glass-hi)",
+            color: dirty && !conflict ? "var(--cv-amber)" : "var(--cv-ink-faint)",
           }}
         >
-          {dirty ? "save to vault ⌘S" : "saved"}
+          {saveState === "saving" ? "saving…" : dirty ? "save to vault ⌘S" : "saved"}
         </button>
-        {dirty && <span style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)" }}>unsaved changes</span>}
+        {saveState === "failed" && (
+          <span role="alert" style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-blocked)" }}>
+            save didn&apos;t reach the vault — your draft is untouched, retry when online
+          </span>
+        )}
+        {dirty && !conflict && saveState !== "failed" && <span style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)" }}>unsaved changes</span>}
       </div>
     </div>
   );
@@ -577,14 +714,9 @@ export function VaultPanel() {
     return () => window.clearInterval(timer);
   }, [view, vaultFile?.path, vaultRead]);
   const [splitDraft, setSplitDraft] = useState<{ path: string; text: string } | null>(null);
-  // A re-read that disagrees with the cached draft means the file changed
-  // outside the editor (or a save roundtrip landed) — the draft is no
-  // longer a safe preview source, drop it instead of showing stale text.
-  const vaultText = useBoard((st) => st.vaultFile?.text);
-  useEffect(() => {
-    setSplitDraft((d) => (d && d.text !== vaultText ? null : d));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [vaultText]);
+  // The split preview is fed exclusively by the live editor via onDraft
+  // (keystrokes, session resets, conflict resolutions). Dropping it on
+  // vault reads here would desync the preview from the draft mid-conflict.
   const [genOpen, setGenOpen] = useState(false);
   const [newNote, setNewNote] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
