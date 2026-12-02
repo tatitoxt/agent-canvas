@@ -67,7 +67,7 @@ test("Add to Board carries the visible heading and lands beside the vault card",
   // beside it. Panel rect comes from the persisted panel node; the md window's
   // flow position is its react-flow wrapper transform (zoom-independent).
   const panelRect = await page.evaluate(() => {
-    const all = JSON.parse(localStorage.getItem("cv-panelnodes") ?? "{}");
+    const all = window.__cvStore("cv-panelnodes") ?? {};
     return all?.main?.["panel-vault"] ?? null;
   });
   expect(panelRect, "vault panel rect persisted").not.toBeNull();

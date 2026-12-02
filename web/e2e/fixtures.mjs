@@ -88,6 +88,15 @@ async function forgetAllAgents() {
 
 export const test = base.extend({
   page: async ({ page }, use) => {
+    // Canvas-scoped storage: cv-* maps now persist under "<key>:<canvasId>"
+    // (one store per canvas). __cvStore resolves whichever copy — scoped or
+    // legacy — the active canvas holds, so specs never hardcode the id.
+    await page.addInitScript(() => {
+      window.__cvStore = (base) => {
+        const key = Object.keys(localStorage).find((k) => k === base || k.startsWith(`${base}:`));
+        return key ? JSON.parse(localStorage.getItem(key) ?? "null") : null;
+      };
+    });
     await use(page);
     await forgetAllAgents();
   },

@@ -941,18 +941,62 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
   );
   const tree = buildTree(filter ? shown : vaultEntries);
   const vaultName = activeVault?.name ?? vaultDir.replace(/\/+$/, "").split("/").pop() ?? "vault";
-  const pinCurrentNote = () => {
+  /** Topmost heading visible in this card's reader scrollport — the one the
+   * user was reading. Scoped to the exact card the pin was clicked in: split
+   * clones each have their own scrollport and position. */
+  const visibleHeading = (cardId: string): { line: number; title: string } | null => {
+    const root = document.querySelector(`.react-flow__node[data-id="${cardId}"]`);
+    if (!root) return null;
+    const els = Array.from(root.querySelectorAll('[id^="vh-"]')) as HTMLElement[];
+    if (!els.length) return null;
+    let sc: HTMLElement | null = els[0].parentElement;
+    while (sc && sc !== root) {
+      const oy = getComputedStyle(sc).overflowY;
+      if ((oy === "auto" || oy === "scroll") && sc.scrollHeight > sc.clientHeight) break;
+      sc = sc.parentElement;
+    }
+    if (!sc || sc === (root as unknown as HTMLElement)) return null;
+    const top = sc.getBoundingClientRect().top;
+    let current: HTMLElement | null = null;
+    for (const el of els) {
+      if (el.getBoundingClientRect().top <= top + 8) current = el;
+      else break;
+    }
+    if (!current) return null;
+    const line = Number(current.id.slice(3));
+    const h = headings.find((x) => x.line === line);
+    return h ? { line, title: h.title.trim().toLowerCase() } : null;
+  };
+
+  const pinCurrentNote = async (e?: React.MouseEvent) => {
     if (!vaultFile) return;
     const state = useBoard.getState();
+    const board = state.activeBoard;
+    // The card the pin was clicked in — the original vault card or any of
+    // its split clones; anchors and placement both follow that card.
+    const cardId =
+      (e?.currentTarget as HTMLElement | undefined)?.closest(".react-flow__node")?.getAttribute("data-id") ??
+      "panel-vault";
+    // Anchor-adjacent placement: the pinned window lands just right of the
+    // vault card it came from (slightly below its top edge), falling back to
+    // a viewport-relative spot when the panel isn't on the canvas.
+    const panel = state.panelNodes[board]?.[cardId];
     const viewport = state.viewportRect;
-    const position = viewport
-      ? { x: viewport.left + (viewport.right - viewport.left) * 0.34, y: viewport.top + (viewport.bottom - viewport.top) * 0.24 }
-      : undefined;
-    mdNodeAdd(vaultFile.path, undefined, position);
-    state.closePanelNode("panel-vault");
-    state.requestNav("canvas");
-    state.requestView();
-    notify("Added the live note window to the board.");
+    const position = panel
+      ? { x: panel.x + panel.w + 40, y: panel.y + 48 }
+      : viewport
+        ? { x: viewport.left + (viewport.right - viewport.left) * 0.34, y: viewport.top + (viewport.bottom - viewport.top) * 0.24 }
+        : undefined;
+    const heading = visibleHeading(cardId) ?? undefined;
+    // Pinning closes the card — flush any unsaved Source-editor draft first
+    // or the edit dies with the unmounted editor.
+    await withSavedDrafts(() => {
+      mdNodeAdd(vaultFile.path, undefined, position, heading);
+      state.closePanelNode(cardId);
+      state.requestNav("canvas");
+      state.requestView();
+      notify("Added the live note window to the board.");
+    });
   };
   const openByName = async (name: string) => {
     // [[note#heading]] — Obsidian opens the note and scrolls to the heading.

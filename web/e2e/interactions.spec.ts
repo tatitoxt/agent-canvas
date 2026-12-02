@@ -88,7 +88,7 @@ test("pin to the screen docks a panel at the right edge, visible and persisted",
   // cv-panelnodes is keyed per-board: { [board]: { [panelId]: {x,y,w,h} } }.
   const readPersisted = () =>
     page.evaluate(() => {
-      const all = JSON.parse(localStorage.getItem("cv-panelnodes") ?? "{}");
+      const all = window.__cvStore("cv-panelnodes") ?? {};
       return Object.values(all)[0] ?? {};
     });
   const before = await readPersisted();

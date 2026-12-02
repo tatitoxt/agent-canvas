@@ -481,15 +481,13 @@ test("card summary preference hides live previews and restores after reload", as
 });
 
 test("Settings clear action names its exited-agent scope and reports an empty result", async ({ page }) => {
-  const { port } = stack();
-  await page.goto(`http://127.0.0.1:${port}/`);
-  await expect(page.locator(".react-flow")).toBeVisible({ timeout: 10_000 });
+  await boot(page);
   await page.locator("button[title='Settings']").click();
   const settings = page.locator(".react-flow__node-panel [data-panel='settings']").first();
-  const clear = settings.getByRole("button", { name: "Clear exited agents" });
-  await expect(clear).toHaveText("clear exited agents");
+  const clear = settings.getByRole("button", { name: "Clear exited agents on this board" });
+  await expect(clear).toHaveText("clear exited agents on this board");
   await clear.click();
-  await expect(settings.getByRole("button", { name: "Clear exited agents" })).toHaveText("no exited agents");
+  await expect(settings.getByRole("button", { name: "Clear exited agents on this board" })).toHaveText("no exited agents on this board");
 });
 
 test("Settings alignment preference persists and exports to a portable JSON file", async ({ page }) => {
@@ -997,7 +995,7 @@ test("Tools can add each of the four canvas shape types", async ({ page }) => {
   }
   await expect(page.locator(".react-flow__node-shape")).toHaveCount(4);
   const savedKinds = await page.evaluate(() => {
-    const all = JSON.parse(localStorage.getItem("cv-shapes") ?? "{}");
+    const all = window.__cvStore("cv-shapes") ?? {};
     return Object.values(all.main ?? {}).map((shape: any) => shape.kind).sort();
   });
   expect(savedKinds).toEqual(["diamond", "ellipse", "rect", "sticky"]);
@@ -1044,22 +1042,23 @@ test("Tools capture and documentation actions produce usable outputs", async ({ 
   await page.locator("button[title^='Tools —']").click();
   dock = page.getByRole("dialog", { name: "Tools panel" });
   await dock.getByRole("button", { name: "Session digest" }).click();
-  const digest = page.getByText("Session digest", { exact: true }).last();
+  const digest = page.getByRole("dialog", { name: "Session digest" });
   await expect(digest).toBeVisible({ timeout: 10_000 });
-  const digestDialog = page.locator(".glass").filter({ has: digest }).last();
+  const digestDialog = digest;
   await expect(digestDialog.locator("pre")).toContainText("# Session digest");
   await expect(digestDialog.getByRole("button", { name: "copy" })).toBeVisible();
   const pdfDownload = page.waitForEvent("download");
   await digestDialog.getByRole("button", { name: "→ PDF" }).click();
   expect((await pdfDownload).suggestedFilename()).toMatch(/\.pdf$/);
   await digestDialog.getByRole("button", { name: "→ board memory" }).click();
-  await expect(page.getByText("Session digest", { exact: true })).toHaveCount(0);
+  await expect(page.getByRole("dialog", { name: "Session digest" })).toHaveCount(0);
 
   await page.locator("button[title^='Tools —']").click();
   dock = page.getByRole("dialog", { name: "Tools panel" });
   await dock.getByRole("button", { name: "Add Memory to canvas" }).click();
   const memory = page.locator(".react-flow__node-panel [data-panel='memory']").first();
-  await expect(memory.locator("textarea")).toContainText("# Session digest");
+  await memory.getByRole("button", { name: "memory.md" }).click();
+  await expect(memory.getByPlaceholder(/Shared project notes injected as CANVAS_MEMORY/)).toHaveValue(/# Session digest/);
   await page.locator("button[title^='Tools —']").click();
   dock = page.getByRole("dialog", { name: "Tools panel" });
   await dock.getByRole("button", { name: "Add Artifacts to canvas" }).click();
@@ -1096,7 +1095,7 @@ test("Tools creates an Orchestrator and Team builder spawns a configured shell m
   let dock = await openTools();
   await dock.getByRole("button", { name: "New orchestrator" }).click();
   await expect(page.locator(".react-flow__node[data-id^='orch-']")).toHaveCount(1);
-  await expect.poll(() => page.evaluate(() => Object.keys(JSON.parse(localStorage.getItem("canvas:orchestrators") ?? "{}")).length)).toBe(1);
+  await expect.poll(() => page.evaluate(() => Object.keys(window.__cvStore("canvas:orchestrators") ?? {}).length)).toBe(1);
 
   dock = await openTools();
   await dock.getByRole("button", { name: "Team builder" }).click();
@@ -1156,7 +1155,7 @@ test("Tools creates every supported shape", async ({ page }) => {
     await dock.getByRole("button", { name: "Add shape" }).click();
     await dock.locator(`button[title='${kind}']`).click();
     await expect.poll(() => page.evaluate((expected) => {
-      const all = JSON.parse(localStorage.getItem("cv-shapes") ?? "{}");
+      const all = window.__cvStore("cv-shapes") ?? {};
       return Object.values(all.main ?? {}).filter((shape: any) => shape.kind === expected).length;
     }, kind)).toBe(1);
     await page.locator("button[title^='Tools —']").click();
@@ -1239,10 +1238,10 @@ test("Session digest and Studio doc render real daemon content", async ({ page }
   await page.locator("button[title^='Tools —']").click();
   const dock = page.getByRole("dialog", { name: "Tools panel" });
   await dock.getByRole("button", { name: "Session digest" }).click();
-  const digest = page.getByText("Session digest", { exact: true }).last();
+  const digest = page.getByRole("dialog", { name: "Session digest" });
   await expect(digest).toBeVisible({ timeout: 8_000 });
   await expect(page.locator("pre").filter({ hasText: /Terminal.*—/ }).last()).toBeVisible();
-  await page.getByRole("button", { name: "×" }).click();
+  await digest.getByRole("button", { name: "Close session digest" }).click();
   await page.locator("button[title^='Tools —']").click();
   const studioReady = page.waitForResponse((response) => response.ok()).catch(() => null);
   await dock.getByRole("button", { name: "Studio doc" }).click();
@@ -1582,7 +1581,7 @@ test("Obsidian reading tools support bookmarks, outline, graphs, backlinks, expo
   await primaryFile.click();
 
   const reader = panels.last();
-  await expect(reader.getByText("Linked section", { exact: false })).toBeVisible();
+  await expect(reader.locator("[id^='vh-']").filter({ hasText: "Linked section" }).first()).toBeVisible();
   await reader.getByTitle("Outline — jump to a heading (Obsidian's Outline panel)").click();
   const outline = reader.getByRole("button", { name: "Linked section", exact: true });
   await expect(outline).toBeVisible();
@@ -1675,16 +1674,22 @@ test("Add Artifacts to canvas closes Tools and mounts the interactive artifact l
   await expect(card.getByTestId("artifact-window-kind")).toHaveText("note");
   await expect(card.getByTestId("artifact-window-content")).toHaveText(body);
   await expect(card.getByRole("button", { name: "save this artifact window to your Obsidian vault" })).toBeVisible();
+  // The vault-save toast stacks top-right over the card; dismiss it so the
+  // pointer hit-test below reaches the resize zone, not the notification.
+  await page.locator(".cv-toast-in").first().click().catch(() => {});
+  await expect(page.locator(".cv-toast-in")).toHaveCount(0, { timeout: 8_000 });
   await expect(card.locator(".react-flow__resize-control.line.right")).toBeAttached();
   await expect(card.locator(".react-flow__resize-control.line.right")).toHaveCSS("opacity", "0");
   const shapeId = await card.getAttribute("data-id");
   expect(shapeId).toMatch(/^artifact-/);
-  const saved = await page.evaluate((id) => JSON.parse(localStorage.getItem("cv-shapes") ?? "{}").main?.[id], shapeId);
+  const saved = await page.evaluate((id) => (window.__cvStore("cv-shapes") ?? {}).main?.[id], shapeId);
   expect(saved).toMatchObject({ artifactId: expect.any(String), artifactKind: "note", title, text: body });
   const originalShape = await page.evaluate((id) => {
-    const all = JSON.parse(localStorage.getItem("cv-shapes") ?? "{}");
+    const all = window.__cvStore("cv-shapes") ?? {};
     return all.main?.[id] ?? null;
   }, shapeId);
+  const grip = card.locator(".react-flow__resize-control.line.right");
+  const original = await card.boundingBox();
   const handle = await grip.boundingBox();
   expect(original).not.toBeNull();
   expect(handle).not.toBeNull();
@@ -1698,11 +1703,11 @@ test("Add Artifacts to canvas closes Tools and mounts the interactive artifact l
   await page.mouse.move(handle!.x + handle!.width / 2 + 50, handle!.y + handle!.height / 2, { steps: 6 });
   await page.mouse.up();
   const afterRightShape = await page.evaluate((id) => {
-    const all = JSON.parse(localStorage.getItem("cv-shapes") ?? "{}");
+    const all = window.__cvStore("cv-shapes") ?? {};
     return all.main?.[id] ?? null;
   }, shapeId);
   await expect.poll(async () => page.evaluate((id) => {
-    const all = JSON.parse(localStorage.getItem("cv-shapes") ?? "{}");
+    const all = window.__cvStore("cv-shapes") ?? {};
     return all.main?.[id]?.w ?? 0;
   }, shapeId)).toBeGreaterThan(originalShape.w + 20);
   await expect.poll(async () => (await card.boundingBox())?.width ?? 0).toBeGreaterThan(original!.width + 20);
@@ -1758,11 +1763,11 @@ test("Add Artifacts to canvas closes Tools and mounts the interactive artifact l
   await page.mouse.move(fittedCornerBox!.x + fittedCornerBox!.width / 2 + 55, fittedCornerBox!.y + fittedCornerBox!.height / 2 + 45, { steps: 8 });
   await page.mouse.up();
   await expect.poll(async () => page.evaluate((id) => {
-    const all = JSON.parse(localStorage.getItem("cv-shapes") ?? "{}");
+    const all = window.__cvStore("cv-shapes") ?? {};
     return all.main?.[id]?.w ?? 0;
   }, shapeId)).toBeGreaterThan(afterRightShape.w + 30);
   await expect.poll(async () => page.evaluate((id) => {
-    const all = JSON.parse(localStorage.getItem("cv-shapes") ?? "{}");
+    const all = window.__cvStore("cv-shapes") ?? {};
     return all.main?.[id]?.h ?? 0;
   }, shapeId)).toBeGreaterThan(afterRightShape.h + 30);
   const afterCorner = await card.boundingBox();
@@ -1770,7 +1775,7 @@ test("Add Artifacts to canvas closes Tools and mounts the interactive artifact l
   expect(Math.abs(afterCorner!.x - cornerAnchor!.x)).toBeLessThan(4);
   expect(Math.abs(afterCorner!.y - cornerAnchor!.y)).toBeLessThan(4);
   const savedShape = await page.evaluate((id) => {
-    const all = JSON.parse(localStorage.getItem("cv-shapes") ?? "{}");
+    const all = window.__cvStore("cv-shapes") ?? {};
     return all.main?.[id] ?? null;
   }, shapeId);
   expect(savedShape.w).toBeGreaterThan(originalShape.w + 40);
@@ -2002,11 +2007,11 @@ test("web preview windows resize and keep their dimensions after reload", async 
   await dragInvisibleEdge("right", 55, 0, "width");
   await dragInvisibleEdge("left", -45, 0, "width");
   const savedHeight = await page.evaluate((id) => {
-    const sizes = JSON.parse(localStorage.getItem("cv-webnodesizes") ?? "{}");
+    const sizes = window.__cvStore("cv-webnodesizes") ?? {};
     return sizes[`main:${id}`]?.h ?? 0;
   }, webId);
   const savedWidth = await page.evaluate((id) => {
-    const sizes = JSON.parse(localStorage.getItem("cv-webnodesizes") ?? "{}");
+    const sizes = window.__cvStore("cv-webnodesizes") ?? {};
     return sizes[`main:${id}`]?.w ?? 0;
   }, webId);
   expect(savedHeight).toBeGreaterThan(originalSize.height + 25);
@@ -2553,7 +2558,7 @@ test("gather pulls loose cards into a group", async ({ page }) => {
   const artifactsId = await page.locator(".react-flow__node-panel").filter({ has: page.locator("[data-panel='artifacts']") }).getAttribute("data-id");
   expect(inboxId).toBeTruthy();
   expect(artifactsId).toBeTruthy();
-  const readPositions = () => page.evaluate(() => JSON.parse(localStorage.getItem("cv-panelnodes") ?? "{}").main ?? {});
+  const readPositions = () => page.evaluate(() => (window.__cvStore("cv-panelnodes") ?? {}).main ?? {});
   const before = await readPositions();
   const beforeInbox = before[inboxId!];
   const beforeArtifacts = before[artifactsId!];
@@ -2584,7 +2589,7 @@ test("panel card resizing from the top-left keeps the resized origin instead of 
   await expect(panelNode).toBeVisible({ timeout: 8_000 });
   const panelId = await panelNode.getAttribute("data-id");
   expect(panelId).toBeTruthy();
-  const beforeStore = await page.evaluate((id) => JSON.parse(localStorage.getItem("cv-panelnodes") ?? "{}").main?.[id], panelId);
+  const beforeStore = await page.evaluate((id) => (window.__cvStore("cv-panelnodes") ?? {}).main?.[id], panelId);
   expect(beforeStore).toBeTruthy();
 
   // Select the card first — resize affordances are intentionally hidden until then.
@@ -2612,9 +2617,9 @@ test("panel card resizing from the top-left keeps the resized origin instead of 
   // The origin reported by xyflow must survive the store round-trip. Before
   // the fix the width/height changed but x/y stayed at the pre-resize value,
   // so the card visually snapped back and grew toward the bottom/right.
-  await expect.poll(async () => page.evaluate((id) => JSON.parse(localStorage.getItem("cv-panelnodes") ?? "{}").main?.[id]?.x ?? 999999, panelId)).toBeLessThan(beforeStore.x - 20);
-  await expect.poll(async () => page.evaluate((id) => JSON.parse(localStorage.getItem("cv-panelnodes") ?? "{}").main?.[id]?.y ?? 999999, panelId)).toBeLessThan(beforeStore.y - 12);
-  await expect.poll(async () => page.evaluate((id) => JSON.parse(localStorage.getItem("cv-panelnodes") ?? "{}").main?.[id]?.w ?? 0, panelId)).toBeGreaterThan(beforeStore.w + 20);
+  await expect.poll(async () => page.evaluate((id) => (window.__cvStore("cv-panelnodes") ?? {}).main?.[id]?.x ?? 999999, panelId)).toBeLessThan(beforeStore.x - 20);
+  await expect.poll(async () => page.evaluate((id) => (window.__cvStore("cv-panelnodes") ?? {}).main?.[id]?.y ?? 999999, panelId)).toBeLessThan(beforeStore.y - 12);
+  await expect.poll(async () => page.evaluate((id) => (window.__cvStore("cv-panelnodes") ?? {}).main?.[id]?.w ?? 0, panelId)).toBeGreaterThan(beforeStore.w + 20);
   const afterRect = await panelNode.boundingBox();
   expect(afterRect).not.toBeNull();
   expect(afterRect!.x).toBeLessThan(beforeRect!.x - 20);

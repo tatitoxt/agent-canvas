@@ -7,9 +7,11 @@ const CARD_W = 250;
 const CARD_H = 150;
 
 /** Pick a drop spot (screen px) whose anchor cable crosses nothing. */
-export function cleanPinSpot(anchor: string | undefined): Pt {
+export function cleanPinSpot(anchor: string | undefined, size?: Pt): Pt {
   const iw = window.innerWidth;
   const ih = window.innerHeight;
+  const cardW = size?.x ?? CARD_W;
+  const cardH = size?.y ?? CARD_H;
   const panel = anchor ? document.querySelector(`[data-panel="${anchor}"]`) : null;
   // Floating chrome sits above React Flow and can steal NodeResizer pointer
   // events even when the card itself appears visible. Keep pinned windows in
@@ -21,8 +23,8 @@ export function cleanPinSpot(anchor: string | undefined): Pt {
     bottom: ih - 132,
   };
   const clampCard = (p: Pt): Pt => ({
-    x: Math.max(bounds.left, Math.min(p.x, bounds.right - CARD_W)),
-    y: Math.max(bounds.top, Math.min(p.y, bounds.bottom - CARD_H)),
+    x: Math.max(bounds.left, Math.min(p.x, bounds.right - cardW)),
+    y: Math.max(bounds.top, Math.min(p.y, bounds.bottom - cardH)),
   });
   const cands: Pt[] = [];
   if (panel) {
@@ -31,7 +33,7 @@ export function cleanPinSpot(anchor: string | undefined): Pt {
     cands.push(
       { x: pr.right + 48, y: pr.top + 12 },
       { x: pr.right + 48, y: pr.top + pr.height / 2 },
-      { x: pr.right + 48, y: pr.bottom - CARD_H - 12 },
+      { x: pr.right + 48, y: pr.bottom - cardH - 12 },
       { x: pr.left + pr.width / 2, y: pr.bottom + 40 },
     );
   }
@@ -50,7 +52,7 @@ export function cleanPinSpot(anchor: string | undefined): Pt {
   const panelC = { x: panelRect.x + panelRect.w / 2, y: panelRect.y + panelRect.h / 2 };
   const obstacles = obstacleRects([`[data-panel="${anchor}"]`]);
   for (const c of safeCands) {
-    const card: Rect = { x: c.x, y: c.y, w: CARD_W, h: CARD_H };
+    const card: Rect = { x: c.x, y: c.y, w: cardW, h: cardH };
     // card itself must sit on free canvas — never under/ontop another node
     if (obstacles.some((o) => rectsOverlap(card, o, 6))) continue;
     const a = edgePoint(card, panelC);
@@ -59,7 +61,7 @@ export function cleanPinSpot(anchor: string | undefined): Pt {
   }
   // nothing fully clean: take the first spot where at least the CARD is free
   for (const c of safeCands) {
-    const card: Rect = { x: c.x, y: c.y, w: CARD_W, h: CARD_H };
+    const card: Rect = { x: c.x, y: c.y, w: cardW, h: cardH };
     if (!obstacles.some((o) => rectsOverlap(card, o, 6))) return c;
   }
   return safeCands[0];
@@ -106,7 +108,7 @@ export function PinBtn({ title, body, anchor }: { title: string; body: string; a
     <button
       title="Add to Board — pin this panel as a card on the canvas"
       onClick={() => {
-        pinCard(title, body, undefined, anchor, screenToFlowPosition(cleanPinSpot(anchor)));
+        pinCard(title, body, undefined, anchor, screenToFlowPosition(cleanPinSpot(anchor, { x: 380, y: 240 })));
         // The floating panel was the transient view — once its content is
         // pinned to the board it closes, or both linger ("no quedan las dos").
         if (anchor) useBoard.getState().closePanelNode(`panel-${anchor}`);

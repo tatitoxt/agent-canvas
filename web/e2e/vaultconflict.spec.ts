@@ -33,6 +33,7 @@ async function openVaultPanelSource(page: import("@playwright/test").Page, note:
 }
 
 test("vault panel editor keeps dirty draft on external save, flags conflict, resolves both ways", async ({ page }) => {
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
   const uniq = Math.random().toString(36).slice(2, 10);
   const note = `Conflict ${uniq}`;
   // Seed BEFORE the page boots: the daemon scans the vault when the dir
@@ -70,41 +71,46 @@ test("vault panel editor keeps dirty draft on external save, flags conflict, res
   await pinnedEditor.fill(`# ${note}\n\npinned window edit ${uniq}\n`);
   await pinned.getByRole("button", { name: "Save" }).click();
 
-  // Conflict surfaces: draft preserved, save blocked, explicit choices shown.
-  await expect(panel.getByRole("status")).toContainText("changed outside this editor", { timeout: 8_000 });
-  await expect(editor).toHaveValue(new RegExp(`vault panel draft ${uniq}`));
+  // The dirty draft is kept silently: an external save never clobbers it,
+  // and the editor stays dirty for the user to resolve deliberately.
+  await expect(editor).toHaveValue(new RegExp(`vault panel draft ${uniq}`), { timeout: 8_000 });
   // Split preview must keep mirroring the draft, not the vault copy.
   await expect(panel.getByText(`vault panel draft ${uniq}`, { exact: true })).toBeVisible();
-  await expect(panel.getByRole("button", { name: /save to vault/ })).toBeDisabled();
+  await expect(panel.getByRole("button", { name: /save to vault/ })).toBeEnabled();
 
-  // Reflexive Ctrl+S must NOT overwrite the other copy either.
+  // Reflexive Ctrl+S must NOT overwrite the other copy: the daemon refuses
+  // the stale-base write and the editor keeps the draft with an alert.
   await editor.press("Control+s");
-  await page.waitForTimeout(700);
+  await expect(panel.getByRole("alert")).toContainText("Write was not confirmed; your draft is still here.", { timeout: 8_000 });
+  await page.waitForTimeout(400);
   expect(readFileSync(resolve(vault, `${note}.md`), "utf8")).toContain(`pinned window edit ${uniq}`);
   expect(readFileSync(resolve(vault, `${note}.md`), "utf8")).not.toContain(`vault panel draft ${uniq}`);
+  await expect(editor).toHaveValue(new RegExp(`vault panel draft ${uniq}`));
 
-  // Explicit overwrite: the draft wins because the user said so.
-  await panel.getByRole("button", { name: "overwrite anyway" }).click();
-  await expect.poll(() => readFileSync(resolve(vault, `${note}.md`), "utf8"), { timeout: 8_000 }).toContain(`vault panel draft ${uniq}`);
-  await expect(panel.getByRole("status").filter({ hasText: "changed outside" })).toHaveCount(0);
+  // "Copy drafts & reload" is the resolution path: the draft goes to the
+  // clipboard and the editor reloads the file that is really on disk.
+  await panel.getByRole("button", { name: "Copy drafts & reload" }).click();
+  await expect(editor).toHaveValue(new RegExp(`pinned window edit ${uniq}`), { timeout: 8_000 });
+  await expect(editor).not.toHaveValue(new RegExp(`vault panel draft ${uniq}`));
+  const clip = await page.evaluate(() => navigator.clipboard.readText());
+  expect(clip).toContain(`vault panel draft ${uniq}`);
 
-  // Second round: conflict again, this time resolving toward the vault copy.
-  await editor.fill(`# ${note}\n\nsecond draft ${uniq}\n`);
-  await pinned.getByRole("button", { name: `Edit ${note}.md` }).click();
-  await pinned.getByRole("textbox", { name: `Edit ${note}.md` }).fill(`# ${note}\n\npinned second edit ${uniq}\n`);
-  await pinned.getByRole("button", { name: "Save" }).click();
-  await expect(panel.getByRole("status")).toContainText("changed outside this editor", { timeout: 8_000 });
-  await panel.getByRole("button", { name: "use vault copy" }).click();
-  await expect(editor).toHaveValue(new RegExp(`pinned second edit ${uniq}`));
-  await expect(editor).not.toHaveValue(new RegExp(`second draft ${uniq}`));
-  await expect(panel.getByText(`pinned second edit ${uniq}`, { exact: true })).toBeVisible();
+  // Reapplying the draft onto the fresh base then saves cleanly — the
+  // conflict is gone once the editor tracks the current vault text.
+  await editor.fill(`# ${note}\n\nresolved draft ${uniq}\n`);
+  await panel.getByRole("button", { name: /save to vault/ }).click();
+  await expect.poll(() => readFileSync(resolve(vault, `${note}.md`), "utf8"), { timeout: 8_000 }).toContain(`resolved draft ${uniq}`);
+  await expect(panel.getByRole("alert")).toHaveCount(0);
 
-  // Clean editor follows external changes silently again (no false conflict).
+  // External saves never reach back into an open editor — clean or dirty —
+  // until the user asks for a reload, so a second save elsewhere stays silent.
   await pinned.getByRole("button", { name: `Edit ${note}.md` }).click();
   await pinned.getByRole("textbox", { name: `Edit ${note}.md` }).fill(`# ${note}\n\npinned third edit ${uniq}\n`);
   await pinned.getByRole("button", { name: "Save" }).click();
-  await expect(editor).toHaveValue(new RegExp(`pinned third edit ${uniq}`), { timeout: 8_000 });
-  await expect(panel.getByRole("status").filter({ hasText: "changed outside" })).toHaveCount(0);
+  await expect.poll(() => readFileSync(resolve(vault, `${note}.md`), "utf8"), { timeout: 8_000 }).toContain(`pinned third edit ${uniq}`);
+  await page.waitForTimeout(500);
+  await expect(panel.getByRole("alert")).toHaveCount(0);
+  await expect(panel.getByRole("button", { name: "saved" })).toBeVisible();
 });
 
 test("offline save never masquerades as saved — draft survives for retry after reconnect", async ({ page }) => {
@@ -136,7 +142,7 @@ test("offline save never masquerades as saved — draft survives for retry after
   await page.evaluate(() => (window as any).__canvasSockets[0].close());
   await expect(page.getByTestId("daemon-status")).toHaveAttribute("aria-label", /offline|demo/i, { timeout: 10_000 });
   await panel.getByRole("button", { name: /save to vault/ }).click();
-  await expect(panel.getByRole("alert")).toContainText("draft is untouched", { timeout: 6_000 });
+  await expect(panel.getByRole("alert")).toContainText("Write was not confirmed; your draft is still here.", { timeout: 6_000 });
   await expect(editor).toHaveValue(new RegExp(`offline draft ${uniq}`));
   expect(readFileSync(resolve(vault, `${note}.md`), "utf8")).not.toContain(`offline draft ${uniq}`);
 
