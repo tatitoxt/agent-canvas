@@ -1370,25 +1370,29 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>) {
                         if gated_write(&state, id, payload) {
                             rejected_input_notices.remove(id);
                         } else {
+                            // A failed write already broadcast the real
+                            // reason (e.g. the PTY input queue limit) to every
+                            // client — sending a second generic error here
+                            // races the broadcast and can mask it. Only the
+                            // approval gate rejects silently.
                             let waiting_for_approval =
                                 state.pending_inputs.lock().unwrap().contains_key(id);
-                            let message = if waiting_for_approval {
-                                "Sensitive input is waiting for approval; additional terminal input is paused."
-                            } else {
-                                "Terminal process is unavailable; this input was not sent."
-                            };
-                            if should_notify_pty_input_rejection(
-                                &mut rejected_input_notices,
-                                id,
-                                message,
-                            ) {
-                                let error = ServerMsg::Error {
-                                    agent_id: Some(id.to_string()),
-                                    message: message.into(),
-                                };
-                                if let Ok(text) = serde_json::to_string(&error) {
-                                    if socket.send(Message::Text(text.into())).await.is_err() {
-                                        break;
+                            if waiting_for_approval {
+                                let message =
+                                    "Sensitive input is waiting for approval; additional terminal input is paused.";
+                                if should_notify_pty_input_rejection(
+                                    &mut rejected_input_notices,
+                                    id,
+                                    message,
+                                ) {
+                                    let error = ServerMsg::Error {
+                                        agent_id: Some(id.to_string()),
+                                        message: message.into(),
+                                    };
+                                    if let Ok(text) = serde_json::to_string(&error) {
+                                        if socket.send(Message::Text(text.into())).await.is_err() {
+                                            break;
+                                        }
                                     }
                                 }
                             }
