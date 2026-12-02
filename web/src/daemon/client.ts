@@ -392,10 +392,6 @@ export class CanvasClient {
       this.reportTerminalOffline();
       return false;
     }
-    if (this.ws.readyState !== WebSocket.OPEN) {
-      this.handlers.onError?.("Terminal input could not be sent because the canvas connection is offline.");
-      return;
-    }
     const id = new TextEncoder().encode(agentId);
     const frame = new Uint8Array(1 + id.length + bytes.length);
     frame[0] = id.length;

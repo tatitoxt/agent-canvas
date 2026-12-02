@@ -216,7 +216,8 @@ export function ArtifactsPanel() {
   useEffect(() => {
     if (!draftScope || hydratedScope === draftScope) return;
     setHydratedScope(null);
-    setDraft(loadArtifactDraft(draftScope));
+    writeDraft(draftScope, loadArtifactDraft(storedDraftKey(draftScope)));
+    hydratedDraftScopes.add(draftScope);
     setHydratedScope(draftScope);
   }, [draftScope, hydratedScope]);
 
