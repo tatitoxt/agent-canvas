@@ -10,7 +10,10 @@ describe("vault create and open", () => {
       order.push("write");
       return true;
     });
-    const read = vi.fn((path: string) => order.push(`read:${path}`));
+    const read = vi.fn(async (path: string) => {
+      order.push(`read:${path}`);
+      return true;
+    });
     useBoard.setState({ vaultWrite: write, vaultRead: read });
 
     const created = await useBoard.getState().vaultCreateAndOpen("Daily/2026-12-01.md", "# Today\n");

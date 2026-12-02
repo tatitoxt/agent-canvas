@@ -1,6 +1,7 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useBoard } from "./board";
 import { PANEL_META } from "../components/panelMeta";
+import { createVaultDraftLock, vaultDraftSavers } from "../board/vaultDraftRegistry";
 
 const reset = () => {
   localStorage.clear();
@@ -89,6 +90,68 @@ describe("panel nodes", () => {
     expect(node("panel-inbox")!.collapsed).toBe(false);
   });
 
+  it.each([
+    ["collapsePanelNode", true],
+    ["collapsePanelNode", false],
+    ["closePanelNode", true],
+    ["closePanelNode", false],
+  ] as const)("%s waits for a dirty Vault draft (save succeeds: %s)", async (transition, saved) => {
+    const board = useBoard.getState();
+    board.openPanelNode("vault");
+    const draft = registerDirtyVaultDraft();
+    try {
+      board[transition]("panel-vault");
+      expect(draft.save).toHaveBeenCalledOnce();
+      expect(draft.locked).toHaveBeenLastCalledWith(true);
+      expect(node("panel-vault")?.collapsed).toBeUndefined();
+      expect(node("panel-vault")).toBeDefined();
+
+      draft.finish(saved);
+      await vi.waitFor(() => expect(draft.locked).toHaveBeenLastCalledWith(false));
+      if (saved && transition === "closePanelNode") {
+        expect(node("panel-vault")).toBeUndefined();
+      } else {
+        expect(node("panel-vault")).toBeDefined();
+        expect(Boolean(node("panel-vault")?.collapsed)).toBe(saved);
+      }
+      expect(draft.read()).toBe(saved ? null : "unsaved edit");
+    } finally {
+      draft.dispose();
+    }
+  });
+
+  it.each([
+    ["closePanelNode", "canvas"],
+    ["collapsePanelNode", "canvas"],
+    ["closePanelNode", "board"],
+    ["collapsePanelNode", "board"],
+  ] as const)("%s cancels a pending Vault transition after switching %s", async (transition, scope) => {
+    const board = useBoard.getState();
+    board.openPanelNode("vault", { x: 10, y: 20 });
+    const draft = registerDirtyVaultDraft();
+    try {
+      board[transition]("panel-vault");
+      expect(draft.locked).toHaveBeenLastCalledWith(true);
+
+      if (scope === "canvas") {
+        useBoard.setState({ canvasId: "other-canvas", panelNodes: {} });
+      } else {
+        useBoard.setState({ activeBoard: "other-board" });
+      }
+      board.openPanelNode("vault", { x: 50, y: 60 });
+      const active = useBoard.getState();
+      const storageKey = `cv-panelnodes:${active.canvasId}`;
+      const panels = JSON.parse(localStorage.getItem(storageKey)!);
+
+      draft.finish(true);
+      await vi.waitFor(() => expect(draft.locked.mock.calls).toEqual([[true], [false]]));
+      expect(useBoard.getState().panelNodes).toEqual(panels);
+      expect(JSON.parse(localStorage.getItem(storageKey)!)).toEqual(panels);
+    } finally {
+      draft.dispose();
+    }
+  });
+
   it("panels are per-board: the same panel lives independently on two boards", () => {
     useBoard.getState().openPanelNode("inbox", { x: 5, y: 5 });
     useBoard.setState({ activeBoard: "qa" });
@@ -100,6 +163,28 @@ describe("panel nodes", () => {
     expect(node("panel-inbox", "main")).toBeTruthy();
   });
 });
+
+function registerDirtyVaultDraft(panelId = "panel-vault") {
+  const id = Symbol();
+  const locked = vi.fn();
+  const lock = createVaultDraftLock(locked);
+  let text: string | null = "unsaved edit";
+  let finish!: (success: boolean) => void;
+  const read = () => text;
+  const save = vi.fn(async () => {
+    const saved = await new Promise<boolean>((resolve) => { finish = resolve; });
+    if (saved) text = null;
+    return saved;
+  });
+  vaultDraftSavers.set(id, {
+    panelId, vaultDir: "/vault", path: "note.md", save, draft: read,
+    acquire: lock.acquire, reload: vi.fn(), discard: vi.fn(),
+  });
+  return {
+    save, locked, read, finish: (success: boolean) => finish(success),
+    dispose: () => { vaultDraftSavers.delete(id); lock.dispose(); },
+  };
+}
 
 describe("workspace sizes", () => {
   beforeEach(reset);
@@ -126,6 +211,98 @@ describe("quick panel commands", () => {
     expect(node("panel-notes")).toBeUndefined();
     useBoard.getState().quickRequest("open mission map");
     expect(node("panel-usage")).toBeTruthy();
+  });
+
+  it("keeps all cards open when the quick close-all command cannot save a Vault draft", async () => {
+    const board = useBoard.getState();
+    board.openPanelNode("vault");
+    board.openPanelNode("inbox");
+    const draft = registerDirtyVaultDraft();
+    try {
+      const reply = board.quickRequest("close all panels");
+      expect(draft.save).toHaveBeenCalledOnce();
+      expect(node("panel-vault")).toBeDefined();
+      draft.finish(false);
+      await expect(reply).resolves.toBe("close canceled; cards were left open");
+      expect(useBoard.getState().notices.at(-1)?.text).toBe("Cards left open because a Vault draft could not be saved.");
+      expect(node("panel-vault")).toBeDefined();
+      expect(node("panel-inbox")).toBeDefined();
+      expect(draft.read()).toBe("unsaved edit");
+    } finally {
+      draft.dispose();
+    }
+  });
+
+  it("returns the original quick-command reply after close cards saves the Vault draft", async () => {
+    const board = useBoard.getState();
+    board.openPanelNode("vault");
+    board.openTermNode("agent-1");
+    const draft = registerDirtyVaultDraft();
+    try {
+      const reply = board.quickRequest("close cards");
+      expect(draft.save).toHaveBeenCalledOnce();
+      expect(node("panel-vault")).toBeDefined();
+      expect(useBoard.getState().termNodes.main["term-agent-1"]).toBeDefined();
+      draft.finish(true);
+      await expect(reply).resolves.toBe("closed all panels");
+      expect(useBoard.getState().panelNodes.main).toEqual({});
+      expect(useBoard.getState().termNodes.main).toEqual({});
+    } finally {
+      draft.dispose();
+    }
+  });
+
+  it.each(["split", "expand"] as const)("keeps a Vault editor opened by %s while close cards awaits another save", async (action) => {
+    const board = useBoard.getState();
+    const addedId = "panel-vault-2";
+    board.openPanelNode("vault");
+    if (action === "expand") {
+      board.splitPanelCard("panel-vault", "right");
+      board.collapsePanelNode(addedId);
+      await vi.waitFor(() => expect(node(addedId)?.collapsed).toBe(true));
+    }
+    const original = registerDirtyVaultDraft();
+    try {
+      const reply = board.quickRequest("close cards");
+      expect(original.locked).toHaveBeenLastCalledWith(true);
+      if (action === "expand") board.collapsePanelNode(addedId);
+      else board.splitPanelCard("panel-vault", "right");
+      const added = registerDirtyVaultDraft(addedId);
+      const stored = localStorage.getItem("cv-panelnodes:test-canvas");
+      try {
+        original.finish(true);
+        await expect(reply).resolves.toBe("close canceled; cards were left open");
+        expect(node("panel-vault")).toBeDefined();
+        expect(node(addedId)?.collapsed).not.toBe(true);
+        expect(node(addedId)).toBeDefined();
+        expect(added.save).not.toHaveBeenCalled();
+        expect(added.read()).toBe("unsaved edit");
+        expect(added.locked).not.toHaveBeenCalled();
+        expect(original.locked.mock.calls).toEqual([[true], [false]]);
+        expect(localStorage.getItem("cv-panelnodes:test-canvas")).toBe(stored);
+      } finally {
+        added.dispose();
+      }
+    } finally {
+      original.dispose();
+    }
+  });
+
+  it("reports chat close-all success only after the Vault draft is saved", async () => {
+    const board = useBoard.getState();
+    board.openPanelNode("vault");
+    board.openPanelNode("inbox");
+    const draft = registerDirtyVaultDraft();
+    try {
+      board.threadSend("close all cards");
+      expect(useBoard.getState().threadLog.at(-1)?.text).toBe("close all cards");
+      expect(node("panel-vault")).toBeDefined();
+      draft.finish(true);
+      await vi.waitFor(() => expect(useBoard.getState().threadLog.at(-1)?.text).toBe("closed all cards"));
+      expect(useBoard.getState().panelNodes.main).toEqual({});
+    } finally {
+      draft.dispose();
+    }
   });
 });
 

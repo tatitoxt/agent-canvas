@@ -118,10 +118,11 @@ export type ServerMsg =
   | { type: "git_pushed"; agent_id: string; output: string }
   | { type: "studio_doc_md"; text: string }
   | { type: "vault_listing"; dir: string; entries: string[] }
+  | { type: "vault_list_result"; dir: string; request_id: string; entries: string[] | null; error: string | null }
   | { type: "repo_listing"; dir: string; entries: string[] }
   | { type: "repo_file"; dir: string; path: string; text: string }
   | { type: "vault_file"; dir?: string | null; path: string; text: string }
-  | { type: "vault_read_failed"; dir: string; path: string }
+  | { type: "vault_read_result"; request_id: string; dir: string; path: string; text: string | null; error: string | null }
   | { type: "vault_peeked"; dir?: string | null; path: string; text: string }
   | { type: "vault_asset_data"; dir?: string | null; path: string; mime: string; data: string }
   | { type: "vault_hits"; dir: string; query: string; hits: { path: string; line: number; text: string }[] }
@@ -231,6 +232,7 @@ export class CanvasClient {
   private supportsVaultAssetAck = false;
   private supportsVaultWriteAck = false;
   private supportsVaultMutationAck = false;
+  supportsVaultListResult = false;
   private supportsVaultWriteConflictCheck = false;
   private supportsVaultCreateExclusive = false;
   private supportsMemoryWriteAck = false;
@@ -254,6 +256,7 @@ export class CanvasClient {
           this.supportsVaultAssetAck = msg.features?.includes("vault_asset_ack") ?? false;
           this.supportsVaultWriteAck = msg.features?.includes("vault_write_ack") ?? false;
           this.supportsVaultMutationAck = msg.features?.includes("vault_mutation_ack") ?? false;
+          this.supportsVaultListResult = msg.features?.includes("vault_list_result") ?? false;
           this.supportsVaultWriteConflictCheck = msg.features?.includes("vault_write_conflict_check") ?? false;
           this.supportsVaultCreateExclusive = msg.features?.includes("vault_create_exclusive") ?? false;
           this.supportsMemoryWriteAck = msg.features?.includes("memory_write_ack") ?? false;
@@ -414,6 +417,10 @@ export class CanvasClient {
     return this.ws.readyState === WebSocket.CLOSED;
   }
 
+  close() {
+    this.ws.close();
+  }
+
   setAgentChain(workspaceId: string, chain: string[]) {
     this.send({ cmd: "set_agent_chain", workspace_id: workspaceId, chain });
   }
@@ -435,8 +442,8 @@ export class CanvasClient {
     return true;
   }
 
-  vaultList(dir: string) {
-    this.send({ cmd: "vault_list", dir });
+  vaultList(dir: string, requestId: string): boolean {
+    return this.send({ cmd: "vault_list", dir, request_id: requestId });
   }
 
   repoTree(dir: string) {
@@ -451,8 +458,8 @@ export class CanvasClient {
     this.send({ cmd: "repo_write", dir, path, text, base_text: baseText });
   }
 
-  vaultRead(dir: string, path: string) {
-    this.send({ cmd: "vault_read", dir, path });
+  vaultRead(dir: string, path: string, requestId?: string): boolean {
+    return this.send({ cmd: "vault_read", dir, path, request_id: requestId });
   }
 
   vaultPeek(dir: string, path: string) {
@@ -467,15 +474,16 @@ export class CanvasClient {
     return this.send({ cmd: "vault_append", dir, path, text });
   }
 
-  vaultWrite(dir: string, path: string, text: string, baseText?: string, createOnly = false): Promise<boolean> {
+  vaultWrite(dir: string, path: string, text: string, baseText?: string, createOnly = false, recreateMissing = false): Promise<boolean> {
     if (baseText !== undefined && !this.supportsVaultWriteConflictCheck) {
       return Promise.reject(new Error("This daemon cannot protect notes from external edits; restart it before saving."));
     }
-    if (createOnly && !this.supportsVaultCreateExclusive) {
+    const exclusive = createOnly || (recreateMissing && baseText === undefined);
+    if (exclusive && !this.supportsVaultCreateExclusive) {
       return Promise.reject(new Error("This daemon cannot safely create notes without replacing an existing file; restart it before creating."));
     }
     const base = baseText === undefined ? {} : { base_text: baseText };
-    const creation = createOnly ? { create_only: true } : {};
+    const creation = exclusive ? { create_only: true } : recreateMissing ? { recreate_missing: true } : {};
     if (!this.supportsVaultWriteAck) {
       // Older daemons can accept the write, but cannot prove that it reached disk.
       if (!this.send({ cmd: "vault_write", dir, path, text, ...base, ...creation }, false)) {

@@ -38,7 +38,7 @@ import { TermNode } from "./board/TermNode";
 import { AGENT_CARD_GAP, DEFAULT_AGENT_CARD_SIZE, getAgentSpawnPositions, orderedAgents, useBoard } from "./store/board";
 import { minimapNodeColor } from "./board/minimap";
 import { countRender } from "./lib/renderProbe";
-import { saveVaultDraftsBeforeUnmount, unlockVaultDrafts } from "./board/vaultDraftRegistry";
+import { hasDirtyWindowVaultDrafts, saveVaultDraftsBeforeUnmount, saveWindowVaultDrafts, vaultPinDraft, type ReleaseVaultDrafts } from "./board/vaultDraftRegistry";
 import type { BoardNodeData } from "./board/types";
 
 /** On-demand overlays: each ships in its own chunk and loads the first time
@@ -395,7 +395,7 @@ function Board() {
     catch { return { w: 148, h: 96 }; }
   });
   const [sel, setSel] = useState<Array<{ id: string; x: number; y: number; w: number; h: number }>>([]);
-  const pendingVaultDelete = useRef<{ board: string; ids: string[] } | null>(null);
+  const approvedDeletes = useRef(new WeakMap<object, { board: string; canvasId: string | null; vaultDir: string; release: ReleaseVaultDrafts }>());
   const selRef = useRef(sel);
   selRef.current = sel;
   // React Flow can publish selection after internal node updates. Preserve the
@@ -476,6 +476,11 @@ function Board() {
           );
         },
         close: () => currentWindow.close(),
+        drafts: {
+          isDirty: hasDirtyWindowVaultDrafts,
+          save: saveWindowVaultDrafts,
+          onSaveFailed: () => useBoard.getState().notify("Window left open. Save or cancel your Vault drafts before closing."),
+        },
       });
     }).then((stop) => {
       if (typeof stop !== "function") return;
@@ -486,6 +491,15 @@ function Board() {
       mounted = false;
       unlisten?.();
     };
+  }, []);
+  useEffect(() => {
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      if (!hasDirtyWindowVaultDrafts()) return;
+      event.preventDefault();
+      event.returnValue = true;
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
   }, []);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -1012,11 +1026,17 @@ function Board() {
   const onCanvasDrop = useCallback(async (e: React.DragEvent) => {
     if (!e.dataTransfer?.files?.length) return;
     e.preventDefault();
-    const dir = useBoard.getState().vaultDir;
+    const { vaultDir: dir, canvasId, activeBoard } = useBoard.getState();
     if (!dir) {
       useBoard.getState().notify("drop needs a mounted vault — open the Obsidian panel first");
       return;
     }
+    const dropDestination = () => {
+      const state = useBoard.getState();
+      if (state.vaultDir === dir && state.canvasId === canvasId && state.activeBoard === activeBoard) return state;
+      state.notify("Drop stopped: the vault, canvas, or board changed.");
+      return null;
+    };
     const pt = screenToFlowPosition({ x: e.clientX, y: e.clientY });
     const fmtSize = (b: number) =>
       b < 1024 ? `${b} B` : b < 1024 * 1024 ? `${(b / 1024).toFixed(1)} KB` : `${(b / 1024 / 1024).toFixed(1)} MB`;
@@ -1028,6 +1048,7 @@ function Board() {
         if (as === "text") r.readAsText(f); else r.readAsDataURL(f);
       });
     const files = Array.from(e.dataTransfer.files);
+    const createdPaths = new Set<string>();
     for (const [fi, f] of files.entries()) {
       const safe = f.name.replace(/[\\:*?"<>|\[\]]/g, "-").replace(/\.md$/i, "");
       let body: string;
@@ -1042,11 +1063,18 @@ function Board() {
       } catch {
         body = `# ${f.name}\n\nDropped file — contents could not be read.\n`;
       }
+      const destination = dropDestination();
+      if (!destination) return;
       let path = `${safe}.md`;
-      const existing = new Set(useBoard.getState().vaultEntries.map((e) => e.toLowerCase()));
+      const existing = new Set([...createdPaths, ...destination.vaultEntries.map((e) => e.toLowerCase())]);
       for (let n = 2; existing.has(path.toLowerCase()); n++) path = `${safe}-${n}.md`;
-      const saved = await useBoard.getState().vaultWrite(path, body);
-      if (saved) useBoard.getState().mdNodeAdd(path, undefined, { x: pt.x + fi * 28, y: pt.y + fi * 28 });
+      const confirmed = await destination.vaultWrite(path, body, undefined, true, dir);
+      const current = dropDestination();
+      if (!current) return;
+      if (confirmed) {
+        createdPaths.add(path.toLowerCase());
+        current.mdNodeAdd(path, undefined, { x: pt.x + fi * 28, y: pt.y + fi * 28 });
+      }
     }
   }, [screenToFlowPosition]);
 
@@ -1475,27 +1503,64 @@ function Board() {
         selectionKeyCode={null}
         multiSelectionKeyCode="Shift"
         deleteKeyCode={["Backspace", "Delete"]}
-        onBeforeDelete={async ({ nodes }) => {
-          const board = useBoard.getState().activeBoard;
-          const panels = useBoard.getState().panelNodes[board] ?? {};
+        onBeforeDelete={async ({ nodes, edges }) => {
+          const { activeBoard: board, canvasId, vaultDir, panelNodes } = useBoard.getState();
+          const panels = panelNodes[board] ?? {};
           const vaultIds = nodes.filter((node) => panels[node.id]?.panel === "vault").map((node) => node.id);
-          if (!await saveVaultDraftsBeforeUnmount(vaultIds)) return false;
-          if (useBoard.getState().activeBoard !== board) {
-            unlockVaultDrafts(vaultIds);
+          const release = await saveVaultDraftsBeforeUnmount(vaultIds);
+          if (!release) return false;
+          const isCurrent = () => {
+            const state = useBoard.getState();
+            return state.activeBoard === board && state.canvasId === canvasId;
+          };
+          if (!isCurrent()) {
+            release();
             return false;
           }
-          pendingVaultDelete.current = { board, ids: nodes.map((node) => node.id) };
-          return true;
+          const pins = nodes.filter((node) => node.type === "md");
+          const kept = new Set<string>();
+          const sameVault = () => isCurrent() && useBoard.getState().vaultDir === vaultDir;
+          for (const pin of pins) {
+            if (!sameVault()) break;
+            if (!(await useBoard.getState().prepareMdNodeRemoval(pin.id))) kept.add(pin.id);
+          }
+          if (!isCurrent()) {
+            release();
+            return false;
+          }
+          for (const pin of pins) {
+            if (!sameVault() || vaultPinDraft(canvasId, board, pin.id)?.isDirty()) {
+              if (!kept.has(pin.id)) useBoard.getState().notify("Pin left on the board. Save or cancel its Vault draft before removing it.");
+              kept.add(pin.id);
+            }
+          }
+          const approved = kept.size ? nodes.filter((node) => !kept.has(node.id)) : nodes;
+          if (approved.length) approvedDeletes.current.set(approved, { board, canvasId, vaultDir, release });
+          else release();
+          if (!kept.size) return { nodes, edges };
+          const removed = new Set(approved.map((node) => node.id));
+          return {
+            nodes: approved,
+            edges: edges.filter(({ source, target }) => removed.has(source) || removed.has(target) || (!kept.has(source) && !kept.has(target))),
+          };
         }}
         onNodesDelete={(deleted) => {
           const st = useBoard.getState();
-          const approvedVaultDelete = pendingVaultDelete.current;
-          pendingVaultDelete.current = null;
-          for (const n of deleted) {
-            if (n.type === "shape") st.deleteShape(n.id);
-            else if (n.type === "md") st.mdNodeRemove(n.id);
-            else if (n.type === "web") st.webNodeRemove(n.id);
-            else if (n.type === "panel" && approvedVaultDelete?.ids.includes(n.id) && st.activeBoard === approvedVaultDelete.board) st.closePanelNode(n.id, true);
+          const approval = approvedDeletes.current.get(deleted);
+          approvedDeletes.current.delete(deleted);
+          if (!approval) return;
+          try {
+            if (st.activeBoard !== approval.board || st.canvasId !== approval.canvasId) return;
+            for (const n of deleted) {
+              if (n.type === "shape") st.deleteShape(n.id);
+              else if (n.type === "md") {
+                if (st.vaultDir === approval.vaultDir) st.mdNodeRemove(n.id);
+              }
+              else if (n.type === "web") st.webNodeRemove(n.id);
+              else if (n.type === "panel") st.closePanelNode(n.id, true);
+            }
+          } finally {
+            approval.release();
           }
         }}
         onSelectionChange={onSelectionChange}

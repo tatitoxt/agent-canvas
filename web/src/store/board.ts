@@ -6,7 +6,7 @@ import { PANEL_META } from "../components/panelMeta";
 import { replayedPtyBytes } from "../board/ptyAccounting";
 import { ptyBufferCursor, ptyBufferWindow, recordPtyBuffer, resetPtyBufferWindow, seedPtyBufferWindow } from "../board/ptyBufferMeta";
 import { resetScreen } from "../board/ptyScreen";
-import { finishVaultDraftReload, saveVaultDraftEditors, saveVaultDraftsBeforeUnmount, unlockVaultDrafts, vaultDraftSavers } from "../board/vaultDraftRegistry";
+import { acquireVaultDraftEditors, hasDirtyVaultPins, isVaultDraftRegistered, saveVaultDraftEditors, saveVaultDraftsBeforeUnmount, vaultDraftEditors, vaultDraftSavers, vaultPinDraft } from "../board/vaultDraftRegistry";
 import { normalizeVaultRoot } from "../board/vaultIdentity";
 import { initialNodes } from "../board/mockData";
 import { planGatherLayout, type GatherRect } from "./gatherLayout";
@@ -85,6 +85,62 @@ const DEX_PANEL_ALIASES: Record<string, string> = {
   skills: "skills", skill: "skills",
   tasks: "history", history: "history",
 };
+
+type DexExample = { text: string; match?: string };
+
+function dexSuggestions(input: string, examples: DexExample[], mention = false): string[] {
+  const normalize = (text: string) => text.toLowerCase().trim().replace(/\s+/g, " ").slice(0, 80);
+  const query = normalize(input);
+  if (!query) return [];
+  const words = query.split(" ");
+  const ranked = examples.map(({ text, match }) => {
+    const target = normalize(match ?? text);
+    const sample = mention ? words.slice(0, target.split(" ").length).join(" ") : query;
+    const row = Array.from({ length: target.length + 1 }, (_, i) => i);
+    for (let i = 1; i <= sample.length; i++) {
+      let diagonal = row[0];
+      row[0] = i;
+      for (let j = 1; j <= target.length; j++) {
+        const previous = row[j];
+        row[j] = Math.min(row[j - 1] + 1, previous + 1, diagonal + Number(sample[i - 1] !== target[j - 1]));
+        diagonal = previous;
+      }
+    }
+    let score = row[target.length];
+    if (target.startsWith(sample + " ") || (mention && target.startsWith(sample))) {
+      score = Math.min(score, 1 + (target.length - sample.length) / 80);
+    }
+    if (target.length >= 4 && words[0].startsWith(target)) score = Math.min(score, 2);
+    const targetWords = target.split(" ");
+    if (!mention && targetWords.length > 1 && targetWords.every((word) => words.includes(word))) {
+      score = Math.min(score, 2 + (words.length - targetWords.length) / 80);
+    }
+    return { text, score };
+  }).sort((a, b) => a.score - b.score);
+  const best = ranked[0]?.score ?? Infinity;
+  return [...new Set(ranked.filter(({ score }) => score <= Math.min(3, best + 1)).map(({ text }) => text))].slice(0, 3);
+}
+
+function dexRecovery(reason: string, suggestions: string[], ambiguous = suggestions.length > 1): string {
+  const next = ambiguous ? "Be more specific. Supported options:" : "Try";
+  return `${reason} Nothing was sent or run. ${next} ${suggestions.map((text) => `"${text}"`).join(" or ")}. Type "help" for all commands.`;
+}
+
+function unrecognizedDexCommand(input: string, boards: Record<string, string>): string {
+  const examples = [
+    ...["close cards", "close panels", "close terminal cards", "gather", "fit view", "status", "hide chrome", "show chrome", "new task", "clear done"].map((text) => ({ text })),
+    ...Object.values(boards).map((name) => ({ text: `switch to ${name}` })),
+    ...[...new Set(Object.values(DEX_PANEL_ALIASES))].map((panel) => ({ text: `open ${panel}` })),
+    { text: "note <text>", match: "note" },
+    { text: "new board <name>", match: "new board" },
+    { text: "approve <agent>", match: "approve" },
+    { text: "run <automation>", match: "run automation" },
+    { text: "spawn bash" },
+    { text: "parallel 2 bash <task>", match: "parallel" },
+  ];
+  const suggestions = dexSuggestions(input, examples);
+  return dexRecovery("I didn't recognize that command.", suggestions.length ? suggestions : ["status", "open settings"], suggestions.length > 1);
+}
 
 export type LiveAgent = {
   id: string;
@@ -345,10 +401,21 @@ function watchReply(
   let doneSince: number | null = null;
   let stopped = false;
   const truncationMarker = "[earlier terminal output truncated]";
-  const finish = (out: string, reason: "completed" | "ready" | "exited" | "missing" | "timeout" | "interrupted") => {
+  const finish = (out: string, reason: "completed" | "ready" | "exited" | "missing" | "timeout" | "completion-timeout" | "interrupted") => {
     if (stopped) return;
     stopped = true;
     if (activeReplyWatches.get(agentId) === cancel) activeReplyWatches.delete(agentId);
+    if (reason === "completion-timeout") {
+      const detail = out === truncationMarker
+        ? "terminal output was truncated and no reply text could be recovered."
+        : `terminal output did not settle within 10 minutes; latest output (partial): ${out}`;
+      post(`… ${name}: completion was signaled, but ${detail}`, agentId);
+      return;
+    }
+    if (reason === "timeout" && out) {
+      post(`… ${name}: no completion signal after 10 minutes; latest output (partial): ${out}`, agentId);
+      return;
+    }
     const detail = reason === "exited" ? "agent exited" : reason === "missing" ? "agent is no longer available" : reason === "timeout" ? "no reply was captured within 10 minutes" : reason === "ready" ? "agent returned to its prompt" : reason === "interrupted" ? "a new message was sent before this reply finished" : "agent reported done";
     const partial = reason !== "completed" && reason !== "ready";
     const readyNote = reason === "ready" ? " (CLI returned to prompt; check whether it needs input)" : "";
@@ -394,13 +461,7 @@ function watchReply(
         return;
       }
       if (Date.now() - startedAt >= DEX_REPLY_WATCH_TIMEOUT_MS) {
-        if (out === truncationMarker) {
-          post(`… ${name}: completion was signaled, but terminal output was truncated and no reply text could be recovered.`, agentId);
-        } else if (out) {
-          post(`… ${name}: completion was signaled, but terminal output did not settle within 10 minutes; latest output (partial): ${out}`, agentId);
-        } else {
-          finish("", "completed");
-        }
+        finish(out, out ? "completion-timeout" : "completed");
         return;
       }
       setTimeout(poll, 500);
@@ -422,8 +483,7 @@ function watchReply(
       lastProgressAt = Date.now();
     }
     if (Date.now() - startedAt >= DEX_REPLY_WATCH_TIMEOUT_MS) {
-      if (out) post(`… ${name}: no completion signal after 10 minutes; latest output (partial): ${out}`, agentId);
-      else finish("", "timeout");
+      finish(out, "timeout");
       return;
     }
     setTimeout(poll, 500);
@@ -581,6 +641,7 @@ const pendingAccts = new Map<string, string>();
 type ThreadLine = { role: "you" | "thread"; text: string; agentId?: string };
 const THREAD_KEY = "cv-thread-log";
 const ORCHESTRATORS_KEY = "canvas:orchestrators";
+const DISMISSED_RETURNS_KEY = "cv-inbox-dismissed-returns";
 const threadKeyForCanvas = (canvasId: string | null | undefined) =>
   canvasId ? `${THREAD_KEY}:${encodeURIComponent(canvasId)}` : null;
 const MAX_THREAD_LINES = 60;
@@ -866,6 +927,14 @@ function logLine(
   return next;
 }
 
+function dexReplyPatch(state: BoardState, originKey: string | null, text: string, agentId?: string) {
+  if (originKey && originKey !== threadKeyForCanvas(state.canvasId)) {
+    logLine(loadThreadLog(originKey), "thread", text, agentId, originKey);
+    return state;
+  }
+  return { threadLog: logLine(state.threadLog, "thread", text, agentId, originKey) };
+}
+
 function serializeThreadLogForStorage(log: ThreadLine[]): { lines: ThreadLine[]; serialized: string } {
   const hadTruncationNotice = log.some((line) => line.text === THREAD_HISTORY_TRUNCATED_NOTICE);
   const persisted = log
@@ -964,6 +1033,7 @@ type BoardState = {
   boards: Record<string, string>;
   activeBoard: string;
   edges: Record<string, LiveEdge>;
+  dismissedReturns: Record<string, true>;
   workspaces: Record<string, LiveWorkspace>;
   /** The board repo's origin (https) — powers the GitHub shortcuts. */
   repoUrl: string | null;
@@ -1001,6 +1071,7 @@ type BoardState = {
   /** Obsidian-style vault browser state. */
   vaultDir: string;
   vaultEntries: string[];
+  vaultListing: { dir: string; status: "loading" | "ready" } | { dir: string; status: "unavailable"; error: string } | null;
   /** Repository listings keyed by their requested directory so separate
    * Files and Code editor windows can browse different workspaces safely. */
   repoEntriesByDir: Record<string, string[]>;
@@ -1079,7 +1150,7 @@ type BoardState = {
   /** Latest resize not accepted by the transport yet; only these are replayed after reconnect. */
   pendingPtyResize: Record<string, { cols: number; rows: number; requestId: string }>;
   connect: (token: string) => void;
-  setActiveBoard: (boardId: string, draftsSaved?: boolean) => void;
+  setActiveBoard: (boardId: string, draftsSaved?: boolean) => boolean | Promise<boolean>;
   createBoard: (name: string) => boolean;
   /** Pending client-side board duplication — consumed by board_created. */
   pendingBoardCopy: { src: string } | null;
@@ -1110,7 +1181,7 @@ type BoardState = {
   gitPush: (agentId: string) => void;
   notify: (text: string) => void;
   dismissNotice: (id: number) => void;
-  vaultList: (dir: string) => void;
+  vaultList: (dir: string) => Promise<boolean>;
   repoTree: (dir: string) => void;
   /** Directory the repo explorer opens to — set by per-agent file buttons. */
   explorerDir: string | null;
@@ -1122,13 +1193,14 @@ type BoardState = {
   acknowledgeExplorerRequest: (id: number) => void;
   repoRead: (dir: string, path: string) => void;
   repoWrite: (dir: string, path: string, text: string, baseText: string) => void;
-  vaultRead: (path: string, force?: boolean) => void;
+  vaultRead: (path: string, force?: boolean, onRead?: (text: string) => void) => Promise<boolean>;
+  vaultReloadNote: (path: string, copy: (drafts: string[]) => Promise<void>) => Promise<boolean>;
   vaultOpenNote: (path: string, force?: boolean) => Promise<boolean>;
   vaultPeek: (path: string) => void;
   vaultAsset: (path: string) => void;
   vaultSearch: (query: string) => void;
   vaultAppend: (path: string, text: string) => boolean;
-  vaultWrite: (path: string, text: string, baseText?: string, createOnly?: boolean, dir?: string) => Promise<boolean>;
+  vaultWrite: (path: string, text: string, baseText?: string, createOnly?: boolean, dir?: string, recreateMissing?: boolean) => Promise<boolean>;
   vaultCreateAndOpen: (path: string, text: string) => Promise<boolean>;
   vaultWriteAsset: (path: string, data: string, dir?: string) => Promise<{ path: string; confirmed: boolean }>;
   vaultDelete: (path: string) => Promise<boolean>;
@@ -1146,6 +1218,7 @@ type BoardState = {
   mdNodes: Record<string, Record<string, string>>;
   /** Local vault identity for each pinned note (board -> node id -> vault root). */
   mdNodeVaults: Record<string, Record<string, string>>;
+  vaultPinMutations: ReadonlySet<string>;
   /** Per-note canvas card dimensions, keyed by Markdown node ID. */
   mdNodeSizes: Record<string, { w: number; h: number }>;
   resizeMdNode: (id: string, w: number, h: number, persist?: boolean, boardId?: string, pos?: { x: number; y: number }) => void;
@@ -1154,7 +1227,8 @@ type BoardState = {
   vaultAssets: Record<string, string>;
   mdNodeAdd: (path: string, anchor?: string, at?: { x: number; y: number }, heading?: { line: number; title: string }) => void;
   mdNodeRemove: (id: string) => void;
-  mdNodeBindVault: (id: string) => void;
+  prepareMdNodeRemoval: (id: string) => boolean | Promise<boolean>;
+  mdNodeBindVault: (id: string) => Promise<boolean>;
   /** Heading anchor (normalized lowercase title) a markdown window was
    * pinned at — the window scrolls there on mount. Keyed board -> node id. */
   mdHeadings: Record<string, Record<string, { line: number; title: string }>>;
@@ -1179,7 +1253,7 @@ type BoardState = {
   bringCardToFront: (id: string) => void;
   sendCardToBack: (id: string) => void;
   /** Close every panel + term card on the active board. */
-  closeAllCards: () => void;
+  closeAllCards: () => Promise<boolean>;
   /** Spawn a uniquely named terminal and pop it out at this flow position. */
   pendingTermPositions: Record<string, { x: number; y: number; expiresAt: number }>;
   spawnTerminalAt: (p: { x: number; y: number }) => boolean;
@@ -1237,7 +1311,7 @@ type BoardState = {
   clearDone: () => number;
   /** Local short-request router (Deska-style): runs instant commands
    * client-side — no agent spawn, no token spend. Returns feedback text. */
-  quickRequest: (text: string) => string;
+  quickRequest: (text: string) => string | Promise<string>;
   /** THREAD — the board-commander chat log + intent runner. */
   threadLog: ThreadLine[];
   threadSend: (text: string) => void;
@@ -1353,6 +1427,29 @@ type BoardState = {
 };
 
 let client: DaemonTransport | null = null;
+let pendingCanvasClient: DaemonTransport | null = null;
+let vaultNoteSession = 0;
+let vaultNavigationIntent = 0;
+let pendingVaultListing: {
+  id: string;
+  dir: string;
+  finish: (entries: string[] | null, error?: string | null) => void;
+} | null = null;
+let pendingVaultRead: {
+  id: string;
+  dir: string;
+  path: string;
+  result: Promise<boolean>;
+  finish: (text: string | null, error?: string | null) => void;
+} | null = null;
+const pendingPinReads = new Map<string, {
+  canvasId: string | null;
+  board: string;
+  pin: string;
+  dir: string;
+  path: string;
+  finish: (text: string | null, error?: string | null) => void;
+}>();
 let pendingActivity: Record<string, string> = {};
 let activityFlush: ReturnType<typeof setTimeout> | null = null;
 
@@ -1420,9 +1517,92 @@ const TOKEN = (import.meta.env.VITE_CANVAS_TOKEN as string | undefined) ??
   new URLSearchParams(location.search).get("token") ??
   "";
 
+export function vaultPinMutationKey(dir: string, path: string): string {
+  return JSON.stringify([normalizeVaultRoot(dir), path]);
+}
+
+async function mutateVaultNote(
+  path: string,
+  newPath: string | null,
+  action: (connection: NonNullable<typeof client>, dir: string) => Promise<void>,
+  isIntended = () => true,
+): Promise<boolean> {
+  const { canvasId, activeBoard: board, vaultDir: dir, vaultPinMutations } = useBoard.getState();
+  const connection = client;
+  if (!connection || !dir) return false;
+  const root = normalizeVaultRoot(dir);
+  const key = vaultPinMutationKey(dir, path);
+  if (vaultPinMutations.has(key)) return false;
+  const matches = (note: string, boundVault: string | undefined) =>
+    note === path && !!boundVault && normalizeVaultRoot(boundVault) === root;
+  const isCurrent = () => {
+    const state = useBoard.getState();
+    return client === connection && state.canvasId === canvasId && state.activeBoard === board &&
+      state.vaultDir === dir && isIntended();
+  };
+  const dirtyPins = () => {
+    const { mdNodes, mdNodeVaults } = useBoard.getState();
+    return Object.entries(mdNodes[board] ?? {}).flatMap(([id, note]) => {
+      const boundVault = mdNodeVaults[board]?.[id];
+      if (!matches(note, boundVault)) return [];
+      const pin = vaultPinDraft(canvasId, board, id);
+      return pin?.isDirty() ? [{ id, pin, boundVault }] : [];
+    });
+  };
+  const blocked = () => {
+    useBoard.getState().notify("Note left unchanged. Save or cancel its pinned Vault draft before moving it.");
+    return false;
+  };
+  const pins = dirtyPins();
+  if (newPath === null && pins.length) return blocked();
+  useBoard.setState({ vaultPinMutations: new Set([...vaultPinMutations, key]) });
+  try {
+    for (const { id, pin, boundVault } of pins) {
+      const ownsPin = () => {
+        const state = useBoard.getState();
+        return isCurrent() && state.mdNodes[board]?.[id] === path &&
+          state.mdNodeVaults[board]?.[id] === boundVault && vaultPinDraft(canvasId, board, id) === pin;
+      };
+      if (!ownsPin() || !(await pin.save(ownsPin).catch(() => false))) return blocked();
+    }
+    if (!isCurrent() || dirtyPins().length) return blocked();
+    await action(connection, dir);
+
+    const state = useBoard.getState();
+    if (state.canvasId !== canvasId) return true;
+    const mdNodes = { ...state.mdNodes };
+    const mdNodeVaults = { ...state.mdNodeVaults };
+    let changed = false;
+    for (const [boardId, notes] of Object.entries(state.mdNodes)) {
+      for (const [id, note] of Object.entries(notes)) {
+        if (!matches(note, state.mdNodeVaults[boardId]?.[id])) continue;
+        changed = true;
+        if (mdNodes[boardId] === notes) mdNodes[boardId] = { ...notes };
+        if (newPath !== null) {
+          mdNodes[boardId][id] = newPath;
+        } else {
+          delete mdNodes[boardId][id];
+          const bindings = state.mdNodeVaults[boardId];
+          if (mdNodeVaults[boardId] === bindings) mdNodeVaults[boardId] = { ...bindings };
+          delete mdNodeVaults[boardId][id];
+        }
+      }
+    }
+    if (changed) {
+      persistCanvasValue("cv-mdnodes", canvasId, mdNodes);
+      if (newPath === null) persistCanvasValue("cv-mdnode-vaults", canvasId, mdNodeVaults);
+      useBoard.setState({ mdNodes, mdNodeVaults });
+    }
+    return true;
+  } finally {
+    const pending = new Set(useBoard.getState().vaultPinMutations);
+    pending.delete(key);
+    useBoard.setState({ vaultPinMutations: pending });
+  }
+}
+
 export const useBoard = create<BoardState>((set, get) => ({
   connected: false,
-  mdNodeVaults: {},
   processSuspendSupported: !/^win/i.test(navigator.platform),
   approvalAckSupported: false,
   // Don't allow create actions in the brief render before the initial daemon
@@ -1433,6 +1613,7 @@ export const useBoard = create<BoardState>((set, get) => ({
   boards: { main: "Main" },
   activeBoard: "main",
   edges: {},
+  dismissedReturns: {},
   workspaces: {},
   repoUrl: null,
   canvasId: null,
@@ -1447,6 +1628,7 @@ export const useBoard = create<BoardState>((set, get) => ({
   terminalErrors: {},
   vaultDir: "",
   vaultEntries: [],
+  vaultListing: null,
   repoEntriesByDir: {},
   repoFiles: {},
   repoFileVersions: {},
@@ -1530,10 +1712,17 @@ export const useBoard = create<BoardState>((set, get) => ({
     // A client whose socket already closed is dead weight — drop it so a
     // manual "connect" click (or the auto-reconnect timer) can retry.
     if (client && client.isClosed()) client = null;
-    if (client || (!t && !isTauri())) return;
+    if (client || pendingCanvasClient || (!t && !isTauri())) return;
+    let deferredCanvasEvents: Array<() => void> | null = null;
+    let canvasSwitchVetoed = false;
     set({ snapshotPending: true });
     const handlers = {
-      onControl: (msg: ServerMsg) => {
+      onControl: (msg: ServerMsg, draftsSaved = false) => {
+        if (canvasSwitchVetoed || (client !== connection && pendingCanvasClient !== connection)) return;
+        if (deferredCanvasEvents) {
+          deferredCanvasEvents.push(() => handlers.onControl(msg));
+          return;
+        }
         const { agents, edges } = get();
         switch (msg.type) {
           case "notice":
@@ -1995,6 +2184,63 @@ export const useBoard = create<BoardState>((set, get) => ({
             break;
           }
           case "snapshot": {
+            const snapshotCanvasId = msg.canvas_id ?? null;
+            const { canvasId: previousCanvasId, activeBoard, panelNodes } = get();
+            const changingCanvas = snapshotCanvasId !== previousCanvasId;
+            if (changingCanvas && !draftsSaved) {
+              const ids = Object.entries(panelNodes[activeBoard] ?? {})
+                .filter(([, node]) => node.panel === "vault").map(([id]) => id);
+              const editors = [...vaultDraftSavers.values()].filter((editor) => ids.includes(editor.panelId));
+              if (editors.some((editor) => editor.draft() !== null)) {
+                const session = vaultNoteSession;
+                const isCurrent = () => pendingCanvasClient === connection && vaultNoteSession === session &&
+                  get().canvasId === previousCanvasId && get().activeBoard === activeBoard;
+                // The replacement connection can acknowledge Vault writes, but
+                // its board events must follow the snapshot, not mutate the old canvas.
+                deferredCanvasEvents = [];
+                pendingCanvasClient = connection;
+                client = null;
+                set({ connected: false });
+                const veto = () => {
+                  canvasSwitchVetoed = true;
+                  get().notify("Canvas switch canceled; the Vault draft is still open. Copy it before reloading, or reconnect to the original canvas.");
+                  if (connection instanceof CanvasClient) connection.close();
+                  else {
+                    connection.dispose();
+                    handlers.onClose();
+                  }
+                };
+                void saveVaultDraftEditors(editors, isCurrent).then((release) => {
+                  const events = deferredCanvasEvents;
+                  deferredCanvasEvents = null;
+                  try {
+                    if (pendingCanvasClient !== connection) return;
+                    if (!release || !isCurrent()) {
+                      veto();
+                      return;
+                    }
+                    pendingCanvasClient = null;
+                    client = connection;
+                    handlers.onControl(msg, true);
+                    for (const dispatch of events ?? []) dispatch();
+                    if (client === connection) {
+                      set({ connected: true });
+                      if (get().vaultDir) get().vaultList(get().vaultDir);
+                    }
+                  } finally {
+                    release?.();
+                  }
+                }, () => {
+                  deferredCanvasEvents = null;
+                  if (pendingCanvasClient === connection) veto();
+                });
+                return;
+              }
+            }
+            if (changingCanvas) {
+              vaultNoteSession++;
+              pendingVaultRead?.finish(null);
+            }
             const agents = Object.fromEntries(
               msg.agents.map((a) => [
                 a.agent_id,
@@ -2072,8 +2318,6 @@ export const useBoard = create<BoardState>((set, get) => ({
             );
             // Drop canvas terminal cards whose agent no longer exists
             // (killed server-side) — a card would show a dead shell.
-            const snapshotCanvasId = msg.canvas_id ?? null;
-            const previousCanvasId = get().canvasId;
             const scopedTermNodes = loadCanvasValue("cv-termnodes", snapshotCanvasId, previousCanvasId, get().termNodes);
             const termNodes = { ...scopedTermNodes };
             let tnTouched = false;
@@ -2112,6 +2356,7 @@ export const useBoard = create<BoardState>((set, get) => ({
               ptyBuffers,
               positions,
               edges,
+              dismissedReturns: loadCanvasValue(DISMISSED_RETURNS_KEY, snapshotCanvasId, previousCanvasId, get().dismissedReturns),
               workspaces,
               approvals: msg.approvals ?? {},
               approvalRequests: {},
@@ -2176,7 +2421,7 @@ export const useBoard = create<BoardState>((set, get) => ({
               const hit =
                 Object.keys(all).find((id) => id === want) ??
                 Object.entries(all).find(([, n]) => n.toLowerCase() === want.toLowerCase())?.[0];
-              if (hit && hit !== get().activeBoard) get().setActiveBoard(hit);
+              if (hit && hit !== get().activeBoard) get().setActiveBoard(hit, changingCanvas);
             }
             break;
           }
@@ -2184,7 +2429,21 @@ export const useBoard = create<BoardState>((set, get) => ({
             set({ studioDoc: msg.text });
             break;
           case "vault_listing":
-            if (msg.dir === get().vaultDir) set({ vaultEntries: msg.entries });
+            if (pendingVaultListing) {
+              if (pendingVaultListing.dir === msg.dir && connection instanceof CanvasClient && !connection.supportsVaultListResult) {
+                pendingVaultListing.finish(msg.entries);
+              }
+            } else if (msg.dir === get().vaultDir) {
+              set((state) => ({
+                vaultEntries: msg.entries,
+                ...(!state.vaultListing || state.vaultListing.dir === msg.dir ? { vaultListing: { dir: msg.dir, status: "ready" } } : {}),
+              }));
+            }
+            break;
+          case "vault_list_result":
+            if (pendingVaultListing?.id === msg.request_id && pendingVaultListing.dir === msg.dir) {
+              pendingVaultListing.finish(msg.entries, msg.error);
+            }
             break;
           case "repo_listing":
             // Both panels may browse at once. Keep each response under its
@@ -2213,25 +2472,16 @@ export const useBoard = create<BoardState>((set, get) => ({
             break;
           case "vault_file":
             if (msg.dir && msg.dir !== get().vaultDir) break;
-            if (get().vaultFileRequestPath === msg.path) finishVaultDraftReload(msg.dir ?? get().vaultDir, msg.path, msg.text);
-            set((s) => {
-              const isCurrentRequest = s.vaultFileRequestPath === msg.path;
-              return {
-                ...(isCurrentRequest ? {
-                  vaultFile: { path: msg.path, text: msg.text },
-                  vaultFileRequestPath: null,
-                  vaultReadFailure: null,
-                } : {}),
-                mdContents: { ...s.mdContents, [msg.path]: msg.text },
-              };
-            });
+            set((s) => ({ mdContents: { ...s.mdContents, [msg.path]: msg.text } }));
             break;
-          case "vault_read_failed":
-            if (msg.dir === get().vaultDir && msg.path === get().vaultFileRequestPath) {
-              finishVaultDraftReload(msg.dir, msg.path);
-              set({ vaultFileRequestPath: null, vaultReadFailure: { dir: msg.dir, path: msg.path, message: "Could not read this note. Retry after checking that the file still exists." } });
+          case "vault_read_result": {
+            if (pendingVaultRead?.id === msg.request_id && pendingVaultRead.dir === msg.dir && pendingVaultRead.path === msg.path) {
+              pendingVaultRead.finish(msg.text, msg.error);
             }
+            const pinRead = pendingPinReads.get(msg.request_id);
+            if (pinRead?.dir === msg.dir && pinRead.path === msg.path) pinRead.finish(msg.text, msg.error);
             break;
+          }
           case "vault_peeked":
             if (msg.dir && msg.dir !== get().vaultDir) break;
             set({ mdContents: { ...get().mdContents, [msg.path]: msg.text } });
@@ -2296,11 +2546,6 @@ export const useBoard = create<BoardState>((set, get) => ({
             break;
           }
           case "error": {
-            const failedVaultRead = msg.message.match(/^vault read failed: (.+)$/);
-            if (failedVaultRead && get().vaultFileRequestPath === failedVaultRead[1]) {
-              finishVaultDraftReload(get().vaultDir, failedVaultRead[1]);
-              set({ vaultFileRequestPath: null, vaultReadFailure: { dir: get().vaultDir, path: failedVaultRead[1], message: msg.message } });
-            }
             if (msg.agent_id && /no pending input to (?:approve|deny)/i.test(msg.message)) {
               const agentId = msg.agent_id;
               const approvals = { ...get().approvals };
@@ -2335,7 +2580,9 @@ export const useBoard = create<BoardState>((set, get) => ({
         }
       },
       onPty: (agentId: string, bytes: Uint8Array) => {
-        get().receivePty(agentId, bytes);
+        if (canvasSwitchVetoed || (client !== connection && pendingCanvasClient !== connection)) return;
+        if (deferredCanvasEvents) deferredCanvasEvents.push(() => handlers.onPty(agentId, bytes));
+        else get().receivePty(agentId, bytes);
       },
       // Transport-level failures (a rejected Tauri invoke — e.g. a spawn
       // that died before its PTY existed) never arrive as control messages;
@@ -2354,19 +2601,25 @@ export const useBoard = create<BoardState>((set, get) => ({
         }
       },
       onClose: () => {
+        if (client !== connection && pendingCanvasClient !== connection) return;
         client = null;
+        pendingCanvasClient = null;
+        deferredCanvasEvents = null;
+        pendingVaultListing?.finish(null, "Connection closed before the vault was listed.");
+        pendingVaultRead?.finish(null, "Connection closed before the note was read.");
+        for (const read of pendingPinReads.values()) read.finish(null, "Connection closed before the note was read.");
         set({ connected: false, snapshotPending: false });
         // Auto-reconnect: a daemon restart or a page sleep shouldn't
         // strand the board in offline mode until a manual click.
-        setTimeout(() => {
+        if (!canvasSwitchVetoed) setTimeout(() => {
           if (!client && !isTauri()) get().connect(t);
         }, 2_500);
       },
     };
     // Inside Tauri there is no socket and no token — the app itself is the peer.
-    const openingClient = (client = isTauri() ? new TauriCanvasClient(handlers) : new CanvasClient(t, handlers));
-    void openingClient.whenOpen().then(() => {
-      if (client !== openingClient) return;
+    const connection = (client = isTauri() ? new TauriCanvasClient(handlers) : new CanvasClient(t, handlers));
+    void connection.whenOpen().then(() => {
+      if (client !== connection) return;
       set({ connected: true });
       // Only replay a resize that the transport rejected while offline. A
       // resize accepted on this socket is already authoritative at the
@@ -2382,7 +2635,7 @@ export const useBoard = create<BoardState>((set, get) => ({
           set({ pendingPtyResize: rest });
           continue;
         }
-        const accepted = openingClient.resize(agentId, size.cols, size.rows, requestId);
+        const accepted = connection.resize(agentId, size.cols, size.rows, requestId);
         if (accepted instanceof Promise) {
           void accepted.then((ok) => {
             const latest = get().pendingPtyResize[agentId];
@@ -2421,8 +2674,8 @@ export const useBoard = create<BoardState>((set, get) => ({
       // Offer the vaults the real Obsidian install already registered.
       client?.vaultDiscover();
     }).catch((error) => {
-      if (client !== openingClient) return;
-      if (openingClient instanceof TauriCanvasClient) openingClient.dispose();
+      if (client !== connection) return;
+      if (connection instanceof TauriCanvasClient) connection.dispose();
       client = null;
       set({ connected: false });
       handlers.onError(error instanceof Error ? error.message : String(error));
@@ -2436,23 +2689,43 @@ export const useBoard = create<BoardState>((set, get) => ({
   },
 
   setActiveBoard: (boardId, draftsSaved = false) => {
-    const currentBoard = get().activeBoard;
-    if (boardId === currentBoard) return;
+    const { activeBoard: currentBoard, canvasId } = get();
+    if (boardId === currentBoard) return true;
+    if (hasDirtyVaultPins(canvasId, currentBoard)) {
+      get().notify("Board left open. Save or cancel the pinned Vault note's draft before switching boards.");
+      return false;
+    }
     const vaultPanelIds = Object.entries(get().panelNodes[currentBoard] ?? {}).filter(([, node]) => node.panel === "vault").map(([id]) => id);
     if (vaultPanelIds.length > 0 && !draftsSaved) {
-      void saveVaultDraftsBeforeUnmount(vaultPanelIds).then((saved) => {
-        if (saved && get().activeBoard === currentBoard) get().setActiveBoard(boardId, true);
-        else if (saved) unlockVaultDrafts(vaultPanelIds);
+      const session = vaultNoteSession;
+      const editors = new Set([...vaultDraftSavers.values()].filter((editor) => vaultPanelIds.includes(editor.panelId)));
+      return saveVaultDraftEditors([...editors]).then((release) => {
+        if (!release) return false;
+        try {
+          const current = get();
+          if (vaultNoteSession !== session || current.canvasId !== canvasId || current.activeBoard !== currentBoard) return false;
+          const panels = current.panelNodes[currentBoard];
+          if ([...vaultDraftSavers.values()].some((editor) =>
+            panels?.[editor.panelId]?.panel === "vault" && !editors.has(editor) && editor.draft() !== null,
+          )) {
+            current.notify("Board left open. Save the newly edited Vault draft or retry switching boards.");
+            return false;
+          }
+          return current.setActiveBoard(boardId, true);
+        } finally {
+          release();
+        }
       });
-      return;
     }
+    vaultNoteSession++;
+    pendingVaultRead?.finish(null);
     set({ activeBoard: boardId });
-    unlockVaultDrafts(vaultPanelIds);
     try {
       const u = new URL(location.href);
       u.searchParams.set("board", boardId);
       history.replaceState(null, "", u);
     } catch { /* file:// or odd embeds */ }
+    return true;
   },
 
   createBoard: (name) => {
@@ -2619,14 +2892,62 @@ export const useBoard = create<BoardState>((set, get) => ({
     delete terminalErrors[agentId];
     return { terminalErrors };
   }),
-  vaultList: (dir) => {
-    // Switching vaults drops the open note; re-listing the same vault (the
-    // reconnect remount) must keep it — a draft in flight belongs to the
-    // editor, not the listing.
-    if (dir !== get().vaultDir) set({ vaultFileTarget: null, vaultFile: null });
-    set({ vaultDir: dir });
-    try { localStorage.setItem("cv-vault-dir", dir); } catch { /* noop */ }
-    client?.vaultList(dir);
+  vaultList: async (dir) => {
+    const { vaultDir, canvasId, activeBoard } = get();
+    const changingRoot = dir !== vaultDir;
+    if (changingRoot && hasDirtyVaultPins(canvasId, activeBoard)) {
+      get().notify("Vault left open. Save or cancel the pinned Vault note's draft before switching vaults.");
+      return false;
+    }
+    pendingVaultListing?.finish(null);
+    const id = globalThis.crypto?.randomUUID?.() ?? `vault-list-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    return new Promise<boolean>((resolve) => {
+      const finish = (entries: string[] | null, error?: string | null) => {
+        if (pendingVaultListing?.id !== id) return;
+        pendingVaultListing = null;
+        window.clearTimeout(timeout);
+        const current = get();
+        if (current.vaultDir !== vaultDir) {
+          resolve(false);
+          return;
+        }
+        if (changingRoot && entries !== null && (
+          hasDirtyVaultPins(current.canvasId, current.activeBoard) ||
+          [...vaultDraftSavers.values()].some((editor) => editor.vaultDir === vaultDir && editor.draft() !== null)
+        )) {
+          entries = null;
+          error = "Vault left open. Save or cancel the current drafts before switching vaults.";
+        }
+        if (entries === null) {
+          if (error) set({
+            vaultListing: { dir, status: "unavailable", error },
+            ...(!changingRoot ? { vaultEntries: [], vaultHits: [] } : {}),
+          });
+          resolve(false);
+          return;
+        }
+        if (changingRoot) {
+          vaultNoteSession++;
+          pendingVaultRead?.finish(null);
+          for (const read of pendingPinReads.values()) read.finish(null);
+        }
+        try { localStorage.setItem("cv-vault-dir", dir); } catch { /* noop */ }
+        set({
+          vaultDir: dir,
+          vaultEntries: entries,
+          vaultListing: { dir, status: "ready" },
+          ...(changingRoot ? {
+            vaultHits: [], vaultGraph: null, vaultFile: null, vaultFileRequestPath: null,
+            vaultReadFailure: null, mdContents: {}, vaultAssets: {},
+          } : {}),
+        });
+        resolve(true);
+      };
+      const timeout = window.setTimeout(() => finish(null, "Timed out waiting for the vault listing."), 10_000);
+      pendingVaultListing = { id, dir, finish };
+      set({ vaultListing: { dir, status: "loading" } });
+      if (!client?.vaultList(dir, id)) finish(null, "Canvas is offline; the vault could not be listed.");
+    });
   },
   explorerDir: null,
   explorerRequestSequence: 0,
@@ -2656,44 +2977,93 @@ export const useBoard = create<BoardState>((set, get) => ({
     set({ notice: null });
     client?.repoWrite(dir, path, text, baseText);
   },
-  vaultRead: (path, force = true) => {
+  vaultRead: (path, force = true, onRead) => {
+    if (force) vaultNavigationIntent++;
     const dir = get().vaultDir;
     const failure = get().vaultReadFailure;
-    if (get().vaultFileRequestPath === path) return;
-    if (!force && failure?.dir === dir && failure.path === path) return;
-    if (!client) {
-      finishVaultDraftReload(dir, path);
-      set({ vaultFileRequestPath: null, vaultReadFailure: { dir, path, message: "Canvas is offline; note could not be read." } });
-      return;
-    }
+    if (!onRead && pendingVaultRead?.dir === dir && pendingVaultRead.path === path) return pendingVaultRead.result;
+    if (!force && (pendingVaultRead || (failure?.dir === dir && failure.path === path))) return Promise.resolve(false);
+    pendingVaultRead?.finish(null);
+    const id = globalThis.crypto?.randomUUID?.() ?? `vault-read-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    let resolve!: (ok: boolean) => void;
+    const result = new Promise<boolean>((done) => { resolve = done; });
+    const finish = (text: string | null, error?: string | null) => {
+      if (pendingVaultRead?.id !== id) return;
+      pendingVaultRead = null;
+      window.clearTimeout(timeout);
+      try {
+        if (get().vaultDir !== dir) return;
+        if (text !== null) {
+          onRead?.(text);
+          if (get().vaultFile?.path !== path) vaultNoteSession++;
+          set((state) => ({
+            vaultFile: { path, text },
+            vaultFileRequestPath: null,
+            vaultReadFailure: null,
+            mdContents: { ...state.mdContents, [path]: text },
+          }));
+        } else {
+          set({ vaultFileRequestPath: null, vaultReadFailure: error ? { dir, path, message: error } : null });
+          if (error) get().notify(`Could not read ${path}: ${error}`);
+        }
+      } finally {
+        resolve(text !== null && get().vaultDir === dir);
+      }
+    };
+    const timeout = window.setTimeout(() => finish(null, "Timed out reading the note."), 10_000);
+    pendingVaultRead = { id, dir, path, result, finish };
     set({ vaultFileRequestPath: path, vaultReadFailure: null });
-    client.vaultRead(dir, path);
+    if (!client?.vaultRead(dir, path, id)) finish(null, "Canvas is offline; note could not be read.");
+    return result;
+  },
+  vaultReloadNote: async (path, copy) => {
+    const { vaultDir: dir, vaultFile } = get();
+    if (vaultFile?.path !== path) return false;
+    const session = vaultNoteSession;
+    const editors = vaultDraftEditors(dir, path);
+    if (!editors.length) return false;
+    const release = acquireVaultDraftEditors(editors);
+    try {
+      const drafts = editors.map((editor) => editor.draft()).filter((draft): draft is string => draft !== null);
+      if (drafts.length) await copy(drafts);
+      if (vaultNoteSession !== session || get().vaultDir !== dir || get().vaultFile?.path !== path) return false;
+      if (!editors.some(isVaultDraftRegistered) || (pendingVaultRead && pendingVaultRead.path !== path)) return false;
+      return await get().vaultRead(path, true, (text) => {
+        if (vaultNoteSession !== session) return;
+        for (const editor of editors) if (isVaultDraftRegistered(editor)) editor.reload(text);
+      });
+    } finally {
+      release();
+    }
   },
   vaultOpenNote: async (path, force = true) => {
+    vaultNavigationIntent++;
     const state = get();
-    const dir = state.vaultDir;
+    const { canvasId, activeBoard, vaultDir: dir } = state;
     const currentPath = state.vaultFile?.path;
-    const editors = [...vaultDraftSavers.values()].filter((editor) => editor.vaultDir === dir && editor.path === currentPath);
-    if (!(await saveVaultDraftEditors(editors))) return false;
-    // Do not dispatch a delayed navigation into a vault that became inactive
-    // while an editor was saving.
-    if (get().vaultDir !== dir) {
-      for (const editor of editors) editor.setTransitioning(false);
-      return false;
+    const session = vaultNoteSession;
+    const isCurrent = () => vaultNoteSession === session && get().canvasId === canvasId && get().activeBoard === activeBoard &&
+      get().vaultDir === dir && get().vaultFile?.path === currentPath;
+    const release = await saveVaultDraftEditors(vaultDraftEditors(dir, currentPath), isCurrent);
+    if (!release) return false;
+    try {
+      if (!isCurrent()) return false;
+      return await get().vaultRead(path, force);
+    } finally {
+      release();
     }
-    get().vaultRead(path, force);
-    return get().vaultFileRequestPath === path || get().vaultFile?.path === path;
   },
   vaultPeek: (path) => client?.vaultPeek(get().vaultDir, path),
   vaultAsset: (path) => client?.vaultAsset(get().vaultDir, path),
   vaultAppend: (path, text) => client?.vaultAppend(get().vaultDir, path, text) ?? false,
-  vaultWrite: async (path, text, baseText, createOnly, dir = get().vaultDir) => {
-    if (!client) {
+  vaultWrite: async (path, text, baseText, createOnly, dir = get().vaultDir, recreateMissing) => {
+    const transport = client ?? pendingCanvasClient;
+    if (!transport) {
       get().notify("Vault connection is offline; note was not sent.");
       return false;
     }
     try {
-      const confirmed = await client.vaultWrite(dir, path, text, baseText, createOnly);
+      const confirmed = await transport.vaultWrite(dir, path, text, baseText, createOnly, recreateMissing);
       if (!confirmed) {
         get().notify(`Vault write sent for ${path}, but this daemon could not confirm it reached disk.`);
       }
@@ -2706,7 +3076,7 @@ export const useBoard = create<BoardState>((set, get) => ({
   },
   vaultCreateAndOpen: async (path, text) => {
     const created = await get().vaultWrite(path, text, undefined, true);
-    if (created) get().vaultRead(path);
+    if (created) await get().vaultRead(path);
     return created;
   },
   vaultWriteAsset: async (path, data, dir) => {
@@ -2721,24 +3091,29 @@ export const useBoard = create<BoardState>((set, get) => ({
       return false;
     }
     try {
-      await client.vaultDelete(get().vaultDir, path);
-      return true;
+      return await mutateVaultNote(path, null, (connection, dir) => connection.vaultDelete(dir, path));
     } catch (error) {
       get().notify(`Vault delete failed: ${error instanceof Error ? error.message : String(error)}`);
       return false;
     }
   },
   vaultRename: async (path, newPath) => {
-    const dir = get().vaultDir;
+    const { canvasId, activeBoard, vaultDir: dir } = get();
     if (!client || !dir) {
       get().notify("Vault is not connected; rename was not sent.");
       return false;
     }
+    const session = vaultNoteSession;
+    const intent = vaultNavigationIntent;
     try {
-      await client.vaultRename(dir, path, newPath);
-      // A slow rename ACK must not pull the user back to a note after they
-      // have navigated elsewhere or switched vaults in the meantime.
-      if (get().vaultDir === dir && get().vaultFile?.path === path && get().vaultFileRequestPath == null) get().vaultRead(newPath);
+      if (!await mutateVaultNote(path, newPath, (connection) => connection.vaultRename(dir, path, newPath),
+        () => vaultNavigationIntent === intent && vaultNoteSession === session)) return false;
+      const current = get();
+      if (vaultNavigationIntent === intent && vaultNoteSession === session &&
+          current.canvasId === canvasId && current.activeBoard === activeBoard && current.vaultDir === dir &&
+          current.vaultFile?.path === path && current.vaultFileRequestPath == null) {
+        await current.vaultRead(newPath);
+      }
       return true;
     } catch (error) {
       get().notify(`Vault rename failed: ${error instanceof Error ? error.message : String(error)}`);
@@ -2763,7 +3138,11 @@ export const useBoard = create<BoardState>((set, get) => ({
       get().notify(error instanceof Error ? error.message : String(error));
     }
   },
-  closeVaultFile: () => set({ vaultFile: null, vaultFileRequestPath: null, vaultReadFailure: null }),
+  closeVaultFile: () => {
+    vaultNoteSession++;
+    pendingVaultRead?.finish(null);
+    set({ vaultFile: null, vaultFileRequestPath: null, vaultReadFailure: null });
+  },
   studioDocNow: (boardId) => client?.studioDoc(boardId ?? get().activeBoard),
   closeStudioDoc: () => set({ studioDoc: null }),
   webNodeAdd: (url) => {
@@ -2792,12 +3171,10 @@ export const useBoard = create<BoardState>((set, get) => ({
     set({ webNodeSizes: sizes });
   },
 
-  mdNodes: (() => {
-    try { return JSON.parse(localStorage.getItem("cv-mdnodes") ?? "{}"); } catch { return {}; }
-  })(),
-  mdNodeSizes: (() => {
-    try { return JSON.parse(localStorage.getItem("cv-mdnodesizes") ?? "{}"); } catch { return {}; }
-  })(),
+  mdNodes: {},
+  mdNodeVaults: {},
+  vaultPinMutations: new Set(),
+  mdNodeSizes: {},
   mdHeadings: (() => {
     try { return JSON.parse(localStorage.getItem("cv-mdheadings") ?? "{}"); } catch { return {}; }
   })(),
@@ -2822,18 +3199,21 @@ export const useBoard = create<BoardState>((set, get) => ({
     get().bringCardToFront(id);
   },
   closePanelNode: (id, draftsSaved = false) => {
-    const board = get().activeBoard;
+    const { activeBoard: board, canvasId } = get();
     const panel = get().panelNodes[board]?.[id]?.panel;
     if (panel === "vault" && !draftsSaved) {
-      void saveVaultDraftsBeforeUnmount(id).then((saved) => {
-        if (!saved) return;
-        const currentBoard = board;
-        const panels = { ...get().panelNodes[currentBoard] };
-        delete panels[id];
-        const next = { ...get().panelNodes, [currentBoard]: panels };
-        persistCanvasValue("cv-panelnodes", get().canvasId, next);
-        set({ panelNodes: next });
-        unlockVaultDrafts(id);
+      void saveVaultDraftsBeforeUnmount(id).then((release) => {
+        if (!release) return;
+        try {
+          if (get().canvasId !== canvasId || get().activeBoard !== board) return;
+          const panels = { ...get().panelNodes[board] };
+          delete panels[id];
+          const next = { ...get().panelNodes, [board]: panels };
+          persistCanvasValue("cv-panelnodes", canvasId, next);
+          set({ panelNodes: next });
+        } finally {
+          release();
+        }
       });
       return;
     }
@@ -2865,20 +3245,23 @@ export const useBoard = create<BoardState>((set, get) => ({
     set({ panelNodes: next });
   },
   collapsePanelNode: (id) => {
-    const board = get().activeBoard;
+    const { activeBoard: board, canvasId } = get();
     const n = get().panelNodes[board]?.[id];
     if (!n) return;
     if (!n.collapsed && n.panel === "vault") {
-      void saveVaultDraftsBeforeUnmount(id).then((saved) => {
-        if (!saved) return;
-        const currentBoard = board;
-        const current = get().panelNodes[currentBoard]?.[id];
-        if (!current || current.collapsed) return;
-        const collapsed = { ...current, collapsed: true, expandH: current.h, h: 34 };
-        const next = { ...get().panelNodes, [currentBoard]: { ...get().panelNodes[currentBoard], [id]: collapsed } };
-        persistCanvasValue("cv-panelnodes", get().canvasId, next);
-        set({ panelNodes: next });
-        unlockVaultDrafts(id);
+      void saveVaultDraftsBeforeUnmount(id).then((release) => {
+        if (!release) return;
+        try {
+          if (get().canvasId !== canvasId || get().activeBoard !== board) return;
+          const current = get().panelNodes[board]?.[id];
+          if (!current || current.collapsed) return;
+          const collapsed = { ...current, collapsed: true, expandH: current.h, h: 34 };
+          const next = { ...get().panelNodes, [board]: { ...get().panelNodes[board], [id]: collapsed } };
+          persistCanvasValue("cv-panelnodes", canvasId, next);
+          set({ panelNodes: next });
+        } finally {
+          release();
+        }
       });
       return;
     }
@@ -3068,40 +3451,56 @@ export const useBoard = create<BoardState>((set, get) => ({
     persistCanvasValue("cv-cardz", get().canvasId, next);
     set({ cardZ: next });
   },
-  closeAllCards: () => {
-    const board = get().activeBoard;
-    if (Object.values(get().panelNodes[board] ?? {}).some((node) => node.panel === "vault")) {
-      const vaultPanelIds = Object.entries(get().panelNodes[board] ?? {}).filter(([, node]) => node.panel === "vault").map(([id]) => id);
-      const affectedEditors = [...vaultDraftSavers.values()].filter((editor) => vaultPanelIds.includes(editor.panelId));
-      void saveVaultDraftEditors(affectedEditors).then((saved) => {
-        if (!saved) return;
-        const currentBoard = board;
-        const panels = { ...get().panelNodes, [currentBoard]: {} };
-        const terminals = { ...get().termNodes, [currentBoard]: {} };
-        persistCanvasValue("cv-panelnodes", get().canvasId, panels);
-        persistCanvasValue("cv-termnodes", get().canvasId, terminals);
-        set({ panelNodes: panels, termNodes: terminals });
-        unlockVaultDrafts(vaultPanelIds);
-      });
-      return;
+  closeAllCards: async () => {
+    const { activeBoard: board, canvasId, panelNodes, termNodes } = get();
+    const initialPanels = panelNodes[board] ?? {};
+    const initialTerminals = termNodes[board] ?? {};
+    const vaultPanelIds = new Set(Object.keys(initialPanels).filter((id) => initialPanels[id].panel === "vault"));
+    const editors = new Set([...vaultDraftSavers.values()].filter((editor) => vaultPanelIds.has(editor.panelId)));
+    const release = editors.size ? await saveVaultDraftEditors([...editors]) : undefined;
+    if (release === null) {
+      get().notify("Cards left open because a Vault draft could not be saved.");
+      return false;
     }
-    const m = { ...get().panelNodes, [board]: {} };
-    const tm = { ...get().termNodes, [board]: {} };
-    persistCanvasValue("cv-panelnodes", get().canvasId, m);
-    persistCanvasValue("cv-termnodes", get().canvasId, tm);
-    set({ panelNodes: m, termNodes: tm });
+    try {
+      const current = get();
+      if (current.activeBoard !== board || current.canvasId !== canvasId) return false;
+      const currentPanels = current.panelNodes[board] ?? {};
+      if (Object.keys(currentPanels).some((id) => !Object.hasOwn(initialPanels, id)) ||
+          Object.keys(current.termNodes[board] ?? {}).some((id) => !Object.hasOwn(initialTerminals, id)) ||
+          [...vaultDraftSavers.values()].some((editor) => currentPanels[editor.panelId]?.panel === "vault" && !editors.has(editor))) {
+        current.notify("Cards left open because a card or Vault editor opened during the close.");
+        return false;
+      }
+      const panels = { ...current.panelNodes, [board]: {} };
+      const terminals = { ...current.termNodes, [board]: {} };
+      persistCanvasValue("cv-panelnodes", canvasId, panels);
+      persistCanvasValue("cv-termnodes", canvasId, terminals);
+      set({ panelNodes: panels, termNodes: terminals });
+      return true;
+    } finally {
+      release?.();
+    }
   },
   /** Move a client-side card (term- / panel- / shape- / md- / web- / orch-)
    * to another board: relocate its entry in the per-board map and switch
    * to that board so the drop is visible. */
   moveCardToBoard: (id, boardId, draftsSaved = false) => {
-    const board = get().activeBoard;
+    const { activeBoard: board, canvasId } = get();
+    if (board !== boardId && hasDirtyVaultPins(canvasId, board)) {
+      get().notify("Card left in place. Save or cancel the pinned Vault note's draft before switching boards.");
+      return;
+    }
     const prefix = id.slice(0, id.indexOf("-") + 1);
     const panel = prefix === "panel-" ? get().panelNodes[board]?.[id]?.panel : undefined;
     if (panel === "vault" && !draftsSaved) {
-      void saveVaultDraftsBeforeUnmount(id).then((saved) => {
-        if (saved && get().activeBoard === board) get().moveCardToBoard(id, boardId, true);
-        else if (saved) unlockVaultDrafts(id);
+      void saveVaultDraftsBeforeUnmount(id).then((release) => {
+        if (!release) return;
+        try {
+          if (get().activeBoard === board) get().moveCardToBoard(id, boardId, true);
+        } finally {
+          release();
+        }
       });
       return;
     }
@@ -3151,7 +3550,6 @@ export const useBoard = create<BoardState>((set, get) => ({
     }
     else return;
     get().setActiveBoard(boardId);
-    unlockVaultDrafts(id);
     get().requestFocus(id);
   },
   mdContents: {},
@@ -3201,29 +3599,75 @@ export const useBoard = create<BoardState>((set, get) => ({
     // same as panel/term cards already do.
     get().bringCardToFront(id);
   },
-  mdNodeRemove: (id) => {
-    const board = get().activeBoard;
-    const m = { ...(get().mdNodes[board] ?? {}) };
-    delete m[id];
-    const next = { ...get().mdNodes, [board]: m };
-    persistCanvasValue("cv-mdnodes", get().canvasId, next);
-    const vaults = { ...(get().mdNodeVaults[board] ?? {}) };
-    delete vaults[id];
-    const nextVaults = { ...get().mdNodeVaults, [board]: vaults };
-    persistCanvasValue("cv-mdnode-vaults", get().canvasId, nextVaults);
-    set({ mdNodes: next, mdNodeVaults: nextVaults });
+  prepareMdNodeRemoval: (id) => {
+    const { canvasId, activeBoard: board, vaultDir, mdNodes, mdNodeVaults } = get();
+    const pin = vaultPinDraft(canvasId, board, id);
+    if (!pin?.isDirty()) return true;
+    const isCurrent = () => {
+      const state = get();
+      return state.canvasId === canvasId && state.activeBoard === board && state.vaultDir === vaultDir &&
+        state.mdNodes[board]?.[id] === mdNodes[board]?.[id] &&
+        state.mdNodeVaults[board]?.[id] === mdNodeVaults[board]?.[id] && vaultPinDraft(canvasId, board, id) === pin;
+    };
+    return pin.save(isCurrent).catch(() => false).then((saved) => {
+      if (saved && isCurrent() && !pin.isDirty()) return true;
+      get().notify("Pin left on the board. Save or cancel its Vault draft before removing it.");
+      return false;
+    });
   },
-  mdNodeBindVault: (id) => {
-    const board = get().activeBoard;
-    const vaultDir = get().vaultDir;
-    const path = get().mdNodes[board]?.[id];
-    if (!vaultDir || !path) return;
-    const nextVaults = { ...get().mdNodeVaults, [board]: { ...(get().mdNodeVaults[board] ?? {}), [id]: vaultDir } };
-    persistCanvasValue("cv-mdnode-vaults", get().canvasId, nextVaults);
-    const contents = { ...get().mdContents };
-    delete contents[path];
-    set({ mdNodeVaults: nextVaults, mdContents: contents });
-    client?.vaultRead(vaultDir, path);
+  mdNodeRemove: (id) => {
+    const { activeBoard: board, canvasId, vaultDir } = get();
+    const remove = (approved: boolean) => {
+      if (!approved || get().activeBoard !== board || get().canvasId !== canvasId || get().vaultDir !== vaultDir) return;
+      for (const read of pendingPinReads.values()) {
+        if (read.canvasId === canvasId && read.board === board && read.pin === id) read.finish(null);
+      }
+      const m = { ...(get().mdNodes[board] ?? {}) };
+      delete m[id];
+      const next = { ...get().mdNodes, [board]: m };
+      persistCanvasValue("cv-mdnodes", canvasId, next);
+      const vaults = { ...(get().mdNodeVaults[board] ?? {}) };
+      delete vaults[id];
+      const nextVaults = { ...get().mdNodeVaults, [board]: vaults };
+      persistCanvasValue("cv-mdnode-vaults", canvasId, nextVaults);
+      set({ mdNodes: next, mdNodeVaults: nextVaults });
+    };
+    const approved = get().prepareMdNodeRemoval(id);
+    if (typeof approved === "boolean") remove(approved);
+    else void approved.then(remove);
+  },
+  mdNodeBindVault: async (id) => {
+    const { activeBoard: board, canvasId, vaultDir: dir, mdNodes, mdNodeVaults } = get();
+    const path = mdNodes[board]?.[id];
+    if (!dir || !path) return false;
+    const binding = mdNodeVaults[board]?.[id];
+    if ([...pendingPinReads.values()].some((read) => read.canvasId === canvasId && read.board === board && read.pin === id)) return false;
+
+    const requestId = globalThis.crypto?.randomUUID?.() ?? `pin-read-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    return new Promise<boolean>((resolve) => {
+      const finish = (text: string | null, error?: string | null) => {
+        if (!pendingPinReads.delete(requestId)) return;
+        window.clearTimeout(timeout);
+        const current = get();
+        if (current.canvasId !== canvasId || current.activeBoard !== board || current.vaultDir !== dir ||
+          current.mdNodes[board]?.[id] !== path || current.mdNodeVaults[board]?.[id] !== binding) {
+          resolve(false);
+          return;
+        }
+        if (text === null) {
+          if (error) current.notify(`Could not bind ${path} to ${dir}: ${error}`);
+          resolve(false);
+          return;
+        }
+        const nextVaults = { ...current.mdNodeVaults, [board]: { ...(current.mdNodeVaults[board] ?? {}), [id]: dir } };
+        persistCanvasValue("cv-mdnode-vaults", canvasId, nextVaults);
+        set({ mdNodeVaults: nextVaults, mdContents: { ...current.mdContents, [path]: text } });
+        resolve(true);
+      };
+      const timeout = window.setTimeout(() => finish(null, "Timed out reading the note."), 10_000);
+      pendingPinReads.set(requestId, { canvasId, board, pin: id, dir, path, finish });
+      if (!client?.vaultRead(dir, path, requestId)) finish(null, "Canvas is offline; note could not be read.");
+    });
   },
   artifactCreate: async (kind, title, path, text) => {
     if (!client || !get().connected) return false;
@@ -3403,10 +3847,12 @@ export const useBoard = create<BoardState>((set, get) => ({
   },
 
   clearReturned: () => {
-    const edges = Object.fromEntries(
-      Object.entries(get().edges).filter(([, e]) => e.state !== "returned"),
-    );
-    set({ edges });
+    const { canvasId, edges, dismissedReturns } = get();
+    const toDismiss = Object.values(edges).filter((edge) => edge.state === "returned" && !Object.hasOwn(dismissedReturns, edge.id));
+    if (!toDismiss.length) return;
+    const next = { ...dismissedReturns, ...Object.fromEntries(toDismiss.map(({ id }) => [id, true as const])) };
+    persistCanvasValue(DISMISSED_RETURNS_KEY, canvasId, next);
+    set({ dismissedReturns: next });
   },
 
   moveNode: (agentId, x, y, recordHistory = true) => {
@@ -3706,7 +4152,7 @@ export const useBoard = create<BoardState>((set, get) => ({
     if (!cur || !text.trim()) return;
     const threadKey = threadKeyForCanvas(get().canvasId);
     const post = (r: string, aid?: string) =>
-      set((s) => ({ threadLog: logLine(s.threadLog, "thread", r, aid, threadKey) }));
+      set((s) => dexReplyPatch(s, threadKey, r, aid));
     const input = text.trim();
     const parallel = input.match(/^parallel\s+(\d+)\s+([\w-]+)\s+(.+)$/i);
     if (/^parallel\b/i.test(input) && !parallel) {
@@ -3872,13 +4318,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       return n ? `closed ${n} terminal card${n === 1 ? "" : "s"}` : "no terminal cards open";
     }
     if (/^(?:close panels?|close all panels|close cards?|close all cards|cerrar panel(?:es)?|cerrar tarjetas?)$/.test(t)) {
-      const board = get().activeBoard;
-      const m = { ...get().panelNodes, [board]: {} };
-      const tm = { ...get().termNodes, [board]: {} };
-      persistCanvasValue("cv-panelnodes", get().canvasId, m);
-      persistCanvasValue("cv-termnodes", get().canvasId, tm);
-      set({ panelNodes: m, termNodes: tm });
-      return "closed all panels";
+      return get().closeAllCards().then((closed) => closed ? "closed all panels" : "close canceled; cards were left open");
     }
     if (/^(?:tidy|gather|organize cards|ordenar|agrupar tarjetas)$/.test(t)) {
       const n = get().gatherLoose();
@@ -3904,11 +4344,11 @@ export const useBoard = create<BoardState>((set, get) => ({
       return describeDexHelp();
     }
     const pm = t.match(/^(?:open |show )?(.+)$/);
-    if (pm && DEX_PANEL_ALIASES[pm[1]]) {
+    if (pm && Object.hasOwn(DEX_PANEL_ALIASES, pm[1])) {
       get().openPanelNode(DEX_PANEL_ALIASES[pm[1]]);
       return `opened ${pm[1]}`;
     }
-    return `I didn't recognize that command. ${DEX_HELP}`;
+    return unrecognizedDexCommand(t, get().boards);
   },
 
   threadLog: [],
@@ -4175,7 +4615,16 @@ export const useBoard = create<BoardState>((set, get) => ({
       get().notify("gather undo expired — that board is gone");
       return;
     }
-    if (get().activeBoard !== g.board) get().setActiveBoard(g.board);
+    if (get().activeBoard !== g.board) {
+      const switched = get().setActiveBoard(g.board);
+      if (typeof switched !== "boolean") {
+        void switched.then((ok) => {
+          if (ok && get().activeBoard === g.board && get().lastGather === g) get().undoGather();
+        });
+        return;
+      }
+      if (!switched) return;
+    }
     const token = Date.now() + Math.random();
     set({ gatherMotion: { ids: g.items.map((item) => item.id), token } });
     for (const item of g.items) {
@@ -4240,9 +4689,15 @@ export const useBoard = create<BoardState>((set, get) => ({
     const t = text.trim();
     if (!t) return;
     const threadKey = threadKeyForCanvas(get().canvasId);
-    set((s) => ({ threadLog: logLine(s.threadLog, "you", t, undefined, threadKey) }));
+    set((s) => ({ threadLog: logLine(s.threadLog, "you", text, undefined, threadKey) }));
     const reply = (r: string, aid?: string) =>
-      set((s) => ({ threadLog: logLine(s.threadLog, "thread", r, aid, threadKey) }));
+      set((s) => dexReplyPatch(s, threadKey, r, aid));
+    const replyQuick = (input: string) => {
+      const result = get().quickRequest(input);
+      const post = (message: string) => reply(message.startsWith("try:") ? `can't parse that — ${message}` : message);
+      if (typeof result === "string") post(result);
+      else void result.then(post);
+    };
     const low = t.toLowerCase();
     // These commands enqueue daemon work; their completion arrives later.
     const daemonOnline = () => {
@@ -4304,6 +4759,7 @@ export const useBoard = create<BoardState>((set, get) => ({
         }
         return;
       }
+      const terminalMention = (a: LiveAgent) => `@Terminal ${boardAgents.indexOf(a) + 1} <message>`;
       const tm = rest.match(/^terminal\s+(\d+)\s+(.*)$/is);
       let target: (typeof boardAgents)[number] | undefined;
       let label = "";
@@ -4313,9 +4769,18 @@ export const useBoard = create<BoardState>((set, get) => ({
         label = `Terminal ${tm[1]}`;
         labelLen = tm[0].length - tm[2].length;
       } else {
-        const hit = [...boardAgents]
-          .sort((a, b) => b.name.length - a.name.length)
-          .find((a) => rest.toLowerCase().startsWith(a.name.toLowerCase() + " "));
+        const matches = boardAgents
+          .filter((a) => rest.toLowerCase().startsWith(a.name.toLowerCase() + " "))
+          .sort((a, b) => b.name.length - a.name.length);
+        const hit = matches[0];
+        if (hit && matches[1]?.name.length === hit.name.length) {
+          const choices = matches
+            .filter((a) => a.name.length === hit.name.length && a.status !== "exited")
+            .slice(0, 3)
+            .map(terminalMention);
+          reply(dexRecovery("That name matches multiple agents.", choices.length ? choices : ["status"], true));
+          return;
+        }
         if (hit) {
           target = hit;
           label = hit.name;
@@ -4323,7 +4788,17 @@ export const useBoard = create<BoardState>((set, get) => ({
         }
       }
       if (!target) {
-        reply(`no agent matches "${rest.split(/\s+/)[0]}…" on this board`);
+        const active = boardAgents.filter((a) => a.status !== "exited");
+        const examples = active.flatMap((a) => {
+          const label = `Terminal ${boardAgents.indexOf(a) + 1}`;
+          const names = boardAgents.filter((other) => other.name.toLowerCase() === a.name.toLowerCase()).length === 1
+            ? [a.name, label] : [label];
+          return names.map((name) => ({ text: `@${name} <message>`, match: name }));
+        });
+        const suggestions = dexSuggestions(rest, examples, true);
+        const fallback = active.length === 1 ? terminalMention(active[0])
+          : active.length ? "@Terminal <number> <message>" : "status";
+        reply(dexRecovery("No agent matches that mention on this board.", suggestions.length ? suggestions : [fallback]));
       } else if (target.status === "exited") {
         reply(`${label || target.name} already exited`);
       } else {
@@ -4383,13 +4858,9 @@ export const useBoard = create<BoardState>((set, get) => ({
       return;
     }
     if (/^close (?:all )?(?:panels|cards|tools)$/.test(low)) {
-      const board = get().activeBoard;
-      const m = { ...get().panelNodes, [board]: {} };
-      const tm = { ...get().termNodes, [board]: {} };
-      persistCanvasValue("cv-panelnodes", get().canvasId, m);
-      persistCanvasValue("cv-termnodes", get().canvasId, tm);
-      set({ panelNodes: m, termNodes: tm });
-      reply("closed all cards");
+      void get().closeAllCards().then((closed) => {
+        reply(closed ? "closed all cards" : "close canceled; cards were left open");
+      });
       return;
     }
     const km = low.match(/^(?:kill|stop|close)\s+(.+)$/);
@@ -4399,7 +4870,12 @@ export const useBoard = create<BoardState>((set, get) => ({
         (a) => (a.board_id ?? "main") === get().activeBoard,
       ).sort((a, b) => (a.seenAt ?? 0) - (b.seenAt ?? 0));
       const hit = resolveAgent(boardAgents, q);
-      if (!hit) reply(describeAgentMatch(boardAgents, q));
+      if (!hit) {
+        const detail = describeAgentMatch(boardAgents, q);
+        reply(low.startsWith("close ") && detail.startsWith("no agent matches ")
+          ? unrecognizedDexCommand(low, get().boards)
+          : detail);
+      }
       else {
         if (!daemonOnline()) return;
         if (!get().kill(hit.agent.id)) {
@@ -4410,14 +4886,15 @@ export const useBoard = create<BoardState>((set, get) => ({
       }
       return;
     }
-    const am = low.match(/^(approve|allow|deny|reject)\s*(.*)$/);
+    const am = low.match(/^(approve|allow|deny|reject)(?:\s+(.*))?$/);
     if (am) {
       const deny = am[1] === "deny" || am[1] === "reject";
-      const q = am[2].trim();
+      const q = am[2]?.trim() ?? "";
       const boardAgents = Object.values(get().agents).filter(
-        (a) => (a.board_id ?? "main") === get().activeBoard && a.status !== "exited",
-      ).sort((a, b) => (a.seenAt ?? 0) - (b.seenAt ?? 0));
-      const boardAgentIds = new Set(boardAgents.map((a) => a.id));
+        (a) => (a.board_id ?? "main") === get().activeBoard,
+      );
+      const liveAgents = orderedAgents(boardAgents.filter((a) => a.status !== "exited"));
+      const boardAgentIds = new Set(liveAgents.map((a) => a.id));
       const pending = Object.keys(get().approvals).filter((id) => boardAgentIds.has(id));
       if (!pending.length) {
         reply("nothing waiting for approval on this board");
@@ -4425,12 +4902,16 @@ export const useBoard = create<BoardState>((set, get) => ({
       }
       // No arg → the single pending approval (error if ambiguous).
       const hit = q
-        ? resolveAgent(boardAgents, q)
+        ? resolveAgent(/^terminal\s+\d+$/.test(q) ? boardAgents : liveAgents, q)
         : pending.length === 1
           ? { agent: get().agents[pending[0]], label: get().agents[pending[0]]?.name ?? "?" }
           : undefined;
       if (!hit?.agent) {
-        reply(q ? describeAgentMatch(boardAgents, q) : `${pending.length} approvals pending — name one`);
+        reply(q ? describeAgentMatch(liveAgents, q) : `${pending.length} approvals pending — name one`);
+        return;
+      }
+      if (hit.agent.status === "exited") {
+        reply(`${hit.label} already exited`);
         return;
       }
       if (!get().approvals[hit.agent.id]) {
@@ -4565,7 +5046,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       return;
     }
     if (/^show (?:chrome|panels|menus|ui)$/.test(low)) {
-      reply(get().quickRequest(low));
+      replyQuick(low);
       return;
     }
     const PANELS = ["inbox", "automations", "loops", "presets", "history", "accounts", "memory", "notes", "artifacts", "vault", "skills", "settings", "canvas", "usage"];
@@ -4583,8 +5064,8 @@ export const useBoard = create<BoardState>((set, get) => ({
       // returning the panel router's unknown-command reply so agents named
       // `Terminal N` work here. A registered panel alias keeps precedence.
       if (low.startsWith("go to ")) {
-        const panelAlias = DEX_PANEL_ALIASES[panelName.toLowerCase()];
-        if (panelAlias) {
+        if (Object.hasOwn(DEX_PANEL_ALIASES, panelName)) {
+          const panelAlias = DEX_PANEL_ALIASES[panelName];
           get().openPanelNode(panelAlias);
           reply(`opened ${panelName}`);
           return;
@@ -4603,10 +5084,10 @@ export const useBoard = create<BoardState>((set, get) => ({
           reply(ambiguity);
           return;
         }
-        reply(`I didn't recognize that command. ${DEX_HELP}`);
+        reply(unrecognizedDexCommand(`open ${panelName}`, get().boards));
         return;
       }
-      reply(get().quickRequest(`open ${panelName}`));
+      replyQuick(`open ${panelName}`);
       return;
     }
     const pdfm = t.match(/^(?:pdf|export\s+pdf)\s+(.+)$/i);
@@ -4793,8 +5274,8 @@ export const useBoard = create<BoardState>((set, get) => ({
       reply("Obsidian write requested for canvas-dex.md; waiting for daemon confirmation");
       return;
     }
-    const nm = low.match(/^(?:note|todo|task)\s*[:=-]?\s*(.+)$/);
-    if (nm && !/^(?:new\s)/.test(low)) {
+    const nm = low.match(/^(?:note|todo|task)(?=\s|[:=-])\s*[:=-]?\s*(.*)$/);
+    if (nm?.[1]) {
       const text = t.replace(/^(?:note|todo|task)\s*[:=-]?\s*/i, "").trim();
       if (!daemonOnline()) return;
       if (!get().noteUpsert(null, "todo", text)) {
@@ -4837,12 +5318,12 @@ export const useBoard = create<BoardState>((set, get) => ({
       }
       return;
     }
-    if (/^new task\b/.test(low)) {
+    if (low === "new task") {
       get().focusSpawn();
       reply("spawn chooser is on the Orchestrator card");
       return;
     }
-    const bm = low.match(/^(?:board|space|switch(?:\s+to)?)\s+(.+)$/);
+    const bm = low === "switch to" ? null : low.match(/^(?:board|space|switch(?:\s+to)?)\s+(.+)$/);
     if (bm) {
       const q = bm[1].replace(/[?.\s]+$/, "").replace(/^(?:board|space)\s+/, "").trim();
       const hit = Object.entries(get().boards).find(
@@ -4850,8 +5331,10 @@ export const useBoard = create<BoardState>((set, get) => ({
           name.toLowerCase() === q || id === q || name.toLowerCase().startsWith(q),
       );
       if (hit) {
-        get().setActiveBoard(hit[0]);
-        reply(`switched to ${hit[1]}`);
+        const switched = get().setActiveBoard(hit[0]);
+        const report = (ok: boolean) => reply(ok ? `switched to ${hit[1]}` : "switch canceled; board was left open");
+        if (typeof switched === "boolean") report(switched);
+        else void switched.then(report);
       } else {
         reply(`no board "${q}" — boards: ${Object.values(get().boards).join(", ")}`);
       }
@@ -4960,7 +5443,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       }
       return;
     }
-    if (/^gather/.test(low)) {
+    if (/^gather(?: all| (?:loose )?(?:cards|windows))?$/.test(low)) {
       const n = get().gatherLoose();
       reply(n === null ? "couldn't find room to gather the loose windows" : n ? `gathered ${n} loose window${n === 1 ? "" : "s"} into a group` : "no loose windows to gather");
       return;
@@ -5009,8 +5492,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       reply(`board dossier requested for ${boardName}; it will open in Studio when ready`);
       return;
     }
-    const r = get().quickRequest(t);
-    reply(r.startsWith("try:") ? `can't parse that — ${r}` : r);
+    replyQuick(t);
   },
 
   ptyBuffer: (agentId) => {

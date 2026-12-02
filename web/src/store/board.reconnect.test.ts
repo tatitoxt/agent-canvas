@@ -1,5 +1,6 @@
 import { describe, expect, it, vi, afterEach } from "vitest";
 import { useBoard } from "./board";
+import { createVaultDraftLock, saveVaultDraftsBeforeUnmount, vaultDraftSavers } from "../board/vaultDraftRegistry";
 
 /** Two-socket reconnect regression: a resize queued while the socket is
  * down must survive the client replacement and flush into the PTYs the
@@ -47,6 +48,14 @@ class MockWS {
   control(msg: object) {
     this.onmessage?.({ data: JSON.stringify(msg) });
   }
+  readResult(path: string, text: string | null) {
+    const request = [...this.sent].reverse().map((raw) => JSON.parse(String(raw))).find((msg) => msg.cmd === "vault_read" && msg.path === path);
+    if (!request?.request_id) throw new Error(`No correlated read sent for ${path}`);
+    this.control({ type: "vault_read_result", dir: request.dir, path, request_id: request.request_id, text, error: text === null ? "could not read note" : null });
+  }
+  commands() {
+    return this.sent.map((raw) => JSON.parse(String(raw)));
+  }
 }
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
@@ -72,6 +81,298 @@ const snapshotMsg = (agents: Array<Record<string, unknown>>) => ({
   boards: [],
   layout: {},
   approvals: {},
+});
+
+describe("cross-canvas snapshot draft protection", () => {
+  it.each([true, false])("waits for the outgoing draft save before applying a different canvas (saved: %s)", async (saved) => {
+    vi.stubGlobal("WebSocket", MockWS);
+    const original = useBoard.getState();
+    const originalUrl = location.href;
+    history.replaceState(null, "", "?board=incoming");
+    const panelNodes = { main: { "panel-vault": { panel: "vault" as const, x: 0, y: 0, w: 400, h: 300 } } };
+    const vaultFile = { path: "current.md", text: "base" };
+    const locked = vi.fn();
+    const lock = createVaultDraftLock(locked);
+    const editor = Symbol();
+    const save = vi.fn(() => useBoard.getState().vaultWrite(vaultFile.path, "unsaved", vaultFile.text, false, "/vault"));
+    useBoard.setState({ canvasId: "canvas-a", activeBoard: "main", panelNodes, vaultDir: "/vault", vaultFile });
+    vaultDraftSavers.set(editor, { panelId: "panel-vault", vaultDir: "/vault", path: vaultFile.path, save, acquire: lock.acquire, draft: () => "unsaved", reload: vi.fn(), discard: vi.fn() });
+    let socketB: MockWS | undefined;
+    try {
+      useBoard.getState().connect("test-token");
+      const socketA = MockWS.instances.at(-1)!;
+      socketA.open();
+      socketA.control({ ...snapshotMsg([]), canvas_id: "canvas-a" });
+      await flush();
+      expect(save).not.toHaveBeenCalled();
+      socketA.close();
+
+      useBoard.getState().connect("test-token");
+      socketB = MockWS.instances.at(-1)!;
+      socketB.open();
+      socketB.control({
+        ...snapshotMsg([]), canvas_id: "canvas-b", boards: [{ board_id: "incoming", name: "Incoming" }],
+        features: ["vault_write_ack", "vault_write_conflict_check"],
+      });
+      socketB.control({ type: "board_created", board_id: "later", name: "After snapshot" });
+      expect(useBoard.getState().canvasId).toBe("canvas-a");
+      expect(useBoard.getState().activeBoard).toBe("main");
+      expect(useBoard.getState().panelNodes).toBe(panelNodes);
+      expect(save).toHaveBeenCalledOnce();
+      expect(locked).toHaveBeenLastCalledWith(true);
+      expect(useBoard.getState().boards.later).toBeUndefined();
+      const write = socketB.commands().find((msg) => msg.cmd === "vault_write");
+      expect(write).toMatchObject({ dir: "/vault", path: vaultFile.path, base_text: "base", text: "unsaved", request_id: expect.any(String) });
+      socketB.control({ type: "vault_write_result", request_id: write.request_id, success: saved });
+      await flush();
+      expect(useBoard.getState().canvasId).toBe(saved ? "canvas-b" : "canvas-a");
+      expect(useBoard.getState().activeBoard).toBe(saved ? "incoming" : "main");
+      expect(useBoard.getState().panelNodes).toEqual(saved ? {} : panelNodes);
+      expect(useBoard.getState().vaultFile).toEqual(vaultFile);
+      expect(locked.mock.calls).toEqual([[true], [false]]);
+      expect(useBoard.getState().boards.later).toBe(saved ? "After snapshot" : undefined);
+    } finally {
+      if (socketB?.readyState === MockWS.OPEN) socketB.close();
+      vaultDraftSavers.delete(editor);
+      useBoard.setState(original, true);
+      history.replaceState(null, "", originalUrl);
+      MockWS.instances = [];
+      vi.unstubAllGlobals();
+      localStorage.clear();
+    }
+  });
+
+  it("does not continue a note open when its originating socket closes with a save pending", async () => {
+    vi.stubGlobal("WebSocket", MockWS);
+    const original = useBoard.getState();
+    const vaultFile = { path: "current.md", text: "base" };
+    const locked = vi.fn();
+    const lock = createVaultDraftLock(locked);
+    const editor = Symbol();
+    useBoard.setState({ canvasId: "canvas-a", vaultDir: "/vault", vaultFile, panelNodes: {} });
+    vaultDraftSavers.set(editor, {
+      panelId: "panel-vault", vaultDir: "/vault", path: vaultFile.path, acquire: lock.acquire,
+      save: () => useBoard.getState().vaultWrite(vaultFile.path, "draft", vaultFile.text, false, "/vault"),
+      draft: () => "draft", reload: vi.fn(), discard: vi.fn(),
+    });
+    let socket: MockWS | undefined;
+    try {
+      useBoard.getState().connect("test-token");
+      const socketA = MockWS.instances.at(-1)!;
+      socket = socketA;
+      socketA.open();
+      socketA.control({ ...snapshotMsg([]), canvas_id: "canvas-a", features: ["vault_write_ack", "vault_write_conflict_check"] });
+      const open = useBoard.getState().vaultOpenNote("old-snapshot.md");
+      const write = socketA.commands().find((msg) => msg.cmd === "vault_write");
+      expect(locked).toHaveBeenLastCalledWith(true);
+      socketA.close();
+      useBoard.getState().connect("test-token");
+      socket = MockWS.instances.at(-1)!;
+      socket.open();
+      socket.control({ ...snapshotMsg([]), canvas_id: "canvas-b" });
+      socketA.control({ type: "vault_write_result", request_id: write.request_id, success: true });
+      expect(await open).toBe(false);
+      expect(socket.commands().some((msg) => msg.cmd === "vault_read")).toBe(false);
+      expect(useBoard.getState()).toMatchObject({ canvasId: "canvas-b", vaultFile });
+      expect(locked.mock.calls).toEqual([[true], [false]]);
+    } finally {
+      if (socket?.readyState === MockWS.OPEN) socket.close();
+      vaultDraftSavers.delete(editor);
+      useBoard.setState(original, true);
+      MockWS.instances = [];
+      vi.unstubAllGlobals();
+      localStorage.clear();
+    }
+  });
+});
+
+describe("vault listing", () => {
+  it("keeps a current foreground read and ignores a superseded read across a same-root Retry", async () => {
+    vi.stubGlobal("WebSocket", MockWS);
+    MockWS.instances.at(-1)?.close();
+    const original = useBoard.getState();
+    const dir = "/vault";
+    const vaultFile = { path: "original.md", text: "original text" };
+    useBoard.setState({ vaultDir: dir, vaultFile, vaultReadFailure: null, vaultFileRequestPath: null });
+    useBoard.getState().connect("test-token");
+    const socket = MockWS.instances.at(-1)!;
+    socket.open();
+    await flush();
+    const editor = Symbol();
+    const locked = vi.fn();
+    const lock = createVaultDraftLock(locked);
+    const reload = vi.fn();
+    vaultDraftSavers.set(editor, {
+      panelId: "panel-vault", vaultDir: dir, path: vaultFile.path, acquire: lock.acquire,
+      save: async () => true, draft: () => "draft", discard: vi.fn(), reload,
+    });
+    try {
+      const board = useBoard.getState();
+      const listResult = (entries: string[] | null, error: string | null) => {
+        const request = socket.commands().filter((msg) => msg.cmd === "vault_list").at(-1);
+        socket.control({ type: "vault_list_result", dir, request_id: request.request_id, entries, error });
+      };
+      listResult(null, "listing temporarily unavailable");
+      const oldRead = board.vaultRead("old.md");
+      const open = board.vaultOpenNote("current.md");
+      await flush();
+      expect(await oldRead).toBe(false);
+      board.vaultList(dir);
+      listResult(["current.md"], null);
+      socket.readResult("old.md", "stale text");
+      expect(useBoard.getState()).toMatchObject({
+        vaultFile, vaultFileRequestPath: "current.md", vaultReadFailure: null,
+      });
+      expect(locked.mock.calls).toEqual([[true]]);
+      expect(reload).not.toHaveBeenCalled();
+
+      socket.readResult("current.md", null);
+      expect(await open).toBe(false);
+      socket.readResult("old.md", "stale after failure");
+      expect(useBoard.getState()).toMatchObject({
+        vaultFile, vaultFileRequestPath: null, vaultReadFailure: { dir, path: "current.md" },
+        vaultEntries: ["current.md"],
+      });
+      expect(locked.mock.calls).toEqual([[true], [false]]);
+      expect(reload).not.toHaveBeenCalled();
+      const retry = board.vaultOpenNote("current.md");
+      await flush();
+      board.vaultList(dir);
+      listResult(["current.md"], null);
+      socket.readResult("current.md", "current text");
+      expect(await retry).toBe(true);
+      expect(useBoard.getState()).toMatchObject({
+        vaultFile: { path: "current.md", text: "current text" }, vaultReadFailure: null,
+      });
+      expect(locked.mock.calls).toEqual([[true], [false], [true], [false]]);
+    } finally {
+      socket.close();
+      vaultDraftSavers.delete(editor);
+      lock.dispose();
+      MockWS.instances = [];
+      useBoard.setState(original, true);
+      vi.unstubAllGlobals();
+      localStorage.clear();
+    }
+  });
+
+  it.each(["correlated error", "legacy error", "no response"] as const)("scopes listing failures and retries to the requested root (%s)", async (outcome) => {
+    vi.stubGlobal("WebSocket", MockWS);
+    MockWS.instances.at(-1)?.close();
+    const original = useBoard.getState();
+    useBoard.setState({ vaultDir: "/vault-a", vaultEntries: [] });
+    useBoard.getState().connect("test-token");
+    const socket = MockWS.instances.at(-1)!;
+    socket.open();
+    socket.control({ ...snapshotMsg([]), features: outcome === "legacy error" ? [] : ["vault_list_result"] });
+    await flush();
+    vi.useFakeTimers();
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const lastRequest = () => socket.commands().filter((msg) => msg.cmd === "vault_list").at(-1);
+      const complete = (request: { dir: string; request_id: string }, entries: string[] | null, error: string | null = null) => {
+        socket.control({ type: "vault_list_result", dir: request.dir, request_id: request.request_id, entries, error });
+      };
+      const requestA = lastRequest();
+      if (outcome === "legacy error") socket.control({ type: "vault_listing", dir: "/vault-a", entries: ["shared.md"] });
+      else complete(requestA, ["shared.md"]);
+      expect(useBoard.getState().vaultEntries).toEqual(["shared.md"]);
+      useBoard.getState().vaultList("/vault-b");
+      const requestB = lastRequest();
+      expect(requestB).toMatchObject({ dir: "/vault-b", request_id: expect.any(String) });
+      expect(useBoard.getState().vaultListing).toEqual({ dir: "/vault-b", status: "loading" });
+      socket.control({ type: "vault_listing", dir: "/vault-a", entries: ["old.md"] });
+      complete(requestA, ["old.md"]);
+      expect(useBoard.getState().vaultEntries).toEqual(["shared.md"]);
+      const denied = "access denied: vault root not found: /vault-b";
+      if (outcome === "correlated error") complete(requestB, null, denied);
+      else {
+        if (outcome === "legacy error") socket.control({ type: "error", agent_id: null, message: denied });
+        vi.advanceTimersByTime(10_000);
+      }
+      expect(useBoard.getState().vaultListing).toEqual({
+        dir: "/vault-b", status: "unavailable",
+        error: outcome === "correlated error" ? denied : "Timed out waiting for the vault listing.",
+      });
+      useBoard.getState().vaultList("/vault-b");
+      complete(requestB, ["late.md"]);
+      expect(useBoard.getState().vaultEntries).toEqual(["shared.md"]);
+      complete(lastRequest(), ["fresh.md"]);
+      expect(useBoard.getState().vaultEntries).toEqual(["fresh.md"]);
+      useBoard.getState().vaultList("/vault-b");
+      expect(useBoard.getState().vaultEntries).toEqual(["fresh.md"]);
+      complete(lastRequest(), []);
+      expect(useBoard.getState()).toMatchObject({
+        vaultEntries: [], vaultListing: { dir: "/vault-b", status: "ready" },
+      });
+    } finally {
+      socket.close();
+      MockWS.instances = [];
+      vi.useRealTimers();
+      consoleError.mockRestore();
+      useBoard.setState(original, true);
+      vi.unstubAllGlobals();
+      localStorage.clear();
+    }
+  });
+});
+
+describe("pinned Vault binding", () => {
+  it.each(["missing", "success", "vault switch", "pin removal"] as const)("only commits a validated binding to a still-current pin (%s)", async (outcome) => {
+    vi.stubGlobal("WebSocket", MockWS);
+    MockWS.instances.at(-1)?.close();
+    const original = useBoard.getState();
+    const bindings = { main: { pin: "/vault-a" } };
+    const contents = { "note.md": "cached text" };
+    const vaultFile = { path: "open.md", text: "foreground text" };
+    useBoard.setState({
+      canvasId: "canvas-pin", activeBoard: "main", vaultDir: "/vault-b",
+      mdNodes: { main: { pin: "note.md" } }, mdNodeVaults: bindings, mdContents: contents, vaultFile,
+    });
+    localStorage.setItem("cv-mdnode-vaults:canvas-pin", JSON.stringify(bindings));
+    useBoard.getState().connect("test-token");
+    const socket = MockWS.instances.at(-1)!;
+    socket.open();
+    socket.control({ ...snapshotMsg([]), canvas_id: "canvas-pin" });
+    await flush();
+    try {
+      const board = useBoard.getState();
+      const binding = board.mdNodeBindVault("pin");
+      const request = socket.commands().find((msg) => msg.cmd === "vault_read" && msg.path === "note.md");
+      expect(request).toMatchObject({ dir: "/vault-b", request_id: expect.any(String) });
+      expect(useBoard.getState()).toMatchObject({ mdNodeVaults: bindings, mdContents: contents, vaultFile });
+      expect(JSON.parse(localStorage.getItem("cv-mdnode-vaults:canvas-pin")!)).toEqual(bindings);
+      socket.control({ type: "vault_read_result", dir: "/vault-a", path: "note.md", request_id: request.request_id, text: "wrong root", error: null });
+      expect(useBoard.getState().mdNodeVaults).toEqual(bindings);
+      if (outcome === "vault switch") {
+        for (const dir of ["/vault-c", "/vault-b"]) {
+          const listing = board.vaultList(dir);
+          const { request_id } = socket.commands().filter((msg) => msg.cmd === "vault_list").at(-1);
+          socket.control({ type: "vault_list_result", dir, request_id, entries: ["note.md"], error: null });
+          expect(await listing).toBe(true);
+        }
+      } else if (outcome === "pin removal") {
+        board.mdNodeRemove("pin");
+      }
+      socket.readResult("note.md", outcome === "missing" ? null : "verified text");
+      expect(await binding).toBe(outcome === "success");
+      const expectedBindings = outcome === "success" ? { main: { pin: "/vault-b" } } :
+        outcome === "pin removal" ? { main: {} } : bindings;
+      expect(useBoard.getState().mdNodeVaults).toEqual(expectedBindings);
+      expect(JSON.parse(localStorage.getItem("cv-mdnode-vaults:canvas-pin")!)).toEqual(expectedBindings);
+      expect(useBoard.getState().mdContents).toEqual(outcome === "success" ? { "note.md": "verified text" } :
+        outcome === "vault switch" ? {} : contents);
+      expect(useBoard.getState().vaultFile).toEqual(outcome === "vault switch" ? null : vaultFile);
+      expect(useBoard.getState().vaultReadFailure).toBeNull();
+      if (outcome === "missing") expect(useBoard.getState().notice).toContain("Could not bind note.md to /vault-b: could not read note");
+    } finally {
+      socket.close();
+      MockWS.instances = [];
+      useBoard.setState(original, true);
+      vi.unstubAllGlobals();
+      localStorage.clear();
+    }
+  });
 });
 
 describe("offline PTY resize survives client replacement", () => {
@@ -221,12 +522,15 @@ describe("offline PTY resize survives client replacement", () => {
     socket.open();
     await flush();
 
-    useBoard.getState().vaultRead("notes/next.md");
+    const open = useBoard.getState().vaultRead("notes/next.md");
     socket.control({ type: "vault_file", path: "notes/background.md", text: "background" });
     expect(useBoard.getState().vaultFile).toEqual({ path: "notes/current.md", text: "current" });
     expect(useBoard.getState().mdContents["notes/background.md"]).toBe("background");
 
     socket.control({ type: "vault_file", path: "notes/next.md", text: "next" });
+    expect(useBoard.getState().vaultFile?.path).toBe("notes/current.md");
+    socket.readResult("notes/next.md", "next");
+    expect(await open).toBe(true);
     expect(useBoard.getState().vaultFile).toEqual({ path: "notes/next.md", text: "next" });
 
     socket.control({ ...snapshotMsg([]), features: ["vault_mutation_ack"] });
@@ -240,8 +544,11 @@ describe("offline PTY resize survives client replacement", () => {
       type: "vault_mutation_result", request_id: renameRequest.request_id, operation: "rename",
       success: true, path: "notes/next.md", new_path: "notes/renamed.md",
     });
-    await renamed;
+    await flush();
     socket.control({ type: "vault_file", path: "notes/renamed.md", text: "next" });
+    expect(useBoard.getState().vaultFile?.path).toBe("notes/next.md");
+    socket.readResult("notes/renamed.md", "next");
+    await renamed;
     expect(useBoard.getState().vaultFile).toEqual({ path: "notes/renamed.md", text: "next" });
 
     useBoard.setState({ vaultDir: "/vault-b", vaultEntries: ["current.md"], vaultHits: [], vaultGraph: { nodes: [], edges: [] } });
@@ -262,6 +569,139 @@ describe("offline PTY resize survives client replacement", () => {
 
     socket.control({ type: "vault_file", dir: "/vault-b", path: "same.md", text: "current B" });
     expect(useBoard.getState().vaultFile).toEqual({ path: "same.md", text: "current B" });
+  });
+
+  it.each(["failed open", "failed direct read", "save veto", "background poll"] as const)(
+    "scopes the rename follow-up to the latest navigation intent (%s)",
+    async (intervening) => {
+      vi.stubGlobal("WebSocket", MockWS);
+      MockWS.instances.at(-1)?.close();
+      const original = useBoard.getState();
+      const vaultFile = { path: "a.md", text: "base" };
+      const target = "renamed-a.md";
+      const editorId = Symbol();
+      useBoard.setState({ canvasId: "rename-canvas", activeBoard: "main", vaultDir: "/vault", vaultFile, vaultFileRequestPath: null, vaultReadFailure: null });
+      const board = useBoard.getState();
+      board.connect("test-token");
+      const socket = MockWS.instances.at(-1)!;
+      socket.open();
+      socket.control({ ...snapshotMsg([]), canvas_id: "rename-canvas", features: ["vault_mutation_ack"] });
+      try {
+        const renamed = board.vaultRename(vaultFile.path, target);
+        const request = socket.commands().find((msg) => msg.cmd === "vault_rename");
+        expect(request?.request_id).toEqual(expect.any(String));
+
+        if (intervening === "background poll") {
+          const poll = board.vaultRead(vaultFile.path, false);
+          socket.readResult(vaultFile.path, vaultFile.text);
+          expect(await poll).toBe(true);
+        } else if (intervening === "save veto") {
+          const save = vi.fn(async () => false);
+          vaultDraftSavers.set(editorId, {
+            panelId: "panel-vault", vaultDir: "/vault", path: vaultFile.path, save,
+            acquire: () => () => {}, draft: () => "unsaved", discard: vi.fn(), reload: vi.fn(),
+          });
+          expect(await board.vaultOpenNote("b.md")).toBe(false);
+          expect(save).toHaveBeenCalledOnce();
+        } else {
+          const open = intervening === "failed open" ? board.vaultOpenNote("b.md") : board.vaultRead("b.md");
+          await flush();
+          socket.readResult("b.md", null);
+          expect(await open).toBe(false);
+          expect(useBoard.getState().vaultReadFailure?.path).toBe("b.md");
+        }
+        expect(useBoard.getState()).toMatchObject({ vaultFile, vaultFileRequestPath: null });
+
+        socket.control({
+          type: "vault_mutation_result", request_id: request.request_id, operation: "rename",
+          success: true, path: vaultFile.path, new_path: target,
+        });
+        await flush();
+        const targetRead = socket.commands().find((msg) => msg.cmd === "vault_read" && msg.path === target);
+        if (intervening === "background poll") {
+          expect(targetRead).toBeDefined();
+          socket.readResult(target, vaultFile.text);
+          expect(await renamed).toBe(true);
+          expect(useBoard.getState().vaultFile?.path).toBe(target);
+        } else {
+          expect(targetRead).toBeUndefined();
+          expect(await renamed).toBe(true);
+          expect(useBoard.getState()).toMatchObject({ vaultFile, vaultFileRequestPath: null });
+          if (intervening !== "save veto") expect(useBoard.getState().vaultReadFailure?.path).toBe("b.md");
+        }
+      } finally {
+        socket.close();
+        vaultDraftSavers.delete(editorId);
+        useBoard.setState(original, true);
+      }
+    },
+  );
+
+  it("keeps only the owning lock across failed Retry, polling, and Copy & Reload", async () => {
+    vi.stubGlobal("WebSocket", MockWS);
+    MockWS.instances[MockWS.instances.length - 1]?.close();
+    const path = "draft.md";
+    useBoard.setState({ connected: false, vaultDir: "/vault", vaultFile: { path, text: "base" }, vaultReadFailure: null });
+    const board = useBoard.getState();
+    board.connect("test-token");
+    const socket = MockWS.instances[MockWS.instances.length - 1];
+    socket.open();
+    await flush();
+
+    const locked = vi.fn();
+    const lock = createVaultDraftLock(locked);
+    const editorId = Symbol();
+    const reload = vi.fn();
+    const save = vi.fn(async () => true);
+    vaultDraftSavers.set(editorId, { panelId: "panel-vault", vaultDir: "/vault", path, acquire: lock.acquire, save, reload, draft: () => "unsaved", discard: () => {} });
+    try {
+      for (const text of [null, null, "base"]) {
+        const retry = board.vaultOpenNote(path);
+        await flush();
+        expect(locked).toHaveBeenLastCalledWith(true);
+        socket.readResult(path, text);
+        expect(await retry).toBe(text !== null);
+        expect(locked).toHaveBeenLastCalledWith(false);
+      }
+      expect(reload).not.toHaveBeenCalled();
+
+      let copied!: () => void;
+      const copy = vi.fn(() => new Promise<void>((resolve) => { copied = resolve; }));
+      const recovery = board.vaultReloadNote(path, copy);
+      expect(copy).toHaveBeenCalledWith(["unsaved"]);
+      const poll = board.vaultRead(path, false);
+      socket.readResult(path, "poll");
+      expect(await poll).toBe(true);
+      expect(locked).toHaveBeenLastCalledWith(true);
+      expect(reload).not.toHaveBeenCalled();
+
+      save.mockResolvedValueOnce(false);
+      expect(await saveVaultDraftsBeforeUnmount("panel-vault")).toBeNull();
+      expect(locked).toHaveBeenLastCalledWith(true);
+      copied();
+      await flush();
+      socket.control({ type: "vault_file", dir: "/vault", path, text: "unrelated" });
+      expect(reload).not.toHaveBeenCalled();
+      socket.readResult(path, "fresh");
+      expect(await recovery).toBe(true);
+      expect(reload.mock.calls).toEqual([["fresh"]]);
+      expect(locked.mock.calls).toEqual([[true], [false], [true], [false], [true], [false], [true], [false]]);
+
+      const rejectedClipboard = board.vaultReloadNote(path, async () => { throw new Error("denied"); });
+      await expect(rejectedClipboard).rejects.toThrow("denied");
+      expect(locked).toHaveBeenLastCalledWith(false);
+      expect(reload).toHaveBeenCalledTimes(1);
+
+      const failedReload = board.vaultReloadNote(path, async () => {});
+      await flush();
+      socket.readResult(path, null);
+      expect(await failedReload).toBe(false);
+      expect(reload).toHaveBeenCalledTimes(1);
+      expect(locked).toHaveBeenLastCalledWith(false);
+    } finally {
+      vaultDraftSavers.delete(editorId);
+      lock.dispose();
+    }
   });
 
   it("announces a delegated worker after the daemon's spawned-then-delegation event order", async () => {

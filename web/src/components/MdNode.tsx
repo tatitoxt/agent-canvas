@@ -1,12 +1,13 @@
-import { lazy, memo, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { NodeResizer, type NodeProps, type Node } from "@xyflow/react";
 import type { MdNodeData } from "../board/types";
 import { resolveNotePath } from "./notePath";
 import { headingLineFor } from "./noteHeadings";
-import { useBoard } from "../store/board";
+import { useBoard, vaultPinMutationKey } from "../store/board";
 import { countRender } from "../lib/renderProbe";
 import { Icon } from "./icons";
 import { normalizeVaultRoot } from "../board/vaultIdentity";
+import { pinnedVaultDrafts } from "../board/vaultDraftRegistry";
 
 /** The Obsidian-style reading view is the heavy half of the old VaultPanel —
  * it lazy-loads so vault rendering stays out of the base canvas bundle.
@@ -24,31 +25,89 @@ const noteLoading = (
 const POLL_MS = 4000;
 const IMAGE_RE = /\.(png|jpe?g|gif|webp|svg|ico)$/i;
 
-export const MdNode = memo(function MdNode({ id, data, selected }: NodeProps<Node<MdNodeData>>) {
+type MdNodeProps = NodeProps<Node<MdNodeData>>;
+
+export const MdNode = memo(function MdNode(props: MdNodeProps) {
+  const boardId = useBoard((s) => s.activeBoard);
+  const canvasId = useBoard((s) => s.canvasId);
+  const { id, data } = props;
+  return <PinnedNote key={JSON.stringify([canvasId, boardId, id, data.vaultDir, data.path])}
+    {...props} boardId={boardId} canvasId={canvasId} />;
+});
+
+function matchesVault(pinnedDir: string | undefined, activeDir: string): boolean {
+  return Boolean(pinnedDir && activeDir && normalizeVaultRoot(pinnedDir) === normalizeVaultRoot(activeDir));
+}
+
+function PinnedNote({ id, data, selected, boardId, canvasId }: MdNodeProps & { boardId: string; canvasId: string | null }) {
   countRender("MdNode", id);
   const activeVaultDir = useBoard((s) => s.vaultDir);
-  const vaultMatches = Boolean(activeVaultDir && data.vaultDir) && normalizeVaultRoot(data.vaultDir ?? "") === normalizeVaultRoot(activeVaultDir);
+  const vaultMatches = matchesVault(data.vaultDir, activeVaultDir);
   const vaultIdentityKnown = Boolean(data.vaultDir);
-  const text = useBoard((s) => vaultMatches ? s.mdContents[data.path] : undefined);
+  const mutating = useBoard((s) => !!data.vaultDir && s.vaultPinMutations.has(vaultPinMutationKey(data.vaultDir, data.path)));
+  const text = useBoard((s) => matchesVault(data.vaultDir, s.vaultDir) ? s.mdContents[data.path] : undefined);
   const entries = useBoard((s) => s.vaultEntries);
   const mdNodeRemove = useBoard((s) => s.mdNodeRemove);
   const mdNodeBindVault = useBoard((s) => s.mdNodeBindVault);
   const resizeMdNode = useBoard((s) => s.resizeMdNode);
-  const boardId = useBoard((s) => s.activeBoard);
-  const vaultWrite = useBoard((s) => s.vaultWrite);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(text ?? "");
-  const draftRef = useRef(draft);
   const [conflict, setConflict] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveFailed, setSaveFailed] = useState(false);
+  const [binding, setBinding] = useState(false);
+  const savingRef = useRef(false);
   const dirty = useRef(false);
+  const draftRef = useRef(draft);
   const editBase = useRef(text ?? "");
-  const savingText = useRef<string | null>(null);
-  const basename = data.path.split("/").pop() ?? data.path;
+  const editVaultDir = useRef<string | undefined>(undefined);
   const heading = useBoard((s) => s.mdHeadings[s.activeBoard]?.[id]);
   const rootRef = useRef<HTMLDivElement>(null);
   const scrolledFor = useRef<number | null>(null);
+  const basename = data.path.split("/").pop() ?? data.path;
+
+  const startEditing = () => {
+    editVaultDir.current = data.vaultDir;
+    editBase.current = text ?? "";
+    setDraft(editBase.current);
+    dirty.current = false;
+    setConflict(false);
+    setSaveFailed(false);
+    setEditing(true);
+  };
+
+  const saveDraft = useCallback(async (isCurrent: () => boolean = () => true) => {
+    const state = useBoard.getState();
+    const { path } = data;
+    const vaultDir = editVaultDir.current;
+    if (!dirty.current) return true;
+    if (conflict || savingRef.current) return false;
+    if (!vaultDir || !matchesVault(vaultDir, state.vaultDir) || state.canvasId !== canvasId || state.activeBoard !== boardId ||
+      state.mdNodes[boardId]?.[id] !== path || state.mdNodeVaults[boardId]?.[id] !== vaultDir) {
+      state.notify("The pinned note's vault is not active. Switch back to save your draft.");
+      return false;
+    }
+    savingRef.current = true;
+    setSaving(true);
+    setSaveFailed(false);
+    const snapshot = draftRef.current;
+    try {
+      if (!await state.vaultWrite(path, snapshot, editBase.current, false, vaultDir)) {
+        setSaveFailed(true);
+        return false;
+      }
+      if (!isCurrent()) return false;
+      editBase.current = snapshot;
+      if (draftRef.current !== snapshot) return false;
+      dirty.current = false;
+      setConflict(false);
+      setEditing(false);
+      return true;
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
+    }
+  }, [boardId, canvasId, conflict, data.path, id]);
 
   // Pinned-at-heading: scroll the reading view to the heading the user was
   // reading when they pinned the note. Runs once per mount — the 4s poll
@@ -70,48 +129,41 @@ export const MdNode = memo(function MdNode({ id, data, selected }: NodeProps<Nod
     return () => clearInterval(t);
   }, [heading, text == null, editing]);
 
-  const saveDraft = async () => {
-    if (saving || conflict || !dirty.current) return;
-    const textToSave = draftRef.current;
-    savingText.current = textToSave;
-    setSaving(true);
-    const saved = await vaultWrite(data.path, textToSave, editBase.current);
-    setSaving(false);
-    savingText.current = null;
-    setSaveFailed(!saved);
-    if (saved) {
-      editBase.current = textToSave;
-      setConflict(false);
-      if (draftRef.current === textToSave) {
-        dirty.current = false;
-        setEditing(false);
-      } else {
-        // The snapshot was saved, but newer keystrokes remain in the editor.
-        dirty.current = true;
-      }
+  useEffect(() => {
+    const registration = Symbol();
+    pinnedVaultDrafts.set(registration, { id, canvasId, boardId, isDirty: () => dirty.current, save: saveDraft });
+    return () => { pinnedVaultDrafts.delete(registration); };
+  }, [id, canvasId, boardId, saveDraft]);
+
+  const rebind = async () => {
+    if (dirty.current || savingRef.current || binding) return;
+    const state = useBoard.getState();
+    if (state.canvasId !== canvasId || state.activeBoard !== boardId ||
+      state.mdNodes[boardId]?.[id] !== data.path || state.mdNodeVaults[boardId]?.[id] !== data.vaultDir) return;
+    setBinding(true);
+    try {
+      await mdNodeBindVault(id);
+    } finally {
+      setBinding(false);
     }
   };
 
   useEffect(() => {
     if (!dirty.current) {
-      draftRef.current = text ?? "";
-      setDraft(text ?? "");
+      const next = text ?? "";
+      editBase.current = next;
+      setDraft(next);
+    } else if (text !== undefined) {
+      setConflict(text !== editBase.current && text !== draft);
     }
-    else if (text !== undefined && text !== editBase.current) {
-      if (text === savingText.current) {
-        // Ignore the VaultFile echo for our own in-flight write. The correlated
-        // write result below still decides whether the editor can close.
-        editBase.current = text;
-        setConflict(false);
-      } else {
-        setConflict(true);
-      }
-    }
-  }, [text]);
+  }, [text, draft]);
 
   useEffect(() => {
     if (!vaultMatches) return;
-    const tick = () => useBoard.getState().vaultPeek(data.path);
+    const tick = () => {
+      const state = useBoard.getState();
+      if (state.vaultDir === activeVaultDir) state.vaultPeek(data.path);
+    };
     tick();
     const t = setInterval(tick, POLL_MS);
     return () => clearInterval(t);
@@ -138,31 +190,43 @@ export const MdNode = memo(function MdNode({ id, data, selected }: NodeProps<Nod
         <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{basename}</span>
         {editing && vaultMatches ? (
           <>
-            <span role="status" style={{ fontSize: "var(--cv-text-xxs)", color: conflict || saveFailed ? "var(--cv-blocked)" : dirty.current ? "var(--cv-waiting)" : "var(--cv-ink-faint)" }}>
-              {conflict ? "CHANGED IN OBSIDIAN" : saveFailed ? "SAVE FAILED" : saving ? "SAVING" : dirty.current ? "UNSAVED" : "EDITING"}
+            <span role="status" style={{ fontSize: "var(--cv-text-xxs)", color: conflict ? "var(--cv-blocked)" : dirty.current ? "var(--cv-waiting)" : "var(--cv-ink-faint)" }}>
+              {conflict ? "CHANGED IN OBSIDIAN" : dirty.current ? "UNSAVED" : "EDITING"}
             </span>
-            {conflict && <button className="nodrag" onClick={() => { draftRef.current = text ?? ""; setDraft(text ?? ""); editBase.current = text ?? ""; dirty.current = false; setConflict(false); setSaveFailed(false); }} style={toolButton}>Reload</button>}
-            <button className="nodrag" disabled={!vaultMatches || !dirty.current || conflict || saving} onClick={() => { if (vaultMatches) void saveDraft(); }} style={toolButton}>{saving ? "Saving…" : "Save"}</button>
-            <button className="nodrag" onClick={() => { draftRef.current = text ?? ""; setDraft(text ?? ""); editBase.current = text ?? ""; dirty.current = false; setConflict(false); setEditing(false); }} style={toolButton}>Cancel</button>
+            {conflict && <button className="nodrag" disabled={saving || mutating} onClick={() => { setDraft(text ?? ""); editBase.current = text ?? ""; dirty.current = false; setConflict(false); setSaveFailed(false); }} style={toolButton}>Reload</button>}
+            <button className="nodrag" disabled={!dirty.current || conflict || saving || mutating} onClick={() => void saveDraft()} style={toolButton}>{saving ? "Saving…" : "Save"}</button>
+            <button className="nodrag" disabled={saving || mutating} onClick={() => { setDraft(text ?? ""); editBase.current = text ?? ""; dirty.current = false; setConflict(false); setEditing(false); }} style={toolButton}>Cancel</button>
           </>
         ) : (
           <>
             <span style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-waiting)" }}>{vaultMatches ? "LIVE VAULT" : vaultIdentityKnown ? "OTHER VAULT" : "VAULT UNRESOLVED"}</span>
-            {vaultMatches && <button className="nodrag" aria-label={`Edit ${basename}`} title="Edit this vault note" onClick={() => { draftRef.current = text ?? ""; setDraft(text ?? ""); editBase.current = text ?? ""; dirty.current = false; setConflict(false); setSaveFailed(false); setEditing(true); }} style={toolButton}>Edit</button>}
+            {vaultMatches && <button className="nodrag" disabled={text === undefined || mutating} aria-label={`Edit ${basename}`} title="Edit this vault note" onClick={startEditing} style={toolButton}>Edit</button>}
           </>
         )}
         <button className="nodrag cv-card-btn cv-card-close" aria-label={`Remove ${basename} from board`} title="Remove from board" onClick={() => mdNodeRemove(id)}
           style={{ opacity: selected ? 1 : 0, pointerEvents: selected ? "auto" : "none" }}><Icon name="ph-x" size={12} /></button>
       </div>
-      {!vaultMatches ? <div style={{ padding: 12, color: "var(--cv-ink-faint)", fontSize: "var(--cv-text-xxs)", display: "flex", flexDirection: "column", gap: 8 }}><span>{vaultIdentityKnown ? "This note is pinned from another vault." : "This older pin has no saved vault identity."} Switch to its original vault or intentionally rebind it; same-path notes can differ.</span><button className="nodrag" disabled={!activeVaultDir} onClick={() => mdNodeBindVault(id)} style={toolButton}>{vaultIdentityKnown ? "Rebind to current vault" : "Bind to current vault"}</button></div> : text == null ? <div style={{ padding: 12, color: "var(--cv-ink-faint)", fontSize: "var(--cv-text-xxs)" }}>Loading note…</div> : editing ? (
+      {editing && vaultMatches && saveFailed && (
+        <div role="alert" style={{ padding: "4px 10px", color: "var(--cv-blocked)", fontSize: "var(--cv-text-xxs)" }}>
+          Save not confirmed. Your draft is still here; retry Save when the vault is available.
+        </div>
+      )}
+      {!vaultMatches ? <div style={{ padding: 12, color: "var(--cv-ink-faint)", fontSize: "var(--cv-text-xxs)", display: "flex", flexDirection: "column", gap: 8 }}>
+        <span>{vaultIdentityKnown ? "This note is pinned from another vault." : "This older pin has no saved vault identity."}{" "}
+          {dirty.current || saving ? "Switch back to the original vault and save or cancel your draft before rebinding." : "Switch to its original vault or intentionally rebind it; same-path notes can differ."}</span>
+        <button className="nodrag" disabled={!activeVaultDir || dirty.current || saving || binding} onClick={rebind} style={toolButton}>{binding ? "Checking note…" : vaultIdentityKnown ? "Rebind to current vault" : "Bind to current vault"}</button>
+      </div> : text == null ? <div style={{ padding: 12, color: "var(--cv-ink-faint)", fontSize: "var(--cv-text-xxs)" }}>Loading note…</div> : editing ? (
         <textarea
           aria-label={`Edit ${basename}`}
           className="nodrag nowheel"
           value={draft}
-          readOnly={saving}
+          readOnly={saving || mutating}
           spellCheck={false}
-          onChange={(event) => { draftRef.current = event.target.value; setDraft(event.target.value); dirty.current = true; setSaveFailed(false); }}
-          onKeyDown={(event) => { if ((event.metaKey || event.ctrlKey) && event.key === "s") { event.preventDefault(); void saveDraft(); } if (event.key === "Escape") { draftRef.current = text ?? ""; setDraft(text); editBase.current = text ?? ""; dirty.current = false; setEditing(false); setConflict(false); setSaveFailed(false); } }}
+          onChange={(event) => { draftRef.current = event.target.value; setDraft(draftRef.current); dirty.current = true; }}
+          onKeyDown={(event) => {
+            if ((event.metaKey || event.ctrlKey) && event.key === "s") { event.preventDefault(); if (!mutating) void saveDraft(); }
+            if (event.key === "Escape" && !mutating && !savingRef.current) { setDraft(text); editBase.current = text; dirty.current = false; setEditing(false); setConflict(false); }
+          }}
           style={{ flex: 1, minHeight: 0, width: "100%", boxSizing: "border-box", resize: "none", border: 0, outline: 0, padding: "14px 16px", background: "var(--cv-bg)", color: "var(--cv-text-main)", font: "13px/1.65 var(--cv-font-mono, ui-monospace, monospace)" }}
         />
       ) : (
@@ -176,7 +240,7 @@ export const MdNode = memo(function MdNode({ id, data, selected }: NodeProps<Nod
       )}
     </div>
   );
-});
+}
 
 const toolButton: React.CSSProperties = {
   border: "1px solid var(--cv-glass-edge)", borderRadius: 6, padding: "3px 7px",

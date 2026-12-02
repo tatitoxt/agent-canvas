@@ -1,4 +1,9 @@
+import { act, createElement, Fragment } from "react";
+import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { DelegationPanel } from "../components/DelegationPanel";
+import { HistoryPanel } from "../components/HistoryPanel";
+import { InboxPanel } from "../components/InboxPanel";
 import { useBoard } from "./board";
 
 class MockWS {
@@ -26,6 +31,10 @@ class MockWS {
     this.readyState = MockWS.OPEN;
     this.onopen?.();
     this.listeners.open?.forEach((callback) => callback());
+  }
+  close() {
+    this.readyState = MockWS.CLOSED;
+    this.onclose?.();
   }
   control(message: object) {
     this.onmessage?.({ data: JSON.stringify(message) });
@@ -60,6 +69,12 @@ describe("canvas storage migration fallback", () => {
   });
 
   afterEach(() => {
+    if (!vi.isFakeTimers()) vi.useFakeTimers();
+    for (const socket of MockWS.instances) {
+      if (socket.readyState === MockWS.OPEN) socket.close();
+    }
+    vi.clearAllTimers();
+    vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
     localStorage.clear();
@@ -95,5 +110,132 @@ describe("canvas storage migration fallback", () => {
     socket.control(snapshot("canvas-a"));
     await flush();
     expect(useBoard.getState().panelNodes.main["panel-inbox"].x).toBe(120);
+  });
+
+  it.each(["direct message", "orchestrator"])("keeps a pending Dex reply from a %s in its originating canvas after reconnecting", async (via) => {
+    vi.useFakeTimers();
+    vi.stubGlobal("WebSocket", MockWS);
+    useBoard.setState({ threadLog: [], vaultDir: "" });
+    const origin = snapshot("dex-origin");
+    const destination = snapshot("dex-destination");
+    const connect = async (message: object) => {
+      useBoard.getState().connect("test-token");
+      const socket = MockWS.instances.at(-1)!;
+      socket.open();
+      await vi.advanceTimersByTimeAsync(0);
+      socket.control(message);
+      return socket;
+    };
+    const agent = { agent_id: "agt_1", name: "Builder", command: "bash", status: "working", board_id: "main" };
+    const socketA = await connect({ ...origin, agents: [agent] });
+    if (via === "orchestrator") {
+      useBoard.setState({ orchestrators: { orch: { name: "Dex", board: "main", wired: [agent.agent_id] } } });
+      useBoard.getState().commandAgents("orch", "Origin-only task");
+    } else {
+      useBoard.getState().threadSend("@Builder Origin-only task");
+    }
+    const originLog = JSON.parse(localStorage.getItem("cv-thread-log:dex-origin")!);
+    expect(originLog.at(-1)?.text).toMatch(/collecting repl/);
+
+    socketA.close();
+    const socketB = await connect(destination);
+    useBoard.getState().threadSend("help");
+    const destinationLog = useBoard.getState().threadLog;
+    const destinationSaved = localStorage.getItem("cv-thread-log:dex-destination");
+    await vi.advanceTimersByTimeAsync(500);
+    expect(useBoard.getState().canvasId).toBe("dex-destination");
+    expect(useBoard.getState().threadLog).toEqual(destinationLog);
+    expect(localStorage.getItem("cv-thread-log:dex-destination")).toBe(destinationSaved);
+    const originSaved = JSON.parse(localStorage.getItem("cv-thread-log:dex-origin")!);
+    expect(originSaved.slice(0, -1)).toEqual(originLog);
+    expect(originSaved.at(-1)?.text).toBe("… Builder: agent is no longer available before a reply was captured.");
+
+    socketB.close();
+    await connect(origin);
+    expect(useBoard.getState().threadLog).toEqual(originSaved);
+  });
+
+  it("clears returned Inbox rows without losing delegation history or replay across reload", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    vi.stubGlobal("WebSocket", MockWS);
+    const send = vi.spyOn(MockWS.prototype, "send");
+    const returned = {
+      edge_id: "returned-edge", from: "parent", to: "child",
+      task: "Review the result", result: "Review completed", state: "returned", files: 0,
+    };
+    const pending = {
+      edge_id: "pending-edge", from: "parent", to: "child", task: "Waiting for review", state: "delegated", files: 0,
+    };
+    const agents = [
+      { agent_id: "parent", name: "Parent", command: "bash", status: "working" },
+      { agent_id: "child", name: "Child", command: "bash", permission: "supervised", status: "exited" },
+    ];
+    const connect = async (canvasId: string) => {
+      useBoard.getState().connect("test-token");
+      const socket = MockWS.instances.at(-1)!;
+      socket.open();
+      await vi.advanceTimersByTimeAsync(0);
+      socket.control({ ...snapshot(canvasId), agents, delegations: [returned, pending] });
+      return socket;
+    };
+    function Panels() {
+      const edgeId = useBoard((s) => s.edgeDetail);
+      const noop = () => {};
+      return createElement(Fragment, null,
+        createElement(InboxPanel, { onOpenAgent: noop }),
+        createElement("section", { "aria-label": "History" },
+          createElement(HistoryPanel, { onOpenEdge: useBoard.getState().setEdgeDetail })),
+        edgeId && createElement(DelegationPanel, { edgeId, onClose: noop, onOpenAgent: noop }),
+      );
+    }
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    const inbox = () => host.querySelector('[data-panel="inbox"]')!;
+    const history = () => host.querySelector('[aria-label="History"]')!;
+    const click = (within: ParentNode, name: string) => {
+      const button = [...within.querySelectorAll("button")].find((node) => node.textContent?.includes(name))!;
+      act(() => button.click());
+    };
+    try {
+      const original = await connect("returned-test");
+      act(() => root.render(createElement(Panels)));
+      expect(inbox().textContent).toContain("Review completed");
+      send.mockClear();
+      click(inbox(), "clear");
+      expect(inbox().textContent).not.toContain("Review completed");
+      expect(inbox().textContent).toContain("Waiting for review");
+      expect.soft(history().textContent).toContain("Review the result");
+      expect(send).not.toHaveBeenCalled();
+
+      await act(async () => {
+        original.close();
+        useBoard.setState(useBoard.getInitialState());
+        await connect("returned-test");
+      });
+      expect(localStorage.getItem("cv-inbox-dismissed-returns:returned-test")).toBe(JSON.stringify({ [returned.edge_id]: true }));
+      expect.soft(inbox().textContent).not.toContain("Review completed");
+      expect(inbox().textContent).toContain("Waiting for review");
+      click(history(), "Review the result");
+      expect(host.textContent).toContain("Review completed");
+      send.mockClear();
+      click(host, "replay this delegation");
+      const [frame] = send.mock.calls[0];
+      expect(JSON.parse(String(frame))).toMatchObject({
+        cmd: "delegate", from: "parent", name: "Child-retry", command: "bash", task: "Review the result",
+      });
+      act(() => MockWS.instances.at(-1)!.control({
+        type: "result", edge_id: pending.edge_id, summary: "Another review completed", files: 0,
+      }));
+      expect(inbox().textContent).toContain("Another review completed");
+
+      await act(async () => {
+        MockWS.instances.at(-1)!.close();
+        await connect("another-returned-test");
+      });
+      expect(inbox().textContent).toContain("Review completed");
+    } finally {
+      act(() => root.unmount());
+    }
   });
 });

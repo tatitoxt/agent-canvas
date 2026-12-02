@@ -33,6 +33,7 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
   const agents = useBoard((s) => s.agents);
   const activityLines = useBoard((s) => s.activityLines);
   const edges = useBoard((s) => s.edges);
+  const dismissedReturns = useBoard((s) => s.dismissedReturns);
   const approvals = useBoard((s) => s.approvals);
   const approvalRequests = useBoard((s) => s.approvalRequests);
   const attention = useBoard((s) => s.attention);
@@ -74,7 +75,7 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
     (a) => a.status === "waiting" && a.statusSource !== "process" && a.statusSource !== "canvas",
   );
   const inFlight = Object.values(edges).filter((e) => e.state === "delegated");
-  const done = Object.values(edges).filter((e) => e.state === "returned");
+  const done = Object.values(edges).filter((e) => e.state === "returned" && !Object.hasOwn(dismissedReturns, e.id));
   const empty =
     held.length === 0 && alerts.length === 0 && needsYou.length === 0 && possiblyWaiting.length === 0 &&
     inFlight.length === 0 && done.length === 0;
@@ -302,6 +303,7 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
             <div style={{ ...groupLabel, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
               <span>Returned</span>
               <button
+                title="Hide these returns from Inbox without removing their history"
                 style={{ background: "none", border: "none", color: "var(--cv-ink-faint)", fontSize: "var(--cv-text-xxs)", cursor: "pointer" }}
                 onClick={() => useBoard.getState().clearReturned()}
               >

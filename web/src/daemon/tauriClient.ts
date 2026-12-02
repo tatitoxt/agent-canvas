@@ -325,8 +325,12 @@ export class TauriCanvasClient {
     return true;
   }
 
-  vaultList(dir: string) {
-    void invoke("vault_list", { dir }).catch(console.error);
+  vaultList(dir: string, requestId: string): boolean {
+    void invoke<string[]>("vault_list", { dir }).then(
+      (entries) => this.handlers.onControl({ type: "vault_list_result", dir, request_id: requestId, entries, error: null }),
+      (error) => this.handlers.onControl({ type: "vault_list_result", dir, request_id: requestId, entries: null, error: String(error) }),
+    );
+    return true;
   }
 
   repoTree(dir: string) {
@@ -341,11 +345,14 @@ export class TauriCanvasClient {
     void invoke("repo_write", { dir, path, text, baseText }).catch(console.error);
   }
 
-  vaultRead(dir: string, path: string) {
-    void invoke("vault_read", { dir, path }).catch((error) => {
-      this.handlers.onControl({ type: "vault_read_failed", dir, path });
-      this.reportFailure("vault_read", error);
+  vaultRead(dir: string, path: string, requestId?: string): boolean {
+    void invoke("vault_read", { dir, path, requestId }).catch((error) => {
+      if (requestId) this.handlers.onControl({
+        type: "vault_read_result", request_id: requestId, dir, path, text: null, error: String(error),
+      });
+      else this.reportFailure("vault_read", error);
     });
+    return true;
   }
 
   vaultPeek(dir: string, path: string) {
@@ -363,8 +370,8 @@ export class TauriCanvasClient {
     return true;
   }
 
-  async vaultWrite(dir: string, path: string, text: string, baseText?: string, createOnly = false): Promise<boolean> {
-    await invoke("vault_write", { dir, path, text, baseText: baseText ?? null, createOnly });
+  async vaultWrite(dir: string, path: string, text: string, baseText?: string, createOnly = false, recreateMissing?: boolean): Promise<boolean> {
+    await invoke("vault_write", { dir, path, text, baseText: baseText ?? null, createOnly, recreateMissing });
     return true;
   }
 
