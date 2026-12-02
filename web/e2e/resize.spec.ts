@@ -38,7 +38,7 @@ async function openPanelCard(page: import("@playwright/test").Page) {
 
 const panelGeom = (page: import("@playwright/test").Page, id: string) =>
   page.evaluate(
-    (pid) => JSON.parse(localStorage.getItem("cv-panelnodes") ?? "{}").main?.[pid],
+    (pid) => window.__cvStore("cv-panelnodes")?.main?.[pid],
     id,
   ) as Promise<{ x: number; y: number; w: number; h: number }>;
 

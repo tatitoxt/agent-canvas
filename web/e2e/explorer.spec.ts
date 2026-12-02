@@ -46,7 +46,7 @@ test("Add Explorer to canvas mounts a live repository file browser", async ({ pa
   await expect(explorerNode).toBeVisible();
   await expect(explorerNode.getByText("Choose a file to preview")).toBeVisible();
   const initialNodeSize = await page.evaluate(() => {
-    const nodes = JSON.parse(localStorage.getItem("cv-panelnodes") ?? "{}");
+    const nodes = window.__cvStore("cv-panelnodes") ?? {};
     return nodes.main?.["panel-explorer"] ?? { w: 480, h: 480 };
   });
   await explorerNode.click({ position: { x: 32, y: 16 } });
@@ -61,11 +61,11 @@ test("Add Explorer to canvas mounts a live repository file browser", async ({ pa
   await page.mouse.move(grip!.x + grip!.width / 2 - 120, grip!.y + grip!.height / 2 - 80, { steps: 8 });
   await page.mouse.up();
   await expect.poll(async () => page.evaluate(() => {
-    const nodes = JSON.parse(localStorage.getItem("cv-panelnodes") ?? "{}");
+    const nodes = window.__cvStore("cv-panelnodes") ?? {};
     return nodes.main?.["panel-explorer"]?.w ?? 0;
   })).toBeLessThan(initialNodeSize.w);
   const persistedHeight = await page.evaluate(() => {
-    const nodes = JSON.parse(localStorage.getItem("cv-panelnodes") ?? "{}");
+    const nodes = window.__cvStore("cv-panelnodes") ?? {};
     return nodes.main?.["panel-explorer"]?.h ?? 0;
   });
   expect(persistedHeight).toBeLessThan(initialNodeSize.h);

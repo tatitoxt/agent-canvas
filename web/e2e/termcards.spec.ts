@@ -625,8 +625,8 @@ test("Tools Pause all suspends PTY commands until Resume all", async ({ page }) 
   await page.locator("button[title^='Tools —']").click();
   const tools = page.getByRole("dialog", { name: "Tools panel" });
   await tools.getByRole("button", { name: "Pause all", exact: true }).click();
-  await expect(tools).toBeVisible();
-  await tools.getByRole("button", { name: "Close Tools panel" }).click();
+  // Pause all dismisses the Tools dock so the board shows the suspended cards.
+  await expect(tools).toBeHidden();
 
   await terminal.click();
   await page.keyboard.type("printf '\\x72\\x65\\x73\\x75\\x6d\\x65\\x2d\\x6d\\x61\\x72\\x6b\\n'");

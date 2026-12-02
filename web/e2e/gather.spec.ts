@@ -27,12 +27,12 @@ test("gather grids into view and undo restores positions + drops the frame", asy
   await expect(page.locator(".react-flow")).toBeVisible({ timeout: 15_000 });
   await expect(page.locator(".react-flow__node-panel")).toHaveCount(4, { timeout: 8_000 });
   await page.locator("button[title*='Gather']").first().click();
-  const readPanels = () => page.evaluate(() => JSON.parse(localStorage.getItem("cv-panelnodes") ?? "{}").main);
+  const readPanels = () => page.evaluate(() => window.__cvStore("cv-panelnodes")?.main);
   await expect.poll(readPanels).not.toEqual(scattered.panelNodes.main);
   await expect(page.locator(".react-flow__node-shape")).toHaveCount(1, { timeout: 4_000 });
   const gathered = {
     panels: await readPanels(),
-    shapes: await page.evaluate(() => JSON.parse(localStorage.getItem("cv-shapes") ?? "{}").main),
+    shapes: await page.evaluate(() => window.__cvStore("cv-shapes")?.main),
   };
   const frames = await page.locator(".react-flow__node-shape").count();
   console.log("G2 scattered:", JSON.stringify(scattered), "gathered:", JSON.stringify(gathered), "frames:", frames);

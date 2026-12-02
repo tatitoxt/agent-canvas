@@ -543,7 +543,7 @@ export function ArtifactsPanel() {
                   flexShrink: 0,
                 }}
                 onClick={() => {
-                  pinArtifact(a, screenToFlowPosition(cleanPinSpot("artifacts")));
+                  pinArtifact(a, screenToFlowPosition(cleanPinSpot("artifacts", { x: 440, y: 320 })));
                   closePanelNode("panel-artifacts");
                   requestNav("canvas");
                   notify("Added the full artifact window to the board.");

@@ -54,14 +54,14 @@ test("workspace can be resized by dragging its invisible edge and dimensions sur
   expect(after).toBeTruthy();
   expect(after!.width).toBeGreaterThan(before!.width + 70);
   expect(after!.height).toBeGreaterThan(before!.height + 50);
-  const savedSize = await page.evaluate(() => JSON.parse(localStorage.getItem("cv-workspacesizes") ?? "{}"));
+  const savedSize = await page.evaluate(() => window.__cvStore("cv-workspacesizes") ?? {});
   expect(savedSize[workspaceId!].w).toBeGreaterThan(520);
   expect(savedSize[workspaceId!].h).toBeGreaterThan(320);
 
   await page.reload();
   await expect(page.locator(".react-flow")).toBeVisible({ timeout: 15_000 });
-  await expect.poll(async () => page.evaluate(() => localStorage.getItem("cv-workspacesizes")))
-    .toBe(JSON.stringify(savedSize));
+  await expect.poll(async () => page.evaluate(() => window.__cvStore("cv-workspacesizes")))
+    .toEqual(savedSize);
   const resizedNode = page.locator(".react-flow__node-workspace").filter({ hasText: "Resizable workspace" }).first();
   await expect(resizedNode).toHaveAttribute("style", /width:\s*\d+px/);
 });

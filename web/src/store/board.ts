@@ -1918,6 +1918,18 @@ export const useBoard = create<BoardState>((set, get) => ({
             }
             break;
           }
+          case "pty_resized": {
+            // Daemon ACK for a resize we sent with a request_id — clear the
+            // pending entry so it isn't replayed on the next reconnect.
+            const pending = get().pendingPtyResize;
+            const entry = pending[msg.agent_id];
+            if (entry && entry.requestId === msg.request_id) {
+              const pendingPtyResize = { ...pending };
+              delete pendingPtyResize[msg.agent_id];
+              set({ pendingPtyResize });
+            }
+            break;
+          }
           case "status":
             if (agents[msg.agent_id]) {
               if (msg.status === "exited") {
@@ -2546,6 +2558,9 @@ export const useBoard = create<BoardState>((set, get) => ({
             break;
           }
           case "error": {
+            if (msg.agent_id) {
+              set((st) => ({ terminalErrors: { ...st.terminalErrors, [msg.agent_id!]: msg.message } }));
+            }
             if (msg.agent_id && /no pending input to (?:approve|deny)/i.test(msg.message)) {
               const agentId = msg.agent_id;
               const approvals = { ...get().approvals };
@@ -4078,7 +4093,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       anchor: "artifacts",
     };
     const next = { ...shapes, [activeBoard]: { ...(shapes[activeBoard] ?? {}), [id]: def } };
-    localStorage.setItem("cv-shapes", JSON.stringify(next));
+    persistCanvasValue("cv-shapes", get().canvasId, next);
     set({ shapes: next });
     get().bringCardToFront(id);
   },
