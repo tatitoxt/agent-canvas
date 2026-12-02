@@ -183,10 +183,16 @@ that limitation in mind until native lifecycle hooks are available.
 | `GET /ws?token=…`         | token                   | The channel above. |
 | `GET /api/github/{*rest}?…` | `Authorization: Bearer` | Proxies `api.github.com` via `gh api` when `gh` is installed (authenticated), `curl` otherwise. |
 | `POST /api/share`         | `Authorization: Bearer` | Publish base64 artifact bytes (decoded cap 8 MB) → `{id, url}`. Lives only while the daemon runs. |
-| `GET /share/{id}`         | —                       | Public by design: the unguessable 16-hex id is the capability. Streams the bytes inline with their mime type. |
+| `GET /share/{id}`         | — (loopback) / token (exposed) | On loopback the unguessable 16-hex id is the capability. When the daemon binds a non-loopback address (`CANVASD_HOST`), a valid token (`?token=` or `Authorization: Bearer`, any scope) is required — see [EXPOSING.md](EXPOSING.md). |
 | `GET /api/export`         | `Authorization: Bearer` | Full board-state dump (boards, layout, agents, workspaces, delegations), `version: 1`. |
 | `POST /api/tokens`        | `Authorization: Bearer` (operator) | Mint a scoped token. Body `{scope: "operator"\|"observer", ttl_secs?: int}` → `{token, scope, expires_at}`. |
 | `POST /api/tokens/revoke` | `Authorization: Bearer` (operator) | Revoke a minted token. Body `{token}` → `{revoked: true}`. The launch token cannot be revoked. |
+
+Bound to a non-loopback address the daemon runs *exposed* (see
+[EXPOSING.md](EXPOSING.md)): `/share/{id}` requires a token, CORS is
+deny-by-default (`CANVASD_CORS_ORIGINS` allowlists origins), and `/ws`
+connections are capped at `CANVASD_MAX_WS_CLIENTS` (default 32) on top of
+the shared ingress rate limit.
 
 In the Tauri shell these endpoints are native commands (`github_proxy`,
 `share_create`, `export_state`) plus an embedded localhost server that

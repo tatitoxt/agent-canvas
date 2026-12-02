@@ -1,7 +1,10 @@
 //! canvasd — local daemon for the agent canvas.
 //!
-//! Binds to 127.0.0.1 only. Every connection requires the per-launch session
-//! token (`?token=` on /ws, `Authorization: Bearer` on /api/*).
+//! Binds to 127.0.0.1 by default (`CANVASD_HOST` overrides). Every
+//! connection requires the per-launch session token (`?token=` on /ws,
+//! `Authorization: Bearer` on /api/*). Bound to a non-loopback address the
+//! daemon runs "exposed": share links require a token, CORS is
+//! deny-by-default — see docs/EXPOSING.md.
 
 use anyhow::{anyhow, Result};
 use axum::{
@@ -57,12 +60,68 @@ struct AppState {
     /// and respawn can reset it for a revived agent.
     match_seen: Arc<std::sync::Mutex<std::collections::HashMap<String, bool>>>,
     /// Published artifacts: share id → (title, mime, bytes). Served at
-    /// /share/{id} without auth — the 128-bit id is the capability.
+    /// /share/{id} without auth on loopback — the 128-bit id is the
+    /// capability. When `exposed` is set a valid token is required.
     shares: ShareMap,
     /// Canonicalized roots file operations may touch — the board repo
     /// plus anything listed in the user config `allowed-roots` file.
     /// Mutex because mounting a vault from the UI appends at runtime.
     allowed_roots: std::sync::Arc<std::sync::Mutex<Vec<PathBuf>>>,
+    /// True when bound to a non-loopback address: share links require
+    /// auth and CORS is deny-by-default (see `cors_layer`).
+    exposed: bool,
+    /// Live WebSocket clients — capped so an exposed daemon cannot be
+    /// exhausted by connection floods.
+    ws_clients: Arc<std::sync::atomic::AtomicUsize>,
+    max_ws_clients: usize,
+}
+
+/// Default cap on concurrent /ws clients (`CANVASD_MAX_WS_CLIENTS`).
+const DEFAULT_MAX_WS_CLIENTS: usize = 32;
+
+/// RAII slot for one live /ws connection: the count releases on drop.
+struct WsClientGuard(Arc<std::sync::atomic::AtomicUsize>);
+
+impl Drop for WsClientGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+fn try_acquire_ws_slot(state: &AppState) -> Option<WsClientGuard> {
+    use std::sync::atomic::Ordering;
+    state
+        .ws_clients
+        .try_update(Ordering::Acquire, Ordering::Relaxed, |n| {
+            (n < state.max_ws_clients).then_some(n + 1)
+        })
+        .ok()
+        .map(|_| WsClientGuard(state.ws_clients.clone()))
+}
+
+/// CORS policy: permissive on loopback so any local dev origin (vite,
+/// preview builds, LAN hostnames) can call the daemon cross-origin. When
+/// exposed, only origins listed in `CANVASD_CORS_ORIGINS` (comma-separated)
+/// are allowed — the UI is served same-origin, so the default allows no
+/// cross-origin requests at all.
+fn cors_layer(exposed: bool, allowlist: &[String]) -> tower_http::cors::CorsLayer {
+    use tower_http::cors::{AllowOrigin, CorsLayer};
+    if !exposed {
+        return CorsLayer::permissive();
+    }
+    let origins: Vec<axum::http::HeaderValue> = allowlist
+        .iter()
+        .filter_map(|o| axum::http::HeaderValue::from_str(o.trim()).ok())
+        .collect();
+    CorsLayer::new()
+        .allow_origin(AllowOrigin::list(origins))
+        .allow_methods([
+            axum::http::Method::GET,
+            axum::http::Method::POST,
+            axum::http::Method::OPTIONS,
+        ])
+        .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE])
+        .max_age(Duration::from_secs(3600))
 }
 
 /// Where extra sandbox roots are persisted — the USER's config dir,
@@ -462,12 +521,41 @@ async fn export_state(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     Json(canvasd::export::state_json(&state.store))
 }
 
-/// GET /share/{id} — public endpoint (no token): the unguessable id is the
-/// capability. Streams the stored bytes with their mime type.
+#[derive(Debug, Deserialize)]
+struct ShareGetQuery {
+    token: Option<String>,
+}
+
+/// GET /share/{id} — on loopback the unguessable 16-hex id is the
+/// capability (token-free, by design). When the daemon is exposed
+/// (non-loopback bind) a valid token — `?token=` or `Authorization:
+/// Bearer`, any scope — is required so a LAN/WAN listener cannot leak
+/// shared content. Streams the stored bytes with their mime type.
 async fn share_get(
     State(state): State<Arc<AppState>>,
     axum::extract::Path(id): axum::extract::Path<String>,
+    headers: axum::http::HeaderMap,
+    Query(q): Query<ShareGetQuery>,
 ) -> axum::response::Response {
+    if state.exposed {
+        let presented = headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.strip_prefix("Bearer "))
+            .map(str::to_string)
+            .or(q.token);
+        let authorized = presented
+            .as_deref()
+            .and_then(|t| resolve_scope(&state, t))
+            .is_some();
+        if !authorized {
+            return (
+                StatusCode::UNAUTHORIZED,
+                "share links require a token while the daemon is exposed",
+            )
+                .into_response();
+        }
+    }
     let doc = state.shares.lock().unwrap().get(&id).cloned();
     match doc {
         Some((title, mime, body)) => {
@@ -1262,11 +1350,15 @@ async fn ws_handler(
     let Some(scope) = resolve_scope(&state, &q.token) else {
         return (StatusCode::UNAUTHORIZED, "invalid session token").into_response();
     };
+    let Some(slot) = try_acquire_ws_slot(&state) else {
+        return (StatusCode::SERVICE_UNAVAILABLE, "too many websocket clients")
+            .into_response();
+    };
     ws.max_message_size(8 * 1024 * 1024)
         // Keep frame == message cap: some browsers (Firefox) send ws payloads
         // as a single frame, so a smaller frame cap rejects valid uploads.
         .max_frame_size(8 * 1024 * 1024)
-        .on_upgrade(move |socket| handle_socket(socket, state, scope, q.token))
+        .on_upgrade(move |socket| handle_socket(socket, state, scope, q.token, slot))
 }
 
 async fn handle_socket(
@@ -1274,6 +1366,8 @@ async fn handle_socket(
     state: Arc<AppState>,
     mut scope: TokenScope,
     token: String,
+    // Held for the life of the socket: the concurrency slot frees on drop.
+    _slot: WsClientGuard,
 ) {
     let mut rx = state.events.subscribe();
     let mut rejected_input_notices = std::collections::HashMap::new();
@@ -4240,6 +4334,22 @@ async fn main() -> Result<()> {
         }
     }
 
+    let requested_port: u16 = std::env::var("CANVASD_PORT")
+        .ok()
+        .and_then(|p| p.parse().ok())
+        .unwrap_or(4242);
+    let host: std::net::IpAddr = std::env::var("CANVASD_HOST")
+        .ok()
+        .and_then(|h| h.parse().ok())
+        .unwrap_or(std::net::IpAddr::from([127, 0, 0, 1]));
+    // Any non-loopback bind counts as exposed: LAN, wildcard, public IP.
+    let exposed = !host.is_loopback();
+    let max_ws_clients: usize = std::env::var("CANVASD_MAX_WS_CLIENTS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(DEFAULT_MAX_WS_CLIENTS)
+        .max(1);
+
     let state = Arc::new(AppState {
         token: token.clone(),
         events,
@@ -4256,6 +4366,9 @@ async fn main() -> Result<()> {
         match_seen: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         shares: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         allowed_roots: std::sync::Arc::new(std::sync::Mutex::new(allowed_roots)),
+        exposed,
+        ws_clients: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        max_ws_clients,
     });
 
     let api = Router::new()
@@ -4283,10 +4396,15 @@ async fn main() -> Result<()> {
         .route("/ws", get(ws_handler))
         .route("/share/{id}", get(share_get))
         .nest("/api", api)
-        // Permissive so any local dev origin (vite, preview builds, LAN
-        // hostnames) can call the daemon cross-origin — outermost layer so
-        // CORS answers preflights before auth runs.
-        .layer(tower_http::cors::CorsLayer::permissive());
+        // Outermost layer so CORS answers preflights before auth runs.
+        .layer(cors_layer(
+            exposed,
+            &std::env::var("CANVASD_CORS_ORIGINS")
+                .unwrap_or_default()
+                .split(',')
+                .map(str::to_string)
+                .collect::<Vec<_>>(),
+        ));
     // One binary serves UI+ws: CANVASD_WEB_DIR points at a built `web/dist`
     // so a phone on the LAN just opens http://<host>:<port>/?token=….
     if let Ok(dir) = std::env::var("CANVASD_WEB_DIR") {
@@ -4301,14 +4419,6 @@ async fn main() -> Result<()> {
     }
     let app = app.with_state(state.clone());
 
-    let requested_port: u16 = std::env::var("CANVASD_PORT")
-        .ok()
-        .and_then(|p| p.parse().ok())
-        .unwrap_or(4242);
-    let host: std::net::IpAddr = std::env::var("CANVASD_HOST")
-        .ok()
-        .and_then(|h| h.parse().ok())
-        .unwrap_or(std::net::IpAddr::from([127, 0, 0, 1]));
     let requested_addr = SocketAddr::from((host, requested_port));
     let listener = tokio::net::TcpListener::bind(requested_addr).await?;
     let addr = listener.local_addr()?;
@@ -4580,6 +4690,14 @@ async fn main() -> Result<()> {
         });
     }
 
+    if exposed {
+        warn!(
+            %addr,
+            "canvasd exposed beyond loopback: share links require a token, \
+             CORS is deny-by-default (CANVASD_CORS_ORIGINS to allowlist), \
+             run behind TLS — see docs/EXPOSING.md"
+        );
+    }
     info!(%addr, "canvasd listening");
     println!("CANVASD_PORT={}", addr.port());
     println!("CANVASD_TOKEN={token}");
@@ -4719,6 +4837,9 @@ mod vault_write_asset_sandbox_tests {
             allowed_roots: Arc::new(std::sync::Mutex::new(vec![
                 std::fs::canonicalize(repo).unwrap()
             ])),
+            exposed: false,
+            ws_clients: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            max_ws_clients: DEFAULT_MAX_WS_CLIENTS,
         })
     }
 
@@ -4987,6 +5108,9 @@ mod scope_tests {
             allowed_roots: Arc::new(std::sync::Mutex::new(vec![
                 std::fs::canonicalize(repo).unwrap()
             ])),
+            exposed: false,
+            ws_clients: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            max_ws_clients: DEFAULT_MAX_WS_CLIENTS,
         })
     }
 
@@ -5102,5 +5226,216 @@ mod scope_tests {
             .token_insert("fresh", "observer", Some(600))
             .unwrap();
         assert_eq!(resolve_scope(&state, "fresh"), Some(TokenScope::Observer));
+    }
+}
+
+#[cfg(test)]
+mod exposure_tests {
+    use super::*;
+    use axum::http::HeaderValue;
+    use std::path::Path;
+    use tower::ServiceExt;
+
+    fn state_for_repo(repo: &Path, exposed: bool) -> Arc<AppState> {
+        let (events, _) = broadcast::channel(16);
+        Arc::new(AppState {
+            token: "test".into(),
+            events,
+            ws_ingress: SharedWsIngressLimiter::new(),
+            agents: Arc::new(AgentManager::new()),
+            store: Arc::new(store::Store::open(repo).unwrap()),
+            repo_root: repo.to_path_buf(),
+            repo_url: None,
+            pending_results: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            pending_fallbacks: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            pending_inputs: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            match_seen: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            shares: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            allowed_roots: Arc::new(std::sync::Mutex::new(vec![
+                std::fs::canonicalize(repo).unwrap(),
+            ])),
+            exposed,
+            ws_clients: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            max_ws_clients: DEFAULT_MAX_WS_CLIENTS,
+        })
+    }
+
+    fn seed_share(state: &AppState) -> String {
+        let id = canvasd::share::new_share_id();
+        state.shares.lock().unwrap().insert(
+            id.clone(),
+            ("report".into(), "application/pdf".into(), b"bytes".to_vec()),
+        );
+        id
+    }
+
+    async fn call_share(
+        state: &Arc<AppState>,
+        id: &str,
+        headers: axum::http::HeaderMap,
+        token: Option<String>,
+    ) -> axum::response::Response {
+        share_get(
+            State(state.clone()),
+            axum::extract::Path(id.to_string()),
+            headers,
+            Query(ShareGetQuery { token }),
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn loopback_serves_shares_without_a_token() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = state_for_repo(tmp.path(), false);
+        let id = seed_share(&state);
+        let res = call_share(&state, &id, Default::default(), None).await;
+        assert_eq!(res.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn exposed_daemon_requires_a_token_for_shares() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = state_for_repo(tmp.path(), true);
+        let id = seed_share(&state);
+
+        // No credential at all.
+        let res = call_share(&state, &id, Default::default(), None).await;
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+        // A bogus credential.
+        let res = call_share(&state, &id, Default::default(), Some("bogus".into())).await;
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+        // Unknown ids stay 404-shaped only after auth passes — the gate
+        // runs first so an exposed daemon does not oracle share ids.
+        let res = call_share(&state, "deadbeefdeadbeef", Default::default(), None).await;
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn exposed_daemon_serves_shares_to_any_valid_scope() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = state_for_repo(tmp.path(), true);
+        let id = seed_share(&state);
+
+        // Query token (operator launch token — how the UI opens links).
+        let res = call_share(&state, &id, Default::default(), Some("test".into())).await;
+        assert_eq!(res.status(), StatusCode::OK);
+
+        // Observer scope is enough: shares are read-only content.
+        state.store.token_insert("obs", "observer", None).unwrap();
+        let res = call_share(&state, &id, Default::default(), Some("obs".into())).await;
+        assert_eq!(res.status(), StatusCode::OK);
+
+        // Bearer header works for non-browser callers.
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_static("Bearer test"),
+        );
+        let res = call_share(&state, &id, headers, None).await;
+        assert_eq!(res.status(), StatusCode::OK);
+
+        // Revoked tokens stop working.
+        state.store.token_revoked("obs").unwrap();
+        let res = call_share(&state, &id, Default::default(), Some("obs".into())).await;
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[test]
+    fn websocket_client_cap_enforces_and_releases() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut state = (*state_for_repo(tmp.path(), false)).clone();
+        state.max_ws_clients = 1;
+        let held = try_acquire_ws_slot(&state).unwrap();
+        assert!(
+            try_acquire_ws_slot(&state).is_none(),
+            "second client must be rejected at the cap"
+        );
+        drop(held);
+        assert!(
+            try_acquire_ws_slot(&state).is_some(),
+            "disconnecting frees the slot"
+        );
+    }
+
+    #[tokio::test]
+    async fn exposed_cors_denies_unlisted_origins() {
+        let app = Router::new()
+            .route("/health", get(health))
+            .layer(cors_layer(true, &[]));
+        let res = app
+            .oneshot(
+                axum::http::Request::get("/health")
+                    .header(header::ORIGIN, "https://evil.example")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(
+            res.headers().get(header::ACCESS_CONTROL_ALLOW_ORIGIN).is_none(),
+            "unlisted origin must not be reflected: {:?}",
+            res.headers()
+        );
+    }
+
+    #[tokio::test]
+    async fn exposed_cors_honors_the_operator_allowlist() {
+        let app = Router::new()
+            .route("/health", get(health))
+            .layer(cors_layer(true, &["https://canvas.example.com".into()]));
+        let res = app
+            .oneshot(
+                axum::http::Request::get("/health")
+                    .header(header::ORIGIN, "https://canvas.example.com")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            res.headers()
+                .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+                .unwrap(),
+            "https://canvas.example.com"
+        );
+        // A different origin is still denied on the same allowlist.
+        let app = Router::new()
+            .route("/health", get(health))
+            .layer(cors_layer(true, &["https://canvas.example.com".into()]));
+        let res = app
+            .oneshot(
+                axum::http::Request::get("/health")
+                    .header(header::ORIGIN, "https://evil.example")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(
+            res.headers().get(header::ACCESS_CONTROL_ALLOW_ORIGIN).is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn loopback_cors_stays_permissive_for_dev() {
+        let app = Router::new()
+            .route("/health", get(health))
+            .layer(cors_layer(false, &[]));
+        let res = app
+            .oneshot(
+                axum::http::Request::get("/health")
+                    .header(header::ORIGIN, "http://localhost:5173")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            res.headers()
+                .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+                .unwrap(),
+            "*"
+        );
     }
 }
