@@ -1,6 +1,7 @@
 import { test, expect } from "./fixtures.mjs";
 import { existsSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
+import WebSocket from "ws";
 
 const stack = () => JSON.parse(readFileSync(resolve(import.meta.dirname, ".e2e-stack.json"), "utf8"));
 
@@ -1184,6 +1185,260 @@ test("Add Artifacts to canvas closes Tools and mounts the interactive artifact l
   unlinkSync(pinnedNote);
 });
 
+test("artifact creation remains available when an older daemon omits canvas identity", async ({ page }) => {
+  await page.addInitScript(() => {
+    const NativeWebSocket = window.WebSocket;
+    window.WebSocket = new Proxy(NativeWebSocket, {
+      construct(target, args) {
+        const socket = Reflect.construct(target, args) as WebSocket;
+        let onmessage: ((event: MessageEvent) => void) | null = null;
+        Object.defineProperty(socket, "onmessage", {
+          configurable: true,
+          get: () => onmessage,
+          set: (handler: ((event: MessageEvent) => void) | null) => {
+            onmessage = handler;
+            if (!handler) return;
+            socket.addEventListener("message", (event) => {
+              if (typeof event.data === "string") {
+                const message = JSON.parse(event.data);
+                if (message.type === "snapshot") {
+                  // Older daemon protocol snapshots have no database identity.
+                  delete message.canvas_id;
+                  handler(new MessageEvent("message", { data: JSON.stringify(message) }));
+                  return;
+                }
+              }
+              handler(event);
+            });
+          },
+        });
+        return socket;
+      },
+    });
+  });
+  await boot(page);
+  await page.locator("button[title^='Tools —']").click();
+  const dock = page.getByRole("dialog", { name: "Tools panel" });
+  await dock.getByRole("button", { name: "Add Artifacts to canvas" }).click();
+  const panel = page.locator(".react-flow__node-panel [data-panel='artifacts']").first();
+  const create = panel.getByRole("button", { name: "+ new" });
+  await expect(create).toBeEnabled();
+  await create.click();
+  const title = `Legacy artifact ${Date.now()}`;
+  await panel.getByPlaceholder("title").fill(title);
+  await panel.getByPlaceholder("contents (optional)").fill("created without canvas_id");
+  await panel.getByRole("button", { name: "create" }).click();
+  await expect(panel.getByText(title, { exact: true })).toBeVisible({ timeout: 8_000 });
+
+  // Two split Artifacts cards share one reactive legacy draft source. Opening
+  // or updating the second card must not write its stale blank copy over it.
+  const draftTitle = `Shared legacy draft ${Date.now()}`;
+  const draftBody = `shared body ${Date.now()}`;
+  const card = panel.locator("xpath=ancestor::div[contains(@class,'react-flow__node-panel')]");
+  await card.click({ button: "right", position: { x: 260, y: 120 } });
+  await page.getByRole("button", { name: "Split Right" }).click();
+  const artifactCards = page.locator(".react-flow__node[data-id^='panel-artifacts']");
+  await expect(artifactCards).toHaveCount(2);
+  const [firstId, secondId] = await artifactCards.evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-id")!));
+  const firstCard = page.locator(`.react-flow__node[data-id="${firstId}"]`);
+  const secondCard = page.locator(`.react-flow__node[data-id="${secondId}"]`);
+  const first = firstCard.locator("[data-panel='artifacts']").first();
+  await first.getByRole("button", { name: "+ new" }).click();
+  await first.getByPlaceholder("title").fill(draftTitle);
+  await first.getByPlaceholder("contents (optional)").fill(draftBody);
+  const second = secondCard.locator("[data-panel='artifacts']").first();
+  await second.getByRole("button", { name: "+ new" }).click();
+  await expect(second.getByPlaceholder("title")).toHaveValue(draftTitle);
+  await expect(second.getByPlaceholder("contents (optional)")).toHaveValue(draftBody);
+  const updatedBody = `${draftBody} updated in the split card`;
+  await second.getByPlaceholder("contents (optional)").fill(updatedBody);
+  await expect(first.getByPlaceholder("contents (optional)")).toHaveValue(updatedBody);
+  await second.getByRole("button", { name: "create" }).click();
+  await expect(first.getByText(draftTitle, { exact: true })).toBeVisible({ timeout: 8_000 });
+});
+
+test("offline artifact creation keeps the form and draft until the user retries", async ({ page }) => {
+  const { port } = stack();
+  await page.goto(`http://127.0.0.1:${port}/`);
+  await expect(page.locator(".react-flow")).toBeVisible({ timeout: 10_000 });
+  await page.locator("button[title^='Tools —']").click();
+  const dock = page.getByRole("dialog", { name: "Tools panel" });
+  await dock.getByRole("button", { name: "Add Artifacts to canvas" }).click();
+  const panel = page.locator(".react-flow__node-panel [data-panel='artifacts']").first();
+  await panel.getByRole("button", { name: "+ new" }).click();
+  const title = `Offline artifact ${Date.now()}`;
+  const body = `retain offline text ${Date.now()}`;
+  await panel.getByPlaceholder("title").fill(title);
+  await panel.getByPlaceholder("contents (optional)").fill(body);
+  await panel.getByRole("button", { name: "create" }).click();
+  await expect(panel.getByPlaceholder("title")).toHaveValue(title);
+  await expect(panel.getByPlaceholder("contents (optional)")).toHaveValue(body);
+  await expect(page.getByText("Artifact draft kept here. Reconnect, then press create to submit it.")).toBeVisible();
+});
+
+test("opening Artifacts before the first snapshot preserves the saved canvas draft", async ({ page }) => {
+  const { port, token } = stack();
+  const snapshot = await new Promise<any>((resolve, reject) => {
+    const socket = new WebSocket(`ws://127.0.0.1:${port}/ws?token=${token}`);
+    const timeout = setTimeout(() => { socket.close(); reject(new Error("snapshot timed out")); }, 5_000);
+    socket.onmessage = (event) => {
+      if (typeof event.data !== "string") return;
+      const message = JSON.parse(event.data);
+      if (message.type === "snapshot") {
+        clearTimeout(timeout);
+        socket.close();
+        resolve(message);
+      }
+    };
+  });
+  expect(snapshot.canvas_id).toBeTruthy();
+  const title = `Saved before connect ${Date.now()}`;
+  const body = `stored artifact text ${Date.now()}`;
+  await page.addInitScript(({ canvasId, title: savedTitle, text: savedText }) => {
+    const key = `cv-artifact-draft:${encodeURIComponent(canvasId)}:main`;
+    localStorage.setItem(key, JSON.stringify({ creating: true, kind: "note", title: savedTitle, text: savedText }));
+    const NativeWebSocket = window.WebSocket;
+    window.WebSocket = new Proxy(NativeWebSocket, {
+      construct(target, args) {
+        const socket = Reflect.construct(target, args) as WebSocket;
+        let onmessage: ((event: MessageEvent) => void) | null = null;
+        Object.defineProperty(socket, "onmessage", {
+          configurable: true,
+          get: () => onmessage,
+          set: (handler: ((event: MessageEvent) => void) | null) => {
+            onmessage = handler;
+            if (!handler) return;
+            socket.addEventListener("message", (event) => {
+              if (typeof event.data === "string" && JSON.parse(event.data).type === "snapshot") {
+                // Hold the initial snapshot until the test has opened the
+                // panel and asserted its pending state. A fixed delay races
+                // page startup on slower CI runners.
+                (window as any).__heldCanvasSnapshot = event;
+                (window as any).__releaseCanvasSnapshot = () => {
+                  const held = (window as any).__heldCanvasSnapshot as MessageEvent | undefined;
+                  if (!held) return false;
+                  (window as any).__heldCanvasSnapshot = undefined;
+                  handler(held);
+                  return true;
+                };
+                return;
+              }
+              handler(event);
+            });
+          },
+        });
+        return socket;
+      },
+    });
+  }, { canvasId: snapshot.canvas_id, title, text: body });
+  await boot(page);
+  await page.locator("button[title^='Tools —']").click();
+  const dock = page.getByRole("dialog", { name: "Tools panel" });
+  await dock.getByRole("button", { name: "Add Artifacts to canvas" }).click();
+  const panel = page.locator(".react-flow__node-panel [data-panel='artifacts']").first();
+  await panel.getByRole("button", { name: "+ new" }).click();
+  await expect(panel.getByPlaceholder("title")).toBeDisabled();
+  await expect.poll(() => page.evaluate(() => typeof (window as any).__releaseCanvasSnapshot)).toBe("function");
+  expect(await page.evaluate(() => (window as any).__releaseCanvasSnapshot())).toBe(true);
+  await expect(panel.getByPlaceholder("title")).toHaveValue(title, { timeout: 8_000 });
+  await expect(panel.getByPlaceholder("contents (optional)")).toHaveValue(body);
+  await expect(panel.getByPlaceholder("title")).toBeEnabled();
+});
+
+test("offline draft remains recoverable after reconnect without replacing the canvas draft", async ({ page }) => {
+  const { port, token } = stack();
+  const snapshot = await new Promise<any>((resolve, reject) => {
+    const socket = new WebSocket(`ws://127.0.0.1:${port}/ws?token=${token}`);
+    const timeout = setTimeout(() => { socket.close(); reject(new Error("snapshot timed out")); }, 5_000);
+    socket.onmessage = (event) => {
+      if (typeof event.data !== "string") return;
+      const message = JSON.parse(event.data);
+      if (message.type === "snapshot") { clearTimeout(timeout); socket.close(); resolve(message); }
+    };
+  });
+  const savedTitle = `Canvas saved draft ${Date.now()}`;
+  const offlineTitle = `Recovered offline ${Date.now()}`;
+  const offlineBody = `offline text ${Date.now()}`;
+  await page.addInitScript(({ canvasId, savedTitle: title }) => {
+    localStorage.setItem(`cv-artifact-draft:${encodeURIComponent(canvasId)}:main`, JSON.stringify({ kind: "note", title, text: "keep this canvas draft" }));
+    const NativeWebSocket = window.WebSocket;
+    let connections = 0;
+    window.WebSocket = new Proxy(NativeWebSocket, {
+      construct(target, args) {
+        const socket = Reflect.construct(target, args) as WebSocket;
+        const connection = ++connections;
+        if (connection === 1) (window as any).__legacyCanvasSocket = socket;
+        let onmessage: ((event: MessageEvent) => void) | null = null;
+        Object.defineProperty(socket, "onmessage", {
+          configurable: true,
+          get: () => onmessage,
+          set: (handler: ((event: MessageEvent) => void) | null) => {
+            onmessage = handler;
+            if (!handler) return;
+            socket.addEventListener("message", (event) => {
+              if (connection === 1 && typeof event.data === "string") {
+                const message = JSON.parse(event.data);
+                if (message.type === "snapshot") delete message.canvas_id;
+                handler(new MessageEvent("message", { data: JSON.stringify(message) }));
+                return;
+              }
+              handler(event);
+            });
+          },
+        });
+        return socket;
+      },
+    });
+  }, { canvasId: snapshot.canvas_id, savedTitle });
+  await boot(page);
+  await page.waitForFunction(() => Boolean((window as any).__legacyCanvasSocket));
+  await page.locator("button[title^='Tools —']").click();
+  const dock = page.getByRole("dialog", { name: "Tools panel" });
+  await dock.getByRole("button", { name: "Add Artifacts to canvas" }).click();
+  const panel = page.locator(".react-flow__node-panel [data-panel='artifacts']").first();
+  await panel.getByRole("button", { name: "+ new" }).click();
+  await expect(panel.getByPlaceholder("title")).toBeEnabled();
+  await panel.getByPlaceholder("title").fill(offlineTitle);
+  await panel.getByPlaceholder("contents (optional)").fill(offlineBody);
+  await page.evaluate(() => (window as any).__legacyCanvasSocket.close());
+  await expect(panel.getByText("Offline draft available")).toBeVisible({ timeout: 10_000 });
+  await expect(panel.getByPlaceholder("title")).toHaveValue(savedTitle);
+  await panel.getByRole("button", { name: "Create on this board" }).click();
+  await expect(panel.getByText(offlineTitle, { exact: true })).toBeVisible({ timeout: 8_000 });
+  await expect(panel.getByPlaceholder("title")).toHaveValue(savedTitle);
+});
+
+test("a second Artifacts tab receives and keeps the newest draft", async ({ page }) => {
+  await boot(page);
+  await page.locator("button[title^='Tools —']").click();
+  await page.getByRole("dialog", { name: "Tools panel" }).getByRole("button", { name: "Add Artifacts to canvas" }).click();
+  const live = page.locator(".react-flow__node-panel [data-panel='artifacts']").first();
+
+  const secondTab = await page.context().newPage();
+  await boot(secondTab);
+  await secondTab.locator("button[title^='Tools —']").click();
+  await secondTab.getByRole("dialog", { name: "Tools panel" }).getByRole("button", { name: "Add Artifacts to canvas" }).click();
+  const stale = secondTab.locator(".react-flow__node-panel [data-panel='artifacts']").first();
+
+  const title = `Cross-tab artifact draft ${Date.now()}`;
+  const body = `fresh text from another tab ${Date.now()}`;
+  await stale.getByRole("button", { name: "+ new" }).click();
+  await live.getByRole("button", { name: "+ new" }).click();
+  await live.getByPlaceholder("title").fill(title);
+  await live.getByPlaceholder("contents (optional)").fill(body);
+  await expect(stale.getByPlaceholder("title")).toHaveValue(title);
+  await expect(stale.getByPlaceholder("contents (optional)")).toHaveValue(body);
+
+  await secondTab.reload();
+  await expect(secondTab.locator(".react-flow")).toBeVisible({ timeout: 15_000 });
+  await secondTab.locator("button[title^='Tools —']").click();
+  await secondTab.getByRole("dialog", { name: "Tools panel" }).getByRole("button", { name: "Add Artifacts to canvas" }).click();
+  const restored = secondTab.locator(".react-flow__node-panel [data-panel='artifacts']").first();
+  await expect(restored.getByPlaceholder("title")).toHaveValue(title);
+  await expect(restored.getByPlaceholder("contents (optional)")).toHaveValue(body);
+  await secondTab.close();
+});
+
 test("Artifacts actions save to Obsidian, publish, download PDFs, and delete", async ({ page }) => {
   const { vault } = await boot(page);
   await page.locator("button[title^='Tools —']").click();
@@ -1484,29 +1739,24 @@ test("panel chrome minimizes, restores, and closes with accessible controls", as
   await dock.getByRole("button", { name: "Add Inbox to canvas" }).click();
   const panel = page.locator(".react-flow__node-panel").filter({ has: page.locator("[data-panel='inbox']") }).first();
   await expect(panel).toBeVisible();
-  // Panel chrome reveals once the card is selected — click first, then the
-  // keyboard flow operates the now-visible controls.
-  await panel.click({ position: { x: 60, y: 14 } });
+  // Activate native titlebar controls by keyboard even before the chrome has
+  // been revealed by selection.
   const minimize = panel.getByRole("button", { name: "Minimize panel" });
-  await minimize.focus();
-  await page.keyboard.press("Enter");
+  await minimize.press("Enter");
   await expect(panel.locator(".nodrag.nowheel")).toBeHidden();
   const expand = panel.getByRole("button", { name: "Expand panel" });
-  await expand.focus();
-  await page.keyboard.press("Enter");
+  await expand.press("Enter");
   await expect(panel.locator(".nodrag.nowheel")).toBeVisible();
   const original = await panel.boundingBox();
   const maximize = panel.getByRole("button", { name: "Maximize panel" });
-  await maximize.focus();
-  await page.keyboard.press("Enter");
+  await maximize.press("Enter");
   await expect(panel.getByRole("button", { name: "Restore panel size" })).toBeVisible();
   await expect.poll(async () => {
     const rect = await panel.boundingBox();
     return rect!.width * rect!.height;
   }).toBeGreaterThan(original!.width * original!.height * 2);
   const restore = panel.getByRole("button", { name: "Restore panel size" });
-  await restore.focus();
-  await page.keyboard.press("Enter");
+  await restore.press("Enter");
   await expect(panel.getByRole("button", { name: "Maximize panel" })).toBeVisible();
   await expect.poll(async () => {
     const rect = await panel.boundingBox();
@@ -1515,7 +1765,8 @@ test("panel chrome minimizes, restores, and closes with accessible controls", as
   const restored = await panel.boundingBox();
   expect(Math.abs(restored!.width - original!.width)).toBeLessThan(3);
   expect(Math.abs(restored!.height - original!.height)).toBeLessThan(3);
-  await panel.getByRole("button", { name: "Close panel" }).click();
+  const close = panel.getByRole("button", { name: "Close panel" });
+  await close.press("Enter");
   await expect(panel).toBeHidden();
 });
 
@@ -1571,6 +1822,8 @@ test("panel card drags to a new position", async ({ page }) => {
   const box = before!;
   await page.mouse.move(box.x + box.width / 2, box.y + 12);
   await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2 + 14, box.y + 22, { steps: 2 });
+  await expect(node.locator(":scope > .glass-panel")).toHaveCSS("animation-name", "cv-card-grab");
   await page.mouse.move(box.x + box.width / 2 + 140, box.y + 100, { steps: 12 });
   await page.mouse.up();
   await page.waitForTimeout(600);
