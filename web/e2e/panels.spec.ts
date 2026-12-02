@@ -1178,6 +1178,8 @@ test("Tools Pause all freezes every board PTY and Resume all continues them", as
   await page.waitForTimeout(650);
   expect(markers.map((path) => statSync(path).size)).toEqual(pausedSizes);
 
+  // Pause all dismisses the Tools panel to surface the feedback notice; reopen it.
+  tools = await openTools();
   await tools.getByRole("button", { name: "Resume all" }).click();
   for (let i = 0; i < markers.length; i++) {
     await expect.poll(() => statSync(markers[i]).size, { timeout: 5_000 }).toBeGreaterThan(pausedSizes[i]);
