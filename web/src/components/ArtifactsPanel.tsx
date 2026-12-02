@@ -90,7 +90,7 @@ export function ArtifactsPanel() {
   const vaultDir = useBoard((s) => s.vaultDir);
   const vaultAppend = useBoard((s) => s.vaultAppend);
   const notify = useBoard((s) => s.notify);
-  const { screenToFlowPosition } = useReactFlow();
+  const { screenToFlowPosition, getZoom } = useReactFlow();
   const boardId = activeBoard ?? "main";
   const panelNodeId = useNodeId() ?? "artifacts";
   const draftScope = canvasId
@@ -543,7 +543,8 @@ export function ArtifactsPanel() {
                   flexShrink: 0,
                 }}
                 onClick={() => {
-                  pinArtifact(a, screenToFlowPosition(cleanPinSpot("artifacts", { x: 440, y: 320 })));
+                  const zoom = getZoom();
+                  pinArtifact(a, screenToFlowPosition(cleanPinSpot("artifacts", { x: 440 * zoom, y: 320 * zoom })));
                   closePanelNode("panel-artifacts");
                   requestNav("canvas");
                   notify("Added the full artifact window to the board.");

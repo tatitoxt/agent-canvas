@@ -70,6 +70,11 @@ export function cleanPinSpot(anchor: string | undefined, size?: Pt): Pt {
     const card: Rect = { x: c.x, y: c.y, w: cardW, h: cardH };
     if (!cardObstacles.some((o) => rectsOverlap(card, o, 6))) return c;
   }
+  // A spot under the (transient) toast lane still beats covering a node.
+  for (const c of safeCands) {
+    const card: Rect = { x: c.x, y: c.y, w: cardW, h: cardH };
+    if (!obstacles.some((o) => rectsOverlap(card, o, 6))) return c;
+  }
   return safeCands[0];
 }
 
@@ -109,12 +114,14 @@ export function agentPinSpot(nodeId: string): Pt | null {
 /** Deska's "Open in canvas" — pins this panel's content as a card on the board. */
 export function PinBtn({ title, body, anchor }: { title: string; body: string; anchor?: string }) {
   const pinCard = useBoard((s) => s.pinCard);
-  const { screenToFlowPosition } = useReactFlow();
+  const { screenToFlowPosition, getZoom } = useReactFlow();
   return (
     <button
       title="Add to Board — pin this panel as a card on the canvas"
       onClick={() => {
-        pinCard(title, body, undefined, anchor, screenToFlowPosition(cleanPinSpot(anchor, { x: 380, y: 240 })));
+        // cleanPinSpot works in screen px — scale the card size by zoom.
+        const zoom = getZoom();
+        pinCard(title, body, undefined, anchor, screenToFlowPosition(cleanPinSpot(anchor, { x: 380 * zoom, y: 240 * zoom })));
         // The floating panel was the transient view — once its content is
         // pinned to the board it closes, or both linger ("no quedan las dos").
         if (anchor) useBoard.getState().closePanelNode(`panel-${anchor}`);
