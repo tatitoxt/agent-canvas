@@ -2362,7 +2362,7 @@ test("alignment snap aligns card edges only when enabled and survives reload", a
   await page.mouse.move(inboxStart!.x + inboxStart!.width / 2 + 420, inboxStart!.y + 52, { steps: 12 });
   await page.mouse.up();
   await expect.poll(async () => (await inbox.boundingBox())!.x).toBeGreaterThan(inboxStart!.x + 350);
-  await page.locator("button[title='Files — open your Obsidian vault']").click();
+  await page.locator("button[title*='your real vault']").click();
   const vault = page.locator('.react-flow__node[data-id="panel-vault"]');
   await expect(vault).toBeVisible();
 

@@ -1845,7 +1845,11 @@ export const useBoard = create<BoardState>((set, get) => ({
     return { terminalErrors };
   }),
   vaultList: (dir) => {
-    set({ vaultDir: dir, vaultFileTarget: null, vaultFile: null });
+    // Switching vaults drops the open note; re-listing the same vault (the
+    // reconnect remount) must keep it — a draft in flight belongs to the
+    // editor, not the listing.
+    if (dir !== get().vaultDir) set({ vaultFileTarget: null, vaultFile: null });
+    set({ vaultDir: dir });
     try { localStorage.setItem("cv-vault-dir", dir); } catch { /* noop */ }
     client?.vaultList(dir);
   },
