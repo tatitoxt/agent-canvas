@@ -65,7 +65,13 @@ const PERMISSION_LABEL: Record<string, string> = {
 };
 
 export function cliMeta(cli: string) {
-  return CLI_META[cli.toLowerCase()] ?? { mark: "▢", label: cli, color: "var(--cv-ink)" };
+  // A plain object lookup also finds INHERITED properties — a custom spawn
+  // named "constructor" (or "toString", "hasOwnProperty", ...) would return
+  // the prototype's function instead of the fallback, and every meta.label/
+  // meta.color access downstream degraded or crashed the card render.
+  const key = cli.toLowerCase();
+  const meta = Object.prototype.hasOwnProperty.call(CLI_META, key) ? CLI_META[key] : undefined;
+  return meta ?? { mark: "▢", label: cli, color: "var(--cv-ink)" };
 }
 
 const ANSI_RE = /\u001b\[[0-9;?><=!$]*[a-zA-Z@]|\u001b\][^\u0007]*(?:\u0007|\u001b\\)|\u001b[()][0-9A-B]|\u001b[=>#]?[0-9]*.?/g;
