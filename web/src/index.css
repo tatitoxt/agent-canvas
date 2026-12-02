@@ -503,23 +503,6 @@ body,
   transform-origin: center;
   transform-box: border-box;
 }
-/* A brief physical cue on pickup makes the grabbed window feel attached to
-   the pointer. Animate the card surface, never React Flow's pointer transform. */
-.react-flow__node.dragging > .glass-panel,
-.react-flow__node.dragging > .agent-card {
-  animation: cv-card-grab 180ms var(--cv-ease-out) both;
-}
-@keyframes cv-card-grab {
-  0% { transform: scale(1); }
-  38% { transform: scale(1.012) rotate(-0.12deg); }
-  100% { transform: scale(1.004); }
-}
-@media (prefers-reduced-motion: reduce) {
-  .react-flow__node.dragging > .glass-panel,
-  .react-flow__node.dragging > .agent-card {
-    animation: none;
-  }
-}
 .edge-delegated .react-flow__edge-path {
   stroke-dasharray: 5 5;
   animation: edge-flow 1.6s linear infinite;

@@ -67,7 +67,13 @@ const PERMISSION_LABEL: Record<string, string> = {
 };
 
 export function cliMeta(cli: string) {
-  return CLI_META[cli.toLowerCase()] ?? { mark: "▢", label: cli, color: "var(--cv-ink)" };
+  // A plain object lookup also finds INHERITED properties — a custom spawn
+  // named "constructor" (or "toString", "hasOwnProperty", ...) would return
+  // the prototype's function instead of the fallback, and every meta.label/
+  // meta.color access downstream degraded or crashed the card render.
+  const key = cli.toLowerCase();
+  const meta = Object.prototype.hasOwnProperty.call(CLI_META, key) ? CLI_META[key] : undefined;
+  return meta ?? { mark: "▢", label: cli, color: "var(--cv-ink)" };
 }
 
 const ANSI_RE = /\u001b\[[0-9;?><=!$]*[a-zA-Z@]|\u001b\][^\u0007]*(?:\u0007|\u001b\\)|\u001b[()][0-9A-B]|\u001b[=>#]?[0-9]*.?/g;
@@ -411,7 +417,7 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
           >
             {termTitle}
           </div>
-          {roleLabel && (
+          {roleLabel && roleLabel.toLowerCase() !== meta.label.toLowerCase() && roleLabel !== termTitle && (
             <span data-testid="agent-card-role" style={{ fontSize: "var(--cv-text-xs)", fontWeight: 400, color: "var(--cv-ink-faint)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", maxWidth: 84, minWidth: 18, flex: "0 3 auto" }} title={data.name}>
               {roleLabel}
             </span>
@@ -463,6 +469,8 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
               boxShadow: `inset 0 0 0 1px color-mix(in srgb, ${meta.color} 25%, transparent)`,
             }}
             title={meta.label}
+            role="img"
+            aria-label={meta.label}
           >
             <CliMark cli={data.cli} color={meta.color} size={11} />
             <span data-testid="agent-card-cli-label" style={{ overflow: "hidden", textOverflow: "ellipsis", minWidth: 0 }}>{meta.label}</span>
