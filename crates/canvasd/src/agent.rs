@@ -247,8 +247,7 @@ pub struct Agent {
     /// Bytes reserved by queued and in-flight writes. The writer releases the
     /// reservation only after write_all completes or fails.
     writer_pending_bytes: Arc<AtomicUsize>,
-    master: Mutex<Box<dyn portable_pty::MasterPty + Send>>,
-    child: Mutex<Box<dyn Child + Send + Sync>>,
+    transport: Transport,
     #[cfg(unix)]
     process_group_leader: Option<u32>,
     /// Last PTY activity + rolling tail for status derivation. Shared with
@@ -261,6 +260,27 @@ pub struct Agent {
     pub replay_disk: bool,
     /// Whether this process was successfully suspended by the operator.
     suspended: std::sync::atomic::AtomicBool,
+}
+
+/// Where the agent's PTY actually lives. `Direct` is the historical model:
+/// the daemon holds the master fd, so the shell dies with the daemon.
+/// `Shim` delegates PTY ownership to a detached `canvasd-agent-shim`
+/// process reachable over a unix socket — the shell then survives daemon
+/// restarts and the manager re-attaches instead of respawning.
+enum Transport {
+    Direct {
+        master: Mutex<Box<dyn portable_pty::MasterPty + Send>>,
+        child: Mutex<Box<dyn Child + Send + Sync>>,
+    },
+    #[cfg(unix)]
+    Shim {
+        /// Framed control channel (resize / signal / kill). Output arrives
+        /// on the reader thread's own stream clone.
+        control: Mutex<std::os::unix::net::UnixStream>,
+        child_pid: Option<u32>,
+        /// Flipped by the reader thread on an exit frame or socket EOF.
+        exited: Arc<std::sync::atomic::AtomicBool>,
+    },
 }
 
 impl Agent {
@@ -350,24 +370,55 @@ impl Agent {
     }
 
     pub fn resize(&self, cols: u16, rows: u16) -> Result<()> {
-        self.master.lock().unwrap().resize(PtySize {
-            rows,
-            cols,
-            pixel_width: 0,
-            pixel_height: 0,
-        })?;
+        match &self.transport {
+            Transport::Direct { master, .. } => {
+                master.lock().unwrap().resize(PtySize {
+                    rows,
+                    cols,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                })?;
+            }
+            #[cfg(unix)]
+            Transport::Shim { control, .. } => {
+                let payload = serde_json::json!({"cols": cols, "rows": rows}).to_string();
+                crate::shim_proto::write_frame(
+                    &mut *control.lock().unwrap(),
+                    crate::shim_proto::TAG_RESIZE,
+                    payload.as_bytes(),
+                )?;
+            }
+        }
         Ok(())
     }
 
     pub fn kill(&self) {
-        #[cfg(windows)]
-        if let Some(pid) = self.child.lock().unwrap().process_id() {
-            if let Err(error) = kill_windows_process_tree(pid) {
-                tracing::warn!(pid, %error, "failed to terminate agent process tree");
+        #[cfg(unix)]
+        if let Transport::Shim { control, child_pid, .. } = &self.transport {
+            // Ask the shim to tear the session down cleanly; the killpg
+            // below is the belt-and-braces fallback when the shim is wedged.
+            let _ = crate::shim_proto::write_frame(
+                &mut *control.lock().unwrap(),
+                crate::shim_proto::TAG_KILL,
+                b"{}",
+            );
+            if let Some(pid) = child_pid {
+                unsafe { libc::kill(*pid as i32, libc::SIGKILL) };
             }
         }
 
-        let _ = self.child.lock().unwrap().kill();
+        #[cfg(windows)]
+        if let Transport::Direct { child, .. } = &self.transport {
+            if let Some(pid) = child.lock().unwrap().process_id() {
+                if let Err(error) = kill_windows_process_tree(pid) {
+                    tracing::warn!(pid, %error, "failed to terminate agent process tree");
+                }
+            }
+        }
+
+        if let Transport::Direct { child, .. } = &self.transport {
+            let _ = child.lock().unwrap().kill();
+        }
 
         #[cfg(unix)]
         if let Some(pgid) = self.process_group_leader {
@@ -392,10 +443,23 @@ impl Agent {
     /// be signalled — pause-all must never pretend a freeze happened.
     #[cfg(unix)]
     fn signal(&self, sig: i32) -> bool {
-        let shell_pid = self.child.lock().unwrap().process_id();
+        if let Transport::Shim { control, .. } = &self.transport {
+            // The shim owns the master fd, so it runs the same tcgetpgrp +
+            // killpg targeting locally. Delivery of the frame is what this
+            // bool attests; the shim logs what it actually signalled.
+            return crate::shim_proto::write_frame(
+                &mut *control.lock().unwrap(),
+                crate::shim_proto::TAG_SIGNAL,
+                &sig.to_le_bytes(),
+            )
+            .is_ok();
+        }
+        let Transport::Direct { master, child } = &self.transport else {
+            return false;
+        };
+        let shell_pid = child.lock().unwrap().process_id();
         let mut signalled = false;
-        let fg_pgid = self
-            .master
+        let fg_pgid = master
             .lock()
             .unwrap()
             .as_raw_fd()
@@ -462,7 +526,15 @@ impl Agent {
 
     #[allow(dead_code)]
     pub fn is_alive(&self) -> bool {
-        matches!(self.child.lock().unwrap().try_wait(), Ok(None))
+        match &self.transport {
+            Transport::Direct { child, .. } => {
+                matches!(child.lock().unwrap().try_wait(), Ok(None))
+            }
+            #[cfg(unix)]
+            Transport::Shim { exited, .. } => {
+                !exited.load(std::sync::atomic::Ordering::SeqCst)
+            }
+        }
     }
 }
 
@@ -505,19 +577,34 @@ pub struct AgentManager {
     extra_env: Mutex<HashMap<String, String>>,
     path_entries: Mutex<Vec<PathBuf>>,
     agent_env_hook: Mutex<Option<AgentEnvHook>>,
+    /// Detached-supervisor spawn mode (unix): launch each agent's PTY
+    /// under `canvasd-agent-shim` so it survives a daemon restart.
+    #[cfg(unix)]
+    shim_enabled: Mutex<bool>,
+    /// Explicit shim binary path — tests and unusual installs; the
+    /// default resolution is the executable's own directory.
+    #[cfg(unix)]
+    shim_exe: Mutex<Option<PathBuf>>,
 }
 
 impl Drop for AgentManager {
     fn drop(&mut self) {
         // The daemon owns the PTY process groups for its lifetime. Terminate
         // them on graceful shutdown so CLI children do not keep running after
-        // the canvas process exits. SIGKILL cannot run Drop; recovery for that
-        // case requires a separately validated process identity at startup.
+        // the canvas process exits. Shim-backed agents are the exception:
+        // their PTY belongs to the detached supervisor by design, so a
+        // graceful daemon stop releases the socket and leaves the shell
+        // running for the next boot to re-attach. SIGKILL cannot run Drop;
+        // shim reattachment is the recovery path for that case too.
         let agents = self
             .agents
             .get_mut()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         for agent in agents.values() {
+            #[cfg(unix)]
+            if matches!(agent.transport, Transport::Shim { .. }) {
+                continue;
+            }
             agent.kill();
         }
     }
@@ -715,6 +802,121 @@ fn path_with_exe_dir(extra_entries: &[PathBuf]) -> Option<std::ffi::OsString> {
     std::env::join_paths(entries).ok()
 }
 
+/// One chunk of PTY output on its way to clients: bumps activity,
+/// refreshes the 64KB scrollback tail, appends the durable transcript
+/// when this process owns it (the shim owns it for supervised agents),
+/// and forwards to the broadcast channel. Returns false when the
+/// broadcast side is gone so the reader thread can exit.
+fn ingest_output(
+    id: &str,
+    buf: &[u8],
+    tail: &Arc<Mutex<Vec<u8>>>,
+    last_output_at: &Arc<Mutex<std::time::Instant>>,
+    transcript_path: Option<&Path>,
+    out_tx: &mpsc::UnboundedSender<(AgentId, Vec<u8>)>,
+) -> bool {
+    *last_output_at.lock().unwrap() = std::time::Instant::now();
+    {
+        let mut t = tail.lock().unwrap();
+        t.extend_from_slice(buf);
+        // 64KB scrollback: doubles as the transcript replayed to clients
+        // on (re)connect.
+        let excess = t.len().saturating_sub(65_536);
+        if excess > 0 {
+            t.drain(..excess);
+        }
+    }
+    if let Some(path) = transcript_path {
+        append_transcript(path, buf);
+    }
+    out_tx.send((id.to_string(), buf.to_vec())).is_ok()
+}
+
+fn restored_tail(transcript_path: &Path) -> Vec<u8> {
+    std::fs::read(transcript_path)
+        .map(|data| data[data.len().saturating_sub(65_536)..].to_vec())
+        .unwrap_or_default()
+}
+
+/// The writable end of an agent's input channel: the PTY master directly,
+/// or the framed shim socket when a detached supervisor owns the PTY.
+enum PtySink {
+    Pty(Box<dyn Write + Send>),
+    #[cfg(unix)]
+    Sock(std::os::unix::net::UnixStream),
+}
+
+impl PtySink {
+    fn send(&mut self, data: &[u8]) -> std::io::Result<()> {
+        match self {
+            PtySink::Pty(w) => {
+                w.write_all(data)?;
+                w.flush()
+            }
+            #[cfg(unix)]
+            PtySink::Sock(s) => {
+                crate::shim_proto::write_frame(s, crate::shim_proto::TAG_STDIN, data)
+            }
+        }
+    }
+}
+
+/// Dedicated writer thread: the ONLY place a write to the PTY (or shim
+/// socket) can block. FIFO order is preserved by the single consumer;
+/// when the child is killed the write errors out and the thread exits,
+/// which makes every future send fail fast.
+fn spawn_writer(
+    sink: PtySink,
+) -> (
+    std::sync::mpsc::Sender<PendingPtyWrite>,
+    Arc<AtomicUsize>,
+) {
+    let (writer_tx, writer_rx) = std::sync::mpsc::channel::<PendingPtyWrite>();
+    let writer_pending_bytes = Arc::new(AtomicUsize::new(0));
+    std::thread::spawn(move || {
+        let mut sink = sink;
+        while let Ok(pending) = writer_rx.recv() {
+            if sink.send(&pending.data).is_err() {
+                break;
+            }
+        }
+    });
+    (writer_tx, writer_pending_bytes)
+}
+
+/// Reader loop for a shim-backed agent: framed output instead of a raw
+/// PTY stream, and the shim owns the transcript file so this side never
+/// appends to it. An exit frame or a dead socket both mark the agent
+/// exited — the socket going away while the child lives only happens
+/// when the shim itself died, in which case the session is over anyway.
+#[cfg(unix)]
+fn spawn_shim_reader(
+    stream: std::os::unix::net::UnixStream,
+    id: String,
+    tail: Arc<Mutex<Vec<u8>>>,
+    last_output_at: Arc<Mutex<std::time::Instant>>,
+    exited: Arc<std::sync::atomic::AtomicBool>,
+    out_tx: mpsc::UnboundedSender<(AgentId, Vec<u8>)>,
+    exit_tx: mpsc::UnboundedSender<AgentId>,
+) {
+    std::thread::spawn(move || {
+        let mut stream = stream;
+        loop {
+            match crate::shim_proto::read_frame(&mut stream) {
+                Ok(Some((crate::shim_proto::TAG_OUTPUT, data))) => {
+                    if !ingest_output(&id, &data, &tail, &last_output_at, None, &out_tx) {
+                        break;
+                    }
+                }
+                Ok(Some((crate::shim_proto::TAG_EXIT, _))) | Ok(None) | Err(_) => break,
+                Ok(Some(_)) => {}
+            }
+        }
+        exited.store(true, std::sync::atomic::Ordering::SeqCst);
+        let _ = exit_tx.send(id);
+    });
+}
+
 impl Default for AgentManager {
     fn default() -> Self {
         Self::new()
@@ -735,6 +937,10 @@ impl AgentManager {
             extra_env: Mutex::new(HashMap::new()),
             path_entries: Mutex::new(Vec::new()),
             agent_env_hook: Mutex::new(None),
+            #[cfg(unix)]
+            shim_enabled: Mutex::new(true),
+            #[cfg(unix)]
+            shim_exe: Mutex::new(None),
         }
     }
 
@@ -773,6 +979,260 @@ impl AgentManager {
     /// Overridable because the Tauri app's cwd is not the repo.
     pub fn set_transcript_dir(&self, dir: impl Into<PathBuf>) {
         *self.transcript_dir.lock().unwrap() = dir.into();
+    }
+
+    fn transcript_path(&self, id: &str) -> PathBuf {
+        self.transcript_dir
+            .lock()
+            .unwrap()
+            .join(format!("{id}.bin"))
+    }
+
+    /// Detached-supervisor mode is Unix-only and can be pinned off with
+    /// CANVASD_DISABLE_AGENT_SHIM=1 for debugging or constrained hosts,
+    /// or per-manager for tests and embedders that can't ship the shim.
+    #[cfg(unix)]
+    pub fn set_shim_enabled(&self, enabled: bool) {
+        *self.shim_enabled.lock().unwrap() = enabled;
+    }
+
+    #[cfg(unix)]
+    fn shim_enabled(&self) -> bool {
+        *self.shim_enabled.lock().unwrap()
+            && std::env::var_os("CANVASD_DISABLE_AGENT_SHIM").is_none()
+    }
+
+    /// Pin the shim binary location (tests point it at the cargo target
+    /// dir; production finds it beside the canvasd binary).
+    #[cfg(unix)]
+    pub fn set_shim_exe(&self, path: impl Into<PathBuf>) {
+        *self.shim_exe.lock().unwrap() = Some(path.into());
+    }
+
+    /// Locate the shim binary: a pinned path, the CANVASD_AGENT_SHIM
+    /// override, then the directory holding this executable (canvasd and
+    /// the shim build side by side). `None` when it isn't installed —
+    /// the caller falls back to the direct PTY.
+    #[cfg(unix)]
+    fn shim_exe(&self) -> Option<PathBuf> {
+        if let Some(p) = self.shim_exe.lock().unwrap().clone() {
+            return Some(p);
+        }
+        if let Some(p) = std::env::var_os("CANVASD_AGENT_SHIM") {
+            return Some(PathBuf::from(p));
+        }
+        if let Ok(exe) = std::env::current_exe() {
+            let sibling = exe.with_file_name("canvasd-agent-shim");
+            if sibling.is_file() {
+                return Some(sibling);
+            }
+        }
+        None
+    }
+
+    /// Spawn the agent under a detached `canvasd-agent-shim`: the shim owns
+    /// the PTY, so a daemon restart re-attaches instead of respawning.
+    /// `Ok(None)` means the shim could not be started at all and the
+    /// caller should use the direct PTY path.
+    #[cfg(unix)]
+    #[allow(clippy::too_many_arguments)]
+    fn launch_shim(
+        &self,
+        id: &str,
+        name: &str,
+        command: &str,
+        spawn_dir: &Path,
+        worktree: &Path,
+        permission: &str,
+        env: &[(String, String)],
+        out_tx: mpsc::UnboundedSender<(AgentId, Vec<u8>)>,
+        exit_tx: mpsc::UnboundedSender<AgentId>,
+        replay_disk: bool,
+    ) -> Result<Option<AgentId>> {
+        use crate::shim_proto::*;
+        let Some(exe) = self.shim_exe() else {
+            return Ok(None);
+        };
+        let dir = shim_dir(&self.transcript_dir.lock().unwrap());
+        std::fs::create_dir_all(&dir)?;
+        let sock = sock_path(&dir, id);
+        let spec_file = spec_path(&dir, id);
+        let transcript = self.transcript_path(id);
+        let spec = SpawnSpec {
+            program: "/bin/bash".into(),
+            args: vec!["-lc".into(), unix_shell_script(command)],
+            cwd: spawn_dir.to_path_buf(),
+            env: env.to_vec(),
+            cols: 80,
+            rows: 24,
+        };
+        std::fs::write(&spec_file, serde_json::to_vec(&spec)?)?;
+
+        // Detached: its own session, stdio to a shim log — the daemon is
+        // free to die without taking the agent's PTY with it.
+        let log = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log_path(&dir, id))?;
+        let log_err = log.try_clone()?;
+        let mut cmd = std::process::Command::new(exe);
+        cmd.arg("--id")
+            .arg(id)
+            .arg("--sock")
+            .arg(&sock)
+            .arg("--spec")
+            .arg(&spec_file)
+            .arg("--transcript")
+            .arg(&transcript)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::from(log))
+            .stderr(std::process::Stdio::from(log_err));
+        use std::os::unix::process::CommandExt;
+        unsafe {
+            cmd.pre_exec(|| {
+                libc::setsid();
+                Ok(())
+            });
+        }
+        let mut shim_process = match cmd.spawn() {
+            Ok(child) => child,
+            Err(error) => {
+                let _ = std::fs::remove_file(&spec_file);
+                tracing::warn!(agent_id = %id, %error, "could not start agent shim");
+                return Ok(None);
+            }
+        };
+
+        match self.attach_shim(
+            id, name, command, worktree, permission, out_tx, exit_tx, replay_disk, 75,
+        ) {
+            Ok(result) => Ok(result),
+            Err(error) => {
+                // A wedged shim: kill it so a later spawn doesn't connect
+                // to a half-alive socket, then degrade to the direct PTY.
+                let _ = shim_process.kill();
+                let _ = std::fs::remove_file(&sock);
+                let _ = std::fs::remove_file(&spec_file);
+                Err(error)
+            }
+        }
+    }
+
+    /// Connect to a shim's socket and register the agent in the live map.
+    /// Used both right after `launch_shim` and to re-attach after a
+    /// daemon restart. `Ok(None)` = no live shim for this id.
+    #[cfg(unix)]
+    #[allow(clippy::too_many_arguments)]
+    fn attach_shim(
+        &self,
+        id: &str,
+        name: &str,
+        command: &str,
+        worktree: &Path,
+        permission: &str,
+        out_tx: mpsc::UnboundedSender<(AgentId, Vec<u8>)>,
+        exit_tx: mpsc::UnboundedSender<AgentId>,
+        replay_disk: bool,
+        // Connect attempts (~40ms apart): a just-spawned shim needs time
+        // to bind; a reattach probe of a stale socket gives up fast.
+        retries: u32,
+    ) -> Result<Option<AgentId>> {
+        use crate::shim_proto::*;
+        use std::os::unix::net::UnixStream;
+        let dir = shim_dir(&self.transcript_dir.lock().unwrap());
+        let sock = sock_path(&dir, id);
+        // The socket file only exists after the shim binds, and a just-
+        // spawned shim needs a moment: connect-retry handles both cases.
+        let mut stream = None;
+        for _ in 0..retries {
+            match UnixStream::connect(&sock) {
+                Ok(s) => {
+                    stream = Some(s);
+                    break;
+                }
+                Err(_) => std::thread::sleep(std::time::Duration::from_millis(40)),
+            }
+        }
+        let Some(mut stream) = stream else {
+            return Ok(None);
+        };
+        stream.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
+        let ready = match read_frame(&mut stream)? {
+            Some((TAG_READY, payload)) => payload,
+            _ => anyhow::bail!("agent shim did not send READY"),
+        };
+        stream.set_read_timeout(None)?;
+        let ready: serde_json::Value = serde_json::from_slice(&ready)?;
+        let child_pid = ready["child_pid"].as_u64().map(|p| p as u32);
+        let pgid = ready["pgid"].as_u64().map(|p| p as u32);
+
+        let control = stream.try_clone()?;
+        let sink = stream.try_clone()?;
+        let exited = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let last_output_at = Arc::new(Mutex::new(std::time::Instant::now()));
+        let transcript = self.transcript_path(id);
+        let tail = Arc::new(Mutex::new(restored_tail(&transcript)));
+        spawn_shim_reader(
+            stream,
+            id.to_string(),
+            tail.clone(),
+            last_output_at.clone(),
+            exited.clone(),
+            out_tx,
+            exit_tx,
+        );
+        let (writer_tx, writer_pending_bytes) = spawn_writer(PtySink::Sock(sink));
+        let agent = Agent {
+            id: id.to_string(),
+            name: name.to_string(),
+            cli: CliKind::from_command(command),
+            command: command.to_string(),
+            worktree: worktree.to_path_buf(),
+            permission: permission.to_string(),
+            writer_tx,
+            writer_pending_bytes,
+            transport: Transport::Shim {
+                control: Mutex::new(control),
+                child_pid,
+                exited,
+            },
+            process_group_leader: pgid,
+            last_output_at,
+            tail,
+            replay_disk,
+            suspended: std::sync::atomic::AtomicBool::new(false),
+        };
+        self.agents
+            .lock()
+            .unwrap()
+            .insert(id.to_string(), agent);
+        info!(agent_id = %id, name, command, "agent attached via shim");
+        Ok(Some(id.to_string()))
+    }
+
+    /// Re-attach to a still-running supervised shell after a daemon
+    /// restart. `false` means no live shim exists for this id — the
+    /// caller proceeds with the ordinary respawn path. Public for the
+    /// daemon's startup sweep over persisted agent rows.
+    #[cfg(unix)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn reattach_detached(
+        &self,
+        id: &str,
+        name: &str,
+        command: &str,
+        worktree: &Path,
+        permission: &str,
+        out_tx: mpsc::UnboundedSender<(AgentId, Vec<u8>)>,
+        exit_tx: mpsc::UnboundedSender<AgentId>,
+    ) -> bool {
+        if !self.shim_enabled() || self.agents.lock().unwrap().contains_key(id) {
+            return false;
+        }
+        matches!(
+            self.attach_shim(id, name, command, worktree, permission, out_tx, exit_tx, true, 5),
+            Ok(Some(_))
+        )
     }
 
     /// Spawn `command` in a PTY inside a fresh worktree of `repo_root`.
@@ -829,6 +1289,24 @@ impl AgentManager {
             }
         }
         let id = id.to_string();
+        // A supervised shell may still be alive under its shim even though
+        // the daemon (or this manager entry) went away: re-attach instead
+        // of respawning whenever the socket answers.
+        #[cfg(unix)]
+        {
+            let wt = repo_root.join(".canvas-worktrees").join(&id);
+            if self.reattach_detached(
+                &id,
+                name,
+                command,
+                &wt,
+                permission,
+                out_tx.clone(),
+                exit_tx.clone(),
+            ) {
+                return Ok(id);
+            }
+        }
         let worktree = ensure_worktree(repo_root, &id, name)?;
         let mut spawn_dir = worktree.join(&rel);
         // A renamed/deleted launch subdirectory must not silently land the
@@ -866,30 +1344,24 @@ impl AgentManager {
         pty_env: &[(String, String)],
         replay_disk: bool,
     ) -> Result<AgentId> {
-        let pty_system = native_pty_system();
-        let pair = pty_system.openpty(PtySize {
-            rows: 24,
-            cols: 80,
-            pixel_width: 0,
-            pixel_height: 0,
-        })?;
-
         // Allowlisted env: the PTY does not inherit arbitrary session env.
-        let mut cmd = shell_command(command);
-        cmd.cwd(spawn_dir);
-        cmd.env("TERM", "xterm-256color");
-        cmd.env("CANVAS_AGENT_ID", &id);
+        // Collected into a Vec so the identical list can either populate a
+        // local CommandBuilder (direct spawn) or be handed to the shim.
+        let mut env: Vec<(String, String)> = vec![
+            ("TERM".into(), "xterm-256color".into()),
+            ("CANVAS_AGENT_ID".into(), id.clone()),
+        ];
         // The PTY's HOME comes from the portable resolver: $HOME verbatim
         // when set (identical to before), the passwd entry when unset —
         // the old `/` fallback only ever applied on a home-less system.
         #[cfg(unix)]
-        cmd.env(
-            "HOME",
+        env.push((
+            "HOME".into(),
             crate::paths::home_dir()
                 .unwrap_or_else(|| PathBuf::from("/"))
                 .to_string_lossy()
                 .to_string(),
-        );
+        ));
         // Many agent CLIs read HOME even on Windows. Populate it from the
         // real user profile instead of the Unix-only `/` fallback — env
         // first (an intentional USERPROFILE redirect must win), then the
@@ -900,21 +1372,21 @@ impl AgentManager {
             .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
             .or_else(crate::paths::home_dir)
         {
-            cmd.env("HOME", home);
+            env.push(("HOME".into(), home.to_string_lossy().to_string()));
         }
         for (k, v) in self.extra_env.lock().unwrap().iter() {
-            cmd.env(k, v);
+            env.push((k.clone(), v.clone()));
         }
         // Identity-scoped values come after process-wide extra_env so a
         // per-agent credential can override a host default for this PTY.
         let env_hook = self.agent_env_hook.lock().unwrap().clone();
         if let Some(hook) = env_hook {
             for (k, v) in hook(&id) {
-                cmd.env(k, v);
+                env.push((k, v));
             }
         }
         for (k, v) in pty_env {
-            cmd.env(k, v);
+            env.push((k.clone(), v.clone()));
         }
         // Put the directory holding this binary (canvasd / the app) first
         // on PATH so `canvasctl` is reachable inside every PTY. If the exe
@@ -922,17 +1394,56 @@ impl AgentManager {
         let extra_path_entries = self.path_entries.lock().unwrap().clone();
         if let Some(prefix) = control_path_prefix(&extra_path_entries) {
             // Read by unix_shell_script after login profiles have run.
-            cmd.env("CANVAS_PATH_PREPEND", prefix);
+            env.push(("CANVAS_PATH_PREPEND".into(), prefix.to_string_lossy().to_string()));
         }
         if let Some(path) = path_with_exe_dir(&extra_path_entries) {
-            cmd.env("PATH", path);
+            env.push(("PATH".into(), path.to_string_lossy().to_string()));
         }
         #[cfg(windows)]
         // cmd.exe otherwise searches the worktree itself before PATH for a
         // bare command, letting checkout content impersonate canvasctl and
         // steal the control token. Defining this variable (any value) makes
         // NeedCurrentDirectoryForExePath omit the current directory.
-        cmd.env("NoDefaultCurrentDirectoryInExePath", "1");
+        env.push(("NoDefaultCurrentDirectoryInExePath".into(), "1".into()));
+
+        // Unix: prefer the detached supervisor so the shell survives a
+        // daemon restart. Any failure — missing shim binary, refused
+        // socket, spawn error — falls through to the direct PTY below.
+        #[cfg(unix)]
+        if self.shim_enabled() {
+            match self.launch_shim(
+                &id,
+                name,
+                command,
+                spawn_dir,
+                &worktree,
+                permission,
+                &env,
+                out_tx.clone(),
+                exit_tx.clone(),
+                replay_disk,
+            ) {
+                Ok(Some(agent_id)) => return Ok(agent_id),
+                Ok(None) => {}
+                Err(error) => {
+                    tracing::warn!(agent_id = %id, %error, "agent shim launch failed — direct PTY fallback")
+                }
+            }
+        }
+
+        let pty_system = native_pty_system();
+        let pair = pty_system.openpty(PtySize {
+            rows: 24,
+            cols: 80,
+            pixel_width: 0,
+            pixel_height: 0,
+        })?;
+
+        let mut cmd = shell_command(command);
+        cmd.cwd(spawn_dir);
+        for (k, v) in &env {
+            cmd.env(k, v);
+        }
 
         let child = pair.slave.spawn_command(cmd)?;
         drop(pair.slave);
@@ -942,36 +1453,18 @@ impl AgentManager {
         let mut reader = pair.master.try_clone_reader()?;
         let writer = pair.master.take_writer()?;
 
-        // Dedicated writer thread: the ONLY place a write_all to the PTY
-        // master can block. FIFO order is preserved by the single consumer;
-        // when the child is killed the write errors out and the thread
-        // exits, which makes every future send fail fast.
-        let (writer_tx, writer_rx) = std::sync::mpsc::channel::<PendingPtyWrite>();
-        let writer_pending_bytes = Arc::new(AtomicUsize::new(0));
-        std::thread::spawn(move || {
-            let mut writer = writer;
-            while let Ok(pending) = writer_rx.recv() {
-                if writer.write_all(&pending.data).is_err() {
-                    break;
-                }
-                let _ = writer.flush();
-            }
-        });
+        let (writer_tx, writer_pending_bytes) = spawn_writer(PtySink::Pty(writer));
 
         let agent_id = id.clone();
         let last_output_at = Arc::new(Mutex::new(std::time::Instant::now()));
-        let transcript_dir = self.transcript_dir.lock().unwrap().clone();
-        let transcript_path = transcript_dir.join(format!("{id}.bin"));
-        let restored_tail = std::fs::read(&transcript_path)
-            .map(|data| data[data.len().saturating_sub(65_536)..].to_vec())
-            .unwrap_or_default();
-        let tail = Arc::new(Mutex::new(restored_tail));
+        let transcript_path = self.transcript_path(&id);
+        let tail = Arc::new(Mutex::new(restored_tail(&transcript_path)));
         let last_for_reader = last_output_at.clone();
         let tail_for_reader = tail.clone();
         let id_for_reader = id.clone();
         std::thread::spawn(move || {
             let mut buf = [0u8; 8192];
-            let _ = std::fs::create_dir_all(&transcript_dir);
+            let _ = std::fs::create_dir_all(transcript_path.parent().unwrap());
             loop {
                 match reader.read(&mut buf) {
                     Ok(0) | Err(_) => {
@@ -979,22 +1472,14 @@ impl AgentManager {
                         break;
                     }
                     Ok(n) => {
-                        *last_for_reader.lock().unwrap() = std::time::Instant::now();
-                        {
-                            let mut t = tail_for_reader.lock().unwrap();
-                            t.extend_from_slice(&buf[..n]);
-                            // 64KB scrollback: doubles as the transcript
-                            // replayed to clients on (re)connect.
-                            let excess = t.len().saturating_sub(65_536);
-                            if excess > 0 {
-                                t.drain(..excess);
-                            }
-                        }
-                        append_transcript(&transcript_path, &buf[..n]);
-                        if out_tx
-                            .send((id_for_reader.clone(), buf[..n].to_vec()))
-                            .is_err()
-                        {
+                        if !ingest_output(
+                            &id_for_reader,
+                            &buf[..n],
+                            &tail_for_reader,
+                            &last_for_reader,
+                            Some(&transcript_path),
+                            &out_tx,
+                        ) {
                             break;
                         }
                     }
@@ -1011,8 +1496,10 @@ impl AgentManager {
             permission: permission.to_string(),
             writer_tx,
             writer_pending_bytes,
-            master: Mutex::new(pair.master),
-            child: Mutex::new(child),
+            transport: Transport::Direct {
+                master: Mutex::new(pair.master),
+                child: Mutex::new(child),
+            },
             #[cfg(unix)]
             process_group_leader,
             last_output_at,
@@ -2364,6 +2851,149 @@ mod tests {
         assert!(!dir.join(".git").exists());
         // …and the worktree failure still surfaces rather than being hidden.
         assert!(ensure_worktree(&dir, "testagent02", "Terminal").is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The shim binary cargo builds under target/<profile>. The unit-test
+    /// executable can live in deps/ or a build-script out dir, so walk up
+    /// until the binary is found.
+    #[cfg(unix)]
+    fn shim_test_exe() -> PathBuf {
+        let mut dir = std::env::current_exe()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        loop {
+            let candidate = dir.join("canvasd-agent-shim");
+            if candidate.is_file() {
+                return candidate;
+            }
+            if !dir.pop() {
+                panic!("canvasd-agent-shim not built alongside the test binary");
+            }
+        }
+    }
+
+    /// Collect PTY output until `needle` appears or the deadline passes.
+    #[cfg(unix)]
+    fn drain_until(
+        rx: &mut mpsc::UnboundedReceiver<(AgentId, Vec<u8>)>,
+        needle: &str,
+        timeout: std::time::Duration,
+    ) -> String {
+        let start = std::time::Instant::now();
+        let mut acc = Vec::new();
+        while start.elapsed() < timeout {
+            match rx.try_recv() {
+                Ok((_, bytes)) => {
+                    acc.extend_from_slice(&bytes);
+                    if String::from_utf8_lossy(&acc).contains(needle) {
+                        break;
+                    }
+                }
+                Err(_) => std::thread::sleep(std::time::Duration::from_millis(20)),
+            }
+        }
+        String::from_utf8_lossy(&acc).to_string()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn restart_reattaches_to_live_shim_shell() {
+        let dir = git_temp_root();
+        let transcripts = dir.join("transcripts");
+        std::fs::create_dir_all(&transcripts).unwrap();
+        let id = "agent-shim-reatt";
+        std::fs::create_dir_all(dir.join(".canvas-worktrees").join(id)).unwrap();
+
+        // First "daemon run": spawn a shell under the detached shim.
+        let manager = AgentManager::new();
+        manager.set_transcript_dir(transcripts.clone());
+        manager.set_shim_exe(shim_test_exe());
+        let (out_tx, mut out_rx) = mpsc::unbounded_channel();
+        let (exit_tx, _exit_rx) = mpsc::unbounded_channel();
+        manager
+            .spawn_with_id(id, "sup", "cat", ".", &dir, "supervised", out_tx, exit_tx, &[])
+            .unwrap();
+        manager.write(id, b"echo boot-marker\n").unwrap();
+        assert!(
+            drain_until(&mut out_rx, "boot-marker", std::time::Duration::from_secs(10))
+                .contains("boot-marker"),
+            "shim-backed shell did not echo input"
+        );
+        // The recorded child pid proves the SAME shell survives — a respawn
+        // would get a new pid. Capture it before dropping the manager.
+        let pid_before = match &manager.agents.lock().unwrap()[id].transport {
+            Transport::Shim { child_pid, .. } => *child_pid,
+            _ => panic!("agent did not launch under the shim"),
+        };
+        // Simulate daemon death: Drop releases the socket but must not kill
+        // the supervised shell.
+        drop(manager);
+        assert!(unsafe { libc::kill(pid_before.unwrap() as i32, 0) } == 0);
+
+        // Second "daemon run": a fresh manager reattaches instead of
+        // respawning — same shim socket, same child pid.
+        let manager2 = AgentManager::new();
+        manager2.set_transcript_dir(transcripts.clone());
+        manager2.set_shim_exe(shim_test_exe());
+        let (out_tx2, mut out_rx2) = mpsc::unbounded_channel();
+        let (exit_tx2, mut exit_rx2) = mpsc::unbounded_channel();
+        manager2
+            .spawn_with_id(id, "sup", "cat", ".", &dir, "supervised", out_tx2, exit_tx2, &[])
+            .unwrap();
+        let pid_after = match &manager2.agents.lock().unwrap()[id].transport {
+            Transport::Shim { child_pid, .. } => *child_pid,
+            _ => panic!("reattach did not produce a shim agent"),
+        };
+        assert_eq!(pid_before, pid_after, "reattach spawned a new shell");
+        // IO flows through the reattached socket.
+        manager2.write(id, b"echo after-restart\n").unwrap();
+        assert!(
+            drain_until(&mut out_rx2, "after-restart", std::time::Duration::from_secs(10))
+                .contains("after-restart"),
+            "no output through the reattached socket"
+        );
+        // Output that ran while the daemon was down sits in the transcript.
+        let disk = std::fs::read(transcripts.join(format!("{id}.bin"))).unwrap();
+        assert!(String::from_utf8_lossy(&disk).contains("boot-marker"));
+
+        manager2.kill(id).unwrap();
+        let _ = exit_rx2.try_recv();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dead_shim_falls_back_to_respawn() {
+        // No shim socket for this id: spawn_with_id must respawn normally.
+        let dir = git_temp_root();
+        let transcripts = dir.join("transcripts");
+        std::fs::create_dir_all(&transcripts).unwrap();
+        let id = "agent-shim-dead0";
+        std::fs::create_dir_all(dir.join(".canvas-worktrees").join(id)).unwrap();
+
+        let manager = AgentManager::new();
+        manager.set_transcript_dir(transcripts.clone());
+        manager.set_shim_exe(shim_test_exe());
+        let (out_tx, _out_rx) = mpsc::unbounded_channel();
+        let (exit_tx, _exit_rx) = mpsc::unbounded_channel();
+        manager
+            .spawn_with_id(
+                id,
+                "sup",
+                "sleep 30",
+                ".",
+                &dir,
+                "supervised",
+                out_tx,
+                exit_tx,
+                &[],
+            )
+            .unwrap();
+        assert!(manager.statuses().iter().any(|(a, _)| a == id));
+        manager.kill(id).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

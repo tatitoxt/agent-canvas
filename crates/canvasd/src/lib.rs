@@ -13,5 +13,6 @@ pub mod orchestrate;
 pub mod paths;
 pub mod protocol;
 pub mod share;
+pub mod shim_proto;
 pub mod store;
 pub mod vault;

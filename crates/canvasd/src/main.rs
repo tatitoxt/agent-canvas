@@ -4503,6 +4503,50 @@ async fn main() -> Result<()> {
         .agents
         .set_env("CANVAS_PORT", &addr.port().to_string());
     state.agents.set_env("CANVAS_TOKEN", &token);
+    // Restart re-attach: agent shells live under detached shims that keep
+    // running while the daemon is down. Sweep the persisted roster and
+    // adopt every shim that still answers, so the board shows the shell
+    // as live instead of forcing an explicit resume. Anything without a
+    // live shim stays persisted-exited and keeps the respawn path.
+    #[cfg(unix)]
+    if let Ok(rows) = state.store.agents_snapshot() {
+        for (id, name, command, worktree, _status, _ws, permission, _board, _acct) in rows {
+            let (out_tx, mut out_rx) = mpsc::unbounded_channel::<(String, Vec<u8>)>();
+            let (exit_tx, mut exit_rx) = mpsc::unbounded_channel::<String>();
+            if !state.agents.reattach_detached(
+                &id,
+                &name,
+                &command,
+                std::path::Path::new(&worktree),
+                &permission,
+                out_tx,
+                exit_tx,
+            ) {
+                continue;
+            }
+            info!(agent_id = %id, "re-attached to supervised agent shell");
+            let ev = state.events.clone();
+            tokio::spawn(async move {
+                while let Some((id, bytes)) = out_rx.recv().await {
+                    let _ = ev.send(Event::PtyOutput(id, bytes));
+                }
+            });
+            let store2 = state.store.clone();
+            let agents2 = state.agents.clone();
+            let ev2 = state.events.clone();
+            tokio::spawn(async move {
+                while let Some(id) = exit_rx.recv().await {
+                    let _ = store2.agent_status(&id, "exited");
+                    agents2.clear_automation(&id);
+                    let _ = ev2.send(Event::Control(ServerMsg::Status {
+                        agent_id: id,
+                        status: AgentStatus::Exited,
+                        source: canvasd::protocol::StatusSource::Process,
+                    }));
+                }
+            });
+        }
+    }
     // Status ticker: re-derive every agent's status each second and emit a
     // Status event only when it changed (CLI-agnostic until real hooks land).
     {

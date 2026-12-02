@@ -548,7 +548,9 @@ async fn daemon_restart_restores_exited_agent_snapshot_and_terminal_scrollback()
         .iter()
         .find(|agent| agent["agent_id"] == agent_id)
         .expect("snapshot should retain the agent record");
-    assert_eq!(agent["status"], "exited");
+    // The detached supervisor kept the shell running while the daemon was
+    // down: the node comes back LIVE, not exited — reattach, not respawn.
+    assert_ne!(agent["status"], "exited");
     assert!(
         agent["output_bytes"].as_u64().unwrap_or(0) > 0,
         "snapshot should report persisted terminal output"
@@ -556,6 +558,16 @@ async fn daemon_restart_restores_exited_agent_snapshot_and_terminal_scrollback()
     assert!(
         collect_pty_until(&mut ws, Duration::from_secs(5), MARKER).await,
         "terminal scrollback should replay from disk after process restart"
+    );
+    // The reattached shell still takes input — same session, not a respawn.
+    ws.send(Message::Binary(
+        pty_frame(&agent_id, b"printf '\\nstill-alive-after-restart\\n'\n").into(),
+    ))
+    .await
+    .unwrap();
+    assert!(
+        collect_pty_until(&mut ws, Duration::from_secs(5), b"still-alive-after-restart").await,
+        "reattached shell should accept input after daemon restart"
     );
 }
 
@@ -897,9 +909,11 @@ async fn supervised_input_is_gated_until_approved() {
         "deny must drop the stashed input"
     );
 
-    // Approved input is released to the PTY — bash echoes it back.
+    // Approved input is released to the PTY — bash runs it and the marker
+    // output proves delivery (line echo depends on readline timing, so the
+    // assertion follows the executed command, not the echo).
     ws.send(Message::Binary(
-        pty_frame(&agent_id, b"rm -rf nope.txt\n").into(),
+        pty_frame(&agent_id, b"rm -rf nope.txt; echo approved-hit-7f3\n").into(),
     ))
     .await
     .unwrap();
@@ -915,7 +929,7 @@ async fn supervised_input_is_gated_until_approved() {
     .await
     .unwrap();
     assert!(
-        collect_pty_until(&mut ws, Duration::from_secs(5), b"rm -rf nope.txt").await,
+        collect_pty_until(&mut ws, Duration::from_secs(5), b"approved-hit-7f3").await,
         "approved input must reach the agent's PTY"
     );
 }
