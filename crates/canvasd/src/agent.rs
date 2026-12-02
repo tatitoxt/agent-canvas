@@ -542,7 +542,9 @@ impl AgentManager {
         let id = uuid_like();
         let worktree = ensure_worktree(repo_root, &id, name)?;
         let spawn_dir = worktree.join(&rel);
-        self.launch(id, name, command, &spawn_dir, worktree, permission, out_tx, exit_tx, pty_env)
+        self.launch(
+            id, name, command, &spawn_dir, worktree, permission, out_tx, exit_tx, pty_env,
+        )
     }
 
     /// Re-launch an agent whose row survived a daemon restart: same id, same
@@ -613,7 +615,9 @@ impl AgentManager {
         exit_tx: mpsc::UnboundedSender<AgentId>,
         pty_env: &[(String, String)],
     ) -> Result<AgentId> {
-        self.launch_seeded(id, name, command, spawn_dir, worktree, permission, out_tx, exit_tx, pty_env, None)
+        self.launch_seeded(
+            id, name, command, spawn_dir, worktree, permission, out_tx, exit_tx, pty_env, None,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1312,7 +1316,11 @@ mod tests {
         let worktree = dir.join("wt");
         std::fs::create_dir_all(&worktree).unwrap();
         let id = "agent-respawn01";
-        std::fs::write(transcripts.join(format!("{id}.bin")), b"old session output\r\n").unwrap();
+        std::fs::write(
+            transcripts.join(format!("{id}.bin")),
+            b"old session output\r\n",
+        )
+        .unwrap();
 
         let manager = AgentManager::new();
         manager.set_transcript_dir(transcripts.clone());

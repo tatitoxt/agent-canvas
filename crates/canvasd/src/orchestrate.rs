@@ -597,11 +597,11 @@ impl Orchestrator {
     /// transcript (the new PTY's scrollback is seeded from it), and its
     /// uncommitted work is still sitting in the worktree.
     pub fn respawn(&self, agent_id: &str) -> Result<(), String> {
-        let (id, name, command, _wt, status, workspace_id, permission, board_id, account_id) =
-            self.store
-                .agent_record(agent_id)
-                .map_err(|e| e.to_string())?
-                .ok_or_else(|| "no such agent".to_string())?;
+        let (id, name, command, _wt, status, workspace_id, permission, board_id, account_id) = self
+            .store
+            .agent_record(agent_id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "no such agent".to_string())?;
         if status != "exited" || self.agents.permission(&id).is_some() {
             return Err("agent is still running".to_string());
         }

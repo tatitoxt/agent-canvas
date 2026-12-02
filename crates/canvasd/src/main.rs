@@ -1789,15 +1789,13 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                 }),
             }
         }
-        ClientMsg::RespawnAgent { agent_id } => {
-            match respawn_agent(state, &agent_id) {
-                Ok(()) => {}
-                Err(e) => send_control(ServerMsg::Error {
-                    agent_id: Some(agent_id),
-                    message: e.to_string(),
-                }),
-            }
-        }
+        ClientMsg::RespawnAgent { agent_id } => match respawn_agent(state, &agent_id) {
+            Ok(()) => {}
+            Err(e) => send_control(ServerMsg::Error {
+                agent_id: Some(agent_id),
+                message: e.to_string(),
+            }),
+        },
         ClientMsg::Transcript { agent_id } => {
             // Dead agents keep no live PTY — replay their on-disk
             // transcript through the normal output channel.
