@@ -1,24 +1,35 @@
 import type { SessionDescriptor } from "./daemon/client";
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 /** Only expose continuation controls when the daemon has a known adapter. */
 export function canContinueProviderConversation(
   command: string | undefined,
   session: SessionDescriptor | null | undefined,
 ): boolean {
   const exactCommand = (command ?? "").trim();
-  if (exactCommand === "opencode") return true;
+  // Match the daemon's resume_session_command contract: descriptors use an
+  // exact adapter/version/strategy, while descriptor-less legacy rows are
+  // eligible only for providers with a documented fallback command.
+  if (!session) {
+    return exactCommand === "opencode" || exactCommand === "codex" || exactCommand === "gemini";
+  }
+  if (session.adapter_version !== 1) return false;
+  if (exactCommand === "opencode") {
+    return session.provider === "opencode" && session.strategy === "continue-latest";
+  }
   if (exactCommand === "claude") {
     return (
       session?.provider === "claude-code" &&
       session.adapter_version === 1 &&
       session.strategy === "explicit-id" &&
-      !!session.session_id
+      !!session.session_id &&
+      UUID_RE.test(session.session_id)
     );
   }
   if (exactCommand === "codex") {
     return (
       session?.provider === "codex" &&
-      session.adapter_version === 1 &&
       session.strategy === "continue-last-in-cwd" &&
       session.session_id == null
     );
@@ -26,7 +37,6 @@ export function canContinueProviderConversation(
   if (exactCommand === "gemini") {
     return (
       session?.provider === "gemini-cli" &&
-      session.adapter_version === 1 &&
       session.strategy === "continue-latest-in-cwd" &&
       session.session_id == null
     );

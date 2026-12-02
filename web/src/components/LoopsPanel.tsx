@@ -60,6 +60,7 @@ export function LoopsPanel() {
   const [trigger, setTrigger] = useState("interval");
   const [everyMins, setEveryMins] = useState("15");
   const [pattern, setPattern] = useState("");
+  const [maxRuns, setMaxRuns] = useState("10");
 
   const boardAgents = Object.values(agents).filter((a) => (a.board_id ?? "main") === activeBoard);
   const list = Object.values(loops).filter((l) => l.board_id === activeBoard);
@@ -75,9 +76,11 @@ export function LoopsPanel() {
       trigger,
       interval_secs: trigger === "interval" ? (parseInt(everyMins, 10) || 15) * 60 : undefined,
       pattern: trigger === "match" ? pattern.trim() || undefined : undefined,
+      max_runs: Math.max(1, Math.min(1000, parseInt(maxRuns, 10) || 10)),
     });
     setInstruction("");
     setPattern("");
+    setMaxRuns("10");
     setCreating(false);
   };
 
@@ -169,9 +172,14 @@ export function LoopsPanel() {
             </select>
             <select style={input} value={trigger} onChange={(e) => setTrigger(e.target.value)}>
               <option value="interval">on a timer</option>
-              <option value="idle">when the agent goes idle</option>
+              <option value="idle">when the agent seems idle</option>
               <option value="match">when its output matches</option>
             </select>
+            {trigger === "idle" && (
+              <div role="note" style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)", lineHeight: 1.45, padding: "0 2px 8px" }}>
+                Idle is inferred from terminal output. This loop waits for 30 seconds of silence and will not overwrite a pending approval.
+              </div>
+            )}
             {trigger === "interval" && (
               <input
                 style={input}
@@ -190,6 +198,15 @@ export function LoopsPanel() {
                 onChange={(e) => setPattern(e.target.value)}
               />
             )}
+            <label style={{ ...label, display: "block", padding: "4px 0 2px" }}>Maximum prompt attempts (1–1000)</label>
+            <input
+              style={input}
+              type="number"
+              min={1}
+              max={1000}
+              value={maxRuns}
+              onChange={(e) => setMaxRuns(e.target.value)}
+            />
             <button
               className="cv-mini-btn"
               style={{ padding: "5px 14px", color: "var(--cv-done)" }}
@@ -224,11 +241,13 @@ export function LoopsPanel() {
                   ? "when idle"
                   : `on "${l.pattern}"`}
               {l.last_fired_at ? ` · fired ${l.last_fired_at.slice(0, 16)}` : " · never fired"}
+              {l.max_runs != null ? ` · attempts ${l.run_count ?? 0}/${l.max_runs}${(l.run_count ?? 0) >= l.max_runs ? " · limit reached" : ""}` : ` · attempts ${l.run_count ?? 0} · unlimited`}
             </div>
             <div style={{ display: "flex", gap: 6, marginTop: 6 }}>
               <button
                 className="cv-mini-btn"
                 style={{ padding: "2px 12px", color: l.enabled ? "var(--cv-waiting)" : "var(--cv-done)" }}
+                disabled={!l.enabled && l.max_runs != null && (l.run_count ?? 0) >= l.max_runs}
                 onClick={() => setLoopEnabled(l.loop_id, !l.enabled)}
               >
                 {l.enabled ? "pause" : "resume"}
@@ -237,6 +256,7 @@ export function LoopsPanel() {
                 className="cv-mini-btn"
                 title="run it once right now"
                 style={{ padding: "2px 12px", color: "var(--cv-accent)" }}
+                disabled={l.max_runs != null && (l.run_count ?? 0) >= l.max_runs}
                 onClick={() => runLoop(l.loop_id)}
               >
                 run now

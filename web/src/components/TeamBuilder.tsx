@@ -35,6 +35,7 @@ const CLIS = [
 
 export function TeamBuilder({ onClose }: { onClose: () => void }) {
   const spawn = useBoard((s) => s.spawn);
+  const notify = useBoard((s) => s.notify);
   const activeBoard = useBoard((s) => s.activeBoard);
   const [roleCounts, setRoleCounts] = useState<Record<string, number>>({});
   const [cli, setCli] = useState("codex");
@@ -50,12 +51,34 @@ export function TeamBuilder({ onClose }: { onClose: () => void }) {
     });
 
   const spawnAll = () => {
+    let sent = 0;
+    const rejected: string[] = [];
+    const existingNames = new Set(
+      Object.values(useBoard.getState().agents)
+        .filter((agent) => (agent.board_id ?? "main") === activeBoard)
+        .map((agent) => agent.name),
+    );
     for (const [role, n] of Object.entries(roleCounts)) {
-      for (let i = 1; i <= n; i++) {
-        spawn(`${role}-${i}`, cli);
+      let suffix = 1;
+      for (let i = 0; i < n; i++) {
+        while (existingNames.has(`${role}-${suffix}`)) suffix++;
+        const name = `${role}-${suffix++}`;
+        existingNames.add(name);
+        if (spawn(name, cli)) sent++;
+        else rejected.push(name);
       }
     }
-    onClose();
+    if (rejected.length === 0) {
+      notify(`Team requests sent: ${sent} ${cli} agent${sent === 1 ? "" : "s"} requested on board “${activeBoard}”.`);
+      onClose();
+      return;
+    }
+    notify(
+      sent > 0
+        ? `Team partially sent: ${sent} request${sent === 1 ? "" : "s"} sent; could not send ${rejected.join(", ")}.`
+        : `Team not sent: could not send requests for ${rejected.join(", ")}.`,
+    );
+    if (sent > 0) onClose();
   };
 
   return (

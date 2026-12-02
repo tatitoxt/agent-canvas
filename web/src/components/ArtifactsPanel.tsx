@@ -208,6 +208,19 @@ export function ArtifactsPanel() {
     notify("Offline artifact draft added to this board.");
   };
 
+  useEffect(() => {
+    if (!draftScope || hydratedScope !== draftScope) return;
+    try { localStorage.setItem(draftScope, JSON.stringify(draft)); } catch { /* storage may be unavailable */ }
+  }, [draftScope, draft, hydratedScope]);
+
+  useEffect(() => {
+    if (!draftScope || hydratedScope === draftScope) return;
+    setHydratedScope(null);
+    writeDraft(draftScope, loadArtifactDraft(storedDraftKey(draftScope)));
+    hydratedDraftScopes.add(draftScope);
+    setHydratedScope(draftScope);
+  }, [draftScope, hydratedScope]);
+
   // Generate-PDF lives here too (not only in the vault panel): same
   // templates, same "ask for anything", saved straight into this list.
   const generate = (k: "overview" | "onboarding" | "architecture") => {

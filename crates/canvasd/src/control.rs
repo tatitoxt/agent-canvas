@@ -280,8 +280,11 @@ pub fn loop_to_snapshot(
         trigger,
         interval_secs,
         pattern,
+        max_runs,
+        run_count,
         enabled,
         last_fired_at,
+        _idle_quiet_secs,
     ): store::LoopRow,
 ) -> protocol::SnapshotLoop {
     protocol::SnapshotLoop {
@@ -292,6 +295,8 @@ pub fn loop_to_snapshot(
         trigger,
         interval_secs: interval_secs.map(|v| v.max(0) as u64),
         pattern,
+        max_runs: max_runs.map(|v| v.max(0) as u32),
+        run_count,
         enabled,
         last_fired_at,
     }
@@ -391,6 +396,12 @@ pub fn snapshot_message(
                     })
                     .unwrap_or_default();
                 protocol::SnapshotAgent {
+                    paused: live.get(&id).copied() == Some("paused"),
+                    status_source: live
+                        .get(&id)
+                        .copied()
+                        .map(protocol::StatusSource::for_status)
+                        .unwrap_or_default(),
                     status: live
                         .get(&id)
                         .copied()
@@ -527,9 +538,13 @@ fn snapshot_features() -> Vec<String> {
     let mut features = vec![
         "vault_asset_ack".to_string(),
         "vault_write_ack".to_string(),
+        "vault_write_conflict_check".to_string(),
+        "vault_create_exclusive".to_string(),
         "vault_mutation_ack".to_string(),
         "memory_write_ack".to_string(),
         "memory_cards".to_string(),
+        "approval_ack".to_string(),
+        "status_source".to_string(),
     ];
     #[cfg(unix)]
     features.push("process_suspend".to_string());
@@ -972,10 +987,14 @@ fn diff_detail(orchestrator: &Orchestrator, agent_id: String) -> Result<(), Stri
     }
 }
 
-fn digest(orchestrator: &Orchestrator) {
+fn digest(orchestrator: &Orchestrator, board_id: Option<&str>) {
+    let board_id = board_id.unwrap_or("main");
     let rows = orchestrator.store.agents_snapshot().unwrap_or_default();
-    let mut md = String::from("# Session digest\n\n");
-    for (id, name, command, _wt, status, _ws, _perm, _bd, acct) in &rows {
+    let mut md = format!("# Session digest — {board_id}\n\n");
+    for (id, name, command, _wt, status, _ws, _perm, agent_board, acct) in &rows {
+        if agent_board.as_deref().unwrap_or("main") != board_id {
+            continue;
+        }
         md.push_str(&format!("## {name} (`{command}`) — {status}"));
         if let Some(l) = acct {
             md.push_str(&format!(" · @{l}"));
@@ -996,7 +1015,10 @@ fn digest(orchestrator: &Orchestrator) {
         }
         md.push('\n');
     }
-    orchestrator.emit_control(ServerMsg::SessionDigest { text: md });
+    orchestrator.emit_control(ServerMsg::SessionDigest {
+        board_id: board_id.to_string(),
+        text: md,
+    });
 }
 
 /// Resolve a pause/resume board target to live agent ids.
@@ -1102,36 +1124,56 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
             account_id,
             board_id,
             initial_input,
+            request_id,
         } => {
             let caller_matches = match identity {
                 ControlIdentity::Operator => true,
                 ControlIdentity::Agent(caller) => caller == &from,
             };
             if !caller_matches {
-                orchestrator.emit_error(
-                    None,
-                    "delegate parent does not match the authenticated agent",
-                );
+                if let Some(request_id) = request_id {
+                    orchestrator.emit_control(ServerMsg::DelegationRejected {
+                        request_id,
+                        from,
+                        name,
+                        message: "delegate parent does not match the authenticated agent".into(),
+                    });
+                } else {
+                    orchestrator.emit_error(
+                        None,
+                        "delegate parent does not match the authenticated agent",
+                    );
+                }
             } else {
-                report(
-                    orchestrator,
-                    orchestrator
-                        .delegate(DelegateParams {
-                            from,
-                            name,
-                            command,
-                            task,
-                            cwd,
-                            workspace_id,
-                            permission,
-                            account_id,
-                            board_id,
-                            initial_input,
-                            allow_unpersisted_parent: matches!(identity, ControlIdentity::Operator),
-                        })
-                        .map(|_| ()),
-                    None,
-                )
+                let rejected_name = name.clone();
+                let rejected_from = from.clone();
+                let rejected_request_id = request_id.clone();
+                let result = orchestrator.delegate(DelegateParams {
+                    from,
+                    name,
+                    command,
+                    task,
+                    cwd,
+                    workspace_id,
+                    permission,
+                    account_id,
+                    board_id,
+                    initial_input,
+                    request_id,
+                    allow_unpersisted_parent: matches!(identity, ControlIdentity::Operator),
+                });
+                if let Err(message) = result {
+                    if let Some(request_id) = rejected_request_id {
+                        orchestrator.emit_control(ServerMsg::DelegationRejected {
+                            request_id,
+                            from: rejected_from,
+                            name: rejected_name,
+                            message,
+                        });
+                    } else {
+                        orchestrator.emit_error(None, message);
+                    }
+                }
             }
         }
         ClientMsg::ArtifactCreate {
@@ -1359,25 +1401,68 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
             let id = agent_id.clone();
             report(orchestrator, diff_detail(orchestrator, agent_id), Some(id))
         }
-        ClientMsg::Digest => digest(orchestrator),
+        ClientMsg::Digest { board_id } => digest(orchestrator, board_id.as_deref()),
+        ClientMsg::PauseAgent { agent_id } => {
+            if matches!(identity, ControlIdentity::Agent(_)) {
+                orchestrator.emit_error(Some(agent_id), "pause_agent requires operator identity");
+            } else {
+                match orchestrator
+                    .agents
+                    .suspend_many(std::slice::from_ref(&agent_id))
+                {
+                    Ok(affected) => orchestrator.emit_control(ServerMsg::AgentControlResult {
+                        agent_id: Some(agent_id),
+                        action: "paused".into(),
+                        affected,
+                    }),
+                    Err(error) => orchestrator.emit_error(Some(agent_id), error),
+                }
+            }
+        }
+        ClientMsg::ContinueAgent { agent_id } => {
+            if matches!(identity, ControlIdentity::Agent(_)) {
+                orchestrator
+                    .emit_error(Some(agent_id), "continue_agent requires operator identity");
+            } else {
+                match orchestrator
+                    .agents
+                    .resume_many(std::slice::from_ref(&agent_id))
+                {
+                    Ok(affected) => orchestrator.emit_control(ServerMsg::AgentControlResult {
+                        agent_id: Some(agent_id),
+                        action: "resumed".into(),
+                        affected,
+                    }),
+                    Err(error) => orchestrator.emit_error(Some(agent_id), error),
+                }
+            }
+        }
         ClientMsg::PauseAll { board_id } => {
-            let board = board_id.unwrap_or_else(|| "main".to_string());
-            let result = orchestrator
-                .agents
-                .suspend_many(&live_targets(orchestrator, &board));
-            match result {
-                Ok(n) => orchestrator.emit_control(ServerMsg::AgentProcessesPaused { count: n }),
-                Err(error) => orchestrator.emit_error(None, error),
+            if matches!(identity, ControlIdentity::Agent(_)) {
+                orchestrator.emit_error(None, "pause_all requires operator identity");
+            } else {
+                let board = board_id.unwrap_or_else(|| "main".to_string());
+                let result = orchestrator
+                    .agents
+                    .suspend_many(&live_targets(orchestrator, &board));
+                match result {
+                    Ok(n) => orchestrator.emit_control(ServerMsg::AgentProcessesPaused { count: n }),
+                    Err(error) => orchestrator.emit_error(None, error),
+                }
             }
         }
         ClientMsg::ResumeAll { board_id } => {
-            let board = board_id.unwrap_or_else(|| "main".to_string());
-            let result = orchestrator
-                .agents
-                .resume_many(&live_targets(orchestrator, &board));
-            match result {
-                Ok(n) => orchestrator.emit_control(ServerMsg::AgentProcessesResumed { count: n }),
-                Err(error) => orchestrator.emit_error(None, error),
+            if matches!(identity, ControlIdentity::Agent(_)) {
+                orchestrator.emit_error(None, "resume_all requires operator identity");
+            } else {
+                let board = board_id.unwrap_or_else(|| "main".to_string());
+                let result = orchestrator
+                    .agents
+                    .resume_many(&live_targets(orchestrator, &board));
+                match result {
+                    Ok(n) => orchestrator.emit_control(ServerMsg::AgentProcessesResumed { count: n }),
+                    Err(error) => orchestrator.emit_error(None, error),
+                }
             }
         }
 
@@ -1431,6 +1516,16 @@ mod tests {
                 .any(|feature| feature == "process_suspend"),
             cfg!(unix)
         );
+    }
+
+    #[test]
+    fn snapshot_advertises_vault_conflict_protection() {
+        assert!(snapshot_features()
+            .iter()
+            .any(|feature| feature == "vault_write_conflict_check"));
+        assert!(snapshot_features()
+            .iter()
+            .any(|feature| feature == "vault_create_exclusive"));
     }
 
     #[test]

@@ -1,5 +1,5 @@
 import { memo, useEffect, useRef, useState } from "react";
-import { AGENT_CARD_GAP, DEFAULT_AGENT_CARD_SIZE, getAgentSpawnPositions, useBoard } from "../store/board";
+import { AGENT_CARD_GAP, DEFAULT_AGENT_CARD_SIZE, getAgentSpawnPositions, orderedAgents, useBoard } from "../store/board";
 import { isTauri } from "../daemon/tauriClient";
 import { Icon } from "./icons";
 import { ToolsMenu, type ToolsMenuActions } from "./ToolsRail";
@@ -123,9 +123,9 @@ export const Topbar = memo(function Topbar({
   const panelItems: PanelItem[] = [];
   // Same ordering the board uses for "Terminal N" titles so the switcher
   // matches what the card header shows.
-  const boardAgents = Object.values(agents)
-    .filter((a) => (a.board_id ?? "main") === activeBoard)
-    .sort((a, b) => (a.seenAt ?? 0) - (b.seenAt ?? 0));
+  const boardAgents = orderedAgents(
+    Object.values(agents).filter((a) => (a.board_id ?? "main") === activeBoard),
+  );
   const termNo = new Map(boardAgents.map((a, i) => [a.id, i + 1]));
   const looseAgents = boardAgents.filter((a) => !a.workspace_id);
   const explicitLoose = looseAgents.filter((a) => positions[a.id]);

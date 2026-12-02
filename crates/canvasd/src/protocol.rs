@@ -156,10 +156,10 @@ pub enum ClientMsg {
         dir: String,
         path: String,
         text: String,
-        /// If supplied, the write is accepted only while disk still matches
-        /// the text this editor originally loaded.
         #[serde(default)]
         base_text: Option<String>,
+        #[serde(default)]
+        create_only: bool,
         #[serde(default)]
         request_id: Option<String>,
     },
@@ -223,8 +223,10 @@ pub enum ClientMsg {
     ArtifactDelete {
         artifact_id: String,
     },
-    /// A digest of every agent: status, files touched, transcript tail.
-    Digest,
+    /// A digest of the agents on one board: status and transcript tail.
+    Digest {
+        board_id: Option<String>,
+    },
     /// Build a "studio" document: repo materialized as a markdown dossier
     /// (tree + README + agents + notes + artifacts) — repo→material.
     StudioDoc {
@@ -313,6 +315,9 @@ pub enum ClientMsg {
         /// Optional first input typed into the child's PTY after boot
         /// (e.g. a handoff brief) — the edge's `task` stays the short label.
         initial_input: Option<String>,
+        /// Client-generated correlation id for an explicit spawn acknowledgement.
+        #[serde(default)]
+        request_id: Option<String>,
     },
     /// Register a named account for a CLI (e.g. a second Codex sign-in).
     /// The account gets its own config dir under .canvas/accounts/; `env`
@@ -360,6 +365,7 @@ pub enum ClientMsg {
         trigger: String,
         interval_secs: Option<u64>,
         pattern: Option<String>,
+        max_runs: Option<u32>,
     },
     DeleteLoop {
         loop_id: String,
@@ -380,6 +386,14 @@ pub enum ClientMsg {
     },
     ResumeAll {
         board_id: Option<String>,
+    },
+    /// Suspend or continue one live agent. Availability follows the
+    /// authorization policy of the enclosing control transport.
+    PauseAgent {
+        agent_id: String,
+    },
+    ContinueAgent {
+        agent_id: String,
     },
     /// Stream an agent's saved transcript back as PtyOutput frames — for
     /// reading dead agents' terminals after they exited or after a
@@ -452,6 +466,8 @@ pub enum ServerMsg {
     Status {
         agent_id: String,
         status: AgentStatus,
+        #[serde(default)]
+        source: StatusSource,
     },
     /// Live one-line activity preview — the agent's latest non-empty PTY
     /// line, ANSI-stripped. Deska's "background work" summaries: the node
@@ -473,6 +489,17 @@ pub enum ServerMsg {
     NeedsApproval {
         agent_id: String,
         line: String,
+    },
+    /// The daemon accepted an operator's approval or denial of held PTY input.
+    ApprovalResolved {
+        agent_id: String,
+        approved: bool,
+    },
+    /// An approval decision failed; `pending` says whether the held input can be retried.
+    ApprovalFailed {
+        agent_id: String,
+        pending: bool,
+        message: String,
     },
     /// An automation guardrail fired: the agent hung past its idle limit
     /// or hit a gated command its policy denied.
@@ -496,6 +523,20 @@ pub enum ServerMsg {
         agent_id: Option<String>,
         message: String,
     },
+    /// Successful pause/resume acknowledgement; kept separate from Error so
+    /// the UI can present it as an informational result.
+    AgentControlResult {
+        agent_id: Option<String>,
+        action: String,
+        affected: usize,
+    },
+    /// A delegated child spawn was rejected before a delegation edge existed.
+    DelegationRejected {
+        request_id: String,
+        from: String,
+        name: String,
+        message: String,
+    },
     /// Neutral operator feedback for successful actions, distinct from errors.
     Notice {
         message: String,
@@ -511,6 +552,8 @@ pub enum ServerMsg {
         request_id: String,
     },
     Delegation {
+        #[serde(default)]
+        request_id: Option<String>,
         edge_id: String,
         from: String,
         to: String,
@@ -642,6 +685,7 @@ pub enum ServerMsg {
     },
     /// Session digest markdown (Digest answer).
     SessionDigest {
+        board_id: String,
         text: String,
     },
     /// Studio document markdown (StudioDoc answer).
@@ -688,6 +732,8 @@ pub enum ServerMsg {
     },
     /// Vault file contents (VaultRead answer).
     VaultFile {
+        #[serde(default)]
+        dir: Option<String>,
         path: String,
         text: String,
     },
@@ -710,11 +756,15 @@ pub enum ServerMsg {
     /// Vault file contents for an embed (VaultPeek answer) — cached client-side,
     /// never replaces the open note.
     VaultPeeked {
+        #[serde(default)]
+        dir: Option<String>,
         path: String,
         text: String,
     },
     /// Binary vault asset (VaultAsset answer): base64 body + mime.
     VaultAssetData {
+        #[serde(default)]
+        dir: Option<String>,
         path: String,
         mime: String,
         data: String,
@@ -803,6 +853,13 @@ pub struct SnapshotLoop {
     pub trigger: String,
     pub interval_secs: Option<u64>,
     pub pattern: Option<String>,
+    /// Maximum fires before the loop disables itself; None means unbounded.
+    #[serde(default)]
+    pub max_runs: Option<u32>,
+    /// Number of trigger firings consumed. Held-for-approval or guardrail-
+    /// denied prompt attempts also consume the cap.
+    #[serde(default)]
+    pub run_count: u32,
     pub enabled: bool,
     pub last_fired_at: Option<String>,
 }
@@ -939,6 +996,11 @@ pub struct SnapshotAgent {
     pub command: String,
     pub worktree: String,
     pub status: String,
+    #[serde(default)]
+    pub status_source: StatusSource,
+    /// True when the PTY process has been suspended by the operator.
+    #[serde(default)]
+    pub paused: bool,
     pub permission: String,
     pub workspace_id: Option<String>,
     pub board_id: Option<String>,
@@ -963,8 +1025,33 @@ pub enum AgentStatus {
     Working,
     Waiting,
     Blocked,
+    Paused,
     Done,
     Exited,
+}
+
+/// Evidence behind the status shown for an agent. Most CLIs do not expose a
+/// native lifecycle hook, so their working/waiting/idle states are heuristics.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum StatusSource {
+    Process,
+    Canvas,
+    Heuristic,
+    Hook,
+    #[default]
+    Stored,
+}
+
+impl StatusSource {
+    pub fn for_status(status: &str) -> Self {
+        match status {
+            "paused" | "exited" => Self::Process,
+            "blocked" | "done" => Self::Canvas,
+            "idle" | "working" | "waiting" => Self::Heuristic,
+            _ => Self::Stored,
+        }
+    }
 }
 
 pub fn encode_pty_frame(agent_id: &str, payload: &[u8]) -> Vec<u8> {
@@ -980,4 +1067,99 @@ pub fn decode_pty_frame(frame: &[u8]) -> Option<(&str, &[u8])> {
     let (id, payload) = rest.split_at_checked(len as usize)?;
     let id = std::str::from_utf8(id).ok()?;
     Some((id, payload))
+}
+
+#[cfg(test)]
+mod vault_write_protocol_tests {
+    use super::{ClientMsg, ServerMsg};
+
+    #[test]
+    fn delegate_accepts_legacy_and_correlated_requests() {
+        let legacy: ClientMsg = serde_json::from_str(
+            r#"{"cmd":"delegate","from":"orch-1","name":"worker","command":"claude","task":"review","cwd":"."}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            legacy,
+            ClientMsg::Delegate {
+                request_id: None,
+                ..
+            }
+        ));
+
+        let correlated: ClientMsg = serde_json::from_str(
+            r#"{"cmd":"delegate","from":"orch-1","name":"worker","command":"claude","task":"review","cwd":".","request_id":"delegate-1"}"#,
+        )
+        .unwrap();
+        assert!(
+            matches!(correlated, ClientMsg::Delegate { request_id: Some(id), .. } if id == "delegate-1")
+        );
+
+        let rejected = serde_json::to_value(ServerMsg::DelegationRejected {
+            request_id: "delegate-1".into(),
+            from: "orch-1".into(),
+            name: "worker".into(),
+            message: "spawn failed".into(),
+        })
+        .unwrap();
+        assert_eq!(rejected["type"], "delegation_rejected");
+        assert_eq!(rejected["request_id"], "delegate-1");
+    }
+
+    #[test]
+    fn vault_write_accepts_legacy_messages_without_a_base_or_request_id() {
+        let message: ClientMsg = serde_json::from_str(
+            r#"{"cmd":"vault_write","dir":"/vault","path":"note.md","text":"draft"}"#,
+        )
+        .unwrap();
+
+        assert!(matches!(
+            message,
+            ClientMsg::VaultWrite {
+                base_text: None,
+                request_id: None,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn vault_write_accepts_a_conflict_base_and_ack_id_together() {
+        let message: ClientMsg = serde_json::from_str(
+            r#"{"cmd":"vault_write","dir":"/vault","path":"note.md","text":"draft","base_text":"original","request_id":"write-1"}"#,
+        )
+        .unwrap();
+
+        assert!(matches!(
+            message,
+            ClientMsg::VaultWrite {
+                base_text: Some(base),
+                request_id: Some(request_id),
+                ..
+            } if base == "original" && request_id == "write-1"
+        ));
+    }
+
+    #[test]
+    fn vault_mutations_accept_legacy_and_correlated_requests() {
+        let legacy: ClientMsg =
+            serde_json::from_str(r#"{"cmd":"vault_delete","dir":"/vault","path":"note.md"}"#)
+                .unwrap();
+        assert!(matches!(
+            legacy,
+            ClientMsg::VaultDelete {
+                request_id: None,
+                ..
+            }
+        ));
+
+        let correlated: ClientMsg = serde_json::from_str(
+            r#"{"cmd":"vault_rename","dir":"/vault","path":"old.md","new_path":"new.md","request_id":"rename-1"}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            correlated,
+            ClientMsg::VaultRename { request_id: Some(id), .. } if id == "rename-1"
+        ));
+    }
 }

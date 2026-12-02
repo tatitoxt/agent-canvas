@@ -5,7 +5,360 @@
 //! lists the same vault.
 
 use crate::protocol::VaultLocation;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+
+// Vault writes can arrive on multiple client connections (or through the
+// desktop command bridge) at the same time. Keep the compare-and-write window
+// serialized inside this process so two stale editors cannot both pass the
+// base check and then overwrite one another.
+static GUARDED_WRITE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
+/// Write a markdown file only if its on-disk contents still match the base
+/// observed by the editor. `None` is reserved for legacy/unconditional writes
+/// and creation flows that have no previously loaded version.
+pub fn write_text_if_unchanged(
+    path: &Path,
+    text: &str,
+    base_text: Option<&str>,
+) -> Result<(), String> {
+    let _write_guard = GUARDED_WRITE_LOCK
+        .get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(base_text) = base_text {
+        match std::fs::read_to_string(path) {
+            Ok(current) if current == base_text => {}
+            Ok(_) => return Err("file changed on disk; reload before saving".into()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Err("file was removed from disk; reload before saving".into());
+            }
+            Err(error) => {
+                return Err(format!(
+                    "could not verify current file before saving: {error}"
+                ));
+            }
+        }
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    std::fs::write(path, text).map_err(|error| error.to_string())
+}
+
+/// Create a new vault note without replacing a file another editor may have
+/// created since the latest vault listing.
+pub fn create_text_if_absent(path: &Path, text: &str) -> Result<(), String> {
+    use std::io::Write;
+
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::AlreadyExists {
+                "file already exists; reload before creating".to_string()
+            } else {
+                error.to_string()
+            }
+        })?;
+    file.write_all(text.as_bytes())
+        .map_err(|error| error.to_string())
+}
+
+/// Atomically move a file only when the destination does not already exist.
+/// Platform APIs make the no-replace check part of the rename itself.
+pub fn rename_noreplace(source: &Path, destination: &Path) -> std::io::Result<()> {
+    use std::io::Error;
+
+    #[cfg(target_os = "linux")]
+    {
+        use std::ffi::CString;
+        use std::io::ErrorKind;
+        use std::os::unix::ffi::OsStrExt;
+
+        let source = CString::new(source.as_os_str().as_bytes())
+            .map_err(|_| Error::new(ErrorKind::InvalidInput, "source path contains NUL"))?;
+        let destination = CString::new(destination.as_os_str().as_bytes())
+            .map_err(|_| Error::new(ErrorKind::InvalidInput, "destination path contains NUL"))?;
+        let result = unsafe {
+            libc::renameat2(
+                libc::AT_FDCWD,
+                source.as_ptr(),
+                libc::AT_FDCWD,
+                destination.as_ptr(),
+                libc::RENAME_NOREPLACE,
+            )
+        };
+        if result == 0 {
+            Ok(())
+        } else {
+            Err(Error::last_os_error())
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        use std::ffi::CString;
+        use std::io::ErrorKind;
+        use std::os::unix::ffi::OsStrExt;
+
+        let source = CString::new(source.as_os_str().as_bytes())
+            .map_err(|_| Error::new(ErrorKind::InvalidInput, "source path contains NUL"))?;
+        let destination = CString::new(destination.as_os_str().as_bytes())
+            .map_err(|_| Error::new(ErrorKind::InvalidInput, "destination path contains NUL"))?;
+        let result =
+            unsafe { libc::renamex_np(source.as_ptr(), destination.as_ptr(), libc::RENAME_EXCL) };
+        if result == 0 {
+            Ok(())
+        } else {
+            Err(Error::last_os_error())
+        }
+    }
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+
+        let source: Vec<u16> = source
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let destination: Vec<u16> = destination
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let result = unsafe {
+            windows_sys::Win32::Storage::FileSystem::MoveFileExW(
+                source.as_ptr(),
+                destination.as_ptr(),
+                0,
+            )
+        };
+        if result != 0 {
+            Ok(())
+        } else {
+            Err(Error::last_os_error())
+        }
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    {
+        use std::io::ErrorKind;
+
+        let _ = (source, destination);
+        Err(Error::new(
+            ErrorKind::Unsupported,
+            "atomic no-replace rename is not supported on this platform",
+        ))
+    }
+}
+
+/// Rename a note without replacing a destination, including case-only renames
+/// on filesystems where source and destination names resolve to the same file.
+pub fn rename_note_noreplace(source: &Path, destination: &Path) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    if !destination.exists() {
+        return rename_noreplace(source, destination);
+    }
+
+    // A case-insensitive filesystem reports the old spelling as the existing
+    // destination. Canonical paths let us distinguish that from a real second
+    // file with a case-different name on a case-sensitive filesystem.
+    let same_file = std::fs::canonicalize(source)
+        .and_then(|from| std::fs::canonicalize(destination).map(|to| from == to))
+        .unwrap_or(false);
+    if !same_file {
+        return Err(Error::new(
+            ErrorKind::AlreadyExists,
+            "destination already exists",
+        ));
+    }
+
+    let parent = source.parent().unwrap_or_else(|| Path::new("."));
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|error| Error::other(error.to_string()))?
+        .as_nanos();
+
+    for attempt in 0..10_000_u32 {
+        let temporary = parent.join(format!(".canvas-rename-{stamp}-{attempt}.tmp"));
+        match rename_noreplace(source, &temporary) {
+            Ok(()) => match rename_noreplace(&temporary, destination) {
+                Ok(()) => return Ok(()),
+                Err(error) => {
+                    if let Err(restore) = rename_noreplace(&temporary, source) {
+                        return Err(Error::other(format!(
+                            "case-only rename failed ({error}); original note is recoverable at {} because restoration failed ({restore})",
+                            temporary.display(),
+                        )));
+                    }
+                    return Err(error);
+                }
+            },
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+
+    Err(Error::new(
+        ErrorKind::AlreadyExists,
+        "could not reserve a temporary case-only rename path",
+    ))
+}
+
+/// Move a vault note into `.trash` without replacing an earlier trash entry
+/// or exposing a copy-then-delete window to concurrent Obsidian saves.
+pub fn move_note_to_trash(source: &Path, trash_dir: &Path) -> Result<PathBuf, String> {
+    use std::io::ErrorKind;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let _write_guard = GUARDED_WRITE_LOCK
+        .get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let file_name = source.file_name().ok_or("bad name")?;
+    let stem = source.file_stem().ok_or("bad name")?.to_string_lossy();
+    let extension = source
+        .extension()
+        .map(|value| value.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "md".to_string());
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|error| error.to_string())?
+        .as_nanos();
+    std::fs::create_dir_all(trash_dir).map_err(|error| error.to_string())?;
+
+    for attempt in 0..10_000_u32 {
+        let candidate = match attempt {
+            0 => file_name.to_os_string(),
+            1 => format!("{stem}.{stamp}.{extension}").into(),
+            suffix => format!("{stem}.{stamp}-{}.{extension}", suffix - 1).into(),
+        };
+        let destination = trash_dir.join(candidate);
+        match rename_noreplace(source, &destination) {
+            Ok(()) => return Ok(destination),
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+
+    Err("could not reserve a unique vault trash path".into())
+}
+
+#[cfg(test)]
+mod checked_write_tests {
+    use super::{create_text_if_absent, rename_note_noreplace, write_text_if_unchanged};
+
+    #[test]
+    fn external_edit_is_preserved_when_the_loaded_base_is_stale() {
+        let dir = tempfile::tempdir().unwrap();
+        let note = dir.path().join("note.md");
+        std::fs::write(&note, "edited in Obsidian").unwrap();
+
+        let result = write_text_if_unchanged(&note, "canvas draft", Some("original"));
+
+        assert_eq!(
+            result,
+            Err("file changed on disk; reload before saving".into())
+        );
+        assert_eq!(std::fs::read_to_string(note).unwrap(), "edited in Obsidian");
+    }
+
+    #[test]
+    fn an_externally_removed_note_is_not_silently_recreated() {
+        let dir = tempfile::tempdir().unwrap();
+        let note = dir.path().join("note.md");
+
+        let result = write_text_if_unchanged(&note, "canvas draft", Some("original"));
+
+        assert_eq!(
+            result,
+            Err("file was removed from disk; reload before saving".into())
+        );
+        assert!(!note.exists());
+    }
+
+    #[test]
+    fn unchanged_notes_save_and_new_notes_can_be_created() {
+        let dir = tempfile::tempdir().unwrap();
+        let note = dir.path().join("nested").join("note.md");
+        std::fs::create_dir_all(note.parent().unwrap()).unwrap();
+        std::fs::write(&note, "original").unwrap();
+
+        write_text_if_unchanged(&note, "updated", Some("original")).unwrap();
+        assert_eq!(std::fs::read_to_string(&note).unwrap(), "updated");
+
+        let created = dir.path().join("new").join("note.md");
+        write_text_if_unchanged(&created, "first draft", None).unwrap();
+        assert_eq!(std::fs::read_to_string(created).unwrap(), "first draft");
+    }
+
+    #[test]
+    fn exclusive_create_preserves_a_note_created_by_another_editor() {
+        let dir = tempfile::tempdir().unwrap();
+        let note = dir.path().join("nested").join("note.md");
+        std::fs::create_dir_all(note.parent().unwrap()).unwrap();
+        std::fs::write(&note, "written in Obsidian").unwrap();
+
+        let error = create_text_if_absent(&note, "# note\n").unwrap_err();
+
+        assert!(error.contains("already exists"));
+        assert_eq!(
+            std::fs::read_to_string(note).unwrap(),
+            "written in Obsidian"
+        );
+
+        let fresh = dir.path().join("new").join("note.md");
+        create_text_if_absent(&fresh, "# new note\n").unwrap();
+        assert_eq!(std::fs::read_to_string(fresh).unwrap(), "# new note\n");
+    }
+
+    #[test]
+    fn case_only_note_rename_preserves_contents() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("CaseNote.md");
+        let destination = dir.path().join("casenote.md");
+        std::fs::write(&source, "note contents").unwrap();
+
+        rename_note_noreplace(&source, &destination).unwrap();
+
+        assert_eq!(
+            std::fs::read_to_string(&destination).unwrap(),
+            "note contents"
+        );
+    }
+
+    #[test]
+    fn case_distinct_existing_note_is_never_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("Source.md");
+        let destination = dir.path().join("source.md");
+        std::fs::write(&source, "source contents").unwrap();
+        // Case-insensitive filesystems resolve both spellings to the same
+        // file, so the distinct-destination collision exists only elsewhere.
+        if destination.exists() {
+            return;
+        }
+        std::fs::write(&destination, "destination contents").unwrap();
+
+        let error = rename_note_noreplace(&source, &destination).unwrap_err();
+
+        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read_to_string(&source).unwrap(), "source contents");
+        assert_eq!(
+            std::fs::read_to_string(&destination).unwrap(),
+            "destination contents"
+        );
+    }
+}
 
 /// Every place Obsidian might keep its vault registry on any platform.
 /// This is a candidate scan — entries for other platforms simply never

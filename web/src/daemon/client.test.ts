@@ -77,6 +77,64 @@ describe("CanvasClient PTY transport errors", () => {
       rows: 44,
     });
   });
+
+  it("reports a dropped offline control action once until reconnect", () => {
+    vi.stubGlobal("WebSocket", MockWebSocket);
+    const { client, errors } = createClient();
+
+    client.deleteBoard("board-a");
+    client.deleteBoard("board-b");
+    expect(errors).toEqual([
+      "Control connection is offline. The action was not sent; try again after reconnection.",
+    ]);
+
+    MockWebSocket.instance.readyState = MockWebSocket.OPEN;
+    MockWebSocket.instance.onopen?.();
+    client.deleteBoard("board-a");
+    expect(MockWebSocket.instance.send).toHaveBeenCalledTimes(1);
+
+    MockWebSocket.instance.readyState = MockWebSocket.CLOSED;
+    client.deleteBoard("board-b");
+    expect(errors).toEqual([
+      "Control connection is offline. The action was not sent; try again after reconnection.",
+      "Control connection is offline. The action was not sent; try again after reconnection.",
+    ]);
+  });
+
+  it("reports control send exceptions", () => {
+    vi.stubGlobal("WebSocket", MockWebSocket);
+    const { client, errors } = createClient();
+    MockWebSocket.instance.readyState = MockWebSocket.OPEN;
+    MockWebSocket.instance.send.mockImplementation(() => {
+      throw new Error("socket closed during send");
+    });
+
+    client.deleteBoard("board-a");
+
+    expect(errors).toEqual([
+      "Control connection is offline. The action was not sent; try again after reconnection.",
+    ]);
+  });
+});
+
+describe("CanvasClient delegated spawn correlation", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("sends a request id so rejected worker spawns return to the right Dex command", () => {
+    vi.stubGlobal("WebSocket", MockWebSocket);
+    const handlers: Handlers = { onControl: () => {}, onPty: () => {} };
+    const client = new CanvasClient("test-token", handlers);
+    const socket = MockWebSocket.instance;
+    socket.readyState = MockWebSocket.OPEN;
+
+    expect(client.delegate("orch-1", "codex-1", "codex", "audit", ".", undefined, undefined, undefined, "main", undefined, "delegate-42")).toBe(true);
+    expect(JSON.parse(socket.send.mock.calls[0][0] as string)).toMatchObject({
+      cmd: "delegate",
+      from: "orch-1",
+      name: "codex-1",
+      request_id: "delegate-42",
+    });
+  });
 });
 
 describe("CanvasClient vault attachment protocol compatibility", () => {
@@ -117,6 +175,146 @@ describe("CanvasClient vault attachment protocol compatibility", () => {
     expect(request.request_id).toBeTruthy();
     socket.onmessage?.({ data: JSON.stringify({ type: "vault_asset_saved", request_id: request.request_id, path: "image.png" }) } as MessageEvent);
     await expect(saved).resolves.toEqual({ path: "image.png", confirmed: true });
+  });
+});
+
+describe("CanvasClient vault markdown write acknowledgements", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  function createClient() {
+    const client = new CanvasClient("test-token", { onControl: () => {}, onPty: () => {} });
+    const socket = MockWebSocket.instance;
+    socket.readyState = MockWebSocket.OPEN;
+    return { client, socket };
+  }
+
+  it("reports legacy daemon writes as unconfirmed", async () => {
+    vi.stubGlobal("WebSocket", MockWebSocket);
+    const { client, socket } = createClient();
+    socket.onmessage?.({ data: JSON.stringify({ type: "snapshot", features: [] }) } as MessageEvent);
+
+    await expect(client.vaultWrite("/vault", "note.md", "draft")).resolves.toBe(false);
+    expect(JSON.parse(socket.send.mock.calls[0][0] as string)).toEqual({
+      cmd: "vault_write", dir: "/vault", path: "note.md", text: "draft",
+    });
+  });
+
+  it("rejects a legacy write that could not be sent", async () => {
+    vi.stubGlobal("WebSocket", MockWebSocket);
+    const { client, socket } = createClient();
+    socket.onmessage?.({ data: JSON.stringify({ type: "snapshot", features: [] }) } as MessageEvent);
+    socket.readyState = MockWebSocket.CLOSED;
+
+    await expect(client.vaultWrite("/vault", "note.md", "draft")).rejects.toThrow("note was not sent");
+  });
+
+  it("refuses a guarded overwrite when the daemon lacks conflict protection", async () => {
+    vi.stubGlobal("WebSocket", MockWebSocket);
+    const { client, socket } = createClient();
+    socket.onmessage?.({ data: JSON.stringify({ type: "snapshot", features: ["vault_write_ack"] }) } as MessageEvent);
+
+    await expect(client.vaultWrite("/vault", "note.md", "draft", "original")).rejects.toThrow("cannot protect notes from external edits");
+    expect(socket.send).not.toHaveBeenCalled();
+  });
+
+  it("refuses an exclusive create when the daemon cannot prevent replacement", async () => {
+    vi.stubGlobal("WebSocket", MockWebSocket);
+    const { client, socket } = createClient();
+    socket.onmessage?.({ data: JSON.stringify({ type: "snapshot", features: ["vault_write_ack"] }) } as MessageEvent);
+
+    await expect(client.vaultWrite("/vault", "note.md", "# note\n", undefined, true)).rejects.toThrow("cannot safely create notes");
+    expect(socket.send).not.toHaveBeenCalled();
+  });
+
+  it("sends exclusive-create mode only to a capable daemon", async () => {
+    vi.stubGlobal("WebSocket", MockWebSocket);
+    const { client, socket } = createClient();
+    socket.onmessage?.({
+      data: JSON.stringify({ type: "snapshot", features: ["vault_write_ack", "vault_create_exclusive"] }),
+    } as MessageEvent);
+
+    const saved = client.vaultWrite("/vault", "note.md", "# note\n", undefined, true);
+    const request = JSON.parse(socket.send.mock.calls[0][0] as string) as { request_id: string };
+    expect(JSON.parse(socket.send.mock.calls[0][0] as string)).toMatchObject({ create_only: true });
+    socket.onmessage?.({ data: JSON.stringify({ type: "vault_write_result", request_id: request.request_id, success: true, error: null }) } as MessageEvent);
+    await expect(saved).resolves.toBe(true);
+  });
+
+  it("resolves only after the matching daemon write acknowledgement", async () => {
+    vi.stubGlobal("WebSocket", MockWebSocket);
+    const { client, socket } = createClient();
+    socket.onmessage?.({ data: JSON.stringify({ type: "snapshot", features: ["vault_write_ack", "vault_write_conflict_check"] }) } as MessageEvent);
+
+    const saved = client.vaultWrite("/vault", "note.md", "draft", "original");
+    const request = JSON.parse(socket.send.mock.calls[0][0] as string) as { request_id: string };
+    expect(request.request_id).toBeTruthy();
+    expect(JSON.parse(socket.send.mock.calls[0][0] as string)).toMatchObject({ base_text: "original" });
+    socket.onmessage?.({ data: JSON.stringify({ type: "vault_write_result", request_id: request.request_id, success: true, error: null }) } as MessageEvent);
+    await expect(saved).resolves.toBe(true);
+  });
+
+  it("surfaces an external-edit conflict from the daemon", async () => {
+    vi.stubGlobal("WebSocket", MockWebSocket);
+    const { client, socket } = createClient();
+    socket.onmessage?.({ data: JSON.stringify({ type: "snapshot", features: ["vault_write_ack", "vault_write_conflict_check"] }) } as MessageEvent);
+
+    const saved = client.vaultWrite("/vault", "note.md", "draft", "original");
+    const request = JSON.parse(socket.send.mock.calls[0][0] as string) as { request_id: string };
+    socket.onmessage?.({ data: JSON.stringify({ type: "vault_write_result", request_id: request.request_id, success: false, error: "file changed on disk; reload before saving" }) } as MessageEvent);
+    await expect(saved).rejects.toThrow("file changed on disk; reload before saving");
+  });
+});
+
+describe("CanvasClient vault rename/delete acknowledgements", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  function createClient() {
+    const client = new CanvasClient("test-token", { onControl: () => {}, onPty: () => {} });
+    const socket = MockWebSocket.instance;
+    socket.readyState = MockWebSocket.OPEN;
+    return { client, socket };
+  }
+
+  it("waits for a correlated delete result", async () => {
+    vi.stubGlobal("WebSocket", MockWebSocket);
+    const { client, socket } = createClient();
+    socket.onmessage?.({ data: JSON.stringify({ type: "snapshot", features: ["vault_mutation_ack"] }) } as MessageEvent);
+
+    const deleted = client.vaultDelete("/vault", "note.md");
+    await Promise.resolve();
+    const request = JSON.parse(socket.send.mock.calls[0][0] as string) as { request_id: string };
+    expect(request).toMatchObject({ cmd: "vault_delete", dir: "/vault", path: "note.md" });
+    socket.onmessage?.({ data: JSON.stringify({
+      type: "vault_mutation_result", request_id: request.request_id, operation: "delete", success: true, path: "note.md",
+    }) } as MessageEvent);
+    await expect(deleted).resolves.toBeUndefined();
+  });
+
+  it("rejects rename when the daemon refuses it and requires capability before sending", async () => {
+    vi.stubGlobal("WebSocket", MockWebSocket);
+    const { client, socket } = createClient();
+    socket.onmessage?.({ data: JSON.stringify({ type: "snapshot", features: ["vault_mutation_ack"] }) } as MessageEvent);
+
+    const renamed = client.vaultRename("/vault", "old.md", "new.md");
+    await Promise.resolve();
+    const request = JSON.parse(socket.send.mock.calls[0][0] as string) as { request_id: string };
+    socket.onmessage?.({ data: JSON.stringify({
+      type: "vault_mutation_result", request_id: request.request_id, operation: "rename", success: false,
+      path: "old.md", new_path: "new.md", error: "destination exists",
+    }) } as MessageEvent);
+    await expect(renamed).rejects.toThrow("destination exists");
+
+    const oldClient = new CanvasClient("test-token", { onControl: () => {}, onPty: () => {} });
+    socket.onmessage?.({ data: JSON.stringify({ type: "snapshot", features: [] }) } as MessageEvent);
+    const sentBefore = socket.send.mock.calls.length;
+    await expect(oldClient.vaultDelete("/vault", "other.md")).rejects.toThrow("cannot confirm");
+    expect(socket.send).toHaveBeenCalledTimes(sentBefore);
   });
 });
 

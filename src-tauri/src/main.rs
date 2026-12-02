@@ -14,7 +14,7 @@ use canvasd::agent::{
 use canvasd::orchestrate::{
     DelegateParams, InputDisposition, Orchestrator, SpawnParams, TaskSpawner,
 };
-use canvasd::protocol::{AgentStatus, ServerMsg, SnapshotAutomation};
+use canvasd::protocol::{AgentStatus, ServerMsg, SnapshotAutomation, StatusSource};
 use canvasd::store::Store;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -1398,7 +1398,14 @@ fn vault_read(
         return Err("not a markdown file in the vault".into());
     }
     let text = std::fs::read_to_string(&file).map_err(|e| e.to_string())?;
-    emit_control(&app, &ServerMsg::VaultFile { path, text });
+    emit_control(
+        &app,
+        &ServerMsg::VaultFile {
+            dir: Some(dir),
+            path,
+            text,
+        },
+    );
     Ok(())
 }
 
@@ -1418,7 +1425,14 @@ fn vault_peek(
         return Err("not a markdown file in the vault".into());
     }
     let text = std::fs::read_to_string(&file).map_err(|e| e.to_string())?;
-    emit_control(&app, &ServerMsg::VaultPeeked { path, text });
+    emit_control(
+        &app,
+        &ServerMsg::VaultPeeked {
+            dir: Some(dir),
+            path,
+            text,
+        },
+    );
     Ok(())
 }
 
@@ -1458,6 +1472,7 @@ fn vault_asset(
     emit_control(
         &app,
         &ServerMsg::VaultAssetData {
+            dir: Some(dir),
             path,
             mime: mime.to_string(),
             data,
@@ -1489,7 +1504,14 @@ fn vault_append(
         .map_err(|e| e.to_string())?;
     writeln!(f, "{text}").map_err(|e| e.to_string())?;
     let text = std::fs::read_to_string(&file).map_err(|e| e.to_string())?;
-    emit_control(&app, &ServerMsg::VaultFile { path, text });
+    emit_control(
+        &app,
+        &ServerMsg::VaultFile {
+            dir: Some(dir),
+            path,
+            text,
+        },
+    );
     Ok(())
 }
 
@@ -1518,18 +1540,8 @@ fn vault_delete(
     {
         return Err("vault delete refused: .trash is a symlink".into());
     }
-    let base = file.file_name().ok_or("bad name")?;
-    let mut dest = trash.join(base);
-    if dest.exists() {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(|e| e.to_string())?
-            .as_secs();
-        let stem = file.file_stem().ok_or("bad name")?.to_string_lossy();
-        dest = trash.join(format!("{stem}.{stamp}.md"));
-    }
-    std::fs::create_dir_all(&trash).map_err(|e| e.to_string())?;
-    std::fs::rename(&file, &dest).map_err(|e| e.to_string())?;
+    canvasd::vault::move_note_to_trash(&file, &trash)
+        .map_err(|error| format!("vault delete failed: {error}"))?;
     emit_vault_listing(&app, state.inner(), dir);
     Ok(())
 }
@@ -1550,20 +1562,21 @@ fn vault_rename(
     if !from.is_file() {
         return Err("vault rename refused".into());
     }
-    // Never clobber: the resolved destination is canonical, so renaming onto
-    // an in-vault symlink would overwrite the LINKED file's contents, not the
-    // link.
-    if to.exists() {
-        return Err(format!("vault rename refused: {new_path} already exists"));
-    }
     if let Some(parent) = to.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    std::fs::rename(&from, &to).map_err(|e| e.to_string())?;
+    canvasd::vault::rename_note_noreplace(&from, &to).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::AlreadyExists {
+            format!("vault rename refused: {new_path} already exists")
+        } else {
+            format!("vault rename failed: {error}")
+        }
+    })?;
     let text = std::fs::read_to_string(&to).map_err(|e| e.to_string())?;
     emit_control(
         &app,
         &ServerMsg::VaultFile {
+            dir: Some(dir.clone()),
             path: new_path,
             text,
         },
@@ -1580,9 +1593,10 @@ fn vault_write(
     path: String,
     text: String,
     base_text: Option<String>,
+    create_only: Option<bool>,
 ) -> Result<(), String> {
     if !path.ends_with(".md") {
-        return Err("vault write refused".into());
+        return Err(format!("vault write refused: {path}"));
     }
     let file = vault_sandbox_resolve(&state.allowed_roots, &dir, &path)?;
     if let Some(base_text) = base_text {
@@ -1597,8 +1611,14 @@ fn vault_write(
     if let Some(parent) = file.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    std::fs::write(&file, &text).map_err(|e| e.to_string())?;
-    emit_control(&app, &ServerMsg::VaultFile { path, text });
+    emit_control(
+        &app,
+        &ServerMsg::VaultFile {
+            dir: Some(dir),
+            path,
+            text,
+        },
+    );
     Ok(())
 }
 
@@ -2031,10 +2051,18 @@ fn note_delete(
 }
 
 #[tauri::command]
-fn session_digest(app: AppHandle, state: State<'_, CanvasState>) -> Result<(), String> {
+fn session_digest(
+    app: AppHandle,
+    state: State<'_, CanvasState>,
+    board_id: Option<String>,
+) -> Result<(), String> {
+    let board_id = board_id.as_deref().unwrap_or("main");
     let rows = state.store.agents_snapshot().map_err(|e| e.to_string())?;
-    let mut md = String::from("# Session digest\n\n");
-    for (id, name, command, _wt, status, _ws, _perm, _bd, acct) in &rows {
+    let mut md = format!("# Session digest — {board_id}\n\n");
+    for (id, name, command, _wt, status, _ws, _perm, agent_board, acct) in &rows {
+        if agent_board.as_deref().unwrap_or("main") != board_id {
+            continue;
+        }
         md.push_str(&format!("## {name} (`{command}`) — {status}"));
         if let Some(l) = acct {
             md.push_str(&format!(" · @{l}"));
@@ -2055,7 +2083,13 @@ fn session_digest(app: AppHandle, state: State<'_, CanvasState>) -> Result<(), S
         }
         md.push('\n');
     }
-    emit_control(&app, &ServerMsg::SessionDigest { text: md });
+    emit_control(
+        &app,
+        &ServerMsg::SessionDigest {
+            board_id: board_id.to_string(),
+            text: md,
+        },
+    );
     Ok(())
 }
 
@@ -2260,6 +2294,7 @@ fn delegate(
     account_id: Option<String>,
     board_id: Option<String>,
     initial_input: Option<String>,
+    request_id: Option<String>,
 ) -> Result<String, String> {
     state.orchestrator.delegate(DelegateParams {
         from,
@@ -2272,6 +2307,7 @@ fn delegate(
         account_id,
         board_id,
         initial_input,
+        request_id,
         // The desktop UI can delegate from orchestrator cards. Those cards
         // are operator-owned board objects, not agent rows.
         allow_unpersisted_parent: true,
@@ -2299,16 +2335,53 @@ fn loop_targets(state: &CanvasState, board_id: &str, target: &str) -> Vec<String
 
 /// Fire a loop: write its instruction to every resolved target — gated
 /// exactly like the automation prompt (supervised + sensitive → held).
-fn fire_loop(state: &CanvasState, row: &canvasd::store::LoopRow) {
-    let (loop_id, board_id, target, instruction, _, _, _, _, _) = row;
-    for id in loop_targets(state, board_id, target) {
+fn fire_loop(
+    state: &CanvasState,
+    row: &canvasd::store::LoopRow,
+    manual: bool,
+) -> Vec<(String, String)> {
+    let (loop_id, board_id, target, instruction, trigger, _, _, _, _, _, _, _) = row;
+    let idle = trigger == "idle" && !manual;
+    let quiet_window_secs = row.11.unwrap_or(30).max(0) as u64;
+    let ids = loop_targets(state, board_id, target)
+        .into_iter()
+        .filter(|id| !state.pending_inputs.lock().unwrap().contains_key(id))
+        .filter(|id| {
+            !idle
+                || (state.agents.status(id) == Some("idle")
+                    && state.agents.silent_for(id).unwrap_or(0) >= quiet_window_secs)
+        })
+        .collect::<Vec<_>>();
+    if ids.is_empty() {
+        return Vec::new();
+    }
+    let claimed = if manual {
+        state.store.loop_claim_manual_run(loop_id)
+    } else if idle {
+        state.store.loop_idle_fired(loop_id, quiet_window_secs)
+    } else {
+        state.store.loop_fired(loop_id)
+    };
+    if !claimed.unwrap_or(false) {
+        return Vec::new();
+    }
+    let mut dispatched = Vec::new();
+    for id in ids {
         let bytes = format!("{instruction}\n");
+        let baseline = state.agents.tail_text(&id).unwrap_or_default();
         // Same supervised-input gate as operator input and automation prompts.
         if !gated_write(state, &id, bytes.as_bytes()) {
             warn!(agent_id = %id, "loop instruction write failed");
+            let _ = state.control_events.send(ServerMsg::Error {
+                agent_id: Some(id),
+                message: "loop prompt dispatch failed; the firing still consumed one attempt"
+                    .into(),
+            });
+        } else {
+            dispatched.push((id, baseline));
         }
     }
-    let _ = state.store.loop_fired(loop_id);
+    dispatched
 }
 
 #[tauri::command]
@@ -2322,12 +2395,14 @@ fn create_loop(
     trigger: String,
     interval_secs: Option<u64>,
     pattern: Option<String>,
+    max_runs: Option<u32>,
 ) -> Result<String, String> {
     let trigger = match trigger.as_str() {
         "idle" | "match" => trigger.as_str(),
         _ => "interval",
     };
     let interval = interval_secs.map(|v| v.clamp(30, 86_400));
+    let max_runs = max_runs.map(|v| v.clamp(1, 1_000));
     let id = uuid_v4ish();
     state
         .store
@@ -2339,6 +2414,7 @@ fn create_loop(
             trigger,
             interval,
             pattern.as_deref(),
+            max_runs,
         )
         .map_err(|e| e.to_string())?;
     emit_control(
@@ -2352,6 +2428,8 @@ fn create_loop(
                 trigger: trigger.to_string(),
                 interval_secs: interval,
                 pattern,
+                max_runs,
+                run_count: 0,
                 enabled: true,
                 last_fired_at: None,
             },
@@ -2369,7 +2447,7 @@ fn run_loop(app: AppHandle, state: State<'_, CanvasState>, loop_id: String) -> R
         .into_iter()
         .find(|r| r.0 == loop_id)
         .ok_or_else(|| format!("loop not found: {loop_id}"))?;
-    fire_loop(&state, &row);
+    fire_loop(&state, &row, true);
     if let Some(l) = state
         .store
         .loops_snapshot()
@@ -2405,10 +2483,20 @@ fn pause_all(state: State<'_, CanvasState>, board_id: Option<String>) -> Result<
 }
 
 #[tauri::command]
+fn pause_agent(state: State<'_, CanvasState>, agent_id: String) -> Result<usize, String> {
+    state.agents.suspend_many(std::slice::from_ref(&agent_id))
+}
+
+#[tauri::command]
 fn resume_all(state: State<'_, CanvasState>, board_id: Option<String>) -> Result<usize, String> {
     let board = board_id.unwrap_or_else(|| "main".to_string());
     let ids = loop_targets(&state, &board, "*");
     state.agents.resume_many(&ids)
+}
+
+#[tauri::command]
+fn continue_agent(state: State<'_, CanvasState>, agent_id: String) -> Result<usize, String> {
+    state.agents.resume_many(std::slice::from_ref(&agent_id))
 }
 
 #[tauri::command]
@@ -2418,10 +2506,13 @@ fn set_loop_enabled(
     loop_id: String,
     enabled: bool,
 ) -> Result<(), String> {
-    state
+    let changed = state
         .store
         .loop_set_enabled(&loop_id, enabled)
         .map_err(|e| e.to_string())?;
+    if !changed {
+        return Err("loop missing or prompt-attempt limit reached".into());
+    }
     if let Some(l) = state
         .store
         .loops_snapshot()
@@ -3803,6 +3894,9 @@ fn main() {
                 // Edge detection for 'match' loops — fire once per
                 // appearance of the pattern, not every tick.
                 let mut match_seen: HashMap<String, bool> = HashMap::new();
+                // Avoid replaying the same idle prompt until PTY output
+                // resumes, even if the CLI remains silent after injection.
+                let mut idle_loop_fired: HashMap<String, (String, String, String)> = HashMap::new();
                 let mut tick = tokio::time::interval(std::time::Duration::from_secs(1));
                 let mut tick_n: u32 = 0;
                 loop {
@@ -3940,7 +4034,7 @@ fn main() {
                         // edge-detected on the PTY tail.
                         if let Ok(rows) = state.store.loops_interval_due() {
                             for row in &rows {
-                                fire_loop(&state, row);
+                                fire_loop(&state, row, false);
                             }
                         }
                         if let Ok(rows) = state.store.loops_enabled() {
@@ -3962,7 +4056,7 @@ fn main() {
                                         .map(|t| t.contains(pat))
                                         .unwrap_or(false);
                                     if hit && !match_seen.get(&key).copied().unwrap_or(false) {
-                                        fire_loop(&state, row);
+                                        fire_loop(&state, row, false);
                                     }
                                     match_seen.insert(key, hit);
                                 }
@@ -3988,7 +4082,7 @@ fn main() {
                                         {
                                             continue;
                                         }
-                                        fire_loop(&state, row);
+                                        fire_loop(&state, row, false);
                                     }
                                 }
                             }
@@ -3999,6 +4093,7 @@ fn main() {
                                 "blocked" => AgentStatus::Blocked,
                                 "done" => AgentStatus::Done,
                                 "exited" => AgentStatus::Exited,
+                                "paused" => AgentStatus::Paused,
                                 _ => AgentStatus::Idle,
                             };
                             emit_control(
@@ -4006,8 +4101,55 @@ fn main() {
                                 &ServerMsg::Status {
                                     agent_id: id,
                                     status: s,
+                                    source: StatusSource::for_status(status),
                                 },
                             );
+                        }
+                    }
+                    // Idle status is a two-second heuristic; keep checking
+                    // until the loop's 30-second quiet window has elapsed.
+                    if let Ok(rows) = state.store.loops_enabled() {
+                        let rearmed = idle_loop_fired
+                            .iter()
+                            .filter_map(|(key, (agent_id, baseline, prompt))| {
+                                let current = state.agents.tail_text(agent_id)?;
+                                canvasd::agent::has_output_after_prompt_echo(
+                                    baseline, &current, prompt,
+                                )
+                                .then(|| key.clone())
+                            })
+                            .collect::<Vec<_>>();
+                        for key in rearmed {
+                            idle_loop_fired.remove(&key);
+                        }
+                        let idle_agents = state
+                            .agents
+                            .statuses()
+                            .into_iter()
+                            .filter(|(_, status)| *status == "idle")
+                            .map(|(id, _)| id)
+                            .collect::<Vec<_>>();
+                        for id in idle_agents {
+                            for row in rows
+                                .iter()
+                                .filter(|r| r.4 == "idle" && (r.2 == id || r.2 == "*"))
+                            {
+                                let key = format!("{}:{id}", row.0);
+                                if idle_loop_fired.contains_key(&key) {
+                                    continue;
+                                }
+                                if row.2 == "*" && !loop_targets(&state, &row.1, "*").contains(&id)
+                                {
+                                    continue;
+                                }
+                                let dispatched = fire_loop(&state, row, false);
+                                for (target_id, baseline) in dispatched {
+                                    idle_loop_fired.insert(
+                                        format!("{}:{target_id}", row.0),
+                                        (target_id, baseline, row.3.clone()),
+                                    );
+                                }
+                            }
                         }
                     }
                 }
@@ -4072,7 +4214,9 @@ fn main() {
             run_loop,
             set_loop_enabled,
             pause_all,
+            pause_agent,
             resume_all,
+            continue_agent,
             run_automation,
             delete_automation,
             transcript,

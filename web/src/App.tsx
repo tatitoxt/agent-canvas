@@ -35,9 +35,10 @@ import { Topbar } from "./components/Topbar";
 import { isTauri } from "./daemon/tauriClient";
 import { registerLiveAgentCloseGuard } from "./daemon/liveAgentCloseGuard";
 import { TermNode } from "./board/TermNode";
-import { AGENT_CARD_GAP, DEFAULT_AGENT_CARD_SIZE, getAgentSpawnPositions, useBoard } from "./store/board";
+import { AGENT_CARD_GAP, DEFAULT_AGENT_CARD_SIZE, getAgentSpawnPositions, orderedAgents, useBoard } from "./store/board";
 import { minimapNodeColor } from "./board/minimap";
 import { countRender } from "./lib/renderProbe";
+import { saveVaultDraftsBeforeUnmount, unlockVaultDrafts } from "./board/vaultDraftRegistry";
 import type { BoardNodeData } from "./board/types";
 
 /** On-demand overlays: each ships in its own chunk and loads the first time
@@ -199,6 +200,7 @@ function Board() {
   const memoryCards = useBoard((s) => s.memoryCards);
   const moveShape = useBoard((s) => s.moveShape);
   const mdNodes = useBoard((s) => s.mdNodes);
+  const mdNodeVaults = useBoard((s) => s.mdNodeVaults);
   const mdNodeSizes = useBoard((s) => s.mdNodeSizes);
   const panelNodes = useBoard((s) => s.panelNodes);
   const termNodes = useBoard((s) => s.termNodes);
@@ -393,6 +395,7 @@ function Board() {
     catch { return { w: 148, h: 96 }; }
   });
   const [sel, setSel] = useState<Array<{ id: string; x: number; y: number; w: number; h: number }>>([]);
+  const pendingVaultDelete = useRef<{ board: string; ids: string[] } | null>(null);
   const selRef = useRef(sel);
   selRef.current = sel;
   // React Flow can publish selection after internal node updates. Preserve the
@@ -577,7 +580,10 @@ function Board() {
           // need the explicit kill confirm, never a bare Delete.
           const b = useBoard.getState();
           for (const s of selRef.current) {
-            if (s.id.startsWith("panel-")) b.closePanelNode(s.id);
+            if (s.id.startsWith("panel-")) {
+              if (b.panelNodes[b.activeBoard]?.[s.id]?.panel === "vault") continue;
+              b.closePanelNode(s.id);
+            }
             else if (s.id.startsWith("term-")) b.closeTermNode(s.id);
           }
         }
@@ -614,9 +620,20 @@ function Board() {
         .filter((e) => e.state === "delegated")
         .flatMap((e) => [e.from, e.to]),
     );
-    const boardAgents = Object.values(agents)
-      .filter((a) => (a.board_id ?? "main") === activeBoard)
-      .sort((a, b) => (a.seenAt ?? 0) - (b.seenAt ?? 0));
+    // Delegation edges survive reconnects and carry the original assignment,
+    // so agent cards can show the task even before the first PTY activity line.
+    const delegatedTaskByAgent = new Map<string, { task: string; createdAt: string }>();
+    for (const edge of Object.values(liveEdges)) {
+      if (!edge.task.trim()) continue;
+      const current = delegatedTaskByAgent.get(edge.to);
+      const createdAt = edge.created_at ?? "";
+      if (!current || createdAt >= current.createdAt) {
+        delegatedTaskByAgent.set(edge.to, { task: edge.task, createdAt });
+      }
+    }
+    const boardAgents = orderedAgents(
+      Object.values(agents).filter((a) => (a.board_id ?? "main") === activeBoard),
+    );
     const looseAgents = boardAgents.filter((a) => !a.workspace_id);
     const explicitLoose = looseAgents.filter((a) => positions[a.id]);
     const missingLoose = looseAgents.filter((a) => !positions[a.id]);
@@ -659,15 +676,23 @@ function Board() {
           termNo: i,
           cli: (a.command ?? "bash").split(/\s+/)[0].toLowerCase(),
           permission: a.permission,
+          task: delegatedTaskByAgent.get(a.id)?.task,
           accountLabel: a.account_label ?? undefined,
           delegating: inFlight.has(a.id),
           files: a.files,
           paths: a.paths,
           status: a.status === "exited"
             ? ("done" as const)
+            : a.paused
+              ? ("paused" as const)
             : attention[a.id]
               ? ("blocked" as const)
               : a.status,
+          statusSource: a.status === "exited" || a.paused
+            ? "process"
+            : attention[a.id] || a.status === "blocked" || a.status === "done"
+              ? "canvas"
+              : a.statusSource,
           pendingApproval: approvals[a.id],
           branch: a.branch,
           restored: a.restored,
@@ -725,7 +750,7 @@ function Board() {
         style: { width: (mdNodeSizes[`${activeBoard}:${id}`] ?? mdNodeSizes[id])?.w ?? 340, height: (mdNodeSizes[`${activeBoard}:${id}`] ?? mdNodeSizes[id])?.h ?? 260 },
         zIndex: cardZ[id] ?? 0,
         className: motionClassFor(id).trim() || undefined,
-        data: { kind: "md" as const, id, path },
+        data: { kind: "md" as const, id, path, vaultDir: mdNodeVaults[activeBoard]?.[id] },
       }),
     );
     const panelNs: Node<BoardNodeData>[] = Object.entries(panelNodes[activeBoard] ?? {}).map(
@@ -773,7 +798,7 @@ function Board() {
     return useMock
       ? [...demoNs, ...shapeNs, ...mdNs, ...webNs, ...live, ...orchNs, ...panelNs, ...termNs]
       : [...wsNodes, ...shapeNs, ...mdNs, ...webNs, ...live, ...orchNs, ...panelNs, ...termNs];
-  }, [agents, positions, connected, workspaces, workspaceSizes, approvals, attention, activeBoard, webNodes, webNodeSizes, orchSizes, orchestrators, liveEdges, shapes, mdNodes, mdNodeSizes, panelNodes, termNodes, cardZ, agentSizes, gatherMotion]);
+  }, [agents, positions, connected, workspaces, workspaceSizes, approvals, attention, activeBoard, webNodes, webNodeSizes, orchSizes, orchestrators, liveEdges, shapes, mdNodes, mdNodeVaults, mdNodeSizes, panelNodes, termNodes, cardZ, agentSizes, gatherMotion]);
 
   // First-run canvas: connected to the daemon and not a single card on this
   // board — no agents, workspaces, panels, notes or shapes. Offline/demo never
@@ -1450,13 +1475,27 @@ function Board() {
         selectionKeyCode={null}
         multiSelectionKeyCode="Shift"
         deleteKeyCode={["Backspace", "Delete"]}
+        onBeforeDelete={async ({ nodes }) => {
+          const board = useBoard.getState().activeBoard;
+          const panels = useBoard.getState().panelNodes[board] ?? {};
+          const vaultIds = nodes.filter((node) => panels[node.id]?.panel === "vault").map((node) => node.id);
+          if (!await saveVaultDraftsBeforeUnmount(vaultIds)) return false;
+          if (useBoard.getState().activeBoard !== board) {
+            unlockVaultDrafts(vaultIds);
+            return false;
+          }
+          pendingVaultDelete.current = { board, ids: nodes.map((node) => node.id) };
+          return true;
+        }}
         onNodesDelete={(deleted) => {
           const st = useBoard.getState();
+          const approvedVaultDelete = pendingVaultDelete.current;
+          pendingVaultDelete.current = null;
           for (const n of deleted) {
             if (n.type === "shape") st.deleteShape(n.id);
             else if (n.type === "md") st.mdNodeRemove(n.id);
             else if (n.type === "web") st.webNodeRemove(n.id);
-            else if (n.type === "panel") st.closePanelNode(n.id);
+            else if (n.type === "panel" && approvedVaultDelete?.ids.includes(n.id) && st.activeBoard === approvedVaultDelete.board) st.closePanelNode(n.id, true);
           }
         }}
         onSelectionChange={onSelectionChange}

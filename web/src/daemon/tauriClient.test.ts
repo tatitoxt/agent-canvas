@@ -9,6 +9,21 @@ import { TauriCanvasClient } from "./tauriClient";
 describe("Tauri PTY startup replay", () => {
   beforeEach(() => vi.resetAllMocks());
 
+  it("resolves vault mutations only on invoke success and propagates failures", async () => {
+    tauriMocks.listen.mockImplementation(async () => () => {});
+    tauriMocks.invoke.mockImplementation((cmd: string) => {
+      if (cmd === "vault_delete") return Promise.resolve();
+      if (cmd === "vault_rename") return Promise.reject(new Error("destination exists"));
+      return Promise.resolve(null);
+    });
+    const client = new TauriCanvasClient({ onControl: () => {}, onPty: () => {} });
+
+    await expect(client.vaultDelete("/vault", "note.md")).resolves.toBeUndefined();
+    await expect(client.vaultRename("/vault", "old.md", "new.md")).rejects.toThrow("destination exists");
+    expect(tauriMocks.invoke).toHaveBeenCalledWith("vault_delete", { dir: "/vault", path: "note.md" });
+    expect(tauriMocks.invoke).toHaveBeenCalledWith("vault_rename", { dir: "/vault", path: "old.md", newPath: "new.md" });
+  });
+
   it("settles a native resize only after the command succeeds", async () => {
     tauriMocks.listen.mockImplementation(async () => () => {});
     let resolveResize!: () => void;
@@ -52,11 +67,52 @@ describe("Tauri PTY startup replay", () => {
     expect(ready).toBe(false);
 
     resolveSnapshot({ type: "snapshot" });
+    await client.whenOpen();
     await vi.waitFor(() => expect(order).toEqual(["snapshot", "pty"]));
     await vi.waitFor(() => expect(ready).toBe(true));
 
     eventHandlers["canvas://pty"]({ payload: { agent_id: "agent-a", data: "aGlzdG9yeQ==" } });
     expect(order).toEqual(["snapshot", "pty", "pty"]);
+  });
+
+  it("keeps startup pending and retries when the initial snapshot invoke fails", async () => {
+    const eventHandlers: Record<string, (event: { payload: any }) => void> = {};
+    tauriMocks.listen.mockImplementation(async (name: string, handler: (event: { payload: any }) => void) => {
+      eventHandlers[name] = handler;
+      return () => {};
+    });
+    tauriMocks.invoke
+      .mockRejectedValueOnce(new Error("temporary startup failure"))
+      .mockResolvedValueOnce({ type: "snapshot" });
+
+    const order: string[] = [];
+    const errors: string[] = [];
+    const client = new TauriCanvasClient({
+      onControl: (message) => { if (message.type === "snapshot") order.push("snapshot"); },
+      onPty: () => order.push("pty"),
+      onError: (message) => errors.push(message),
+    });
+    await vi.waitFor(() => expect(tauriMocks.invoke).toHaveBeenCalledTimes(1));
+    eventHandlers["canvas://pty"]({ payload: { agent_id: "agent-a", data: "aGlzdG9yeQ==" } });
+    expect(order).toEqual([]);
+
+    await client.whenOpen();
+    expect(tauriMocks.invoke).toHaveBeenCalledTimes(2);
+    expect(errors).toEqual(["Initial board snapshot failed; retrying: temporary startup failure"]);
+    expect(order).toEqual(["snapshot", "pty"]);
+  });
+
+  it("allows a failed listener startup to clean up whichever listener registered", async () => {
+    const unlisten = vi.fn();
+    tauriMocks.listen.mockImplementation(async (name: string) => {
+      if (name === "canvas://control") throw new Error("event bridge unavailable");
+      return unlisten;
+    });
+    const client = new TauriCanvasClient({ onControl: () => {}, onPty: () => {} });
+
+    await expect(client.whenOpen()).rejects.toThrow("event bridge unavailable");
+    client.dispose();
+    expect(unlisten).toHaveBeenCalledOnce();
   });
 
   it("surfaces a rejected spawn_agent invoke through onError instead of silence", async () => {

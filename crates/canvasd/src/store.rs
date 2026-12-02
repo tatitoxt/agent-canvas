@@ -2,8 +2,8 @@
 //! `<repo>/.canvas/board.db`. Boards also export to JSON for diffing/git.
 
 use anyhow::Result;
-use rusqlite::{Connection, OptionalExtension};
-use std::path::Path;
+use rusqlite::{Connection, Error as SqliteError, ErrorCode, OptionalExtension};
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 /// Row of the agents table: (id, name, command, worktree, status,
@@ -54,7 +54,8 @@ pub type AutomationRow = (
 );
 
 /// Row of the loops table: (id, board_id, target, instruction,
-/// trigger_kind, interval_secs, pattern, enabled, last_fired_at).
+/// trigger_kind, interval_secs, pattern, max_runs, run_count, enabled,
+/// last_fired_at).
 pub type LoopRow = (
     String,
     String,
@@ -63,8 +64,11 @@ pub type LoopRow = (
     String,
     Option<i64>,
     Option<String>,
+    Option<i64>,
+    u32,
     bool,
     Option<String>,
+    Option<i64>,
 );
 /// Row of the workspaces table: (id, name, repo, board_id).
 pub type WorkspaceRow = (String, String, String, Option<String>);
@@ -180,7 +184,22 @@ impl Store {
     pub fn open(repo_root: &Path) -> Result<Self> {
         let dir = repo_root.join(".canvas");
         std::fs::create_dir_all(&dir)?;
-        let conn = Connection::open(dir.join("board.db"))?;
+        let db_path = dir.join("board.db");
+        let opened = match Self::open_database(&db_path) {
+            Ok(store) => return Ok(store),
+            Err(error) if is_corrupt_database(&error) => {
+                let quarantined = quarantine_database(&db_path)?;
+                tracing::error!(database = %db_path.display(), quarantined = %quarantined.display(), error = %error,
+                    "Canvas database was corrupt; preserved it and created a fresh local board");
+                Self::open_database(&db_path)?
+            }
+            Err(error) => return Err(error),
+        };
+        Ok(opened)
+    }
+
+    fn open_database(db_path: &Path) -> Result<Self> {
+        let conn = Connection::open(db_path)?;
         conn.execute_batch(
             "PRAGMA journal_mode=WAL;
              CREATE TABLE IF NOT EXISTS agents (
@@ -226,11 +245,6 @@ impl Store {
              );
              INSERT OR IGNORE INTO metadata (key, value)
                VALUES ('canvas_id', lower(hex(randomblob(16))));",
-        )?;
-        let canvas_id = conn.query_row(
-            "SELECT value FROM metadata WHERE key = 'canvas_id'",
-            [],
-            |row| row.get(0),
         )?;
         // Migrations: v0 → v1 adds agents.workspace_id (agents live inside
         // user-created workspaces that coexist on one canvas).
@@ -413,6 +427,59 @@ impl Store {
                  PRAGMA user_version = 13;",
             )?;
         }
+        // v13 → v14: bound newly created autopilot loops and persist run counts.
+        // Existing rows keep max_runs = NULL so upgrades preserve their
+        // previously configured recurrence policy.
+        if version < 14 {
+            let has_max_runs = conn
+                .prepare("PRAGMA table_info(loops)")?
+                .query_map([], |r| r.get::<_, String>(1))?
+                .any(|c| matches!(c, Ok(n) if n == "max_runs"));
+            if !has_max_runs {
+                conn.execute_batch("ALTER TABLE loops ADD COLUMN max_runs INTEGER")?;
+            }
+            let has_run_count = conn
+                .prepare("PRAGMA table_info(loops)")?
+                .query_map([], |r| r.get::<_, String>(1))?
+                .any(|c| matches!(c, Ok(n) if n == "run_count"));
+            if !has_run_count {
+                conn.execute_batch(
+                    "ALTER TABLE loops ADD COLUMN run_count INTEGER NOT NULL DEFAULT 0",
+                )?;
+            }
+            conn.execute_batch("PRAGMA user_version = 14;")?;
+        }
+        // v14 → v15: idle loops need an independent quiet period. Keep
+        // interval_secs semantics unchanged for timer-triggered loops.
+        if version < 15 {
+            let has_idle_quiet_secs = conn
+                .prepare("PRAGMA table_info(loops)")?
+                .query_map([], |r| r.get::<_, String>(1))?
+                .any(|c| matches!(c, Ok(n) if n == "idle_quiet_secs"));
+            if !has_idle_quiet_secs {
+                conn.execute_batch("ALTER TABLE loops ADD COLUMN idle_quiet_secs INTEGER")?;
+            }
+            conn.execute("UPDATE loops SET idle_quiet_secs = 30 WHERE trigger_kind = 'idle' AND idle_quiet_secs IS NULL", [])?;
+            conn.execute_batch("PRAGMA user_version = 15;")?;
+        }
+        // v15 → v16: persist the working directory inside each agent's
+        // worktree so resume and fresh-session actions keep the original
+        // project subdirectory. Existing rows default to the worktree root.
+        if version < 16 {
+            let has_cwd = conn
+                .prepare("PRAGMA table_info(agents)")?
+                .query_map([], |r| r.get::<_, String>(1))?
+                .any(|c| matches!(c, Ok(n) if n == "cwd"));
+            if !has_cwd {
+                conn.execute_batch("ALTER TABLE agents ADD COLUMN cwd TEXT NOT NULL DEFAULT '.'")?;
+            }
+            conn.execute_batch("PRAGMA user_version = 16;")?;
+        }
+        let canvas_id: String = conn.query_row(
+            "SELECT value FROM metadata WHERE key = 'canvas_id'",
+            [],
+            |row| row.get(0),
+        )?;
         Ok(Self {
             conn: Mutex::new(conn),
             canvas_id,
@@ -699,6 +766,25 @@ impl Store {
             "UPDATE agents SET status = 'idle', exited_at = NULL WHERE id = ?1",
             [id],
         )?;
+        anyhow::ensure!(changed == 1, "no such agent");
+        Ok(())
+    }
+
+    pub fn agent_cwd(&self, id: &str) -> Result<String> {
+        let conn = self.conn.lock().unwrap();
+        Ok(
+            conn.query_row("SELECT cwd FROM agents WHERE id = ?1", [id], |row| {
+                row.get(0)
+            })?,
+        )
+    }
+
+    pub fn set_agent_cwd(&self, id: &str, cwd: &str) -> Result<()> {
+        let changed = self
+            .conn
+            .lock()
+            .unwrap()
+            .execute("UPDATE agents SET cwd = ?1 WHERE id = ?2", (cwd, id))?;
         anyhow::ensure!(changed == 1, "no such agent");
         Ok(())
     }
@@ -1204,10 +1290,11 @@ impl Store {
         trigger: &str,
         interval_secs: Option<u64>,
         pattern: Option<&str>,
+        max_runs: Option<u32>,
     ) -> Result<()> {
         self.conn.lock().unwrap().execute(
-            "INSERT INTO loops (id, board_id, target, instruction, trigger_kind, interval_secs, pattern) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            (id, board_id, target, instruction, trigger, interval_secs.map(|v| v as i64), pattern),
+            "INSERT INTO loops (id, board_id, target, instruction, trigger_kind, interval_secs, pattern, max_runs, idle_quiet_secs) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, CASE WHEN ?5 = 'idle' THEN 30 ELSE NULL END)",
+            (id, board_id, target, instruction, trigger, interval_secs.map(|v| v as i64), pattern, max_runs.map(i64::from)),
         )?;
         Ok(())
     }
@@ -1215,7 +1302,7 @@ impl Store {
     pub fn loops_snapshot(&self) -> Result<Vec<LoopRow>> {
         let conn = self.conn.lock().unwrap();
         let mut st = conn.prepare(
-            "SELECT id, board_id, target, instruction, trigger_kind, interval_secs, pattern, enabled, last_fired_at FROM loops ORDER BY created_at",
+            "SELECT id, board_id, target, instruction, trigger_kind, interval_secs, pattern, max_runs, run_count, enabled, last_fired_at, idle_quiet_secs FROM loops ORDER BY created_at",
         )?;
         let rows = st.query_map([], |r| {
             Ok((
@@ -1226,8 +1313,11 @@ impl Store {
                 r.get(4)?,
                 r.get(5)?,
                 r.get(6)?,
-                r.get::<_, i64>(7)? != 0,
-                r.get(8)?,
+                r.get(7)?,
+                r.get::<_, i64>(8)?.max(0) as u32,
+                r.get::<_, i64>(9)? != 0,
+                r.get(10)?,
+                r.get(11)?,
             ))
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -1237,7 +1327,7 @@ impl Store {
     pub fn loops_enabled(&self) -> Result<Vec<LoopRow>> {
         let conn = self.conn.lock().unwrap();
         let mut st = conn.prepare(
-            "SELECT id, board_id, target, instruction, trigger_kind, interval_secs, pattern, enabled, last_fired_at FROM loops WHERE enabled = 1",
+            "SELECT id, board_id, target, instruction, trigger_kind, interval_secs, pattern, max_runs, run_count, enabled, last_fired_at, idle_quiet_secs FROM loops WHERE enabled = 1",
         )?;
         let rows = st.query_map([], |r| {
             Ok((
@@ -1248,27 +1338,65 @@ impl Store {
                 r.get(4)?,
                 r.get(5)?,
                 r.get(6)?,
-                r.get::<_, i64>(7)? != 0,
-                r.get(8)?,
+                r.get(7)?,
+                r.get::<_, i64>(8)?.max(0) as u32,
+                r.get::<_, i64>(9)? != 0,
+                r.get(10)?,
+                r.get(11)?,
             ))
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
-    pub fn loop_set_enabled(&self, id: &str, enabled: bool) -> Result<()> {
-        self.conn.lock().unwrap().execute(
-            "UPDATE loops SET enabled = ?2 WHERE id = ?1",
+    pub fn loop_set_enabled(&self, id: &str, enabled: bool) -> Result<bool> {
+        let changed = self.conn.lock().unwrap().execute(
+            "UPDATE loops SET enabled = ?2 WHERE id = ?1
+               AND (?2 = 0 OR max_runs IS NULL OR run_count < max_runs)",
             (id, if enabled { 1 } else { 0 }),
         )?;
-        Ok(())
+        Ok(changed > 0)
     }
 
-    pub fn loop_fired(&self, id: &str) -> Result<()> {
-        self.conn.lock().unwrap().execute(
-            "UPDATE loops SET last_fired_at = datetime('now') WHERE id = ?1",
-            (id,),
+    /// Claim one enabled loop firing atomically. The final permitted firing
+    /// disables the loop before PTY input is sent, preventing duplicate
+    /// schedulers or a manual run racing the interval ticker from exceeding
+    /// the cap. Held or guardrail-denied prompts still consume the attempt.
+    pub fn loop_fired(&self, id: &str) -> Result<bool> {
+        self.loop_claim_run(id, true, false, 0)
+    }
+
+    /// Claim a one-off manual run even when a loop is paused, while keeping
+    /// the persisted pause state and enforcing the same execution cap.
+    pub fn loop_claim_manual_run(&self, id: &str) -> Result<bool> {
+        self.loop_claim_run(id, false, false, 0)
+    }
+
+    /// Claim an idle-triggered firing only after the loop's configured quiet
+    /// window and a 30-second post-fire cooldown have both elapsed.
+    pub fn loop_idle_fired(&self, id: &str, quiet_secs: u64) -> Result<bool> {
+        self.loop_claim_run(id, true, true, quiet_secs)
+    }
+
+    fn loop_claim_run(
+        &self,
+        id: &str,
+        require_enabled: bool,
+        idle: bool,
+        quiet_secs: u64,
+    ) -> Result<bool> {
+        let changed = self.conn.lock().unwrap().execute(
+            "UPDATE loops SET run_count = run_count + 1,
+                last_fired_at = datetime('now'),
+                enabled = CASE WHEN max_runs IS NOT NULL AND run_count + 1 >= max_runs
+                    THEN 0 ELSE enabled END
+             WHERE id = ?1 AND (?2 = 0 OR enabled = 1)
+               AND (max_runs IS NULL OR run_count < max_runs)
+               AND (?3 = 0 OR (trigger_kind = 'idle' AND idle_quiet_secs IS NOT NULL
+                    AND idle_quiet_secs <= ?4
+                    AND (last_fired_at IS NULL OR datetime(last_fired_at, '+30 seconds') <= datetime('now'))))",
+            (id, if require_enabled { 1 } else { 0 }, if idle { 1 } else { 0 }, quiet_secs as i64),
         )?;
-        Ok(())
+        Ok(changed > 0)
     }
 
     /// Interval loops whose period elapsed since last_fired_at (or never
@@ -1276,7 +1404,7 @@ impl Store {
     pub fn loops_interval_due(&self) -> Result<Vec<LoopRow>> {
         let conn = self.conn.lock().unwrap();
         let mut st = conn.prepare(
-            "SELECT id, board_id, target, instruction, trigger_kind, interval_secs, pattern, enabled, last_fired_at FROM loops
+            "SELECT id, board_id, target, instruction, trigger_kind, interval_secs, pattern, max_runs, run_count, enabled, last_fired_at, idle_quiet_secs FROM loops
              WHERE enabled = 1 AND trigger_kind = 'interval'
                AND (last_fired_at IS NULL OR datetime(last_fired_at, '+' || interval_secs || ' seconds') <= datetime('now'))",
         )?;
@@ -1289,8 +1417,11 @@ impl Store {
                 r.get(4)?,
                 r.get(5)?,
                 r.get(6)?,
-                r.get::<_, i64>(7)? != 0,
-                r.get(8)?,
+                r.get(7)?,
+                r.get::<_, i64>(8)?.max(0) as u32,
+                r.get::<_, i64>(9)? != 0,
+                r.get(10)?,
+                r.get(11)?,
             ))
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -1318,4 +1449,115 @@ impl Store {
         let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, (r.get(1)?, r.get(2)?))))?;
         Ok(rows.collect::<rusqlite::Result<std::collections::HashMap<_, _>>>()?)
     }
+}
+
+#[cfg(test)]
+mod corruption_tests {
+    use super::Store;
+
+    #[test]
+    fn corrupt_database_is_preserved_and_recreated() {
+        let root =
+            std::env::temp_dir().join(format!("canvas-corrupt-store-{}", uuid::Uuid::new_v4()));
+        let dir = root.join(".canvas");
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("board.db");
+        std::fs::write(&db, b"not a sqlite database").unwrap();
+
+        let store = Store::open(&root).expect("store should recover from a corrupt database");
+        assert!(!store.canvas_id().is_empty());
+        assert_eq!(store.agents_snapshot().unwrap().len(), 0);
+        let quarantined = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .find(|path| {
+                path.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("board.db.corrupt-")
+            })
+            .expect("corrupt database should be preserved under a quarantine name");
+        assert_eq!(
+            std::fs::read(quarantined).unwrap(),
+            b"not a sqlite database"
+        );
+        assert!(db.exists(), "a fresh board database should be created");
+        drop(store);
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+fn is_corrupt_database(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        matches!(cause.downcast_ref::<SqliteError>(),
+            Some(SqliteError::SqliteFailure(code, _))
+                if matches!(code.code, ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase))
+    })
+}
+
+fn quarantine_database(db_path: &Path) -> Result<PathBuf> {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_secs();
+    let parent = db_path.parent().unwrap_or_else(|| Path::new("."));
+    let filename = db_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("board.db");
+    let mut suffix = 0u32;
+    let (quarantine, sidecars) = loop {
+        let extra = if suffix == 0 {
+            String::new()
+        } else {
+            format!("-{suffix}")
+        };
+        let quarantine = parent.join(format!("{filename}.corrupt-{stamp}{extra}"));
+        let sidecars = [
+            (
+                db_path.with_extension("db-wal"),
+                PathBuf::from(format!("{}-wal", quarantine.display())),
+            ),
+            (
+                db_path.with_extension("db-shm"),
+                PathBuf::from(format!("{}-shm", quarantine.display())),
+            ),
+        ];
+        if !quarantine.exists() && sidecars.iter().all(|(_, target)| !target.exists()) {
+            break (quarantine, sidecars);
+        }
+        suffix = suffix
+            .checked_add(1)
+            .ok_or_else(|| anyhow::anyhow!("could not find a unique quarantine filename"))?;
+    };
+    std::fs::rename(db_path, &quarantine)?;
+    let mut moved_sidecars: Vec<(PathBuf, PathBuf)> = Vec::new();
+    for (source, target) in sidecars {
+        if source.exists() {
+            if let Err(error) = std::fs::rename(&source, &target) {
+                // Roll back every earlier move as a unit. Leaving a WAL in
+                // quarantine beside a restored database can hide committed
+                // pages from SQLite on the next open.
+                let mut rollback_errors = Vec::new();
+                for (moved_source, moved_target) in moved_sidecars.into_iter().rev() {
+                    if let Err(rollback) = std::fs::rename(&moved_target, &moved_source) {
+                        rollback_errors.push(format!("{}: {rollback}", moved_source.display()));
+                    }
+                }
+                if let Err(rollback) = std::fs::rename(&quarantine, db_path) {
+                    rollback_errors.push(format!("{}: {rollback}", db_path.display()));
+                }
+                if rollback_errors.is_empty() {
+                    return Err(error.into());
+                }
+                anyhow::bail!(
+                    "failed to quarantine {}: {error}; rollback also failed: {}",
+                    db_path.display(),
+                    rollback_errors.join("; ")
+                );
+            }
+            moved_sidecars.push((source, target));
+        }
+    }
+    Ok(quarantine)
 }

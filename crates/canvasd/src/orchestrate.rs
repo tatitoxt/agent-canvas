@@ -92,6 +92,7 @@ pub struct DelegateParams {
     pub account_id: Option<String>,
     pub board_id: Option<String>,
     pub initial_input: Option<String>,
+    pub request_id: Option<String>,
     /// Trusted operator surfaces may delegate from orchestrator cards, which
     /// are board objects rather than agent rows. Agent-authenticated control
     /// callers leave this false so forgotten agents have no residual power.
@@ -194,6 +195,16 @@ impl Orchestrator {
         let _ = self.pty_events.send((agent_id.to_string(), bytes.to_vec()));
     }
 
+    fn cleanup_unregistered_agent(&self, id: &str) {
+        self.pending_fallbacks.lock().unwrap().remove(id);
+        self.pending_inputs.lock().unwrap().remove(id);
+        self.agents.clear_automation(id);
+        if let Err(error) = self.agents.kill(id) {
+            tracing::warn!(agent_id = id, %error, "failed to stop agent after registration error");
+        }
+        let _ = self.store.agent_status(id, "exited");
+    }
+
     /// Memory file for a node: the board repo's `.canvas/memory.md`, or the
     /// workspace's repo memory when node_id is a workspace.
     pub fn memory_path(&self, node_id: &str) -> PathBuf {
@@ -240,10 +251,13 @@ impl Orchestrator {
                     });
                     return Ok(InputDisposition::Denied);
                 }
-                self.pending_inputs
-                    .lock()
-                    .unwrap()
-                    .insert(agent_id.to_string(), bytes.to_vec());
+                {
+                    let mut pending = self.pending_inputs.lock().unwrap();
+                    if pending.contains_key(agent_id) {
+                        return Err("an approval is already pending for this agent".to_string());
+                    }
+                    pending.insert(agent_id.to_string(), bytes.to_vec());
+                }
                 self.emit_control(ServerMsg::NeedsApproval {
                     agent_id: agent_id.to_string(),
                     line,
@@ -440,7 +454,13 @@ impl Orchestrator {
                 // Held input keyed to a dead agent can never be approved —
                 // drop it. On fallback the re-injection re-holds against the
                 // replacement through the gate.
-                watcher.pending_inputs.lock().unwrap().remove(&id);
+                if watcher.pending_inputs.lock().unwrap().remove(&id).is_some() {
+                    watcher.emit_control(ServerMsg::ApprovalFailed {
+                        agent_id: id.clone(),
+                        pending: false,
+                        message: "agent exited before approval; pending input was discarded".into(),
+                    });
+                }
                 // Close delegation tickets waiting on this agent: last-chance
                 // CANVAS_RESULT scan, else fail so the board isn't stuck in
                 // flight. Skipped when the agent fell back — its ticket moved
@@ -507,6 +527,7 @@ impl Orchestrator {
                 watcher.emit_control(ServerMsg::Status {
                     agent_id: id,
                     status: AgentStatus::Exited,
+                    source: crate::protocol::StatusSource::Process,
                 });
             }
         }));
@@ -606,11 +627,11 @@ impl Orchestrator {
                 FallbackState {
                     spawned_at: std::time::Instant::now(),
                     name: name.to_string(),
-                    command: if prepared_session.is_some() {
-                        command.to_string()
-                    } else {
-                        cmd_attempt.clone()
-                    },
+                    // Continue the chain from the provider that actually
+                    // launched. If the requested CLI failed at spawn and a
+                    // fallback succeeded, future substitutions must start
+                    // from that fallback command.
+                    command: cmd_attempt.clone(),
                     cwd: cwd.to_string(),
                     workspace_id: workspace_id.map(str::to_string),
                     permission: permission.to_string(),
@@ -624,10 +645,16 @@ impl Orchestrator {
         }
         // The persisted command is the one that actually launched, which may
         // be a fallback substitute of the requested one.
-        let command = prepared_session
-            .as_ref()
-            .map(|prepared| prepared.display_command.as_str())
-            .unwrap_or(cmd_attempt.as_str());
+        let session_matches_provider =
+            prepared_session.is_some() && command_cli(&cmd_attempt) == command_cli(command);
+        let command = if session_matches_provider {
+            prepared_session
+                .as_ref()
+                .map(|prepared| prepared.display_command.as_str())
+                .unwrap_or(cmd_attempt.as_str())
+        } else {
+            cmd_attempt.as_str()
+        };
         // Board: explicit, else the workspace's board, else 'main'.
         let board = board_id
             .map(|b| b.to_string())
@@ -647,7 +674,25 @@ impl Orchestrator {
             )
         };
         if let Err(e) = persist {
-            tracing::warn!(error = %e, "failed to persist agent");
+            self.cleanup_unregistered_agent(&id);
+            return Err(format!(
+                "failed to persist agent before announcing spawn: {e}"
+            ));
+        }
+        if let Err(e) = self.store.set_agent_cwd(&id, cwd) {
+            self.cleanup_unregistered_agent(&id);
+            return Err(format!("failed to persist agent working directory: {e}"));
+        }
+        if session_matches_provider {
+            let prepared = prepared_session
+                .as_ref()
+                .expect("matching prepared session exists");
+            if let Err(e) = self.store.set_agent_session(&id, &prepared.descriptor) {
+                self.cleanup_unregistered_agent(&id);
+                return Err(format!(
+                    "failed to persist provider session before announcing spawn: {e}"
+                ));
+            }
         }
         if let Some(prepared) = &prepared_session {
             if let Err(e) = self.store.set_agent_session(&id, &prepared.descriptor) {
@@ -671,6 +716,7 @@ impl Orchestrator {
             return Err("only an exited agent can be resumed".into());
         }
         let session = self.store.agent_session(agent_id).ok().flatten();
+        let cwd = self.store.agent_cwd(agent_id).map_err(|e| e.to_string())?;
         let command = crate::cli_session::resume_session_command(&row.2, session.as_ref())
             .ok_or_else(|| "conversation resume is not supported for this command".to_string())?;
         self.store
@@ -680,7 +726,7 @@ impl Orchestrator {
             Some(&row.0),
             &row.1,
             &command,
-            ".",
+            &cwd,
             row.5.as_deref(),
             &row.6,
             row.7.as_deref(),
@@ -689,13 +735,14 @@ impl Orchestrator {
             Some(vec![command.clone()]),
             None,
         );
-        let (id, board, ready) = match resumed {
-            Ok(value) => value,
+        let resumed = match resumed {
+            Ok(resumed) => resumed,
             Err(error) => {
                 let _ = self.store.agent_resume_failed(agent_id);
                 return Err(error);
             }
         };
+        let (id, board, ready) = resumed;
         let worktree = self
             .agents
             .worktree(&id)
@@ -728,22 +775,26 @@ impl Orchestrator {
         if row.4 != "exited" {
             return Err("only an exited agent can start a fresh session".into());
         }
-        let prepared = crate::cli_session::prepare_session(&row.2)
-            .ok_or_else(|| "fresh sessions are not supported for this command".to_string())?;
+        let prepared = crate::cli_session::prepare_session(&row.2);
+        let cwd = self.store.agent_cwd(agent_id).map_err(|e| e.to_string())?;
+        let launch_command = prepared
+            .as_ref()
+            .map(|session| session.launch_command.as_str())
+            .unwrap_or(&row.2);
         self.store
             .agent_resume_started(agent_id)
             .map_err(|e| e.to_string())?;
         let resumed = self.spawn_internal(
             Some(&row.0),
             &row.1,
-            &prepared.launch_command,
-            ".",
+            launch_command,
+            &cwd,
             row.5.as_deref(),
             &row.6,
             row.7.as_deref(),
             row.8.as_deref(),
             None,
-            Some(vec![prepared.launch_command.clone()]),
+            Some(vec![launch_command.to_string()]),
             None,
         );
         let (id, board, ready) = match resumed {
@@ -753,9 +804,12 @@ impl Orchestrator {
                 return Err(error);
             }
         };
-        if let Err(error) = self.store.set_agent_session(&id, &prepared.descriptor) {
-            tracing::warn!(%error, "failed to persist fresh provider session descriptor");
-        }
+        let session = prepared.map(|prepared| {
+            if let Err(error) = self.store.set_agent_session(&id, &prepared.descriptor) {
+                tracing::warn!(%error, "failed to persist fresh provider session descriptor");
+            }
+            prepared.descriptor
+        });
         let worktree = self
             .agents
             .worktree(&id)
@@ -769,7 +823,7 @@ impl Orchestrator {
             board_id: board.or(row.7),
             fallback_from: None,
             worktree,
-            session: Some(prepared.descriptor),
+            session,
         });
         let _ = ready.send(());
         Ok(id)
@@ -847,6 +901,12 @@ impl Orchestrator {
             .agent_board(&params.from)
             .ok()
             .flatten());
+        // The delegation task is the child brief unless a caller supplies an
+        // explicit initial prompt override.
+        let initial_input = params
+            .initial_input
+            .clone()
+            .or_else(|| (!params.task.trim().is_empty()).then(|| params.task.clone()));
         let (id, board, ready) = self.spawn(
             &params.name,
             &params.command,
@@ -855,7 +915,7 @@ impl Orchestrator {
             level,
             parent_board.as_deref(),
             params.account_id.as_deref(),
-            params.initial_input.as_deref(),
+            initial_input.as_deref(),
             None,
             None,
         )?;
@@ -870,7 +930,7 @@ impl Orchestrator {
         // The delegation ticket is the registration the exit watcher needs —
         // release it only now that the ticket is in place.
         let _ = ready.send(());
-        if let Some(text) = params.initial_input.clone() {
+        if let Some(text) = initial_input {
             // Type the brief once the CLI has booted (same delay as spawn).
             let delayed = self.clone();
             let target = id.clone();
@@ -900,6 +960,7 @@ impl Orchestrator {
             session: self.store.agent_session(&id).ok().flatten(),
         });
         self.emit_control(ServerMsg::Delegation {
+            request_id: params.request_id,
             edge_id,
             from: params.from,
             to: id.clone(),
@@ -974,6 +1035,7 @@ impl Orchestrator {
                 self.emit_control(ServerMsg::Status {
                     agent_id: agent_id.to_string(),
                     status: AgentStatus::Exited,
+                    source: crate::protocol::StatusSource::Process,
                 });
                 Ok(())
             }
@@ -991,6 +1053,7 @@ impl Orchestrator {
                 self.emit_control(ServerMsg::Status {
                     agent_id: agent_id.to_string(),
                     status: AgentStatus::Exited,
+                    source: crate::protocol::StatusSource::Process,
                 });
                 Ok(())
             }
@@ -1032,10 +1095,13 @@ mod resume_tests {
                 .success());
         }
         std::fs::write(root.join("README.md"), "fixture\n").unwrap();
+        let resume_dir = root.join("docs/guide");
+        std::fs::create_dir_all(&resume_dir).unwrap();
+        std::fs::write(resume_dir.join("README.md"), "resume cwd fixture\n").unwrap();
         assert!(Command::new("git")
             .arg("-C")
             .arg(&root)
-            .args(["add", "README.md"])
+            .args(["add", "README.md", "docs/guide/README.md"])
             .status()
             .unwrap()
             .success());
@@ -1050,8 +1116,9 @@ mod resume_tests {
         let shim_dir = temp.path().join("bin");
         std::fs::create_dir_all(&shim_dir).unwrap();
         let args_path = temp.path().join("opencode-args.txt");
+        let cwd_path = temp.path().join("opencode-cwd.txt");
         let shim = shim_dir.join("opencode");
-        std::fs::write(&shim, "#!/bin/sh\nprintf '%s\\n' \"$*\" > \"$CANVAS_TEST_ARGS\"\nprintf 'simulated resume output\\n'\nsleep 30\n").unwrap();
+        std::fs::write(&shim, "#!/bin/sh\nprintf '%s\\n' \"$*\" > \"$CANVAS_TEST_ARGS\"\npwd > \"$CANVAS_TEST_CWD\"\nprintf 'simulated resume output\\n'\nsleep 30\n").unwrap();
         std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
 
         let store = Arc::new(Store::open(&root).unwrap());
@@ -1067,10 +1134,14 @@ mod resume_tests {
                 None,
             )
             .unwrap();
+        store
+            .set_agent_cwd("resume-stable-id", "docs/guide")
+            .unwrap();
         store.agent_status("resume-stable-id", "exited").unwrap();
         let agents = Arc::new(AgentManager::new());
         agents.prepend_path_entry(&shim_dir);
         agents.set_env("CANVAS_TEST_ARGS", args_path.to_string_lossy().as_ref());
+        agents.set_env("CANVAS_TEST_CWD", cwd_path.to_string_lossy().as_ref());
         let transcript_dir = root.join(".canvas/transcripts");
         std::fs::create_dir_all(&transcript_dir).unwrap();
         std::fs::write(
@@ -1115,9 +1186,125 @@ mod resume_tests {
             std::fs::read_to_string(&args_path).unwrap().trim(),
             "--mini --continue"
         );
+        assert_eq!(
+            std::fs::read_to_string(&cwd_path).unwrap().trim(),
+            std::fs::canonicalize(worktree.join("docs/guide"))
+                .unwrap()
+                .to_string_lossy()
+        );
         assert_eq!(store.agents_snapshot().unwrap()[0].0, resumed_id);
         assert_eq!(store.agents_snapshot().unwrap()[0].4, "idle");
         agents.kill(&resumed_id).unwrap();
+    }
+
+    #[tokio::test]
+    async fn failed_resume_restores_exited_status() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        let store = Arc::new(Store::open(&root).unwrap());
+        store
+            .agent_spawned(
+                "resume-failed-id",
+                "opencode",
+                "opencode",
+                ".canvas-worktrees/resume-failed-id",
+                None,
+                "auto",
+                None,
+                None,
+            )
+            .unwrap();
+        store.agent_status("resume-failed-id", "exited").unwrap();
+        let agents = Arc::new(AgentManager::new());
+        let orchestrator = Orchestrator::new(store.clone(), agents, root, tokio_task_spawner());
+
+        let error = orchestrator
+            .resume_existing_agent("resume-failed-id")
+            .unwrap_err();
+
+        assert!(!error.is_empty());
+        assert_eq!(store.agents_snapshot().unwrap()[0].4, "exited");
+    }
+
+    #[tokio::test]
+    async fn fresh_session_supports_custom_commands_without_provider_metadata() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        for args in [
+            vec!["init"],
+            vec!["config", "user.email", "canvas@test"],
+            vec!["config", "user.name", "Canvas Test"],
+        ] {
+            assert!(Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(args)
+                .status()
+                .unwrap()
+                .success());
+        }
+        std::fs::write(root.join("README.md"), "fixture\n").unwrap();
+        let fresh_dir = root.join("docs/guide");
+        std::fs::create_dir_all(&fresh_dir).unwrap();
+        std::fs::write(fresh_dir.join("README.md"), "fresh cwd fixture\n").unwrap();
+        assert!(Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(["add", "README.md", "docs/guide/README.md"])
+            .status()
+            .unwrap()
+            .success());
+        assert!(Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(["commit", "-m", "fixture"])
+            .status()
+            .unwrap()
+            .success());
+
+        let store = Arc::new(Store::open(&root).unwrap());
+        store
+            .agent_spawned(
+                "fresh-custom-id",
+                "shell",
+                "bash -c 'pwd > \"$CANVAS_TEST_CWD\"; sleep 30'",
+                ".canvas-worktrees/fresh-custom-id",
+                None,
+                "auto",
+                None,
+                None,
+            )
+            .unwrap();
+        store
+            .set_agent_cwd("fresh-custom-id", "docs/guide")
+            .unwrap();
+        store.agent_status("fresh-custom-id", "exited").unwrap();
+        let agents = Arc::new(AgentManager::new());
+        let cwd_path = temp.path().join("fresh-cwd.txt");
+        agents.set_env("CANVAS_TEST_CWD", cwd_path.to_string_lossy().as_ref());
+        let orchestrator =
+            Orchestrator::new(store.clone(), agents.clone(), root, tokio_task_spawner());
+
+        let fresh_id = orchestrator.fresh_agent_session("fresh-custom-id").unwrap();
+
+        assert_eq!(fresh_id, "fresh-custom-id");
+        assert!(store.agent_session(&fresh_id).unwrap().is_none());
+        assert_ne!(agents.status(&fresh_id).as_deref(), Some("exited"));
+        for _ in 0..100 {
+            if cwd_path.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(
+            std::fs::read_to_string(&cwd_path).unwrap().trim(),
+            std::fs::canonicalize(agents.worktree(&fresh_id).unwrap().join("docs/guide"),)
+                .unwrap()
+                .to_string_lossy()
+        );
+        agents.kill(&fresh_id).unwrap();
     }
 
     #[tokio::test]

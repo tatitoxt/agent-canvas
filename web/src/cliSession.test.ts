@@ -31,7 +31,7 @@ describe("canContinueProviderConversation", () => {
   });
 
   it("hides continuation when command, provider, strategy, or metadata disagree", () => {
-    expect(canContinueProviderConversation("codex", undefined)).toBe(false);
+    expect(canContinueProviderConversation("codex", undefined)).toBe(true);
     expect(
       canContinueProviderConversation("codex", {
         provider: "codex",
@@ -49,7 +49,7 @@ describe("canContinueProviderConversation", () => {
     ).toBe(false);
     expect(canContinueProviderConversation("codex --model x", undefined)).toBe(false);
     expect(canContinueProviderConversation("cd repo && codex", undefined)).toBe(false);
-    expect(canContinueProviderConversation("gemini", undefined)).toBe(false);
+    expect(canContinueProviderConversation("gemini", undefined)).toBe(true);
     expect(canContinueProviderConversation("gemini --model x", undefined)).toBe(false);
     expect(
       canContinueProviderConversation("gemini", {
@@ -78,6 +78,6 @@ describe("canStartFreshProviderConversation", () => {
   it("does not offer a fresh action for custom or unversioned commands", () => {
     expect(canStartFreshProviderConversation("opencode", undefined)).toBe(false);
     expect(canStartFreshProviderConversation("gemini --model x", undefined)).toBe(false);
-    expect(canStartFreshProviderConversation("codex", undefined)).toBe(false);
+    expect(canStartFreshProviderConversation("codex", undefined)).toBe(true);
   });
 });

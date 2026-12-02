@@ -151,12 +151,14 @@ export function SettingsPanel() {
       <div style={label}>Canvas</div>
       <div style={{ padding: "0 12px 8px", display: "flex", gap: 8 }}>
         <button
-          aria-label="Clear exited agents"
+          aria-label="Clear exited agents on this board"
           className="glass"
-          style={rowBtn}
+          style={{ ...rowBtn, opacity: connected ? 1 : 0.5, cursor: connected ? "pointer" : "not-allowed" }}
+          disabled={!connected}
+          title={connected ? "Forget exited agents on this board" : "Reconnect to the daemon before clearing exited agents"}
           onClick={() => setCleared(clearDone())}
         >
-          {cleared == null ? "clear exited agents" : cleared > 0 ? `cleared ${cleared} exited` : "no exited agents"}
+          {cleared == null ? "clear exited agents on this board" : cleared > 0 ? `cleared ${cleared} exited` : "no exited agents on this board"}
         </button>
         <button
           className="glass"

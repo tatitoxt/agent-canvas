@@ -23,7 +23,7 @@ export const TermNode = memo(function TermNode({ id, selected, width }: NodeProp
   const agent = useBoard((s) => s.agents[agentId]);
   const actions = useContext(PanelActionsCtx);
   if (!n) return null;
-  const status = (agent?.status === "exited" ? "done" : agent?.status ?? "idle") as AgentStatus;
+  const status = (agent?.status === "exited" ? "done" : agent?.paused ? "paused" : agent?.status ?? "idle") as AgentStatus;
   const cli = (agent?.command ?? "bash").split(/\s+/)[0].toLowerCase();
   const meta = cliMeta(cli);
   const statusColor = STATUS_COLOR[status];
