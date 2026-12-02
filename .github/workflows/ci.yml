@@ -18,6 +18,9 @@ jobs:
       - run: cargo check --workspace
       # Keep the PR iteration gate focused on unit tests; integration/E2E
       # coverage runs in canvasd-full when explicitly requested below.
+      # Real binaries (not just test harnesses): canvasd-agent-shim tests
+      # spawn the actual shim executable from target/debug.
+      - run: cargo build --workspace --bins
       - run: cargo test --workspace --lib --bins
       - run: cargo clippy --workspace -- -D warnings
 
