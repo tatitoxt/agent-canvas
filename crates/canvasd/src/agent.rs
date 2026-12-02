@@ -80,6 +80,10 @@ pub struct Agent {
     /// the reader thread via Arc so output updates land on the live agent.
     pub last_output_at: Arc<Mutex<std::time::Instant>>,
     pub tail: Arc<Mutex<Vec<u8>>>,
+    /// True for a respawned PTY: its transcript file holds the whole
+    /// session (old output plus everything appended since), so scrollback
+    /// reads the file instead of the live tail.
+    pub replay_disk: bool,
 }
 
 impl Agent {
@@ -543,7 +547,7 @@ impl AgentManager {
         let worktree = ensure_worktree(repo_root, &id, name)?;
         let spawn_dir = worktree.join(&rel);
         self.launch(
-            id, name, command, &spawn_dir, worktree, permission, out_tx, exit_tx, pty_env,
+            id, name, command, &spawn_dir, worktree, permission, out_tx, exit_tx, pty_env, false,
         )
     }
 
@@ -581,7 +585,16 @@ impl AgentManager {
             anyhow::bail!("worktree is gone — spawn a new agent instead");
         }
         let rel = sanitize_relpath(spawn_rel)?;
-        let spawn_dir = worktree.join(&rel);
+        // A renamed/deleted launch subdirectory must not silently land the
+        // PTY in $HOME (portable-pty's fallback) — respawn at the root.
+        let spawn_dir = {
+            let dir = worktree.join(&rel);
+            if dir.is_dir() {
+                dir
+            } else {
+                worktree.clone()
+            }
+        };
         self.launch(
             id.to_string(),
             name,
@@ -592,6 +605,7 @@ impl AgentManager {
             out_tx,
             exit_tx,
             pty_env,
+            true,
         )
     }
 
@@ -609,6 +623,7 @@ impl AgentManager {
         out_tx: mpsc::UnboundedSender<(AgentId, Vec<u8>)>,
         exit_tx: mpsc::UnboundedSender<AgentId>,
         pty_env: &[(String, String)],
+        replay_disk: bool,
     ) -> Result<AgentId> {
         let pty_system = native_pty_system();
         let pair = pty_system.openpty(PtySize {
@@ -753,6 +768,7 @@ impl AgentManager {
             child: Mutex::new(child),
             last_output_at,
             tail,
+            replay_disk,
         };
         self.agents.lock().unwrap().insert(agent_id.clone(), agent);
         info!(agent_id, name, command, "agent spawned");
@@ -856,12 +872,14 @@ impl AgentManager {
             return None;
         }
         if let Some(a) = self.agents.lock().unwrap().get(id) {
-            let tail = a.tail.lock().unwrap().clone();
-            if !tail.is_empty() {
-                return Some(tail);
+            if !a.replay_disk {
+                let tail = a.tail.lock().unwrap().clone();
+                if !tail.is_empty() {
+                    return Some(tail);
+                }
             }
-            // A respawned agent's tail starts empty — its transcript file
-            // still carries the earlier session's scrollback.
+            // A respawned agent replays from its transcript file — it holds
+            // the earlier session plus everything the new PTY printed since.
         }
         let path = self
             .transcript_dir

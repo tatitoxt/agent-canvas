@@ -49,6 +49,10 @@ struct AppState {
     pending_fallbacks: Arc<std::sync::Mutex<std::collections::HashMap<String, FallbackState>>>,
     /// agent_id → held PTY input bytes a supervised agent needs approval for.
     pending_inputs: Arc<std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>>,
+    /// `loop_id:agent_id` → the match pattern was present on the previous
+    /// tick — edge detection so a sticky pattern fires once per presence,
+    /// and respawn can reset it for a revived agent.
+    match_seen: Arc<std::sync::Mutex<std::collections::HashMap<String, bool>>>,
     /// Published artifacts: share id → (title, mime, bytes). Served at
     /// /share/{id} without auth — the 128-bit id is the capability.
     shares: ShareMap,
@@ -1051,6 +1055,13 @@ fn respawn_agent(state: &Arc<AppState>, agent_id: &str) -> Result<()> {
         &pty_env,
     )?;
     let _ = state.store.agent_revived(&id);
+    // A reused id keeps stale match-edge state: clear every `*:{id}` flag so
+    // a trigger printed by the new process can fire again.
+    {
+        let mut seen = state.match_seen.lock().unwrap();
+        let suffix = format!(":{id}");
+        seen.retain(|k, _| !k.ends_with(&suffix));
+    }
     // Registration is complete — release the exit watcher.
     let _ = ready_tx.send(());
     let _ = state.events.send(Event::Control(ServerMsg::Spawned {
@@ -3154,6 +3165,7 @@ async fn main() -> Result<()> {
             std::collections::HashMap::new(),
         )),
         pending_inputs: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+        match_seen: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         shares: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         allowed_roots: std::sync::Arc::new(std::sync::Mutex::new(allowed_roots)),
     });
@@ -3218,11 +3230,9 @@ async fn main() -> Result<()> {
         tokio::spawn(async move {
             let mut last: std::collections::HashMap<String, &'static str> =
                 std::collections::HashMap::new();
-            // Edge detection for 'match' loops: loop_id:agent_id → the
-            // pattern was present in the tail on the previous pass, so a
-            // sticky pattern fires once, not every tick.
-            let mut match_seen: std::collections::HashMap<String, bool> =
-                std::collections::HashMap::new();
+            // Edge detection for 'match' loops lives in AppState so a
+            // respawned agent's stale `seen` flags can be cleared — the
+            // revived PTY must be able to re-fire its own triggers.
             let mut last_line: std::collections::HashMap<String, String> =
                 std::collections::HashMap::new();
             let mut last_diff: std::collections::HashMap<String, (Vec<String>, String)> =
@@ -3361,10 +3371,11 @@ async fn main() -> Result<()> {
                                             .tail_text(&id)
                                             .map(|t| t.contains(pat))
                                             .unwrap_or(false);
-                                        if hit && !match_seen.get(&key).copied().unwrap_or(false) {
+                                        let mut seen = sched_state.match_seen.lock().unwrap();
+                                        if hit && !seen.get(&key).copied().unwrap_or(false) {
                                             fire_loop(&sched_state, row);
                                         }
-                                        match_seen.insert(key, hit);
+                                        seen.insert(key, hit);
                                     }
                                 }
                             }
@@ -3553,6 +3564,7 @@ mod vault_write_asset_sandbox_tests {
             pending_results: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             pending_fallbacks: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             pending_inputs: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            match_seen: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             shares: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             allowed_roots: Arc::new(std::sync::Mutex::new(vec![
                 std::fs::canonicalize(repo).unwrap()
