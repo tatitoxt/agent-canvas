@@ -194,6 +194,42 @@ body,
   transform: translateY(-1px);
 }
 
+/* Picking up a canvas card gets one restrained, tactile settle. React Flow
+   keeps ownership of the node's position; this animation only tilts/scales
+   the card surface for a moment, then leaves it slightly lifted while held. */
+@keyframes cv-node-pickup {
+  0% { rotate: 0deg; scale: 1; }
+  38% { rotate: -0.35deg; scale: 1.012; }
+  72% { rotate: 0.18deg; scale: 1.008; }
+  100% { rotate: 0deg; scale: 1.01; }
+}
+.react-flow__node.dragging > * {
+  animation: cv-node-pickup 180ms var(--cv-ease-out) both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .react-flow__node.dragging > * {
+    animation: none;
+  }
+}
+
+/* …and one quick settle on release: the card drops back from its held lift
+   with a small counter-tilt, then rests. Applied by AgentNode for the beat
+   after React Flow removes .dragging — pickup ends held at scale 1.01, so
+   the release starts there and the motion reads continuous. */
+@keyframes cv-node-release {
+  0% { rotate: 0deg; scale: 1.01; }
+  42% { rotate: 0.22deg; scale: 0.998; }
+  100% { rotate: 0deg; scale: 1; }
+}
+.cv-node-release {
+  animation: cv-node-release 170ms var(--cv-ease-out) both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .cv-node-release {
+    animation: none;
+  }
+}
+
 .glass-pill {
   background: var(--cv-glass-header);
   backdrop-filter: blur(var(--cv-blur-topbar)) saturate(1.1);
@@ -450,11 +486,10 @@ body,
   z-index: 30 !important;
 }
 
-/* Drag ghost — the card contents fade to a blueprint transparency while
-   React Flow's node wrapper keeps a full-strength dashed amber outline at
-   the exact target rect. Do NOT put opacity on the wrapper: the outline is
-   the part that must remain visible. Applies uniformly to agent terminals,
-   panels, vault/windows, web embeds, workspaces and shapes. */
+/* Drag pickup — keep the card readable under the pointer while the wrapper
+   carries the dashed accent outline. The slight translucency separates the
+   moving surface from the canvas without turning real content into a faint
+   ghost. Applies to agents, terminals, panels, vault/windows, embeds, and shapes. */
 .react-flow__node.dragging {
   outline: 1.5px dashed var(--cv-accent) !important;
   /* Sit on the card edge rather than drawing a second selection-style halo
@@ -464,7 +499,20 @@ body,
   z-index: 40 !important;
 }
 .react-flow__node.dragging > * {
-  opacity: 0.2 !important;
+  opacity: 0.92 !important;
+  /* A short grab response makes the card feel picked up. Keep this on the
+     card surface, never the React Flow wrapper, so pointer tracking stays
+     direct and the node's position transform remains untouched. */
+  animation: cv-card-grab 180ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  transform-origin: center;
+  transform-box: border-box;
+  rotate: 0deg;
+}
+@keyframes cv-card-grab {
+  0% { rotate: 0deg; }
+  35% { rotate: -0.35deg; }
+  70% { rotate: 0.22deg; }
+  100% { rotate: 0deg; }
 }
 .edge-delegated .react-flow__edge-path {
   stroke-dasharray: 5 5;
@@ -575,6 +623,11 @@ body,
   height: 24px !important;
   border-radius: var(--cv-radius-chrome) !important;
 }
+.agent-card .card-chrome button.compact,
+.cv-card-chrome button.compact {
+  width: 20px !important;
+  height: 20px !important;
+}
 /* Legacy one-off close buttons on notes/shapes keep their smaller footprint;
    canonical card chrome uses the 24px control above. */
 .cv-card-btn {
@@ -649,6 +702,9 @@ button.cv-card-close:hover,
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .react-flow__node.dragging > * {
+    animation: none;
+  }
   .cv-group-frame,
   .cv-group-frame-out {
     animation: none;
@@ -793,7 +849,8 @@ button.cv-card-close:hover,
   display: none;
 }
 .vault-file:hover .vault-file-actions,
-.vault-file:focus-visible .vault-file-actions {
+.vault-file:focus-visible .vault-file-actions,
+.vault-file.vp-active .vault-file-actions {
   display: flex;
 }
 .vault-ctx-item:hover {
@@ -866,29 +923,106 @@ button.cv-card-close:hover,
   align-items: center;
   justify-content: center;
   gap: 0;
-  overflow: hidden;
-  transition: width var(--cv-motion-base) var(--cv-ease-out), padding var(--cv-motion-base) var(--cv-ease-out), background var(--cv-motion-fast) var(--cv-ease-out);
+  overflow: visible;
+  transition: background var(--cv-motion-fast) var(--cv-ease-out), color var(--cv-motion-fast) var(--cv-ease-out);
 }
 .cv-bottom-dock-label {
-  max-width: 0;
-  opacity: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  font-size: var(--cv-text-xxs);
-  font-weight: 500;
-  transition: max-width var(--cv-motion-base) var(--cv-ease-out), opacity var(--cv-motion-fast) var(--cv-ease-out);
+  display: none;
 }
-.cv-bottom-dock-actions > button:hover,
-.cv-bottom-dock-actions > button:focus-visible {
-  width: auto !important;
+.cv-bottom-dock-actions > button {
+  flex: 0 0 32px;
+}
+.cv-bottom-dock-actions > button.cv-dock-shortcut {
+  position: relative;
+  width: 32px;
   min-width: 32px;
-  gap: 7px;
-  padding-inline: 10px !important;
+  max-width: 32px;
+  padding-inline: 0 !important;
+  transform: none !important;
+  transition: background var(--cv-motion-fast) var(--cv-ease-out), color var(--cv-motion-fast) var(--cv-ease-out) !important;
 }
-.cv-bottom-dock-actions > button:hover .cv-bottom-dock-label,
-.cv-bottom-dock-actions > button:focus-visible .cv-bottom-dock-label {
-  max-width: 84px;
+.cv-bottom-dock-actions > button.cv-dock-shortcut .cv-bottom-dock-label {
+  display: none !important;
+  inline-size: 0 !important;
+  opacity: 0 !important;
+  animation: none !important;
+}
+.cv-bottom-dock-actions > button.cv-dock-shortcut:hover,
+.cv-bottom-dock-actions > button.cv-dock-shortcut:focus-visible {
+  z-index: 2;
+}
+/* Tooltip is absolutely positioned inside each fixed hit target. */
+.cv-dock-tooltip {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 9px);
+  z-index: 50;
+  width: max-content;
+  max-width: 180px;
+  padding: 5px 8px;
+  border: 1px solid var(--cv-glass-edge);
+  border-radius: 7px;
+  background: var(--cv-base-raised, var(--cv-base));
+  color: var(--cv-ink);
+  font: 500 var(--cv-text-xxs)/1.2 var(--cv-font-sans, sans-serif);
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transform: translate(-50%, 2px);
+  transition: opacity var(--cv-motion-fast) var(--cv-ease-out), transform var(--cv-motion-fast) var(--cv-ease-out), visibility var(--cv-motion-fast);
+}
+.cv-bottom-dock-actions > button.cv-dock-shortcut:hover .cv-dock-tooltip,
+.cv-bottom-dock-actions > button.cv-dock-shortcut:focus-visible .cv-dock-tooltip {
   opacity: 1;
+  visibility: visible;
+  transform: translate(-50%, 0);
+}
+@media (hover: none) {
+  .cv-dock-tooltip { display: none; }
+}
+@media (max-width: 640px) {
+  :root { --cv-control-clearance: 142px; }
+  .cv-bottom-dock-shortcuts-wrap {
+    position: fixed !important;
+    left: 50% !important;
+    top: 56px !important;
+    bottom: auto !important;
+    transform: translateX(-50%);
+    justify-self: auto !important;
+    margin: 0 !important;
+  }
+  .cv-bottom-dock-dex-wrap {
+    position: fixed !important;
+    left: 50% !important;
+    top: 120px !important;
+    bottom: auto !important;
+    transform: translateX(-50%);
+    justify-self: auto !important;
+    width: min(320px, calc(100vw - 24px));
+  }
+  .cv-bottom-dock-dex {
+    width: min(320px, calc(100vw - 24px)) !important;
+    min-width: 0 !important;
+    gap: 8px !important;
+    box-sizing: border-box;
+  }
+  .cv-bottom-dock-dex input {
+    min-width: 96px !important;
+  }
+}
+@media (max-width: 360px) {
+  .cv-bottom-dock-dex {
+    padding-left: 10px !important;
+    padding-right: 6px !important;
+    gap: 4px !important;
+  }
+  .cv-bottom-dock-dictate {
+    display: none !important;
+  }
+}
+@media (max-width: 640px) and (max-height: 560px) {
+  :root { --cv-control-clearance: 142px; }
 }
 /* ---------- topbar fusion — Deska-style convergence choreography.
    Invariants:

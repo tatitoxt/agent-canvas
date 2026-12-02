@@ -33,8 +33,9 @@ import { NoticePill } from "./components/NoticePill";
 
 import { Topbar } from "./components/Topbar";
 import { isTauri } from "./daemon/tauriClient";
+import { registerLiveAgentCloseGuard } from "./daemon/liveAgentCloseGuard";
 import { TermNode } from "./board/TermNode";
-import { getAgentSpawnPositions, useBoard } from "./store/board";
+import { AGENT_CARD_GAP, DEFAULT_AGENT_CARD_SIZE, getAgentSpawnPositions, useBoard } from "./store/board";
 import { minimapNodeColor } from "./board/minimap";
 import { countRender } from "./lib/renderProbe";
 import type { BoardNodeData } from "./board/types";
@@ -147,11 +148,25 @@ function ViewportTracker() {
     return () => window.removeEventListener("resize", onResize);
   }, []);
   useEffect(() => {
+    // Spawn layout must use the actual canvas viewport. The window also
+    // contains the fixed topbar/rails; treating those as canvas space placed
+    // fresh cards underneath chrome and made them hard to select.
+    const canvas = document.querySelector<HTMLElement>(".react-flow");
+    const canvasBounds = canvas?.getBoundingClientRect() ?? { left: 0, top: 0, right: winSize.w, bottom: winSize.h };
+    // React Flow intentionally spans behind the chrome. Reserve the topbar
+    // strip so the first candidate row starts where cards can receive clicks.
+    const topbarBottom = document.querySelector<HTMLElement>(".cv-topbar-fuse")?.getBoundingClientRect().bottom;
+    const bounds = {
+      left: canvasBounds.left,
+      top: Math.max(canvasBounds.top, (topbarBottom ?? canvasBounds.top) + 24),
+      right: canvasBounds.right,
+      bottom: canvasBounds.bottom,
+    };
     const viewportRect = {
-      left: -vpX / zoom,
-      top: -vpY / zoom,
-      right: -vpX / zoom + winSize.w / zoom,
-      bottom: -vpY / zoom + winSize.h / zoom,
+      left: (bounds.left - vpX) / zoom,
+      top: (bounds.top - vpY) / zoom,
+      right: (bounds.right - vpX) / zoom,
+      bottom: (bounds.bottom - vpY) / zoom,
     };
     useBoard.setState({ viewportRect });
   }, [vpX, vpY, zoom, winSize]);
@@ -181,6 +196,7 @@ function Board() {
   const orchSizes = useBoard((s) => s.orchSizes);
   const orchestrators = useBoard((s) => s.orchestrators);
   const shapes = useBoard((s) => s.shapes);
+  const memoryCards = useBoard((s) => s.memoryCards);
   const moveShape = useBoard((s) => s.moveShape);
   const mdNodes = useBoard((s) => s.mdNodes);
   const mdNodeSizes = useBoard((s) => s.mdNodeSizes);
@@ -344,6 +360,19 @@ function Board() {
     }
     setNav(k);
   }, [nav, screenToFlowPosition]);
+  const openFiles = useCallback(() => {
+    const board = useBoard.getState();
+    const id = "panel-files";
+    if (board.panelNodes[board.activeBoard]?.[id]) {
+      board.requestFocus(id);
+    } else {
+      const def = PANEL_DEFS.files;
+      const x = Math.max(16, (window.innerWidth - def.w) / 2);
+      const y = Math.max(96, Math.min(160, window.innerHeight * 0.18));
+      board.openPanelNode("files", screenToFlowPosition({ x, y }), { w: def.w, h: def.h });
+    }
+    // Files is an open/focus action, never the rail's close-on-second-click toggle.
+  }, [screenToFlowPosition]);
   const addPanelToBoard = useCallback((key: string) => {
     if (!PANEL_DEFS[key]) return;
     const def = PANEL_DEFS[key];
@@ -427,7 +456,41 @@ function Board() {
     document.documentElement.dataset.theme = t;
   }, []);
   useEffect(() => {
+    if (!isTauri()) return;
+    let mounted = true;
+    let unlisten: (() => void) | undefined;
+    void import("@tauri-apps/api/window").then(({ getCurrentWindow }) => {
+      if (!mounted) return;
+      const currentWindow = getCurrentWindow();
+      return registerLiveAgentCloseGuard({
+        subscribe: (handler) => currentWindow.onCloseRequested(handler),
+        getAgentStatuses: () => Object.values(useBoard.getState().agents).map((agent) => agent.status),
+        confirmClose: async (activeCount) => {
+          const { confirm } = await import("@tauri-apps/plugin-dialog");
+          return confirm(
+            `You have ${activeCount} active agent terminal${activeCount === 1 ? "" : "s"}. Live sessions cannot be restored after Canvas restarts; transcripts and workspace files remain on disk. Close Canvas anyway?`,
+            { title: "Active agent sessions", kind: "warning", okLabel: "Close Canvas", cancelLabel: "Keep open" },
+          );
+        },
+        close: () => currentWindow.close(),
+      });
+    }).then((stop) => {
+      if (typeof stop !== "function") return;
+      if (mounted) unlisten = stop;
+      else stop();
+    }).catch((error) => console.error("Could not install the active-agent close warning:", error));
+    return () => {
+      mounted = false;
+      unlisten?.();
+    };
+  }, []);
+  useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const inCodeEditor = !!target?.closest?.(".cm-editor");
+      if (inCodeEditor && (e.metaKey || e.ctrlKey) && (
+        e.key.toLowerCase() === "f" || (e.shiftKey && e.key.toLowerCase() === "k")
+      )) return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setPalette((p) => !p);
@@ -539,7 +602,7 @@ function Board() {
       position: positions[w.id] ?? { x: 60, y: 60 },
       style: {
         width: workspaceSizes[w.id]?.w ?? 900,
-        height: Math.max(workspaceSizes[w.id]?.h ?? 540, 100 + (wsFallbackCount.get(w.id) ?? 0) * 284),
+        height: Math.max(workspaceSizes[w.id]?.h ?? 540, 100 + (wsFallbackCount.get(w.id) ?? 0) * (DEFAULT_AGENT_CARD_SIZE.h + AGENT_CARD_GAP)),
       },
       className: "cv-workspace-node",
       data: { kind: "workspace" as const, name: w.name, repo: w.repo },
@@ -560,7 +623,7 @@ function Board() {
     const looseFallbacks = getAgentSpawnPositions(
       missingLoose.length,
       useBoard.getState().viewportRect,
-      explicitLoose.map((a) => ({ ...positions[a.id], w: agentSizes[a.id]?.w ?? 460, h: agentSizes[a.id]?.h ?? 260 })),
+      explicitLoose.map((a) => ({ ...positions[a.id], w: agentSizes[a.id]?.w ?? DEFAULT_AGENT_CARD_SIZE.w, h: agentSizes[a.id]?.h ?? DEFAULT_AGENT_CARD_SIZE.h })),
     );
     const looseFallbackById = new Map(missingLoose.map((a, index) => [a.id, looseFallbacks[index]]));
     const workspaceFallbackById = new Map<string, { x: number; y: number }>();
@@ -568,7 +631,7 @@ function Board() {
     for (const a of boardAgents) {
       if (!a.workspace_id || positions[a.id]) continue;
       const offset = workspaceOffsets.get(a.workspace_id) ?? 0;
-      workspaceFallbackById.set(a.id, { x: 24, y: 64 + offset * 284 });
+      workspaceFallbackById.set(a.id, { x: 24, y: 64 + offset * (DEFAULT_AGENT_CARD_SIZE.h + AGENT_CARD_GAP) });
       workspaceOffsets.set(a.workspace_id, offset + 1);
     }
     let i = 0;
@@ -957,10 +1020,8 @@ function Board() {
       let path = `${safe}.md`;
       const existing = new Set(useBoard.getState().vaultEntries.map((e) => e.toLowerCase()));
       for (let n = 2; existing.has(path.toLowerCase()); n++) path = `${safe}-${n}.md`;
-      useBoard.getState().vaultWrite(path, body);
-      // vaultWrite is fire-and-forget — give the daemon a beat before the
-      // card pins and reads the note back.
-      setTimeout(() => useBoard.getState().mdNodeAdd(path, undefined, { x: pt.x + fi * 28, y: pt.y + fi * 28 }), 400);
+      const saved = await useBoard.getState().vaultWrite(path, body);
+      if (saved) useBoard.getState().mdNodeAdd(path, undefined, { x: pt.x + fi * 28, y: pt.y + fi * 28 });
     }
   }, [screenToFlowPosition]);
 
@@ -1097,8 +1158,38 @@ function Board() {
         animated: false,
         selectable: false,
       }));
-    return [...delegEdges, ...wireEdges, ...termOwnEdges];
-  }, [connected, liveEdges, agents, activeBoard, orchestrators, termNodes]);
+    // Memory pins keep a stable scope/card anchor. Their cables are derived
+    // from the card's explicit console targets, separately from delegation
+    // edges so changing memory scope can never start or route an agent task.
+    const memoryEdges = Object.values(shapes[activeBoard] ?? {}).flatMap((shape) => {
+      const parts = shape.anchor?.split(":") ?? [];
+      if (parts[0] !== "memory" || parts.length < 3) return [];
+      const scope = parts[1];
+      const cardId = parts.slice(2).join(":");
+      const card = memoryCards[scope]?.find((item) => item.card_id === cardId);
+      if (!card) return [];
+      return card.targets
+        .map((targetId) => {
+          const isGroup = targetId.startsWith("group:");
+          const targetNodeId = isGroup ? targetId.slice("group:".length) : agents[targetId] ? targetId : `term-${targetId}`;
+          return { targetId, targetNodeId, isGroup };
+        })
+        .filter(({ targetNodeId, isGroup }) => isGroup
+          ? orchestrators[targetNodeId]?.board === activeBoard
+          : agents[targetNodeId] || termNodes[activeBoard]?.[targetNodeId])
+        .map(({ targetId, targetNodeId }) => ({
+          id: `memory-${shape.id}-${targetId}`,
+          source: shape.id,
+          sourceHandle: "memory-out",
+          target: targetNodeId,
+          type: "default" as const,
+          style: { stroke: "#a98af0", strokeDasharray: "3 5", strokeWidth: 1.7, opacity: 0.9 },
+          selectable: false,
+          animated: false,
+        }));
+    });
+    return [...delegEdges, ...wireEdges, ...termOwnEdges, ...memoryEdges];
+  }, [connected, liveEdges, agents, activeBoard, orchestrators, termNodes, shapes, memoryCards]);
 
   const panelActions = useMemo(() => ({ openTerm, openEdgeDetail: setEdgeDetail }), [openTerm, setEdgeDetail]);
   const topbarTools = useMemo(() => ({
@@ -1125,6 +1216,7 @@ function Board() {
           <BottomDock
             active={nav}
             onSelect={navToggle}
+            onOpenFiles={openFiles}
           />
           <Topbar
             nav={nav}
@@ -1452,12 +1544,13 @@ function Board() {
       <NoticePill />
       {sel.length >= 2 && !chromeHidden && (
         <button
+          data-testid="group-windows"
           className="glass"
           style={{
             position: "absolute",
             left: "50%",
             transform: "translateX(-50%)",
-            bottom: 64,
+            bottom: "var(--cv-control-clearance, 64px)",
             zIndex: 21,
             display: "flex",
             alignItems: "center",

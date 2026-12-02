@@ -11,6 +11,13 @@ export function daemonBase(): string {
 
 const DAEMON = daemonBase();
 
+export class SharePublishError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "SharePublishError";
+  }
+}
+
 function toB64(bytes: Uint8Array): string {
   let s = "";
   for (let i = 0; i < bytes.length; i += 0x8000) {
@@ -29,7 +36,7 @@ function token(): string {
  * share_create command publishes onto the app's embedded localhost server
  * and answers with the absolute URL (there is no web origin to resolve a
  * relative one against). */
-export async function shareArtifactPdf(title: string, md: string): Promise<string | null> {
+export async function shareArtifactPdf(title: string, md: string): Promise<string> {
   const pdf = buildPdf(title, mdToLines(md));
   if (isTauri()) {
     try {
@@ -39,8 +46,8 @@ export async function shareArtifactPdf(title: string, md: string): Promise<strin
         b64: toB64(pdf),
       });
       return out.url;
-    } catch {
-      return null;
+    } catch (error) {
+      throw new SharePublishError(typeof error === "string" ? error : error instanceof Error ? error.message : String(error));
     }
   }
   try {
@@ -52,10 +59,14 @@ export async function shareArtifactPdf(title: string, md: string): Promise<strin
       },
       body: JSON.stringify({ title, mime: "application/pdf", b64: toB64(pdf) }),
     });
-    if (!res.ok) return null;
+    if (!res.ok) {
+      const detail = await res.text().catch(() => "");
+      throw new SharePublishError(detail || `Share publish failed (${res.status}).`);
+    }
     const { url } = (await res.json()) as { url: string };
     return `${DAEMON}${url}`;
-  } catch {
-    return null;
+  } catch (error) {
+    if (error instanceof SharePublishError) throw error;
+    throw new SharePublishError(error instanceof Error ? error.message : String(error));
   }
 }

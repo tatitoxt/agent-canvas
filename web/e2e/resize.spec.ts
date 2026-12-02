@@ -12,7 +12,7 @@ async function boot(page: import("@playwright/test").Page) {
 }
 
 async function openPanelCard(page: import("@playwright/test").Page) {
-  await page.locator("button[title='Files — open your Obsidian vault']").click();
+  await page.locator("button[title*='your real vault']").click();
   const card = page.locator(".react-flow__node-panel").first();
   await expect(card).toBeVisible({ timeout: 8_000 });
   // Select the card — resize affordances only mount while selected. Click

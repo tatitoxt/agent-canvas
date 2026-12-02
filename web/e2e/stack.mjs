@@ -3,21 +3,34 @@
 import { spawn } from "node:child_process";
 import { mkdtempSync, writeFileSync, readFileSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { delimiter, join, resolve } from "node:path";
 import { execSync } from "node:child_process";
 
 const STATE = resolve(import.meta.dirname, ".e2e-stack.json");
+let stackProcess;
 
 export async function startStack() {
   const repo = mkdtempSync(join(tmpdir(), "canvas-e2e-repo-"));
   execSync("git init -q", { cwd: repo });
   execSync("git config user.email e2e@test", { cwd: repo });
   execSync("git config user.name e2e", { cwd: repo });
+  // The throwaway repo gives deterministic, non-network GitHub panel tests.
+  execSync("git remote add origin https://github.com/canvas-e2e/sample.git", { cwd: repo });
   writeFileSync(join(repo, "README.md"), "# e2e scratch repo\n");
   writeFileSync(join(repo, "OTHER.md"), "# another file with different contents\n");
   execSync("git add -A && git commit -qm init", { cwd: repo });
   const vault = mkdtempSync(join(tmpdir(), "canvas-e2e-vault-"));
   const home = mkdtempSync(join(tmpdir(), "canvas-e2e-home-"));
+  const cliBin = join(home, "bin");
+  mkdirSync(cliBin, { recursive: true });
+  // Fake Claude CLI for provider-session E2E. It records no credentials and
+  // stays alive beyond the daemon's early-exit fallback window.
+  writeFileSync(join(cliBin, "claude"), "#!/bin/sh\nprintf '%s\\n' \"$*\"\nprintf 'fake Claude session\\n'\nsleep 6\n", { mode: 0o755 });
+  // Fake Codex CLI for resume UI E2E. Exposes argv in the saved PTY transcript
+  // while staying alive long enough to avoid the daemon's fallback window.
+  writeFileSync(join(cliBin, "codex"), "#!/bin/sh\nprintf 'fake Codex invocation: %s\\n' \"$*\"\nsleep 6\n", { mode: 0o755 });
+  // Fake Gemini CLI for continuation UI E2E.
+  writeFileSync(join(cliBin, "gemini"), "#!/bin/sh\nprintf 'fake Gemini invocation: %s\\n' \"$*\"\nprintf 'fake Gemini cwd: %s\\n' \"$PWD\"\nsleep 6\n", { mode: 0o755 });
   writeFileSync(join(vault, "Canvas E2E note.md"), "# Canvas E2E note\n\nOriginal vault text.\n");
   // Keep the daemon's persistent state and Vault allowlist out of the real
   // user profile. Each run starts with no restored sessions or user settings.
@@ -26,7 +39,6 @@ export async function startStack() {
   const arFile = join(arDir, "allowed-roots");
   writeFileSync(arFile, vault + "\n");
 
-  const port = 4300 + Math.floor(Math.random() * 400);
   const bin = resolve(import.meta.dirname, "../../target/debug/canvasd");
   if (!existsSync(bin)) throw new Error("canvasd binary missing — run `cargo build -p canvasd` first");
   const dist = resolve(import.meta.dirname, "../dist");
@@ -36,21 +48,33 @@ export async function startStack() {
     env: {
       ...process.env,
       HOME: home,
+      PATH: `${cliBin}${delimiter}${process.env.PATH ?? ""}`,
       XDG_CONFIG_HOME: join(home, ".config"),
       CANVAS_REPO: repo,
-      CANVASD_PORT: String(port),
+      // Let the daemon bind an OS-assigned ephemeral port. It prints the
+      // actual port after binding, avoiding a probe-then-bind race.
+      CANVASD_PORT: "0",
       CANVASD_HOST: "127.0.0.1",
       CANVASD_WEB_DIR: dist,
     },
     stdio: ["ignore", "pipe", "inherit"],
   });
-  const token = await new Promise((res, rej) => {
+  stackProcess = proc;
+  const { port, token } = await new Promise((res, rej) => {
     let buf = "";
+    let boundPort = 0;
+    let sessionToken = "";
     const timer = setTimeout(() => rej(new Error(`canvasd never printed its token; got: ${buf}`)), 20_000);
     proc.stdout.on("data", (d) => {
       buf += d.toString();
-      const m = buf.match(/CANVASD_TOKEN=([0-9a-f]+)/);
-      if (m) { clearTimeout(timer); res(m[1]); }
+      const portMatch = buf.match(/CANVASD_PORT=(\d+)/);
+      const tokenMatch = buf.match(/CANVASD_TOKEN=([0-9a-f]+)/);
+      if (portMatch) boundPort = Number(portMatch[1]);
+      if (tokenMatch) sessionToken = tokenMatch[1];
+      if (boundPort > 0 && sessionToken) {
+        clearTimeout(timer);
+        res({ port: boundPort, token: sessionToken });
+      }
     });
     proc.on("exit", () => { clearTimeout(timer); rej(new Error(`canvasd exited early; got: ${buf}`)); });
   });
@@ -63,10 +87,48 @@ export async function startStack() {
 export async function stopStack() {
   try {
     const { pid, repo, vault, home } = JSON.parse(readFileSync(STATE, "utf8"));
-    try { process.kill(pid, "SIGTERM"); } catch { /* already gone */ }
+    const proc = stackProcess;
+    if (proc && proc.exitCode === null) {
+      const exited = new Promise((resolveExit) => proc.once("exit", resolveExit));
+      if (!proc.killed) proc.kill("SIGTERM");
+      let timer;
+      try {
+        await Promise.race([
+          exited,
+          new Promise((_, reject) => {
+            timer = setTimeout(
+              () => reject(new Error(`canvasd process ${pid} did not stop after SIGTERM`)),
+              5_000,
+            );
+          }),
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
+    } else {
+      try { process.kill(pid, "SIGTERM"); } catch { /* process already exited */ }
+      const deadline = Date.now() + 5_000;
+      while (Date.now() < deadline) {
+        try {
+          process.kill(pid, 0);
+          await new Promise((resolveWait) => setTimeout(resolveWait, 50));
+        } catch {
+          break;
+        }
+      }
+      try {
+        process.kill(pid, 0);
+        throw new Error(`canvasd process ${pid} did not stop after SIGTERM`);
+      } catch (error) {
+        if (error?.message?.includes("did not stop")) throw error;
+      }
+    }
     for (const path of [repo, vault, home]) if (path) rmSync(path, { recursive: true, force: true });
     rmSync(STATE, { force: true });
-  } catch { /* no state file */ }
+    stackProcess = undefined;
+  } catch (error) {
+    if (existsSync(STATE)) throw error;
+  }
 }
 
 export function stackInfo() {

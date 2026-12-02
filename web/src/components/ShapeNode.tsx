@@ -1,5 +1,5 @@
 import { memo } from "react";
-import { NodeResizer, type NodeProps, type Node } from "@xyflow/react";
+import { Handle, NodeResizer, Position, type NodeProps, type Node } from "@xyflow/react";
 import type { ShapeNodeData, ShapeDef } from "../board/types";
 import { useBoard } from "../store/board";
 import { countRender } from "../lib/renderProbe";
@@ -58,19 +58,28 @@ export const ShapeNode = memo(function ShapeNode({ id, data, selected, width, he
   const deleteShape = useBoard((st) => st.deleteShape);
   const vaultDir = useBoard((st) => st.vaultDir);
   const vaultAppend = useBoard((st) => st.vaultAppend);
+  const memoryCards = useBoard((st) => st.memoryCards);
   const notify = useBoard((st) => st.notify);
   const leaving = useBoard((st) => Boolean(st.leavingShapes[id]));
   const isSticky = s.kind === "sticky";
   const isGroup = s.kind === "rect" && s.group;
+  const memoryAnchor = s.anchor?.startsWith("memory:") ? s.anchor.split(":") : [];
+  const linkedMemory = memoryAnchor.length >= 3
+    ? memoryCards[memoryAnchor[1]]?.find((card) => card.card_id === memoryAnchor.slice(2).join(":"))
+    : undefined;
+  const pinTitle = linkedMemory
+    ? `${linkedMemory.category} · ${linkedMemory.title.trim() || linkedMemory.category}`
+    : s.title ?? "pinned";
+  const pinBody = linkedMemory?.content ?? s.text;
 
   const saveToVault = () => {
     if (!vaultDir) {
       notify("open a vault first — Library → Obsidian");
       return;
     }
-    const title = (s.title ?? "pinned").trim() || "pinned";
+    const title = pinTitle.trim() || "pinned";
     const safe = title.replace(/[\\/:*?"<>|]/g, "-").slice(0, 60) || "note";
-    vaultAppend(`Canvas/${safe}.md`, `## ${title}\n\n${s.text ?? ""}`);
+    vaultAppend(`Canvas/${safe}.md`, `## ${title}\n\n${pinBody ?? ""}`);
     notify(`saved to vault → Canvas/${safe}.md`);
   };
 
@@ -101,6 +110,7 @@ export const ShapeNode = memo(function ShapeNode({ id, data, selected, width, he
             overflow: "hidden",
           }}
         >
+        {s.anchor?.startsWith("memory:") && <Handle type="source" position={Position.Right} id="memory-out" style={{ opacity: 0, pointerEvents: "none" }} />}
         <div
           style={{
             padding: "10px 14px 8px",
@@ -115,7 +125,7 @@ export const ShapeNode = memo(function ShapeNode({ id, data, selected, width, he
         >
           <span aria-hidden="true" style={{ width: 6, height: 6, borderRadius: 2, background: s.color, flexShrink: 0 }} />
           {s.kind === "artifact" && <span data-testid="artifact-window-kind" style={{ color: s.color, fontSize: "var(--cv-text-xxs)", textTransform: "uppercase", letterSpacing: "0.08em", flexShrink: 0 }}>{s.artifactKind ?? "artifact"}</span>}
-          <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1 }}>{s.title ?? "pinned"}</span>
+          <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1 }}>{pinTitle}</span>
           <button
             className="nodrag"
             onClick={saveToVault}
@@ -129,28 +139,34 @@ export const ShapeNode = memo(function ShapeNode({ id, data, selected, width, he
             <img src="/obsidian.svg" alt="" width={11} height={11} style={{ opacity: vaultDir ? 1 : 0.5 }} />
           </button>
         </div>
-        {s.kind === "artifact" ? (
+        {linkedMemory ? (
+          <div className="nodrag cv-memory-pin-body" style={{ flex: 1, padding: "10px 14px", overflow: "auto", whiteSpace: "pre-wrap", overflowWrap: "anywhere", fontSize: "var(--cv-text-sm)", lineHeight: 1.55, color: "var(--cv-ink)" }}>
+            {linkedMemory.content}
+          </div>
+        ) : s.kind === "artifact" ? (
           <div data-testid="artifact-window-content" className="nodrag" style={{ flex: 1, minHeight: 0, overflow: "auto", padding: "10px 14px", color: "var(--cv-ink)", fontSize: "var(--cv-text-sm)", lineHeight: 1.55, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
             {s.text || "This artifact has no text preview."}
           </div>
-        ) : <textarea
-          className="nodrag"
-          value={s.text}
-          onChange={(e) => updateShape(id, { text: e.target.value })}
-          placeholder="…"
-          style={{
-            flex: 1,
-            padding: "10px 14px",
-            background: "transparent",
-            border: "none",
-            outline: "none",
-            resize: "none",
-            fontSize: "var(--cv-text-sm)",
-            lineHeight: 1.55,
-            fontFamily: "inherit",
-            color: "var(--cv-ink)",
-          }}
-        />}
+        ) : (
+          <textarea
+            className="nodrag"
+            value={s.text}
+            onChange={(e) => updateShape(id, { text: e.target.value })}
+            placeholder="…"
+            style={{
+              flex: 1,
+              padding: "10px 14px",
+              background: "transparent",
+              border: "none",
+              outline: "none",
+              resize: "none",
+              fontSize: "var(--cv-text-sm)",
+              lineHeight: 1.55,
+              fontFamily: "inherit",
+              color: "var(--cv-ink)",
+            }}
+          />
+        )}
         {selected && (
           <button
             className="nodrag cv-card-btn cv-card-close"

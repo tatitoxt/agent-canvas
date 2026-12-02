@@ -1,5 +1,7 @@
 import { test, expect } from "./fixtures.mjs";
-import { readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { execSync } from "node:child_process";
 import WebSocket from "ws";
 import { resolve } from "node:path";
 
@@ -22,11 +24,57 @@ test("offline demo mounts without a React update loop", async ({ page }) => {
   await expect(card.getByTestId("agent-card-status")).toContainText("running");
   await expect(card.getByTestId("agent-card-cli")).toContainText("Claude Code");
   await expect(card.getByTestId("agent-steering-input")).toHaveCount(0);
+  const aider = page.locator('.react-flow__node[data-id="b1"]');
+  const aiderMark = aider.getByTestId("agent-card-cli").locator('img[alt="aider"]');
+  await expect(aider.getByTestId("agent-card-cli")).toContainText("Aider");
+  await expect(aiderMark).toHaveAttribute("src", "/logos/aider.svg");
+  await expect.poll(() => aiderMark.evaluate((image) => (image as HTMLImageElement).complete && (image as HTMLImageElement).naturalWidth > 0)).toBe(true);
   const identity = await card.getByTestId("agent-card-identity").boundingBox();
   const meta = await card.getByTestId("agent-card-meta").boundingBox();
+  const status = await card.getByTestId("agent-card-status").boundingBox();
+  const cli = await card.getByTestId("agent-card-cli").boundingBox();
+  const cliLabel = await card.getByTestId("agent-card-cli").locator("span").boundingBox();
   // Single-line header: title, role, status and cli share one row — meta must
   // sit on the SAME line as identity, not below it.
   expect(Math.abs(meta!.y - identity!.y)).toBeLessThan(6);
+  // Keep role, state, and provider as one compact left-aligned capsule. The
+  // badge must not be pushed to the far edge by a flex spacer.
+  expect(status!.x - (identity!.x + identity!.width)).toBeLessThanOrEqual(4);
+  expect(cli!.x - (status!.x + status!.width)).toBeLessThan(8);
+  expect(cliLabel!.x - (status!.x + status!.width)).toBeLessThan(18);
+  for (const [id, role, state, provider] of [
+    ["a1", "builder", "running", "Claude Code"],
+    ["a2", "tests", "waiting", "Codex"],
+    ["a3", "docs", "done", "Gemini CLI"],
+  ]) {
+    const terminal = page.locator(`.react-flow__node[data-id="${id}"]`);
+    await expect(terminal.getByTestId("agent-card-role")).toHaveText(role);
+    await expect(terminal.getByTestId("agent-card-status")).toContainText(state);
+    await expect(terminal.getByTestId("agent-card-cli")).toContainText(provider);
+    const terminalIdentity = await terminal.getByTestId("agent-card-identity").boundingBox();
+    const terminalStatus = await terminal.getByTestId("agent-card-status").boundingBox();
+    const terminalCli = await terminal.getByTestId("agent-card-cli").boundingBox();
+    const terminalCliLabel = await terminal.getByTestId("agent-card-cli").locator("span").boundingBox();
+    expect(Math.abs(terminalStatus!.y - terminalIdentity!.y)).toBeLessThan(6);
+    expect(terminalCli!.x - (terminalStatus!.x + terminalStatus!.width)).toBeLessThan(8);
+    expect(terminalCliLabel!.x - (terminalStatus!.x + terminalStatus!.width)).toBeLessThan(18);
+  }
+  // Even at the minimum card width, identity, role, state, and provider stay
+  // together in one left-aligned strip instead of hiding role/model metadata.
+  const narrow = page.locator('.react-flow__node[data-id="a3"]');
+  await expect(narrow.getByTestId("agent-card-role")).toHaveText("docs");
+  await expect(narrow.getByTestId("agent-card-status")).toContainText("done");
+  await expect(narrow.getByTestId("agent-card-cli")).toContainText("Gemini CLI");
+  await narrow.evaluate((node) => {
+    (node as HTMLElement).style.width = "340px";
+  });
+  await expect(narrow.getByTestId("agent-card-role")).toHaveText("docs");
+  await expect(narrow.getByTestId("agent-card-cli")).toContainText("Gemini CLI");
+  const narrowIdentity = await narrow.getByTestId("agent-card-identity").boundingBox();
+  const narrowStatus = await narrow.getByTestId("agent-card-status").boundingBox();
+  const narrowCli = await narrow.getByTestId("agent-card-cli").boundingBox();
+  expect(Math.abs(narrowStatus!.y - narrowIdentity!.y)).toBeLessThan(6);
+  expect(narrowCli!.x - (narrowStatus!.x + narrowStatus!.width)).toBeLessThan(8);
   const cards = await page.locator(".react-flow__node-agent").evaluateAll((nodes) =>
     nodes.map((node) => {
       const r = node.getBoundingClientRect();
@@ -67,6 +115,296 @@ async function boot(page: import("@playwright/test").Page) {
   await expect(page.locator(".react-flow")).toBeVisible({ timeout: 15_000 });
   return { port, token, vault, repo };
 }
+
+async function addObsidianPanel(page: import("@playwright/test").Page) {
+  await page.locator("button[title^='Tools —']").click();
+  const tools = page.getByRole("dialog", { name: "Tools panel" });
+  await tools.getByRole("button", { name: "Add Obsidian to canvas" }).click();
+}
+
+test("bottom dock shortcuts keep fixed targets, open Files separately, and expose GitHub PRs", async ({ page }) => {
+  await boot(page);
+  const filesButton = page.getByTestId("dock-files");
+  const boundsBefore = await filesButton.boundingBox();
+  expect(boundsBefore).not.toBeNull();
+  await filesButton.hover();
+  await expect(filesButton).toHaveAttribute("title", "Files — browse files in the current workspace");
+  await expect(filesButton.locator(".cv-bottom-dock-label")).toBeHidden();
+  const boundsHover = await filesButton.boundingBox();
+  expect(boundsHover!.width).toBe(boundsBefore!.width);
+  expect(boundsHover!.height).toBe(boundsBefore!.height);
+  await filesButton.click();
+  await expect(page.locator('.react-flow__node-panel > .glass-panel[data-panel="files"]')).toBeVisible();
+  await expect(page.locator('.react-flow__node-panel [data-panel="vault"]')).toHaveCount(0);
+
+  const codeButton = page.getByTestId("dock-code-editor");
+  const codeBounds = await codeButton.boundingBox();
+  await codeButton.hover();
+  const codeHoverBounds = await codeButton.boundingBox();
+  expect(codeHoverBounds!.width).toBe(codeBounds!.width);
+  await page.getByTestId("dock-pull-requests").click();
+  await expect(page.locator('.react-flow__node-panel [data-panel="prs"]').first()).toBeVisible();
+});
+
+test("Files and Code editor keep independent workspace listings and Files recovers after deletion", async ({ page }) => {
+  const { port, token, vault } = stack();
+  const makeRepo = (prefix: string, fileName: string, text: string) => {
+    const dir = mkdtempSync(resolve(tmpdir(), prefix));
+    writeFileSync(resolve(dir, fileName), text);
+    execSync("git init -q && git config user.email e2e@test && git config user.name e2e && git add -A && git commit -qm init", { cwd: dir });
+    return dir;
+  };
+  const repoA = makeRepo("canvas-files-a-", "only-a.txt", "alpha workspace");
+  const repoB = makeRepo("canvas-files-b-", "only-b.txt", "beta workspace");
+  writeFileSync(resolve(repoA, "second-a.ts"), "export const value = 42;\n");
+  execSync("git add -A && git commit -qm add-second-file", { cwd: repoA });
+  writeFileSync(resolve(repoA, "shared.ts"), "alpha shared file\n");
+  writeFileSync(resolve(repoB, "shared.ts"), "beta shared file\n");
+  const oversizedBase = `${"x".repeat(250)}\n`.repeat(1041);
+  writeFileSync(resolve(repoA, "oversized.txt"), oversizedBase);
+  await page.addInitScript((v) => localStorage.setItem("cv-vault-dir", v), vault);
+  await page.goto(`http://127.0.0.1:${port}/?token=${token}`);
+  await expect(page.locator(".react-flow")).toBeVisible({ timeout: 15_000 });
+
+  // Failed CI attempts can leave shared-daemon workspaces behind before the
+  // normal end-of-test cleanup runs. Clear named fixtures first so retries
+  // never reopen a previous attempt's repository after page.reload().
+  const clearFileWorkspaceFixtures = async () => {
+    for (const name of ["Files Beta", "Files Alpha"]) {
+      const matches = page.locator(".react-flow__node-workspace").filter({ hasText: name });
+      while (await matches.count()) {
+        const workspace = matches.first();
+        await workspace.evaluate((node) => node.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 300, clientY: 300, button: 2 })));
+        await page.getByRole("button", { name: "delete workspace" }).click();
+        await page.getByRole("button", { name: "confirm delete?" }).click();
+        await expect(workspace).toHaveCount(0);
+      }
+    }
+  };
+  await clearFileWorkspaceFixtures();
+
+  const workspacePanelButton = page.locator("button[title='Workspaces']");
+  const addWorkspace = async (name: string, repo: string) => {
+    await workspacePanelButton.click();
+    await page.getByPlaceholder("+ workspace name").fill(name);
+    const repoInput = page.getByPlaceholder("repo path (~/repos/my-app)");
+    await repoInput.fill(repo);
+    await repoInput.press("Enter");
+    await expect(page.locator(".react-flow__node-workspace").filter({ hasText: name }).first()).toBeVisible({ timeout: 8_000 });
+  };
+  await addWorkspace("Files Alpha", repoA);
+  await addWorkspace("Files Beta", repoB);
+
+  await page.getByTestId("dock-files").click();
+  const files = page.locator('.react-flow__node-panel [data-panel="files"]').first();
+  await expect(files).toBeVisible();
+  await files.getByLabel("Workspace files location").selectOption(repoB);
+  await expect(files.getByRole("button", { name: "only-b.txt" })).toBeVisible({ timeout: 8_000 });
+  await expect(files.getByRole("button", { name: "only-a.txt" })).toHaveCount(0);
+
+  await page.getByTestId("dock-code-editor").click();
+  const explorer = page.locator('.react-flow__node-panel [data-panel="explorer"]').first();
+  await expect(explorer).toBeVisible();
+  const betaDraftKey = `cv-code-draft:${JSON.stringify([repoB, "shared.ts"])}`;
+  await page.evaluate(({ key, value }) => sessionStorage.setItem(key, value), {
+    key: betaDraftKey,
+    value: JSON.stringify({ version: 1, draft: "beta draft to preserve\n", baseText: "beta shared file\n" }),
+  });
+  await explorer.locator("select").selectOption(repoB);
+  await expect(explorer.getByRole("button", { name: "shared.ts" })).toBeVisible();
+  await explorer.getByRole("button", { name: "shared.ts" }).click();
+  await expect(explorer.getByLabel("Contents of shared.ts")).toContainText("beta shared file");
+  await explorer.locator("select").selectOption(repoA);
+  await expect(explorer.getByRole("button", { name: "only-a.txt" })).toBeVisible({ timeout: 8_000 });
+  await expect(explorer.getByRole("button", { name: "second-a.ts" })).toBeVisible();
+  await explorer.getByRole("button", { name: "only-a.txt" }).click();
+  await expect(explorer.getByRole("tab", { name: "only-a.txt" })).toHaveAttribute("aria-selected", "true");
+  await explorer.getByRole("button", { name: "second-a.ts" }).click();
+  await expect(explorer.getByRole("tab", { name: "only-a.txt" })).toBeVisible();
+  await expect(explorer.getByRole("tab", { name: "second-a.ts" })).toHaveAttribute("aria-selected", "true");
+  await explorer.getByRole("button", { name: "shared.ts" }).click();
+  await expect(explorer.getByLabel("Contents of shared.ts")).toContainText("alpha shared file");
+  await explorer.getByRole("button", { name: "Edit shared.ts" }).click();
+  await explorer.locator("select").selectOption(repoB);
+  await expect(explorer.locator("select")).toHaveValue(repoB);
+  await expect.poll(() => page.evaluate((key) => sessionStorage.getItem(key), betaDraftKey)).toContain("beta draft to preserve");
+  await explorer.locator("select").selectOption(repoA);
+  await expect(explorer.locator("select")).toHaveValue(repoA);
+  await explorer.getByRole("button", { name: "only-a.txt" }).click();
+  await expect(explorer.getByRole("tab", { name: "only-a.txt" })).toBeVisible();
+  await expect(explorer.getByRole("button", { name: "second-a.ts" })).toBeVisible();
+  await explorer.getByRole("button", { name: "second-a.ts" }).click();
+  await explorer.getByRole("tab", { name: "only-a.txt" }).click();
+  await expect(explorer.getByLabel("Contents of only-a.txt")).toContainText("alpha workspace");
+  await explorer.getByRole("tab", { name: "second-a.ts" }).click();
+  await expect(explorer.getByLabel("Contents of second-a.ts")).toContainText("export const value = 42;");
+  await explorer.getByRole("button", { name: "Edit second-a.ts" }).click();
+  const secondEditor = explorer.getByRole("textbox", { name: "Edit contents of second-a.ts" });
+  await secondEditor.fill("export const unsaved = true;\n");
+  await expect(explorer.getByRole("tab", { name: /second-a\.ts.*Unsaved changes/ })).toBeVisible();
+  await explorer.getByRole("tab", { name: "only-a.txt" }).click();
+  const draftDialog = explorer.getByRole("alertdialog", { name: "Switch files with unsaved changes?" });
+  await expect(draftDialog).toBeVisible();
+  await draftDialog.getByRole("button", { name: "Keep editing" }).click();
+  await expect(explorer.getByRole("tab", { name: "second-a.ts" })).toHaveAttribute("aria-selected", "true");
+  await expect(explorer.getByRole("status", { name: /Line \d+, column \d+; TypeScript/ })).toBeVisible();
+  await explorer.getByRole("tab", { name: "only-a.txt" }).click();
+  await expect(draftDialog).toBeVisible();
+  await draftDialog.getByRole("button", { name: "Discard" }).click();
+  await expect(explorer.getByRole("tab", { name: "only-a.txt" })).toHaveAttribute("aria-selected", "true");
+  await explorer.getByRole("tab", { name: "second-a.ts" }).click();
+  await explorer.getByRole("button", { name: "Edit second-a.ts" }).click();
+  await explorer.getByRole("textbox", { name: "Edit contents of second-a.ts" }).fill("export const recovered = true;\n");
+  await expect(explorer.getByRole("tab", { name: /second-a\.ts.*Unsaved changes/ })).toBeVisible();
+  const draftStorageKey = `cv-code-draft:${JSON.stringify([repoA, "second-a.ts"])}`;
+  await expect.poll(() => page.evaluate((key) => sessionStorage.getItem(key), draftStorageKey)).toContain("export const recovered = true;");
+  await page.reload();
+  await expect(page.locator(".react-flow")).toBeVisible({ timeout: 15_000 });
+  const recoveredExplorer = page.locator('.react-flow__node-panel [data-panel="explorer"]').first();
+  // Workspace rows can outlive a failed prior attempt in the shared daemon;
+  // explicitly reopen this attempt's repository before looking for its draft.
+  await recoveredExplorer.locator("select").selectOption(repoA);
+  await expect(recoveredExplorer.locator("select")).toHaveValue(repoA);
+  await expect(recoveredExplorer.getByRole("button", { name: "second-a.ts" })).toBeVisible({ timeout: 8_000 });
+  await recoveredExplorer.getByRole("button", { name: "second-a.ts" }).click();
+  await recoveredExplorer.getByRole("button", { name: "Edit second-a.ts" }).click();
+  await expect(recoveredExplorer.getByRole("textbox", { name: "Edit contents of second-a.ts" })).toContainText("export const recovered = true;");
+  await expect(recoveredExplorer.getByText("RECOVERED", { exact: true })).toBeVisible();
+  writeFileSync(resolve(repoA, "second-a.ts"), "export const changedOnDisk = true;\nexport const external = 1;\n");
+  await recoveredExplorer.getByRole("button", { name: "Save" }).click();
+  await expect(recoveredExplorer.getByText("CONFLICT", { exact: true })).toBeVisible();
+  await recoveredExplorer.getByRole("button", { name: "Reload" }).click();
+  await expect(recoveredExplorer.getByText("Disk version reloaded. Review it beside your draft and merge or explicitly overwrite.")).toBeVisible();
+  const recoveredEditor = recoveredExplorer.getByRole("textbox", { name: "Edit contents of second-a.ts" });
+  await expect(recoveredEditor).toContainText("export const recovered = true;");
+  await recoveredExplorer.getByText("Current disk version", { exact: true }).click();
+  await expect(recoveredExplorer.getByLabel("Disk version after reload")).toContainText("export const external = 1;");
+  await expect(recoveredExplorer.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
+  await recoveredEditor.fill("export const recovered = true;\nexport const external = 1;\n");
+  await recoveredExplorer.getByRole("button", { name: "Mark draft merged" }).click();
+  await recoveredExplorer.getByRole("button", { name: "Save merged draft" }).click();
+  await expect(recoveredExplorer.getByLabel("Contents of second-a.ts")).toContainText("export const recovered = true;");
+  await expect(recoveredExplorer.getByLabel("Contents of second-a.ts")).toContainText("export const external = 1;");
+  await expect(recoveredExplorer.getByRole("button", { name: "Edit second-a.ts" })).toBeVisible();
+  await recoveredExplorer.getByRole("button", { name: "only-a.txt" }).click();
+  await expect(recoveredExplorer.getByRole("tab", { name: "only-a.txt" })).toBeVisible();
+  const explorerAfterRecovery = recoveredExplorer;
+  await explorerAfterRecovery.getByRole("tab", { name: "second-a.ts" }).click();
+  await explorerAfterRecovery.getByRole("button", { name: "Edit second-a.ts" }).click();
+  const secondEditorAgain = explorerAfterRecovery.getByRole("textbox", { name: "Edit contents of second-a.ts" });
+  await secondEditorAgain.fill("export const unsaved = true;\n");
+  await explorerAfterRecovery.getByRole("button", { name: "Close second-a.ts" }).click();
+  const closeDialog = explorerAfterRecovery.getByRole("alertdialog", { name: "Close with unsaved changes?" });
+  await expect(closeDialog).toBeVisible();
+  await expect(explorerAfterRecovery.getByRole("tab", { name: "second-a.ts" })).toBeVisible();
+  await closeDialog.getByRole("button", { name: "Save and continue" }).click();
+  await expect(explorerAfterRecovery.getByRole("tab", { name: "second-a.ts" })).toHaveCount(0);
+  await explorerAfterRecovery.getByRole("tab", { name: "only-a.txt" }).click();
+  await explorerAfterRecovery.getByRole("button", { name: "second-a.ts" }).click();
+  await expect(explorerAfterRecovery.getByRole("tab", { name: "second-a.ts" })).toBeVisible();
+  await explorerAfterRecovery.getByRole("tab", { name: "second-a.ts" }).click();
+  await expect(explorerAfterRecovery.getByLabel("Contents of second-a.ts")).toContainText("export const unsaved = true;");
+  await explorerAfterRecovery.getByRole("button", { name: "Close only-a.txt" }).click();
+  await expect(explorerAfterRecovery.getByRole("tab", { name: "only-a.txt" })).toHaveCount(0);
+  await expect(explorerAfterRecovery.getByRole("tab", { name: "second-a.ts" })).toHaveAttribute("aria-selected", "true");
+  await explorerAfterRecovery.getByRole("button", { name: "oversized.txt" }).click();
+  await expect(explorerAfterRecovery.getByLabel("Contents of oversized.txt")).toContainText("xxxxxxxx");
+  await explorerAfterRecovery.getByRole("button", { name: "Edit oversized.txt" }).click();
+  const oversizedEditor = explorerAfterRecovery.getByRole("textbox", { name: "Edit contents of oversized.txt" });
+  await oversizedEditor.fill(`${oversizedBase}${"y".repeat(3_000)}`);
+  await explorerAfterRecovery.getByRole("button", { name: "Save" }).click();
+  await expect(explorerAfterRecovery.getByText("ERROR", { exact: true })).toBeVisible();
+  await explorerAfterRecovery.getByRole("button", { name: "Reload" }).click();
+  await expect(explorerAfterRecovery.getByText("File reloaded. Your draft is still here; review it before saving.")).toBeVisible();
+  await oversizedEditor.fill("shortened draft is ready to save\n");
+  await expect(explorerAfterRecovery.getByRole("button", { name: "Save" })).toBeEnabled();
+  await explorerAfterRecovery.getByRole("button", { name: "Save" }).click();
+  await expect(explorerAfterRecovery.getByLabel("Contents of oversized.txt")).toContainText("shortened draft is ready to save");
+  await files.getByLabel("Workspace files location").selectOption(repoB);
+  await expect(files.getByRole("button", { name: "only-b.txt" })).toBeVisible();
+
+  await page.getByTestId("dock-terminal").click();
+  const terminalCard = page.locator(".agent-card").last();
+  await expect(terminalCard).toBeVisible({ timeout: 15_000 });
+  await terminalCard.locator("[data-testid='agent-card-header']").click();
+  await terminalCard.getByRole("button", { name: "Open terminal" }).click();
+  const terminalDrawer = page.locator(".terminal-drawer").first();
+  await expect(terminalDrawer).toBeVisible();
+  await terminalDrawer.getByTitle("files — open this agent's worktree in the repo explorer").click();
+  await expect(files.getByLabel("Workspace files location")).toHaveValue(repoB);
+  await expect(files.getByRole("button", { name: "only-b.txt" })).toBeVisible();
+  // After manually switching the editor to Beta, clicking the same Files
+  // action again must be treated as a fresh request and return to that terminal's worktree.
+  await expect(explorer.locator("select")).not.toHaveValue(repoB);
+  const worktreePath = await explorer.locator("select").inputValue();
+  await explorer.locator("select").selectOption(repoB);
+  await expect(explorer.locator("select")).toHaveValue(repoB);
+  await terminalDrawer.getByTitle("files — open this agent's worktree in the repo explorer").click();
+  await expect(explorer.locator("select")).toHaveValue(worktreePath);
+
+  await explorer.locator("select").selectOption(repoA);
+  await expect(explorer.locator("select")).toHaveValue(repoA);
+  await expect(explorer.getByRole("button", { name: "only-a.txt" })).toBeVisible();
+
+  const betaWorkspace = page.locator(".react-flow__node-workspace").filter({ hasText: "Files Beta" }).first();
+  // Panels are draggable canvas windows and may overlap the workspace card;
+  // dispatch the card's native contextmenu event directly so this test is
+  // about workspace deletion and Files reconciliation, not canvas stacking.
+  await betaWorkspace.evaluate((node) => node.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 300, clientY: 300, button: 2 })));
+  await page.getByRole("button", { name: "delete workspace" }).click();
+  await page.getByRole("button", { name: "confirm delete?" }).click();
+  await expect.poll(() => files.getByLabel("Workspace files location").inputValue()).toBe(repoA);
+  await expect(files.getByRole("button", { name: "only-a.txt" })).toBeVisible({ timeout: 8_000 });
+  await expect(files.getByRole("button", { name: "only-b.txt" })).toHaveCount(0);
+
+  // Workspace rows persist in the shared E2E daemon. Remove the remaining
+  // fixture workspace too, so later tests inherit a clean canvas.
+  const alphaWorkspace = page.locator(".react-flow__node-workspace").filter({ hasText: "Files Alpha" }).first();
+  await alphaWorkspace.evaluate((node) => node.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 300, clientY: 300, button: 2 })));
+  await page.getByRole("button", { name: "delete workspace" }).click();
+  await page.getByRole("button", { name: "confirm delete?" }).click();
+  await expect(alphaWorkspace).toHaveCount(0);
+  rmSync(repoA, { recursive: true, force: true });
+  rmSync(repoB, { recursive: true, force: true });
+});
+
+test("Files and Code editor tolerate prototype-named relative repository paths before listings arrive", async ({ page }) => {
+  const { port, token, vault } = stack();
+  await page.addInitScript((v) => {
+    localStorage.setItem("cv-vault-dir", v);
+    Object.defineProperty(Object, "hasOwn", { value: undefined, configurable: true });
+  }, vault);
+  await page.goto(`http://127.0.0.1:${port}/?token=${token}`);
+  await expect(page.locator(".react-flow")).toBeVisible({ timeout: 15_000 });
+
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  const workspacePanelButton = page.locator("button[title='Workspaces']");
+  await workspacePanelButton.click();
+  await page.getByPlaceholder("+ workspace name").fill("Prototype Path Workspace");
+  await page.getByPlaceholder("repo path (~/repos/my-app)").fill("constructor");
+  await page.getByPlaceholder("repo path (~/repos/my-app)").press("Enter");
+  await expect(page.locator(".react-flow__node-workspace").filter({ hasText: "Prototype Path Workspace" })).toBeVisible({ timeout: 8_000 });
+
+  await page.getByTestId("dock-files").click();
+  const files = page.locator('.react-flow__node-panel [data-panel="files"]').first();
+  await expect(files).toBeVisible();
+  await files.getByLabel("Workspace files location").selectOption("constructor");
+  await expect(files.getByLabel("File preview")).toBeVisible();
+
+  await page.getByTestId("dock-code-editor").click();
+  const explorer = page.locator('.react-flow__node-panel [data-panel="explorer"]').first();
+  await expect(explorer).toBeVisible();
+  await explorer.locator("select").selectOption("constructor");
+  await expect(explorer.getByText("Choose a file to preview")).toBeVisible();
+  expect(errors.filter((message) => message.includes("filter is not a function"))).toEqual([]);
+
+  const workspace = page.locator(".react-flow__node-workspace").filter({ hasText: "Prototype Path Workspace" }).first();
+  await workspace.evaluate((node) => node.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 300, clientY: 300, button: 2 })));
+  await page.getByRole("button", { name: "delete workspace" }).click();
+  await page.getByRole("button", { name: "confirm delete?" }).click();
+  await expect(workspace).toHaveCount(0);
+});
 
 test("Paper theme switches the canvas to a readable warm light palette and persists", async ({ page }) => {
   await boot(page);
@@ -154,6 +492,105 @@ test("Settings clear action names its exited-agent scope and reports an empty re
   await expect(settings.getByRole("button", { name: "Clear exited agents" })).toHaveText("no exited agents");
 });
 
+test("Settings alignment preference persists and exports to a portable JSON file", async ({ page }) => {
+  const { port, vault } = stack();
+  await page.addInitScript(() => {
+    if (localStorage.getItem("cv-snap-align") === null) localStorage.setItem("cv-snap-align", "false");
+    sessionStorage.setItem("cv-code-draft:[\"/private/repo\",\"secret.ts\"]", JSON.stringify({ version: 1, draft: "secret unsaved source", baseText: "source" }));
+  });
+  await page.goto(`http://127.0.0.1:${port}/`);
+  await expect(page.locator(".react-flow")).toBeVisible({ timeout: 10_000 });
+  await page.locator("button[title='Settings']").click();
+  const settings = page.locator(".react-flow__node-panel [data-panel='settings']").first();
+  const snap = settings.getByRole("button", { name: "Alignment snap off" });
+  await expect(snap).toHaveAttribute("aria-pressed", "false");
+  await snap.click();
+  await expect(settings.getByRole("button", { name: "Alignment snap on" })).toHaveAttribute("aria-pressed", "true");
+  await expect.poll(() => page.evaluate(() => localStorage.getItem("cv-snap-align"))).toBe("true");
+
+  const exportDownload = page.waitForEvent("download");
+  await settings.getByRole("button", { name: "Export board settings as JSON" }).click();
+  const download = await exportDownload;
+  expect(download.suggestedFilename()).toBe("canvas-export.json");
+  const exportedPath = resolve(vault, download.suggestedFilename());
+  await download.saveAs(exportedPath);
+  const exported = JSON.parse(readFileSync(exportedPath, "utf8"));
+  expect(exported).toMatchObject({ app: "agent-canvas", v: 1, data: { "cv-snap-align": "true" } });
+  expect(Object.keys(exported.data).some((key) => key.startsWith("cv-code-draft:"))).toBe(false);
+
+  await page.reload();
+  await expect(page.locator(".react-flow")).toBeVisible({ timeout: 10_000 });
+  await expect.poll(() => page.evaluate(() => localStorage.getItem("cv-snap-align"))).toBe("true");
+  await page.locator("button[title='Settings']").click();
+  await expect(page.locator(".react-flow__node-panel [data-panel='settings']").first().getByRole("button", { name: "Alignment snap on" })).toHaveAttribute("aria-pressed", "true");
+});
+
+test("Automation create, run, and delete drives a real harmless shell prompt", async ({ page }) => {
+  await boot(page);
+  await page.locator("button[title^='Tools —']").click();
+  const tools = page.getByRole("dialog", { name: "Tools panel" });
+  await tools.getByRole("button", { name: "Add Automations to canvas" }).click();
+  const panel = page.locator(".react-flow__node-panel [data-panel='automations']").first();
+  await expect(panel).toBeVisible();
+  await panel.getByRole("button", { name: "+ new", exact: true }).click();
+
+  const name = `automation-e2e-${Date.now()}`;
+  const marker = `automation-run-${Date.now()}`;
+  await panel.getByPlaceholder("name — e.g. nightly audit").fill(name);
+  await panel.getByPlaceholder("prompt the agent receives on run").fill(`printf '%s\\n' '${marker}'`);
+  await panel.getByRole("combobox").nth(0).selectOption("bash");
+  await panel.getByRole("button", { name: "save automation" }).click();
+
+  const heading = panel.getByText(name, { exact: true });
+  await expect(heading).toBeVisible();
+  const row = heading.locator("xpath=..");
+  await row.getByRole("button", { name: "run", exact: true }).click();
+  // Distinguish the execution timestamp from the phrase “never ran”.
+  await expect.poll(async () => (await row.innerText()).includes("· ran ") && !(await row.innerText()).includes("never ran"), { timeout: 8_000 }).toBe(true);
+  const agent = page.locator(".agent-card").filter({ hasText: name });
+  await expect(agent).toBeVisible({ timeout: 10_000 });
+  await agent.locator("[data-testid='agent-card-header']").click();
+  await agent.locator("[title='Open terminal']").click();
+  const terminalRows = page.locator(".terminal-drawer .xterm-rows").first();
+  await expect(terminalRows).toContainText(marker, { timeout: 12_000 });
+
+  await row.getByRole("button", { name: "delete", exact: true }).click();
+  await expect(heading).toBeHidden();
+});
+
+test("Loops create, run, pause, resume, and delete through the connected daemon", async ({ page }) => {
+  await boot(page);
+  await page.locator("button[title='Terminal — spawn a plain shell']").first().click();
+  const card = page.locator(".agent-card").first();
+  await expect(card).toBeVisible({ timeout: 8_000 });
+  await page.locator("button[title^='Tools —']").click();
+  const tools = page.getByRole("dialog", { name: "Tools panel" });
+  await tools.getByRole("button", { name: "Add Loops to canvas" }).click();
+  const panel = page.locator(".react-flow__node-panel [data-panel='loops']").first();
+  await expect(panel).toBeVisible();
+  await panel.getByRole("button", { name: "+ new", exact: true }).click();
+
+  const marker = `loop-run-${Date.now()}`;
+  await panel.getByPlaceholder("the instruction the agent receives").fill(`printf '%s\\n' '${marker}'`);
+  await panel.getByRole("combobox").nth(0).selectOption({ label: "Terminal" });
+  await panel.getByRole("combobox").nth(1).selectOption("interval");
+  await panel.getByRole("button", { name: "start loop" }).click();
+
+  const instruction = panel.getByText(`printf '%s\\n' '${marker}'`, { exact: true });
+  await expect(instruction).toBeVisible({ timeout: 8_000 });
+  const row = instruction.locator("xpath=../..");
+  await row.getByRole("button", { name: "run now" }).click();
+  await expect.poll(async () => (await row.innerText()).includes("· fired ") && !(await row.innerText()).includes("never fired"), { timeout: 8_000 }).toBe(true);
+
+  await expect(card.getByTestId("agent-terminal-preview")).toContainText(marker, { timeout: 8_000 });
+  await row.getByRole("button", { name: "pause", exact: true }).click();
+  await expect(row.getByRole("button", { name: "resume", exact: true })).toBeVisible();
+  await row.getByRole("button", { name: "resume", exact: true }).click();
+  await expect(row.getByRole("button", { name: "pause", exact: true })).toBeVisible();
+  await row.getByRole("button", { name: "delete", exact: true }).click();
+  await expect(instruction).toBeHidden();
+});
+
 test("board settings import rejects malformed data without partial writes", async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem("cv-theme", "obsidian"));
   const { port } = stack();
@@ -224,6 +661,7 @@ test("Library expands horizontally to labeled tools without a flyout", async ({ 
   await expect(scroll.getByRole("button", { name: "Source Control" })).toBeVisible();
   await expect(scroll.getByRole("button", { name: "Obsidian" })).toBeVisible();
   await expect(scroll.getByRole("button", { name: "Dex Tickets" })).toBeVisible();
+  await expect(scroll.getByRole("button", { name: "GitHub Actions" })).toBeVisible();
   const after = await rail.boundingBox();
   expect(after!.width).toBeGreaterThan(before!.width * 2);
   // Labels share the row with their icons — the rail expands horizontally
@@ -235,6 +673,59 @@ test("Library expands horizontally to labeled tools without a flyout", async ({ 
   await scroll.getByRole("button", { name: "Obsidian" }).click();
   await expect(page.locator(".react-flow__node-panel [data-panel='vault']").first()).toBeVisible();
   await expect(page.getByRole("button", { name: "Collapse Library" })).toBeVisible();
+});
+
+test("Extras opens GitHub Actions as a live canvas panel", async ({ page }) => {
+  await boot(page);
+  await page.route("**/api/github/repos/canvas-e2e/sample/actions/runs?*", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ workflow_runs: [
+        { id: 7, name: "Build and test", run_number: 18, status: "completed", conclusion: "success", event: "push", head_branch: "main", updated_at: new Date().toISOString(), html_url: "https://github.com/canvas-e2e/sample/actions/runs/7" },
+        { id: 8, name: "Preview deploy", run_number: 19, status: "in_progress", conclusion: null, event: "pull_request", head_branch: "feature/ui", updated_at: new Date().toISOString(), html_url: "https://github.com/canvas-e2e/sample/actions/runs/8" },
+        { id: 9, name: "Cancelled preview", run_number: 20, status: "completed", conclusion: "cancelled", event: "pull_request", head_branch: "feature/old", updated_at: new Date().toISOString(), html_url: "https://github.com/canvas-e2e/sample/actions/runs/9" },
+        { id: 10, name: "Docs only", run_number: 21, status: "completed", conclusion: "skipped", event: "push", head_branch: "docs/readme", updated_at: new Date().toISOString(), html_url: "https://github.com/canvas-e2e/sample/actions/runs/10" },
+        { id: 11, name: "Broken build", run_number: 22, status: "completed", conclusion: "failure", event: "push", head_branch: "feature/broken", updated_at: new Date().toISOString(), html_url: "https://github.com/canvas-e2e/sample/actions/runs/11" },
+        { id: 12, name: "Runner startup error", run_number: 23, status: "completed", conclusion: "startup_failure", event: "push", head_branch: "feature/startup", updated_at: new Date().toISOString(), html_url: "https://github.com/canvas-e2e/sample/actions/runs/12" },
+        { id: 13, name: "Unknown run", run_number: 24, status: null, conclusion: null, event: "workflow_dispatch", head_branch: "feature/unknown", updated_at: new Date().toISOString(), html_url: "https://github.com/canvas-e2e/sample/actions/runs/13" },
+      ] }),
+    });
+  });
+  await page.locator("button[title^='Extras —']").click();
+  await page.getByRole("button", { name: "GitHub Actions" }).click();
+  const panel = page.locator(".react-flow__node-panel [data-panel='actions']").first();
+  await expect(panel).toBeVisible();
+  await expect(panel).toContainText("Build and test");
+  await expect(panel).toContainText("Succeeded");
+  await expect(panel).toContainText("Preview deploy");
+  await expect(panel).toContainText("Running");
+  await expect(panel).toContainText("feature/ui");
+  await expect(panel).toContainText("Cancelled preview");
+  await expect(panel).toContainText("Cancelled");
+  await expect(panel).toContainText("Docs only");
+  await expect(panel).toContainText("Skipped");
+  await expect(panel).toContainText("Broken build");
+  await expect(panel).toContainText("Failed");
+  await expect(panel).toContainText("Runner startup error");
+  await expect(panel).toContainText("Failed to start");
+  await expect(panel).toContainText("Unknown run");
+  await expect(panel).toContainText("Unknown");
+  await expect(page.locator(".cv-menu")).toHaveCount(0);
+});
+
+test("Extras opens Code Editor in the repo explorer and leaves unavailable integrations visible", async ({ page }) => {
+  await boot(page);
+  await page.locator("button[title^='Extras —']").click();
+  const menu = page.locator(".cv-menu").filter({ hasText: "Extras" }).first();
+  const discord = menu.getByRole("button", { name: /Discord bridge/ });
+  await expect(discord).toContainText("soon");
+  await discord.click();
+  await expect(menu).toBeVisible();
+
+  await menu.getByRole("button", { name: "Code Editor" }).click();
+  await expect(page.locator(".react-flow__node-panel [data-panel='explorer']").first()).toBeVisible();
+  await expect(page.locator(".cv-menu")).toHaveCount(0);
 });
 
 test("every visible Library button opens its matching live panel on the board", async ({ page }) => {
@@ -312,6 +803,19 @@ test("topbar controls fuse into one glass bubble on hover", async ({ page }) => 
   await expect.poll(() => bar.evaluate((el) => getComputedStyle(el).boxShadow)).toBe("none");
 });
 
+test("machine menu marks This Mac as selected without exposing a dead action", async ({ page }) => {
+  await boot(page);
+  await page.locator("button[title='Machine — where agents run']").click();
+  const menu = page.locator(".cv-menu").filter({ hasText: "Machine" }).first();
+  await expect(menu.getByRole("status", { name: "This Mac selected; agents run locally" })).toBeVisible();
+  await expect(menu.getByRole("button", { name: "This Mac" })).toHaveCount(0);
+  const cloud = menu.getByRole("button", { name: /Cloud box.*soon/ });
+  const phone = menu.getByRole("button", { name: /Phone.*soon/ });
+  await expect(cloud).toBeDisabled();
+  await expect(phone).toBeDisabled();
+  await expect(menu).toBeVisible();
+});
+
 test("topbar labels Panels and opens Mission Map from its live summary", async ({ page }) => {
   await boot(page);
   await page.locator("button[title*='New task']").first().click();
@@ -336,6 +840,148 @@ test("topbar labels Panels and opens Mission Map from its live summary", async (
   await page.setViewportSize({ width: 1024, height: 768 });
   await expect(page.locator(".cv-topbar-control-label").first()).toBeHidden();
   await expect(page.locator("button[title='Automations']")).toHaveCSS("width", "34px");
+});
+
+test("Tools Add shape creates each supported shape from its live menu", async ({ page }) => {
+  await boot(page);
+  for (const kind of ["rect", "ellipse", "diamond", "sticky"] as const) {
+    await page.locator("button[title^='Tools —']").click();
+    const dock = page.getByRole("dialog", { name: "Tools panel" });
+    await dock.getByRole("button", { name: "Add shape" }).click();
+    const shapeChoice = dock.locator(`button[title='${kind}']`);
+    await expect(shapeChoice).toBeVisible();
+    const previousCount = await page.locator(`.react-flow__node-shape svg ${kind === "rect" || kind === "sticky" ? "rect" : kind === "diamond" ? "polygon" : "ellipse"}`).count();
+    await shapeChoice.click();
+    await expect(dock).toBeHidden();
+    const primitive = kind === "rect" || kind === "sticky" ? "rect" : kind === "diamond" ? "polygon" : "ellipse";
+    await expect(page.locator(`.react-flow__node-shape svg ${primitive}`)).toHaveCount(previousCount + 1);
+    if (kind === "sticky") await expect(page.locator(".react-flow__node-shape textarea[placeholder='note…']")).toBeVisible();
+  }
+});
+
+test("Team Builder role counters clamp at zero and expose an accessible CLI chooser", async ({ page }) => {
+  await boot(page);
+  await page.locator("button[title^='Tools —']").click();
+  const tools = page.getByRole("dialog", { name: "Tools panel" });
+  await tools.getByRole("button", { name: "Team builder" }).click();
+  await expect(tools).toBeHidden();
+  const team = page.getByRole("dialog", { name: "Team builder" });
+  await expect(team).toBeVisible();
+  const frontendCount = team.getByLabel("Frontend agents", { exact: true });
+  await expect(frontendCount).toHaveText("0");
+  await expect(team.getByRole("button", { name: "Spawn", exact: true })).toBeDisabled();
+  await team.getByRole("button", { name: "Remove one Frontend agent" }).click();
+  await expect(frontendCount).toHaveText("0");
+  await team.getByRole("button", { name: "Add one Frontend agent" }).click();
+  await team.getByRole("button", { name: "Add one Frontend agent" }).click();
+  await expect(frontendCount).toHaveText("2");
+  await expect(team.getByRole("button", { name: "Spawn 2" })).toBeEnabled();
+  await team.getByRole("combobox", { name: "CLI for every member" }).selectOption("claude");
+  await team.getByRole("button", { name: "Close Team builder" }).click();
+  await expect(team).toBeHidden();
+});
+
+test("Team Builder spawns the selected number of live shell agents into the waiting shell state", async ({ page }) => {
+  await boot(page);
+  await page.locator("button[title^='Tools —']").click();
+  const tools = page.getByRole("dialog", { name: "Tools panel" });
+  await tools.getByRole("button", { name: "Team builder" }).click();
+  const team = page.getByRole("dialog", { name: "Team builder" });
+  await team.getByRole("button", { name: "Add one Frontend agent" }).click();
+  await team.getByRole("button", { name: "Add one Frontend agent" }).click();
+  await team.getByRole("combobox", { name: "CLI for every member" }).selectOption("bash");
+  await team.getByRole("button", { name: "Spawn 2" }).click();
+  await expect(team).toBeHidden();
+
+  const first = page.locator(".react-flow__node-agent").filter({ hasText: "frontend-1" });
+  const second = page.locator(".react-flow__node-agent").filter({ hasText: "frontend-2" });
+  await expect(first).toBeVisible({ timeout: 10_000 });
+  await expect(second).toBeVisible({ timeout: 10_000 });
+  // A spawned bash shell reaches its prompt and waits for input. `running`
+  // is not an AgentStatus; waiting is the correct ready-for-command state.
+  await expect(first.getByTestId("agent-card-status")).toContainText("waiting");
+  await expect(second.getByTestId("agent-card-status")).toContainText("waiting");
+  const one = await first.boundingBox();
+  const two = await second.boundingBox();
+  expect(one).not.toBeNull();
+  expect(two).not.toBeNull();
+  expect(Math.abs(one!.x - two!.x) + Math.abs(one!.y - two!.y)).toBeGreaterThan(40);
+});
+
+test("Pencil markup can be activated, cleared, and exited from its own controls", async ({ page }) => {
+  await boot(page);
+  await page.locator("button[title^='Tools —']").click();
+  const dock = page.getByRole("dialog", { name: "Tools panel" });
+  await dock.getByRole("button", { name: "Pencil markups" }).click();
+  await expect(dock).toBeHidden();
+  await expect(page.getByText("drag to mark up the canvas")).toBeVisible();
+  const box = await page.locator(".react-flow__pane").boundingBox();
+  expect(box).toBeTruthy();
+  await page.mouse.move(box!.x + 220, box!.y + 250);
+  await page.mouse.down();
+  await page.mouse.move(box!.x + 300, box!.y + 290, { steps: 4 });
+  await page.mouse.up();
+  await expect(page.locator("svg polyline")).toHaveCount(1);
+  await page.locator("button[title='Clear every stroke']").click();
+  await expect(page.locator("svg polyline")).toHaveCount(0);
+  await page.locator("button[title^='Turn off pencil']").click();
+  await expect(page.getByText("drag to mark up the canvas")).toBeHidden();
+});
+
+test("Capture tools export the canvas and a selected region as PNG downloads", async ({ page }) => {
+  await boot(page);
+  await page.locator("button[title^='Tools —']").click();
+  let dock = page.getByRole("dialog", { name: "Tools panel" });
+  await dock.getByRole("button", { name: "Add shape" }).click();
+  await dock.locator("button[title='rect']").click();
+  const node = page.locator(".react-flow__node-shape").last();
+  await expect(node).toBeVisible();
+  const bounds = await node.boundingBox();
+  expect(bounds).toBeTruthy();
+
+  const canvasShot = page.waitForEvent("download");
+  await page.locator("button[title^='Tools —']").click();
+  dock = page.getByRole("dialog", { name: "Tools panel" });
+  await dock.getByRole("button", { name: "Canvas shot" }).click();
+  const fullCanvas = await canvasShot;
+  expect(fullCanvas.suggestedFilename()).toMatch(/^canvas-.*\.png$/);
+
+  const regionShot = page.waitForEvent("download");
+  await page.locator("button[title^='Tools —']").click();
+  dock = page.getByRole("dialog", { name: "Tools panel" });
+  await dock.getByRole("button", { name: "Region shot" }).click();
+  await page.mouse.move(bounds!.x - 8, bounds!.y - 8);
+  await page.mouse.down();
+  await page.mouse.move(bounds!.x + bounds!.width + 8, bounds!.y + bounds!.height + 8, { steps: 5 });
+  await page.mouse.up();
+  const selectedRegion = await regionShot;
+  expect(selectedRegion.suggestedFilename()).toMatch(/^canvas-region-.*\.png$/);
+});
+
+test("Session digest and Studio doc open, display content, and export a Markdown file", async ({ page }) => {
+  await boot(page);
+  await page.locator("button[title^='Tools —']").click();
+  let dock = page.getByRole("dialog", { name: "Tools panel" });
+  await dock.getByRole("button", { name: "Session digest" }).click();
+  await expect(dock).toBeHidden();
+  const digest = page.getByRole("dialog", { name: "Session digest" });
+  await expect(digest).toBeVisible();
+  await expect(digest.locator("pre")).toContainText("# Session digest");
+  await digest.getByRole("button", { name: "Close session digest" }).click();
+  await expect(digest).toBeHidden();
+
+  await page.locator("button[title^='Tools —']").click();
+  dock = page.getByRole("dialog", { name: "Tools panel" });
+  await dock.getByRole("button", { name: "Studio doc" }).click();
+  await expect(dock).toBeHidden();
+  const studio = page.getByRole("dialog", { name: "Studio doc" });
+  await expect(studio).toBeVisible({ timeout: 10_000 });
+  await expect(studio.locator("pre")).toContainText(/README\.md|Repository/);
+  const markdown = page.waitForEvent("download");
+  await studio.getByRole("button", { name: "▤ .md" }).click();
+  expect((await markdown).suggestedFilename()).toMatch(/^studio-.*\.md$/);
+  await studio.getByRole("button", { name: "Close Studio doc" }).click();
+  await expect(studio).toBeHidden();
 });
 
 test("Tools can add each of the four canvas shape types", async ({ page }) => {
@@ -613,6 +1259,142 @@ test("Add to canvas closes Tools and mounts a live Inbox panel", async ({ page }
   await expect(page.locator(".react-flow__node-panel [data-panel='inbox']").first()).toBeVisible();
 });
 
+test("Memory panel saves and reloads shared repo context", async ({ page }) => {
+  const { repo } = await boot(page);
+  await page.locator("button[title^='Tools —']").click();
+  const dock = page.getByRole("dialog", { name: "Tools panel" });
+  await expect(dock).toBeVisible();
+  await dock.getByRole("button", { name: "Add Memory to canvas" }).click();
+  const memory = page.locator(".react-flow__node-panel [data-panel='memory']").first();
+  await expect(memory).toBeVisible();
+  await memory.getByRole("button", { name: "memory.md" }).click();
+  const editor = memory.getByPlaceholder(/Shared project notes injected as CANVAS_MEMORY/);
+  const note = "# Canvas E2E memory\n\nKeep this repo's release PR reviewable.\n";
+  await editor.fill(note);
+  await memory.getByRole("button", { name: "save" }).click();
+  await expect(memory.getByRole("status")).toHaveText("saved");
+  await expect.poll(() => {
+    try { return readFileSync(resolve(repo, ".canvas/memory.md"), "utf8"); } catch { return ""; }
+  }).toBe(note);
+
+  // A fresh panel read must display the file-backed value, not just the draft.
+  await memory.locator("textarea").fill("temporary unsaved draft");
+  await page.reload();
+  const restoredPanel = page.locator(".react-flow__node-panel [data-panel='memory']").first();
+  await restoredPanel.getByRole("button", { name: "memory.md" }).click();
+  const restored = restoredPanel.locator("textarea").first();
+  await expect(restored).toHaveValue(note, { timeout: 8_000 });
+});
+
+test("Memory panel keeps the draft when the daemon rejects a save", async ({ page }) => {
+  const { repo } = await boot(page);
+  const memoryPath = resolve(repo, ".canvas/memory.md");
+  rmSync(memoryPath, { recursive: true, force: true });
+  mkdirSync(memoryPath, { recursive: true });
+
+  await page.locator("button[title^='Tools —']").click();
+  const dock = page.getByRole("dialog", { name: "Tools panel" });
+  await dock.getByRole("button", { name: "Add Memory to canvas" }).click();
+  const memory = page.locator(".react-flow__node-panel [data-panel='memory']").first();
+  await memory.getByRole("button", { name: "memory.md" }).click();
+  const editor = memory.getByPlaceholder(/Shared project notes injected as CANVAS_MEMORY/);
+  const note = "Keep this draft after a failed write.";
+  await editor.fill(note);
+  await memory.getByRole("button", { name: "save" }).click();
+
+  await expect(memory.getByRole("status")).toHaveText("not saved — retry");
+  await expect(editor).toHaveValue(note);
+  await expect(memory.getByRole("button", { name: "save" })).toBeEnabled();
+});
+
+test("typed memory cards persist by repo scope independently from memory.md", async ({ page }) => {
+  const { repo, vault } = await boot(page);
+  rmSync(resolve(repo, ".canvas/memory.md"), { recursive: true, force: true });
+  await page.locator("button[title^='Tools —']").click();
+  const dock = page.getByRole("dialog", { name: "Tools panel" });
+  await dock.getByRole("button", { name: "Add Memory to canvas" }).click();
+  const memory = page.locator(".react-flow__node-panel [data-panel='memory']").first();
+  await memory.getByLabel("Memory category").selectOption("Gotchas");
+  await memory.getByLabel("Optional title").fill("Release guard");
+  await memory.getByLabel("Memory content").fill("Keep this change on a reviewable PR branch.");
+  await memory.getByRole("button", { name: "save card" }).click();
+  await expect(memory.getByRole("status")).toHaveText("saved");
+  await expect(memory.getByText("Release guard", { exact: true })).toBeVisible();
+  await memory.getByRole("button", { name: "Place on board" }).click();
+  const placed = page.locator(".react-flow__node-shape").filter({ hasText: "Gotchas · Release guard" });
+  await expect(placed).toBeVisible();
+  await expect(placed.locator(".cv-memory-pin-body")).toHaveText("Keep this change on a reviewable PR branch.");
+  expect(existsSync(resolve(repo, ".canvas/memory.md"))).toBe(false);
+
+  await page.reload();
+  const restored = page.locator(".react-flow__node-panel [data-panel='memory']").first();
+  await expect(restored.getByText("Release guard", { exact: true })).toBeVisible({ timeout: 8_000 });
+  await expect(restored.getByText("Keep this change on a reviewable PR branch.")).toBeVisible();
+  const restoredPin = page.locator(".react-flow__node-shape").filter({ hasText: "Gotchas · Release guard" });
+  await expect(restoredPin.locator(".cv-memory-pin-body")).toHaveText("Keep this change on a reviewable PR branch.");
+  const restoredCard = restored.locator("article").filter({ hasText: "Release guard" });
+  await restoredCard.getByRole("button", { name: "edit" }).click();
+  await restored.getByLabel("Optional title").fill("Updated release guard");
+  await restored.getByLabel("Memory content").fill("Updated in the memory panel; reflected live on the board.");
+  await restored.getByRole("button", { name: "update card" }).click();
+  await expect(restored.getByRole("status")).toHaveText("saved");
+  const updatedPin = page.locator(".react-flow__node-shape").filter({ hasText: "Gotchas · Updated release guard" });
+  await expect(updatedPin.locator(".cv-memory-pin-body")).toHaveText("Updated in the memory panel; reflected live on the board.");
+  await restored.getByRole("button", { name: "Close panel" }).click();
+  await updatedPin.getByRole("button", { name: "append this note to your Obsidian vault" }).click();
+  await expect.poll(() => {
+    try { return readFileSync(resolve(vault, "Canvas/Gotchas · Updated release guard.md"), "utf8"); } catch { return ""; }
+  }, { timeout: 8_000 }).toContain("Updated in the memory panel; reflected live on the board.");
+});
+
+test("typed memory Push waits for confirmation before sending bytes to a connected CLI", async ({ page }) => {
+  const ptyFrames: Buffer[] = [];
+  page.on("websocket", (socket) => socket.on("framesent", (frame) => {
+    if (typeof frame.payload !== "string") ptyFrames.push(Buffer.from(frame.payload));
+  }));
+  const { token } = await boot(page);
+  const agentId = await page.evaluate(async (sessionToken) => new Promise<string>((resolve, reject) => {
+    const ws = new WebSocket(`ws://${location.host}/ws?token=${sessionToken}`);
+    const timer = window.setTimeout(() => reject(new Error("timed out spawning the memory target")), 8_000);
+    ws.onopen = () => ws.send(JSON.stringify({ cmd: "spawn_agent", name: "memory-cli", command: "claude", cwd: ".", permission: "auto" }));
+    ws.onerror = () => reject(new Error("memory target websocket failed"));
+    ws.onmessage = (event) => {
+      if (typeof event.data !== "string") return;
+      const message = JSON.parse(event.data);
+      if (message.type === "spawned" && message.name === "memory-cli") {
+        window.clearTimeout(timer); ws.close(); resolve(message.agent_id);
+      } else if (message.type === "error") {
+        window.clearTimeout(timer); ws.close(); reject(new Error(message.message));
+      }
+    };
+  }), token);
+  expect(agentId).toBeTruthy();
+  await page.evaluate((id) => localStorage.setItem("canvas:orchestrators", JSON.stringify({
+    "orch-memory-e2e": { name: "Memory team", board: "main", wired: [id] },
+  })), agentId);
+  await page.reload();
+  await page.locator("button[title^='Tools —']").click();
+  const dock = page.getByRole("dialog", { name: "Tools panel" });
+  await dock.getByRole("button", { name: "Add Memory to canvas" }).click();
+  const memory = page.locator(".react-flow__node-panel [data-panel='memory']").first();
+  await expect(memory.locator("label").filter({ hasText: "Memory team · group (1)" })).toBeVisible();
+  await memory.locator("label").filter({ hasText: "Memory team · group (1)" }).locator("input").check();
+  const payload = `Push confirmation ${Date.now()}`;
+  await memory.getByLabel("Optional title").fill("Push test");
+  await memory.getByLabel("Memory content").fill(payload);
+  await memory.getByRole("button", { name: "save card" }).click();
+  await expect(memory.getByRole("status")).toHaveText("saved");
+  const card = memory.locator("article").filter({ hasText: "Push test" });
+  await expect(card.getByText("Connected: Memory team (1)")).toBeVisible();
+  await card.getByRole("button", { name: "Place on board" }).click();
+  await expect(page.locator('.react-flow__edge[data-id^="memory-"][data-id$="orch-memory-e2e"]')).toHaveCount(1, { timeout: 3_000 });
+  await card.getByRole("button", { name: "Push" }).click();
+  await expect(card.getByText(/Send this card once/)).toBeVisible();
+  expect(ptyFrames.some((frame) => frame.toString("utf8").includes(payload))).toBe(false);
+  await card.getByRole("button", { name: "confirm push" }).click();
+  await expect.poll(() => ptyFrames.some((frame) => frame.toString("utf8").includes(payload))).toBe(true);
+});
+
 test("Add Obsidian to canvas closes Tools and mounts the live vault explorer", async ({ page }) => {
   const { vault } = await boot(page);
   await page.locator("button[title^='Tools —']").click();
@@ -627,13 +1409,38 @@ test("Add Obsidian to canvas closes Tools and mounts the live vault explorer", a
   expect(vault).toContain("canvas-e2e-vault-");
 });
 
+test("vault attachment drops pace large frames and report each saved file", async ({ page }) => {
+  const { vault } = await boot(page);
+  await addObsidianPanel(page);
+  const panel = page.locator(".react-flow__node-panel [data-panel='vault']").first();
+  await expect(panel).toBeVisible();
+  const names = ["e2e-large-attachment-a.bin", "e2e-large-attachment-b.bin"];
+  for (const name of names) rmSync(resolve(vault, name), { force: true });
+
+  await panel.getByTestId("vault-file-dropzone").evaluate((target, fileNames) => {
+    const transfer = new DataTransfer();
+    for (const name of fileNames) {
+      transfer.items.add(new File([new Uint8Array(4 * 1024 * 1024).fill(0x5a)], name, { type: "application/octet-stream" }));
+    }
+    target.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: transfer }));
+  }, names);
+
+  await expect(page.getByText("2 attachments saved", { exact: false })).toBeVisible({ timeout: 20_000 });
+  for (const name of names) {
+    await expect.poll(() => existsSync(resolve(vault, name))).toBe(true);
+    expect(readFileSync(resolve(vault, name)).byteLength).toBe(4 * 1024 * 1024);
+  }
+  await expect(page.getByTestId("daemon-status")).toHaveAttribute("aria-label", "Canvas daemon connected");
+  for (const name of names) rmSync(resolve(vault, name), { force: true });
+});
+
 test("pinned Obsidian note edits and saves back to the real vault", async ({ page }) => {
   const { vault } = await boot(page);
   // The vault is shared by the whole run (one daemon) — a retry of this test
   // would otherwise read the half-saved content the previous attempt left
   // behind. Re-seed the note so every attempt starts from the same bytes.
   writeFileSync(resolve(vault, "Canvas E2E note.md"), "# Canvas E2E note\n\nOriginal vault text.\n");
-  await page.locator("button[title='Files — open your Obsidian vault']").click();
+  await addObsidianPanel(page);
   const explorer = page.locator(".react-flow__node-panel [data-panel='vault']").first();
   await expect(explorer).toBeVisible();
   // The pre-seeded vault file arrives over a daemon scan roundtrip — assert
@@ -664,6 +1471,138 @@ test("pinned Obsidian note edits and saves back to the real vault", async ({ pag
   await expect.poll(() => readFileSync(resolve(vault, "Canvas E2E note.md"), "utf8")).toContain("Saved from the live board window.");
 });
 
+test("Obsidian creates, opens, renames, and trashes a note from Files", async ({ page }) => {
+  test.setTimeout(20_000);
+  const { vault } = await boot(page);
+  await addObsidianPanel(page);
+  const panels = page.locator(".react-flow__node-panel [data-panel='vault']");
+  const explorer = panels.first();
+  await expect(explorer).toBeVisible();
+
+  const noteName = `Vault-created-${Date.now()}`;
+  await explorer.getByTitle("new note in this vault").click();
+  await explorer.getByPlaceholder("folder/note name").fill(noteName);
+  await explorer.getByRole("button", { name: "create", exact: true }).click();
+  await expect.poll(() => {
+    try { return readFileSync(resolve(vault, `${noteName}.md`), "utf8"); } catch { return ""; }
+  }).toContain(`# ${noteName}`);
+
+  const row = explorer.locator("button.vault-file").filter({ hasText: noteName });
+  await expect(row).toBeVisible({ timeout: 8_000 });
+  await row.click();
+  const reader = panels.last();
+  await expect(reader.locator("span[title='click to rename / move (use folder/name)']")).toHaveText(noteName, { timeout: 5_000 });
+  await expect(reader.locator("#vh-0")).toContainText(noteName);
+
+  const title = reader.locator("span[title='click to rename / move (use folder/name)']");
+  await expect(title).toBeVisible();
+  await title.click({ timeout: 2_000 });
+  const rename = reader.locator("input").first();
+  await expect(rename).toBeVisible();
+  // Wait beyond the VaultPanel refresh cadence so a background poll cannot
+  // detach the rename draft while the user is typing.
+  await page.waitForTimeout(2_100);
+  await rename.fill(`${noteName}-renamed`);
+  // The board can re-render the secondary reader while the rename is being
+  // committed. `fill()` leaves this input focused, so press Enter through
+  // the page key path and wait on the protocol effect instead of resolving
+  // the input locator again during the commit render.
+  await page.keyboard.press("Enter");
+  const renamedPath = `${noteName}-renamed.md`;
+  await expect.poll(() => {
+    try { return readFileSync(resolve(vault, renamedPath), "utf8"); } catch { return ""; }
+  }, { timeout: 8_000 }).toContain(`# ${noteName}`);
+  await expect.poll(() => existsSync(resolve(vault, `${noteName}.md`))).toBe(false);
+
+  const renamedRow = explorer.locator("button.vault-file").filter({ hasText: `${noteName}-renamed` });
+  await expect(renamedRow).toBeVisible();
+  await renamedRow.hover();
+  const armDelete = renamedRow.getByTitle("delete this note (removes the real file)");
+  await expect(armDelete).toBeVisible({ timeout: 2_000 });
+  await armDelete.click({ timeout: 2_000 });
+  const confirmDelete = renamedRow.getByTitle("click again to delete for real");
+  await expect(confirmDelete).toBeVisible({ timeout: 2_000 });
+  await confirmDelete.click({ timeout: 2_000 });
+  await expect.poll(() => existsSync(resolve(vault, renamedPath))).toBe(false);
+  await expect.poll(() => existsSync(resolve(vault, ".trash", renamedPath))).toBe(true);
+});
+
+test("Obsidian blur does not rename an untouched title containing punctuation", async ({ page }) => {
+  const { vault } = stack();
+  const original = "Projects: Q4.md";
+  writeFileSync(resolve(vault, original), "# Keep this path\n");
+  await boot(page);
+  await addObsidianPanel(page);
+  const panel = page.locator(".react-flow__node-panel [data-panel='vault']").first();
+  const row = panel.locator("button.vault-file").filter({ hasText: "Projects: Q4" });
+  await row.click();
+  const reader = page.locator(".react-flow__node-panel [data-panel='vault']").last();
+  const title = reader.locator("span[title='click to rename / move (use folder/name)']");
+  await expect(title).toHaveText("Projects: Q4");
+  await title.click();
+  const rename = reader.locator("input").first();
+  await expect(rename).toBeVisible();
+  // The input intentionally unmounts synchronously on blur. Dispatch blur on
+  // the current element instead of asking Playwright to keep re-resolving a
+  // locator that the expected state transition removes.
+  await rename.evaluate((input: HTMLInputElement) => input.blur());
+  await expect.poll(() => existsSync(resolve(vault, original))).toBe(true);
+  await expect.poll(() => existsSync(resolve(vault, "Projects- Q4.md"))).toBe(false);
+});
+
+test("Obsidian reading tools support bookmarks, outline, graphs, backlinks, export, and board pinning", async ({ page }) => {
+  const { vault } = stack();
+  // The E2E stack shares one throwaway vault across tests. Start from a known
+  // graph so the expected nodes and links do not depend on which tests ran first.
+  for (const entry of readdirSync(vault)) rmSync(resolve(vault, entry), { recursive: true, force: true });
+  writeFileSync(resolve(vault, "Canvas E2E note.md"), "# Canvas E2E note\n\n## Linked section\n\nSee [[Linked note]].\n");
+  writeFileSync(resolve(vault, "Linked note.md"), "# Linked note\n\nMention Canvas E2E note here.\n");
+  await boot(page);
+
+  await addObsidianPanel(page);
+  const panels = page.locator(".react-flow__node-panel [data-panel='vault']");
+  const explorer = panels.first();
+  const file = (name: string) => explorer.locator("button.vault-file").filter({ hasText: name }).first();
+  await expect(file("Canvas E2E note")).toBeVisible({ timeout: 8_000 });
+  await expect(file("Linked note")).toBeVisible({ timeout: 8_000 });
+
+  const primaryFile = file("Canvas E2E note");
+  await primaryFile.hover();
+  await primaryFile.getByTitle("bookmark — pin to the top").click();
+  await expect(explorer.getByText("Bookmarks", { exact: true })).toBeVisible();
+  await expect(explorer.getByRole("button", { name: "Canvas E2E note" }).first()).toBeVisible();
+  await primaryFile.click();
+
+  const reader = panels.last();
+  await expect(reader.getByText("Linked section", { exact: false })).toBeVisible();
+  await reader.getByTitle("Outline — jump to a heading (Obsidian's Outline panel)").click();
+  const outline = reader.getByRole("button", { name: "Linked section", exact: true });
+  await expect(outline).toBeVisible();
+  await outline.click();
+  await expect(reader.locator("#vh-2")).toBeInViewport();
+
+  await reader.getByRole("button", { name: "Graph", exact: true }).click();
+  await expect(reader.locator("svg g[style*='cursor: pointer']")).toHaveCount(1);
+  await reader.getByTitle("whole-vault graph — every note and every [[link]] between them").click();
+  await expect(reader.getByText("2 notes · 1 links", { exact: true })).toBeVisible({ timeout: 8_000 });
+
+  await reader.getByTitle("Linked mentions — notes that link to this one").click();
+  await expect(reader.getByRole("button", { name: "Linked note" })).toBeVisible({ timeout: 8_000 });
+  await expect(reader.getByRole("button", { name: /Linked note:3.*Mention Canvas E2E note here/ })).toBeVisible();
+
+  await reader.getByTitle("Export as PDF (saved to artifacts)").click();
+  await page.locator("button[title^='Tools —']").click();
+  const tools = page.getByRole("dialog", { name: "Tools panel" });
+  await tools.getByRole("button", { name: "Add Artifacts to canvas" }).click();
+  await expect(page.locator(".react-flow__node-panel [data-panel='artifacts']").getByText("PDF — Canvas E2E note", { exact: true })).toBeVisible({ timeout: 8_000 });
+
+  const linkedFile = file("Linked note");
+  await linkedFile.hover();
+  await expect(linkedFile.getByTitle("pin as live card on the board")).toBeVisible();
+  await linkedFile.getByTitle("pin as live card on the board").click();
+  await expect(page.locator(".react-flow__node[data-id^='md-']")).toBeVisible();
+});
+
 test("Add Artifacts to canvas closes Tools and mounts a full artifact window", async ({ page }) => {
   const { vault } = await boot(page);
   await page.locator("button[title^='Tools —']").click();
@@ -673,22 +1612,42 @@ test("Add Artifacts to canvas closes Tools and mounts a full artifact window", a
   await expect(dock).toBeHidden();
   const artifacts = page.locator(".react-flow__node-panel [data-panel='artifacts']").first();
   await expect(artifacts).toBeVisible();
-  await expect(artifacts.getByPlaceholder("Search artifacts or ask Dex")).toBeVisible();
+  const search = artifacts.getByPlaceholder("Search artifacts (press Enter to ask Dex if none match)");
+  await expect(search).toBeVisible();
   await expect(artifacts.getByRole("button", { name: "+ new" })).toBeVisible();
+
+  const question = `Dex question ${Date.now()}`;
+  await search.fill(question);
+  await search.press("Enter");
+  await expect(page.locator(".react-flow__node-panel [data-panel='artifacts']")).toHaveCount(0);
+  await expect(page.locator(".react-flow__node-panel [data-panel='thread']")).toContainText(question);
+  // Return to the artifact panel to exercise creation and Add to Board too.
+  await page.locator("button[title^='Tools —']").click();
+  const reopenedDock = page.getByRole("dialog", { name: "Tools panel" });
+  await reopenedDock.getByRole("button", { name: "Add Artifacts to canvas" }).click();
+  await expect(reopenedDock).toBeHidden();
+  const artifactPanel = page.locator(".react-flow__node-panel [data-panel='artifacts']").first();
+  const reopenedSearch = artifactPanel.getByPlaceholder("Search artifacts (press Enter to ask Dex if none match)");
 
   const title = `Canvas artifact ${Date.now()}`;
   const body = `artifact-body-${"x".repeat(400)}`;
-  await artifacts.getByRole("button", { name: "+ new" }).click();
-  await artifacts.getByPlaceholder("title").fill(title);
-  await artifacts.getByPlaceholder("contents (optional)").fill(body);
-  await artifacts.getByRole("button", { name: "create" }).click();
+  await artifactPanel.getByRole("button", { name: "+ new" }).click();
+  await artifactPanel.getByPlaceholder("title").fill(title);
+  await artifactPanel.getByPlaceholder("contents (optional)").fill(body);
+  await artifactPanel.getByRole("button", { name: "create" }).click();
+  // Creation is asynchronous through the live canvas daemon. Wait until its
+  // snapshot reaches the library before filtering, or Enter can look like a
+  // no-result Dex query and unmount the panel on a loaded runner.
+  await expect(artifactPanel.getByText(title, { exact: true })).toBeVisible();
   // The artifact library is daemon-backed and shared across the whole e2e
   // run — retries of this test leave their created rows behind. An unscoped
   // "Add to Board" click then violates strict mode (or worse, silently pins
   // a previous attempt's artifact). Filter the library down to exactly this
   // artifact through the panel's own search before clicking its row action.
-  await artifacts.getByPlaceholder("Search artifacts or ask Dex").fill(title);
-  const addToBoard = artifacts.locator("button[title^='Add to Board']");
+  await reopenedSearch.fill(title);
+  await reopenedSearch.press("Enter");
+  await expect(reopenedSearch).toBeVisible(); // matching results stay in the artifact library
+  const addToBoard = artifactPanel.locator("button[title^='Add to Board']");
   await expect(addToBoard).toHaveCount(1);
   const vaultFile = resolve(vault, "Canvas", "Artifacts", `${title}.md`);
   await artifacts.locator("button[title^='save to your Obsidian vault']").click();
@@ -715,14 +1674,145 @@ test("Add Artifacts to canvas closes Tools and mounts a full artifact window", a
   const restoredCard = page.locator(`.react-flow__node-shape[data-id="${shapeId}"]`);
   await expect(restoredCard).toBeVisible();
   await expect(restoredCard.getByTestId("artifact-window-content")).toHaveText(body);
-  await expect.poll(async () => restoredCard.evaluate((el) => Number.parseFloat(getComputedStyle(el).width))).toBe(saved.w);
-  await expect.poll(async () => restoredCard.evaluate((el) => Number.parseFloat(getComputedStyle(el).height))).toBe(saved.h);
+  await expect.poll(async () => restoredCard.evaluate((el) => Number.parseFloat(getComputedStyle(el).width))).toBe(savedShape.w);
+  await expect.poll(async () => restoredCard.evaluate((el) => Number.parseFloat(getComputedStyle(el).height))).toBe(savedShape.h);
   const pinnedNote = resolve(vault, "Canvas", `${title}.md`);
   await restoredCard.locator("button[title^='save this artifact window to your Obsidian vault']").click();
   await expect.poll(() => {
     try { return readFileSync(pinnedNote, "utf8"); } catch { return ""; }
   }).toBe(`## ${title}\n\n${body}\n`);
   unlinkSync(pinnedNote);
+});
+
+test("Artifacts actions save to Obsidian, publish, download PDFs, and delete", async ({ page }) => {
+  const { vault } = await boot(page);
+  await page.locator("button[title^='Tools —']").click();
+  const tools = page.getByRole("dialog", { name: "Tools panel" });
+  await tools.getByRole("button", { name: "Add Artifacts to canvas" }).click();
+  const panel = page.locator(".react-flow__node-panel [data-panel='artifacts']").first();
+  await expect(panel).toBeVisible();
+  await panel.getByRole("button", { name: "+ new" }).click();
+  const title = `Artifact PDF ${Date.now()}`;
+  const body = `e2e artifact contents ${Date.now()}`;
+  await panel.getByRole("combobox").selectOption("pdf");
+  await panel.getByPlaceholder("title").fill(title);
+  await panel.getByPlaceholder("contents (optional)").fill(body);
+  await panel.getByRole("button", { name: "create" }).click();
+  const heading = panel.getByText(title, { exact: true });
+  await expect(heading).toBeVisible();
+  const row = heading.locator("xpath=../..");
+  const obsidian = row.locator("button[title^='save to your Obsidian vault']");
+  await obsidian.click();
+  await expect.poll(() => {
+    try { return readFileSync(resolve(vault, "Canvas", "Artifacts", `${title}.md`), "utf8"); }
+    catch { return ""; }
+  }).toContain(body);
+
+  const publish = row.locator("button[title^='publish']");
+  const shareResponse = page.waitForResponse((response) => response.url().endsWith("/api/share") && response.request().method() === "POST");
+  await publish.click();
+  const response = await shareResponse;
+  if (!response.ok()) throw new Error(`Artifact share failed: ${response.status()} ${await response.text()}`);
+  await expect(row.locator("button[title^='link copied']")).toBeVisible();
+  await expect(page.getByText("Published link copied. It remains available while this app is running.")).toBeVisible();
+
+  const pdfDownload = page.waitForEvent("download");
+  await row.locator("button[title='download PDF again']").click();
+  expect((await pdfDownload).suggestedFilename()).toMatch(/^Artifact-PDF-.*\.pdf$/);
+
+  await row.locator("button[title='delete artifact']").click();
+  await expect(heading).toBeHidden();
+});
+
+test("Artifacts surface a capacity rejection instead of silently failing", async ({ page }) => {
+  await boot(page);
+  await page.locator("button[title^='Tools —']").click();
+  const tools = page.getByRole("dialog", { name: "Tools panel" });
+  await tools.getByRole("button", { name: "Add Artifacts to canvas" }).click();
+  const panel = page.locator(".react-flow__node-panel [data-panel='artifacts']").first();
+  await expect(panel).toBeVisible();
+  await panel.getByRole("button", { name: "+ new" }).click();
+  await panel.getByRole("combobox").selectOption("pdf");
+  await panel.getByPlaceholder("title").fill("Capacity test artifact");
+  await panel.getByPlaceholder("contents (optional)").fill("capacity test body");
+  await panel.getByRole("button", { name: "create" }).click();
+  const row = panel.getByText("Capacity test artifact", { exact: true }).locator("xpath=../..");
+  await page.route("**/api/share", async (route) => route.fulfill({ status: 429, body: "share storage limit reached" }));
+  await row.locator("button[title^='publish']").click();
+  await expect(page.getByText(/Share capacity reached \(128 links \/ 64 MiB\)/)).toBeVisible();
+});
+
+test("Artifacts PDF menu exports each board document template and custom prompt", async ({ page }) => {
+  await boot(page);
+
+  await page.locator("button[title^='Tools —']").click();
+  const dock = page.getByRole("dialog", { name: "Tools panel" });
+  await dock.getByRole("button", { name: "Add Artifacts to canvas" }).click();
+  const panel = page.locator(".react-flow__node-panel [data-panel='artifacts']").first();
+  await expect(panel).toBeVisible();
+
+  const pdfMenu = panel.getByRole("button", { name: "⎙ pdf" });
+  const templates = [
+    { label: "Project overview" },
+    { label: "Onboarding guide" },
+    { label: "Architecture" },
+  ];
+  for (const template of templates) {
+    await pdfMenu.click();
+    const download = page.waitForEvent("download");
+    await panel.getByRole("button", { name: new RegExp(template.label) }).click();
+    const downloaded = await download;
+    expect(downloaded.suggestedFilename()).toContain(template.label.replaceAll(" ", "-"));
+    const pdfPath = await downloaded.path();
+    expect(pdfPath).not.toBeNull();
+    expect(readFileSync(pdfPath!).subarray(0, 8).toString()).toBe("%PDF-1.4");
+    await expect(panel.getByRole("button", { name: "+ new" })).toBeVisible();
+  }
+
+  await pdfMenu.click();
+  const question = `E2E custom PDF ${Date.now()}`;
+  await panel.getByPlaceholder("Ask for anything…").fill(question);
+  const customDownload = page.waitForEvent("download");
+  await panel.getByTitle("Write a PDF about this from the board's state").click();
+  const customFile = await customDownload;
+  expect(customFile.suggestedFilename()).toContain(question.slice(0, 40).replaceAll(" ", "-"));
+  const customPath = await customFile.path();
+  expect(customPath).not.toBeNull();
+  expect(readFileSync(customPath!).subarray(0, 8).toString()).toBe("%PDF-1.4");
+  await expect(panel.getByRole("button", { name: "+ new" })).toBeVisible();
+  await expect(panel.getByRole("button", { name: "+ new" })).toBeVisible();
+});
+
+test("Artifacts draft stays with its canvas database across a Dex handoff and reload", async ({ page }) => {
+  await boot(page);
+  await page.locator("button[title^='Tools —']").click();
+  const dock = page.getByRole("dialog", { name: "Tools panel" });
+  await dock.getByRole("button", { name: "Add Artifacts to canvas" }).click();
+
+  const panel = page.locator(".react-flow__node-panel [data-panel='artifacts']").first();
+  await panel.getByRole("button", { name: "+ new" }).click();
+  const title = `Unsaved artifact ${Date.now()}`;
+  const body = `private draft ${Date.now()}`;
+  await panel.getByPlaceholder("title").fill(title);
+  await panel.getByPlaceholder("contents (optional)").fill(body);
+
+  const search = panel.getByPlaceholder("Search artifacts (press Enter to ask Dex if none match)");
+  await search.fill(`ask Dex ${Date.now()}`);
+  await search.press("Enter");
+  await expect(panel.getByPlaceholder("title")).toHaveValue(title);
+  await expect(panel.getByPlaceholder("contents (optional)")).toHaveValue(body);
+
+  await page.reload();
+  await expect(page.locator(".react-flow")).toBeVisible({ timeout: 15_000 });
+  await page.locator("button[title^='Tools —']").click();
+  const reopenedDock = page.getByRole("dialog", { name: "Tools panel" });
+  await reopenedDock.getByRole("button", { name: "Add Artifacts to canvas" }).click();
+  const restored = page.locator(".react-flow__node-panel [data-panel='artifacts']").first();
+  await expect(restored.getByPlaceholder("title")).toHaveValue(title);
+  await expect(restored.getByPlaceholder("contents (optional)")).toHaveValue(body);
+  const draftKeys = await page.evaluate(() => Object.keys(localStorage).filter((key) => key.startsWith("cv-artifact-draft:")));
+  expect(draftKeys).toHaveLength(1);
+  expect(draftKeys[0]).toMatch(/^cv-artifact-draft:[^:]+:main$/);
 });
 
 test("web preview windows resize and keep their dimensions after reload", async ({ page }) => {
@@ -916,26 +2006,26 @@ test("panel chrome minimizes, restores, and closes with accessible controls", as
   // Panel chrome reveals once the card is selected — click first, then the
   // keyboard flow operates the now-visible controls.
   await panel.click({ position: { x: 60, y: 14 } });
+  await expect(panel).toHaveClass(/selected/);
   const minimize = panel.getByRole("button", { name: "Minimize panel" });
-  await minimize.focus();
-  await page.keyboard.press("Enter");
+  await expect(minimize).toBeVisible();
+  await minimize.press("Enter");
   await expect(panel.locator(".nodrag.nowheel")).toBeHidden();
+  await panel.hover({ position: { x: 60, y: 14 } });
   const expand = panel.getByRole("button", { name: "Expand panel" });
-  await expand.focus();
-  await page.keyboard.press("Enter");
+  await expect(expand).toBeVisible();
+  await expand.press("Enter");
   await expect(panel.locator(".nodrag.nowheel")).toBeVisible();
   const original = await panel.boundingBox();
   const maximize = panel.getByRole("button", { name: "Maximize panel" });
-  await maximize.focus();
-  await page.keyboard.press("Enter");
+  await maximize.press("Enter");
   await expect(panel.getByRole("button", { name: "Restore panel size" })).toBeVisible();
   await expect.poll(async () => {
     const rect = await panel.boundingBox();
     return rect!.width * rect!.height;
   }).toBeGreaterThan(original!.width * original!.height * 2);
   const restore = panel.getByRole("button", { name: "Restore panel size" });
-  await restore.focus();
-  await page.keyboard.press("Enter");
+  await restore.press("Enter");
   await expect(panel.getByRole("button", { name: "Maximize panel" })).toBeVisible();
   await expect.poll(async () => {
     const rect = await panel.boundingBox();
@@ -948,30 +2038,265 @@ test("panel chrome minimizes, restores, and closes with accessible controls", as
   await expect(panel).toBeHidden();
 });
 
-test("bottom Files opens Obsidian and Code Editor opens the repo explorer", async ({ page }) => {
+test("bottom Files opens its own workspace browser while Code editor and Obsidian stay separate", async ({ page }) => {
   await boot(page);
-  const filesButton = page.locator("button[title='Files — open your Obsidian vault']");
+  const filesButton = page.locator("button[title='Files — browse files in the current workspace']");
   await expect(filesButton).toBeVisible();
   await filesButton.click();
+  await expect(page.locator(".react-flow__node-panel [data-panel='files']").first()).toBeVisible();
+  await expect(page.locator(".react-flow__node-panel [data-panel='vault']")).toHaveCount(0);
+  const toolsButton = page.locator("button[title^='Tools —']");
+  await toolsButton.click();
+  const dock = page.getByRole("dialog", { name: "Tools panel" });
+  await dock.getByRole("button", { name: "Add Obsidian to canvas" }).click();
   await expect(page.locator(".react-flow__node-panel [data-panel='vault']").first()).toBeVisible();
-  await page.locator("button[title='Code Editor — open the workspace file tree and code viewer']").click();
-  await expect(page.locator(".react-flow__node-panel [data-panel='explorer']").first()).toBeVisible();
+  await toolsButton.click();
+  await expect(dock).toBeVisible();
+  await expect(dock.getByRole("button", { name: "Add Obsidian to canvas" })).toBeVisible();
+  await page.locator("button[title='Code editor — open the workspace file tree and code viewer']").click();
+  const codeEditor = page.locator(".react-flow__node-panel").filter({ has: page.locator("[data-panel='explorer']") });
+  await expect(codeEditor).toHaveCount(1);
+  await expect(codeEditor.getByText("Code Editor", { exact: true })).toBeVisible();
+  await expect(codeEditor.locator("[data-panel='explorer']")).toBeVisible();
+  await expect(page.locator(".react-flow__node-panel [data-panel='files']")).toHaveCount(1);
   await expect(page.getByLabel("1 open code editor")).toBeVisible();
 });
 
-test("bottom dock shortcuts reveal labels on hover and focus without widening at rest", async ({ page }) => {
+test("Files first open places its window in the visible canvas after a large pan", async ({ page }) => {
+  await boot(page);
+  const start = { x: 940, y: 460 };
+  const isPane = await page.evaluate(({ x, y }) => {
+    const el = document.elementFromPoint(x, y);
+    return !!el?.closest(".react-flow__pane");
+  }, start);
+  expect(isPane).toBe(true);
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  await page.mouse.move(120, start.y, { steps: 8 });
+  await page.mouse.up();
+
+  await page.locator("button[title='Files — browse files in the current workspace']").click();
+  const files = page.locator(".react-flow__node-panel [data-panel='files']").first();
+  await expect(files).toBeVisible();
+  const rect = await files.boundingBox();
+  expect(rect).not.toBeNull();
+  expect(rect!.x).toBeGreaterThanOrEqual(0);
+  expect(rect!.x + rect!.width).toBeLessThanOrEqual(1280);
+  expect(rect!.y).toBeGreaterThanOrEqual(0);
+  expect(rect!.y + rect!.height).toBeLessThanOrEqual(720);
+
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  await page.mouse.move(120, start.y, { steps: 8 });
+  await page.mouse.up();
+  await page.locator("button[title='Files — browse files in the current workspace']").click();
+  await expect.poll(async () => {
+    const focused = await files.boundingBox();
+    return focused && focused.x >= 0 && focused.x + focused.width <= 1280
+      && focused.y >= 0 && focused.y + focused.height <= 720;
+  }).toBe(true);
+});
+
+test("bottom GitHub shortcut opens the connected repository pull requests panel", async ({ page }) => {
+  await boot(page);
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await page.route("**/api/github/repos/canvas-e2e/sample/pulls?*", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify([
+        { number: 42, title: "Dock polish", state: "open", draft: false, user: { login: "fausto" }, head: { ref: "ui/dock" }, base: { ref: "main" }, updated_at: new Date().toISOString(), html_url: "https://github.com/canvas-e2e/sample/pull/42" },
+      ]),
+    });
+  });
+  const shortcut = page.getByRole("button", { name: "Pull requests" });
+  await expect(shortcut).toBeVisible();
+  const shortcutDock = await page.locator(".cv-bottom-dock-actions").boundingBox();
+  const dex = await page.locator("[title^='Ask Dex']").boundingBox();
+  expect(shortcutDock).not.toBeNull();
+  expect(dex).not.toBeNull();
+  expect(shortcutDock!.x + shortcutDock!.width).toBeLessThanOrEqual(dex!.x);
+  await page.setViewportSize({ width: 490, height: 768 });
+  const narrowDock = await page.locator(".cv-bottom-dock-actions").boundingBox();
+  const narrowDex = await page.locator("[title^='Ask Dex']").boundingBox();
+  const thread = await page.locator("button[title='Open the Dex thread']").boundingBox();
+  expect(narrowDock).not.toBeNull();
+  expect(narrowDex).not.toBeNull();
+  expect(thread).not.toBeNull();
+  expect(narrowDock!.y + narrowDock!.height).toBeLessThanOrEqual(narrowDex!.y);
+  expect(narrowDex!.x).toBeGreaterThanOrEqual(0);
+  expect(narrowDex!.x + narrowDex!.width).toBeLessThanOrEqual(490);
+  expect(thread!.x + thread!.width).toBeLessThanOrEqual(490);
+  await shortcut.click();
+  const panel = page.locator(".react-flow__node-panel [data-panel='prs']").first();
+  await expect(panel).toBeVisible();
+  await expect(panel).toContainText("Dock polish");
+  await expect(panel).toContainText("#42");
+});
+
+test("Dex command input stays usable at 320px when speech recognition is available", async ({ page }) => {
+  await page.addInitScript(() => {
+    class MockSpeechRecognition {
+      continuous = false;
+      interimResults = false;
+      onresult: ((event: unknown) => void) | null = null;
+      onend: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      start() {}
+      stop() { this.onend?.(); }
+    }
+    Object.defineProperty(window, "SpeechRecognition", { configurable: true, value: MockSpeechRecognition });
+  });
+  await boot(page);
+  await page.setViewportSize({ width: 320, height: 700 });
+
+  const dex = page.locator(".cv-bottom-dock-dex");
+  const input = dex.getByRole("textbox", { name: "Ask Dex…" });
+  const bounds = await dex.boundingBox();
+  const inputBounds = await input.boundingBox();
+  expect(bounds).not.toBeNull();
+  expect(inputBounds).not.toBeNull();
+  expect(bounds!.x).toBeGreaterThanOrEqual(0);
+  expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(320);
+  expect(inputBounds!.width).toBeGreaterThanOrEqual(96);
+  await expect(dex.getByRole("button", { name: /Dictate/ })).toBeHidden();
+  await expect(dex.getByRole("button", { name: "Open the Dex thread" })).toBeVisible();
+  await input.fill("check mobile input");
+  await expect(input).toHaveValue("check mobile input");
+});
+
+test("mobile bottom dock stays clear of the spawn and group control band", async ({ page }) => {
+  await boot(page);
+  await page.setViewportSize({ width: 490, height: 768 });
+  const dock = page.locator(".cv-bottom-dock-actions");
+  const dex = page.locator(".cv-bottom-dock-dex");
+  const spawn = page.getByTestId("spawn-bar");
+  const dockRect = await dock.boundingBox();
+  const dexRect = await dex.boundingBox();
+  const spawnRect = await spawn.boundingBox();
+  expect(dockRect).not.toBeNull();
+  expect(dexRect).not.toBeNull();
+  expect(spawnRect).not.toBeNull();
+  expect(dockRect!.y + dockRect!.height).toBeLessThan(dexRect!.y);
+  expect(dexRect!.y + dexRect!.height).toBeLessThan(spawnRect!.y);
+  const hitTargets = await page.evaluate(() => {
+    const dock = document.querySelector(".cv-bottom-dock-actions")!.getBoundingClientRect();
+    const dex = document.querySelector(".cv-bottom-dock-dex")!.getBoundingClientRect();
+    return [
+      document.elementFromPoint(dock.left + dock.width / 2, dock.top + dock.height / 2)?.closest(".cv-bottom-dock-actions") != null,
+      document.elementFromPoint(dex.left + dex.width / 2, dex.top + dex.height / 2)?.closest(".cv-bottom-dock-dex") != null,
+    ];
+  });
+  expect(hitTargets).toEqual([true, true]);
+
+  await page.setViewportSize({ width: 320, height: 480 });
+  const shortDock = await dock.boundingBox();
+  const shortDex = await dex.boundingBox();
+  const shortSpawn = await spawn.boundingBox();
+  expect(shortDock).not.toBeNull();
+  expect(shortDex).not.toBeNull();
+  expect(shortSpawn).not.toBeNull();
+  expect(shortDock!.y).toBeGreaterThanOrEqual(0);
+  expect(shortDex!.y + shortDex!.height).toBeLessThan(shortSpawn!.y);
+  expect(shortDex!.y + shortDex!.height).toBeLessThanOrEqual(480);
+});
+
+test("short landscape spawn choices stay clickable above the dock", async ({ page }) => {
+  await boot(page);
+  await page.setViewportSize({ width: 600, height: 375 });
+
+  const spawn = page.getByTestId("spawn-bar");
+  const newTask = page.getByRole("button", { name: "New task" });
+  await newTask.click();
+  const claude = spawn.getByRole("button", { name: "Claude Code" });
+  const claudeBox = await claude.boundingBox();
+  expect(claudeBox).not.toBeNull();
+  expect(claudeBox!.y + claudeBox!.height).toBeLessThanOrEqual(375);
+  await claude.click();
+  await expect(claude).toHaveAttribute("title", /selected/);
+
+});
+
+test("bottom dock shortcut names remain overlays and targets do not move", async ({ page }) => {
   await boot(page);
   await page.setViewportSize({ width: 1024, height: 768 });
   const terminal = page.locator(".cv-bottom-dock-actions button[title^='Terminal']");
-  const label = terminal.locator(".cv-bottom-dock-label");
-  await expect(label).toHaveCSS("opacity", "0");
+  const files = page.locator(".cv-bottom-dock-actions button[title^='Files']");
+  const editor = page.locator(".cv-bottom-dock-actions button[title^='Code editor']");
   await terminal.scrollIntoViewIfNeeded();
+  const buttons = [
+    page.locator(".cv-bottom-dock-actions button[title^='New task']"),
+    files,
+    terminal,
+    editor,
+  ];
+  const before = await Promise.all(buttons.map((button) => button.boundingBox()));
+  expect(before.every(Boolean)).toBe(true);
+  await expect(terminal).toHaveAttribute("title", "Terminal — spawn a plain shell");
+  await expect(terminal).toHaveAttribute("aria-label", "Terminal");
+  await expect(terminal).toHaveCSS("width", "32px");
+  await expect(terminal.locator(".cv-bottom-dock-label")).toBeHidden();
+  const terminalTooltip = terminal.locator(".cv-dock-tooltip");
+  await expect(terminalTooltip).toHaveText("Terminal — spawn a plain shell");
+  await expect(terminalTooltip).toBeHidden();
   await terminal.hover();
-  await expect(label).toHaveText("Terminal");
-  await expect.poll(() => label.evaluate((el) => Number(getComputedStyle(el).opacity))).toBeGreaterThan(0.9);
-  await expect.poll(() => terminal.evaluate((el) => Number.parseFloat(getComputedStyle(el).width))).toBeGreaterThan(32);
+  await expect(terminalTooltip).toBeVisible();
+  await expect(terminalTooltip).toHaveCSS("position", "absolute");
+  for (const button of [files, editor]) {
+    await button.hover();
+    await expect(button.locator(".cv-dock-tooltip")).toHaveText(button === files
+      ? "Files — browse files in the current workspace"
+      : "Code editor — open the workspace file tree and code viewer");
+    await expect(button.locator(".cv-dock-tooltip")).toBeVisible();
+    await expect(button.locator(".cv-bottom-dock-label")).toBeHidden();
+    await expect(button).toHaveCSS("width", "32px");
+  }
+  await files.hover();
+  const after = await Promise.all(buttons.map((button) => button.boundingBox()));
+  for (let i = 0; i < before.length; i++) {
+    expect(after[i]!.x).toBeCloseTo(before[i]!.x, 1);
+    expect(after[i]!.width).toBe(before[i]!.width);
+  }
+  await page.mouse.move(0, 0);
+  await terminal.focus();
+  await page.keyboard.press("Tab");
+  const keyboardTarget = page.locator(".cv-bottom-dock-actions > button:focus-visible");
+  await expect(keyboardTarget).toBeVisible();
+  await expect(keyboardTarget).toHaveAttribute("title", /Code editor/);
+  const filesBox = await files.boundingBox();
+  await page.mouse.move(filesBox!.x + filesBox!.width / 2, filesBox!.y + filesBox!.height / 2);
+  await expect(files).toBeVisible();
+  await expect(files).toHaveAttribute("aria-label", "Files");
+  await expect(files.locator(".cv-bottom-dock-label")).toBeHidden();
+  await files.click();
+  await expect(page.locator(".react-flow__node-panel [data-panel='files']").first()).toBeVisible();
+
+  const editorBox = await editor.boundingBox();
+  const terminalBox = await terminal.boundingBox();
+  await page.mouse.move(editorBox!.x + editorBox!.width / 2, editorBox!.y + editorBox!.height / 2, { steps: 10 });
+  await expect(editor.locator(".cv-bottom-dock-label")).toBeHidden();
+  await expect(editor.locator(".cv-dock-tooltip")).toBeVisible();
+  const editorHover = await editor.boundingBox();
+  expect(editorHover!.width).toBe(editorBox!.width);
+  await page.mouse.move(terminalBox!.x + terminalBox!.width / 2, terminalBox!.y + terminalBox!.height / 2, { steps: 10 });
+  await expect(terminal).toBeVisible();
+  await expect(terminalTooltip).toBeVisible();
+  const terminalHover = await terminal.boundingBox();
+  expect(terminalHover!.width).toBe(terminalBox!.width);
+  const filesAfterTraversal = await files.boundingBox();
+  expect(filesAfterTraversal).not.toBeNull();
+  expect(Math.abs(filesAfterTraversal!.x - filesBox!.x)).toBeLessThan(0.5);
+  expect(filesAfterTraversal!.width).toBe(filesBox!.width);
+  await page.mouse.move(filesBox!.x + filesBox!.width / 2, filesBox!.y + filesBox!.height / 2, { steps: 8 });
+  await expect(files.locator(".cv-dock-tooltip")).toBeVisible();
+  await expect(files.locator(".cv-dock-tooltip")).toHaveText("Files — browse files in the current workspace");
+  const filesHover = await files.boundingBox();
+  expect(filesHover!.x).toBeCloseTo(filesBox!.x, 1);
+  expect(filesHover!.width).toBe(filesBox!.width);
+  await terminal.click();
+  await expect(page.locator(".agent-card").last()).toBeVisible({ timeout: 8_000 });
   await page.locator(".react-flow__pane").first().hover({ position: { x: 200, y: 200 } });
-  await expect(label).toHaveCSS("opacity", "0");
+  await expect(terminal.locator(".cv-bottom-dock-label")).toBeHidden();
 });
 
 test("double-click empty canvas opens the spawn chooser (spawn-at-click)", async ({ page }) => {
@@ -1001,10 +2326,26 @@ test("panel card drags to a new position", async ({ page }) => {
   await page.mouse.move(box.x + box.width / 2, box.y + 12);
   await page.mouse.down();
   await page.mouse.move(box.x + box.width / 2 + 140, box.y + 100, { steps: 12 });
+  await expect(node).toHaveClass(/dragging/);
+  const grabAnimation = await node.evaluate((el) => getComputedStyle(el.firstElementChild as Element).animationName);
+  expect(grabAnimation).toBe("cv-card-grab");
   await page.mouse.up();
-  await page.waitForTimeout(600);
+  await expect(node).not.toHaveClass(/dragging/);
+  await expect.poll(async () => {
+    const rect = await node.boundingBox();
+    return rect && Math.abs(rect.x - before!.x) > 40;
+  }).toBe(true);
   const after = await node.boundingBox();
   expect(Math.abs(after!.x - before!.x)).toBeGreaterThan(40);
+
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.mouse.move(after!.x + after!.width / 2, after!.y + 12);
+  await page.mouse.down();
+  await page.mouse.move(after!.x + after!.width / 2 + 80, after!.y + 60, { steps: 6 });
+  await expect(node).toHaveClass(/dragging/);
+  const reducedMotionAnimation = await node.evaluate((el) => getComputedStyle(el.firstElementChild as Element).animationName);
+  expect(reducedMotionAnimation).toBe("none");
+  await page.mouse.up();
 });
 
 test("alignment snap aligns card edges only when enabled and survives reload", async ({ page }) => {
@@ -1023,7 +2364,7 @@ test("alignment snap aligns card edges only when enabled and survives reload", a
   await page.mouse.move(inboxStart!.x + inboxStart!.width / 2 + 420, inboxStart!.y + 52, { steps: 12 });
   await page.mouse.up();
   await expect.poll(async () => (await inbox.boundingBox())!.x).toBeGreaterThan(inboxStart!.x + 350);
-  await page.locator("button[title='Files — open your Obsidian vault']").click();
+  await page.locator("button[title*='your real vault']").click();
   const vault = page.locator('.react-flow__node[data-id="panel-vault"]');
   await expect(vault).toBeVisible();
 
@@ -1092,25 +2433,45 @@ test("alignment snap aligns card edges only when enabled and survives reload", a
 
 test("gather pulls loose cards into a group", async ({ page }) => {
   await boot(page);
-  // spawn one terminal so there's at least one loose card
-  await page.locator("button[title*='New task']").first().click();
-  await page.locator("button[title='Terminal']").click();
-  await page.locator("button", { hasText: "+ spawn" }).last().click();
-  await expect(page.locator(".react-flow__node").first()).toBeVisible({ timeout: 10_000 });
-  await page.waitForTimeout(1000);
-  const before = await page.locator(".react-flow__node").count();
-  await page.locator("button[title*='Gather']").first().click();
-  await page.waitForTimeout(1200);
-  // After gather the board still renders nodes (no crash) — gather either
-  // grouped them or notified "no loose windows"; both are acceptable end states,
-  // what matters is the click handler doesn't throw and loose terminals get a group frame.
-  const count = await page.locator(".react-flow__node").count();
-  expect(count).toBeGreaterThanOrEqual(before);
+  // Add two windows from the library so this exercises the same mixed-panel
+  // gather path users rely on; a single spawnable terminal can legitimately
+  // be considered already grouped by fixture/workspace state.
+  await page.locator("button[title^='Tools —']").click();
+  const tools = page.getByRole("dialog", { name: "Tools panel" });
+  await tools.getByRole("button", { name: "Add Inbox to canvas" }).click();
+  await page.locator("button[title^='Tools —']").click();
+  await page.getByRole("dialog", { name: "Tools panel" }).getByRole("button", { name: "Add Artifacts to canvas" }).click();
+  const inboxId = await page.locator(".react-flow__node-panel").filter({ has: page.locator("[data-panel='inbox']") }).getAttribute("data-id");
+  const artifactsId = await page.locator(".react-flow__node-panel").filter({ has: page.locator("[data-panel='artifacts']") }).getAttribute("data-id");
+  expect(inboxId).toBeTruthy();
+  expect(artifactsId).toBeTruthy();
+  const readPositions = () => page.evaluate(() => JSON.parse(localStorage.getItem("cv-panelnodes") ?? "{}").main ?? {});
+  const before = await readPositions();
+  const beforeInbox = before[inboxId!];
+  const beforeArtifacts = before[artifactsId!];
+
+  // Gather must move real cards, create a containing group, and expose undo.
+  // It is not enough for the button to avoid throwing or preserve node count.
+  const undo = page.locator("button[title*='Undo grouping']").first();
+  const canvasButtons = page.locator("button[title*='Gather']");
+  await canvasButtons.first().click();
+  await expect(undo).toBeVisible({ timeout: 5_000 });
+  await expect(page.locator(".react-flow__node-shape")).toHaveCount(1);
+  await expect.poll(async () => {
+    const positions = await readPositions();
+    return JSON.stringify([positions[inboxId!]?.x, positions[inboxId!]?.y, positions[artifactsId!]?.x, positions[artifactsId!]?.y]);
+  }).not.toBe(JSON.stringify([beforeInbox.x, beforeInbox.y, beforeArtifacts.x, beforeArtifacts.y]));
+  await undo.click();
+  await expect(page.locator(".react-flow__node-shape")).toHaveCount(0);
+  await expect.poll(async () => {
+    const positions = await readPositions();
+    return JSON.stringify([positions[inboxId!]?.x, positions[inboxId!]?.y, positions[artifactsId!]?.x, positions[artifactsId!]?.y]);
+  }).toBe(JSON.stringify([beforeInbox.x, beforeInbox.y, beforeArtifacts.x, beforeArtifacts.y]));
 });
 
 test("panel card resizing from the top-left keeps the resized origin instead of snapping back", async ({ page }) => {
   await boot(page);
-  await page.locator("button[title='Files — open your Obsidian vault']").click();
+  await addObsidianPanel(page);
   const panelNode = page.locator(".react-flow__node-panel").first();
   await expect(panelNode).toBeVisible({ timeout: 8_000 });
   const panelId = await panelNode.getAttribute("data-id");

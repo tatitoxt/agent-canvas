@@ -38,6 +38,13 @@ pub fn home_dir() -> Option<PathBuf> {
     dirs::home_dir()
 }
 
+/// The operator's known Documents directory. On Windows this may be
+/// redirected to OneDrive or another profile location; it is not always
+/// `home/Documents`.
+pub fn documents_dir() -> Option<PathBuf> {
+    dirs::document_dir()
+}
+
 /// `~` / `~/rest` expansion against an explicit home — the pure logic,
 /// testable for both platforms. `~\rest` also expands on Windows, where
 /// operators type the backslash form as often as the slash one. Anything

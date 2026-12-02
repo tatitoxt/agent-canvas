@@ -1,5 +1,5 @@
 import { memo, useEffect, useRef, useState } from "react";
-import { getAgentSpawnPositions, useBoard } from "../store/board";
+import { AGENT_CARD_GAP, DEFAULT_AGENT_CARD_SIZE, getAgentSpawnPositions, useBoard } from "../store/board";
 import { isTauri } from "../daemon/tauriClient";
 import { Icon } from "./icons";
 import { ToolsMenu, type ToolsMenuActions } from "./ToolsRail";
@@ -133,7 +133,7 @@ export const Topbar = memo(function Topbar({
   const looseFallbacks = getAgentSpawnPositions(
     missingLoose.length,
     viewportRect,
-    explicitLoose.map((a) => ({ ...positions[a.id], w: agentSizes[a.id]?.w ?? 460, h: agentSizes[a.id]?.h ?? 260 })),
+    explicitLoose.map((a) => ({ ...positions[a.id], w: agentSizes[a.id]?.w ?? DEFAULT_AGENT_CARD_SIZE.w, h: agentSizes[a.id]?.h ?? DEFAULT_AGENT_CARD_SIZE.h })),
   );
   const looseFallbackById = new Map(missingLoose.map((a, i) => [a.id, looseFallbacks[i]]));
   const workspaceFallbackById = new Map<string, { x: number; y: number }>();
@@ -141,7 +141,7 @@ export const Topbar = memo(function Topbar({
   for (const a of boardAgents) {
     if (!a.workspace_id || positions[a.id]) continue;
     const offset = workspaceOffsets.get(a.workspace_id) ?? 0;
-    workspaceFallbackById.set(a.id, { x: 24, y: 64 + offset * 284 });
+    workspaceFallbackById.set(a.id, { x: 24, y: 64 + offset * (DEFAULT_AGENT_CARD_SIZE.h + AGENT_CARD_GAP) });
     workspaceOffsets.set(a.workspace_id, offset + 1);
   }
   boardAgents.forEach((a) => {
@@ -202,7 +202,7 @@ export const Topbar = memo(function Topbar({
           id: w.id,
           ...(positions[w.id] ?? { x: 60, y: 60 }),
           w: size.w,
-          h: Math.max(size.h, 100 + fallbackCount * 284),
+          h: Math.max(size.h, 100 + fallbackCount * (DEFAULT_AGENT_CARD_SIZE.h + AGENT_CARD_GAP)),
           text: `workspace ${w.name}`,
         };
       }),
@@ -249,6 +249,7 @@ export const Topbar = memo(function Topbar({
   const row = (icon: string, label: string, hint: string, onClick?: () => void, dim?: boolean) => (
     <button
       key={label}
+      disabled={dim && !onClick}
       style={{ ...menuRow, opacity: dim ? 0.45 : 1, cursor: onClick ? "pointer" : "default" }}
       title={hint}
       onClick={() => { onClick?.(); setMenu(null); }}
@@ -317,7 +318,16 @@ export const Topbar = memo(function Topbar({
           {drop("machine", (
             <>
               <div className="cv-section-label" style={sectionLabel}>Machine</div>
-              {row("monitor", "This Mac", "agents run locally", () => {})}
+              <div
+                role="status"
+                aria-label="This Mac selected; agents run locally"
+                title="Agents run on this Mac"
+                style={{ ...menuRow, color: "var(--cv-ink-dim)", cursor: "default" }}
+              >
+                <Icon name="monitor" size={14} color="var(--cv-accent)" />
+                <span style={{ flex: 1 }}>This Mac</span>
+                <span aria-hidden="true" style={{ color: "var(--cv-done)", fontSize: "var(--cv-text-xs)" }}>✓</span>
+              </div>
               {row("ws", "Cloud box", "remote runner — soon", undefined, true)}
               {row("bot", "Phone", "pair a device — soon", undefined, true)}
             </>

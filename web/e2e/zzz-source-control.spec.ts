@@ -9,7 +9,7 @@ test("Source Control lists a workspace shell worktree and opens its terminal", a
   const { port, token, vault, repo, home } = stack();
   const bareOrigin = resolve(home, "source-control-origin.git");
   execSync("git init --bare -q source-control-origin.git", { cwd: home });
-  execFileSync("git", ["remote", "add", "origin", bareOrigin], { cwd: repo });
+  execFileSync("git", ["remote", "set-url", "origin", bareOrigin], { cwd: repo });
   const workspaceName = `Source Control E2E ${Date.now()}`;
   await page.addInitScript((v) => localStorage.setItem("cv-vault-dir", v), vault);
   await page.goto(`http://127.0.0.1:${port}/?token=${token}`);

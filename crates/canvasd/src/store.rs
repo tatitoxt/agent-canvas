@@ -82,9 +82,99 @@ pub type ArtifactRow = (
 );
 /// Row of the notes table: (id, board_id, col, text, pos, due).
 pub type NoteRow = (String, String, String, String, i64, Option<String>);
+/// Row of the typed project-memory card table.
+pub type MemoryCardRow = (String, String, String, String, String, String);
 
 pub struct Store {
     conn: Mutex<Connection>,
+    canvas_id: String,
+}
+
+#[cfg(test)]
+mod session_tests {
+    use super::Store;
+    use crate::cli_session::prepare_session;
+    use std::path::PathBuf;
+
+    #[test]
+    fn provider_session_descriptor_survives_store_reopen() {
+        let root =
+            std::env::temp_dir().join(format!("canvas-session-store-{}", uuid::Uuid::new_v4()));
+        let descriptor = prepare_session("claude").unwrap().descriptor;
+        {
+            let store = Store::open(&root).unwrap();
+            store
+                .agent_spawned(
+                    "agent-1",
+                    "Claude",
+                    "claude",
+                    ".canvas-worktrees/agent-1",
+                    None,
+                    "supervised",
+                    None,
+                    None,
+                    ".",
+                )
+                .unwrap();
+            store.set_agent_session("agent-1", &descriptor).unwrap();
+            assert_eq!(
+                store.agent_session("agent-1").unwrap(),
+                Some(descriptor.clone())
+            );
+        }
+        let reopened = Store::open(&root).unwrap();
+        assert_eq!(reopened.agent_session("agent-1").unwrap(), Some(descriptor));
+        let _ = std::fs::remove_dir_all(PathBuf::from(root));
+    }
+
+    #[test]
+    fn typed_memory_cards_persist_and_remain_scoped_separately_from_notes() {
+        let root =
+            std::env::temp_dir().join(format!("canvas-memory-cards-{}", uuid::Uuid::new_v4()));
+        let main_card = (
+            "card-a".to_string(),
+            "Gotchas".to_string(),
+            "Build".to_string(),
+            "Use the wrapper".to_string(),
+            "[\"agent-1\"]".to_string(),
+        );
+        {
+            let store = Store::open(&root).unwrap();
+            store
+                .memory_cards_replace("main", std::slice::from_ref(&main_card))
+                .unwrap();
+            store
+                .memory_cards_replace(
+                    "workspace-1",
+                    &[(
+                        "card-b".into(),
+                        "Commands".into(),
+                        "Test".into(),
+                        "Run cargo test".into(),
+                        "[]".into(),
+                    )],
+                )
+                .unwrap();
+            assert_eq!(store.memory_cards_snapshot("main").unwrap().len(), 1);
+            assert_eq!(store.memory_cards_snapshot("workspace-1").unwrap().len(), 1);
+        }
+        let reopened = Store::open(&root).unwrap();
+        assert_eq!(
+            reopened.memory_cards_snapshot("main").unwrap()[0].0,
+            "card-a"
+        );
+        assert_eq!(
+            reopened.memory_cards_snapshot("workspace-1").unwrap()[0].0,
+            "card-b"
+        );
+        reopened.memory_cards_replace("main", &[]).unwrap();
+        assert!(reopened.memory_cards_snapshot("main").unwrap().is_empty());
+        assert_eq!(
+            reopened.memory_cards_snapshot("workspace-1").unwrap().len(),
+            1
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
 }
 
 impl Store {
@@ -102,6 +192,13 @@ impl Store {
                status TEXT NOT NULL DEFAULT 'idle',
                created_at TEXT NOT NULL DEFAULT (datetime('now')),
                exited_at TEXT
+             );
+             CREATE TABLE IF NOT EXISTS agent_sessions (
+               agent_id TEXT PRIMARY KEY,
+               provider TEXT NOT NULL,
+               adapter_version INTEGER NOT NULL,
+               session_id TEXT,
+               strategy TEXT NOT NULL
              );
              CREATE TABLE IF NOT EXISTS delegations (
                id TEXT PRIMARY KEY,
@@ -123,7 +220,18 @@ impl Store {
                node_id TEXT PRIMARY KEY,
                x REAL NOT NULL,
                y REAL NOT NULL
-             );",
+             );
+             CREATE TABLE IF NOT EXISTS metadata (
+               key TEXT PRIMARY KEY,
+               value TEXT NOT NULL
+             );
+             INSERT OR IGNORE INTO metadata (key, value)
+               VALUES ('canvas_id', lower(hex(randomblob(16))));",
+        )?;
+        let canvas_id = conn.query_row(
+            "SELECT value FROM metadata WHERE key = 'canvas_id'",
+            [],
+            |row| row.get(0),
         )?;
         // Migrations: v0 → v1 adds agents.workspace_id (agents live inside
         // user-created workspaces that coexist on one canvas).
@@ -288,10 +396,28 @@ impl Store {
             }
             conn.execute_batch("PRAGMA user_version = 12;")?;
         }
-        // v12 → v13: respawn needs the agent's launch subdirectory — a
+        // v12 → v13: typed project-memory cards stay independent from the
+        // task-shaped Kanban notes. `scope_id` is `main` or a workspace id.
+        if version < 13 {
+            conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS memory_cards (
+                   id TEXT PRIMARY KEY,
+                   scope_id TEXT NOT NULL,
+                   category TEXT NOT NULL,
+                   title TEXT NOT NULL DEFAULT '',
+                   content TEXT NOT NULL,
+                   targets TEXT NOT NULL DEFAULT '[]',
+                   updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+                 );
+                 CREATE INDEX IF NOT EXISTS memory_cards_scope_idx
+                   ON memory_cards(scope_id, updated_at DESC);
+                 PRAGMA user_version = 13;",
+            )?;
+        }
+        // v13 → v14: respawn needs the agent's launch subdirectory — a
         // `--cwd` spawn doesn't run at the worktree root. Column-checked
         // like v12.
-        if version < 13 {
+        if version < 14 {
             let has_dir = conn
                 .prepare("PRAGMA table_info(agents)")?
                 .query_map([], |r| r.get::<_, String>(1))?
@@ -299,11 +425,18 @@ impl Store {
             if !has_dir {
                 conn.execute_batch("ALTER TABLE agents ADD COLUMN spawn_dir TEXT")?;
             }
-            conn.execute_batch("PRAGMA user_version = 13;")?;
+            conn.execute_batch("PRAGMA user_version = 14;")?;
         }
         Ok(Self {
             conn: Mutex::new(conn),
+            canvas_id,
         })
+    }
+
+    /// Stable opaque identity for this canvas database. Unlike the repo path,
+    /// this can safely cross the local control protocol without exposing paths.
+    pub fn canvas_id(&self) -> &str {
+        &self.canvas_id
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -585,6 +718,61 @@ impl Store {
         Ok(())
     }
 
+    /// Mark an exited, persisted agent ready for an explicit conversation
+    /// resume while retaining its node identity and worktree association.
+    pub fn agent_restarted(&self, id: &str) -> Result<()> {
+        let changed = self.conn.lock().unwrap().execute(
+            "UPDATE agents SET status = 'idle', exited_at = NULL WHERE id = ?1",
+            [id],
+        )?;
+        anyhow::ensure!(changed == 1, "no such agent");
+        Ok(())
+    }
+
+    /// Atomically claim an exited agent for an explicit resume request.
+    pub fn agent_resume_started(&self, id: &str) -> Result<()> {
+        let changed = self.conn.lock().unwrap().execute(
+            "UPDATE agents SET status = 'starting' WHERE id = ?1 AND status = 'exited'",
+            [id],
+        )?;
+        anyhow::ensure!(changed == 1, "agent is no longer available to resume");
+        Ok(())
+    }
+
+    pub fn agent_resume_failed(&self, id: &str) -> Result<()> {
+        self.conn.lock().unwrap().execute(
+            "UPDATE agents SET status = 'exited' WHERE id = ?1 AND status = 'starting'",
+            [id],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_agent_session(
+        &self,
+        id: &str,
+        session: &crate::cli_session::SessionDescriptor,
+    ) -> Result<()> {
+        self.conn.lock().unwrap().execute(
+            "INSERT INTO agent_sessions (agent_id, provider, adapter_version, session_id, strategy) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(agent_id) DO UPDATE SET provider=excluded.provider, adapter_version=excluded.adapter_version, session_id=excluded.session_id, strategy=excluded.strategy",
+            (id, &session.provider, session.adapter_version, session.session_id.as_deref(), &session.strategy),
+        )?;
+        Ok(())
+    }
+
+    pub fn agent_session(&self, id: &str) -> Result<Option<crate::cli_session::SessionDescriptor>> {
+        self.conn.lock().unwrap().query_row(
+            "SELECT provider, adapter_version, session_id, strategy FROM agent_sessions WHERE agent_id = ?1",
+            [id],
+            |row| Ok(crate::cli_session::SessionDescriptor {
+                provider: row.get(0)?,
+                adapter_version: row.get(1)?,
+                session_id: row.get(2)?,
+                strategy: row.get(3)?,
+            }),
+        ).optional().map_err(Into::into)
+    }
+
     #[allow(dead_code)]
     pub fn delegation_created(&self, id: &str, from: &str, to: &str, task: &str) -> Result<()> {
         self.conn.lock().unwrap().execute(
@@ -766,6 +954,46 @@ impl Store {
         Ok(())
     }
 
+    pub fn memory_cards_snapshot(&self, scope_id: &str) -> Result<Vec<MemoryCardRow>> {
+        let conn = self.conn.lock().unwrap();
+        let mut st = conn.prepare(
+            "SELECT id, scope_id, category, title, content, targets
+             FROM memory_cards WHERE scope_id = ?1 ORDER BY updated_at DESC, id",
+        )?;
+        let rows = st
+            .query_map([scope_id], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn memory_cards_replace(
+        &self,
+        scope_id: &str,
+        cards: &[(String, String, String, String, String)],
+    ) -> Result<()> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        tx.execute("DELETE FROM memory_cards WHERE scope_id = ?1", [scope_id])?;
+        for (id, category, title, content, targets) in cards {
+            tx.execute(
+                "INSERT INTO memory_cards (id, scope_id, category, title, content, targets)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                rusqlite::params![id, scope_id, category, title, content, targets],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn note_deleted(&self, id: &str) -> Result<()> {
         self.conn
             .lock()
@@ -860,14 +1088,6 @@ impl Store {
 
     /// A respawned agent is live again — clear its exit stamp so the row
     /// reads like a fresh spawn until the status ticker re-derives it.
-    pub fn agent_revived(&self, id: &str) -> Result<()> {
-        self.conn.lock().unwrap().execute(
-            "UPDATE agents SET status = 'idle', exited_at = NULL WHERE id = ?1",
-            (id,),
-        )?;
-        Ok(())
-    }
-
     /// Agents seen by this board, newest last — replayed to new clients so
     /// the canvas shows pre-existing agents, not just ones spawned live.
     /// Tuple: (id, name, command, worktree, status, workspace_id, permission).

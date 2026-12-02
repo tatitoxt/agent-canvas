@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { CanvasClient, type ServerMsg } from "../daemon/client";
+import { CanvasClient, type ServerMsg, type SessionDescriptor, type SnapshotMemoryCard } from "../daemon/client";
 import { isTauri, TauriCanvasClient } from "../daemon/tauriClient";
 import type { AgentStatus } from "../board/types";
 import { PANEL_META } from "../components/panelMeta";
@@ -13,6 +13,7 @@ export type LiveAgent = {
   id: string;
   name: string;
   command?: string;
+  session?: SessionDescriptor | null;
   permission?: string;
   lastLine?: string;
   files?: number;
@@ -123,13 +124,18 @@ function newOutput(
 
 type CanvasPoint = { x: number; y: number };
 type CanvasRect = { x: number; y: number; w: number; h: number };
+export const DEFAULT_AGENT_CARD_SIZE = { w: 520, h: 360 };
+export const AGENT_CARD_GAP = 28;
 
 /** Place new agents in the visible canvas, preferring open space near its center. */
 export function getAgentSpawnPositions(
   count: number,
   viewport: { left: number; top: number; right: number; bottom: number } | null,
   occupied: CanvasRect[],
-  size = { w: 460, h: 260 },
+  // Agent cards grow to ~506×347px with their default task, preview and
+  // footer rows. Reserve the natural rendered size so consecutive spawns
+  // don't overlap even before the user resizes a card.
+  size = DEFAULT_AGENT_CARD_SIZE,
   origin?: CanvasPoint | null,
 ): CanvasPoint[] {
   const cols = Math.max(1, Math.floor((viewport ? viewport.right - viewport.left - 24 : 1120) / (size.w + 28)));
@@ -408,6 +414,8 @@ export const PERMISSION_LEVELS = [
 
 type BoardState = {
   connected: boolean;
+  /** Whether the connected daemon can freeze/resume PTY child processes. */
+  processSuspendSupported: boolean;
   agents: Record<string, LiveAgent>;
   /** Latest terminal activity line per agent. Kept outside `agents` so a busy
    * terminal does not rewrite every agent object — and with it every canvas node. */
@@ -419,6 +427,8 @@ type BoardState = {
   workspaces: Record<string, LiveWorkspace>;
   /** The board repo's origin (https) — powers the GitHub shortcuts. */
   repoUrl: string | null;
+  /** Opaque identity of the SQLite canvas backing this snapshot. */
+  canvasId: string | null;
   cliIdentities: Record<string, { account?: string | null; model?: string | null; source?: string | null }>;
   /** Registered named CLI accounts (id → account). */
   accounts: Record<string, { account_id: string; cli: string; label: string }>;
@@ -437,6 +447,8 @@ type BoardState = {
   setAcctCap: (key: string, kb: number | null) => void;
   /** node_id ("main" or a workspace id) → memory.md text. */
   memories: Record<string, string>;
+  /** Typed project-memory cards by repo/workspace scope or the shared `all` scope. */
+  memoryCards: Record<string, SnapshotMemoryCard[]>;
   /** Last "lose nothing" digest markdown, when requested. */
   digest: string | null;
   /** Transient toast — latest info/error line shown bottom-right. */
@@ -448,11 +460,13 @@ type BoardState = {
   /** Obsidian-style vault browser state. */
   vaultDir: string;
   vaultEntries: string[];
-  repoEntries: string[];
-  repoFile: { path: string; text: string } | null;
+  /** Repository listings keyed by their requested directory so separate
+   * Files and Code editor windows can browse different workspaces safely. */
+  repoEntriesByDir: Record<string, string[]>;
   repoFiles: Record<string, { dir: string; path: string; text: string }>;
-  repoRequestDir: string;
-  repoRequestPath: string;
+  repoFileVersions: Record<string, number>;
+  /** Path the user explicitly opened; background reads only update mdContents. */
+  vaultFileTarget: string | null;
   vaultFile: { path: string; text: string } | null;
   /** Latest vault full-text search hits. */
   vaultHits: { path: string; line: number; text: string }[];
@@ -511,6 +525,13 @@ type BoardState = {
   ptyBuffers: Record<string, Uint8Array>;
   /** Last known PTY size per agent (daemon default 80×24). */
   ptySize: Record<string, { cols: number; rows: number }>;
+  /** Resizes queued while the socket was down. The client queues them
+   * per-socket, but reconnect REPLACES the client — mirroring them here is
+   * what lets the next client's first snapshot flush them to the PTYs that
+   * are still alive. Input keystrokes are never mirrored: re-typing offline
+   * keystrokes into a shell that kept running would be worse than dropping
+   * them. */
+  offlinePtyResizes: Record<string, { cols: number; rows: number }>;
   /** Latest resize not accepted by the transport yet; only these are replayed after reconnect. */
   pendingPtyResize: Record<string, { cols: number; rows: number; requestId: string }>;
   connect: (token: string) => void;
@@ -529,10 +550,14 @@ type BoardState = {
   diffTexts: Record<string, string>;
   requestDiff: (agentId: string) => void;
   spawn: (name: string, command: string, workspaceId?: string, permission?: string, accountId?: string, initialInput?: string) => void;
+  resumeAgent: (agentId: string) => void;
+  freshAgentSession: (agentId: string) => void;
   createAccount: (cli: string, label: string, env?: string) => void;
   deleteAccount: (accountId: string) => void;
   memoryRead: (nodeId: string) => void;
-  memoryWrite: (nodeId: string, text: string) => void;
+  memoryWrite: (nodeId: string, text: string) => Promise<boolean>;
+  memoryCardsRead: (scopeId: string) => void;
+  memoryCardsWrite: (scopeId: string, cards: SnapshotMemoryCard[]) => Promise<boolean>;
   digestNow: () => void;
   closeDigest: () => void;
   noteUpsert: (noteId: string | null, col: string, text: string, pos?: number, due?: string) => void;
@@ -545,7 +570,12 @@ type BoardState = {
   repoTree: (dir: string) => void;
   /** Directory the repo explorer opens to — set by per-agent file buttons. */
   explorerDir: string | null;
+  /** Monotonic identity for each Files shortcut so repeated clicks can retarget
+   * the editor even when they point to the same worktree. */
+  explorerRequestSequence: number;
+  explorerRequest: { id: number; dir: string | null } | null;
   openExplorer: (dir?: string) => void;
+  acknowledgeExplorerRequest: (id: number) => void;
   repoRead: (dir: string, path: string) => void;
   repoWrite: (dir: string, path: string, text: string, baseText: string) => void;
   vaultRead: (path: string) => void;
@@ -553,10 +583,11 @@ type BoardState = {
   vaultAsset: (path: string) => void;
   vaultSearch: (query: string) => void;
   vaultAppend: (path: string, text: string) => void;
-  vaultWrite: (path: string, text: string) => void;
-  vaultWriteAsset: (path: string, data: string, dir?: string) => void;
-  vaultDelete: (path: string) => void;
-  vaultRename: (path: string, newPath: string) => void;
+  vaultWrite: (path: string, text: string, baseText?: string) => Promise<boolean>;
+  vaultOpen: (path: string) => void;
+  vaultWriteAsset: (path: string, data: string, dir?: string) => Promise<{ path: string; confirmed: boolean }>;
+  vaultDelete: (path: string) => Promise<boolean>;
+  vaultRename: (path: string, newPath: string) => Promise<boolean>;
   vaultGraphReq: () => void;
   vaultGraph: { nodes: string[]; edges: [string, string][] } | null;
   vaultDiscover: () => void;
@@ -667,7 +698,7 @@ type BoardState = {
   edgeDetail: string | null;
   setEdgeDetail: (id: string | null) => void;
   /** Open counts the GitHub panels last fetched — shown as live facts in the Library rail. */
-  ghCounts: { prs?: number; issues?: number };
+  ghCounts: { prs?: number; issues?: number; actions?: number };
   requestNav: (key: string) => void;
   /** Deska's "Show Panel Summaries" — hides each card's last line +
    * inline mini-terminal preview for a quieter board. */
@@ -829,6 +860,7 @@ const TOKEN = (import.meta.env.VITE_CANVAS_TOKEN as string | undefined) ??
 
 export const useBoard = create<BoardState>((set, get) => ({
   connected: false,
+  processSuspendSupported: !/^win/i.test(navigator.platform),
   agents: {},
   activityLines: {},
   boards: { main: "Main" },
@@ -836,18 +868,21 @@ export const useBoard = create<BoardState>((set, get) => ({
   edges: {},
   workspaces: {},
   repoUrl: null,
+  canvasId: null,
   cliIdentities: {},
   accounts: {},
   memories: {},
+  memoryCards: {},
   digest: null,
   notice: null,
   notices: [],
   terminalErrors: {},
   vaultDir: "",
   vaultEntries: [],
-  repoEntries: [],
-  repoFile: null,
+  repoEntriesByDir: {},
   repoFiles: {},
+  repoFileVersions: {},
+  vaultFileTarget: null,
   vaultFile: null,
   vaultHits: [],
   vaultKnown: [],
@@ -923,6 +958,7 @@ export const useBoard = create<BoardState>((set, get) => ({
   ptyListeners: {},
   ptyBuffers: {},
   ptySize: {},
+  offlinePtyResizes: {},
   pendingPtyResize: {},
   sessionUse: {},
   acctLedger: loadLedger(),
@@ -962,6 +998,7 @@ export const useBoard = create<BoardState>((set, get) => ({
                   seenAt: Date.now(),
                   account_label: pendingAccts.get(msg.name) ?? null,
                   worktree: msg.worktree ?? undefined,
+                  session: msg.session ?? null,
                 },
               },
             });
@@ -998,7 +1035,7 @@ export const useBoard = create<BoardState>((set, get) => ({
               const occupied = [
                 ...Object.values(st.agents)
                   .filter((a) => a.id !== msg.agent_id && (a.board_id ?? "main") === spawnBoard && !a.workspace_id && st.positions[a.id])
-                  .map((a) => ({ ...st.positions[a.id], w: st.agentSizes[a.id]?.w ?? 460, h: st.agentSizes[a.id]?.h ?? 260 })),
+                  .map((a) => ({ ...st.positions[a.id], w: st.agentSizes[a.id]?.w ?? DEFAULT_AGENT_CARD_SIZE.w, h: st.agentSizes[a.id]?.h ?? DEFAULT_AGENT_CARD_SIZE.h })),
                 ...Object.values(st.panelNodes[spawnBoard] ?? {}).map((n) => ({ x: n.x, y: n.y, w: n.w ?? 320, h: n.h ?? 420 })),
                 ...Object.values(st.termNodes[spawnBoard] ?? {}).map((n) => ({ x: n.x, y: n.y, w: n.w ?? 560, h: n.h ?? 320 })),
               ];
@@ -1184,6 +1221,16 @@ export const useBoard = create<BoardState>((set, get) => ({
               },
             });
             break;
+          case "automation_ran": {
+            const automation = get().automations[msg.automation_id];
+            if (automation) {
+              set({ automations: {
+                ...get().automations,
+                [msg.automation_id]: { ...automation, last_run_at: msg.last_run_at, next_run_at: msg.next_run_at },
+              } });
+            }
+            break;
+          }
           case "automation_deleted": {
             const next = { ...get().automations };
             delete next[msg.automation_id];
@@ -1304,6 +1351,7 @@ export const useBoard = create<BoardState>((set, get) => ({
                   board_id: a.board_id ?? "main",
                   account_label: a.account_label ?? null,
                   worktree: a.worktree || undefined,
+                  session: a.session ?? null,
                   output_bytes: a.output_bytes,
                   restored: true,
                   resumable: a.resumable ?? false,
@@ -1398,6 +1446,10 @@ export const useBoard = create<BoardState>((set, get) => ({
               workspaces,
               approvals: msg.approvals ?? {},
               repoUrl: msg.repo_url ?? null,
+              canvasId: msg.canvas_id ?? null,
+              processSuspendSupported: msg.features
+                ? msg.features.includes("process_suspend")
+                : !/^win/i.test(navigator.platform),
               cliIdentities: msg.cli_identities ?? {},
               automations,
               loops,
@@ -1407,6 +1459,20 @@ export const useBoard = create<BoardState>((set, get) => ({
               artifacts,
               ...(tnTouched ? { termNodes } : {}),
             });
+            // Flush resizes queued while the socket was down — but only into
+            // PTYs the daemon still has alive; entries for dead or exited
+            // agents die with the queue. The socket is open by definition
+            // (this snapshot arrived over it), so resize() sends immediately.
+            const queuedResizes = get().offlinePtyResizes;
+            if (Object.keys(queuedResizes).length > 0) {
+              const liveAgents = new Set(
+                msg.agents.filter((a) => a.status !== "exited").map((a) => a.agent_id),
+              );
+              for (const [agentId, size] of Object.entries(queuedResizes)) {
+                if (liveAgents.has(agentId)) client?.resize(agentId, size.cols, size.rows);
+              }
+              set({ offlinePtyResizes: {} });
+            }
             // Deep link: ?board=<id> opens straight into that board once
             // the snapshot has landed (name or id both accepted).
             const want = new URLSearchParams(location.search).get("board");
@@ -1426,16 +1492,20 @@ export const useBoard = create<BoardState>((set, get) => ({
             set({ vaultEntries: msg.entries });
             break;
           case "repo_listing":
-            // Ignore late replies from a previous repo after the user has
-            // switched the Explorer. Otherwise stale files can appear under
-            // the newly selected workspace.
-            if (msg.dir === get().repoRequestDir) set({ repoEntries: msg.entries });
+            // Both panels may browse at once. Keep each response under its
+            // own directory instead of letting the last request win globally.
+            set((s) => ({
+              repoEntriesByDir: { ...s.repoEntriesByDir, [msg.dir]: msg.entries },
+            }));
             break;
           case "repo_file":
-            set((s) => ({ repoFiles: { ...s.repoFiles, [`${msg.dir}\u0000${msg.path}`]: { dir: msg.dir, path: msg.path, text: msg.text } } }));
-            if (msg.dir === get().repoRequestDir && msg.path === get().repoRequestPath) {
-              set({ repoFile: { path: msg.path, text: msg.text } });
-            }
+            set((s) => {
+              const key = `${msg.dir}\u0000${msg.path}`;
+              return {
+                repoFiles: { ...s.repoFiles, [key]: { dir: msg.dir, path: msg.path, text: msg.text } },
+                repoFileVersions: { ...s.repoFileVersions, [key]: (s.repoFileVersions[key] ?? 0) + 1 },
+              };
+            });
             break;
           case "vault_hits":
             set({ vaultHits: msg.hits });
@@ -1446,12 +1516,15 @@ export const useBoard = create<BoardState>((set, get) => ({
           case "vault_discovered":
             set({ vaultKnown: msg.vaults });
             break;
-          case "vault_file":
-            set({
-              vaultFile: { path: msg.path, text: msg.text },
-              mdContents: { ...get().mdContents, [msg.path]: msg.text },
+          case "vault_file": {
+            set((current) => {
+              const mdContents = { ...current.mdContents, [msg.path]: msg.text };
+              return current.vaultFileTarget === msg.path
+                ? { vaultFile: { path: msg.path, text: msg.text }, mdContents }
+                : { mdContents };
             });
             break;
+          }
           case "vault_peeked":
             set({ mdContents: { ...get().mdContents, [msg.path]: msg.text } });
             break;
@@ -1495,6 +1568,10 @@ export const useBoard = create<BoardState>((set, get) => ({
             set((st) => ({ memories: { ...st.memories, [msg.node_id]: msg.text } }));
             break;
           }
+          case "memory_cards": {
+            set((st) => ({ memoryCards: { ...st.memoryCards, [msg.scope_id]: msg.cards } }));
+            break;
+          }
           case "account_created": {
             set((s) => ({
               accounts: { ...s.accounts, [msg.account_id]: { account_id: msg.account_id, cli: msg.cli, label: msg.label, env: msg.env ?? null } },
@@ -1514,7 +1591,7 @@ export const useBoard = create<BoardState>((set, get) => ({
             if (msg.agent_id) {
               set((st) => ({ terminalErrors: { ...st.terminalErrors, [msg.agent_id!]: msg.message } }));
             }
-            get().notify(`error${agentName ? ` — ${agentName}` : ""} — ${msg.message}`);
+            get().notify(msg.message.startsWith("vault write-asset failed:") ? msg.message : `error${agentName ? ` — ${agentName}` : ""} — ${msg.message}`);
             console.error("[canvasd]", msg.message);
             break;
           }
@@ -1664,6 +1741,15 @@ export const useBoard = create<BoardState>((set, get) => ({
     client.spawnAgent(name, command, ".", workspaceId, permission, get().activeBoard, accountId, initialInput);
   },
 
+  resumeAgent: (agentId) => {
+    if (!client) { get().notify("daemon offline — can't resume this conversation"); return; }
+    client.resumeAgent(agentId);
+  },
+  freshAgentSession: (agentId) => {
+    if (!client) { get().notify("daemon offline — can't start a fresh conversation"); return; }
+    client.freshAgentSession(agentId);
+  },
+
   createAccount: (cli, label, env) => client?.createAccount(cli, label, env),
   deleteAccount: (accountId) => client?.deleteAccount(accountId),
 
@@ -1765,26 +1851,36 @@ export const useBoard = create<BoardState>((set, get) => ({
     return { terminalErrors };
   }),
   vaultList: (dir) => {
+    // Switching vaults drops the open note; re-listing the same vault (the
+    // reconnect remount) must keep it — a draft in flight belongs to the
+    // editor, not the listing.
+    if (dir !== get().vaultDir) set({ vaultFileTarget: null, vaultFile: null });
     set({ vaultDir: dir });
     try { localStorage.setItem("cv-vault-dir", dir); } catch { /* noop */ }
     client?.vaultList(dir);
   },
   explorerDir: null,
-  repoRequestDir: "",
-  repoRequestPath: "",
+  explorerRequestSequence: 0,
+  explorerRequest: null,
   openExplorer: (dir) => {
-    if (dir) set({ explorerDir: dir });
+    const requestId = get().explorerRequestSequence + 1;
+    set({
+      explorerRequestSequence: requestId,
+      ...(dir ? { explorerDir: dir } : {}),
+      explorerRequest: { id: requestId, dir: dir ?? null },
+    });
     const board = get().activeBoard;
     const exists = get().panelNodes[board]?.["panel-explorer"];
     if (exists) get().requestFocus("panel-explorer");
     else get().openPanelNode("explorer");
   },
+  acknowledgeExplorerRequest: (id) => set((state) =>
+    state.explorerRequest?.id === id ? { explorerRequest: null } : {},
+  ),
   repoTree: (dir) => {
-    set({ repoRequestDir: dir, repoRequestPath: "", repoEntries: [], repoFile: null });
     client?.repoTree(dir);
   },
   repoRead: (dir, path) => {
-    set({ repoRequestDir: dir, repoRequestPath: path, repoFile: null });
     client?.repoRead(dir, path);
   },
   repoWrite: (dir, path, text, baseText) => {
@@ -1792,17 +1888,52 @@ export const useBoard = create<BoardState>((set, get) => ({
     client?.repoWrite(dir, path, text, baseText);
   },
   vaultRead: (path) => client?.vaultRead(get().vaultDir, path),
+  vaultOpen: (path) => {
+    const cached = get().mdContents[path];
+    set({ vaultFileTarget: path, vaultFile: cached === undefined ? null : { path, text: cached } });
+    client?.vaultRead(get().vaultDir, path);
+  },
   vaultPeek: (path) => client?.vaultPeek(get().vaultDir, path),
   vaultAsset: (path) => client?.vaultAsset(get().vaultDir, path),
   vaultAppend: (path, text) => client?.vaultAppend(get().vaultDir, path, text),
-  vaultWrite: (path, text) => client?.vaultWrite(get().vaultDir, path, text),
-  vaultWriteAsset: (path, data, dir) => {
-    const d = dir ?? get().vaultDir;
-    if (!d) return; // no vault open — never let the daemon write into its cwd
-    client?.vaultWriteAsset(d, path, data);
+  vaultWrite: async (path, text, baseText) => {
+    if (!client) {
+      get().notify("error — Canvas is offline; vault note was not saved.");
+      return false;
+    }
+    try {
+      await client.vaultWrite(get().vaultDir, path, text, baseText);
+      return true;
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      get().notify(`error — vault note was not saved: ${detail}`);
+      return false;
+    }
   },
-  vaultDelete: (path) => client?.vaultDelete(get().vaultDir, path),
-  vaultRename: (path, newPath) => client?.vaultRename(get().vaultDir, path, newPath),
+  vaultWriteAsset: async (path, data, dir) => {
+    const d = dir ?? get().vaultDir;
+    if (!d) throw new Error("Open a vault before adding attachments.");
+    if (!client) throw new Error("Canvas daemon is not connected; attachment was not sent.");
+    return client.vaultWriteAsset(d, path, data);
+  },
+  vaultDelete: async (path) => {
+    if (!client) { get().notify("error — Canvas is offline; vault delete was not sent."); return false; }
+    try { await client.vaultDelete(get().vaultDir, path); return true; }
+    catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      get().notify(`error — vault delete was not confirmed: ${detail}`);
+      return false;
+    }
+  },
+  vaultRename: async (path, newPath) => {
+    if (!client) { get().notify("error — Canvas is offline; vault rename was not sent."); return false; }
+    try { await client.vaultRename(get().vaultDir, path, newPath); return true; }
+    catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      get().notify(`error — vault rename was not confirmed: ${detail}`);
+      return false;
+    }
+  },
   vaultGraphReq: () => client?.vaultGraph(get().vaultDir),
   vaultGraph: null,
   vaultSearch: (query) => client?.vaultSearch(get().vaultDir, query),
@@ -1821,7 +1952,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       get().notify(error instanceof Error ? error.message : String(error));
     }
   },
-  closeVaultFile: () => set({ vaultFile: null }),
+  closeVaultFile: () => set({ vaultFileTarget: null, vaultFile: null }),
   studioDocNow: () => client?.studioDoc(),
   closeStudioDoc: () => set({ studioDoc: null }),
   webNodeAdd: (url) => {
@@ -2201,9 +2332,35 @@ export const useBoard = create<BoardState>((set, get) => ({
   artifactCreate: (kind, title, path, text) =>
     client?.artifactCreate(get().activeBoard ?? undefined, kind, title, path, text),
   artifactDelete: (artifactId) => client?.artifactDelete(artifactId),
-  memoryWrite: (nodeId, text) => {
-    client?.memoryWrite(nodeId, text);
-    set((st) => ({ memories: { ...st.memories, [nodeId]: text } }));
+  memoryWrite: async (nodeId, text) => {
+    if (!client) {
+      get().notify("error — Canvas is offline; project memory was not saved.");
+      return false;
+    }
+    try {
+      await client.memoryWrite(nodeId, text);
+      set((st) => ({ memories: { ...st.memories, [nodeId]: text } }));
+      return true;
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      get().notify(`error — project memory was not saved: ${detail}`);
+      return false;
+    }
+  },
+  memoryCardsRead: (scopeId) => client?.memoryCardsRead(scopeId),
+  memoryCardsWrite: async (scopeId, cards) => {
+    if (!client) {
+      get().notify("error — Canvas is offline; memory cards were not saved.");
+      return false;
+    }
+    try {
+      await client.memoryCardsWrite(scopeId, cards);
+      return true;
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      get().notify(`error — memory cards were not saved: ${detail}`);
+      return false;
+    }
   },
 
   createWorkspace: (name, repo) => client?.createWorkspace(name, repo, get().activeBoard),
@@ -2825,7 +2982,7 @@ export const useBoard = create<BoardState>((set, get) => ({
     const fallbackLoose = getAgentSpawnPositions(
       missingLoose.length,
       viewportRect,
-      explicitLoose.map((a) => ({ ...positions[a.id], w: agentSizes[a.id]?.w ?? 460, h: agentSizes[a.id]?.h ?? 260 })),
+      explicitLoose.map((a) => ({ ...positions[a.id], w: agentSizes[a.id]?.w ?? DEFAULT_AGENT_CARD_SIZE.w, h: agentSizes[a.id]?.h ?? DEFAULT_AGENT_CARD_SIZE.h })),
     );
     const fallbackById = new Map(missingLoose.map((a, index) => [a.id, fallbackLoose[index]]));
     // Workspace children use positions RELATIVE to their parent. Replicate
@@ -2838,7 +2995,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       } else if (a.workspace_id) {
         const offset = workspaceOffsets.get(a.workspace_id) ?? 0;
         workspaceOffsets.set(a.workspace_id, offset + 1);
-        fallbackPos.set(a.id, { x: 24, y: 64 + offset * 284 });
+        fallbackPos.set(a.id, { x: 24, y: 64 + offset * (DEFAULT_AGENT_CARD_SIZE.h + AGENT_CARD_GAP) });
       } else {
         fallbackPos.set(a.id, fallbackById.get(a.id) ?? { x: 24, y: 64 });
       }
@@ -3354,12 +3511,15 @@ export const useBoard = create<BoardState>((set, get) => ({
         return;
       }
       void import("../lib/share").then(async ({ shareArtifactPdf }) => {
-        const url = await shareArtifactPdf(hit.title.replace(/^PDF — /, ""), hit.text ?? "");
-        if (url) {
+        try {
+          const url = await shareArtifactPdf(hit.title.replace(/^PDF — /, ""), hit.text ?? "");
           void navigator.clipboard.writeText(url).catch(() => {});
           reply(`published "${hit.title}" → ${url} (copied — live while the app runs)`);
-        } else {
-          reply("publish failed — neither the daemon nor the native share server answered");
+        } catch (error) {
+          const detail = error instanceof Error ? error.message : String(error);
+          reply(detail.includes("share storage limit")
+            ? "publish capacity reached (128 links / 64 MiB); restarting releases capacity but invalidates existing links"
+            : `publish failed: ${detail}`);
         }
       });
       return;
@@ -3569,14 +3729,29 @@ export const useBoard = create<BoardState>((set, get) => ({
 
   sendInput: (agentId, bytes) => client?.ptyInput(agentId, bytes),
   resizePty: (agentId, cols, rows) => {
+    const state = get();
     const size = { cols, rows };
-    const current = client;
-    set({ ptySize: { ...get().ptySize, [agentId]: size } });
+    const ptySize = { ...state.ptySize, [agentId]: size };
     const requestId = crypto.randomUUID();
-    set({ pendingPtyResize: { ...get().pendingPtyResize, [agentId]: { ...size, requestId } } });
-    if (!current) {
+    const pendingPtyResize = { ...state.pendingPtyResize, [agentId]: { ...size, requestId } };
+    const current = client;
+    if (!current || !state.connected) {
+      // Keep only the latest geometry while disconnected; don't send into a
+      // closing socket/client queue because the board-level copy owns replay.
+      set({
+        ptySize,
+        pendingPtyResize,
+        offlinePtyResizes: { ...state.offlinePtyResizes, [agentId]: size },
+      });
       return;
     }
+    // A new socket becomes writable before its snapshot arrives. If the
+    // drawer is resized in that window, the live resize supersedes any
+    // older offline value or the snapshot handler would replay stale size
+    // after this newer command.
+    const offlinePtyResizes = { ...state.offlinePtyResizes };
+    delete offlinePtyResizes[agentId];
+    set({ ptySize, pendingPtyResize, offlinePtyResizes });
     const accepted = current.resize(agentId, cols, rows, requestId);
     if (accepted instanceof Promise) {
       void accepted.then((ok) => {

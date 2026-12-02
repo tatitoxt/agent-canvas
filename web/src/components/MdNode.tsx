@@ -33,9 +33,13 @@ export const MdNode = memo(function MdNode({ id, data, selected }: NodeProps<Nod
   const vaultWrite = useBoard((s) => s.vaultWrite);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(text ?? "");
+  const draftRef = useRef(draft);
   const [conflict, setConflict] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [saveFailed, setSaveFailed] = useState(false);
   const dirty = useRef(false);
   const editBase = useRef(text ?? "");
+  const savingText = useRef<string | null>(null);
   const basename = data.path.split("/").pop() ?? data.path;
   const heading = useBoard((s) => s.mdHeadings[s.activeBoard]?.[id]);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -61,9 +65,43 @@ export const MdNode = memo(function MdNode({ id, data, selected }: NodeProps<Nod
     return () => clearInterval(t);
   }, [heading, text == null, editing]);
 
+  const saveDraft = async () => {
+    if (saving || conflict || !dirty.current) return;
+    const textToSave = draftRef.current;
+    savingText.current = textToSave;
+    setSaving(true);
+    const saved = await vaultWrite(data.path, textToSave, editBase.current);
+    setSaving(false);
+    savingText.current = null;
+    setSaveFailed(!saved);
+    if (saved) {
+      editBase.current = textToSave;
+      setConflict(false);
+      if (draftRef.current === textToSave) {
+        dirty.current = false;
+        setEditing(false);
+      } else {
+        // The snapshot was saved, but newer keystrokes remain in the editor.
+        dirty.current = true;
+      }
+    }
+  };
+
   useEffect(() => {
-    if (!dirty.current) setDraft(text ?? "");
-    else if (text !== undefined && text !== editBase.current) setConflict(true);
+    if (!dirty.current) {
+      draftRef.current = text ?? "";
+      setDraft(text ?? "");
+    }
+    else if (text !== undefined && text !== editBase.current) {
+      if (text === savingText.current) {
+        // Ignore the VaultFile echo for our own in-flight write. The correlated
+        // write result below still decides whether the editor can close.
+        editBase.current = text;
+        setConflict(false);
+      } else {
+        setConflict(true);
+      }
+    }
   }, [text]);
 
   useEffect(() => {
@@ -94,17 +132,17 @@ export const MdNode = memo(function MdNode({ id, data, selected }: NodeProps<Nod
         <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{basename}</span>
         {editing ? (
           <>
-            <span role="status" style={{ fontSize: "var(--cv-text-xxs)", color: conflict ? "var(--cv-blocked)" : dirty.current ? "var(--cv-waiting)" : "var(--cv-ink-faint)" }}>
-              {conflict ? "CHANGED IN OBSIDIAN" : dirty.current ? "UNSAVED" : "EDITING"}
+            <span role="status" style={{ fontSize: "var(--cv-text-xxs)", color: conflict || saveFailed ? "var(--cv-blocked)" : dirty.current ? "var(--cv-waiting)" : "var(--cv-ink-faint)" }}>
+              {conflict ? "CHANGED IN OBSIDIAN" : saveFailed ? "SAVE FAILED" : saving ? "SAVING" : dirty.current ? "UNSAVED" : "EDITING"}
             </span>
-            {conflict && <button className="nodrag" onClick={() => { setDraft(text ?? ""); editBase.current = text ?? ""; dirty.current = false; setConflict(false); }} style={toolButton}>Reload</button>}
-            <button className="nodrag" disabled={!dirty.current || conflict} onClick={() => { vaultWrite(data.path, draft); dirty.current = false; setConflict(false); setEditing(false); }} style={toolButton}>Save</button>
-            <button className="nodrag" onClick={() => { setDraft(text ?? ""); editBase.current = text ?? ""; dirty.current = false; setConflict(false); setEditing(false); }} style={toolButton}>Cancel</button>
+            {conflict && <button className="nodrag" onClick={() => { draftRef.current = text ?? ""; setDraft(text ?? ""); editBase.current = text ?? ""; dirty.current = false; setConflict(false); setSaveFailed(false); }} style={toolButton}>Reload</button>}
+            <button className="nodrag" disabled={!dirty.current || conflict || saving} onClick={() => void saveDraft()} style={toolButton}>{saving ? "Saving…" : "Save"}</button>
+            <button className="nodrag" onClick={() => { draftRef.current = text ?? ""; setDraft(text ?? ""); editBase.current = text ?? ""; dirty.current = false; setConflict(false); setEditing(false); }} style={toolButton}>Cancel</button>
           </>
         ) : (
           <>
             <span style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-waiting)" }}>LIVE VAULT</span>
-            <button className="nodrag" aria-label={`Edit ${basename}`} title="Edit this vault note" onClick={() => { setDraft(text ?? ""); editBase.current = text ?? ""; dirty.current = false; setConflict(false); setEditing(true); }} style={toolButton}>Edit</button>
+            <button className="nodrag" aria-label={`Edit ${basename}`} title="Edit this vault note" onClick={() => { draftRef.current = text ?? ""; setDraft(text ?? ""); editBase.current = text ?? ""; dirty.current = false; setConflict(false); setSaveFailed(false); setEditing(true); }} style={toolButton}>Edit</button>
           </>
         )}
         <button className="nodrag cv-card-btn cv-card-close" aria-label={`Remove ${basename} from board`} title="Remove from board" onClick={() => mdNodeRemove(id)}
@@ -116,8 +154,8 @@ export const MdNode = memo(function MdNode({ id, data, selected }: NodeProps<Nod
           className="nodrag nowheel"
           value={draft}
           spellCheck={false}
-          onChange={(event) => { setDraft(event.target.value); dirty.current = true; }}
-          onKeyDown={(event) => { if ((event.metaKey || event.ctrlKey) && event.key === "s") { event.preventDefault(); if (!conflict) { vaultWrite(data.path, draft); dirty.current = false; setEditing(false); } } if (event.key === "Escape") { setDraft(text); editBase.current = text ?? ""; dirty.current = false; setEditing(false); setConflict(false); } }}
+          onChange={(event) => { draftRef.current = event.target.value; setDraft(event.target.value); dirty.current = true; setSaveFailed(false); }}
+          onKeyDown={(event) => { if ((event.metaKey || event.ctrlKey) && event.key === "s") { event.preventDefault(); void saveDraft(); } if (event.key === "Escape") { draftRef.current = text ?? ""; setDraft(text); editBase.current = text ?? ""; dirty.current = false; setEditing(false); setConflict(false); setSaveFailed(false); } }}
           style={{ flex: 1, minHeight: 0, width: "100%", boxSizing: "border-box", resize: "none", border: 0, outline: 0, padding: "14px 16px", background: "var(--cv-bg)", color: "var(--cv-text-main)", font: "13px/1.65 var(--cv-font-mono, ui-monospace, monospace)" }}
         />
       ) : (

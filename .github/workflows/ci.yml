@@ -18,15 +18,15 @@ jobs:
       - run: cargo test --workspace
       - run: cargo clippy --workspace -- -D warnings
 
-  # Compile-gate the daemon on Windows: unix signal usage and PTY shell
-  # setup are cfg-gated, and this job keeps them from regressing before
-  # the tag-only Windows release build.
+  # Compile and exercise Windows PTY process-tree termination; Unix signals
+  # and Windows taskkill behavior are both platform-specific.
   canvasd-windows-check:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo check --workspace
+      - run: cargo test -p canvasd kill_terminates_descendants_on_windows -- --exact --nocapture
 
   web:
     runs-on: ubuntu-latest

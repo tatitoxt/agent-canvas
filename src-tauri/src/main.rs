@@ -124,6 +124,16 @@ fn respawn_agent(state: State<'_, CanvasState>, agent_id: String) -> Result<(), 
 }
 
 #[tauri::command]
+fn resume_agent(state: State<'_, CanvasState>, agent_id: String) -> Result<String, String> {
+    state.orchestrator.resume_existing_agent(&agent_id)
+}
+
+#[tauri::command]
+fn fresh_agent_session(state: State<'_, CanvasState>, agent_id: String) -> Result<String, String> {
+    state.orchestrator.fresh_agent_session(&agent_id)
+}
+
+#[tauri::command]
 fn create_board(
     app: AppHandle,
     state: State<'_, CanvasState>,
@@ -540,12 +550,7 @@ fn write_repo_file(root: &PathBuf, path: &str, text: &str, base_text: &str) -> R
 }
 
 fn expand_home_path(path: &str) -> PathBuf {
-    if path == "~" || path.starts_with("~/") {
-        if let Ok(home) = std::env::var("HOME") {
-            return PathBuf::from(home).join(path.strip_prefix("~/").unwrap_or(""));
-        }
-    }
-    PathBuf::from(path)
+    canvasd::paths::expand_tilde(path)
 }
 
 #[cfg(not(windows))]
@@ -874,8 +879,8 @@ fn repo_write(
 #[cfg(test)]
 mod repo_explorer_tests {
     use super::{
-        expand_home_path, read_repo_file, repo_tree_entries, resolve_registered_repo_dir,
-        uri_component, write_repo_file,
+        existing_default_vault, expand_home_path, read_repo_file, repo_tree_entries,
+        resolve_registered_repo_dir, uri_component, write_repo_file,
     };
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -961,7 +966,7 @@ mod repo_explorer_tests {
 
     #[test]
     fn expands_home_workspace_paths_and_keeps_relative_paths_relative() {
-        let home = std::env::var("HOME").unwrap();
+        let home = canvasd::paths::home_dir().expect("user home directory");
         assert_eq!(
             expand_home_path("~/projects/demo"),
             PathBuf::from(home).join("projects/demo")
@@ -969,6 +974,46 @@ mod repo_explorer_tests {
         assert_eq!(
             expand_home_path("relative/worktree"),
             PathBuf::from("relative/worktree")
+        );
+    }
+
+    #[test]
+    fn default_vault_prefers_known_documents_and_falls_back_to_home() {
+        let root = temp_root();
+        let home = root.join("profile");
+        let redirected_documents = root.join("OneDrive").join("Documents");
+        std::fs::create_dir_all(home.join("Documents").join("Orkelya-Memory")).unwrap();
+        std::fs::create_dir_all(redirected_documents.join("Orkelya-Memory")).unwrap();
+        assert_eq!(
+            existing_default_vault(&home, Some(&redirected_documents)),
+            Some(redirected_documents.join("Orkelya-Memory"))
+        );
+
+        std::fs::remove_dir_all(redirected_documents.join("Orkelya-Memory")).unwrap();
+        assert_eq!(
+            existing_default_vault(&home, Some(&redirected_documents)),
+            Some(home.join("Documents").join("Orkelya-Memory"))
+        );
+        std::fs::remove_dir_all(home.join("Documents")).unwrap();
+        assert_eq!(
+            existing_default_vault(&home, Some(&redirected_documents)),
+            Some(redirected_documents.clone())
+        );
+        std::fs::remove_dir_all(root.join("OneDrive")).unwrap();
+        assert_eq!(
+            existing_default_vault(&home, Some(&redirected_documents)),
+            Some(home)
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn expands_backslash_home_workspace_paths_on_windows() {
+        let home = canvasd::paths::home_dir().expect("user profile directory");
+        assert_eq!(
+            expand_home_path("~\\projects\\demo"),
+            home.join("projects").join("demo")
         );
     }
 
@@ -1073,18 +1118,35 @@ fn vault_links(text: &str) -> Vec<String> {
     out
 }
 
-/// Default vault to auto-mount on first run: ~/Documents/Orkelya-Memory
-/// when it exists, else ~/Documents, else the home dir.
+/// Default vault to auto-mount on first run: Orkelya-Memory under the
+/// known Documents folder, then Documents, then the user's home directory.
 #[tauri::command]
 fn default_vault_dir() -> Option<String> {
-    let home = std::env::var("HOME").ok()?;
-    [
-        format!("{home}/Documents/Orkelya-Memory"),
-        format!("{home}/Documents"),
-        home,
-    ]
-    .into_iter()
-    .find(|cand| PathBuf::from(cand.as_str()).is_dir())
+    let home = canvasd::paths::home_dir()?;
+    let documents = canvasd::paths::documents_dir();
+    existing_default_vault(&home, documents.as_deref())
+        .map(|path| path.to_string_lossy().into_owned())
+}
+
+fn existing_default_vault(home: &Path, known_documents: Option<&Path>) -> Option<PathBuf> {
+    let mut documents = Vec::new();
+    if let Some(path) = known_documents {
+        documents.push(path.to_path_buf());
+    }
+    let home_documents = home.join("Documents");
+    if !documents.contains(&home_documents) {
+        documents.push(home_documents);
+    }
+
+    let vaults: Vec<_> = documents
+        .iter()
+        .map(|path| path.join("Orkelya-Memory"))
+        .collect();
+    let candidates = vaults
+        .into_iter()
+        .chain(documents)
+        .chain(std::iter::once(home.to_path_buf()));
+    candidates.into_iter().find(|path| path.is_dir())
 }
 
 #[tauri::command]
@@ -1524,11 +1586,21 @@ fn vault_write(
     dir: String,
     path: String,
     text: String,
+    base_text: Option<String>,
 ) -> Result<(), String> {
     if !path.ends_with(".md") {
         return Err("vault write refused".into());
     }
     let file = vault_sandbox_resolve(&state.allowed_roots, &dir, &path)?;
+    if let Some(base_text) = base_text {
+        let current = std::fs::read_to_string(&file).map_err(|_| {
+            "vault note changed or was removed since it was loaded; reload before saving"
+                .to_string()
+        })?;
+        if current != base_text {
+            return Err("vault note changed since it was loaded; reload before saving".into());
+        }
+    }
     if let Some(parent) = file.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
@@ -2016,6 +2088,97 @@ fn memory_write(
 }
 
 #[tauri::command]
+fn memory_cards_read(
+    app: AppHandle,
+    state: State<'_, CanvasState>,
+    scope_id: String,
+) -> Result<(), String> {
+    if scope_id != "main"
+        && scope_id != "all"
+        && state
+            .store
+            .workspace_repo(&scope_id)
+            .ok()
+            .flatten()
+            .is_none()
+    {
+        return Err("unknown memory scope".to_string());
+    }
+    let cards = state
+        .store
+        .memory_cards_snapshot(&scope_id)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(|(card_id, scope_id, category, title, content, targets)| {
+            Ok(canvasd::protocol::SnapshotMemoryCard {
+                card_id,
+                scope_id,
+                category,
+                title,
+                content,
+                targets: serde_json::from_str(&targets).map_err(|e| e.to_string())?,
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    emit_control(&app, &ServerMsg::MemoryCards { scope_id, cards });
+    Ok(())
+}
+
+#[tauri::command]
+fn memory_cards_write(
+    app: AppHandle,
+    state: State<'_, CanvasState>,
+    scope_id: String,
+    cards: Vec<canvasd::protocol::SnapshotMemoryCard>,
+) -> Result<(), String> {
+    if scope_id != "main"
+        && scope_id != "all"
+        && state
+            .store
+            .workspace_repo(&scope_id)
+            .ok()
+            .flatten()
+            .is_none()
+    {
+        return Err("unknown memory scope".to_string());
+    }
+    let mut rows = Vec::with_capacity(cards.len());
+    for card in cards {
+        canvasd::protocol::validate_memory_card(&card, &scope_id)?;
+        let targets = serde_json::to_string(&card.targets).map_err(|e| e.to_string())?;
+        rows.push((
+            card.card_id,
+            card.category,
+            card.title,
+            card.content,
+            targets,
+        ));
+    }
+    state
+        .store
+        .memory_cards_replace(&scope_id, &rows)
+        .map_err(|e| e.to_string())?;
+    let cards = state
+        .store
+        .memory_cards_snapshot(&scope_id)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(|(card_id, scope_id, category, title, content, targets)| {
+            Ok(canvasd::protocol::SnapshotMemoryCard {
+                card_id,
+                scope_id,
+                category,
+                title,
+                content,
+                targets: serde_json::from_str(&targets).map_err(|e| e.to_string())?,
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    emit_control(&app, &ServerMsg::MemoryCards { scope_id, cards });
+    Ok(())
+}
+
+#[tauri::command]
 fn delete_workspace(
     app: AppHandle,
     state: State<'_, CanvasState>,
@@ -2245,14 +2408,14 @@ fn delete_loop(
 fn pause_all(state: State<'_, CanvasState>, board_id: Option<String>) -> Result<usize, String> {
     let board = board_id.unwrap_or_else(|| "main".to_string());
     let ids = loop_targets(&state, &board, "*");
-    Ok(state.agents.suspend_many(&ids))
+    state.agents.suspend_many(&ids)
 }
 
 #[tauri::command]
 fn resume_all(state: State<'_, CanvasState>, board_id: Option<String>) -> Result<usize, String> {
     let board = board_id.unwrap_or_else(|| "main".to_string());
     let ids = loop_targets(&state, &board, "*");
-    Ok(state.agents.resume_many(&ids))
+    state.agents.resume_many(&ids)
 }
 
 #[tauri::command]
@@ -2388,6 +2551,18 @@ fn run_automation_row(
         Some((idle_secs.max(0) as u64, on_approval == "deny")),
     )?;
     let _ = state.store.automation_ran(&automation_id);
+    if let Ok(Some((_, _, _, _, _, _, _, _, last_run_at, _, next_run_at))) =
+        state.store.automation_row(&automation_id)
+    {
+        emit_control(
+            app,
+            &ServerMsg::AutomationRan {
+                automation_id: automation_id.clone(),
+                last_run_at,
+                next_run_at,
+            },
+        );
+    }
     let wt = state
         .agents
         .worktree(&id)
@@ -2403,6 +2578,7 @@ fn run_automation_row(
             board_id: run_board,
             fallback_from: None,
             worktree: wt,
+            session: state.orchestrator.store.agent_session(&id).ok().flatten(),
         },
     );
     // Inject the saved prompt — the kernel PTY buffer holds it until the
@@ -2911,17 +3087,23 @@ async fn share_server_get(
     use axum::response::IntoResponse;
     let doc = state.shares.lock().unwrap().get(&id).cloned();
     match doc {
-        Some((title, mime, body)) => (
-            [
-                (axum::http::header::CONTENT_TYPE, mime),
-                (
-                    axum::http::header::CONTENT_DISPOSITION,
-                    canvasd::share::content_disposition(&title),
-                ),
-            ],
-            axum::body::Body::from(body),
-        )
-            .into_response(),
+        Some((title, mime, body)) => {
+            // Same policy as the daemon: active content never executes in
+            // the share server's origin — it degrades to an attachment.
+            let (ctype, disp) = canvasd::share::serve_as(&title, &mime);
+            (
+                [
+                    (axum::http::header::CONTENT_TYPE, ctype),
+                    (axum::http::header::CONTENT_DISPOSITION, disp),
+                    (
+                        axum::http::header::X_CONTENT_TYPE_OPTIONS,
+                        "nosniff".to_string(),
+                    ),
+                ],
+                axum::body::Body::from(body),
+            )
+                .into_response()
+        }
         None => (
             axum::http::StatusCode::NOT_FOUND,
             "share not found — it lives only while the app runs",
@@ -3027,7 +3209,15 @@ fn share_create(
         .share_port
         .ok_or_else(|| "share server unavailable — restart the app".to_string())?;
     let id = canvasd::share::new_share_id();
-    state.shares.lock().unwrap().insert(
+    let mut shares = state.shares.lock().unwrap();
+    let stored_bytes = shares
+        .values()
+        .map(|(_, _, bytes)| bytes.len())
+        .fold(0usize, usize::saturating_add);
+    if !canvasd::share::can_store_share(shares.len(), stored_bytes, body.len()) {
+        return Err("share storage limit reached".to_string());
+    }
+    shares.insert(
         id.clone(),
         (
             canvasd::share::normalize_title(&title),
@@ -3834,6 +4024,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             spawn_agent,
             respawn_agent,
+            resume_agent,
+            fresh_agent_session,
             create_board,
             create_account,
             delete_account,
@@ -3843,6 +4035,8 @@ fn main() {
             delete_workspace,
             memory_read,
             memory_write,
+            memory_cards_read,
+            memory_cards_write,
             session_digest,
             note_upsert,
             note_delete,
