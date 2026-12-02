@@ -1064,7 +1064,7 @@ impl AgentManager {
         // must not reach either one.
         let mut builder = std::fs::DirBuilder::new();
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-        builder.create(&dir)?;
+        builder.recursive(true).create(&dir)?;
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
         let sock = sock_path(&dir, id);
@@ -1072,7 +1072,8 @@ impl AgentManager {
         let transcript = self.transcript_path(id);
         // The shell may outlive this daemon; canvasctl re-reads this file
         // for the fresh port/token instead of trusting its stale env.
-        let runtime = runtime_path(&dir, id);
+        // Absolute: the agent's cwd is its worktree, not the daemon's.
+        let runtime = runtime_path(&std::fs::canonicalize(&dir).unwrap_or(dir.clone()), id);
         let mut env = env.to_vec();
         env.push((
             "CANVAS_STATE_FILE".into(),
