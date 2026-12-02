@@ -2912,7 +2912,10 @@ async fn share_server_get(
                 [
                     (axum::http::header::CONTENT_TYPE, ctype),
                     (axum::http::header::CONTENT_DISPOSITION, disp),
-                    (axum::http::header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+                    (
+                        axum::http::header::X_CONTENT_TYPE_OPTIONS,
+                        "nosniff".to_string(),
+                    ),
                 ],
                 axum::body::Body::from(body),
             )
