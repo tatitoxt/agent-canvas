@@ -1534,7 +1534,9 @@ test("reconnecting a terminal tab without a pending resize does not overwrite an
     await page.keyboard.type(`printf '${marker}:'; stty size`);
     await page.keyboard.press("Enter");
     const rows = page.locator(".terminal-drawer .xterm-rows");
-    await expect(rows).toContainText(`${marker}:`, { timeout: 8_000 });
+    // The typed command itself echoes "<marker>:" — wait for the stty size
+    // digits on the same line, not just the marker.
+    await expect(rows).toContainText(new RegExp(`${marker}:\\s*\\d+\\s+\\d+`), { timeout: 8_000 });
     const text = await rows.innerText();
     const match = text.match(new RegExp(`${marker}:(\\d+)\\s+(\\d+)`));
     if (!match) throw new Error(`Could not read PTY dimensions: ${text}`);
