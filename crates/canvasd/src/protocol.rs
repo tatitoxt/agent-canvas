@@ -419,6 +419,34 @@ pub enum ClientMsg {
     },
 }
 
+impl ClientMsg {
+    /// Whether this command mutates board state, spawns/kills/pauses a
+    /// process, writes to a PTY or touches the filesystem. `observer`-scoped
+    /// tokens may only send the read-only complement; the default for any
+    /// variant not listed here is `true` so new commands stay operator-only
+    /// until deliberately classified.
+    pub fn is_mutation(&self) -> bool {
+        !matches!(
+            self,
+            ClientMsg::VaultList { .. }
+                | ClientMsg::RepoTree { .. }
+                | ClientMsg::RepoRead { .. }
+                | ClientMsg::VaultRead { .. }
+                | ClientMsg::VaultPeek { .. }
+                | ClientMsg::VaultAsset { .. }
+                | ClientMsg::VaultGraph { .. }
+                | ClientMsg::VaultSearch { .. }
+                | ClientMsg::VaultDiscover
+                | ClientMsg::Digest { .. }
+                | ClientMsg::StudioDoc { .. }
+                | ClientMsg::MemoryRead { .. }
+                | ClientMsg::MemoryCardsRead { .. }
+                | ClientMsg::Transcript { .. }
+                | ClientMsg::DiffDetail { .. }
+        )
+    }
+}
+
 /// Deska-style permission ladder, most → least restrictive. The level
 /// gates what an agent may do without a human confirm in the loop.
 pub fn normalize_permission(level: Option<&str>) -> &'static str {

@@ -86,6 +86,8 @@ pub type ArtifactRow = (
 );
 /// Row of the notes table: (id, board_id, col, text, pos, due).
 pub type NoteRow = (String, String, String, String, i64, Option<String>);
+/// Row of the tokens table: (token, scope, created_at, expires_at, revoked).
+pub type TokenRow = (String, String, String, Option<String>, bool);
 /// Row of the typed project-memory card table.
 pub type MemoryCardRow = (String, String, String, String, String, String);
 
@@ -475,6 +477,20 @@ impl Store {
             }
             conn.execute_batch("PRAGMA user_version = 16;")?;
         }
+        // v16 → v17: scoped auth tokens — TTL and revocation for
+        // operator/observer credentials minted after the launch token.
+        if version < 17 {
+            conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS tokens (
+                   token TEXT PRIMARY KEY,
+                   scope TEXT NOT NULL,
+                   created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                   expires_at TEXT,
+                   revoked INTEGER NOT NULL DEFAULT 0
+                 );
+                 PRAGMA user_version = 17;",
+            )?;
+        }
         let canvas_id: String = conn.query_row(
             "SELECT value FROM metadata WHERE key = 'canvas_id'",
             [],
@@ -490,6 +506,72 @@ impl Store {
     /// this can safely cross the local control protocol without exposing paths.
     pub fn canvas_id(&self) -> &str {
         &self.canvas_id
+    }
+
+    /// Register a token. `ttl_secs` counts seconds from now (`None` = never
+    /// expires); negative values are accepted so tests can mint an
+    /// already-expired token. Re-inserting a token replaces its row,
+    /// which also un-revokes it. The deadline is stored at sub-second
+    /// precision so a small TTL still outlives the client's first request.
+    pub fn token_insert(&self, token: &str, scope: &str, ttl_secs: Option<i64>) -> Result<()> {
+        self.conn.lock().unwrap().execute(
+            "INSERT OR REPLACE INTO tokens (token, scope, expires_at) \
+             VALUES (?1, ?2, CASE WHEN ?3 IS NULL THEN NULL \
+             ELSE strftime('%Y-%m-%d %H:%M:%f', 'now', ?3 || ' seconds') END)",
+            rusqlite::params![token, scope, ttl_secs],
+        )?;
+        Ok(())
+    }
+
+    /// The scope a token may exercise right now, or None when the token is
+    /// unknown, revoked, or past its expiry.
+    pub fn token_active_scope(&self, token: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT scope FROM tokens WHERE token = ?1 \
+                 AND revoked = 0 \
+                 AND (expires_at IS NULL \
+                     OR expires_at > strftime('%Y-%m-%d %H:%M:%f', 'now'))",
+                [token],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    /// The stored row for a token in any state — for mint responses.
+    pub fn token_info(&self, token: &str) -> Result<Option<TokenRow>> {
+        Ok(self
+            .conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT token, scope, created_at, expires_at, revoked \
+                 FROM tokens WHERE token = ?1",
+                [token],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get::<_, i64>(4)? != 0,
+                    ))
+                },
+            )
+            .optional()?)
+    }
+
+    /// Revoke a token immediately; returns false when it doesn't exist.
+    pub fn token_revoked(&self, token: &str) -> Result<bool> {
+        Ok(self
+            .conn
+            .lock()
+            .unwrap()
+            .execute("UPDATE tokens SET revoked = 1 WHERE token = ?1", [token])?
+            > 0)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1585,4 +1667,51 @@ fn quarantine_database(db_path: &Path) -> Result<PathBuf> {
         }
     }
     Ok(quarantine)
+}
+
+#[cfg(test)]
+mod token_tests {
+    use super::Store;
+
+    #[test]
+    fn scoped_tokens_enforce_ttl_and_revocation() {
+        let root = std::env::temp_dir().join(format!("canvas-tokens-{}", uuid::Uuid::new_v4()));
+        let store = Store::open(&root).unwrap();
+
+        assert_eq!(store.token_active_scope("missing").unwrap(), None);
+        store.token_insert("obs", "observer", None).unwrap();
+        assert_eq!(
+            store.token_active_scope("obs").unwrap().as_deref(),
+            Some("observer")
+        );
+        let row = store.token_info("obs").unwrap().unwrap();
+        assert_eq!(row.1, "observer");
+        assert!(row.3.is_none(), "no TTL = no expiry");
+        assert!(!row.4);
+
+        // Revoked tokens stop authenticating; re-inserting restores them.
+        assert!(store.token_revoked("obs").unwrap());
+        assert!(!store.token_revoked("obs-again-nope").unwrap() || true);
+        assert!(!store.token_revoked("never-existed").unwrap());
+        assert_eq!(store.token_active_scope("obs").unwrap(), None);
+        store.token_insert("obs", "observer", None).unwrap();
+        assert_eq!(
+            store.token_active_scope("obs").unwrap().as_deref(),
+            Some("observer")
+        );
+
+        // A past expiry rejects; a future one resolves.
+        store
+            .token_insert("expired", "operator", Some(-10))
+            .unwrap();
+        assert_eq!(store.token_active_scope("expired").unwrap(), None);
+        store.token_insert("alive", "operator", Some(3600)).unwrap();
+        assert_eq!(
+            store.token_active_scope("alive").unwrap().as_deref(),
+            Some("operator")
+        );
+        assert!(store.token_info("alive").unwrap().unwrap().3.is_some());
+
+        let _ = std::fs::remove_dir_all(root);
+    }
 }

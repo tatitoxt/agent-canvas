@@ -181,6 +181,33 @@ pub fn generate_token() -> String {
     buf.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// What an authenticated credential may do on the wire. `Operator`
+/// exercises every control command; `Observer` receives the snapshot and
+/// event stream but may only send read-only commands
+/// (`ClientMsg::is_mutation() == false`) and read-only REST calls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TokenScope {
+    Operator,
+    Observer,
+}
+
+impl TokenScope {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Operator => "operator",
+            Self::Observer => "observer",
+        }
+    }
+
+    pub fn parse(scope: &str) -> Option<Self> {
+        match scope {
+            "operator" => Some(Self::Operator),
+            "observer" => Some(Self::Observer),
+            _ => None,
+        }
+    }
+}
+
 /// Who authenticated to the native control socket.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ControlIdentity {

@@ -21,7 +21,7 @@ use canvasd::agent::{
 };
 use canvasd::chain::{command_cli, substitute_cli};
 use canvasd::control::{
-    generate_token, loop_to_snapshot, token_eq, uuid_like, SharedWsIngressLimiter,
+    generate_token, loop_to_snapshot, token_eq, uuid_like, SharedWsIngressLimiter, TokenScope,
 };
 use canvasd::protocol;
 use canvasd::store;
@@ -1238,22 +1238,43 @@ fn shell_startup_failure(output: &[u8]) -> Option<String> {
     ))
 }
 
+/// Which scope a presented credential may exercise. The per-launch token is
+/// a bootstrap `operator` credential resolved directly (it never expires and
+/// can't be revoked — backwards compat); minted tokens resolve through the
+/// store's tokens table with their TTL and revocation state.
+fn resolve_scope(state: &AppState, token: &str) -> Option<TokenScope> {
+    if token_eq(token, &state.token) {
+        return Some(TokenScope::Operator);
+    }
+    state
+        .store
+        .token_active_scope(token)
+        .ok()
+        .flatten()
+        .and_then(|scope| TokenScope::parse(&scope))
+}
+
 async fn ws_handler(
     ws: WebSocketUpgrade,
     Query(q): Query<WsQuery>,
     State(state): State<Arc<AppState>>,
 ) -> impl IntoResponse {
-    if !token_eq(&q.token, &state.token) {
+    let Some(scope) = resolve_scope(&state, &q.token) else {
         return (StatusCode::UNAUTHORIZED, "invalid session token").into_response();
-    }
+    };
     ws.max_message_size(8 * 1024 * 1024)
         // Keep frame == message cap: some browsers (Firefox) send ws payloads
         // as a single frame, so a smaller frame cap rejects valid uploads.
         .max_frame_size(8 * 1024 * 1024)
-        .on_upgrade(move |socket| handle_socket(socket, state))
+        .on_upgrade(move |socket| handle_socket(socket, state, scope, q.token))
 }
 
-async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>) {
+async fn handle_socket(
+    mut socket: WebSocket,
+    state: Arc<AppState>,
+    mut scope: TokenScope,
+    token: String,
+) {
     let mut rx = state.events.subscribe();
     let mut rejected_input_notices = std::collections::HashMap::new();
     info!("websocket client connected");
@@ -1342,8 +1363,22 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>) {
         let _ = state.events.send(Event::Control(msg));
     };
 
+    // Credentials are re-validated on a timer so an expiring or revoked
+    // token cannot keep a live socket past its lifetime.
+    let mut auth_recheck = tokio::time::interval(Duration::from_secs(5));
+    auth_recheck.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
     loop {
         tokio::select! {
+            _ = auth_recheck.tick() => {
+                match resolve_scope(&state, &token) {
+                    Some(resolved) => scope = resolved,
+                    None => {
+                        close_rate_limited_socket(&mut socket, "session token is no longer valid").await;
+                        break;
+                    }
+                }
+            }
             out = out_rx.recv() => match out {
                 Some(msg) => {
                     if socket.send(msg).await.is_err() {
@@ -1358,12 +1393,25 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>) {
                         close_rate_limited_socket(&mut socket, "control input rate exceeded").await;
                         break;
                     }
-                    handle_client_msg(&text, &state, &send_control);
+                    handle_client_msg_scoped(&text, &state, &send_control, scope);
                 }
                 Some(Ok(Message::Binary(frame))) => {
                     if !state.ws_ingress.allow_pty(frame.len()) {
                         close_rate_limited_socket(&mut socket, "terminal input rate exceeded").await;
                         break;
+                    }
+                    if scope == TokenScope::Observer {
+                        // Binary frames are PTY writes — always mutations.
+                        let error = ServerMsg::Error {
+                            agent_id: None,
+                            message: OBSERVER_READ_ONLY.into(),
+                        };
+                        if let Ok(text) = serde_json::to_string(&error) {
+                            if socket.send(Message::Text(text.into())).await.is_err() {
+                                break;
+                            }
+                        }
+                        continue;
                     }
                     // [id_len][agent_id][payload] — client typing into a PTY.
                     if let Some((id, payload)) = decode_pty_frame(&frame) {
@@ -1618,7 +1666,21 @@ mod vault_mutation_ack_tests {
     }
 }
 
+const OBSERVER_READ_ONLY: &str = "forbidden: observer tokens are read-only";
+
+/// Operator-scope entry point — only exercised by tests (live sockets pass
+/// their resolved scope to `handle_client_msg_scoped`).
+#[cfg(test)]
 fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(ServerMsg)) {
+    handle_client_msg_scoped(text, state, send_control, TokenScope::Operator);
+}
+
+fn handle_client_msg_scoped(
+    text: &str,
+    state: &Arc<AppState>,
+    send_control: &impl Fn(ServerMsg),
+    scope: TokenScope,
+) {
     let msg: ClientMsg = match serde_json::from_str(text) {
         Ok(m) => m,
         Err(e) => {
@@ -1629,6 +1691,14 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
             return;
         }
     };
+
+    if scope == TokenScope::Observer && msg.is_mutation() {
+        send_control(ServerMsg::Error {
+            agent_id: None,
+            message: OBSERVER_READ_ONLY.into(),
+        });
+        return;
+    }
 
     match msg {
         ClientMsg::CreateBoard { name } => {
@@ -2519,12 +2589,16 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
             }
         }
         ClientMsg::VaultList { dir, request_id } => {
-            // Listing IS the mount gesture — the user pointed the Vault
-            // panel at this directory, so its canonical root is
-            // auto-whitelisted (persisted) before the sandbox check.
-            if let Some(canon) = canon_through_missing(std::path::Path::new(&dir)) {
-                if !root_allowed(state, &canon) {
-                    persist_allowed_root(state, &canon);
+            // Listing IS the mount gesture for an operator — the user
+            // pointed the Vault panel at this directory, so its canonical
+            // root is auto-whitelisted (persisted) before the sandbox
+            // check. Observers never widen the sandbox: for them an
+            // ungranted root just fails the sandbox check below.
+            if scope != TokenScope::Observer {
+                if let Some(canon) = canon_through_missing(std::path::Path::new(&dir)) {
+                    if !root_allowed(state, &canon) {
+                        persist_allowed_root(state, &canon);
+                    }
                 }
             }
             let result = vault_sandbox_dir(state, &dir).and_then(|root| {
@@ -3926,21 +4000,115 @@ fn run_automation_row(state: &Arc<AppState>, row: store::AutomationRow) {
     }
 }
 
+#[derive(Debug, Deserialize)]
+struct TokenMintIn {
+    /// "operator" (full control) or "observer" (read-only).
+    scope: String,
+    /// Seconds until the token expires; absent = never expires.
+    ttl_secs: Option<i64>,
+}
+
+/// POST /api/tokens — mint a scoped token. Operator-only: the auth
+/// middleware confines observer credentials to read (GET/HEAD) methods.
+async fn token_mint(
+    State(state): State<Arc<AppState>>,
+    Json(input): Json<TokenMintIn>,
+) -> axum::response::Response {
+    let Some(scope) = TokenScope::parse(&input.scope) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            "scope must be \"operator\" or \"observer\"",
+        )
+            .into_response();
+    };
+    // TTLs beyond ~10 years exceed what SQLite's datetime() can encode;
+    // an out-of-range deadline would silently mint a never-expiring token.
+    const MAX_TOKEN_TTL_SECS: i64 = 315_360_000;
+    if input
+        .ttl_secs
+        .is_some_and(|ttl| !(1..=MAX_TOKEN_TTL_SECS).contains(&ttl))
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            "ttl_secs must be between 1 and 315360000",
+        )
+            .into_response();
+    }
+    let token = generate_token();
+    if let Err(e) = state
+        .store
+        .token_insert(&token, scope.as_str(), input.ttl_secs)
+    {
+        return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
+    }
+    let expires_at = state
+        .store
+        .token_info(&token)
+        .ok()
+        .flatten()
+        .and_then(|row| row.3);
+    Json(serde_json::json!({
+        "token": token,
+        "scope": scope.as_str(),
+        "expires_at": expires_at,
+    }))
+    .into_response()
+}
+
+#[derive(Debug, Deserialize)]
+struct TokenRevokeIn {
+    token: String,
+}
+
+/// POST /api/tokens/revoke — revoke a minted token immediately
+/// (operator-only). The per-launch bootstrap token is not store-backed and
+/// cannot be revoked.
+async fn token_revoke(
+    State(state): State<Arc<AppState>>,
+    Json(input): Json<TokenRevokeIn>,
+) -> axum::response::Response {
+    if token_eq(&input.token, &state.token) {
+        return (
+            StatusCode::BAD_REQUEST,
+            "the launch token cannot be revoked",
+        )
+            .into_response();
+    }
+    match state.store.token_revoked(&input.token) {
+        Ok(true) => Json(serde_json::json!({ "revoked": true })).into_response(),
+        Ok(false) => (StatusCode::NOT_FOUND, "unknown token").into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
 async fn auth_middleware(
     State(state): State<Arc<AppState>>,
     headers: axum::http::HeaderMap,
     req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
-    let ok = headers
+    let scope = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
-        .map(|v| token_eq(v, &format!("Bearer {}", state.token)))
-        .unwrap_or(false);
-    if ok {
-        next.run(req).await
-    } else {
-        (StatusCode::UNAUTHORIZED, "invalid session token").into_response()
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .and_then(|t| resolve_scope(&state, t));
+    match scope {
+        Some(TokenScope::Operator) => next.run(req).await,
+        // Observers may call read-only endpoints; everything that changes
+        // state is a POST and stays operator-only. The GitHub proxy rides
+        // the operator's `gh` credentials, so it is operator-only even
+        // though it is a GET.
+        Some(TokenScope::Observer)
+            if (req.method() == axum::http::Method::GET
+                || req.method() == axum::http::Method::HEAD)
+                && !req.uri().path().starts_with("/api/github/") =>
+        {
+            next.run(req).await
+        }
+        Some(TokenScope::Observer) => {
+            (StatusCode::FORBIDDEN, "observer tokens are read-only").into_response()
+        }
+        None => (StatusCode::UNAUTHORIZED, "invalid session token").into_response(),
     }
 }
 
@@ -3961,6 +4129,9 @@ async fn main() -> Result<()> {
     let (events, _) = broadcast::channel(512);
     let store = Arc::new(store::Store::open(&repo_root)?);
     store.mark_all_exited()?;
+    // The launch token is deliberately NOT store-backed: it is resolved
+    // directly by resolve_scope, so a restart mints a fresh credential and
+    // every earlier launch token dies with its daemon.
     // Sweep: children that printed CANVAS_RESULT while the daemon was
     // down still resolve — their transcript files survived the restart.
     {
@@ -4091,6 +4262,8 @@ async fn main() -> Result<()> {
         .route("/health", get(health))
         .route("/export", get(export_state))
         .route("/github/{*rest}", get(github_proxy))
+        .route("/tokens", axum::routing::post(token_mint))
+        .route("/tokens/revoke", axum::routing::post(token_revoke))
         .route(
             "/share",
             // axum's default body limit (2 MB) would silently shadow the
@@ -4788,5 +4961,146 @@ mod vault_write_asset_sandbox_tests {
             b"png",
             "the original file must never be clobbered"
         );
+    }
+}
+
+#[cfg(test)]
+mod scope_tests {
+    use super::*;
+    use std::path::Path;
+
+    fn state_for_repo(repo: &Path) -> Arc<AppState> {
+        let (events, _) = broadcast::channel(16);
+        Arc::new(AppState {
+            token: "launch-token".into(),
+            events,
+            ws_ingress: SharedWsIngressLimiter::new(),
+            agents: Arc::new(AgentManager::new()),
+            store: Arc::new(store::Store::open(repo).unwrap()),
+            repo_root: repo.to_path_buf(),
+            repo_url: None,
+            pending_results: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            pending_fallbacks: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            pending_inputs: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            match_seen: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            shares: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            allowed_roots: Arc::new(std::sync::Mutex::new(vec![
+                std::fs::canonicalize(repo).unwrap()
+            ])),
+        })
+    }
+
+    fn send_scoped(
+        state: &Arc<AppState>,
+        cmd: serde_json::Value,
+        scope: TokenScope,
+    ) -> Vec<ServerMsg> {
+        let messages = std::sync::Mutex::new(Vec::new());
+        {
+            let send = |msg: ServerMsg| messages.lock().unwrap().push(msg);
+            handle_client_msg_scoped(&cmd.to_string(), state, &send, scope);
+        }
+        messages.into_inner().unwrap()
+    }
+
+    fn observer_denied(messages: &[ServerMsg]) -> bool {
+        messages
+            .iter()
+            .any(|m| matches!(m, ServerMsg::Error { message, .. } if message.contains("read-only")))
+    }
+
+    #[test]
+    fn observer_mutations_are_rejected_with_a_clear_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = state_for_repo(tmp.path());
+        for cmd in [
+            serde_json::json!({"cmd": "spawn_agent", "name": "n", "command": "bash", "cwd": "."}),
+            serde_json::json!({"cmd": "pty_input", "agent_id": "a", "data": "eA=="}),
+            serde_json::json!({"cmd": "kill_agent", "agent_id": "a"}),
+            serde_json::json!({"cmd": "pause_all"}),
+            serde_json::json!({"cmd": "note_upsert", "col": "todo", "text": "t"}),
+            serde_json::json!({"cmd": "create_board", "name": "b"}),
+            serde_json::json!({"cmd": "set_permission", "agent_id": "a", "permission": "full"}),
+        ] {
+            let messages = send_scoped(&state, cmd.clone(), TokenScope::Observer);
+            assert!(
+                observer_denied(&messages),
+                "{cmd} must be rejected: {messages:?}"
+            );
+        }
+        // And nothing reached the board: no agent, note or board was created.
+        assert!(state.store.agents_snapshot().unwrap().is_empty());
+        assert!(state.store.all_notes().unwrap().is_empty());
+        assert_eq!(state.store.boards_snapshot().unwrap().len(), 1); // just 'main'
+    }
+
+    #[test]
+    fn observer_read_only_commands_still_run() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = state_for_repo(tmp.path());
+        let messages = send_scoped(
+            &state,
+            serde_json::json!({"cmd": "digest"}),
+            TokenScope::Observer,
+        );
+        assert!(
+            messages
+                .iter()
+                .any(|m| matches!(m, ServerMsg::SessionDigest { .. })),
+            "observer should receive read results: {messages:?}"
+        );
+        assert!(!observer_denied(&messages));
+    }
+
+    #[test]
+    fn operator_scope_keeps_full_control() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = state_for_repo(tmp.path());
+        let messages = send_scoped(
+            &state,
+            serde_json::json!({"cmd": "create_board", "name": "ops"}),
+            TokenScope::Operator,
+        );
+        assert!(matches!(
+            messages.as_slice(),
+            [ServerMsg::BoardCreated { .. }]
+        ));
+    }
+
+    #[test]
+    fn resolve_scope_covers_bootstrap_ttl_and_revocation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = state_for_repo(tmp.path());
+
+        // The launch token is a bootstrap operator credential.
+        assert_eq!(
+            resolve_scope(&state, "launch-token"),
+            Some(TokenScope::Operator)
+        );
+        assert_eq!(resolve_scope(&state, "bogus"), None);
+
+        // Minted tokens resolve to their stored scope.
+        state.store.token_insert("obs-1", "observer", None).unwrap();
+        assert_eq!(resolve_scope(&state, "obs-1"), Some(TokenScope::Observer));
+        state.store.token_insert("op-1", "operator", None).unwrap();
+        assert_eq!(resolve_scope(&state, "op-1"), Some(TokenScope::Operator));
+
+        // Revocation kicks in immediately.
+        state.store.token_revoked("obs-1").unwrap();
+        assert_eq!(resolve_scope(&state, "obs-1"), None);
+
+        // An expired token no longer authenticates.
+        state
+            .store
+            .token_insert("old", "operator", Some(-60))
+            .unwrap();
+        assert_eq!(resolve_scope(&state, "old"), None);
+
+        // TTL in the future still resolves.
+        state
+            .store
+            .token_insert("fresh", "observer", Some(600))
+            .unwrap();
+        assert_eq!(resolve_scope(&state, "fresh"), Some(TokenScope::Observer));
     }
 }
