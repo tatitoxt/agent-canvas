@@ -288,6 +288,19 @@ impl Store {
             }
             conn.execute_batch("PRAGMA user_version = 12;")?;
         }
+        // v12 → v13: respawn needs the agent's launch subdirectory — a
+        // `--cwd` spawn doesn't run at the worktree root. Column-checked
+        // like v12.
+        if version < 13 {
+            let has_dir = conn
+                .prepare("PRAGMA table_info(agents)")?
+                .query_map([], |r| r.get::<_, String>(1))?
+                .any(|c| matches!(c, Ok(n) if n == "spawn_dir"));
+            if !has_dir {
+                conn.execute_batch("ALTER TABLE agents ADD COLUMN spawn_dir TEXT")?;
+            }
+            conn.execute_batch("PRAGMA user_version = 13;")?;
+        }
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -304,12 +317,24 @@ impl Store {
         permission: &str,
         board_id: Option<&str>,
         account_id: Option<&str>,
+        spawn_dir: &str,
     ) -> Result<()> {
         self.conn.lock().unwrap().execute(
-            "INSERT INTO agents (id, name, command, worktree, workspace_id, permission, board_id, account_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, COALESCE(?7, 'main'), ?8)",
-            (id, name, command, worktree, workspace_id, permission, board_id, account_id),
+            "INSERT INTO agents (id, name, command, worktree, workspace_id, permission, board_id, account_id, spawn_dir) VALUES (?1, ?2, ?3, ?4, ?5, ?6, COALESCE(?7, 'main'), ?8, ?9)",
+            (id, name, command, worktree, workspace_id, permission, board_id, account_id, spawn_dir),
         )?;
         Ok(())
+    }
+
+    /// The launch subdirectory a respawn must restore — NULL on rows that
+    /// predate the column means the worktree root.
+    pub fn agent_spawn_dir(&self, id: &str) -> Result<Option<String>> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row("SELECT spawn_dir FROM agents WHERE id = ?1", [id], |r| {
+            r.get(0)
+        })
+        .optional()
+        .map_err(Into::into)
     }
 
     pub fn workspace_created(

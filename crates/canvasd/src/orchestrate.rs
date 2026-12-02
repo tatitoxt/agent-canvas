@@ -399,6 +399,7 @@ impl Orchestrator {
             permission,
             board.as_deref(),
             account_id,
+            cwd,
         ) {
             tracing::warn!(error = %e, "failed to persist agent");
         }
@@ -594,15 +595,15 @@ impl Orchestrator {
     /// command — the durable-session answer to a daemon/app restart. True
     /// PTY reattach is impossible once the owning process died, so this is
     /// the honest equivalent: the node keeps its layout, edges, account and
-    /// transcript (the new PTY's scrollback is seeded from it), and its
-    /// uncommitted work is still sitting in the worktree.
+    /// transcript (replayed via the disk fallback + a PtyOutput push), and
+    /// its uncommitted work is still sitting in the worktree.
     pub fn respawn(&self, agent_id: &str) -> Result<(), String> {
         let (id, name, command, _wt, status, workspace_id, permission, board_id, account_id) = self
             .store
             .agent_record(agent_id)
             .map_err(|e| e.to_string())?
             .ok_or_else(|| "no such agent".to_string())?;
-        if status != "exited" || self.agents.permission(&id).is_some() {
+        if status != "exited" {
             return Err("agent is still running".to_string());
         }
         let worktree = self
@@ -649,11 +650,18 @@ impl Orchestrator {
             mem_path.to_string_lossy().to_string(),
         ));
 
+        let spawn_rel = self
+            .store
+            .agent_spawn_dir(&id)
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| ".".to_string());
         self.agents
             .respawn(
                 &id,
                 &name,
                 &command,
+                &spawn_rel,
                 worktree.clone(),
                 &permission,
                 out_tx,
@@ -674,6 +682,15 @@ impl Orchestrator {
             fallback_from: None,
             worktree: Some(worktree.to_string_lossy().to_string()),
         });
+        // Attached terminals render the earlier session's scrollback — the
+        // transcript file still holds it (scrollback falls back to disk) and
+        // pushing it through PtyOutput keeps it out of the live tail, where
+        // loop tickers would re-match stale output.
+        if let Some(bytes) = self.agents.scrollback(&id) {
+            if !bytes.is_empty() {
+                self.emit_pty(&id, &bytes);
+            }
+        }
         self.emit_control(ServerMsg::Status {
             agent_id: id,
             status: AgentStatus::Idle,

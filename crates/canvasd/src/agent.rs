@@ -550,8 +550,9 @@ impl AgentManager {
     /// Re-launch an agent whose row survived a daemon restart: same id, same
     /// worktree, same command — the durable part of a session. The worktree
     /// is reused as-is (no `git worktree add`), so uncommitted work is still
-    /// there, and the rolling tail is seeded from the saved transcript so
-    /// the terminal's scrollback keeps its history across the respawn.
+    /// there, and `spawn_rel` restores the launch subdirectory. The tail
+    /// stays fresh — saved transcripts still replay via scrollback()'s disk
+    /// fallback, so loops only ever match output the new PTY printed.
     ///
     /// True PTY reattach is impossible once the owning daemon died (the
     /// master fd is gone); respawn is the honest version of "the session
@@ -562,41 +563,35 @@ impl AgentManager {
         id: &str,
         name: &str,
         command: &str,
+        spawn_rel: &str,
         worktree: PathBuf,
         permission: &str,
         out_tx: mpsc::UnboundedSender<(AgentId, Vec<u8>)>,
         exit_tx: mpsc::UnboundedSender<AgentId>,
         pty_env: &[(String, String)],
     ) -> Result<AgentId> {
-        if self.agents.lock().unwrap().contains_key(id) {
-            anyhow::bail!("agent is still running");
+        // A map entry may still be present after a natural exit — the
+        // watchers mark it exited in place. Only a live one blocks respawn.
+        if let Some(a) = self.agents.lock().unwrap().get(id) {
+            if a.derived_status() != "exited" {
+                anyhow::bail!("agent is still running");
+            }
         }
         if !worktree.is_dir() {
             anyhow::bail!("worktree is gone — spawn a new agent instead");
         }
-        // Seed the rolling tail from the persisted transcript so
-        // scrollback()/reconnect replays the session's history rather than
-        // opening on an empty screen. Output keeps appending to the same
-        // transcript file, so the log reads as one continuous session.
-        let seed = std::fs::read(
-            self.transcript_dir
-                .lock()
-                .unwrap()
-                .join(format!("{id}.bin")),
-        )
-        .ok()
-        .map(|data| data[data.len().saturating_sub(65_536)..].to_vec());
-        self.launch_seeded(
+        let rel = sanitize_relpath(spawn_rel)?;
+        let spawn_dir = worktree.join(&rel);
+        self.launch(
             id.to_string(),
             name,
             command,
-            &worktree.clone(),
+            &spawn_dir,
             worktree,
             permission,
             out_tx,
             exit_tx,
             pty_env,
-            seed,
         )
     }
 
@@ -614,25 +609,6 @@ impl AgentManager {
         out_tx: mpsc::UnboundedSender<(AgentId, Vec<u8>)>,
         exit_tx: mpsc::UnboundedSender<AgentId>,
         pty_env: &[(String, String)],
-    ) -> Result<AgentId> {
-        self.launch_seeded(
-            id, name, command, spawn_dir, worktree, permission, out_tx, exit_tx, pty_env, None,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn launch_seeded(
-        &self,
-        id: String,
-        name: &str,
-        command: &str,
-        spawn_dir: &Path,
-        worktree: PathBuf,
-        permission: &str,
-        out_tx: mpsc::UnboundedSender<(AgentId, Vec<u8>)>,
-        exit_tx: mpsc::UnboundedSender<AgentId>,
-        pty_env: &[(String, String)],
-        seed_tail: Option<Vec<u8>>,
     ) -> Result<AgentId> {
         let pty_system = native_pty_system();
         let pair = pty_system.openpty(PtySize {
@@ -726,7 +702,7 @@ impl AgentManager {
 
         let agent_id = id.clone();
         let last_output_at = Arc::new(Mutex::new(std::time::Instant::now()));
-        let tail = Arc::new(Mutex::new(seed_tail.unwrap_or_default()));
+        let tail = Arc::new(Mutex::new(Vec::new()));
         let last_for_reader = last_output_at.clone();
         let tail_for_reader = tail.clone();
         let id_for_reader = id.clone();
@@ -880,7 +856,12 @@ impl AgentManager {
             return None;
         }
         if let Some(a) = self.agents.lock().unwrap().get(id) {
-            return Some(a.tail.lock().unwrap().clone());
+            let tail = a.tail.lock().unwrap().clone();
+            if !tail.is_empty() {
+                return Some(tail);
+            }
+            // A respawned agent's tail starts empty — its transcript file
+            // still carries the earlier session's scrollback.
         }
         let path = self
             .transcript_dir
@@ -1330,7 +1311,8 @@ mod tests {
             .respawn(
                 id,
                 "respawned",
-                "echo still-alive",
+                "sleep 30",
+                ".",
                 worktree.clone(),
                 "supervised",
                 out_tx,
@@ -1354,11 +1336,12 @@ mod tests {
                 id,
                 "again",
                 "echo nope",
+                ".",
                 worktree.clone(),
                 "supervised",
                 out_tx,
                 exit_tx,
-                &[],
+                &[]
             )
             .is_err());
         // A missing worktree is never respawnable.
@@ -1369,6 +1352,7 @@ mod tests {
                 "agent-gone001",
                 "gone",
                 "echo nope",
+                ".",
                 dir.join("missing-wt"),
                 "supervised",
                 out_tx,
@@ -1376,6 +1360,7 @@ mod tests {
                 &[],
             )
             .is_err());
+        manager.kill(id).unwrap();
     }
 
     fn git_temp_root() -> PathBuf {

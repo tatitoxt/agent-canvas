@@ -259,8 +259,11 @@ pub fn snapshot_message(
                     .unwrap_or_default();
                 // A dead agent is resumable when everything its respawn
                 // needs survived: a recorded worktree that still exists on
-                // disk and the command it ran. Live agents need no resume.
-                let resumable = !live.contains_key(&id)
+                // disk and the command it ran. An entry can outlive its
+                // shell — it reports "exited" once the process is gone, so
+                // only a still-running derived status blocks the resume.
+                let running = live.get(&id).map(|s| *s != "exited").unwrap_or(false);
+                let resumable = !running
                     && status == "exited"
                     && store
                         .agent_worktree_abs(&id, repo_root)
@@ -1045,9 +1048,16 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
             memory_write(orchestrator, node_id, text),
             None,
         ),
+        // Respawning is an operator gesture: a token-bearing agent could
+        // otherwise relaunch a more-privileged exited session and inherit
+        // work it was never cleared to touch.
         ClientMsg::RespawnAgent { agent_id } => {
-            let id = agent_id.clone();
-            report(orchestrator, orchestrator.respawn(&agent_id), Some(id))
+            if matches!(identity, ControlIdentity::Agent(_)) {
+                unsupported(orchestrator, "respawn_agent")
+            } else {
+                let id = agent_id.clone();
+                report(orchestrator, orchestrator.respawn(&agent_id), Some(id))
+            }
         }
         ClientMsg::Transcript { agent_id } => {
             let id = agent_id.clone();

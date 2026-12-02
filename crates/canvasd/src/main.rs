@@ -973,6 +973,7 @@ fn spawn_agent(
         permission,
         board.as_deref(),
         account_id,
+        cwd,
     ) {
         warn!(error = %e, "failed to persist agent");
     }
@@ -989,7 +990,7 @@ fn respawn_agent(state: &Arc<AppState>, agent_id: &str) -> Result<()> {
         .store
         .agent_record(agent_id)?
         .ok_or_else(|| anyhow::anyhow!("no such agent"))?;
-    if status != "exited" || state.agents.permission(&id).is_some() {
+    if status != "exited" {
         anyhow::bail!("agent is still running");
     }
     let worktree = state
@@ -1032,10 +1033,17 @@ fn respawn_agent(state: &Arc<AppState>, agent_id: &str) -> Result<()> {
         mem_path.to_string_lossy().to_string(),
     ));
 
+    let spawn_rel = state
+        .store
+        .agent_spawn_dir(&id)
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| ".".to_string());
     state.agents.respawn(
         &id,
         &name,
         &command,
+        &spawn_rel,
         worktree.clone(),
         &permission,
         out_tx,
@@ -1055,6 +1063,15 @@ fn respawn_agent(state: &Arc<AppState>, agent_id: &str) -> Result<()> {
         fallback_from: None,
         worktree: Some(worktree.to_string_lossy().to_string()),
     }));
+    // Attached terminals render the earlier session's scrollback — the
+    // transcript file still holds it (scrollback falls back to disk) and
+    // pushing it through PtyOutput keeps it out of the live tail, where
+    // loop tickers would re-match stale output.
+    if let Some(bytes) = state.agents.scrollback(&id) {
+        if !bytes.is_empty() {
+            let _ = state.events.send(Event::PtyOutput(id.clone(), bytes));
+        }
+    }
     let _ = state.events.send(Event::Control(ServerMsg::Status {
         agent_id: id,
         status: AgentStatus::Idle,
