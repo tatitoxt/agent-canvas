@@ -202,8 +202,22 @@ function AgentTaskLine({ agentId, status, staticTask }: { agentId?: string; stat
   );
 }
 
-export const AgentNode = memo(function AgentNode({ id, data, selected, width, height }: NodeProps<Node<AgentNodeData>>) {
+export const AgentNode = memo(function AgentNode({ id, data, selected, width, height, dragging }: NodeProps<Node<AgentNodeData>>) {
   countRender("AgentNode", id);
+  // Release settle: React Flow removes .dragging on drop and the pickup
+  // animation would snap the card back instantly. The dragging prop flips
+  // false here on release, so the surface gets one quick spring-back
+  // keyframe — purely cosmetic, removed after it runs.
+  const [settling, setSettling] = useState(false);
+  const wasDragging = useRef(false);
+  useEffect(() => {
+    if (wasDragging.current && !dragging) {
+      setSettling(true);
+      const t = setTimeout(() => setSettling(false), 240);
+      return () => clearTimeout(t);
+    }
+    wasDragging.current = dragging ?? false;
+  }, [dragging]);
   const meta = cliMeta(data.cli);
   const { ref: cardRef, near: nearViewport } = useNearViewport<HTMLDivElement>();
   const summaries = useBoard((s) => s.panelSummaries);
@@ -316,7 +330,7 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
     <div
       ref={cardRef}
       data-near-viewport={nearViewport ? "true" : "false"}
-      className={`glass-panel agent-card ${live && !selected ? "card-ring" : ""} ${data.status === "waiting" ? "node-waiting" : ""}`}
+      className={`glass-panel agent-card ${live && !selected ? "card-ring" : ""} ${data.status === "waiting" ? "node-waiting" : ""}${settling ? " cv-node-release" : ""}`}
       style={{
         position: "relative",
         width: cardWidth,

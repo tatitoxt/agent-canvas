@@ -3080,17 +3080,23 @@ async fn share_server_get(
     use axum::response::IntoResponse;
     let doc = state.shares.lock().unwrap().get(&id).cloned();
     match doc {
-        Some((title, mime, body)) => (
-            [
-                (axum::http::header::CONTENT_TYPE, mime),
-                (
-                    axum::http::header::CONTENT_DISPOSITION,
-                    canvasd::share::content_disposition(&title),
-                ),
-            ],
-            axum::body::Body::from(body),
-        )
-            .into_response(),
+        Some((title, mime, body)) => {
+            // Same policy as the daemon: active content never executes in
+            // the share server's origin — it degrades to an attachment.
+            let (ctype, disp) = canvasd::share::serve_as(&title, &mime);
+            (
+                [
+                    (axum::http::header::CONTENT_TYPE, ctype),
+                    (axum::http::header::CONTENT_DISPOSITION, disp),
+                    (
+                        axum::http::header::X_CONTENT_TYPE_OPTIONS,
+                        "nosniff".to_string(),
+                    ),
+                ],
+                axum::body::Body::from(body),
+            )
+                .into_response()
+        }
         None => (
             axum::http::StatusCode::NOT_FOUND,
             "share not found — it lives only while the app runs",

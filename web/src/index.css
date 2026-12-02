@@ -194,6 +194,42 @@ body,
   transform: translateY(-1px);
 }
 
+/* Picking up a canvas card gets one restrained, tactile settle. React Flow
+   keeps ownership of the node's position; this animation only tilts/scales
+   the card surface for a moment, then leaves it slightly lifted while held. */
+@keyframes cv-node-pickup {
+  0% { rotate: 0deg; scale: 1; }
+  38% { rotate: -0.35deg; scale: 1.012; }
+  72% { rotate: 0.18deg; scale: 1.008; }
+  100% { rotate: 0deg; scale: 1.01; }
+}
+.react-flow__node.dragging > * {
+  animation: cv-node-pickup 180ms var(--cv-ease-out) both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .react-flow__node.dragging > * {
+    animation: none;
+  }
+}
+
+/* …and one quick settle on release: the card drops back from its held lift
+   with a small counter-tilt, then rests. Applied by AgentNode for the beat
+   after React Flow removes .dragging — pickup ends held at scale 1.01, so
+   the release starts there and the motion reads continuous. */
+@keyframes cv-node-release {
+  0% { rotate: 0deg; scale: 1.01; }
+  42% { rotate: 0.22deg; scale: 0.998; }
+  100% { rotate: 0deg; scale: 1; }
+}
+.cv-node-release {
+  animation: cv-node-release 170ms var(--cv-ease-out) both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .cv-node-release {
+    animation: none;
+  }
+}
+
 .glass-pill {
   background: var(--cv-glass-header);
   backdrop-filter: blur(var(--cv-blur-topbar)) saturate(1.1);
@@ -450,11 +486,10 @@ body,
   z-index: 30 !important;
 }
 
-/* Drag ghost — the card contents fade to a blueprint transparency while
-   React Flow's node wrapper keeps a full-strength dashed amber outline at
-   the exact target rect. Do NOT put opacity on the wrapper: the outline is
-   the part that must remain visible. Applies uniformly to agent terminals,
-   panels, vault/windows, web embeds, workspaces and shapes. */
+/* Drag pickup — keep the card readable under the pointer while the wrapper
+   carries the dashed accent outline. The slight translucency separates the
+   moving surface from the canvas without turning real content into a faint
+   ghost. Applies to agents, terminals, panels, vault/windows, embeds, and shapes. */
 .react-flow__node.dragging {
   outline: 1.5px dashed var(--cv-accent) !important;
   /* Sit on the card edge rather than drawing a second selection-style halo
@@ -464,7 +499,7 @@ body,
   z-index: 40 !important;
 }
 .react-flow__node.dragging > * {
-  opacity: 0.2 !important;
+  opacity: 0.92 !important;
   /* A short grab response makes the card feel picked up. Keep this on the
      card surface, never the React Flow wrapper, so pointer tracking stays
      direct and the node's position transform remains untouched. */
