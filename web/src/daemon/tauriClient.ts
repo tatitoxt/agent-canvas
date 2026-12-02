@@ -74,7 +74,9 @@ export class TauriCanvasClient {
     const key = `${op}:${agentId}:${detail}`;
     if (this.reportedPtyFailures.has(key)) return;
     this.reportedPtyFailures.add(key);
-    this.reportFailure(op, error);
+    console.error(`[tauri] ${op} failed:`, error);
+    this.handlers.onControl({ type: "error", agent_id: agentId, message: detail });
+    this.handlers.onError?.(detail);
   }
 
   private clearPtyFailures(op: "pty_input" | "pty_resize", agentId: string) {
@@ -112,6 +114,7 @@ export class TauriCanvasClient {
       .then(() => this.clearPtyFailures("pty_input", agentId))
       .catch((error) => this.reportPtyFailure("pty_input", agentId, error));
   }
+
 
   resize(agentId: string, cols: number, rows: number) {
     void invoke("pty_resize", { agentId, cols, rows })

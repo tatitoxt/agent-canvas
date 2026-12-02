@@ -77,6 +77,48 @@ test("agent card terminal control is keyboard-operable", async ({ page }) => {
   await expect(page.locator(".terminal-drawer .xterm").first()).toBeVisible({ timeout: 5_000 });
 });
 
+test("PTY queue-limit errors are shown in the terminal that caused them", async ({ page }) => {
+  const { port, token } = await boot(page);
+  await spawnTerm(page);
+  const card = page.locator(".agent-card").first();
+  await card.locator("[data-testid='agent-card-header']").click();
+  await card.locator("[title='Open terminal']").click();
+  const drawer = page.locator(".terminal-drawer").first();
+  await expect(drawer.locator(".xterm")).toBeVisible({ timeout: 5_000 });
+  const agentId = await card.locator("[data-testid='agent-card-header']").evaluate((el) =>
+    el.closest(".react-flow__node")?.getAttribute("data-id")?.replace(/^agent-/, ""),
+  );
+  expect(agentId).toBeTruthy();
+
+  await page.evaluate(({ port, token, agentId }) => new Promise<void>((resolve, reject) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?token=${token}`);
+    const timeout = window.setTimeout(() => reject(new Error("canvasd did not report the PTY queue limit")), 10_000);
+    ws.onmessage = (event) => {
+      if (typeof event.data !== "string") return;
+      const message = JSON.parse(event.data);
+      if (message.type === "error" && message.agent_id === agentId && /queue/i.test(message.message)) {
+        window.clearTimeout(timeout);
+        ws.close();
+        resolve();
+      }
+    };
+    ws.onerror = () => reject(new Error("test websocket failed"));
+    ws.onopen = () => {
+      const id = new TextEncoder().encode(agentId!);
+      const frame = new Uint8Array(1 + id.length + 1024 * 1024 + 1);
+      frame[0] = id.length;
+      frame.set(id, 1);
+      frame.fill(120, 1 + id.length);
+      ws.send(frame);
+    };
+  }), { port, token, agentId });
+
+  const error = drawer.getByTestId("terminal-error");
+  await expect(error).toContainText(/queue/i);
+  await error.getByRole("button", { name: "Dismiss terminal error" }).click();
+  await expect(error).toHaveCount(0);
+});
+
 test("agent cards resize from their canvas handles", async ({ page }) => {
   await boot(page);
   await spawnTerm(page);
@@ -107,8 +149,16 @@ test("agent card terminal preview emphasizes the latest visible row", async ({ p
   await card.locator("[data-testid='agent-card-header']").click();
   await expect(card.locator("[title='Open terminal']")).toBeVisible();
   await card.locator("[title='Open terminal']").click();
+  // Staged assertions: the drawer opening is synchronous store state, but
+  // the xterm element hangs off two chained lazy chunks (TerminalPanel
+  // itself is React.lazy with a null fallback, then LazyTermHost inside
+  // it) — the only unbounded, load-sensitive part of the path. Asserting
+  // the drawer frame first keeps "drawer never opened" distinct from
+  // "xterm chunk slow under suite load", and the emulator gets a generous
+  // budget for the cold chunk fetch on a fresh page.
+  await expect(page.locator(".terminal-drawer").first()).toBeVisible({ timeout: 5_000 });
   const terminal = page.locator(".terminal-drawer .xterm").first();
-  await expect(terminal).toBeVisible({ timeout: 5_000 });
+  await expect(terminal).toBeVisible({ timeout: 15_000 });
   await terminal.click();
   await page.keyboard.type("printf '\\033[1;32mpreview-latest-row\\033[0m\\n'");
   await page.keyboard.press("Enter");
@@ -231,9 +281,22 @@ test("pop out creates a canvas term card; put back returns it to the drawer", as
   // put back — the card closes and the terminal lives in the drawer again.
   // Card chrome is only interactive while the card is selected; the header
   // strip left of the title selects without triggering a control.
-  await termCard.click({ position: { x: 200, y: 15 } });
-  await termCard.locator("button[title*='Put back']").first().click();
-  await expect(page.locator(".react-flow__node-term")).toHaveCount(0);
+  // The put-back control is only interactive while the card is selected.
+  // Under suite load a single strip click can land on chrome still
+  // mid-transition (the maximize/restore round-trip just re-rendered it)
+  // and the card never gets selected — then put-back no-ops and the card
+  // stays open. Retry the selection click until the state actually lands,
+  // and poll the close assertion instead of a fixed 700ms wait + count.
+  await expect(async () => {
+    if (!(await termCard.evaluate((el) => el.classList.contains("selected")))) {
+      await termCard.click({ position: { x: 200, y: 15 } });
+    }
+    expect(await termCard.evaluate((el) => el.classList.contains("selected"))).toBe(true);
+  }).toPass({ timeout: 6_000 });
+  const putBack = termCard.locator("button[title*='Put back']").first();
+  await expect(putBack).toBeVisible({ timeout: 5_000 });
+  await putBack.click();
+  await expect(page.locator(".react-flow__node-term")).toHaveCount(0, { timeout: 5_000 });
 });
 
 test("shift+click multi-select selects two nodes", async ({ page }) => {
@@ -322,6 +385,110 @@ test("split right shows two live xterm panes in the drawer", async ({ page }) =>
   // The second pane auto-picks the other agent on the board — both xterm
   // panes render live inside the drawer.
   await expect(page.locator(".terminal-drawer .xterm")).toHaveCount(2, { timeout: 6_000 });
+
+  const primary = page.getByTestId("terminal-split-primary");
+  const separator = page.getByRole("separator", { name: "Resize split terminals" });
+  await expect(separator).toHaveAttribute("aria-orientation", "vertical");
+  const before = await primary.boundingBox();
+  const grip = await separator.boundingBox();
+  expect(before).not.toBeNull();
+  expect(grip).not.toBeNull();
+  await page.mouse.move(grip!.x + grip!.width / 2, grip!.y + grip!.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(grip!.x + grip!.width / 2 + 65, grip!.y + grip!.height / 2, { steps: 8 });
+  await page.mouse.up();
+  await expect.poll(async () => (await primary.boundingBox())?.width ?? 0).toBeGreaterThan(before!.width + 35);
+  const savedRatio = await page.evaluate(() => Number(localStorage.getItem("cv-terminal-split-ratio")));
+  expect(savedRatio).toBeGreaterThan(0.5);
+  expect(savedRatio).toBeLessThanOrEqual(0.8);
+
+  // The ratio belongs to the drawer preference, so remounting a drawer must
+  // restore it before the user resizes again.
+  await page.locator(".terminal-drawer > div").first().getByRole("button").last().click();
+  await expect(page.locator(".terminal-drawer")).toHaveCount(0);
+  await openDrawer(page);
+  await page.locator(".terminal-drawer button[title*='split right']").click();
+  await expect(page.getByRole("separator", { name: "Resize split terminals" })).toHaveAttribute("aria-valuenow", String(Math.round(savedRatio * 100)));
+
+  await page.locator(".terminal-drawer button[title*='split down']").click();
+  const horizontalSeparator = page.getByRole("separator", { name: "Resize split terminals" });
+  await expect(horizontalSeparator).toHaveAttribute("aria-orientation", "horizontal");
+  const primaryDown = page.getByTestId("terminal-split-primary");
+  const beforeDown = await primaryDown.boundingBox();
+  const downGrip = await horizontalSeparator.boundingBox();
+  expect(beforeDown).not.toBeNull();
+  expect(downGrip).not.toBeNull();
+  await page.mouse.move(downGrip!.x + downGrip!.width / 2, downGrip!.y + downGrip!.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(downGrip!.x + downGrip!.width / 2, downGrip!.y + downGrip!.height / 2 + 45, { steps: 6 });
+  await page.mouse.up();
+  await expect.poll(async () => (await primaryDown.boundingBox())?.height ?? 0).toBeGreaterThan(beforeDown!.height + 20);
+});
+
+test("split down stacks a second live pane below the first", async ({ page }) => {
+  await boot(page);
+  await spawnTerm(page);
+  await spawnTerm(page);
+  await openDrawer(page);
+  const splitBtn = page.locator("button[title*='split down']").first();
+  await expect(splitBtn).toBeVisible({ timeout: 5_000 });
+  await splitBtn.click();
+  const panes = page.locator(".terminal-drawer .xterm");
+  await expect(panes).toHaveCount(2, { timeout: 6_000 });
+  // down = vertical arrangement: the second pane sits BELOW the first,
+  // not beside it — that's what distinguishes it from split right.
+  const b0 = await panes.nth(0).boundingBox();
+  const b1 = await panes.nth(1).boundingBox();
+  expect(b0).not.toBeNull();
+  expect(b1).not.toBeNull();
+  expect(b1!.y).toBeGreaterThan(b0!.y + b0!.height - 40);
+  // PTY-level: typing into the second pane produces output in ITS rows,
+  // and the first pane stays clean — the panes are independent sessions.
+  await panes.nth(1).click();
+  await page.keyboard.type("printf 'split-down-pane-two\n'");
+  await page.keyboard.press("Enter");
+  await expect(panes.nth(1).locator(".xterm-rows")).toContainText("split-down-pane-two", { timeout: 8_000 });
+  await expect(panes.nth(0).locator(".xterm-rows")).not.toContainText("split-down-pane-two");
+});
+
+test("split with a NEW terminal spawns an independent shell in the pane", async ({ page }) => {
+  await boot(page);
+  await spawnTerm(page);
+  await openDrawer(page);
+  const agentsBefore = await page.locator(".react-flow__node-agent").count();
+  await page.locator("button[title*='split right']").first().click();
+  // With a single agent on the board the pane has no mirror — the NEW
+  // button is the way to fill it.
+  await expect(page.locator(".terminal-drawer")).toContainText("no second agent", { timeout: 5_000 });
+  await page.locator("button[title*='split with a NEW independent terminal']").click();
+  // A fresh bash agent is spawned (and lands on the canvas), then the
+  // pane auto-assigns it once the daemon reports it.
+  await expect.poll(async () => page.locator(".react-flow__node-agent").count(), { timeout: 8_000 }).toBe(agentsBefore + 1);
+  const panes = page.locator(".terminal-drawer .xterm");
+  await expect(panes).toHaveCount(2, { timeout: 8_000 });
+  // PTY-level: the new pane is a live independent shell.
+  await panes.nth(1).click();
+  await page.keyboard.type("printf 'split-new-shell-alive\n'");
+  await page.keyboard.press("Enter");
+  await expect(panes.nth(1).locator(".xterm-rows")).toContainText("split-new-shell-alive", { timeout: 8_000 });
+  await expect(panes.nth(0).locator(".xterm-rows")).not.toContainText("split-new-shell-alive");
+});
+
+test("close split returns the drawer to a single pane", async ({ page }) => {
+  await boot(page);
+  await spawnTerm(page);
+  await spawnTerm(page);
+  await openDrawer(page);
+  await page.locator("button[title*='split right']").first().click();
+  const panes = page.locator(".terminal-drawer .xterm");
+  await expect(panes).toHaveCount(2, { timeout: 6_000 });
+  await page.locator("button[title='close split']").click();
+  await expect(panes).toHaveCount(1, { timeout: 5_000 });
+  // The surviving pane is the original terminal and still takes input.
+  await panes.first().click();
+  await page.keyboard.type("printf 'after-close-split\n'");
+  await page.keyboard.press("Enter");
+  await expect(panes.first().locator(".xterm-rows")).toContainText("after-close-split", { timeout: 8_000 });
 });
 
 test("terminal drawer toolbar controls split, restore, files, clipboard, and dictation", async ({ page, context }) => {
@@ -471,6 +638,34 @@ test("Tools Pause all suspends PTY commands until Resume all", async ({ page }) 
   await expect(page.locator(".terminal-drawer .xterm-rows")).toContainText("resume-mark", { timeout: 8_000 });
 });
 
+test("terminal card reflects live running/waiting state and the model announced by its PTY", async ({ page }) => {
+  await boot(page);
+  await spawnTerm(page);
+  await openDrawer(page);
+
+  const card = page.locator(".agent-card").first();
+  const status = card.getByTestId("agent-card-status");
+  const terminal = page.locator(".terminal-drawer .xterm").first();
+  const rows = page.locator(".terminal-drawer .xterm-rows");
+  await expect(terminal).toBeVisible();
+  await terminal.click();
+  await expect(status).toHaveText(/waiting/i, { timeout: 8_000 });
+
+  // A continuously emitting shell process exercises the real status path
+  // without invoking a provider CLI or consuming model usage.
+  await page.keyboard.type("while :; do printf 'status-running-pulse\\n'; sleep 0.25; done");
+  await page.keyboard.press("Enter");
+  await expect(rows).toContainText("status-running-pulse", { timeout: 5_000 });
+  await expect(status).toHaveText(/running/i, { timeout: 5_000 });
+
+  await page.keyboard.press("Control+c");
+  await expect(status).toHaveText(/waiting/i, { timeout: 8_000 });
+  await page.keyboard.type("printf 'GPT-6.2-e2e\\n'");
+  await page.keyboard.press("Enter");
+  await expect(rows).toContainText("GPT-6.2-e2e", { timeout: 8_000 });
+  await expect(card).toContainText("GPT-6.2-e2e", { timeout: 8_000 });
+});
+
 test("terminal search shortcut finds scrollback and Escape returns focus to the TUI", async ({ page }) => {
   await boot(page);
   await spawnTerm(page);
@@ -613,20 +808,41 @@ test("terminal drawer resizes and keeps its PTY interactive", async ({ page }) =
   const panel = handle.locator("xpath=..");
   const before = await panel.boundingBox();
   const grip = await handle.boundingBox();
+  const host = page.getByTestId("terminal-xterm-host").first();
+  const hostBefore = await host.boundingBox();
   expect(before).not.toBeNull();
   expect(grip).not.toBeNull();
+  expect(hostBefore).not.toBeNull();
+  const terminal = page.locator(".xterm").first();
+  await terminal.click();
+  const rows = page.locator(".terminal-drawer .xterm-rows");
+  const readPtySize = async (marker: string) => {
+    await page.keyboard.type(`printf '${marker} '; stty size`);
+    await page.keyboard.press("Enter");
+    await expect(rows).toContainText(marker, { timeout: 8_000 });
+    await expect.poll(async () => rows.innerText()).toMatch(new RegExp(`${marker}\\s+\\d+\\s+\\d+`));
+    const text = await rows.innerText();
+    const match = text.match(new RegExp(`${marker}\\s+(\\d+)\\s+(\\d+)`));
+    expect(match, `expected ${marker} followed by PTY rows and columns in: ${text}`).not.toBeNull();
+    return { rows: Number(match![1]), cols: Number(match![2]) };
+  };
+  const sizeBefore = await readPtySize("PTY_SIZE_BEFORE");
+
   await page.mouse.move(grip!.x + grip!.width / 2, grip!.y + grip!.height / 2);
   await page.mouse.down();
   await page.mouse.move(grip!.x + grip!.width / 2 + 90, grip!.y + grip!.height / 2 + 60);
   await page.mouse.up();
   await expect.poll(async () => (await panel.boundingBox())?.width ?? 0).toBeGreaterThan(before!.width + 50);
   await expect.poll(async () => (await panel.boundingBox())?.height ?? 0).toBeGreaterThan(before!.height + 30);
+  await expect.poll(async () => (await host.boundingBox())?.height ?? 0).toBeGreaterThan(hostBefore!.height + 20);
 
-  const terminal = page.locator(".xterm").first();
   await terminal.click();
   await page.keyboard.type("printf 'resized-terminal-e2e-ok\\n'");
   await page.keyboard.press("Enter");
-  await expect(page.locator(".xterm-rows")).toContainText("resized-terminal-e2e-ok", { timeout: 8_000 });
+  await expect(rows).toContainText("resized-terminal-e2e-ok", { timeout: 8_000 });
+  const sizeAfter = await readPtySize("PTY_SIZE_AFTER");
+  expect(sizeAfter.rows).toBeGreaterThan(sizeBefore.rows);
+  expect(sizeAfter.cols).toBeGreaterThan(sizeBefore.cols);
 });
 
 test("two canvas clients keep one live PTY attached while either client resizes", async ({ page }) => {

@@ -452,6 +452,9 @@ type BoardState = {
   /** Transient toast — latest info/error line shown bottom-right. */
   notice: string | null;
   notices: { id: number; text: string }[];
+  /** Latest PTY transport error per agent, so queue/input failures stay with the terminal that caused them. */
+  terminalErrors: Record<string, string>;
+  dismissTerminalError: (agentId: string) => void;
   /** Obsidian-style vault browser state. */
   vaultDir: string;
   vaultEntries: string[];
@@ -474,6 +477,10 @@ type BoardState = {
   /** Per-page canvas window dimensions, keyed by board and web node id. */
   webNodeSizes: Record<string, { w: number; h: number }>;
   resizeWebNode: (id: string, w: number, h: number, persist?: boolean, boardId?: string, pos?: { x: number; y: number }) => void;
+  /** Orchestrator card dimensions, keyed by board and orchestrator id —
+   * the canvas resizes every window, command decks included. */
+  orchSizes: Record<string, { w: number; h: number }>;
+  resizeOrchestrator: (id: string, w: number, h: number, persist?: boolean, boardId?: string, pos?: { x: number; y: number }) => void;
   /** UI theme — swaps the seed tokens; glass derives via color-mix. */
   theme: string;
   setTheme: (t: string) => void;
@@ -594,8 +601,11 @@ type BoardState = {
   mdContents: Record<string, string>;
   /** Binary vault assets (images) as data URLs — filled by vault_asset. */
   vaultAssets: Record<string, string>;
-  mdNodeAdd: (path: string, anchor?: string, at?: { x: number; y: number }) => void;
+  mdNodeAdd: (path: string, anchor?: string, at?: { x: number; y: number }, heading?: { line: number; title: string }) => void;
   mdNodeRemove: (id: string) => void;
+  /** Heading anchor (normalized lowercase title) a markdown window was
+   * pinned at — the window scrolls there on mount. Keyed board -> node id. */
+  mdHeadings: Record<string, Record<string, { line: number; title: string }>>;
   /** Tool panels living ON the canvas as nodes (Deska "Add to board") —
    * each renders the live panel UI inside a card: movable, resizable,
    * closable. Keyed per board; node id is `panel-<key>`. */
@@ -768,6 +778,7 @@ type BoardState = {
   addShape: (kind: import("../board/types").ShapeKind) => void;
   /** Pin arbitrary content onto the canvas as a card (Deska's "Open in canvas"). */
   pinCard: (title: string, body: string, color?: string, anchor?: string, pos?: { x: number; y: number }) => void;
+  pinArtifact: (artifact: import("../daemon/client").SnapshotArtifact, pos?: { x: number; y: number }) => void;
   /** nodeId -> panel key the card was pinned from (dashed anchor cable). */
   anchors: Record<string, Record<string, string>>;
   moveShape: (id: string, x: number, y: number) => void;
@@ -858,6 +869,7 @@ export const useBoard = create<BoardState>((set, get) => ({
   digest: null,
   notice: null,
   notices: [],
+  terminalErrors: {},
   vaultDir: "",
   vaultEntries: [],
   repoEntriesByDir: {},
@@ -884,6 +896,15 @@ export const useBoard = create<BoardState>((set, get) => ({
     const next = { ...get().webNodeSizes, [`${boardId}:${id}`]: { w: Math.max(320, w), h: Math.max(220, h) } };
     if (persist) localStorage.setItem("cv-webnodesizes", JSON.stringify(next));
     set({ webNodeSizes: next, ...(pos ? { positions: { ...get().positions, [id]: pos } } : {}) });
+    if (persist && pos) client?.moveNode(id, pos.x, pos.y);
+  },
+  orchSizes: (() => {
+    try { return JSON.parse(localStorage.getItem("cv-orchsizes") ?? "{}"); } catch { return {}; }
+  })(),
+  resizeOrchestrator: (id, w, h, persist = true, boardId = get().activeBoard, pos) => {
+    const next = { ...get().orchSizes, [`${boardId}:${id}`]: { w: Math.max(292, w), h: Math.max(190, h) } };
+    if (persist) localStorage.setItem("cv-orchsizes", JSON.stringify(next));
+    set({ orchSizes: next, ...(pos ? { positions: { ...get().positions, [id]: pos } } : {}) });
     if (persist && pos) client?.moveNode(id, pos.x, pos.y);
   },
   notes: {},
@@ -944,6 +965,9 @@ export const useBoard = create<BoardState>((set, get) => ({
       onControl: (msg: ServerMsg) => {
         const { agents, edges } = get();
         switch (msg.type) {
+          case "notice":
+            get().notify(msg.message);
+            break;
           case "spawned": {
             // Chain fallback replacements arrive with "(fallback: cli)" in
             // the name — surface the substitution so a silent CLI swap never
@@ -1538,10 +1562,15 @@ export const useBoard = create<BoardState>((set, get) => ({
             });
             break;
           }
-          case "error":
-            get().notify(msg.message.startsWith("vault write-asset failed:") ? msg.message : `error — ${msg.message}`);
+          case "error": {
+            const agentName = msg.agent_id ? get().agents[msg.agent_id]?.name : undefined;
+            if (msg.agent_id) {
+              set((st) => ({ terminalErrors: { ...st.terminalErrors, [msg.agent_id!]: msg.message } }));
+            }
+            get().notify(msg.message.startsWith("vault write-asset failed:") ? msg.message : `error${agentName ? ` — ${agentName}` : ""} — ${msg.message}`);
             console.error("[canvasd]", msg.message);
             break;
+          }
           default:
             break;
         }
@@ -1744,6 +1773,12 @@ export const useBoard = create<BoardState>((set, get) => ({
         : s.notices,
     })),
   dismissNotice: (id) => set((s) => ({ notices: s.notices.filter((n) => n.id !== id) })),
+  dismissTerminalError: (agentId) => set((s) => {
+    if (!s.terminalErrors[agentId]) return s;
+    const terminalErrors = { ...s.terminalErrors };
+    delete terminalErrors[agentId];
+    return { terminalErrors };
+  }),
   vaultList: (dir) => {
     set({ vaultDir: dir, vaultFileTarget: null, vaultFile: null });
     try { localStorage.setItem("cv-vault-dir", dir); } catch { /* noop */ }
@@ -1876,6 +1911,9 @@ export const useBoard = create<BoardState>((set, get) => ({
   })(),
   mdNodeSizes: (() => {
     try { return JSON.parse(localStorage.getItem("cv-mdnodesizes") ?? "{}"); } catch { return {}; }
+  })(),
+  mdHeadings: (() => {
+    try { return JSON.parse(localStorage.getItem("cv-mdheadings") ?? "{}"); } catch { return {}; }
   })(),
   resizeMdNode: (id, w, h, persist = true, boardId = get().activeBoard, pos) => {
     const next = { ...get().mdNodeSizes, [`${boardId}:${id}`]: { w: Math.max(260, w), h: Math.max(180, h) } };
@@ -2130,18 +2168,34 @@ export const useBoard = create<BoardState>((set, get) => ({
       localStorage.setItem(key, JSON.stringify(next));
       return next;
     };
+    // Canvas window sizes key on `${board}:${id}` — a card crossing boards
+    // must carry its dimensions or the destination shows the default size.
+    const migrateSize = (field: "webNodeSizes" | "orchSizes", key: string) => {
+      const all = { ...get()[field] };
+      const srcKey = `${board}:${id}`;
+      if (!(srcKey in all)) return;
+      const dstKey = `${boardId}:${id}`;
+      if (!(dstKey in all)) all[dstKey] = all[srcKey];
+      delete all[srcKey];
+      localStorage.setItem(key, JSON.stringify(all));
+      set({ [field]: all } as Partial<BoardState>);
+    };
     const prefix = id.slice(0, id.indexOf("-") + 1);
     if (prefix === "term-") set({ termNodes: move(get().termNodes, "cv-termnodes") });
     else if (prefix === "panel-") set({ panelNodes: move(get().panelNodes, "cv-panelnodes") });
     else if (prefix === "shape-") set({ shapes: move(get().shapes, "cv-shapes") });
     else if (prefix === "md-") set({ mdNodes: move(get().mdNodes, "cv-mdnodes") });
-    else if (prefix === "web-") set({ webNodes: move(get().webNodes, "cv-webnodes") });
+    else if (prefix === "web-") {
+      set({ webNodes: move(get().webNodes, "cv-webnodes") });
+      migrateSize("webNodeSizes", "cv-webnodesizes");
+    }
     else if (prefix === "orch-") {
       const orch = get().orchestrators[id];
       if (!orch) return;
       const orchestrators = { ...get().orchestrators, [id]: { ...orch, board: boardId } };
       localStorage.setItem("canvas:orchestrators", JSON.stringify(orchestrators));
       set({ orchestrators });
+      migrateSize("orchSizes", "cv-orchsizes");
     }
     else return;
     get().setActiveBoard(boardId);
@@ -2152,7 +2206,7 @@ export const useBoard = create<BoardState>((set, get) => ({
   anchors: (() => {
     try { return JSON.parse(localStorage.getItem("cv-anchors") ?? "{}"); } catch { return {}; }
   })(),
-  mdNodeAdd: (path, anchor, at) => {
+  mdNodeAdd: (path, anchor, at, heading) => {
     const board = get().activeBoard;
     const existing = Object.entries(get().mdNodes[board] ?? {}).find(([, notePath]) => notePath === path)?.[0];
     if (existing) {
@@ -2167,8 +2221,18 @@ export const useBoard = create<BoardState>((set, get) => ({
       localStorage.setItem("cv-anchors", JSON.stringify(a));
       set({ anchors: a });
     }
-    set({ mdNodes: next });
-    client?.moveNode(id, at?.x ?? 300 + Math.random() * 200, at?.y ?? 140 + Math.random() * 160);
+    if (heading) {
+      const hs = { ...get().mdHeadings, [board]: { ...(get().mdHeadings[board] ?? {}), [id]: heading } };
+      localStorage.setItem("cv-mdheadings", JSON.stringify(hs));
+      set({ mdHeadings: hs });
+    }
+    // Echo the position locally the same instant — web nodes already do this;
+    // waiting for the daemon's layout replay left pinned notes at the fallback
+    // spot until a reload.
+    const px = at?.x ?? 300 + Math.random() * 200;
+    const py = at?.y ?? 140 + Math.random() * 160;
+    set({ mdNodes: next, positions: { ...get().positions, [id]: { x: px, y: py } } });
+    client?.moveNode(id, px, py);
     client?.vaultRead(get().vaultDir, path);
     // Pinning a note is an explicit user action — the card must surface
     // above the board instead of landing underneath existing agent cards,
@@ -2181,6 +2245,13 @@ export const useBoard = create<BoardState>((set, get) => ({
     delete m[id];
     const next = { ...get().mdNodes, [board]: m };
     localStorage.setItem("cv-mdnodes", JSON.stringify(next));
+    if (get().mdHeadings[board]?.[id]) {
+      const hb = { ...(get().mdHeadings[board] ?? {}) };
+      delete hb[id];
+      const hs = { ...get().mdHeadings, [board]: hb };
+      localStorage.setItem("cv-mdheadings", JSON.stringify(hs));
+      set({ mdHeadings: hs });
+    }
     set({ mdNodes: next });
   },
   artifactCreate: (kind, title, path, text) =>
@@ -2519,6 +2590,34 @@ export const useBoard = create<BoardState>((set, get) => ({
     }
     // A pin is an explicit "put this in front of me" action — surface the
     // card above whatever is already on the board, same as panel/term cards.
+    get().bringCardToFront(id);
+  },
+
+  pinArtifact: (artifact, pos) => {
+    const { activeBoard, shapes } = get();
+    const existing = Object.values(shapes[activeBoard] ?? {}).find((shape) => shape.artifactId === artifact.artifact_id);
+    if (existing) {
+      get().requestFocus(existing.id);
+      return;
+    }
+    const id = `artifact-${artifact.artifact_id}`;
+    const def = {
+      id,
+      kind: "artifact" as const,
+      x: pos?.x ?? 320 + Math.random() * 240,
+      y: pos?.y ?? 220 + Math.random() * 160,
+      w: 440,
+      h: 320,
+      color: "#7ba3cf",
+      title: artifact.title,
+      text: artifact.text ?? artifact.path ?? "",
+      artifactId: artifact.artifact_id,
+      artifactKind: artifact.kind,
+      anchor: "artifacts",
+    };
+    const next = { ...shapes, [activeBoard]: { ...(shapes[activeBoard] ?? {}), [id]: def } };
+    localStorage.setItem("cv-shapes", JSON.stringify(next));
+    set({ shapes: next });
     get().bringCardToFront(id);
   },
 

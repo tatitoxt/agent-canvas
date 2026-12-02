@@ -802,6 +802,7 @@ const EMPTY_WIRED: string[] = [];
 export const OrchestratorNode = memo(function OrchestratorNode({
   data,
   id,
+  selected,
 }: NodeProps<Node<OrchestratorNodeData>>) {
   countRender("OrchestratorNode", id);
   const orchId = data.id ?? id;
@@ -844,15 +845,28 @@ export const OrchestratorNode = memo(function OrchestratorNode({
     <div
       className="glass-panel"
       style={{
-        width: 292,
+        width: "100%",
+        height: "100%",
         padding: 0,
         overflow: "hidden",
+        display: "flex",
+        flexDirection: "column",
         borderColor: wiring ? "var(--cv-accent)" : "var(--cv-glass-edge)",
         boxShadow: wiring
           ? "0 0 0 1px var(--cv-accent), 0 0 18px color-mix(in srgb, var(--cv-accent) 18%, transparent), var(--cv-card-shadow)"
           : "var(--cv-card-shadow)",
       }}
     >
+      <NodeResizer
+        isVisible={selected}
+        minWidth={292}
+        minHeight={190}
+        handleClassName="cv-node-resize-handle"
+        lineClassName="cv-node-resize-line"
+        onResizeEnd={(_, p) =>
+          useBoard.getState().resizeOrchestrator(data.id ?? id, Math.round(p.width), Math.round(p.height), true, undefined, { x: p.x, y: p.y })
+        }
+      />
       <Handle type="target" position={Position.Left} />
       {/* command-deck header: accent tile + name + spawn/connect */}
       <div
@@ -931,7 +945,7 @@ export const OrchestratorNode = memo(function OrchestratorNode({
         </button>
       </div>
 
-      <div style={{ padding: "9px 12px 12px" }}>
+      <div className="nowheel" style={{ padding: "9px 12px 12px", flex: 1, overflowY: "auto", minHeight: 0 }}>
         {wiring ? (
           <div style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-accent)", marginBottom: 8 }}>
             click agent cards to wire them — done when finished

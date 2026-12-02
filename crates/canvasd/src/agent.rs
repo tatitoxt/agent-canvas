@@ -8,12 +8,51 @@ use std::{
     collections::HashMap,
     io::{Read, Write},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex,
+    },
 };
 use tokio::sync::mpsc;
 use tracing::info;
 
 pub type AgentId = String;
+
+/// Bound PTY input retained in the dedicated writer, including the write
+/// currently blocked on kernel PTY capacity. This keeps a paused or wedged
+/// child from turning repeated large pastes into unbounded memory growth.
+const MAX_PENDING_PTY_BYTES: usize = 1024 * 1024;
+
+fn reserve_writer_bytes(pending: &AtomicUsize, len: usize) -> Result<()> {
+    let mut current = pending.load(Ordering::Acquire);
+    loop {
+        let Some(next) = current
+            .checked_add(len)
+            .filter(|next| *next <= MAX_PENDING_PTY_BYTES)
+        else {
+            anyhow::bail!(
+                "pty input queue is full ({} KiB limit); wait for the terminal to catch up",
+                MAX_PENDING_PTY_BYTES / 1024
+            );
+        };
+        match pending.compare_exchange_weak(current, next, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => return Ok(()),
+            Err(actual) => current = actual,
+        }
+    }
+}
+
+struct PendingPtyWrite {
+    data: Vec<u8>,
+    pending_bytes: Arc<AtomicUsize>,
+}
+
+impl Drop for PendingPtyWrite {
+    fn drop(&mut self) {
+        self.pending_bytes
+            .fetch_sub(self.data.len(), Ordering::AcqRel);
+    }
+}
 
 pub struct Agent {
     #[allow(dead_code)]
@@ -31,7 +70,10 @@ pub struct Agent {
     /// PTY capacity (e.g. a SIGSTOPped child with a full kernel buffer),
     /// so neither the agents-map lock nor a tokio worker is ever held
     /// across a blocking write.
-    writer_tx: std::sync::mpsc::Sender<Vec<u8>>,
+    writer_tx: std::sync::mpsc::Sender<PendingPtyWrite>,
+    /// Bytes reserved by queued and in-flight writes. The writer releases the
+    /// reservation only after write_all completes or fails.
+    writer_pending_bytes: Arc<AtomicUsize>,
     master: Mutex<Box<dyn portable_pty::MasterPty + Send>>,
     child: Mutex<Box<dyn Child + Send + Sync>>,
     #[cfg(unix)]
@@ -108,9 +150,20 @@ fn looks_like_waiting_prompt(tail: &str) -> bool {
 
 impl Agent {
     pub fn write(&self, data: &[u8]) -> Result<()> {
-        self.writer_tx
-            .send(data.to_vec())
-            .map_err(|_| anyhow::anyhow!("pty writer thread gone"))?;
+        if data.is_empty() {
+            return Ok(());
+        }
+
+        let len = data.len();
+        reserve_writer_bytes(&self.writer_pending_bytes, len)?;
+
+        let write = PendingPtyWrite {
+            data: data.to_vec(),
+            pending_bytes: Arc::clone(&self.writer_pending_bytes),
+        };
+        if self.writer_tx.send(write).is_err() {
+            anyhow::bail!("pty writer thread gone");
+        }
         Ok(())
     }
 
@@ -148,16 +201,44 @@ impl Agent {
         }
     }
 
-    /// SIGSTOP/SIGCONT the PTY child — Symvibe's "pause all": output
-    /// queues in the kernel PTY buffer and the process resumes mid-line.
+    /// SIGSTOP/SIGCONT the PTY foreground work — Symvibe's "pause all".
+    /// Interactive shells use job control: the foreground pipeline runs in
+    /// its OWN process group, so signaling only the shell PID leaves loops
+    /// and TUIs running. The honest target is the terminal's foreground
+    /// process group (tcgetpgrp on the master fd), plus the shell itself
+    /// when it sits in a different group. Returns false when nothing could
+    /// be signalled — pause-all must never pretend a freeze happened.
     #[cfg(unix)]
     fn signal(&self, sig: i32) -> bool {
-        self.child
+        let shell_pid = self.child.lock().unwrap().process_id();
+        let mut signalled = false;
+        let fg_pgid = self
+            .master
             .lock()
             .unwrap()
-            .process_id()
-            .map(|pid| unsafe { libc::kill(pid as i32, sig) == 0 })
-            .unwrap_or(false)
+            .as_raw_fd()
+            .map(|fd| unsafe { libc::tcgetpgrp(fd) })
+            .filter(|p| *p > 0);
+        // Stop/continue the shell BEFORE the foreground job: a running shell
+        // can notice its child stopping and tcsetpgrp-reclaim the terminal,
+        // after which tcgetpgrp no longer names the job's group and resume
+        // would signal the wrong group. A stopped shell cannot reclaim, and
+        // the fg pgid is read once up-front so the target stays correct.
+        if let Some(pid) = shell_pid {
+            // When the shell IS the foreground group this is a harmless
+            // duplicate of the killpg below.
+            let shell_in_fg = fg_pgid.map(|p| p as u32) == Some(pid);
+            if !shell_in_fg && unsafe { libc::kill(pid as i32, sig) } == 0 {
+                signalled = true;
+            }
+        }
+        if let Some(pgid) = fg_pgid {
+            // Negative pid targets the whole process group (killpg).
+            if unsafe { libc::kill(-pgid, sig) } == 0 {
+                signalled = true;
+            }
+        }
+        signalled
     }
 
     #[cfg(unix)]
@@ -616,11 +697,12 @@ impl AgentManager {
         // master can block. FIFO order is preserved by the single consumer;
         // when the child is killed the write errors out and the thread
         // exits, which makes every future send fail fast.
-        let (writer_tx, writer_rx) = std::sync::mpsc::channel::<Vec<u8>>();
+        let (writer_tx, writer_rx) = std::sync::mpsc::channel::<PendingPtyWrite>();
+        let writer_pending_bytes = Arc::new(AtomicUsize::new(0));
         std::thread::spawn(move || {
             let mut writer = writer;
-            while let Ok(data) = writer_rx.recv() {
-                if writer.write_all(&data).is_err() {
+            while let Ok(pending) = writer_rx.recv() {
+                if writer.write_all(&pending.data).is_err() {
                     break;
                 }
                 let _ = writer.flush();
@@ -678,6 +760,7 @@ impl AgentManager {
             worktree,
             permission: permission.to_string(),
             writer_tx,
+            writer_pending_bytes,
             master: Mutex::new(pair.master),
             child: Mutex::new(child),
             #[cfg(unix)]
@@ -1549,6 +1632,46 @@ mod tests {
         mgr.kill(&id).ok();
         drop((out_rx, exit_rx));
         std::fs::remove_dir_all(&repo).unwrap();
+    }
+
+    #[test]
+    fn writer_queue_byte_budget_rejects_overflow_and_recovers() {
+        const CHUNK: usize = 128 * 1024;
+        let pending = Arc::new(AtomicUsize::new(0));
+        let accepted = Arc::new(AtomicUsize::new(0));
+        std::thread::scope(|scope| {
+            for _ in 0..16 {
+                let pending = Arc::clone(&pending);
+                let accepted = Arc::clone(&accepted);
+                scope.spawn(move || {
+                    if reserve_writer_bytes(&pending, CHUNK).is_ok() {
+                        accepted.fetch_add(1, Ordering::AcqRel);
+                    }
+                });
+            }
+        });
+
+        assert_eq!(accepted.load(Ordering::Acquire), 8);
+        assert_eq!(pending.load(Ordering::Acquire), MAX_PENDING_PTY_BYTES);
+        let error = reserve_writer_bytes(&pending, 1).unwrap_err();
+        assert!(error.to_string().contains("pty input queue is full"));
+
+        pending.fetch_sub(CHUNK, Ordering::AcqRel);
+        reserve_writer_bytes(&pending, CHUNK).unwrap();
+        assert_eq!(pending.load(Ordering::Acquire), MAX_PENDING_PTY_BYTES);
+    }
+
+    #[test]
+    fn pending_pty_write_releases_its_reservation_when_dropped() {
+        let pending_bytes = Arc::new(AtomicUsize::new(0));
+        reserve_writer_bytes(&pending_bytes, 32).unwrap();
+        let write = PendingPtyWrite {
+            data: vec![b'x'; 32],
+            pending_bytes: Arc::clone(&pending_bytes),
+        };
+        assert_eq!(pending_bytes.load(Ordering::Acquire), 32);
+        drop(write);
+        assert_eq!(pending_bytes.load(Ordering::Acquire), 0);
     }
 
     #[test]

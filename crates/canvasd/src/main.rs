@@ -307,7 +307,16 @@ fn gated_write(state: &Arc<AppState>, agent_id: &str, bytes: &[u8]) -> bool {
             return true;
         }
     }
-    state.agents.write(agent_id, bytes).is_ok()
+    match state.agents.write(agent_id, bytes) {
+        Ok(()) => true,
+        Err(error) => {
+            let _ = state.events.send(Event::Control(ServerMsg::Error {
+                agent_id: Some(agent_id.to_string()),
+                message: error.to_string(),
+            }));
+            false
+        }
+    }
 }
 
 /// Wire event: control (JSON) or raw PTY output (binary).
@@ -1142,7 +1151,25 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>) {
     }
     // Transcript replay: buffered PTY scrollback so a reconnected
     // terminal shows its history instead of a blank screen.
+    let mut replayed = std::collections::HashSet::new();
     for id in state.agents.list() {
+        replayed.insert(id.clone());
+        if let Some(buf) = state.agents.scrollback(&id) {
+            if !buf.is_empty() {
+                let _ = socket
+                    .send(Message::Binary(encode_pty_frame(&id, &buf).into()))
+                    .await;
+            }
+        }
+    }
+    // Agents from earlier daemon runs no longer exist in AgentManager,
+    // but their persisted transcript is still the terminal history the
+    // board snapshot advertises. Replay those buffers too so a restored
+    // terminal does not open as a blank pane after app restart.
+    for (id, ..) in state.store.agents_snapshot().unwrap_or_default() {
+        if replayed.contains(&id) {
+            continue;
+        }
         if let Some(buf) = state.agents.scrollback(&id) {
             if !buf.is_empty() {
                 let _ = socket
@@ -1693,12 +1720,7 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
         ClientMsg::PtyInput { agent_id, data } => {
             match base64::engine::general_purpose::STANDARD.decode(&data) {
                 Ok(bytes) => {
-                    if !gated_write(state, &agent_id, &bytes) {
-                        send_control(ServerMsg::Error {
-                            agent_id: Some(agent_id),
-                            message: "pty write failed".to_string(),
-                        });
-                    }
+                    gated_write(state, &agent_id, &bytes);
                 }
                 Err(e) => send_control(ServerMsg::Error {
                     agent_id: Some(agent_id),
@@ -2004,8 +2026,7 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
         ClientMsg::PauseAll { board_id } => {
             let board = board_id.unwrap_or_else(|| "main".to_string());
             match state.agents.suspend_many(&loop_targets(state, &board, "*")) {
-                Ok(n) => send_control(ServerMsg::Error {
-                    agent_id: None,
+                Ok(n) => send_control(ServerMsg::Notice {
                     message: format!("paused {n} agents"),
                 }),
                 Err(message) => send_control(ServerMsg::Error {
@@ -2017,8 +2038,7 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
         ClientMsg::ResumeAll { board_id } => {
             let board = board_id.unwrap_or_else(|| "main".to_string());
             match state.agents.resume_many(&loop_targets(state, &board, "*")) {
-                Ok(n) => send_control(ServerMsg::Error {
-                    agent_id: None,
+                Ok(n) => send_control(ServerMsg::Notice {
                     message: format!("resumed {n} agents"),
                 }),
                 Err(message) => send_control(ServerMsg::Error {
