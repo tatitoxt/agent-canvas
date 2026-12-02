@@ -990,12 +990,13 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
     const heading = visibleHeading(cardId) ?? undefined;
     // Pinning closes the card — flush any unsaved Source-editor draft first
     // or the edit dies with the unmounted editor.
-    if (!await saveBeforeNoteChange()) return;
-    mdNodeAdd(vaultFile.path, undefined, position, heading);
-    state.closePanelNode(cardId);
-    state.requestNav("canvas");
-    state.requestView();
-    notify("Added the live note window to the board.");
+    await withSavedDrafts(() => {
+      mdNodeAdd(vaultFile.path, undefined, position, heading);
+      state.closePanelNode(cardId);
+      state.requestNav("canvas");
+      state.requestView();
+      notify("Added the live note window to the board.");
+    });
   };
   const openByName = async (name: string) => {
     // [[note#heading]] — Obsidian opens the note and scrolls to the heading.
