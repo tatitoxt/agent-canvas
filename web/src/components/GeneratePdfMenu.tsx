@@ -41,9 +41,16 @@ export function GeneratePdfMenu({ onPick, onAsk }: {
       ))}
       <form
         style={{ display: "flex", gap: 5, padding: "8px 6px 2px", borderTop: "1px solid var(--cv-glass-edge)", marginTop: 4 }}
-        onSubmit={(e) => { e.preventDefault(); if (q.trim()) onAsk(q.trim()); }}
+        onSubmit={(e) => {
+          e.preventDefault();
+          // Same controlled-input lag as the steering form: read the field's
+          // DOM value so a just-typed question can't submit as empty.
+          const v = (new FormData(e.currentTarget).get("q")?.toString() ?? q).trim();
+          if (v) onAsk(v);
+        }}
       >
         <input
+          name="q"
           value={q}
           onChange={(e) => setQ(e.target.value)}
           placeholder="Ask for anything…"

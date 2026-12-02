@@ -5,6 +5,23 @@ import WebSocket from "ws";
 
 const stack = () => JSON.parse(readFileSync(resolve(import.meta.dirname, ".e2e-stack.json"), "utf8"));
 
+/** Spawning or focusing a card runs an animated fitView (~300ms): any bounding
+ * box read while the camera is in flight is stale the moment it is used, and a
+ * pointer drag aimed at it lands short or on empty pane. Wait for the rendered
+ * box to stop moving across consecutive samples before measuring. */
+async function settleBox(locator: ReturnType<import("@playwright/test").Page["locator"]>) {
+  let stableSamples = 0;
+  let previousRect = "";
+  await expect.poll(async () => {
+    const rect = await locator.boundingBox();
+    const current = rect ? `${rect.x.toFixed(1)}:${rect.y.toFixed(1)}:${rect.width.toFixed(1)}:${rect.height.toFixed(1)}` : "";
+    stableSamples = current && current === previousRect ? stableSamples + 1 : 0;
+    previousRect = current;
+    return stableSamples;
+  }, { intervals: [100, 100, 100, 100, 100, 100], timeout: 6_000 }).toBeGreaterThanOrEqual(4);
+  return locator.boundingBox();
+}
+
 async function boot(page: import("@playwright/test").Page) {
   const { port, token, vault } = stack();
   await page.addInitScript((v) => localStorage.setItem("cv-vault-dir", v), vault);
@@ -124,10 +141,13 @@ test("agent cards resize from their canvas handles", async ({ page }) => {
   await spawnTerm(page);
   const card = page.locator(".react-flow__node").filter({ has: page.locator("[data-testid='agent-card-header']") }).first();
   await expect(card).toBeVisible({ timeout: 5_000 });
-  const before = await card.boundingBox();
+  const before = await settleBox(card);
   await card.locator("[data-testid='agent-card-header']").click();
   const handle = card.locator(".react-flow__resize-control.handle.bottom.right");
   await expect(handle).toBeVisible({ timeout: 5_000 });
+  // The header click can re-focus the card and start another fitView — settle
+  // again before measuring the grip, or the drag delta lands short of target.
+  await settleBox(card);
   const grip = await handle.boundingBox();
   expect(before).not.toBeNull();
   expect(grip).not.toBeNull();
@@ -977,6 +997,11 @@ test("terminal drawer resize cleans up when pointer interaction is cancelled", a
   await page.mouse.move(grip!.x + 2, grip!.y + 2);
   await page.mouse.down();
   await page.mouse.move(grip!.x + 72, grip!.y + 52);
+  // The synthetic pointercancel must land AFTER the real pointermove has been
+  // processed — CDP input is queued on the main thread and can be delayed by
+  // the drawer's own rendering, so dispatching the cancel immediately can
+  // tear the resize down before the move ever applies.
+  await expect.poll(async () => (await panel.boundingBox())?.width ?? 0, { timeout: 5_000 }).toBeGreaterThan(initial!.width + 30);
   await page.evaluate(() => window.dispatchEvent(new PointerEvent("pointercancel", { bubbles: true })));
   const cancelled = await panel.boundingBox();
   expect(cancelled!.width).toBeGreaterThan(initial!.width + 30);
@@ -1004,6 +1029,9 @@ test("Escape cancels drawer resize even while xterm keeps focus", async ({ page 
   await page.mouse.move(grip!.x + 2, grip!.y + 2);
   await page.mouse.down();
   await page.mouse.move(grip!.x + 72, grip!.y + 52);
+  // Same ordering hazard as the pointercancel test: Escape must not arrive
+  // before the queued pointermove applies.
+  await expect.poll(async () => (await panel.boundingBox())?.width ?? 0, { timeout: 5_000 }).toBeGreaterThan(initial!.width + 30);
   await page.keyboard.press("Escape");
   const cancelled = await panel.boundingBox();
   await page.mouse.move(grip!.x + 170, grip!.y + 140);

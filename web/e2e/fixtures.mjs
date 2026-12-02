@@ -74,12 +74,21 @@ async function forgetAllAgents() {
     ws.close();
     ws = undefined;
 
-    // The status acknowledgement is not enough on its own: reconnect and
-    // verify the daemon's authoritative snapshot contains no agent rows.
-    ws = new WebSocket(`ws://127.0.0.1:${port}/ws?token=${token}`);
-    const remaining = await waitForSnapshot(ws);
-    if (remaining.length > 0) {
-      throw new Error(`canvasd still reports ${remaining.length} agent(s) after cleanup: ${remaining.map((agent) => agent.agent_id).join(", ")}`);
+    // The status event that resolved the wait above is only a hint — status
+    // ticks for a not-yet-forgotten agent satisfy it too, so the store row
+    // can still exist here. Poll the authoritative snapshot until it is
+    // actually empty instead of checking once.
+    const deadline = Date.now() + 8_000;
+    for (;;) {
+      ws = new WebSocket(`ws://127.0.0.1:${port}/ws?token=${token}`);
+      const remaining = await waitForSnapshot(ws);
+      try { ws.close(); } catch { /* gone */ }
+      ws = undefined;
+      if (remaining.length === 0) break;
+      if (Date.now() > deadline) {
+        throw new Error(`canvasd still reports ${remaining.length} agent(s) after cleanup: ${remaining.map((agent) => agent.agent_id).join(", ")}`);
+      }
+      await new Promise((r) => setTimeout(r, 250));
     }
   } finally {
     try { ws?.close(); } catch { /* gone */ }

@@ -45,17 +45,28 @@ test("permission lifecycle: supervised gate approve/deny, ladder cycle, daemon s
   const pill = card.locator("button[title^='Permission level']");
   await expect(pill).toHaveText("supervised");
 
-  // Terminal drawer — where command output is observed.
-  const rect = await card.boundingBox();
-  await page.mouse.click(rect!.x + 30, rect!.y + 30, { button: "right" });
+  // Terminal drawer — where command output is observed. Right-click through
+  // the locator (not a pre-measured bounding box): spawning the card focuses
+  // it with an animated fitView, so raw coordinates can land off the card
+  // while the camera is still in flight. locator.click waits for the
+  // element's box to be stable before dispatching.
+  await card.click({ button: "right", position: { x: 30, y: 30 } });
   await page.locator(".cv-menu").getByRole("button", { name: "open terminal" }).click();
   const rows = page.locator(".terminal-drawer .xterm-rows");
   await expect(rows).toBeVisible({ timeout: 8_000 });
 
   const steer = async (command: string) => {
     const input = card.locator("[data-testid='agent-steering-input']");
-    await input.fill(command);
-    await input.press("Enter");
+    // The submit path drops input silently while canSteer is false (ws
+    // reconnect / transient status) — it early-returns without sending and
+    // without clearing. A successful submit empties the textarea, so retry
+    // fill+Enter until the field clears: that is the observable "sent".
+    await expect(async () => {
+      await input.fill(command);
+      await expect(input).toHaveValue(command);
+      await input.press("Enter");
+      await expect(input).toHaveValue("");
+    }, { timeout: 10_000 }).toPass();
   };
   const uniq = Date.now().toString(36);
 

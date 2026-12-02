@@ -122,6 +122,24 @@ async function addObsidianPanel(page: import("@playwright/test").Page) {
   await tools.getByRole("button", { name: "Add Obsidian to canvas" }).click();
 }
 
+/** Spawning or focusing a card runs an animated fitView (~300ms), and a drop
+ * triggers a store→React Flow position sync. Any bounding box measured while
+ * those are in flight is stale the moment it is read — a pointerdown aimed at
+ * it lands on empty pane and the drag never starts. Wait for the rendered
+ * box to stop moving across consecutive samples before grabbing it. */
+async function settleNodeBox(locator: ReturnType<import("@playwright/test").Page["locator"]>) {
+  let stableSamples = 0;
+  let previousRect = "";
+  await expect.poll(async () => {
+    const rect = await locator.boundingBox();
+    const current = rect ? `${rect.x.toFixed(1)}:${rect.y.toFixed(1)}:${rect.width.toFixed(1)}:${rect.height.toFixed(1)}` : "";
+    stableSamples = current && current === previousRect ? stableSamples + 1 : 0;
+    previousRect = current;
+    return stableSamples;
+  }, { intervals: [100, 100, 100, 100, 100, 100], timeout: 6_000 }).toBeGreaterThanOrEqual(4);
+  return locator.boundingBox();
+}
+
 test("bottom dock shortcuts keep fixed targets, open Files separately, and expose GitHub PRs", async ({ page }) => {
   await boot(page);
   const filesButton = page.getByTestId("dock-files");
@@ -1503,9 +1521,16 @@ test("Obsidian creates, opens, renames, and trashes a note from Files", async ({
 
   const title = reader.locator("span[title='click to rename / move (use folder/name)']");
   await expect(title).toBeVisible();
-  await title.click({ timeout: 2_000 });
   const rename = reader.locator("input").first();
-  await expect(rename).toBeVisible();
+  // Opening the reader runs an animated fitView — a click measured during
+  // the camera flight can land off the title and never engage rename mode.
+  // Retry click→input-visible until the rename field actually appears.
+  await expect(async () => {
+    if (!(await rename.isVisible())) {
+      await title.click({ timeout: 2_000 });
+      await expect(rename).toBeVisible({ timeout: 2_000 });
+    }
+  }).toPass({ timeout: 10_000 });
   // Wait beyond the VaultPanel refresh cadence so a background poll cannot
   // detach the rename draft while the user is typing.
   await page.waitForTimeout(2_100);
@@ -1884,7 +1909,13 @@ test("Artifacts PDF menu exports each board document template and custom prompt"
 
   await pdfMenu.click();
   const question = `E2E custom PDF ${Date.now()}`;
-  await panel.getByPlaceholder("Ask for anything…").fill(question);
+  const ask = panel.getByPlaceholder("Ask for anything…");
+  // Controlled input — retry the fill until the value sticks so the submit
+  // doesn't read a momentarily-reverted empty field.
+  await expect(async () => {
+    await ask.fill(question);
+    await expect(ask).toHaveValue(question);
+  }).toPass();
   const customDownload = page.waitForEvent("download");
   await panel.getByTitle("Write a PDF about this from the board's state").click();
   const customFile = await customDownload;
@@ -2433,7 +2464,9 @@ test("panel card drags to a new position", async ({ page }) => {
   await page.locator("button[title*='your real vault']").first().click();
   const node = page.locator(".react-flow__node-panel").first();
   await expect(node).toBeVisible({ timeout: 8_000 });
-  const before = await node.boundingBox();
+  // Wait out the spawn/focus fitView animation before grabbing the header —
+  // a box measured mid-flight is stale by the time the pointer lands.
+  const before = await settleNodeBox(node);
   // Drag by the panel header/chrome area (top strip of the card).
   const box = before!;
   await page.mouse.move(box.x + box.width / 2, box.y + 12);
@@ -2452,9 +2485,12 @@ test("panel card drags to a new position", async ({ page }) => {
   expect(Math.abs(after!.x - before!.x)).toBeGreaterThan(40);
 
   await page.emulateMedia({ reducedMotion: "reduce" });
-  await page.mouse.move(after!.x + after!.width / 2, after!.y + 12);
+  // Re-measure after the drop sync AND the media change: the card can still
+  // be gliding into place, and the same stale-box miss flakes here.
+  const settled = await settleNodeBox(node);
+  await page.mouse.move(settled!.x + settled!.width / 2, settled!.y + 12);
   await page.mouse.down();
-  await page.mouse.move(after!.x + after!.width / 2 + 80, after!.y + 60, { steps: 6 });
+  await page.mouse.move(settled!.x + settled!.width / 2 + 80, settled!.y + 60, { steps: 6 });
   await expect(node).toHaveClass(/dragging/);
   const reducedMotionAnimation = await node.evaluate((el) => getComputedStyle(el.firstElementChild as Element).animationName);
   expect(reducedMotionAnimation).toBe("none");
@@ -2647,9 +2683,16 @@ test("Tools Pause all freezes every board PTY and Resume all continues them", as
   };
   let tools = await openTools();
   await tools.getByRole("button", { name: "Pause all" }).click();
-  // Allow any in-flight `sleep` child to return; then both shell-parent
-  // processes must remain stopped across a sustained observation window.
-  await page.waitForTimeout(500);
+  // The click→WS→daemon→SIGSTOP roundtrip is not instantaneous, so a fixed
+  // sleep can snap the "paused" sizes while a write is still in flight.
+  // Wait for both marker files to actually stop growing, then verify they
+  // stay stopped across a sustained observation window.
+  await expect.poll(async () => {
+    const before = markers.map((path) => statSync(path).size);
+    await page.waitForTimeout(300);
+    const after = markers.map((path) => statSync(path).size);
+    return JSON.stringify(after) === JSON.stringify(before) ? "stopped" : `growing:${JSON.stringify(after)}`;
+  }, { timeout: 10_000, intervals: [300, 400, 600, 1_000] }).toBe("stopped");
   const pausedSizes = markers.map((path) => statSync(path).size);
   await page.waitForTimeout(650);
   expect(markers.map((path) => statSync(path).size)).toEqual(pausedSizes);
