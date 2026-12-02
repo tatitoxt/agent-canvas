@@ -889,6 +889,24 @@ fn spawn_writer(sink: PtySink) -> (std::sync::mpsc::Sender<PendingPtyWrite>, Arc
     (writer_tx, writer_pending_bytes)
 }
 
+/// Create-or-assert the shim dir is ours alone: the socket, the spawn
+/// spec (which carries the launch token) and the runtime credential file
+/// all live there — a pre-planted foreign-owned dir would turn every one
+/// of them into a leak or a hijack. Callers fall back to an unsupervised
+/// shell rather than trusting it.
+#[cfg(unix)]
+fn secure_shim_dir(dir: &Path) -> Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+    let mut builder = std::fs::DirBuilder::new();
+    builder.mode(0o700).recursive(true).create(dir)?;
+    let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+    let md = std::fs::metadata(dir)?;
+    if md.uid() != unsafe { libc::geteuid() } || md.mode() & 0o077 != 0 {
+        anyhow::bail!("shim dir {} is not exclusively owned", dir.display());
+    }
+    Ok(())
+}
+
 /// Reader loop for a shim-backed agent: framed output instead of a raw
 /// PTY stream, and the shim owns the transcript file so this side never
 /// appends to it. An exit frame or a dead socket both mark the agent
@@ -1062,11 +1080,7 @@ impl AgentManager {
         // 0700: the dir holds the control socket AND the spawn spec, which
         // carries the operator launch token in `env`. Other local accounts
         // must not reach either one.
-        let mut builder = std::fs::DirBuilder::new();
-        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-        builder.recursive(true).create(&dir)?;
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+        secure_shim_dir(&dir)?;
         let sock = sock_path(&dir, id);
         let spec_file = spec_path(&dir, id);
         let transcript = self.transcript_path(id);
@@ -1187,6 +1201,11 @@ impl AgentManager {
         use crate::shim_proto::*;
         use std::os::unix::net::UnixStream;
         let dir = shim_dir(&self.transcript_dir.lock().unwrap());
+        // Same ownership check as launch: on reattach, a foreign-owned dir
+        // means the socket (and the READY pid we'd later kill) is forged.
+        if dir.exists() {
+            secure_shim_dir(&dir)?;
+        }
         let sock = sock_path(&dir, id);
         // The socket file only exists after the shim binds, and a just-
         // spawned shim needs a moment: connect-retry handles both cases.
