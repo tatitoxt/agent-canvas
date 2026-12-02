@@ -101,9 +101,12 @@ export class TauriCanvasClient {
   }
 
   ptyInput(agentId: string, bytes: Uint8Array) {
-    void invoke("pty_input", { agentId, data: b64encode(bytes) }).catch((e) =>
-      this.reportAgentFailure(agentId, e),
-    );
+    void invoke("pty_input", { agentId, data: b64encode(bytes) })
+      .then(() => this.clearPtyFailures("pty_input", agentId))
+      .catch((e) => {
+        this.reportPtyFailure("pty_input", agentId, e);
+        this.reportAgentFailure(agentId, e);
+      });
   }
 
   private reportAgentFailure(agentId: string, error: unknown) {

@@ -377,18 +377,11 @@ function SourceEditor({ path, text, onDraft }: { path: string; text: string; onD
   const entries = useBoard((st) => st.vaultEntries);
   const [draft, setDraft] = useState(text);
   const [saved, setSaved] = useState(text);
-<<<<<<< HEAD
   const [conflict, setConflict] = useState(false);
-||||||| parent of 396a65c (fix: harden terminal, spawn, and vault editing)
-=======
   const draftRef = useRef(text);
-  const savedRef = useRef(text);
-  const syncedRef = useRef({ path, text });
->>>>>>> 396a65c (fix: harden terminal, spawn, and vault editing)
   const [suggest, setSuggest] = useState<{ query: string; start: number } | null>(null);
   const [sel, setSel] = useState(0);
   const taRef = useRef<HTMLTextAreaElement>(null);
-<<<<<<< HEAD
   // The file copy this editing session is based on — the draft is a diff
   // against it. A vault read matching it is our own save echo (or no change);
   // anything newer while the editor is dirty came from another writer.
@@ -453,32 +446,6 @@ function SourceEditor({ path, text, onDraft }: { path: string; text: string; onD
   }, [path, text]);
   useEffect(() => { onDraft?.(text); /* mount: re-assert this session as the preview source */ // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-||||||| parent of 396a65c (fix: harden terminal, spawn, and vault editing)
-  useEffect(() => { setDraft(text); setSaved(text); setSuggest(null); }, [path, text]);
-=======
-  useEffect(() => {
-    const previous = syncedRef.current;
-    syncedRef.current = { path, text };
-    if (previous.path !== path) {
-      // Switching notes starts a new editor session.
-      draftRef.current = text;
-      savedRef.current = text;
-      setDraft(text);
-      setSaved(text);
-      setSuggest(null);
-      return;
-    }
-    if (previous.text !== text && draftRef.current === savedRef.current && draftRef.current === previous.text) {
-      // Accept a fresh vault read only while the editor is clean. A delayed
-      // read from note creation (or an external change) must not erase a
-      // draft the user has already started typing.
-      draftRef.current = text;
-      savedRef.current = text;
-      setDraft(text);
-      setSaved(text);
-    }
-  }, [path, text]);
->>>>>>> 396a65c (fix: harden terminal, spawn, and vault editing)
   const dirty = draft !== saved;
 
   // Saves are fire-and-forget on every transport — the only proof the write
@@ -574,20 +541,9 @@ function SourceEditor({ path, text, onDraft }: { path: string; text: string; onD
           }
           if ((e.metaKey || e.ctrlKey) && e.key === "s") {
             e.preventDefault();
-<<<<<<< HEAD
             // A conflicted draft needs an explicit choice in the conflict
             // bar — a reflexive ⌘S must not silently overwrite the other copy.
             if (!conflict && saveState !== "saving") saveDraft();
-||||||| parent of 396a65c (fix: harden terminal, spawn, and vault editing)
-            vaultWrite(path, draft);
-            setSaved(draft);
-            notify(`saved → ${path}`);
-=======
-            vaultWrite(path, draft);
-            savedRef.current = draft;
-            setSaved(draft);
-            notify(`saved → ${path}`);
->>>>>>> 396a65c (fix: harden terminal, spawn, and vault editing)
           }
         }}
         spellCheck={false}
@@ -649,16 +605,8 @@ function SourceEditor({ path, text, onDraft }: { path: string; text: string; onD
       )}
       <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 6 }}>
         <button
-<<<<<<< HEAD
           onClick={saveDraft}
           disabled={!dirty || conflict || saveState === "saving"}
-||||||| parent of 396a65c (fix: harden terminal, spawn, and vault editing)
-          onClick={() => { vaultWrite(path, draft); setSaved(draft); notify(`saved → ${path}`); }}
-          disabled={!dirty}
-=======
-          onClick={() => { vaultWrite(path, draft); savedRef.current = draft; setSaved(draft); notify(`saved → ${path}`); }}
-          disabled={!dirty}
->>>>>>> 396a65c (fix: harden terminal, spawn, and vault editing)
           style={{
             padding: "3px 12px", borderRadius: 10, fontSize: "var(--cv-text-xxs)", cursor: dirty && !conflict && saveState !== "saving" ? "pointer" : "default",
             border: "1px solid var(--cv-glass-edge)",
