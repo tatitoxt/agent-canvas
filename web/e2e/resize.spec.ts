@@ -148,10 +148,10 @@ test("interior drag still moves the card — resize zones do not eat the node dr
   const panelId = (await card.getAttribute("data-id"))!;
   const before = await panelGeom(page, panelId);
   const box = await card.boundingBox();
-  // Drag by the panel chrome just below the top edge strip — node drags
+  // Drag by the panel chrome below the top resize strip (10px) — node drags
   // start from the header area, while panel body content is interactive.
   const cx = box!.x + box!.width / 2;
-  const cy = box!.y + 12;
+  const cy = box!.y + 24;
   await page.mouse.move(cx, cy);
   await page.mouse.down();
   await page.mouse.move(cx + 90, cy + 60, { steps: 8 });

@@ -906,7 +906,7 @@ test("two canvas clients keep one live PTY attached while either client resizes"
 
   const beforeSize = await readPtySize(page, firstTerminal, `pty-size-before-${Date.now()}`);
 
-  const handle = secondPage.getByTestId("terminal-resize-handle");
+  const handle = secondPage.locator("[data-testid='terminal-resize-handle'][data-resize-direction='se']");
   const panel = handle.locator("xpath=..");
   const resizeDrawer = async (dx: number, dy: number) => {
     const before = await panel.boundingBox();
@@ -1075,7 +1075,9 @@ test("reconnect replays the latest PTY size when a resize happens before the sna
   await boot(page);
   await spawnTerm(page);
   await openDrawer(page);
-  const handle = page.getByTestId("terminal-resize-handle");
+  // The docked drawer's east/south growth is capped by its dock offset, so
+  // grow it through the free northwest corner instead.
+  const handle = page.locator("[data-testid='terminal-resize-handle'][data-resize-direction='nw']");
   const panel = handle.locator("xpath=..");
   const resize = async (dx: number, dy: number) => {
     const box = await panel.boundingBox();
@@ -1084,7 +1086,7 @@ test("reconnect replays the latest PTY size when a resize happens before the sna
     expect(grip).not.toBeNull();
     await page.mouse.move(grip!.x + grip!.width / 2, grip!.y + grip!.height / 2);
     await page.mouse.down();
-    await page.mouse.move(grip!.x + grip!.width / 2 + dx, grip!.y + grip!.height / 2 + dy, { steps: 8 });
+    await page.mouse.move(grip!.x + grip!.width / 2 - dx, grip!.y + grip!.height / 2 - dy, { steps: 8 });
     await page.mouse.up();
     await expect.poll(async () => (await panel.boundingBox())?.width ?? 0).toBeGreaterThan(box!.width + dx * 0.5);
   };

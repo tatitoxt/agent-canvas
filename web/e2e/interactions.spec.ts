@@ -98,7 +98,9 @@ test("terminal window can be dragged on canvas and persists after reload", async
   // testing its own drag affordance.
   const agentBox = await agent.boundingBox();
   expect(agentBox).toBeTruthy();
-  const agentStart = { x: agentBox!.x + 42, y: agentBox!.y + 13 };
+  // Perimeter resize grips cover the card's top edge — grab the name pill
+  // deeper inside the header instead of raw edge coordinates.
+  const agentStart = { x: agentBox!.x + 150, y: agentBox!.y + 17 };
   await expect.poll(() => page.evaluate(({ x, y }) =>
     !!document.elementFromPoint(x, y)?.closest(".react-flow__node-agent"), agentStart,
   )).toBe(true);

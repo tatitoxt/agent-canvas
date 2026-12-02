@@ -1907,9 +1907,13 @@ test("panel chrome minimizes, restores, and closes with accessible controls", as
   await expect(panel.locator(".nodrag.nowheel")).toBeHidden();
   const expand = panel.getByRole("button", { name: "Expand panel" });
   await expand.press("Enter");
-  await expect(expand).toBeVisible();
-  await expand.focus();
+  await expect(panel.locator(".nodrag.nowheel")).toBeVisible();
+  // Space on the re-shown Minimize button covers the keyup activation path,
+  // then Enter expands again for the maximize checks below.
+  await minimize.focus();
   await page.keyboard.press("Space");
+  await expect(panel.locator(".nodrag.nowheel")).toBeHidden();
+  await panel.getByRole("button", { name: "Expand panel" }).press("Enter");
   await expect(panel.locator(".nodrag.nowheel")).toBeVisible();
   const original = await panel.boundingBox();
   const maximize = panel.getByRole("button", { name: "Maximize panel" });
