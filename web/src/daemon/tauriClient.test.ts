@@ -259,7 +259,7 @@ describe("Tauri PTY startup replay", () => {
     tauriMocks.listen.mockImplementation(async () => () => {});
     tauriMocks.invoke.mockImplementation((cmd: string) => {
       if (cmd === "snapshot") return Promise.resolve({ type: "snapshot" });
-      if (cmd === command) return Promise.reject("Pause and resume are not supported on Windows yet");
+      if (cmd === command) return Promise.reject("Pause and resume are not supported on Windows");
       return Promise.resolve(null);
     });
     const errors: string[] = [];
@@ -270,7 +270,7 @@ describe("Tauri PTY startup replay", () => {
     });
 
     client[method]("main");
-    await vi.waitFor(() => expect(errors).toEqual(["Pause and resume are not supported on Windows yet"]));
+    await vi.waitFor(() => expect(errors).toEqual(["Pause and resume are not supported on Windows"]));
     expect(tauriMocks.invoke).toHaveBeenCalledWith(command, { boardId: "main" });
   });
 
