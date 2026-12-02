@@ -12,7 +12,29 @@ One websocket carries everything between a client and canvasd
 
 On connect the daemon immediately sends `snapshot` with the full board
 state, then streams live events. Auth: `?token=` on `/ws`,
-`Authorization: Bearer` on `/api/*` (per-launch random token).
+`Authorization: Bearer` on `/api/*`.
+
+### Token scopes
+
+Every credential resolves to a scope at connect/request time:
+
+- **`operator`** — full control: every `ClientMsg`, PTY input, and every
+  `/api/*` endpoint.
+- **`observer`** — read-only: receives the snapshot and live event stream,
+  may send read-only commands (`vault_list`, `vault_read`, `vault_peek`,
+  `vault_asset`, `vault_graph`, `vault_search`, `vault_discover`,
+  `repo_tree`, `repo_read`, `digest`, `studio_doc`, `memory_read`,
+  `memory_cards_read`, `transcript`, `diff_detail`) and call `GET`/`HEAD`
+  API endpoints. Mutate-type commands and PTY input are rejected with
+  `error: "forbidden: observer tokens are read-only"`; non-GET API calls
+  answer `403`.
+
+The per-launch token printed at startup (`CANVASD_TOKEN=…`) is a bootstrap
+`operator` credential that never expires and cannot be revoked. Additional
+tokens live in the `tokens` table of `.canvas/board.db` with
+`scope`/`created_at`/`expires_at`/`revoked`; expired or revoked tokens are
+rejected on `/ws` connect (`401`) and on REST (`401`). Mint and revoke via
+`POST /api/tokens` and `POST /api/tokens/revoke` (operator-only).
 
 ## Client → daemon (`ClientMsg`)
 
@@ -158,6 +180,8 @@ that limitation in mind until native lifecycle hooks are available.
 | `POST /api/share`         | `Authorization: Bearer` | Publish base64 artifact bytes (decoded cap 8 MB) → `{id, url}`. Lives only while the daemon runs. |
 | `GET /share/{id}`         | —                       | Public by design: the unguessable 16-hex id is the capability. Streams the bytes inline with their mime type. |
 | `GET /api/export`         | `Authorization: Bearer` | Full board-state dump (boards, layout, agents, workspaces, delegations), `version: 1`. |
+| `POST /api/tokens`        | `Authorization: Bearer` (operator) | Mint a scoped token. Body `{scope: "operator"\|"observer", ttl_secs?: int}` → `{token, scope, expires_at}`. |
+| `POST /api/tokens/revoke` | `Authorization: Bearer` (operator) | Revoke a minted token. Body `{token}` → `{revoked: true}`. The launch token cannot be revoked. |
 
 In the Tauri shell these endpoints are native commands (`github_proxy`,
 `share_create`, `export_state`) plus an embedded localhost server that

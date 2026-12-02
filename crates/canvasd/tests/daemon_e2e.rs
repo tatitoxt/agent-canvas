@@ -1937,3 +1937,179 @@ async fn held_input_is_dropped_when_the_agent_exits() {
         "held input must be dropped at exit; saw {seen:?}"
     );
 }
+
+/// Minimal REST helper over curl: returns (http status, body).
+fn api_call(
+    d: &Daemon,
+    method: &str,
+    path: &str,
+    token: Option<&str>,
+    body: Option<&str>,
+) -> (u16, String) {
+    let url = format!("http://127.0.0.1:{}{}", d.port, path);
+    let mut args = vec![
+        "-s".to_string(),
+        "-X".to_string(),
+        method.to_string(),
+        "-o".to_string(),
+        "-".to_string(),
+        "-w".to_string(),
+        "\n%{http_code}".to_string(),
+    ];
+    if let Some(t) = token {
+        args.push("-H".to_string());
+        args.push(format!("Authorization: Bearer {t}"));
+    }
+    if let Some(b) = body {
+        args.push("-H".to_string());
+        args.push("content-type: application/json".to_string());
+        args.push("-d".to_string());
+        args.push(b.to_string());
+    }
+    args.push(url);
+    let out = Command::new("curl").args(&args).output().expect("run curl");
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    let (body, status) = text.rsplit_once('\n').expect("curl -w status line");
+    (status.trim().parse().unwrap(), body.to_string())
+}
+
+#[tokio::test]
+async fn scoped_tokens_observer_read_only_and_expiry_revocation() {
+    let d = Daemon::start();
+
+    // Mint an observer token with the launch (operator) credential.
+    let (status, body) = api_call(
+        &d,
+        "POST",
+        "/api/tokens",
+        Some(&d.token),
+        Some(r#"{"scope":"observer"}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    let observer = serde_json::from_str::<Value>(&body).unwrap()["token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // The observer connects and receives the snapshot + event stream…
+    let (mut ws, _) = tokio_tungstenite::connect_async(d.ws_url(&observer))
+        .await
+        .expect("observer token should upgrade to WS");
+    let snap = next_ctrl(&mut ws, Duration::from_secs(5)).await.unwrap();
+    assert_eq!(snap["type"], "snapshot");
+
+    // …but every mutate-type command is rejected…
+    for cmd in [
+        json!({"cmd":"spawn_agent","name":"sneaky","command":"bash","cwd":"."}),
+        json!({"cmd":"pty_input","agent_id":"a","data":"eA=="}),
+        json!({"cmd":"kill_agent","agent_id":"a"}),
+        json!({"cmd":"pause_all"}),
+        json!({"cmd":"note_upsert","col":"todo","text":"x"}),
+    ] {
+        ws.send(Message::Text(cmd.to_string().into())).await.unwrap();
+        let seen = collect_until(&mut ws, Duration::from_secs(3), |m| {
+            m["type"] == "error"
+                && m["message"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("read-only")
+        })
+        .await;
+        assert!(
+            seen.iter().any(|m| m["type"] == "error"
+                && m["message"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("read-only")),
+            "{cmd} must be rejected for an observer; saw {seen:?}"
+        );
+    }
+    // …as is raw binary PTY input.
+    ws.send(Message::Binary(pty_frame("agent-1", b"ls\n").into()))
+        .await
+        .unwrap();
+    let seen = collect_until(&mut ws, Duration::from_secs(3), |m| {
+        m["type"] == "error"
+            && m["message"]
+                .as_str()
+                .unwrap_or("")
+                .contains("read-only")
+    })
+    .await;
+    assert!(
+        seen.iter().any(|m| m["type"] == "error"),
+        "binary PTY input must be rejected for an observer; saw {seen:?}"
+    );
+
+    // …while read-only commands still answer.
+    ws.send(Message::Text(json!({"cmd":"digest"}).to_string().into()))
+        .await
+        .unwrap();
+    let seen = collect_until(&mut ws, Duration::from_secs(3), |m| {
+        m["type"] == "session_digest"
+    })
+    .await;
+    assert!(
+        seen.iter().any(|m| m["type"] == "session_digest"),
+        "observer should still get read results; saw {seen:?}"
+    );
+
+    // REST: observers may read but not write.
+    let (status, _) = api_call(&d, "GET", "/api/export", Some(&observer), None);
+    assert_eq!(status, 200);
+    let (status, _) = api_call(
+        &d,
+        "POST",
+        "/api/share",
+        Some(&observer),
+        Some(r#"{"title":"t","mime":"text/plain","b64":"aGk="}"#),
+    );
+    assert_eq!(status, 403);
+    let (status, _) = api_call(
+        &d,
+        "POST",
+        "/api/tokens",
+        Some(&observer),
+        Some(r#"{"scope":"operator"}"#),
+    );
+    assert_eq!(status, 403, "observers cannot mint tokens");
+
+    // Revoked tokens stop authenticating on both transports.
+    let (status, _) = api_call(
+        &d,
+        "POST",
+        "/api/tokens/revoke",
+        Some(&d.token),
+        Some(&json!({"token": observer}).to_string()),
+    );
+    assert_eq!(status, 200);
+    assert!(tokio_tungstenite::connect_async(d.ws_url(&observer))
+        .await
+        .is_err());
+    let (status, _) = api_call(&d, "GET", "/api/export", Some(&observer), None);
+    assert_eq!(status, 401);
+
+    // Expired tokens are rejected too.
+    let (status, body) = api_call(
+        &d,
+        "POST",
+        "/api/tokens",
+        Some(&d.token),
+        Some(r#"{"scope":"operator","ttl_secs":1}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    let expiring = serde_json::from_str::<Value>(&body).unwrap()["token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(tokio_tungstenite::connect_async(d.ws_url(&expiring))
+        .await
+        .is_err());
+    let (status, _) = api_call(&d, "GET", "/api/export", Some(&expiring), None);
+    assert_eq!(status, 401);
+
+    // The launch token is unaffected throughout.
+    let (status, _) = api_call(&d, "GET", "/api/export", Some(&d.token), None);
+    assert_eq!(status, 200);
+}
