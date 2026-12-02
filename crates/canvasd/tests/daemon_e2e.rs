@@ -1008,6 +1008,11 @@ async fn share_and_export_roundtrip_over_http() {
         res.contains("content-disposition: inline; filename=\"e2e digest.pdf\""),
         "got: {res}"
     );
+    assert!(
+        res.to_ascii_lowercase()
+            .contains("x-content-type-options: nosniff"),
+        "got: {res}"
+    );
     assert!(res.contains("%PDF-e2e-bytes"), "body missing: {res}");
 
     // Unknown ids 404 with the same message either shell serves.
@@ -1065,6 +1070,75 @@ async fn share_and_export_roundtrip_over_http() {
     assert!(res.starts_with("HTTP/1.1 200"), "export failed: {res}");
     assert!(res.contains("\"version\":1"), "got: {res}");
     assert!(res.contains("\"boards\""), "got: {res}");
+}
+
+#[tokio::test]
+async fn public_share_active_content_is_downloaded_not_rendered() {
+    use base64::Engine;
+
+    let d = Daemon::start();
+    let auth = format!("Bearer {}", d.token);
+    for (title, mime, content) in [
+        (
+            "proof.html",
+            "text/html",
+            "<script>document.title='xss'</script>",
+        ),
+        (
+            "icon.svg",
+            "image/svg+xml",
+            "<svg onload=\"alert(1)\"></svg>",
+        ),
+    ] {
+        let payload = json!({
+            "title": title,
+            "mime": mime,
+            "b64": base64::engine::general_purpose::STANDARD.encode(content),
+        })
+        .to_string();
+        let created = raw_http(
+            d.port,
+            "POST",
+            "/api/share",
+            &[
+                ("Authorization", auth.as_str()),
+                ("Content-Type", "application/json"),
+            ],
+            payload.as_bytes(),
+        )
+        .await;
+        assert!(created.starts_with("HTTP/1.1 200"), "{created}");
+        let body = created.split("\r\n\r\n").nth(1).unwrap_or("");
+        let share_path = serde_json::from_str::<Value>(body).unwrap()["url"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        // A browser following the public URL must receive a download with
+        // the original name, never an executable HTML/SVG response.
+        let response = raw_http(d.port, "GET", &share_path, &[], b"").await;
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+        let headers = response
+            .split("\r\n\r\n")
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        assert!(
+            headers.contains("content-type: application/octet-stream"),
+            "{headers}"
+        );
+        assert!(
+            headers.contains(&format!(
+                "content-disposition: attachment; filename=\"{title}\""
+            )),
+            "{headers}"
+        );
+        assert!(
+            headers.contains("x-content-type-options: nosniff"),
+            "{headers}"
+        );
+        assert!(response.contains(content), "body missing: {response}");
+    }
 }
 
 /// Install fake CLIs the PTY's login shell resolves first: ~/.bash_profile
