@@ -9,7 +9,7 @@ import { EmptyState } from "./EmptyState";
 import { ReadingView, IMAGE_RE } from "./noteView";
 import { resolveNotePath } from "./notePath";
 import { GeneratePdfMenu } from "./GeneratePdfMenu";
-import { requestVaultDraftReload, saveVaultDraftEditors, type VaultDraftSave, vaultDraftSavers } from "../board/vaultDraftRegistry";
+import { createVaultDraftLock, isVaultDraftRegistered, saveVaultDraftEditors, vaultDraftEditors, vaultDraftSavers } from "../board/vaultDraftRegistry";
 
 const tabBtn = (on: boolean): React.CSSProperties => ({
   border: "none",
@@ -372,7 +372,7 @@ function FileTree({ entries, collapsed, toggle, vaultFile, onOpen, onPin, onBook
 
 /** Editable raw markdown — like Obsidian's Source mode. Tracks local
  *  edits and saves the whole file back to the vault via vault_write. */
-function SourceEditor({ path, text, vaultDir, onDraft, registerSave, onResolveConflict }: { path: string; text: string; vaultDir: string; onDraft?: (path: string, v: string) => void; registerSave?: (path: string, save: VaultDraftSave | null, draft?: () => string | null, discard?: () => void, setTransitioning?: (locked: boolean) => void, reload?: () => void) => void; onResolveConflict?: (path: string) => void }) {
+function SourceEditor({ path, text, vaultDir, panelId, onDraft, onResolveConflict }: { path: string; text: string; vaultDir: string; panelId: string; onDraft?: (path: string, v: string) => void; onResolveConflict?: (path: string) => void }) {
   const vaultWrite = useBoard((st) => st.vaultWrite);
   const notify = useBoard((st) => st.notify);
   const entries = useBoard((st) => st.vaultEntries);
@@ -382,25 +382,17 @@ function SourceEditor({ path, text, vaultDir, onDraft, registerSave, onResolveCo
   const savedRef = useRef(text);
   const syncedRef = useRef({ path, text, vaultDir });
   const savingRef = useRef(false);
-  const transitionLocks = useRef(0);
   const [saving, setSaving] = useState(false);
   const [transitioning, setTransitioning] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [suggest, setSuggest] = useState<{ query: string; start: number } | null>(null);
   const [sel, setSel] = useState(0);
   const taRef = useRef<HTMLTextAreaElement>(null);
-  const setEditorTransitioning = (locked: boolean) => {
-    transitionLocks.current = Math.max(0, transitionLocks.current + (locked ? 1 : -1));
-    const isTransitioning = transitionLocks.current > 0;
-    setTransitioning(isTransitioning);
-    if (isTransitioning) setSuggest(null);
-  };
   useEffect(() => {
     const previous = syncedRef.current;
     syncedRef.current = { path, text, vaultDir };
     if (previous.path !== path || previous.vaultDir !== vaultDir) {
       // Switching notes starts a new editor session.
-      setEditorTransitioning(false);
       draftRef.current = text;
       savedRef.current = text;
       setDraft(text);
@@ -435,7 +427,7 @@ function SourceEditor({ path, text, vaultDir, onDraft, registerSave, onResolveCo
       try {
         const confirmed = await vaultWrite(savedPath, snapshot, savedRef.current, false, vaultDir);
         if (!confirmed) {
-          setSaveError("Write was not confirmed; your draft is still here.");
+          setSaveError("Save not confirmed. Your draft is still here; retry saving or copy drafts and reload.");
           return false;
         }
         savedRef.current = snapshot;
@@ -458,8 +450,7 @@ function SourceEditor({ path, text, vaultDir, onDraft, registerSave, onResolveCo
       setSaveError(null);
       onDraft?.(path, savedRef.current);
     };
-    const reloadCurrent = (freshText?: string) => {
-      const current = freshText ?? syncedRef.current.text;
+    const reloadCurrent = (current: string) => {
       draftRef.current = current;
       savedRef.current = current;
       setDraft(current);
@@ -467,12 +458,22 @@ function SourceEditor({ path, text, vaultDir, onDraft, registerSave, onResolveCo
       setSaveError(null);
       onDraft?.(syncedRef.current.path, current);
     };
-    registerSave?.(path, save, getUnsavedDraft, discardDraft, setEditorTransitioning, reloadCurrent);
-    return () => registerSave?.(path, null);
-  }, [notify, onDraft, path, registerSave, vaultWrite, vaultDir]);
+    const lock = createVaultDraftLock((locked) => {
+      setTransitioning(locked);
+      if (locked) setSuggest(null);
+    });
+    const id = Symbol();
+    vaultDraftSavers.set(id, {
+      panelId, vaultDir, path, save, draft: getUnsavedDraft, discard: discardDraft, reload: reloadCurrent, acquire: lock.acquire,
+    });
+    return () => {
+      vaultDraftSavers.delete(id);
+      lock.dispose();
+    };
+  }, [notify, onDraft, panelId, path, vaultWrite, vaultDir]);
 
   const saveDraft = async () => {
-    if (savingRef.current) return;
+    if (transitioning || savingRef.current) return;
     const savedPath = path;
     const snapshot = draftRef.current;
     savingRef.current = true;
@@ -481,7 +482,7 @@ function SourceEditor({ path, text, vaultDir, onDraft, registerSave, onResolveCo
     try {
       const confirmed = await vaultWrite(savedPath, snapshot, savedRef.current, false, vaultDir);
       if (!confirmed) {
-        setSaveError("Write was not confirmed; your draft is still here.");
+        setSaveError("Save not confirmed. Your draft is still here; retry saving or copy drafts and reload.");
         return;
       }
       if (syncedRef.current.path === savedPath) {
@@ -585,7 +586,7 @@ function SourceEditor({ path, text, vaultDir, onDraft, registerSave, onResolveCo
       <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 6 }}>
         <button
           onClick={() => { void saveDraft(); }}
-          disabled={!dirty || saving}
+          disabled={!dirty || saving || transitioning}
           style={{
             padding: "3px 12px", borderRadius: 10, fontSize: "var(--cv-text-xxs)", cursor: dirty ? "pointer" : "default",
             border: "1px solid var(--cv-glass-edge)",
@@ -599,6 +600,7 @@ function SourceEditor({ path, text, vaultDir, onDraft, registerSave, onResolveCo
         {saveError && onResolveConflict && (
           <button
             type="button"
+            disabled={transitioning}
             onClick={() => onResolveConflict(path)}
             style={{ padding: "3px 8px", borderRadius: 8, fontSize: "var(--cv-text-xxs)", cursor: "pointer", border: "1px solid var(--cv-glass-edge)", background: "var(--cv-glass-hi)", color: "var(--cv-ink)" }}
           >
@@ -618,8 +620,8 @@ function SourceEditor({ path, text, vaultDir, onDraft, registerSave, onResolveCo
 export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
   const vaultDir = useBoard((s) => s.vaultDir);
   const vaultEntries = useBoard((s) => s.vaultEntries);
+  const vaultListing = useBoard((s) => s.vaultListing);
   const vaultFile = useBoard((s) => s.vaultFile);
-  const vaultFileRequestPath = useBoard((s) => s.vaultFileRequestPath);
   const vaultReadFailure = useBoard((s) => s.vaultReadFailure);
   const vaultList = useBoard((s) => s.vaultList);
   const vaultRead = useBoard((s) => s.vaultRead);
@@ -700,6 +702,7 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
   const [view, setView] = useState<"reading" | "source" | "split" | "graph">("reading");
   const [renaming, setRenaming] = useState(false);
   const [renName, setRenName] = useState("");
+  const [renamePrompt, setRenamePrompt] = useState<{ dir: string; path: string; newPath: string; count: number } | null>(null);
   const renameCommit = useRef(false);
   const renamePath = useRef(vaultFile?.path ?? null);
   useEffect(() => {
@@ -708,6 +711,7 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
     renamePath.current = path;
     setRenaming(false);
     setRenName(path?.replace(/\.md$/i, "") ?? "");
+    setRenamePrompt(null);
   }, [vaultFile?.path]);
   // Keep the reading pane in sync with edits made in Obsidian itself. Pause
   // polling while Source/Split is active so an in-progress draft stays local.
@@ -731,65 +735,36 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
     return () => window.clearInterval(timer);
   }, [view, vaultFile?.path, vaultRead, renaming]);
   const [splitDraft, setSplitDraft] = useState<{ path: string; text: string } | null>(null);
-  const draftSaverId = useRef(Symbol("vault-draft-saver"));
-  const registerSourceDraft = useCallback((path: string, save: VaultDraftSave | null, draft?: () => string | null, discard?: () => void, setTransitioning?: (locked: boolean) => void, reload?: () => void) => {
-    if (save && draft && discard && setTransitioning && reload) vaultDraftSavers.set(draftSaverId.current, { panelId, vaultDir, path, save, draft, discard, reload, setTransitioning });
-    else if (vaultDraftSavers.get(draftSaverId.current)?.path === path) vaultDraftSavers.delete(draftSaverId.current);
-  }, [panelId, vaultDir]);
+  const onSourceDraft = useCallback((path: string, text: string) => setSplitDraft({ path, text }), []);
+  const previewText = view === "split" && splitDraft && splitDraft.path === vaultFile?.path ? splitDraft.text : vaultFile?.text ?? "";
+  const previewRef = useRef<HTMLDivElement>(null);
   const copyDraftsAndReload = async (path: string) => {
-    const editors = [...vaultDraftSavers.values()].filter((editor) => editor.vaultDir === vaultDir && editor.path === path);
-    for (const editor of editors) editor.setTransitioning(true);
-    const drafts = editors.map((editor) => editor.draft()).filter((draft): draft is string => draft !== null);
-    if (drafts.length > 0) {
-      const backup = drafts.map((draft, index) => `--- ${path} · draft ${index + 1} ---\n${draft}`).join("\n\n");
-      try {
+    try {
+      await useBoard.getState().vaultReloadNote(path, async (drafts) => {
+        const backup = drafts.map((draft, index) => `--- ${path} · draft ${index + 1} ---\n${draft}`).join("\n\n");
         await navigator.clipboard.writeText(backup);
-      } catch {
-        for (const editor of editors) editor.setTransitioning(false);
-        notify("Could not copy the drafts; they are still in the editor.");
-        return;
-      }
-      if (useBoard.getState().vaultDir !== vaultDir) {
-        for (const editor of editors) editor.setTransitioning(false);
-        notify("The active vault changed; the draft remains in the editor and clipboard.");
-        return;
-      }
-      requestVaultDraftReload(vaultDir, path);
-      notify(`${drafts.length} draft${drafts.length === 1 ? "" : "s"} copied; fetching the current file for ${path}.`);
-    }
-    vaultRead(path);
-  };
-  const saveBeforeNoteChange = async () => {
-    const current = useBoard.getState().vaultFile;
-    if (!current) return true;
-    // VaultPanel can be mounted in more than one board/panel. Lock every
-    // editor instance for this path so a second pane cannot keep accepting
-    // keystrokes while the shared vault file is switching.
-    const allEditors = [...vaultDraftSavers.values()].filter((editor) => editor.vaultDir === vaultDir && editor.path === current.path);
-    return saveVaultDraftEditors(allEditors);
-  };
-  const unlockNoteChange = (path?: string) => {
-    const target = path ?? useBoard.getState().vaultFile?.path;
-    if (!target) return;
-    for (const editor of vaultDraftSavers.values()) {
-      if (editor.vaultDir === vaultDir && editor.path === target) editor.setTransitioning(false);
+        notify(`${drafts.length} draft${drafts.length === 1 ? "" : "s"} copied for ${path}.`);
+      });
+    } catch {
+      notify("Could not copy the drafts; they are still in the editor.");
     }
   };
-  useEffect(() => {
-    // Release only after a successful read. A failed read leaves Source
-    // locked against saving from its stale base until retry or navigation.
-    if (vaultFileRequestPath != null) return;
+  const withSavedDrafts = async (action: () => boolean | void | Promise<boolean | void>): Promise<boolean> => {
     const path = useBoard.getState().vaultFile?.path;
-    if (!path) return;
-    if (vaultReadFailure?.dir === vaultDir && vaultReadFailure.path === path) return;
-    for (const editor of vaultDraftSavers.values()) {
-      if (editor.vaultDir === vaultDir && editor.path === path) editor.setTransitioning(false);
+    const editors = vaultDraftEditors(vaultDir, path);
+    const release = await saveVaultDraftEditors(editors);
+    if (!release) return false;
+    try {
+      const current = useBoard.getState();
+      if (current.vaultDir !== vaultDir || current.vaultFile?.path !== path || editors.some((editor) => !isVaultDraftRegistered(editor))) return false;
+      return (await action()) !== false;
+    } finally {
+      release();
     }
-  }, [vaultFileRequestPath, vaultReadFailure, vaultDir]);
+  };
   const openNote = async (path: string) => {
     if (useBoard.getState().vaultFile?.path === path) return;
-    if (!await saveBeforeNoteChange()) return;
-    vaultRead(path);
+    await useBoard.getState().vaultOpenNote(path);
   };
   const [genOpen, setGenOpen] = useState(false);
   const [newNote, setNewNote] = useState(false);
@@ -812,16 +787,17 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
 
   // Click in the tree: .md opens the reader, an image opens a lightbox.
   const openEntry = (e: string) => {
+    if (useBoard.getState().vaultDir !== vaultDir) return;
     if (IMAGE_RE.test(e)) { setImgView(e); vaultAsset(e); }
     else void openNote(e);
   };
 
   const changeVault = async (nextDir: string) => {
     if (nextDir === vaultDir) return false;
-    if (!await saveBeforeNoteChange()) return false;
-    vaultList(nextDir);
-    setSplitDraft(null);
-    return true;
+    return withSavedDrafts(async () => {
+      if (!await vaultList(nextDir)) return false;
+      setSplitDraft(null);
+    });
   };
 
   // Backlinks — Obsidian's "Linked mentions": fetch the vault graph when a
@@ -848,26 +824,29 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
    * panel): skips frontmatter and fenced code, keeps the line index used by
    * the `vh-<line>` ids ReadingView renders. */
   const headings = useMemo(() => {
-    if (!vaultFile) return [] as { line: number; depth: number; title: string }[];
     const out: { line: number; depth: number; title: string }[] = [];
     let inCode = false;
-    vaultFile.text.split("\n").forEach((l, i) => {
+    previewText.split("\n").forEach((l, i) => {
       if (/^\s*```/.test(l)) { inCode = !inCode; return; }
       if (inCode) return;
       const m = l.match(/^(#{1,6})\s+(.*)/);
       if (m) out.push({ line: i, depth: m[1].length, title: m[2].replace(/[*_~=`[\]]/g, "") });
     });
     return out;
-  }, [vaultFile]);
+  }, [previewText]);
+
+  const scrollToHeading = useCallback((line: number) => {
+    previewRef.current?.querySelector(`:scope > [id="vh-${line}"]`)?.scrollIntoView({ block: "start" });
+  }, []);
 
   // After opening a note via [[note#heading]], scroll to that heading
   // once its content (and thus the vh-<line> anchors) is rendered.
   useEffect(() => {
     if (!pendingAnchor || !vaultFile) return;
     const h = headings.find((x) => x.title.trim().toLowerCase() === pendingAnchor);
-    if (h) document.getElementById(`vh-${h.line}`)?.scrollIntoView({ block: "start" });
+    if (h) scrollToHeading(h.line);
     setPendingAnchor(null);
-  }, [vaultFile?.path, pendingAnchor, headings]);
+  }, [vaultFile?.path, pendingAnchor, headings, scrollToHeading]);
 
   const openDaily = async () => {
     if (!vaultDir) { notify("open a vault first"); return; }
@@ -876,19 +855,18 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
     const path = `Daily/${stamp}.md`;
     if (useBoard.getState().vaultFile?.path === path) return;
     if (vaultEntries.includes(path)) {
-      if (!await saveBeforeNoteChange()) return;
-      vaultRead(path);
+      await openNote(path);
     } else {
-      if (!await saveBeforeNoteChange()) return;
-      if (!await vaultCreateAndOpen(path, `# ${stamp}\n\n`)) {
-        // Obsidian may have created today's note after the last vault listing.
-        // The exclusive create failed, so read the existing file without replacing it.
-        unlockNoteChange();
-        vaultRead(path);
-        return;
-      }
-      setTimeout(() => vaultList(vaultDir), 150);
-      notify(`daily note → ${path}`);
+      await withSavedDrafts(async () => {
+        if (!await vaultCreateAndOpen(path, `# ${stamp}\n\n`)) {
+          // Obsidian may have created today's note after the last vault listing.
+          // The exclusive create failed, so read the existing file without replacing it.
+          await vaultRead(path);
+          return;
+        }
+        setTimeout(() => { if (useBoard.getState().vaultDir === vaultDir) vaultList(vaultDir); }, 150);
+        notify(`daily note → ${path}`);
+      });
     }
   };
 
@@ -900,33 +878,43 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
       notify(`note already exists: ${path}`);
       return;
     }
-    if (!await saveBeforeNoteChange()) return;
-    if (!await vaultCreateAndOpen(path, `# ${name.split("/").pop()}\n`)) {
-      unlockNoteChange();
-      return;
-    }
-    setTimeout(() => vaultList(vaultDir), 150);
-    setNewNote(false); setNewName("");
-    notify(`created ${name}.md`);
+    await withSavedDrafts(async () => {
+      if (!await vaultCreateAndOpen(path, `# ${name.split("/").pop()}\n`)) return;
+      setTimeout(() => { if (useBoard.getState().vaultDir === vaultDir) vaultList(vaultDir); }, 150);
+      setNewNote(false); setNewName("");
+      notify(`created ${name}.md`);
+    });
   };
 
   const onDeleteFile = async (p: string) => {
     if (armedDel === p) {
-      if (vaultFile?.path === p && !await saveBeforeNoteChange()) return;
-      if (!await vaultDelete(p)) {
-        if (vaultFile?.path === p) unlockNoteChange(p);
-        return;
-      }
-      setArmedDel(null);
-      if (vaultFile?.path === p) {
-        closeVaultFile();
-        setSplitDraft(null);
-      }
-      notify(`deleted ${p}`);
+      const deleteFile = async () => {
+        if (!await vaultDelete(p)) return;
+        setArmedDel(null);
+        const current = useBoard.getState();
+        if (current.vaultDir === vaultDir && current.vaultFile?.path === p) {
+          closeVaultFile();
+          setSplitDraft(null);
+        }
+        notify(`deleted ${p}`);
+      };
+      if (vaultFile?.path === p) await withSavedDrafts(deleteFile);
+      else await deleteFile();
     } else {
       setArmedDel(p);
       setTimeout(() => setArmedDel((c) => (c === p ? null : c)), 2500);
     }
+  };
+
+  const applyRename = async (path: string, newPath: string) => {
+    let renamed = false;
+    await withSavedDrafts(async () => { renamed = await vaultRename(path, newPath); });
+    if (!renamed) {
+      renameCommit.current = false;
+      return;
+    }
+    notify(`renamed → ${newPath}`);
+    setRenaming(false);
   };
 
   const commitRename = async () => {
@@ -937,17 +925,14 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
     // Sanitization is for an explicit rename only. Merely focusing and
     // blurring an untouched title (which may contain valid platform-specific
     // punctuation) must not silently move the note or break its links.
-    if (name && vaultFile && rawName !== vaultFile.path.replace(/\.md$/i, "") && `${name}.md` !== vaultFile.path) {
-      if (!await saveBeforeNoteChange()) {
-        renameCommit.current = false;
+    const newPath = `${name}.md`;
+    if (name && vaultFile && rawName !== vaultFile.path.replace(/\.md$/i, "") && newPath !== vaultFile.path) {
+      if (backlinks.length) {
+        setRenamePrompt({ dir: vaultDir, path: vaultFile.path, newPath, count: backlinks.length });
         return;
       }
-      if (!await vaultRename(vaultFile.path, `${name}.md`)) {
-        unlockNoteChange(vaultFile.path);
-        renameCommit.current = false;
-        return;
-      }
-      notify(`renamed → ${name}.md`);
+      await applyRename(vaultFile.path, newPath);
+      return;
     }
     setRenaming(false);
   };
@@ -983,35 +968,33 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
         if (anchor) setPendingAnchor(anchor);
         return;
       }
-      if (!await saveBeforeNoteChange()) return;
-      vaultRead(existing);
-      if (anchor) setPendingAnchor(anchor);
+      if (await useBoard.getState().vaultOpenNote(existing) && anchor) setPendingAnchor(anchor);
       return;
     }
     // Obsidian creates a note when an unresolved wikilink is opened. Keep
     // folder paths, but sanitize each segment and reject traversal before
     // asking the vault writer to create the file.
     if (!vaultDir || !target) return;
-    if (!await saveBeforeNoteChange()) return;
     const path = target.split("/").map((part) => part.replace(/[\\:*?"<>|]/g, "-")).join("/");
     if (path.split("/").some((part) => !part || part === "." || part === "..")) {
-      unlockNoteChange();
       notify("cannot create note from this wikilink");
       return;
     }
     const title = path.split("/").pop()!;
-    if (!await vaultWrite(`${path}.md`, `# ${title}\n`, undefined, true)) {
-      // A concurrent Obsidian create can win after the last VaultListing.
-      // Read the on-disk note so the link still opens without clobbering it.
-      unlockNoteChange();
-      vaultRead(`${path}.md`);
+    await withSavedDrafts(async () => {
+      if (!await vaultWrite(`${path}.md`, `# ${title}\n`, undefined, true)) {
+        // A concurrent Obsidian create can win after the last VaultListing.
+        // Read the on-disk note so the link still opens without clobbering it.
+        await vaultRead(`${path}.md`);
+        if (anchor) setPendingAnchor(anchor);
+        return;
+      }
       if (anchor) setPendingAnchor(anchor);
-      return;
-    }
-    if (anchor) setPendingAnchor(anchor);
-    vaultList(vaultDir);
-    vaultRead(`${path}.md`);
-    notify(`created ${path}.md`);
+      if (useBoard.getState().vaultDir !== vaultDir) return;
+      vaultList(vaultDir);
+      await vaultRead(`${path}.md`);
+      notify(`created ${path}.md`);
+    });
   };
 
   // Embed resolution for ![[note]] / ![[img.png]] transclusion:
@@ -1412,7 +1395,23 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
           armedDel={armedDel}
           bookmarks={bookmarks}
         />
-        {shown.length === 0 && vaultDir && vaultEntries.length === 0 && (
+        {vaultListing?.status === "loading" && <div role="status">Loading vault…</div>}
+        {vaultListing?.status === "unavailable" && (
+          <div role="alert">
+            <EmptyState
+              compact
+              icon="vault"
+              title="Vault unavailable"
+              actions={[{ label: "Retry", onClick: () => {
+                if (vaultListing.dir === vaultDir) void vaultList(vaultDir);
+                else void changeVault(vaultListing.dir).then((changed) => { if (changed) setSwitchOpen(false); });
+              } }]}
+            >
+              {vaultListing.error}
+            </EmptyState>
+          </div>
+        )}
+        {shown.length === 0 && vaultDir && vaultEntries.length === 0 && vaultListing?.status === "ready" && (
           <EmptyState
             compact
             icon="notes"
@@ -1458,7 +1457,22 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
           }}
         >
           <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", marginBottom: 8, gap: 6 }}>
-            {renaming ? (
+            {renamePrompt?.dir === vaultDir && renamePrompt.path === vaultFile.path ? (
+              <div role="alertdialog" aria-label="Confirm rename" style={{ color: "var(--cv-ink-dim)", fontSize: "var(--cv-text-xs)" }}>
+                <span>
+                  {renamePrompt.count} {renamePrompt.count === 1 ? "note links" : "notes link"} here.
+                  {" Incoming wikilinks won't be updated. Clicking them can create an empty note with the old name."}
+                </span>{" "}
+                <button type="button" className="cv-mini-btn" style={actionBtn} onClick={() => {
+                  setRenamePrompt(null);
+                  setRenaming(false);
+                }}>Cancel</button>{" "}
+                <button type="button" className="cv-mini-btn" style={actionBtn} onClick={() => {
+                  setRenamePrompt(null);
+                  void applyRename(renamePrompt.path, renamePrompt.newPath);
+                }}>Confirm rename</button>
+              </div>
+            ) : renaming ? (
               <input
                 autoFocus
                 data-vault-rename-input
@@ -1509,11 +1523,10 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
                 title="Close note (save unsaved changes first)"
                 style={{ border: "none", background: "none", color: "var(--cv-ink-dim)", cursor: "pointer", fontSize: "var(--cv-text-md)" }}
                 onClick={() => {
-                  void (async () => {
-                    if (!await saveBeforeNoteChange()) return;
+                  void withSavedDrafts(() => {
                     closeVaultFile();
                     setSplitDraft(null);
-                  })();
+                  });
                 }}
               >
                 ×
@@ -1558,7 +1571,7 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
                         <button
                           key={h.line}
                           onClick={() => {
-                            document.getElementById(`vh-${h.line}`)?.scrollIntoView({ block: "start" });
+                            scrollToHeading(h.line);
                             setOutlineOpen(false);
                           }}
                           style={{
@@ -1581,7 +1594,8 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
           </div>
           {view === "reading" && (
             <ReadingView
-              text={vaultFile.text}
+              ref={previewRef}
+              text={previewText}
               onLink={openByName}
               onTag={(t) => setFilter(t)}
               embedLookup={resolveEmbed}
@@ -1600,18 +1614,20 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
             <div style={{ flex: 1, display: (view === "source" || view === "split") ? "flex" : "none", minHeight: 0, gap: 8 }}>
               <div style={{ flex: 1, display: "flex", flexDirection: "column", minWidth: 0 }}>
                 <SourceEditor
+                  key={JSON.stringify([vaultDir, vaultFile.path])}
                   path={vaultFile.path}
                   text={vaultFile.text}
                   vaultDir={vaultDir}
-                  onDraft={(path, v) => setSplitDraft({ path, text: v })}
-                  registerSave={registerSourceDraft}
+                  panelId={panelId}
+                  onDraft={onSourceDraft}
                   onResolveConflict={copyDraftsAndReload}
                 />
               </div>
               {view === "split" && (
                 <div style={{ flex: 1, minWidth: 0, overflowY: "auto", borderLeft: "1px solid var(--cv-glass-edge)", paddingLeft: 8 }}>
                   <ReadingView
-                    text={splitDraft?.path === vaultFile.path ? splitDraft.text : vaultFile.text}
+                    ref={previewRef}
+                    text={previewText}
                     onLink={openByName}
                     onTag={(t) => setFilter(t)}
                     embedLookup={resolveEmbed}

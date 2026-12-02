@@ -556,6 +556,7 @@ fn snapshot_features() -> Vec<String> {
         "vault_write_conflict_check".to_string(),
         "vault_create_exclusive".to_string(),
         "vault_mutation_ack".to_string(),
+        "vault_list_result".to_string(),
         "memory_write_ack".to_string(),
         "memory_cards".to_string(),
         "approval_ack".to_string(),

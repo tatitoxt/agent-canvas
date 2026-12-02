@@ -372,11 +372,15 @@ fn is_vault_image(name: &str) -> bool {
     )
 }
 
-fn vault_list_entries(root: &PathBuf) -> Vec<String> {
+fn vault_list_entries(root: &PathBuf) -> std::io::Result<Vec<String>> {
     let mut entries = Vec::new();
     let mut stack = vec![root.clone()];
     while let Some(d) = stack.pop() {
-        if let Ok(rd) = std::fs::read_dir(&d) {
+        let listing = match std::fs::read_dir(&d) {
+            Err(error) if &d == root => return Err(error),
+            listing => listing,
+        };
+        if let Ok(rd) = listing {
             for e in rd.flatten() {
                 let p = e.path();
                 let name = e.file_name().to_string_lossy().to_string();
@@ -399,7 +403,7 @@ fn vault_list_entries(root: &PathBuf) -> Vec<String> {
         }
     }
     entries.sort();
-    entries
+    Ok(entries)
 }
 
 /// Flat repository file list for the Code Editor. Repositories must already
@@ -1238,31 +1242,27 @@ fn open_obsidian(
 /// what grants that canonical root to the sandbox and persists the grant in
 /// the user-level `allowed-roots` file.
 fn emit_vault_listing(app: &AppHandle, state: &CanvasState, dir: String) {
-    if let Some(canon) = canon_through_missing(Path::new(&dir)) {
+    if let Ok(entries) = collect_vault_listing(state, &dir) {
+        emit_control(app, &ServerMsg::VaultListing { dir, entries });
+    }
+}
+
+fn collect_vault_listing(state: &CanvasState, dir: &str) -> Result<Vec<String>, String> {
+    if let Some(canon) = canon_through_missing(Path::new(dir)) {
         if !root_allowed(&state.allowed_roots, &canon) {
             persist_allowed_root(&state.allowed_roots, &canon);
         }
     }
-    match vault_sandbox_dir(&state.allowed_roots, &dir) {
-        Ok(root) => {
-            let mut entries = vault_list_entries(&root);
-            entries.truncate(2000);
-            emit_control(app, &ServerMsg::VaultListing { dir, entries });
-        }
-        Err(message) => emit_control(
-            app,
-            &ServerMsg::Error {
-                agent_id: None,
-                message,
-            },
-        ),
-    }
+    let root = vault_sandbox_dir(&state.allowed_roots, dir)?;
+    let mut entries =
+        vault_list_entries(&root).map_err(|e| format!("Could not list vault {dir}: {e}"))?;
+    entries.truncate(2000);
+    Ok(entries)
 }
 
 #[tauri::command]
-fn vault_list(app: AppHandle, state: State<'_, CanvasState>, dir: String) -> Result<(), String> {
-    emit_vault_listing(&app, state.inner(), dir);
-    Ok(())
+fn vault_list(state: State<'_, CanvasState>, dir: String) -> Result<Vec<String>, String> {
+    collect_vault_listing(state.inner(), &dir)
 }
 
 #[tauri::command]
@@ -1280,7 +1280,7 @@ fn vault_graph(app: AppHandle, state: State<'_, CanvasState>, dir: String) -> Re
             return Ok(());
         }
     };
-    let nodes = vault_list_entries(&root);
+    let nodes = vault_list_entries(&root).unwrap_or_default();
     let resolve = |name: &str| -> Option<String> {
         let n = name.trim();
         nodes
@@ -1396,6 +1396,7 @@ fn vault_read(
     state: State<'_, CanvasState>,
     dir: String,
     path: String,
+    request_id: Option<String>,
 ) -> Result<(), String> {
     if !path.ends_with(".md") {
         return Err("not a markdown file in the vault".into());
@@ -1405,14 +1406,22 @@ fn vault_read(
         return Err("not a markdown file in the vault".into());
     }
     let text = std::fs::read_to_string(&file).map_err(|e| e.to_string())?;
-    emit_control(
-        &app,
-        &ServerMsg::VaultFile {
+    let response = if let Some(request_id) = request_id {
+        ServerMsg::VaultReadResult {
+            request_id,
+            dir,
+            path,
+            text: Some(text),
+            error: None,
+        }
+    } else {
+        ServerMsg::VaultFile {
             dir: Some(dir),
             path,
             text,
-        },
-    );
+        }
+    };
+    emit_control(&app, &response);
     Ok(())
 }
 
@@ -1601,22 +1610,18 @@ fn vault_write(
     text: String,
     base_text: Option<String>,
     create_only: Option<bool>,
+    recreate_missing: Option<bool>,
 ) -> Result<(), String> {
     if !path.ends_with(".md") {
         return Err(format!("vault write refused: {path}"));
     }
     let file = vault_sandbox_resolve(&state.allowed_roots, &dir, &path)?;
-    if let Some(base_text) = base_text {
-        let current = std::fs::read_to_string(&file).map_err(|_| {
-            "vault note changed or was removed since it was loaded; reload before saving"
-                .to_string()
-        })?;
-        if current != base_text {
-            return Err("vault note changed since it was loaded; reload before saving".into());
-        }
-    }
-    if let Some(parent) = file.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    if create_only.unwrap_or(false) {
+        canvasd::vault::create_text_if_absent(&file, &text)?;
+    } else if recreate_missing.unwrap_or(false) {
+        canvasd::vault::write_snapshot_text(&file, &text, base_text.as_deref())?;
+    } else {
+        canvasd::vault::write_text_if_unchanged(&file, &text, base_text.as_deref())?;
     }
     emit_control(
         &app,

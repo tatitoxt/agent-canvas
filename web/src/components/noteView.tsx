@@ -160,7 +160,8 @@ ReadingView.scopeN = 0;
  * bullet/numbered lists, tasks, blockquotes, fenced code. */
 export const IMAGE_RE = /\.(png|jpe?g|gif|webp|svg|ico)$/i;
 
-export function ReadingView({ text, onLink, onTag, onToggleTask, depth = 0, embedLookup, embedFetch, embedAsset, embedAssetFetch, entries, onOpenExternal }: {
+export function ReadingView({ ref, text, onLink, onTag, onToggleTask, depth = 0, embedLookup, embedFetch, embedAsset, embedAssetFetch, entries, onOpenExternal }: {
+  ref?: React.Ref<HTMLDivElement>;
   text: string;
   onLink?: (name: string) => void;
   onTag?: (tag: string) => void;
@@ -510,7 +511,7 @@ export function ReadingView({ text, onLink, onTag, onToggleTask, depth = 0, embe
     );
   }
   return (
-    <div style={{ flex: 1, overflow: "auto", padding: "10px 18px", fontSize: "var(--cv-text-sm)", lineHeight: 1.7, color: "var(--cv-ink)", fontFamily: "inherit" }}>
+    <div ref={ref} style={{ flex: 1, overflow: "auto", padding: "10px 18px", fontSize: "var(--cv-text-sm)", lineHeight: 1.7, color: "var(--cv-ink)", fontFamily: "inherit" }}>
       {els}
     </div>
   );

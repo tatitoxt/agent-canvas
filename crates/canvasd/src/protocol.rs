@@ -106,6 +106,8 @@ pub enum ClientMsg {
     /// List markdown files under a vault directory (Obsidian-style vault).
     VaultList {
         dir: String,
+        #[serde(default)]
+        request_id: Option<String>,
     },
     /// List the file tree of a repository/root directory — all file types,
     /// for the repo explorer panel. Same sandbox rules as the vault.
@@ -129,6 +131,8 @@ pub enum ClientMsg {
     VaultRead {
         dir: String,
         path: String,
+        #[serde(default)]
+        request_id: Option<String>,
     },
     /// Read one file without making it "the open note" — powers `![[embeds]]`.
     VaultPeek {
@@ -160,6 +164,8 @@ pub enum ClientMsg {
         base_text: Option<String>,
         #[serde(default)]
         create_only: bool,
+        #[serde(default)]
+        recreate_missing: bool,
         #[serde(default)]
         request_id: Option<String>,
     },
@@ -724,6 +730,12 @@ pub enum ServerMsg {
         dir: String,
         entries: Vec<String>,
     },
+    VaultListResult {
+        request_id: String,
+        dir: String,
+        entries: Option<Vec<String>>,
+        error: Option<String>,
+    },
     /// Repo explorer: flat file tree of a root. Same forward-slash wire
     /// contract as VaultListing.
     RepoListing {
@@ -742,6 +754,13 @@ pub enum ServerMsg {
         dir: Option<String>,
         path: String,
         text: String,
+    },
+    VaultReadResult {
+        request_id: String,
+        dir: String,
+        path: String,
+        text: Option<String>,
+        error: Option<String>,
     },
     /// Correlated result for a vault markdown write.
     VaultWriteResult {

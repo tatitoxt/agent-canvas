@@ -91,14 +91,7 @@ export function CommandPalette({
         group: "view",
         label: "close all cards",
         hint: "panels + canvas terminals",
-        run: () => {
-          const board = s.activeBoard;
-          const m = { ...s.panelNodes, [board]: {} };
-          const tm = { ...s.termNodes, [board]: {} };
-          localStorage.setItem("cv-panelnodes", JSON.stringify(m));
-          localStorage.setItem("cv-termnodes", JSON.stringify(tm));
-          useBoard.setState({ panelNodes: m, termNodes: tm });
-        },
+        run: () => { void s.closeAllCards(); },
       },
       {
         id: "spawn-term",

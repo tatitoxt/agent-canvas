@@ -761,7 +761,7 @@ export const BottomDock = memo(function BottomDock({ active, onSelect, onOpenFil
             onChange={(e) => setDexText(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter" && dexText.trim()) {
-                const t = dexText.trim();
+                const t = dexText;
                 useBoard.getState().threadSend(t);
                 setDexHist((h) => {
                   const next = [...h, t].slice(-20);

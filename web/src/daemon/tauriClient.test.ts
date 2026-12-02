@@ -9,6 +9,28 @@ import { TauriCanvasClient } from "./tauriClient";
 describe("Tauri PTY startup replay", () => {
   beforeEach(() => vi.resetAllMocks());
 
+  it("reports a rejected Vault listing for the exact requested root and request", async () => {
+    tauriMocks.listen.mockResolvedValue(() => {});
+    tauriMocks.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "vault_list") throw new Error("directory is unavailable");
+      return { type: "snapshot" };
+    });
+    const onControl = vi.fn();
+    const client = new TauriCanvasClient({ onControl, onPty: () => {} });
+    await client.whenOpen();
+    try {
+      client.vaultList("/vault-b", "listing-b");
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(onControl).toHaveBeenCalledWith({
+        type: "vault_list_result", dir: "/vault-b", request_id: "listing-b",
+        entries: null, error: "Error: directory is unavailable",
+      });
+    } finally {
+      client.dispose();
+    }
+  });
+
   it("resolves vault mutations only on invoke success and propagates failures", async () => {
     tauriMocks.listen.mockImplementation(async () => () => {});
     tauriMocks.invoke.mockImplementation((cmd: string) => {
@@ -23,6 +45,7 @@ describe("Tauri PTY startup replay", () => {
     expect(tauriMocks.invoke).toHaveBeenCalledWith("vault_delete", { dir: "/vault", path: "note.md" });
     expect(tauriMocks.invoke).toHaveBeenCalledWith("vault_rename", { dir: "/vault", path: "old.md", newPath: "new.md" });
   });
+
 
   it("settles a native resize only after the command succeeds", async () => {
     tauriMocks.listen.mockImplementation(async () => () => {});
@@ -42,6 +65,21 @@ describe("Tauri PTY startup replay", () => {
     resolveResize();
     await expect(resize).resolves.toBe(true);
     expect(controls).toContainEqual({ type: "pty_resized", agent_id: "agent-a", request_id: "resize-1" });
+  });
+
+  it("sends the snapshot recreation mode and base to the desktop write command", async () => {
+    tauriMocks.listen.mockResolvedValue(() => {});
+    tauriMocks.invoke.mockResolvedValue(null);
+    const client = new TauriCanvasClient({ onControl: () => {}, onPty: () => {} });
+    await client.whenOpen();
+    try {
+      await expect(client.vaultWrite("/vault", "snapshot.md", "snapshot", "original", false, true)).resolves.toBe(true);
+      expect(tauriMocks.invoke).toHaveBeenCalledWith("vault_write", {
+        dir: "/vault", path: "snapshot.md", text: "snapshot", baseText: "original", createOnly: false, recreateMissing: true,
+      });
+    } finally {
+      client.dispose();
+    }
   });
 
   it("waits for listeners, applies the snapshot, then delivers queued PTY history", async () => {

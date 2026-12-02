@@ -252,7 +252,21 @@ describe("CanvasClient vault markdown write acknowledgements", () => {
     const request = JSON.parse(socket.send.mock.calls[0][0] as string) as { request_id: string };
     expect(request.request_id).toBeTruthy();
     expect(JSON.parse(socket.send.mock.calls[0][0] as string)).toMatchObject({ base_text: "original" });
+    expect(JSON.parse(socket.send.mock.calls[0][0] as string)).not.toHaveProperty("recreate_missing");
     socket.onmessage?.({ data: JSON.stringify({ type: "vault_write_result", request_id: request.request_id, success: true, error: null }) } as MessageEvent);
+    await expect(saved).resolves.toBe(true);
+  });
+
+  it("sends snapshot recreation with the guarded base and waits for acknowledgement", async () => {
+    vi.stubGlobal("WebSocket", MockWebSocket);
+    const { client, socket } = createClient();
+    socket.onmessage?.({ data: JSON.stringify({ type: "snapshot", features: ["vault_write_ack", "vault_write_conflict_check"] }) } as MessageEvent);
+
+    const saved = client.vaultWrite("/vault", "snapshot.md", "snapshot", "original", false, true);
+    const request = JSON.parse(socket.send.mock.calls[0][0] as string);
+    expect(request).toMatchObject({ base_text: "original", recreate_missing: true, request_id: expect.any(String) });
+    expect(request).not.toHaveProperty("create_only");
+    socket.onmessage?.({ data: JSON.stringify({ type: "vault_write_result", request_id: request.request_id, success: true }) } as MessageEvent);
     await expect(saved).resolves.toBe(true);
   });
 

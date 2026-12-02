@@ -511,11 +511,15 @@ fn is_vault_image(name: &str) -> bool {
 /// Recursively list `.md` files under a vault root. Skips dotfiles,
 /// node_modules/target/dist/build, never follows symlinks, caps the
 /// traversal at 5000 pending+found paths.
-fn vault_list_entries(root: &PathBuf) -> Vec<String> {
+fn vault_list_entries(root: &PathBuf) -> std::io::Result<Vec<String>> {
     let mut entries = Vec::new();
     let mut stack = vec![root.clone()];
     while let Some(d) = stack.pop() {
-        if let Ok(rd) = std::fs::read_dir(&d) {
+        let listing = match std::fs::read_dir(&d) {
+            Err(error) if &d == root => return Err(error),
+            listing => listing,
+        };
+        if let Ok(rd) = listing {
             for e in rd.flatten() {
                 let p = e.path();
                 let name = e.file_name().to_string_lossy().to_string();
@@ -542,7 +546,7 @@ fn vault_list_entries(root: &PathBuf) -> Vec<String> {
         }
     }
     entries.sort();
-    entries
+    Ok(entries)
 }
 
 /// Recursively list ALL files under a repo root for the explorer panel.
@@ -2510,7 +2514,7 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                 }),
             }
         }
-        ClientMsg::VaultList { dir } => {
+        ClientMsg::VaultList { dir, request_id } => {
             // Listing IS the mount gesture — the user pointed the Vault
             // panel at this directory, so its canonical root is
             // auto-whitelisted (persisted) before the sandbox check.
@@ -2519,13 +2523,27 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                     persist_allowed_root(state, &canon);
                 }
             }
-            match vault_sandbox_dir(state, &dir) {
-                Ok(root) => {
-                    let mut entries = vault_list_entries(&root);
-                    entries.truncate(2000);
-                    send_control(ServerMsg::VaultListing { dir, entries });
+            let result = vault_sandbox_dir(state, &dir).and_then(|root| {
+                let mut entries = vault_list_entries(&root)
+                    .map_err(|e| format!("Could not list vault {dir}: {e}"))?;
+                entries.truncate(2000);
+                Ok(entries)
+            });
+            match (request_id, result) {
+                (Some(request_id), result) => {
+                    let (entries, error) = match result {
+                        Ok(entries) => (Some(entries), None),
+                        Err(error) => (None, Some(error)),
+                    };
+                    send_control(ServerMsg::VaultListResult {
+                        request_id,
+                        dir,
+                        entries,
+                        error,
+                    });
                 }
-                Err(e) => send_control(ServerMsg::Error {
+                (None, Ok(entries)) => send_control(ServerMsg::VaultListing { dir, entries }),
+                (None, Err(e)) => send_control(ServerMsg::Error {
                     agent_id: None,
                     message: e,
                 }),
@@ -2560,8 +2578,10 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                 _ => Err(format!("vault delete refused: {path}")),
             };
             finish_vault_mutation(send_control, request_id, "delete", path, None, result);
-            if let Ok(root) = vault_sandbox_dir(state, &dir) {
-                let mut entries = vault_list_entries(&root);
+            if let Some(mut entries) = vault_sandbox_dir(state, &dir)
+                .ok()
+                .and_then(|root| vault_list_entries(&root).ok())
+            {
                 entries.truncate(2000);
                 send_control(ServerMsg::VaultListing { dir, entries });
             }
@@ -2577,7 +2597,7 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                     return;
                 }
             };
-            let nodes = vault_list_entries(&root);
+            let nodes = vault_list_entries(&root).unwrap_or_default();
             let resolve = |name: &str| -> Option<String> {
                 let n = name.trim();
                 nodes
@@ -2653,8 +2673,10 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                     }
                 }
             }
-            if let Ok(root) = vault_sandbox_dir(state, &dir) {
-                let mut entries = vault_list_entries(&root);
+            if let Some(mut entries) = vault_sandbox_dir(state, &dir)
+                .ok()
+                .and_then(|root| vault_list_entries(&root).ok())
+            {
                 entries.truncate(2000);
                 send_control(ServerMsg::VaultListing { dir, entries });
             }
@@ -2762,29 +2784,44 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                 }),
             }
         }
-        ClientMsg::VaultRead { dir, path } => match vault_sandbox_resolve(state, &dir, &path) {
-            Ok(file) if path.ends_with(".md") && file.is_file() => {
-                match std::fs::read_to_string(&file) {
+        ClientMsg::VaultRead {
+            dir,
+            path,
+            request_id,
+        } => {
+            let result = vault_sandbox_resolve(state, &dir, &path).and_then(|file| {
+                if path.ends_with(".md") && file.is_file() {
+                    std::fs::read_to_string(file).map_err(|_| format!("vault read failed: {path}"))
+                } else {
+                    Err(format!("vault read failed: {path}"))
+                }
+            });
+            if let Some(request_id) = request_id {
+                let (text, error) = match result {
+                    Ok(text) => (Some(text), None),
+                    Err(error) => (None, Some(error)),
+                };
+                send_control(ServerMsg::VaultReadResult {
+                    request_id,
+                    dir,
+                    path,
+                    text,
+                    error,
+                });
+            } else {
+                match result {
                     Ok(text) => send_control(ServerMsg::VaultFile {
-                        dir: Some(dir.clone()),
+                        dir: Some(dir),
                         path,
                         text,
                     }),
-                    _ => send_control(ServerMsg::Error {
+                    Err(message) => send_control(ServerMsg::Error {
                         agent_id: None,
-                        message: format!("vault read failed: {path}"),
+                        message,
                     }),
                 }
             }
-            Err(e) => send_control(ServerMsg::Error {
-                agent_id: None,
-                message: e,
-            }),
-            _ => send_control(ServerMsg::Error {
-                agent_id: None,
-                message: format!("vault read failed: {path}"),
-            }),
-        },
+        }
         ClientMsg::VaultPeek { dir, path } => match vault_sandbox_resolve(state, &dir, &path) {
             Ok(file) if path.ends_with(".md") && file.is_file() => {
                 match std::fs::read_to_string(&file) {
@@ -2892,6 +2929,7 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
             text,
             base_text,
             create_only,
+            recreate_missing,
             request_id,
         } => {
             let result = (|| -> Result<(), String> {
@@ -2901,6 +2939,8 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                 let file = vault_sandbox_resolve(state, &dir, &path)?;
                 if create_only {
                     canvasd::vault::create_text_if_absent(&file, &text)
+                } else if recreate_missing {
+                    canvasd::vault::write_snapshot_text(&file, &text, base_text.as_deref())
                 } else {
                     canvasd::vault::write_text_if_unchanged(&file, &text, base_text.as_deref())
                 }
@@ -3084,9 +3124,10 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                                 })();
                                 match result {
                                     Ok(saved_path) => {
-                                        let mut entries = vault_list_entries(&root);
-                                        entries.truncate(2000);
-                                        send_control(ServerMsg::VaultListing { dir, entries });
+                                        if let Ok(mut entries) = vault_list_entries(&root) {
+                                            entries.truncate(2000);
+                                            send_control(ServerMsg::VaultListing { dir, entries });
+                                        }
                                         send_control(ServerMsg::VaultAssetSaved {
                                             request_id,
                                             path: saved_path,
@@ -4440,7 +4481,7 @@ mod wire_path_tests {
         // wire_rel_path normalization is what keeps it true when the
         // daemon runs on Windows — pin the contract either way.
         let root = temp_vault("vault");
-        let entries = vault_list_entries(&root);
+        let entries = vault_list_entries(&root).unwrap();
         assert!(entries.contains(&"top.md".to_string()), "{entries:?}");
         assert!(entries.contains(&"sub/mid.md".to_string()), "{entries:?}");
         assert!(
@@ -4522,6 +4563,33 @@ mod vault_write_asset_sandbox_tests {
                 .push(std::fs::canonicalize(&vault).unwrap());
         }
         Fixture { state, vault, tmp }
+    }
+
+    #[test]
+    fn vault_list_correlates_success_and_an_unavailable_root() {
+        let f = fixture(true);
+        for (root, available) in [(f.vault.clone(), true), (f.vault.join("missing"), false)] {
+            let dir = root.to_str().unwrap().to_owned();
+            let messages = std::sync::Mutex::new(Vec::new());
+            {
+                let send = |msg: ServerMsg| messages.lock().unwrap().push(msg);
+                let cmd = serde_json::json!({
+                    "cmd": "vault_list", "dir": dir, "request_id": "listing-1",
+                });
+                handle_client_msg(&cmd.to_string(), &f.state, &send);
+            }
+            let messages = messages.into_inner().unwrap();
+            assert!(
+                matches!(
+                    messages.as_slice(),
+                    [ServerMsg::VaultListResult { request_id, dir: listed_dir, entries, error }]
+                        if request_id == "listing-1" && listed_dir == &dir
+                            && entries.as_ref().is_some_and(Vec::is_empty) == available
+                            && error.is_some() != available
+                ),
+                "{messages:?}"
+            );
+        }
     }
 
     /// Drive the real control-message handler. `cG5n` is the base64 for

@@ -14,13 +14,29 @@ use std::sync::{Mutex, OnceLock};
 // base check and then overwrite one another.
 static GUARDED_WRITE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
-/// Write a markdown file only if its on-disk contents still match the base
-/// observed by the editor. `None` is reserved for legacy/unconditional writes
-/// and creation flows that have no previously loaded version.
+/// Write only if the on-disk contents match the editor's base; if they
+/// already match the draft, succeed without writing. `None` is reserved
+/// for legacy/unconditional writes and creation flows with no loaded base.
 pub fn write_text_if_unchanged(
     path: &Path,
     text: &str,
     base_text: Option<&str>,
+) -> Result<(), String> {
+    write_text_checked(path, text, base_text, false)
+}
+
+pub fn write_snapshot_text(path: &Path, text: &str, base_text: Option<&str>) -> Result<(), String> {
+    if base_text.is_none() {
+        return create_text_if_absent(path, text);
+    }
+    write_text_checked(path, text, base_text, true)
+}
+
+fn write_text_checked(
+    path: &Path,
+    text: &str,
+    base_text: Option<&str>,
+    recreate_missing: bool,
 ) -> Result<(), String> {
     let _write_guard = GUARDED_WRITE_LOCK
         .get_or_init(|| Mutex::new(()))
@@ -28,8 +44,12 @@ pub fn write_text_if_unchanged(
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some(base_text) = base_text {
         match std::fs::read_to_string(path) {
+            Ok(current) if current == text => return Ok(()),
             Ok(current) if current == base_text => {}
             Ok(_) => return Err("file changed on disk; reload before saving".into()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound && recreate_missing => {
+                return create_text_if_absent(path, text);
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 return Err("file was removed from disk; reload before saving".into());
             }
@@ -255,7 +275,26 @@ pub fn move_note_to_trash(source: &Path, trash_dir: &Path) -> Result<PathBuf, St
 
 #[cfg(test)]
 mod checked_write_tests {
-    use super::{create_text_if_absent, rename_note_noreplace, write_text_if_unchanged};
+    use super::{
+        create_text_if_absent, rename_note_noreplace, write_snapshot_text, write_text_if_unchanged,
+    };
+
+    #[test]
+    fn an_already_saved_draft_succeeds_with_a_stale_base() {
+        let dir = tempfile::tempdir().unwrap();
+        let note = dir.path().join("note.md");
+        std::fs::write(&note, "canvas draft\r\n").unwrap();
+
+        assert_eq!(
+            write_text_if_unchanged(&note, "canvas draft\r\n", Some("original")),
+            Ok(())
+        );
+        assert_eq!(
+            write_text_if_unchanged(&note, "canvas draft\n", Some("original")),
+            Err("file changed on disk; reload before saving".into())
+        );
+        assert_eq!(std::fs::read(note).unwrap(), b"canvas draft\r\n");
+    }
 
     #[test]
     fn external_edit_is_preserved_when_the_loaded_base_is_stale() {
@@ -284,6 +323,38 @@ mod checked_write_tests {
             Err("file was removed from disk; reload before saving".into())
         );
         assert!(!note.exists());
+    }
+
+    #[test]
+    fn a_deleted_snapshot_can_be_recreated_but_a_replacement_is_not_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let snapshot = dir.path().join("Snapshot.md");
+        write_snapshot_text(&snapshot, "new snapshot", Some("deleted snapshot")).unwrap();
+        std::fs::write(&snapshot, "replaced externally").unwrap();
+
+        assert!(write_snapshot_text(&snapshot, "new snapshot", Some("deleted snapshot")).is_err());
+        assert!(write_snapshot_text(&snapshot, "new snapshot", None).is_err());
+        assert_eq!(
+            std::fs::read_to_string(snapshot).unwrap(),
+            "replaced externally"
+        );
+    }
+
+    #[test]
+    fn unverifiable_disk_content_is_not_written_or_recreated() {
+        let dir = tempfile::tempdir().unwrap();
+        let note = dir.path().join("note.md");
+        let unreadable_as_text = [0xff];
+        std::fs::write(&note, unreadable_as_text).unwrap();
+
+        let ordinary = write_text_if_unchanged(&note, "draft", Some("original"));
+        let snapshot = write_snapshot_text(&note, "draft", Some("original"));
+        for result in [ordinary, snapshot] {
+            assert!(result
+                .unwrap_err()
+                .starts_with("could not verify current file before saving"));
+        }
+        assert_eq!(std::fs::read(note).unwrap(), unreadable_as_text);
     }
 
     #[test]
