@@ -111,24 +111,35 @@ fn content_disposition_mode(title: &str, mode: &str) -> String {
 /// browser becomes a pivot into their own network. PDF readers, static
 /// images and plain text carry no such capability.
 pub fn inline_safe(mime: &str) -> bool {
+    canonical_inline_mime(mime).is_some()
+}
+
+/// The whitelisted essence of a passive mime, or None for active/unknown
+/// types. Parameters are dropped entirely: serving must never echo the
+/// uploader's raw mime string, because browser content-type parsing does
+/// not match a naive split — a crafted parameter or malformed remainder
+/// can change how the bytes are interpreted, and any control bytes in it
+/// would land in a response header. The canonical form is the only string
+/// that is provably what the browser renders.
+fn canonical_inline_mime(mime: &str) -> Option<&'static str> {
     let base = mime
         .split(';')
         .next()
         .unwrap_or("")
         .trim()
         .to_ascii_lowercase();
-    matches!(
-        base.as_str(),
-        "application/pdf"
-            | "image/png"
-            | "image/jpeg"
-            | "image/gif"
-            | "image/webp"
-            | "image/avif"
-            | "image/bmp"
-            | "image/x-icon"
-            | "text/plain"
-    )
+    match base.as_str() {
+        "application/pdf" => Some("application/pdf"),
+        "image/png" => Some("image/png"),
+        "image/jpeg" => Some("image/jpeg"),
+        "image/gif" => Some("image/gif"),
+        "image/webp" => Some("image/webp"),
+        "image/avif" => Some("image/avif"),
+        "image/bmp" => Some("image/bmp"),
+        "image/x-icon" => Some("image/x-icon"),
+        "text/plain" => Some("text/plain"),
+        _ => None,
+    }
 }
 
 /// How the bytes must be served: `(content_type, content_disposition)`.
@@ -136,13 +147,12 @@ pub fn inline_safe(mime: &str) -> bool {
 /// to an octet-stream attachment — the viewer can still download exactly
 /// what was shared, it just never executes in the daemon's origin.
 pub fn serve_as(title: &str, mime: &str) -> (String, String) {
-    if inline_safe(mime) {
-        (mime.to_string(), content_disposition(title))
-    } else {
-        (
+    match canonical_inline_mime(mime) {
+        Some(canonical) => (canonical.to_string(), content_disposition(title)),
+        None => (
             "application/octet-stream".to_string(),
             content_disposition_mode(title, "attachment"),
-        )
+        ),
     }
 }
 
@@ -221,19 +231,44 @@ mod tests {
     }
 
     #[test]
-    fn passive_types_keep_inline_preview_with_own_mime() {
-        for (mime, disp_prefix) in [
-            ("application/pdf", "inline;"),
-            ("image/png", "inline;"),
-            ("image/jpeg", "inline;"),
-            ("image/gif", "inline;"),
-            ("image/webp", "inline;"),
-            ("text/plain", "inline;"),
-            ("application/pdf; charset=binary", "inline;"),
+    fn passive_types_keep_inline_preview_with_canonical_mime() {
+        for mime in [
+            "application/pdf",
+            "image/png",
+            "image/jpeg",
+            "image/gif",
+            "image/webp",
+            "text/plain",
         ] {
             let (ctype, disp) = serve_as("report", mime);
             assert_eq!(ctype, mime, "{mime}");
-            assert!(disp.starts_with(disp_prefix), "{mime}: {disp}");
+            assert!(disp.starts_with("inline;"), "{mime}: {disp}");
+        }
+    }
+
+    #[test]
+    fn mime_parameters_are_never_echoed_to_the_response() {
+        // The uploader's raw mime string must not reach the wire: browser
+        // content-type parsing is not a naive split, so a crafted
+        // parameter/remainder can change interpretation or carry control
+        // bytes into the header. Serving uses only the canonical essence.
+        for hostile in [
+            "application/pdf; charset=binary",
+            "text/plain; x=\"../evil\"",
+            "image/png junk",
+            "application/pdf\t; x=y",
+        ] {
+            let (ctype, _) = serve_as("report", hostile);
+            // Canonical whitelist essence or a full octet-stream
+            // downgrade — never the uploader's parameters/remainder.
+            assert!(
+                matches!(
+                    ctype.as_str(),
+                    "application/pdf" | "text/plain" | "image/png" | "application/octet-stream"
+                ),
+                "{hostile} echoed as {ctype}"
+            );
+            assert!(!ctype.contains(';') && !ctype.contains(' '));
         }
     }
 
