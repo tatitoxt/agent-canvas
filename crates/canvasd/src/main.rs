@@ -554,26 +554,31 @@ async fn share_get(
     headers: axum::http::HeaderMap,
     Query(q): Query<ShareGetQuery>,
 ) -> axum::response::Response {
-    let doc = state.shares.lock().unwrap().get(&id).cloned();
     if state.exposed {
         // A share-scoped key opens only its own artifact; a daemon token
         // (any scope) opens them all — the operator browsing a link.
-        let authorized = match &doc {
-            Some((_, _, _, key)) if q.key.as_deref() == Some(key.as_str()) => true,
-            _ => {
-                let presented = headers
-                    .get(header::AUTHORIZATION)
-                    .and_then(|v| v.to_str().ok())
-                    .and_then(|v| v.strip_prefix("Bearer "))
-                    .map(str::to_string)
-                    .or(q.token);
-                presented
-                    .as_deref()
-                    .and_then(|t| resolve_scope(&state, t))
-                    .is_some()
-            }
+        // Both checks run BEFORE the body is cloned: an unauthorized
+        // request must not be able to force an 8 MiB copy under the
+        // shared lock.
+        let key_ok = match &q.key {
+            Some(k) => state
+                .shares
+                .lock()
+                .unwrap()
+                .get(&id)
+                .is_some_and(|v| token_eq(&v.3, k)),
+            None => false,
         };
-        if !authorized {
+        let token_ok = headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.strip_prefix("Bearer "))
+            .map(str::to_string)
+            .or(q.token)
+            .as_deref()
+            .and_then(|t| resolve_scope(&state, t))
+            .is_some();
+        if !key_ok && !token_ok {
             return (
                 StatusCode::UNAUTHORIZED,
                 "share links require a credential while the daemon is exposed",
@@ -581,6 +586,7 @@ async fn share_get(
                 .into_response();
         }
     }
+    let doc = state.shares.lock().unwrap().get(&id).cloned();
     match doc {
         Some((title, mime, body, _)) => {
             // Active content (html, svg, …) must never execute in the
