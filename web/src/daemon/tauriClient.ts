@@ -95,6 +95,7 @@ export class TauriCanvasClient {
     const key = `${op}:${agentId}:${detail}`;
     if (this.reportedPtyFailures.has(key)) return;
     this.reportedPtyFailures.add(key);
+    this.handlers.onControl({ type: "error", agent_id: agentId, message: detail });
     this.reportFailure(op, error);
   }
 
@@ -119,13 +120,6 @@ export class TauriCanvasClient {
       },
     );
     return true;
-  }
-
-  resumeAgent(agentId: string) {
-    void invoke("resume_agent", { agentId }).catch((e) => this.reportFailure("resume_agent", e));
-  }
-  freshAgentSession(agentId: string) {
-    void invoke("fresh_agent_session", { agentId }).catch((e) => this.reportFailure("fresh_agent_session", e));
   }
 
   resumeAgent(agentId: string) {

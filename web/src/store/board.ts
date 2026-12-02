@@ -1089,7 +1089,7 @@ type BoardState = {
   /** agent_id → latest fetched unified diff text. */
   diffTexts: Record<string, string>;
   requestDiff: (agentId: string) => void;
-  spawn: (name: string, command: string, workspaceId?: string, permission?: string, accountId?: string, initialInput?: string) => void;
+  spawn: (name: string, command: string, workspaceId?: string, permission?: string, accountId?: string, initialInput?: string) => boolean;
   resumeAgent: (agentId: string) => void;
   freshAgentSession: (agentId: string) => void;
   createAccount: (cli: string, label: string, env?: string) => void;
@@ -1415,6 +1415,7 @@ const TOKEN = (import.meta.env.VITE_CANVAS_TOKEN as string | undefined) ??
 
 export const useBoard = create<BoardState>((set, get) => ({
   connected: false,
+  mdNodeVaults: {},
   processSuspendSupported: !/^win/i.test(navigator.platform),
   approvalAckSupported: false,
   agents: {},
@@ -1509,7 +1510,6 @@ export const useBoard = create<BoardState>((set, get) => ({
   ptyListeners: {},
   ptyBuffers: {},
   ptySize: {},
-  offlinePtyResizes: {},
   offlinePtyResizes: {},
   pendingPtyResize: {},
   sessionUse: {},
@@ -2211,7 +2211,6 @@ export const useBoard = create<BoardState>((set, get) => ({
               set({ vaultFileRequestPath: null, vaultReadFailure: { dir: msg.dir, path: msg.path, message: "Could not read this note. Retry after checking that the file still exists." } });
             }
             break;
-          }
           case "vault_peeked":
             if (msg.dir && msg.dir !== get().vaultDir) break;
             set({ mdContents: { ...get().mdContents, [msg.path]: msg.text } });
@@ -2344,9 +2343,9 @@ export const useBoard = create<BoardState>((set, get) => ({
       },
     };
     // Inside Tauri there is no socket and no token — the app itself is the peer.
-    const connection = (client = isTauri() ? new TauriCanvasClient(handlers) : new CanvasClient(t, handlers));
-    void connection.whenOpen().then(() => {
-      if (client !== connection) return;
+    const openingClient = (client = isTauri() ? new TauriCanvasClient(handlers) : new CanvasClient(t, handlers));
+    void openingClient.whenOpen().then(() => {
+      if (client !== openingClient) return;
       set({ connected: true });
       // Only replay a resize that the transport rejected while offline. A
       // resize accepted on this socket is already authoritative at the
@@ -2401,8 +2400,8 @@ export const useBoard = create<BoardState>((set, get) => ({
       // Offer the vaults the real Obsidian install already registered.
       client?.vaultDiscover();
     }).catch((error) => {
-      if (client !== connection) return;
-      if (connection instanceof TauriCanvasClient) connection.dispose();
+      if (client !== openingClient) return;
+      if (openingClient instanceof TauriCanvasClient) openingClient.dispose();
       client = null;
       set({ connected: false });
       handlers.onError(error instanceof Error ? error.message : String(error));
@@ -2488,14 +2487,6 @@ export const useBoard = create<BoardState>((set, get) => ({
     client.freshAgentSession(agentId);
   },
 
-  resumeAgent: (agentId) => {
-    if (!client) { get().notify("daemon offline — can't resume this conversation"); return; }
-    client.resumeAgent(agentId);
-  },
-  freshAgentSession: (agentId) => {
-    if (!client) { get().notify("daemon offline — can't start a fresh conversation"); return; }
-    client.freshAgentSession(agentId);
-  },
 
   createAccount: (cli, label, env) => client?.createAccount(cli, label, env),
   deleteAccount: (accountId) => client?.deleteAccount(accountId),
@@ -3121,7 +3112,6 @@ export const useBoard = create<BoardState>((set, get) => ({
       localStorage.setItem(key, JSON.stringify(all));
       set({ [field]: all } as Partial<BoardState>);
     };
-    const prefix = id.slice(0, id.indexOf("-") + 1);
     if (prefix === "term-") set({ termNodes: move(get().termNodes, "cv-termnodes") });
     else if (prefix === "panel-") set({ panelNodes: move(get().panelNodes, "cv-panelnodes") });
     else if (prefix === "shape-") set({ shapes: move(get().shapes, "cv-shapes") });
@@ -5012,27 +5002,47 @@ export const useBoard = create<BoardState>((set, get) => ({
   sendInput: (agentId, bytes) => client?.ptyInput(agentId, bytes) ?? false,
   resizePty: (agentId, cols, rows) => {
     const state = get();
-    const ptySize = { ...state.ptySize, [agentId]: { cols, rows } };
-    if (state.connected && client) {
-      // A new socket becomes writable before its snapshot arrives. If the
-      // drawer is resized in that window, the live resize supersedes any
-      // older offline value or the snapshot handler would replay stale size
-      // after this newer command.
-      const offlinePtyResizes = { ...state.offlinePtyResizes };
-      delete offlinePtyResizes[agentId];
-      set({ ptySize, offlinePtyResizes });
-      client.resize(agentId, cols, rows);
+    const size = { cols, rows };
+    const ptySize = { ...state.ptySize, [agentId]: size };
+    const requestId = crypto.randomUUID();
+    const pendingPtyResize = { ...state.pendingPtyResize, [agentId]: { ...size, requestId } };
+    const current = client;
+    if (!current || !state.connected) {
+      // Keep only the latest geometry while disconnected; don't send into a
+      // closing socket/client queue because the board-level copy owns replay.
+      set({
+        ptySize,
+        pendingPtyResize,
+        offlinePtyResizes: { ...state.offlinePtyResizes, [agentId]: size },
+      });
       return;
     }
-    // Keep only the latest geometry while disconnected; don't send into a
-    // closing socket/client queue because the board-level copy owns replay.
-    set({
-      ptySize,
-      offlinePtyResizes: {
-        ...state.offlinePtyResizes,
-        [agentId]: { cols, rows },
-      },
-    });
+    // A new socket becomes writable before its snapshot arrives. If the
+    // drawer is resized in that window, the live resize supersedes any
+    // older offline value or the snapshot handler would replay stale size
+    // after this newer command.
+    const offlinePtyResizes = { ...state.offlinePtyResizes };
+    delete offlinePtyResizes[agentId];
+    set({ ptySize, pendingPtyResize, offlinePtyResizes });
+    const accepted = current.resize(agentId, cols, rows, requestId);
+    if (accepted instanceof Promise) {
+      void accepted.then((ok) => {
+        const latest = get().pendingPtyResize[agentId];
+        if (ok && latest?.requestId === requestId) {
+          const pendingPtyResize = { ...get().pendingPtyResize };
+          delete pendingPtyResize[agentId];
+          set({ pendingPtyResize });
+        }
+      });
+    } else if (!accepted) {
+      return;
+    } else if (isTauri()) {
+      // In Tauri the successful command response confirms Rust applied it.
+      // The WebSocket path must wait for the server's request-id ACK.
+      const pendingPtyResize = { ...get().pendingPtyResize };
+      delete pendingPtyResize[agentId];
+      set({ pendingPtyResize });
+    }
   },
 
   requestTranscript: (agentId) => client?.transcript(agentId),

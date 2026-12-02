@@ -374,7 +374,6 @@ function FileTree({ entries, collapsed, toggle, vaultFile, onOpen, onPin, onBook
  *  edits and saves the whole file back to the vault via vault_write. */
 function SourceEditor({ path, text, vaultDir, onDraft, registerSave, onResolveConflict }: { path: string; text: string; vaultDir: string; onDraft?: (path: string, v: string) => void; registerSave?: (path: string, save: VaultDraftSave | null, draft?: () => string | null, discard?: () => void, setTransitioning?: (locked: boolean) => void, reload?: () => void) => void; onResolveConflict?: (path: string) => void }) {
   const vaultWrite = useBoard((st) => st.vaultWrite);
-  const vaultRead = useBoard((st) => st.vaultRead);
   const notify = useBoard((st) => st.notify);
   const entries = useBoard((st) => st.vaultEntries);
   const [draft, setDraft] = useState(text);
@@ -389,8 +388,6 @@ function SourceEditor({ path, text, vaultDir, onDraft, registerSave, onResolveCo
   const [saveError, setSaveError] = useState<string | null>(null);
   const [suggest, setSuggest] = useState<{ query: string; start: number } | null>(null);
   const [sel, setSel] = useState(0);
-  const [saving, setSaving] = useState(false);
-  const [saveStatus, setSaveStatus] = useState("");
   const taRef = useRef<HTMLTextAreaElement>(null);
   const setEditorTransitioning = (locked: boolean) => {
     transitionLocks.current = Math.max(0, transitionLocks.current + (locked ? 1 : -1));
@@ -422,96 +419,6 @@ function SourceEditor({ path, text, vaultDir, onDraft, registerSave, onResolveCo
     }
   }, [path, text, vaultDir]);
   const dirty = draft !== saved;
-  const reloadLatest = () => {
-    if (reloadRequested.current) return;
-    const session = editorSession.current;
-    reloadRequested.current = true;
-    setSaveStatus("loading latest version…");
-    vaultRead(path);
-    window.setTimeout(() => {
-      if (session !== editorSession.current || !reloadRequested.current) return;
-      reloadRequested.current = false;
-      setSaveStatus("could not reload latest version; check the vault connection");
-    }, 10_000);
-  };
-  // Saves resolve through the daemon's write acknowledgement — until it
-  // arrives the draft stays dirty (and the conflict, if any, stays flagged),
-  // so an offline or failed write never masquerades as saved.
-  const [saveState, setSaveState] = useState<"idle" | "saving" | "failed">("idle");
-  const inFlight = useRef<string | null>(null);
-  const connected = useBoard((st) => st.connected);
-
-  const saveDraft = async () => {
-    if (saving || saveState === "saving") return;
-    // Nothing to write — and a no-change echo would never retrigger the sync
-    // effect. In a conflict the write is still meaningful even when the draft
-    // matches the session base: the vault holds the OTHER version, and
-    // "overwrite anyway" is the explicit way to replace it.
-    if (!dirty && !conflict) return;
-    if (!connected) {
-      // The write would vanish silently into a dead socket — keep everything
-      // exactly as it is so the draft survives for a retry after reconnect.
-      setSaveState("failed");
-      setSaveStatus("not saved — offline; reconnect and retry");
-      notify("offline — the draft is untouched; reconnect and save again");
-      return;
-    }
-    const session = editorSession.current;
-    const savePath = path;
-    const text = draft;
-    setSaving(true);
-    setSaveState("saving");
-    inFlight.current = text;
-    setSaveStatus("saving…");
-    const success = await vaultWrite(savePath, text, savedRef.current);
-    inFlight.current = null;
-    if (session !== editorSession.current || syncedRef.current.path !== savePath) {
-      if (success) notify(`saved → ${savePath}`);
-      setSaveState(success ? "idle" : "failed");
-      setSaving(false);
-      return;
-    }
-    if (success) {
-      savedRef.current = text;
-      editBase.current = text;
-      setSaved(text);
-      setConflict(false);
-      setSaveState("idle");
-      if (draftRef.current === text) {
-        setSaveStatus("saved");
-        notify(`saved → ${savePath}`);
-      } else {
-        setSaveStatus("saved; newer edits remain unsaved");
-        notify(`saved → ${savePath}; newer edits remain unsaved`);
-      }
-    } else {
-      setSaveState("failed");
-      setSaveStatus("not saved — reload latest version before retrying");
-    }
-    setSaving(false);
-  };
-
-  // A save that never gets acknowledged (socket died mid-write, daemon
-  // error) must not spin forever: after a few seconds surface the failure.
-  // The draft is still dirty at that point, so retrying is always safe.
-  useEffect(() => {
-    if (saveState !== "saving") return;
-    const t = window.setTimeout(() => {
-      inFlight.current = null;
-      setSaveState((st) => (st === "saving" ? "failed" : st));
-    }, 6_000);
-    return () => window.clearTimeout(t);
-  }, [saveState]);
-  const adoptVaultCopy = () => {
-    editBase.current = text;
-    setDraft(text);
-    setSaved(text);
-    onDraft?.(text);
-    // Suggestions carry offsets into the discarded draft — accepting one
-    // now would splice a link into the wrong position of the vault copy.
-    setSuggest(null);
-    setConflict(false);
-  };
 
   useEffect(() => {
     const save = async () => {
@@ -675,34 +582,15 @@ function SourceEditor({ path, text, vaultDir, onDraft, registerSave, onResolveCo
           ))}
         </div>
       )}
-      {conflict && (
-        <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 6, padding: "5px 10px", borderRadius: 10, border: "1px solid color-mix(in srgb, var(--cv-blocked) 45%, transparent)", background: "color-mix(in srgb, var(--cv-blocked) 10%, transparent)" }}>
-          <span role="status" style={{ flex: 1, fontSize: "var(--cv-text-xxs)", color: "var(--cv-blocked)" }}>
-            changed outside this editor — your draft is kept; saving is paused until you pick a side
-          </span>
-          <button
-            onClick={adoptVaultCopy}
-            style={{ padding: "2px 10px", borderRadius: 8, fontSize: "var(--cv-text-xxs)", cursor: "pointer", border: "1px solid var(--cv-glass-edge)", background: "var(--cv-glass-hi)", color: "var(--cv-ink-dim)" }}
-          >
-            use vault copy
-          </button>
-          <button
-            onClick={saveDraft}
-            style={{ padding: "2px 10px", borderRadius: 8, fontSize: "var(--cv-text-xxs)", cursor: "pointer", border: "1px solid color-mix(in srgb, var(--cv-blocked) 55%, transparent)", background: "color-mix(in srgb, var(--cv-blocked) 18%, transparent)", color: "var(--cv-blocked)" }}
-          >
-            overwrite anyway
-          </button>
-        </div>
-      )}
       <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 6 }}>
         <button
           onClick={() => { void saveDraft(); }}
           disabled={!dirty || saving}
           style={{
-            padding: "3px 12px", borderRadius: 10, fontSize: "var(--cv-text-xxs)", cursor: dirty && !conflict && saveState !== "saving" ? "pointer" : "default",
+            padding: "3px 12px", borderRadius: 10, fontSize: "var(--cv-text-xxs)", cursor: dirty ? "pointer" : "default",
             border: "1px solid var(--cv-glass-edge)",
-            background: dirty && !conflict ? "rgba(255,196,66,.2)" : "var(--cv-glass-hi)",
-            color: dirty && !conflict ? "var(--cv-amber)" : "var(--cv-ink-faint)",
+            background: dirty ? "rgba(255,196,66,.2)" : "var(--cv-glass-hi)",
+            color: dirty ? "var(--cv-amber)" : "var(--cv-ink-faint)",
           }}
         >
           {saving ? "saving…" : dirty ? "save to vault ⌘S" : "saved"}
@@ -1069,67 +957,15 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
   );
   const tree = buildTree(filter ? shown : vaultEntries);
   const vaultName = activeVault?.name ?? vaultDir.replace(/\/+$/, "").split("/").pop() ?? "vault";
-  /** Heading currently at the top of the reading scrollport — the pin
-   * carries it so the canvas window opens scrolled to the same place the
-   * user was reading, like Deska's heading-anchored pins. Scoped to the
-   * exact card the pin was clicked in: split clones each have their own
-   * scrollport and position. */
-  const visibleHeading = (cardId: string): { line: number; title: string } | null => {
-    const root = document.querySelector(`.react-flow__node[data-id="${cardId}"]`);
-    if (!root) return null;
-    const els = Array.from(root.querySelectorAll('[id^="vh-"]')) as HTMLElement[];
-    if (!els.length) return null;
-    let sc: HTMLElement | null = els[0].parentElement;
-    while (sc && sc !== root) {
-      const oy = getComputedStyle(sc).overflowY;
-      if ((oy === "auto" || oy === "scroll") && sc.scrollHeight > sc.clientHeight) break;
-      sc = sc.parentElement;
-    }
-    if (!sc || sc === (root as unknown as HTMLElement)) return null;
-    const top = sc.getBoundingClientRect().top;
-    let current: HTMLElement | null = null;
-    for (const el of els) {
-      if (el.getBoundingClientRect().top <= top + 8) current = el;
-      else break;
-    }
-    if (!current) return null;
-    const line = Number(current.id.slice(3));
-    const h = headings.find((x) => x.line === line);
-    return h ? { line, title: h.title.trim().toLowerCase() } : null;
-  };
-
-  const pinCurrentNote = (e?: ReactMouseEvent) => {
+  const pinCurrentNote = () => {
     if (!vaultFile) return;
     const state = useBoard.getState();
-    const board = state.activeBoard;
-    // The card the pin was clicked in — the original vault card or any of
-    // its split clones; anchors and placement both follow that card.
-    const cardId =
-      (e?.currentTarget as HTMLElement | undefined)?.closest(".react-flow__node")?.getAttribute("data-id") ??
-      "panel-vault";
-    // Anchor-adjacent placement: the pinned window lands just right of the
-    // vault card it came from (slightly below its top edge), falling back to
-    // a viewport-relative spot when the panel isn't on the canvas.
-    const panel = state.panelNodes[board]?.[cardId];
     const viewport = state.viewportRect;
-    const position = panel
-      ? { x: panel.x + panel.w + 40, y: panel.y + 48 }
-      : viewport
-        ? { x: viewport.left + (viewport.right - viewport.left) * 0.34, y: viewport.top + (viewport.bottom - viewport.top) * 0.24 }
-        : undefined;
-    const heading = visibleHeading(cardId) ?? undefined;
-    // Pinning closes the card — flush any unsaved Source-editor draft first
-    // or the edit dies with the unmounted editor and the pinned window
-    // misleadingly shows the older saved bytes.
-    if (
-      (view === "source" || view === "split") &&
-      splitDraft?.path === vaultFile.path &&
-      splitDraft.text !== vaultFile.text
-    ) {
-      vaultWrite(vaultFile.path, splitDraft.text);
-    }
-    mdNodeAdd(vaultFile.path, undefined, position, heading);
-    state.closePanelNode(cardId);
+    const position = viewport
+      ? { x: viewport.left + (viewport.right - viewport.left) * 0.34, y: viewport.top + (viewport.bottom - viewport.top) * 0.24 }
+      : undefined;
+    mdNodeAdd(vaultFile.path, undefined, position);
+    state.closePanelNode("panel-vault");
     state.requestNav("canvas");
     state.requestView();
     notify("Added the live note window to the board.");
@@ -1753,7 +1589,7 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
               embedFetch={vaultPeek}
               embedAsset={(p) => vaultAssets[p]}
               embedAssetFetch={vaultAsset}
-              onToggleTask={async (ln, done) => {
+              onToggleTask={(ln, done) => {
                 const ls = vaultFile.text.split("\n");
                 ls[ln] = ls[ln].replace(/- \[[ xX]\]/, done ? "- [x]" : "- [ ]");
                 void vaultWrite(vaultFile.path, ls.join("\n"), vaultFile.text);

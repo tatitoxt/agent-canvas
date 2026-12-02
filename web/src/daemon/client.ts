@@ -104,6 +104,11 @@ export type ServerMsg =
   | { type: "vault_write_result"; request_id: string; path: string; success: boolean; error?: string | null }
   | { type: "vault_mutation_result"; request_id: string; operation: "delete" | "rename"; path: string; new_path?: string | null; success: boolean; error?: string | null }
   | { type: "session_digest"; board_id: string; text: string }
+  | { type: "vault_asset_saved"; request_id?: string | null; path: string }
+  | { type: "vault_asset_failed"; request_id?: string | null; message: string }
+  | { type: "memory_write_result"; request_id: string; node_id: string; success: boolean; error?: string | null }
+  | { type: "memory_cards"; scope_id: string; cards: SnapshotMemoryCard[] }
+  | { type: "memory_cards_write_result"; request_id: string; scope_id: string; success: boolean; error?: string | null }
   | { type: "note_upserted"; note: SnapshotNote }
   | { type: "note_deleted"; note_id: string }
   | { type: "artifact_created"; artifact: SnapshotArtifact }
@@ -354,12 +359,6 @@ export class CanvasClient {
       }
       this.handlers.onClose?.();
     };
-  }
-
-  private reportTerminalOffline() {
-    if (this.offlineTerminalNoticeShown) return;
-    this.offlineTerminalNoticeShown = true;
-    this.handlers.onError?.("Terminal connection is offline. Typed input was not sent; the latest resize will apply after reconnection.");
   }
 
   private reportTerminalOffline() {

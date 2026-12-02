@@ -264,13 +264,12 @@ export const TerminalPanel = memo(function TerminalPanel({ agentId, name, index 
       if (ev.key !== "Escape") return;
       ev.preventDefault();
       ev.stopPropagation();
-      cleanup();
+      up();
     };
-    resize.cleanup = cleanup;
     window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", cleanup);
-    window.addEventListener("pointercancel", cleanup);
-    window.addEventListener("blur", cleanup);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
+    window.addEventListener("blur", up);
     window.addEventListener("keydown", onKeyDown, true);
   };
 
