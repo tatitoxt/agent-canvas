@@ -1351,7 +1351,10 @@ async fn ws_handler(
         return (StatusCode::UNAUTHORIZED, "invalid session token").into_response();
     };
     let Some(slot) = try_acquire_ws_slot(&state) else {
-        return (StatusCode::SERVICE_UNAVAILABLE, "too many websocket clients")
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "too many websocket clients",
+        )
             .into_response();
     };
     ws.max_message_size(8 * 1024 * 1024)
@@ -5252,7 +5255,7 @@ mod exposure_tests {
             match_seen: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             shares: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             allowed_roots: Arc::new(std::sync::Mutex::new(vec![
-                std::fs::canonicalize(repo).unwrap(),
+                std::fs::canonicalize(repo).unwrap()
             ])),
             exposed,
             ws_clients: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
@@ -5373,7 +5376,9 @@ mod exposure_tests {
             .await
             .unwrap();
         assert!(
-            res.headers().get(header::ACCESS_CONTROL_ALLOW_ORIGIN).is_none(),
+            res.headers()
+                .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+                .is_none(),
             "unlisted origin must not be reflected: {:?}",
             res.headers()
         );
@@ -5412,9 +5417,10 @@ mod exposure_tests {
             )
             .await
             .unwrap();
-        assert!(
-            res.headers().get(header::ACCESS_CONTROL_ALLOW_ORIGIN).is_none()
-        );
+        assert!(res
+            .headers()
+            .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+            .is_none());
     }
 
     #[tokio::test]
