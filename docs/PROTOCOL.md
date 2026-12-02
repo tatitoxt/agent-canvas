@@ -30,11 +30,16 @@ Every credential resolves to a scope at connect/request time:
   answer `403`.
 
 The per-launch token printed at startup (`CANVASD_TOKEN=…`) is a bootstrap
-`operator` credential that never expires and cannot be revoked. Additional
+`operator` credential: it is not store-backed, never expires, cannot be
+revoked, and dies with its daemon — a restart mints a fresh one. Additional
 tokens live in the `tokens` table of `.canvas/board.db` with
 `scope`/`created_at`/`expires_at`/`revoked`; expired or revoked tokens are
-rejected on `/ws` connect (`401`) and on REST (`401`). Mint and revoke via
-`POST /api/tokens` and `POST /api/tokens/revoke` (operator-only).
+rejected on `/ws` connect (`401`) and on REST (`401`), and live `/ws`
+sockets are re-validated every few seconds so a dead credential cannot
+keep a connection alive. Mint and revoke via `POST /api/tokens` and
+`POST /api/tokens/revoke` (operator-only; `ttl_secs` ≤ 315360000).
+`/api/github/*` is operator-only even for reads — it rides the operator's
+`gh` credentials.
 
 ## Client → daemon (`ClientMsg`)
 

@@ -1266,10 +1266,15 @@ async fn ws_handler(
         // Keep frame == message cap: some browsers (Firefox) send ws payloads
         // as a single frame, so a smaller frame cap rejects valid uploads.
         .max_frame_size(8 * 1024 * 1024)
-        .on_upgrade(move |socket| handle_socket(socket, state, scope))
+        .on_upgrade(move |socket| handle_socket(socket, state, scope, q.token))
 }
 
-async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, scope: TokenScope) {
+async fn handle_socket(
+    mut socket: WebSocket,
+    state: Arc<AppState>,
+    mut scope: TokenScope,
+    token: String,
+) {
     let mut rx = state.events.subscribe();
     let mut rejected_input_notices = std::collections::HashMap::new();
     info!("websocket client connected");
@@ -1358,8 +1363,22 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, scope: Token
         let _ = state.events.send(Event::Control(msg));
     };
 
+    // Credentials are re-validated on a timer so an expiring or revoked
+    // token cannot keep a live socket past its lifetime.
+    let mut auth_recheck = tokio::time::interval(Duration::from_secs(5));
+    auth_recheck.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
     loop {
         tokio::select! {
+            _ = auth_recheck.tick() => {
+                match resolve_scope(&state, &token) {
+                    Some(resolved) => scope = resolved,
+                    None => {
+                        close_rate_limited_socket(&mut socket, "session token is no longer valid").await;
+                        break;
+                    }
+                }
+            }
             out = out_rx.recv() => match out {
                 Some(msg) => {
                     if socket.send(msg).await.is_err() {
@@ -2570,12 +2589,16 @@ fn handle_client_msg_scoped(
             }
         }
         ClientMsg::VaultList { dir, request_id } => {
-            // Listing IS the mount gesture — the user pointed the Vault
-            // panel at this directory, so its canonical root is
-            // auto-whitelisted (persisted) before the sandbox check.
-            if let Some(canon) = canon_through_missing(std::path::Path::new(&dir)) {
-                if !root_allowed(state, &canon) {
-                    persist_allowed_root(state, &canon);
+            // Listing IS the mount gesture for an operator — the user
+            // pointed the Vault panel at this directory, so its canonical
+            // root is auto-whitelisted (persisted) before the sandbox
+            // check. Observers never widen the sandbox: for them an
+            // ungranted root just fails the sandbox check below.
+            if scope != TokenScope::Observer {
+                if let Some(canon) = canon_through_missing(std::path::Path::new(&dir)) {
+                    if !root_allowed(state, &canon) {
+                        persist_allowed_root(state, &canon);
+                    }
                 }
             }
             let result = vault_sandbox_dir(state, &dir).and_then(|root| {
@@ -3998,8 +4021,18 @@ async fn token_mint(
         )
             .into_response();
     };
-    if input.ttl_secs.is_some_and(|ttl| ttl <= 0) {
-        return (StatusCode::BAD_REQUEST, "ttl_secs must be positive").into_response();
+    // TTLs beyond ~10 years exceed what SQLite's datetime() can encode;
+    // an out-of-range deadline would silently mint a never-expiring token.
+    const MAX_TOKEN_TTL_SECS: i64 = 315_360_000;
+    if input
+        .ttl_secs
+        .is_some_and(|ttl| !(1..=MAX_TOKEN_TTL_SECS).contains(&ttl))
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            "ttl_secs must be between 1 and 315360000",
+        )
+            .into_response();
     }
     let token = generate_token();
     if let Err(e) = state
@@ -4062,10 +4095,13 @@ async fn auth_middleware(
     match scope {
         Some(TokenScope::Operator) => next.run(req).await,
         // Observers may call read-only endpoints; everything that changes
-        // state is a POST and stays operator-only.
+        // state is a POST and stays operator-only. The GitHub proxy rides
+        // the operator's `gh` credentials, so it is operator-only even
+        // though it is a GET.
         Some(TokenScope::Observer)
-            if req.method() == axum::http::Method::GET
-                || req.method() == axum::http::Method::HEAD =>
+            if (req.method() == axum::http::Method::GET
+                || req.method() == axum::http::Method::HEAD)
+                && !req.uri().path().starts_with("/api/github/") =>
         {
             next.run(req).await
         }
@@ -4093,10 +4129,9 @@ async fn main() -> Result<()> {
     let (events, _) = broadcast::channel(512);
     let store = Arc::new(store::Store::open(&repo_root)?);
     store.mark_all_exited()?;
-    // Record the launch token as a bootstrap operator credential so the
-    // tokens table reflects it; auth still resolves it directly, so it
-    // never expires and cannot be revoked.
-    let _ = store.token_insert(&token, "operator", None);
+    // The launch token is deliberately NOT store-backed: it is resolved
+    // directly by resolve_scope, so a restart mints a fresh credential and
+    // every earlier launch token dies with its daemon.
     // Sweep: children that printed CANVAS_RESULT while the daemon was
     // down still resolve — their transcript files survived the restart.
     {

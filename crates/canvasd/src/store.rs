@@ -511,12 +511,13 @@ impl Store {
     /// Register a token. `ttl_secs` counts seconds from now (`None` = never
     /// expires); negative values are accepted so tests can mint an
     /// already-expired token. Re-inserting a token replaces its row,
-    /// which also un-revokes it.
+    /// which also un-revokes it. The deadline is stored at sub-second
+    /// precision so a small TTL still outlives the client's first request.
     pub fn token_insert(&self, token: &str, scope: &str, ttl_secs: Option<i64>) -> Result<()> {
         self.conn.lock().unwrap().execute(
             "INSERT OR REPLACE INTO tokens (token, scope, expires_at) \
              VALUES (?1, ?2, CASE WHEN ?3 IS NULL THEN NULL \
-             ELSE datetime('now', ?3 || ' seconds') END)",
+             ELSE strftime('%Y-%m-%d %H:%M:%f', 'now', ?3 || ' seconds') END)",
             rusqlite::params![token, scope, ttl_secs],
         )?;
         Ok(())
@@ -532,7 +533,8 @@ impl Store {
             .query_row(
                 "SELECT scope FROM tokens WHERE token = ?1 \
                  AND revoked = 0 \
-                 AND (expires_at IS NULL OR expires_at > datetime('now'))",
+                 AND (expires_at IS NULL \
+                     OR expires_at > strftime('%Y-%m-%d %H:%M:%f', 'now'))",
                 [token],
                 |r| r.get(0),
             )
