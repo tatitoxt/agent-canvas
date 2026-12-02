@@ -488,6 +488,7 @@ struct ShareIn {
 /// capped at 8 MB.
 async fn share_create(
     State(state): State<Arc<AppState>>,
+    headers: axum::http::HeaderMap,
     Json(input): Json<ShareIn>,
 ) -> axum::response::Response {
     let body = match canvasd::share::decode_body(&input.b64) {
@@ -511,7 +512,20 @@ async fn share_create(
         return (StatusCode::TOO_MANY_REQUESTS, "share storage limit reached").into_response();
     }
     shares.insert(id.clone(), (title, mime, body));
-    Json(serde_json::json!({ "id": id, "url": format!("/share/{id}") })).into_response()
+    // Exposed daemons token-gate share fetches, so the returned link
+    // carries the caller's own credential — the URL the UI copies must
+    // actually open. Loopback links stay bare.
+    let url = if state.exposed {
+        let presented = headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.strip_prefix("Bearer "))
+            .unwrap_or_default();
+        format!("/share/{id}?token={presented}")
+    } else {
+        format!("/share/{id}")
+    };
+    Json(serde_json::json!({ "id": id, "url": url })).into_response()
 }
 
 /// GET /api/export — full daemon state dump (boards, layout, delegations,
@@ -1350,12 +1364,19 @@ async fn ws_handler(
     let Some(scope) = resolve_scope(&state, &q.token) else {
         return (StatusCode::UNAUTHORIZED, "invalid session token").into_response();
     };
-    let Some(slot) = try_acquire_ws_slot(&state) else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            "too many websocket clients",
-        )
-            .into_response();
+    // The cap bounds non-operator clients only: a flood of observer
+    // sockets must never lock the operator out of their own board.
+    let slot = if scope == TokenScope::Operator {
+        None
+    } else {
+        let Some(slot) = try_acquire_ws_slot(&state) else {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "too many websocket clients",
+            )
+                .into_response();
+        };
+        Some(slot)
     };
     ws.max_message_size(8 * 1024 * 1024)
         // Keep frame == message cap: some browsers (Firefox) send ws payloads
@@ -1370,7 +1391,7 @@ async fn handle_socket(
     mut scope: TokenScope,
     token: String,
     // Held for the life of the socket: the concurrency slot frees on drop.
-    _slot: WsClientGuard,
+    _slot: Option<WsClientGuard>,
 ) {
     let mut rx = state.events.subscribe();
     let mut rejected_input_notices = std::collections::HashMap::new();
@@ -1464,9 +1485,26 @@ async fn handle_socket(
     // token cannot keep a live socket past its lifetime.
     let mut auth_recheck = tokio::time::interval(Duration::from_secs(5));
     auth_recheck.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // Dead-peer watchdog: a client that vanishes without a TCP close
+    // would hold its concurrency slot (and the broadcast subscription)
+    // forever. Ping every 30s and drop the socket when a full ping cycle
+    // passes with no incoming frame — protocol Pongs included.
+    let mut liveness = tokio::time::interval(Duration::from_secs(30));
+    liveness.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut awaiting_pong = false;
 
     loop {
         tokio::select! {
+            _ = liveness.tick() => {
+                if awaiting_pong {
+                    close_rate_limited_socket(&mut socket, "client stopped responding").await;
+                    break;
+                }
+                if socket.send(Message::Ping(Vec::new().into())).await.is_err() {
+                    break;
+                }
+                awaiting_pong = true;
+            }
             _ = auth_recheck.tick() => {
                 match resolve_scope(&state, &token) {
                     Some(resolved) => scope = resolved,
@@ -1485,14 +1523,19 @@ async fn handle_socket(
                 None => break,
             },
             msg = socket.recv() => match msg {
-                Some(Ok(Message::Text(text))) => {
+                Some(Ok(msg)) => {
+                    // Any frame proves the peer is still alive — the
+                    // protocol-level Pong answers our watchdog ping.
+                    awaiting_pong = false;
+                    match msg {
+                Message::Text(text) => {
                     if !state.ws_ingress.allow_control(text.len()) {
                         close_rate_limited_socket(&mut socket, "control input rate exceeded").await;
                         break;
                     }
                     handle_client_msg_scoped(&text, &state, &send_control, scope);
                 }
-                Some(Ok(Message::Binary(frame))) => {
+                Message::Binary(frame) => {
                     if !state.ws_ingress.allow_pty(frame.len()) {
                         close_rate_limited_socket(&mut socket, "terminal input rate exceeded").await;
                         break;
@@ -1544,9 +1587,11 @@ async fn handle_socket(
                         }
                     }
                 }
-                Some(Ok(Message::Ping(_))) | Some(Ok(Message::Pong(_))) => {}
-                Some(Ok(Message::Close(_))) | None => break,
-                Some(Err(_)) => break,
+                Message::Ping(_) | Message::Pong(_) => {}
+                Message::Close(_) => break,
+                    }
+                }
+                Some(Err(_)) | None => break,
             },
         }
     }
