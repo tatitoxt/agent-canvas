@@ -51,10 +51,16 @@ export function cleanPinSpot(anchor: string | undefined, size?: Pt): Pt {
   const panelRect: Rect = { x: pr.left, y: pr.top, w: pr.width, h: pr.height };
   const panelC = { x: panelRect.x + panelRect.w / 2, y: panelRect.y + panelRect.h / 2 };
   const obstacles = obstacleRects([`[data-panel="${anchor}"]`]);
+  // The toast stack lives top-right, above every node, and expires on its
+  // own clock — a card pinned under it loses its edge/corner hit zones
+  // whenever a notice lands, including one that arrives after the pin.
+  // Keep the lane clear for card overlap checks (cables may cross it —
+  // they are pointer-transparent).
+  const cardObstacles = [...obstacles, { x: iw - 380, y: 0, w: 380, h: 330 }];
   for (const c of safeCands) {
     const card: Rect = { x: c.x, y: c.y, w: cardW, h: cardH };
     // card itself must sit on free canvas — never under/ontop another node
-    if (obstacles.some((o) => rectsOverlap(card, o, 6))) continue;
+    if (cardObstacles.some((o) => rectsOverlap(card, o, 6))) continue;
     const a = edgePoint(card, panelC);
     const b = edgePoint(panelRect, { x: card.x + card.w / 2, y: card.y + card.h / 2 });
     if (!obstacles.some((o) => segmentHitsRect(a, b, o))) return c;
@@ -62,7 +68,7 @@ export function cleanPinSpot(anchor: string | undefined, size?: Pt): Pt {
   // nothing fully clean: take the first spot where at least the CARD is free
   for (const c of safeCands) {
     const card: Rect = { x: c.x, y: c.y, w: cardW, h: cardH };
-    if (!obstacles.some((o) => rectsOverlap(card, o, 6))) return c;
+    if (!cardObstacles.some((o) => rectsOverlap(card, o, 6))) return c;
   }
   return safeCands[0];
 }
