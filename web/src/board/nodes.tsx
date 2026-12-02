@@ -570,7 +570,11 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
           onClick={(e) => e.stopPropagation()}
           onSubmit={(e) => {
             e.preventDefault();
-            const message = steeringText.trim();
+            // Read the submitted text from the form, not only from state:
+            // under render pressure a controlled value can lag the DOM for a
+            // frame and a fast type+Enter would otherwise submit an empty
+            // (or stale) message and silently drop the input.
+            const message = (new FormData(e.currentTarget).get("steering")?.toString() ?? steeringText).trim();
             if (!message || !canSteer) return;
             // Raw PTYs submit on CR. LF is Ctrl+J in raw mode and may only
             // insert a newline into interactive CLIs such as Codex.
@@ -592,6 +596,7 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
           }}
         >
           <textarea
+            name="steering"
             aria-label={`Instruction for ${termTitle}`}
             data-testid="agent-steering-input"
             className="nodrag nowheel"

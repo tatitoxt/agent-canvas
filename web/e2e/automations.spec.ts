@@ -72,8 +72,16 @@ test("automation lifecycle: create, list, run, guardrail deny vs hold, delete", 
   const denyName = `e2e-deny-${uniq}`;
   for (const [n, policy] of [[holdName, "hold"], [denyName, "deny"]] as const) {
     await panel.getByRole("button", { name: /new automation|\+ new/ }).first().click();
-    await panel.getByPlaceholder("name — e.g. nightly audit").fill(n);
-    await panel.getByPlaceholder("prompt the agent receives on run").fill(`sudo -n true; echo ${n}-marker`);
+    const nameInput = panel.getByPlaceholder("name — e.g. nightly audit");
+    const promptInput = panel.getByPlaceholder("prompt the agent receives on run");
+    // Controlled inputs — a fill can revert to the last committed state while
+    // the panel re-renders, so verify each value stuck before saving.
+    await expect(async () => {
+      await nameInput.fill(n);
+      await expect(nameInput).toHaveValue(n);
+      await promptInput.fill(`sudo -n true; echo ${n}-marker`);
+      await expect(promptInput).toHaveValue(`sudo -n true; echo ${n}-marker`);
+    }).toPass();
     await panel.locator("select").first().selectOption("bash");
     await panel.locator("select", { hasText: /on gated input/ }).selectOption(policy);
     await panel.locator("select", { hasText: /supervised/i }).selectOption("supervised");

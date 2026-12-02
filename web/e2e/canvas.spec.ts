@@ -123,8 +123,16 @@ test("Add to Board pins the active Obsidian note as a live canvas window", async
   await input.press("Enter");
   await page.getByRole("button", { name: "Source" }).click();
   const source = page.locator("textarea").last();
-  await source.fill(`# ${name}\n\n**Live formatted note** with [[Missing target]].`);
-  await page.getByRole("button", { name: /save to vault/ }).click();
+  const saveBtn = page.getByRole("button", { name: /save to vault/ });
+  // The editor is controlled and loads the fresh note asynchronously: a fill
+  // that lands before (or during) that load can be overwritten, leaving the
+  // draft clean — the button stays labelled "saved" and the click hangs.
+  // Retry the fill until the dirty state (and thus the button) engages.
+  await expect(async () => {
+    await source.fill(`# ${name}\n\n**Live formatted note** with [[Missing target]].`);
+    await expect(saveBtn).toBeEnabled({ timeout: 2_000 });
+  }).toPass({ timeout: 15_000 });
+  await saveBtn.click();
   const add = page.locator("button", { hasText: "Add to Board" }).first();
   await expect(add).toBeVisible({ timeout: 8_000 });
   await add.click();
