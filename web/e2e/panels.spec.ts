@@ -2328,7 +2328,7 @@ test("panel card drags to a new position", async ({ page }) => {
   await page.mouse.move(box.x + box.width / 2 + 140, box.y + 100, { steps: 12 });
   await expect(node).toHaveClass(/dragging/);
   const grabAnimation = await node.evaluate((el) => getComputedStyle(el.firstElementChild as Element).animationName);
-  expect(grabAnimation).toBe("cv-card-grab");
+  expect(grabAnimation).toBe("cv-node-pickup");
   await page.mouse.up();
   await expect(node).not.toHaveClass(/dragging/);
   await expect.poll(async () => {
