@@ -840,9 +840,6 @@ export function VaultPanel() {
   const [armedDel, setArmedDel] = useState<string | null>(null);
   const [ctxMenu, setCtxMenu] = useState<{ path: string; x: number; y: number } | null>(null);
   const [dropOn, setDropOn] = useState(false);
-  const [renaming, setRenaming] = useState(false);
-  const [renName, setRenName] = useState("");
-  const renameCommit = useRef(false);
   const [graphScope, setGraphScope] = useState<"local" | "vault">("local");
   const [outlineOpen, setOutlineOpen] = useState(false);
   const [backlinksOpen, setBacklinksOpen] = useState(false);
@@ -958,22 +955,6 @@ export function VaultPanel() {
     }
     setRenaming(false);
   };
-
-  const commitRename = () => {
-    if (renameCommit.current) return;
-    renameCommit.current = true;
-    const rawName = renName.trim().replace(/\.md$/i, "");
-    const name = rawName.replace(/[\\:*?"<>|]/g, "-");
-    // Sanitization is for an explicit rename only. Merely focusing and
-    // blurring an untouched title (which may contain valid platform-specific
-    // punctuation) must not silently move the note or break its links.
-    if (name && vaultFile && rawName !== vaultFile.path.replace(/\.md$/i, "") && `${name}.md` !== vaultFile.path) {
-      vaultRename(vaultFile.path, `${name}.md`);
-      notify(`renamed → ${name}.md`);
-    }
-    setRenaming(false);
-  };
-
   const shown = vaultEntries.filter((e) =>
     e.toLowerCase().includes(filter.toLowerCase()),
   );
