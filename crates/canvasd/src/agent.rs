@@ -139,7 +139,8 @@ impl CliKind {
     /// Env-assignment prefixes (`FOO=bar claude`) are skipped. Anything
     /// unrecognized is `Unknown` and keeps the generic parser.
     pub fn from_command(command: &str) -> CliKind {
-        let mut tokens = command.split_whitespace();
+        let words = shell_words(command);
+        let mut tokens = words.iter().map(String::as_str);
         let mut token = tokens.next();
         // Skip leading VAR=value env assignments.
         while let Some(t) = token {
@@ -179,6 +180,33 @@ impl CliKind {
     fn is_fullscreen_tui(self) -> bool {
         matches!(self, CliKind::Claude | CliKind::Codex | CliKind::Gemini)
     }
+}
+
+/// Minimal shell-word split: whitespace-separated, single/double quotes
+/// group spaces inside a word and are stripped. Enough for spawn commands
+/// like `"/opt/homebrew/bin/claude" --model opus` — no expansions, no
+/// escape processing beyond quote removal.
+fn shell_words(command: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut current = String::new();
+    let mut quote = None;
+    for c in command.chars() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), c) => current.push(c),
+            (None, '"' | '\'') => quote = Some(c),
+            (None, c) if c.is_whitespace() => {
+                if !current.is_empty() {
+                    words.push(std::mem::take(&mut current));
+                }
+            }
+            (None, c) => current.push(c),
+        }
+    }
+    if !current.is_empty() {
+        words.push(current);
+    }
+    words
 }
 
 /// Binary name of a command token: basename, lowercase, without the
@@ -1256,6 +1284,11 @@ fn is_tui_noise(cli: CliKind, visible: &str) -> bool {
     if !cli.is_fullscreen_tui() {
         return false;
     }
+    // A line carrying the delegation result is never noise, even if its
+    // summary text mentions the interrupt/cancel hint verbatim.
+    if visible.contains("CANVAS_RESULT:") {
+        return false;
+    }
     // A leading braille glyph is a spinner frame.
     if visible
         .chars()
@@ -1360,12 +1393,9 @@ pub fn canvas_result_line_for(cli: CliKind, tail: &str) -> Option<String> {
                 if prefix.trim_end().ends_with(['$', '#']) {
                     return Some(result.trim().to_string());
                 }
-                // A bulleted reply that leads with prose then the marker:
-                // the CLI's own output, not an echo — the echo paths are
-                // already excluded above.
-                if cli.is_fullscreen_tui() && content != visible.as_str() {
-                    return Some(result.trim().to_string());
-                }
+                // Anything else leading into the marker is prose discussing
+                // it, not the result — the child is instructed to print the
+                // marker at the start of a line.
             }
             if visible.ends_with(['$', '#']) {
                 let previous = segments.iter().rev().nth(1)?;
@@ -1690,6 +1720,15 @@ mod tests {
             CliKind::Codex
         );
         assert_eq!(CliKind::from_command("CLAUDE.EXE"), CliKind::Claude);
+        // Quoted binary paths (spaces in the install location).
+        assert_eq!(
+            CliKind::from_command("\"/opt/homebrew/bin/claude\" --model opus"),
+            CliKind::Claude
+        );
+        assert_eq!(
+            CliKind::from_command("'C:\\Program Files\\codex\\codex.exe'"),
+            CliKind::Codex
+        );
         // Unknown commands keep the generic parser.
         assert_eq!(CliKind::from_command("python3 agent.py"), CliKind::Unknown);
         assert_eq!(CliKind::from_command(""), CliKind::Unknown);
@@ -1748,12 +1787,13 @@ mod tests {
             canvas_result_line_for(CliKind::Claude, tail).as_deref(),
             Some("shipped the fix")
         );
-        // Claude also leads bulleted replies with prose before the marker.
+        // Prose discussing the marker is not a result: the child prints
+        // it at the start of a line, so a bullet leading with other text
+        // must not close the delegation early.
         let tail = "\u{23fa} All done — CANVAS_RESULT: shipped the fix";
-        assert_eq!(
-            canvas_result_line_for(CliKind::Claude, tail).as_deref(),
-            Some("shipped the fix")
-        );
+        assert_eq!(canvas_result_line_for(CliKind::Claude, tail), None);
+        let tail = "\u{23fa} I will print CANVAS_RESULT: when finished";
+        assert_eq!(canvas_result_line_for(CliKind::Claude, tail), None);
     }
 
     #[test]
@@ -1778,6 +1818,17 @@ mod tests {
         assert_eq!(
             canvas_result_line_for(CliKind::Gemini, "> echo CANVAS_RESULT: fake"),
             None
+        );
+    }
+
+    #[test]
+    fn result_mentioning_interrupt_hint_still_scans() {
+        // The summary text itself may mention the hint verbatim — a real
+        // result line is never noise.
+        let tail = "\u{23fa} CANVAS_RESULT: fixed esc to interrupt handling\r\n";
+        assert_eq!(
+            canvas_result_line_for(CliKind::Claude, tail).as_deref(),
+            Some("fixed esc to interrupt handling")
         );
     }
 
