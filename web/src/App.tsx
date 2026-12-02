@@ -178,6 +178,7 @@ function Board() {
   const attention = useBoard((s) => s.attention);
   const webNodes = useBoard((s) => s.webNodes);
   const webNodeSizes = useBoard((s) => s.webNodeSizes);
+  const orchSizes = useBoard((s) => s.orchSizes);
   const orchestrators = useBoard((s) => s.orchestrators);
   const shapes = useBoard((s) => s.shapes);
   const moveShape = useBoard((s) => s.moveShape);
@@ -625,6 +626,7 @@ function Board() {
         type: "orchestrator" as const,
       deletable: false,
         position: positions[id] ?? { x: 420, y: 80 },
+        style: { width: orchSizes[`${activeBoard}:${id}`]?.w ?? 292, height: orchSizes[`${activeBoard}:${id}`]?.h ?? 190 },
         className: motionClassFor(id).trim() || undefined,
         data: {
           kind: "orchestrator" as const,
@@ -684,10 +686,24 @@ function Board() {
     // Demo mock only when the daemon was never connected AND there's no
     // persisted state — a transient disconnect keeps the real board.
     const useMock = !connected && Object.keys(agents).length === 0;
+    // The demo fixture orchestrator is a resizable canvas window like any
+    // other — without this the resize writes sizes nothing reads and the
+    // card snaps back on release.
+    const demoNs = initialNodes.map((n) =>
+      n.type === "orchestrator"
+        ? {
+            ...n,
+            // A left/top-edge resize moves the origin too — positions holds
+            // it, the fixture's static x/y would snap the dragged edge back.
+            position: positions[n.id] ?? n.position,
+            style: { width: orchSizes[`${activeBoard}:${n.id}`]?.w ?? 292, height: orchSizes[`${activeBoard}:${n.id}`]?.h ?? 190 },
+          }
+        : n,
+    );
     return useMock
-      ? [...initialNodes, ...shapeNs, ...mdNs, ...webNs, ...live, ...orchNs, ...panelNs, ...termNs]
+      ? [...demoNs, ...shapeNs, ...mdNs, ...webNs, ...live, ...orchNs, ...panelNs, ...termNs]
       : [...wsNodes, ...shapeNs, ...mdNs, ...webNs, ...live, ...orchNs, ...panelNs, ...termNs];
-  }, [agents, positions, connected, workspaces, workspaceSizes, approvals, attention, activeBoard, webNodes, webNodeSizes, orchestrators, liveEdges, shapes, mdNodes, mdNodeSizes, panelNodes, termNodes, cardZ, agentSizes, gatherMotion]);
+  }, [agents, positions, connected, workspaces, workspaceSizes, approvals, attention, activeBoard, webNodes, webNodeSizes, orchSizes, orchestrators, liveEdges, shapes, mdNodes, mdNodeSizes, panelNodes, termNodes, cardZ, agentSizes, gatherMotion]);
 
   // First-run canvas: connected to the daemon and not a single card on this
   // board — no agents, workspaces, panels, notes or shapes. Offline/demo never
