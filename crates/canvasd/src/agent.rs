@@ -899,10 +899,20 @@ fn secure_shim_dir(dir: &Path) -> Result<()> {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
     let mut builder = std::fs::DirBuilder::new();
     builder.mode(0o700).recursive(true).create(dir)?;
-    let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
-    let md = std::fs::metadata(dir)?;
+    // Reject a planted symlink BEFORE chmod'ing: set_permissions follows
+    // links and would 0700 a foreign directory the daemon owns.
+    let md = std::fs::symlink_metadata(dir)?;
+    if md.file_type().is_symlink() {
+        anyhow::bail!("shim dir {} is a symlink", dir.display());
+    }
     if md.uid() != unsafe { libc::geteuid() } || md.mode() & 0o077 != 0 {
-        anyhow::bail!("shim dir {} is not exclusively owned", dir.display());
+        // Safe to chmod now: `dir` is verified a real directory, not a
+        // link pointing elsewhere.
+        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+        let md = std::fs::metadata(dir)?;
+        if md.uid() != unsafe { libc::geteuid() } || md.mode() & 0o077 != 0 {
+            anyhow::bail!("shim dir {} is not exclusively owned", dir.display());
+        }
     }
     Ok(())
 }
