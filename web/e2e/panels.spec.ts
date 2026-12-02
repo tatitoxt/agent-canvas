@@ -3,7 +3,6 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { execSync } from "node:child_process";
 import WebSocket from "ws";
-import { existsSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 const stack = () => JSON.parse(readFileSync(resolve(import.meta.dirname, ".e2e-stack.json"), "utf8"));
@@ -789,58 +788,7 @@ test("topbar Tasks, Worktrees, Search, and Extras actions reach their destinatio
   await expect(page.locator(".react-flow__node-panel [data-panel='vault']").first()).toBeVisible();
 });
 
-test("Extras opens GitHub Actions as a live canvas panel", async ({ page }) => {
-  await boot(page);
-  await page.route("**/api/github/repos/canvas-e2e/sample/actions/runs?*", async (route) => {
-    await route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify({ workflow_runs: [
-        { id: 7, name: "Build and test", run_number: 18, status: "completed", conclusion: "success", event: "push", head_branch: "main", updated_at: new Date().toISOString(), html_url: "https://github.com/canvas-e2e/sample/actions/runs/7" },
-        { id: 8, name: "Preview deploy", run_number: 19, status: "in_progress", conclusion: null, event: "pull_request", head_branch: "feature/ui", updated_at: new Date().toISOString(), html_url: "https://github.com/canvas-e2e/sample/actions/runs/8" },
-        { id: 9, name: "Cancelled preview", run_number: 20, status: "completed", conclusion: "cancelled", event: "pull_request", head_branch: "feature/old", updated_at: new Date().toISOString(), html_url: "https://github.com/canvas-e2e/sample/actions/runs/9" },
-        { id: 10, name: "Docs only", run_number: 21, status: "completed", conclusion: "skipped", event: "push", head_branch: "docs/readme", updated_at: new Date().toISOString(), html_url: "https://github.com/canvas-e2e/sample/actions/runs/10" },
-        { id: 11, name: "Broken build", run_number: 22, status: "completed", conclusion: "failure", event: "push", head_branch: "feature/broken", updated_at: new Date().toISOString(), html_url: "https://github.com/canvas-e2e/sample/actions/runs/11" },
-        { id: 12, name: "Runner startup error", run_number: 23, status: "completed", conclusion: "startup_failure", event: "push", head_branch: "feature/startup", updated_at: new Date().toISOString(), html_url: "https://github.com/canvas-e2e/sample/actions/runs/12" },
-        { id: 13, name: "Unknown run", run_number: 24, status: null, conclusion: null, event: "workflow_dispatch", head_branch: "feature/unknown", updated_at: new Date().toISOString(), html_url: "https://github.com/canvas-e2e/sample/actions/runs/13" },
-      ] }),
-    });
-  });
-  await page.locator("button[title^='Extras —']").click();
-  await page.getByRole("button", { name: "GitHub Actions" }).click();
-  const panel = page.locator(".react-flow__node-panel [data-panel='actions']").first();
-  await expect(panel).toBeVisible();
-  await expect(panel).toContainText("Build and test");
-  await expect(panel).toContainText("Succeeded");
-  await expect(panel).toContainText("Preview deploy");
-  await expect(panel).toContainText("Running");
-  await expect(panel).toContainText("feature/ui");
-  await expect(panel).toContainText("Cancelled preview");
-  await expect(panel).toContainText("Cancelled");
-  await expect(panel).toContainText("Docs only");
-  await expect(panel).toContainText("Skipped");
-  await expect(panel).toContainText("Broken build");
-  await expect(panel).toContainText("Failed");
-  await expect(panel).toContainText("Runner startup error");
-  await expect(panel).toContainText("Failed to start");
-  await expect(panel).toContainText("Unknown run");
-  await expect(panel).toContainText("Unknown");
-  await expect(page.locator(".cv-menu")).toHaveCount(0);
-});
 
-test("Extras opens Code Editor in the repo explorer and leaves unavailable integrations visible", async ({ page }) => {
-  await boot(page);
-  await page.locator("button[title^='Extras —']").click();
-  const menu = page.locator(".cv-menu").filter({ hasText: "Extras" }).first();
-  const discord = menu.getByRole("button", { name: /Discord bridge/ });
-  await expect(discord).toContainText("soon");
-  await discord.click();
-  await expect(menu).toBeVisible();
-
-  await menu.getByRole("button", { name: "Code Editor" }).click();
-  await expect(page.locator(".react-flow__node-panel [data-panel='explorer']").first()).toBeVisible();
-  await expect(page.locator(".cv-menu")).toHaveCount(0);
-});
 
 test("topbar controls fuse into one glass bubble on hover", async ({ page }) => {
   await boot(page);
@@ -1303,147 +1251,11 @@ test("Session digest and Studio doc render real daemon content", async ({ page }
   await expect(page.locator("pre").filter({ hasText: "README.md" })).toBeVisible();
 });
 
-test("Tools Add shape creates each supported shape from its live menu", async ({ page }) => {
-  await boot(page);
-  for (const kind of ["rect", "ellipse", "diamond", "sticky"] as const) {
-    await page.locator("button[title^='Tools —']").click();
-    const dock = page.getByRole("dialog", { name: "Tools panel" });
-    await dock.getByRole("button", { name: "Add shape" }).click();
-    const shapeChoice = dock.locator(`button[title='${kind}']`);
-    await expect(shapeChoice).toBeVisible();
-    const previousCount = await page.locator(`.react-flow__node-shape svg ${kind === "rect" || kind === "sticky" ? "rect" : kind === "diamond" ? "polygon" : "ellipse"}`).count();
-    await shapeChoice.click();
-    await expect(dock).toBeHidden();
-    const primitive = kind === "rect" || kind === "sticky" ? "rect" : kind === "diamond" ? "polygon" : "ellipse";
-    await expect(page.locator(`.react-flow__node-shape svg ${primitive}`)).toHaveCount(previousCount + 1);
-    if (kind === "sticky") await expect(page.locator(".react-flow__node-shape textarea[placeholder='note…']")).toBeVisible();
-  }
-});
 
-test("Team Builder role counters clamp at zero and expose an accessible CLI chooser", async ({ page }) => {
-  await boot(page);
-  await page.locator("button[title^='Tools —']").click();
-  const tools = page.getByRole("dialog", { name: "Tools panel" });
-  await tools.getByRole("button", { name: "Team builder" }).click();
-  await expect(tools).toBeHidden();
-  const team = page.getByRole("dialog", { name: "Team builder" });
-  await expect(team).toBeVisible();
-  const frontendCount = team.getByLabel("Frontend agents", { exact: true });
-  await expect(frontendCount).toHaveText("0");
-  await expect(team.getByRole("button", { name: "Spawn", exact: true })).toBeDisabled();
-  await team.getByRole("button", { name: "Remove one Frontend agent" }).click();
-  await expect(frontendCount).toHaveText("0");
-  await team.getByRole("button", { name: "Add one Frontend agent" }).click();
-  await team.getByRole("button", { name: "Add one Frontend agent" }).click();
-  await expect(frontendCount).toHaveText("2");
-  await expect(team.getByRole("button", { name: "Spawn 2" })).toBeEnabled();
-  await team.getByRole("combobox", { name: "CLI for every member" }).selectOption("claude");
-  await team.getByRole("button", { name: "Close Team builder" }).click();
-  await expect(team).toBeHidden();
-});
 
-test("Team Builder spawns the selected number of live shell agents into the waiting shell state", async ({ page }) => {
-  await boot(page);
-  await page.locator("button[title^='Tools —']").click();
-  const tools = page.getByRole("dialog", { name: "Tools panel" });
-  await tools.getByRole("button", { name: "Team builder" }).click();
-  const team = page.getByRole("dialog", { name: "Team builder" });
-  await team.getByRole("button", { name: "Add one Frontend agent" }).click();
-  await team.getByRole("button", { name: "Add one Frontend agent" }).click();
-  await team.getByRole("combobox", { name: "CLI for every member" }).selectOption("bash");
-  await team.getByRole("button", { name: "Spawn 2" }).click();
-  await expect(team).toBeHidden();
 
-  const first = page.locator(".react-flow__node-agent").filter({ hasText: "frontend-1" });
-  const second = page.locator(".react-flow__node-agent").filter({ hasText: "frontend-2" });
-  await expect(first).toBeVisible({ timeout: 10_000 });
-  await expect(second).toBeVisible({ timeout: 10_000 });
-  // A spawned bash shell reaches its prompt and waits for input. `running`
-  // is not an AgentStatus; waiting is the correct ready-for-command state.
-  await expect(first.getByTestId("agent-card-status")).toContainText("waiting");
-  await expect(second.getByTestId("agent-card-status")).toContainText("waiting");
-  const one = await first.boundingBox();
-  const two = await second.boundingBox();
-  expect(one).not.toBeNull();
-  expect(two).not.toBeNull();
-  expect(Math.abs(one!.x - two!.x) + Math.abs(one!.y - two!.y)).toBeGreaterThan(40);
-});
 
-test("Pencil markup can be activated, cleared, and exited from its own controls", async ({ page }) => {
-  await boot(page);
-  await page.locator("button[title^='Tools —']").click();
-  const dock = page.getByRole("dialog", { name: "Tools panel" });
-  await dock.getByRole("button", { name: "Pencil markups" }).click();
-  await expect(dock).toBeHidden();
-  await expect(page.getByText("drag to mark up the canvas")).toBeVisible();
-  const box = await page.locator(".react-flow__pane").boundingBox();
-  expect(box).toBeTruthy();
-  await page.mouse.move(box!.x + 220, box!.y + 250);
-  await page.mouse.down();
-  await page.mouse.move(box!.x + 300, box!.y + 290, { steps: 4 });
-  await page.mouse.up();
-  await expect(page.locator("svg polyline")).toHaveCount(1);
-  await page.locator("button[title='Clear every stroke']").click();
-  await expect(page.locator("svg polyline")).toHaveCount(0);
-  await page.locator("button[title^='Turn off pencil']").click();
-  await expect(page.getByText("drag to mark up the canvas")).toBeHidden();
-});
 
-test("Capture tools export the canvas and a selected region as PNG downloads", async ({ page }) => {
-  await boot(page);
-  await page.locator("button[title^='Tools —']").click();
-  let dock = page.getByRole("dialog", { name: "Tools panel" });
-  await dock.getByRole("button", { name: "Add shape" }).click();
-  await dock.locator("button[title='rect']").click();
-  const node = page.locator(".react-flow__node-shape").last();
-  await expect(node).toBeVisible();
-  const bounds = await node.boundingBox();
-  expect(bounds).toBeTruthy();
-
-  const canvasShot = page.waitForEvent("download");
-  await page.locator("button[title^='Tools —']").click();
-  dock = page.getByRole("dialog", { name: "Tools panel" });
-  await dock.getByRole("button", { name: "Canvas shot" }).click();
-  const fullCanvas = await canvasShot;
-  expect(fullCanvas.suggestedFilename()).toMatch(/^canvas-.*\.png$/);
-
-  const regionShot = page.waitForEvent("download");
-  await page.locator("button[title^='Tools —']").click();
-  dock = page.getByRole("dialog", { name: "Tools panel" });
-  await dock.getByRole("button", { name: "Region shot" }).click();
-  await page.mouse.move(bounds!.x - 8, bounds!.y - 8);
-  await page.mouse.down();
-  await page.mouse.move(bounds!.x + bounds!.width + 8, bounds!.y + bounds!.height + 8, { steps: 5 });
-  await page.mouse.up();
-  const selectedRegion = await regionShot;
-  expect(selectedRegion.suggestedFilename()).toMatch(/^canvas-region-.*\.png$/);
-});
-
-test("Session digest and Studio doc open, display content, and export a Markdown file", async ({ page }) => {
-  await boot(page);
-  await page.locator("button[title^='Tools —']").click();
-  let dock = page.getByRole("dialog", { name: "Tools panel" });
-  await dock.getByRole("button", { name: "Session digest" }).click();
-  await expect(dock).toBeHidden();
-  const digest = page.getByRole("dialog", { name: "Session digest" });
-  await expect(digest).toBeVisible();
-  await expect(digest.locator("pre")).toContainText("# Session digest");
-  await digest.getByRole("button", { name: "Close session digest" }).click();
-  await expect(digest).toBeHidden();
-
-  await page.locator("button[title^='Tools —']").click();
-  dock = page.getByRole("dialog", { name: "Tools panel" });
-  await dock.getByRole("button", { name: "Studio doc" }).click();
-  await expect(dock).toBeHidden();
-  const studio = page.getByRole("dialog", { name: "Studio doc" });
-  await expect(studio).toBeVisible({ timeout: 10_000 });
-  await expect(studio.locator("pre")).toContainText(/README\.md|Repository/);
-  const markdown = page.waitForEvent("download");
-  await studio.getByRole("button", { name: "▤ .md" }).click();
-  expect((await markdown).suggestedFilename()).toMatch(/^studio-.*\.md$/);
-  await studio.getByRole("button", { name: "Close Studio doc" }).click();
-  await expect(studio).toBeHidden();
-});
 
 test("Add to canvas closes Tools and mounts a live Inbox panel", async ({ page }) => {
   await boot(page);
@@ -1799,141 +1611,8 @@ test("Obsidian reading tools support bookmarks, outline, graphs, backlinks, expo
   await expect(page.locator(".react-flow__node[data-id^='md-']")).toBeVisible();
 });
 
-test("Add Artifacts to canvas closes Tools and mounts a full artifact window", async ({ page }) => {
-test("Obsidian creates, opens, renames, and trashes a note from Files", async ({ page }) => {
-  test.setTimeout(20_000);
-  const sentFrames: string[] = [];
-  page.on("websocket", (socket) => socket.on("framesent", (frame) => {
-    if (typeof frame.payload === "string") sentFrames.push(frame.payload);
-  }));
-  const { vault } = await boot(page);
-  await page.locator("button[title='Files — open your Obsidian vault']").click();
-  const panels = page.locator(".react-flow__node-panel [data-panel='vault']");
-  const explorer = panels.first();
-  await expect(explorer).toBeVisible();
 
-  const noteName = `Vault-created-${Date.now()}`;
-  await explorer.getByTitle("new note in this vault").click();
-  await explorer.getByPlaceholder("folder/note name").fill(noteName);
-  await explorer.getByRole("button", { name: "create", exact: true }).click();
-  await expect.poll(() => {
-    try { return readFileSync(resolve(vault, `${noteName}.md`), "utf8"); } catch { return ""; }
-  }).toContain(`# ${noteName}`);
 
-  const row = explorer.locator("button.vault-file").filter({ hasText: noteName });
-  await expect(row).toBeVisible({ timeout: 8_000 });
-  await row.click();
-  const reader = panels.last();
-  await expect(reader.locator("span[title='click to rename / move (use folder/name)']")).toHaveText(noteName, { timeout: 5_000 });
-  await expect(reader.locator("#vh-0")).toContainText(noteName);
-
-  const title = reader.locator("span[title='click to rename / move (use folder/name)']");
-  await title.click({ timeout: 2_000 });
-  const rename = reader.locator("input").first();
-  await expect(rename).toBeVisible();
-  await rename.fill(`${noteName}-renamed`);
-  await expect(rename).toBeFocused();
-  // The board can re-render the secondary reader while the rename is being
-  // committed. `fill()` leaves this input focused, so press Enter through
-  // the page key path and wait on the protocol effect instead of resolving
-  // the input locator again during the commit render.
-  await page.keyboard.press("Enter");
-  await expect.poll(() => sentFrames.some((frame) => frame.includes('"cmd":"vault_rename"')), { timeout: 3_000 }).toBe(true);
-
-  const renamedPath = `${noteName}-renamed.md`;
-  await expect.poll(() => {
-    try { return readFileSync(resolve(vault, renamedPath), "utf8"); } catch { return ""; }
-  }, { timeout: 3_000 }).toContain(`# ${noteName}`);
-  await expect.poll(() => existsSync(resolve(vault, `${noteName}.md`))).toBe(false);
-
-  const renamedRow = explorer.locator("button.vault-file").filter({ hasText: `${noteName}-renamed` });
-  await expect(renamedRow).toBeVisible();
-  await renamedRow.hover();
-  const armDelete = renamedRow.getByTitle("delete this note (removes the real file)");
-  await expect(armDelete).toBeVisible({ timeout: 2_000 });
-  await armDelete.click({ timeout: 2_000 });
-  const confirmDelete = renamedRow.getByTitle("click again to delete for real");
-  await expect(confirmDelete).toBeVisible({ timeout: 2_000 });
-  await confirmDelete.click({ timeout: 2_000 });
-  await expect.poll(() => existsSync(resolve(vault, renamedPath))).toBe(false);
-  await expect.poll(() => existsSync(resolve(vault, ".trash", renamedPath))).toBe(true);
-});
-
-test("Obsidian blur does not rename an untouched title containing punctuation", async ({ page }) => {
-  const { vault } = stack();
-  const original = "Projects: Q4.md";
-  writeFileSync(resolve(vault, original), "# Keep this path\n");
-  await boot(page);
-  await page.locator("button[title='Files — open your Obsidian vault']").click();
-  const panel = page.locator(".react-flow__node-panel [data-panel='vault']").first();
-  const row = panel.locator("button.vault-file").filter({ hasText: "Projects: Q4" });
-  await row.click();
-  const reader = page.locator(".react-flow__node-panel [data-panel='vault']").last();
-  const title = reader.locator("span[title='click to rename / move (use folder/name)']");
-  await expect(title).toHaveText("Projects: Q4");
-  await title.click();
-  const rename = reader.locator("input").first();
-  await expect(rename).toBeVisible();
-  // The input intentionally unmounts synchronously on blur. Dispatch blur on
-  // the current element instead of asking Playwright to keep re-resolving a
-  // locator that the expected state transition removes.
-  await rename.evaluate((input: HTMLInputElement) => input.blur());
-  await expect.poll(() => existsSync(resolve(vault, original))).toBe(true);
-  await expect.poll(() => existsSync(resolve(vault, "Projects- Q4.md"))).toBe(false);
-});
-
-test("Obsidian reading tools support bookmarks, outline, graphs, backlinks, export, and board pinning", async ({ page }) => {
-  const { vault } = stack();
-  // The E2E stack shares one throwaway vault across tests. Start from a known
-  // graph so the expected nodes and links do not depend on which tests ran first.
-  for (const entry of readdirSync(vault)) rmSync(resolve(vault, entry), { recursive: true, force: true });
-  writeFileSync(resolve(vault, "Canvas E2E note.md"), "# Canvas E2E note\n\n## Linked section\n\nSee [[Linked note]].\n");
-  writeFileSync(resolve(vault, "Linked note.md"), "# Linked note\n\nMention Canvas E2E note here.\n");
-  await boot(page);
-
-  await page.locator("button[title='Files — open your Obsidian vault']").click();
-  const panels = page.locator(".react-flow__node-panel [data-panel='vault']");
-  const explorer = panels.first();
-  const file = (name: string) => explorer.locator("button.vault-file").filter({ hasText: name }).first();
-  await expect(file("Canvas E2E note")).toBeVisible({ timeout: 8_000 });
-  await expect(file("Linked note")).toBeVisible({ timeout: 8_000 });
-
-  const primaryFile = file("Canvas E2E note");
-  await primaryFile.hover();
-  await primaryFile.getByTitle("bookmark — pin to the top").click();
-  await expect(explorer.getByText("Bookmarks", { exact: true })).toBeVisible();
-  await expect(explorer.getByRole("button", { name: "Canvas E2E note" }).first()).toBeVisible();
-  await primaryFile.click();
-
-  const reader = panels.last();
-  await expect(reader.getByText("Linked section", { exact: false })).toBeVisible();
-  await reader.getByTitle("Outline — jump to a heading (Obsidian's Outline panel)").click();
-  const outline = reader.getByRole("button", { name: "Linked section", exact: true });
-  await expect(outline).toBeVisible();
-  await outline.click();
-  await expect(reader.locator("#vh-2")).toBeInViewport();
-
-  await reader.getByRole("button", { name: "Graph", exact: true }).click();
-  await expect(reader.locator("svg g[style*='cursor: pointer']")).toHaveCount(1);
-  await reader.getByTitle("whole-vault graph — every note and every [[link]] between them").click();
-  await expect(reader.getByText("2 notes · 1 links", { exact: true })).toBeVisible({ timeout: 8_000 });
-
-  await reader.getByTitle("Linked mentions — notes that link to this one").click();
-  await expect(reader.getByRole("button", { name: "Linked note" })).toBeVisible({ timeout: 8_000 });
-  await expect(reader.getByRole("button", { name: /Linked note:3.*Mention Canvas E2E note here/ })).toBeVisible();
-
-  await reader.getByTitle("Export as PDF (saved to artifacts)").click();
-  await page.locator("button[title^='Tools —']").click();
-  const tools = page.getByRole("dialog", { name: "Tools panel" });
-  await tools.getByRole("button", { name: "Add Artifacts to canvas" }).click();
-  await expect(page.locator(".react-flow__node-panel [data-panel='artifacts']").getByText("PDF — Canvas E2E note", { exact: true })).toBeVisible({ timeout: 8_000 });
-
-  const linkedFile = file("Linked note");
-  await linkedFile.hover();
-  await expect(linkedFile.getByTitle("pin as live card on the board")).toBeVisible();
-  await linkedFile.getByTitle("pin as live card on the board").click();
-  await expect(page.locator(".react-flow__node[data-id^='md-']")).toBeVisible();
-});
 
 test("Add Artifacts to canvas closes Tools and mounts the interactive artifact library", async ({ page }) => {
   const { vault } = await boot(page);
