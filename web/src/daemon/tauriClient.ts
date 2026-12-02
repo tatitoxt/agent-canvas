@@ -19,14 +19,13 @@ export class TauriCanvasClient {
   private unlistens: UnlistenFn[] = [];
   private handlers: Handlers;
   private snapshotReady = false;
+  private disposed = false;
+  private ready: Promise<void>;
   private pendingPty: Array<{ agentId: string; bytes: Uint8Array }> = [];
   private reportedPtyFailures = new Set<string>();
-  private ready: Promise<void>;
-  private resolveReady!: () => void;
 
   constructor(handlers: Handlers) {
     this.handlers = handlers;
-    this.ready = new Promise((resolve) => { this.resolveReady = resolve; });
     // Install both event listeners before requesting the snapshot. The
     // snapshot command emits PTY scrollback while it builds that response;
     // queue those bytes until the store has reset existing live terminals.
@@ -34,26 +33,38 @@ export class TauriCanvasClient {
       const item = { agentId: ev.payload.agent_id, bytes: b64decode(ev.payload.data) };
       if (this.snapshotReady) handlers.onPty(item.agentId, item.bytes);
       else this.pendingPty.push(item);
-    }).then((u) => this.unlistens.push(u));
+    }).then((u) => {
+      if (this.disposed) u();
+      else this.unlistens.push(u);
+    });
 
     const controlReady = listen<unknown>("canvas://control", (ev) => {
       handlers.onControl(ev.payload as Parameters<Handlers["onControl"]>[0]);
-    }).then((u) => this.unlistens.push(u));
+    }).then((u) => {
+      if (this.disposed) u();
+      else this.unlistens.push(u);
+    });
 
-    void Promise.all([ptyReady, controlReady])
-      .then(() => invoke<unknown>("snapshot"))
-      .then((snap) => {
-        handlers.onControl(snap as Parameters<Handlers["onControl"]>[0]);
-        this.snapshotReady = true;
-        this.pendingPty.splice(0).forEach(({ agentId, bytes }) => handlers.onPty(agentId, bytes));
-        this.resolveReady();
-      })
-      .catch((error) => {
-        this.snapshotReady = true;
-        this.pendingPty.splice(0).forEach(({ agentId, bytes }) => handlers.onPty(agentId, bytes));
-        console.error(error);
-        this.resolveReady();
-      });
+    this.ready = Promise.all([ptyReady, controlReady]).then(async () => {
+      let attempt = 0;
+      while (true) {
+        try {
+          const snap = await invoke<unknown>("snapshot");
+          handlers.onControl(snap as Parameters<Handlers["onControl"]>[0]);
+          this.snapshotReady = true;
+          this.pendingPty.splice(0).forEach(({ agentId, bytes }) => handlers.onPty(agentId, bytes));
+          return;
+        } catch (error) {
+          if (attempt === 0) {
+            const detail = error instanceof Error ? error.message : String(error);
+            handlers.onError?.(`Initial board snapshot failed; retrying: ${detail}`);
+          }
+          const delay = Math.min(250 * 2 ** attempt, 5_000);
+          attempt += 1;
+          await new Promise((resolve) => setTimeout(resolve, delay));
+        }
+      }
+    });
   }
 
   whenOpen(): Promise<void> {
@@ -61,6 +72,11 @@ export class TauriCanvasClient {
   }
   isClosed(): boolean {
     return false;
+  }
+
+  dispose() {
+    this.disposed = true;
+    this.unlistens.splice(0).forEach((unlisten) => unlisten());
   }
 
   /** A rejected invoke never reaches the control channel — without this the
@@ -79,9 +95,8 @@ export class TauriCanvasClient {
     const key = `${op}:${agentId}:${detail}`;
     if (this.reportedPtyFailures.has(key)) return;
     this.reportedPtyFailures.add(key);
-    console.error(`[tauri] ${op} failed:`, error);
     this.handlers.onControl({ type: "error", agent_id: agentId, message: detail });
-    this.handlers.onError?.(detail);
+    this.reportFailure(op, error);
   }
 
   private clearPtyFailures(op: "pty_input" | "pty_resize", agentId: string) {
@@ -97,10 +112,14 @@ export class TauriCanvasClient {
     );
   }
 
-  spawnAgent(name: string, command: string, cwd = ".", workspaceId?: string, permission?: string, boardId?: string, accountId?: string, initialInput?: string) {
+  spawnAgent(name: string, command: string, cwd = ".", workspaceId?: string, permission?: string, boardId?: string, accountId?: string, initialInput?: string): boolean {
     void invoke("spawn_agent", { name, command, cwd, workspaceId: workspaceId ?? null, permission: permission ?? null, boardId: boardId ?? null, accountId: accountId ?? null, initialInput: initialInput ?? null }).catch(
-      (e) => this.reportFailure("spawn_agent", e),
+      (e) => {
+        this.handlers.onSpawnError?.(name);
+        this.reportFailure("spawn_agent", e);
+      },
     );
+    return true;
   }
 
   resumeAgent(agentId: string) {
@@ -114,10 +133,11 @@ export class TauriCanvasClient {
     void invoke("create_workspace", { name, repo, boardId: boardId ?? null }).catch(console.error);
   }
 
-  ptyInput(agentId: string, bytes: Uint8Array) {
+  ptyInput(agentId: string, bytes: Uint8Array): boolean {
     void invoke("pty_input", { agentId, data: b64encode(bytes) })
       .then(() => this.clearPtyFailures("pty_input", agentId))
       .catch((error) => this.reportPtyFailure("pty_input", agentId, error));
+    return true;
   }
 
 
@@ -133,25 +153,44 @@ export class TauriCanvasClient {
   }
 
   confirmDestructive(agentId: string, action: "kill" | "forget") {
-    void invoke("confirm_destructive", { agentId, action: action }).catch(
-      console.error,
+    void invoke("confirm_destructive", { agentId, action }).catch((error) =>
+      this.reportFailure("confirm destructive action", error),
     );
+    return true;
   }
 
   moveNode(agentId: string, x: number, y: number) {
     void invoke("move_node", { agentId, x, y }).catch(console.error);
   }
 
-  approveInput(agentId: string) {
-    void invoke("approve_input", { agentId }).catch(console.error);
+  async approveInput(agentId: string): Promise<boolean> {
+    try {
+      await invoke("approve_input", { agentId });
+      return true;
+    } catch (error) {
+      this.reportFailure("approve_input", error);
+      return false;
+    }
   }
 
-  denyInput(agentId: string) {
-    void invoke("deny_input", { agentId }).catch(console.error);
+  async denyInput(agentId: string): Promise<boolean> {
+    try {
+      await invoke("deny_input", { agentId });
+      return true;
+    } catch (error) {
+      this.reportFailure("deny_input", error);
+      return false;
+    }
   }
 
-  setPermission(agentId: string, permission: string) {
-    void invoke("set_permission", { agentId, permission }).catch(console.error);
+  async setPermission(agentId: string, permission: string): Promise<boolean> {
+    try {
+      await invoke("set_permission", { agentId, permission });
+      return true;
+    } catch (error) {
+      this.reportFailure("set permission", error);
+      return false;
+    }
   }
 
   createAutomation(a: {
@@ -183,6 +222,7 @@ export class TauriCanvasClient {
     trigger: string;
     interval_secs?: number;
     pattern?: string;
+    max_runs?: number;
   }) {
     void invoke("create_loop", {
       boardId: l.board_id,
@@ -191,6 +231,7 @@ export class TauriCanvasClient {
       trigger: l.trigger,
       intervalSecs: l.interval_secs ?? null,
       pattern: l.pattern ?? null,
+      max_runs: l.max_runs ?? null,
     }).catch(console.error);
   }
 
@@ -206,34 +247,82 @@ export class TauriCanvasClient {
     void invoke("set_loop_enabled", { loopId, enabled }).catch(console.error);
   }
 
-  pauseAll(boardId?: string) {
-    void invoke("pause_all", { boardId: boardId ?? null }).catch((error) =>
-      this.reportFailure("pause_all", error),
-    );
+  async pauseAll(boardId?: string): Promise<boolean> {
+    try {
+      const affected = await invoke<number>("pause_all", { boardId: boardId ?? null });
+      this.reportAgentControl("paused", null, affected);
+      return true;
+    } catch (error) {
+      this.reportFailure("pause_all", error);
+      return false;
+    }
   }
 
-  resumeAll(boardId?: string) {
-    void invoke("resume_all", { boardId: boardId ?? null }).catch((error) =>
-      this.reportFailure("resume_all", error),
-    );
+  async pauseAgent(agentId: string): Promise<boolean> {
+    try {
+      const affected = await invoke<number>("pause_agent", { agentId });
+      this.reportAgentControl("paused", agentId, affected);
+      return true;
+    } catch (error) {
+      this.reportFailure("pause_agent", error);
+      return false;
+    }
   }
 
-  runAutomation(automationId: string) {
-    void invoke("run_automation", { automationId }).catch(console.error);
+  async resumeAll(boardId?: string): Promise<boolean> {
+    try {
+      const affected = await invoke<number>("resume_all", { boardId: boardId ?? null });
+      this.reportAgentControl("resumed", null, affected);
+      return true;
+    } catch (error) {
+      this.reportFailure("resume_all", error);
+      return false;
+    }
+  }
+
+  async continueAgent(agentId: string): Promise<boolean> {
+    try {
+      const affected = await invoke<number>("continue_agent", { agentId });
+      this.reportAgentControl("resumed", agentId, affected);
+      return true;
+    } catch (error) {
+      this.reportFailure("continue_agent", error);
+      return false;
+    }
+  }
+
+  private reportAgentControl(action: string, agentId: string | null, affected: number) {
+    this.handlers.onControl({ type: "agent_control_result", agent_id: agentId, action, affected });
+  }
+
+  async runAutomation(automationId: string): Promise<boolean> {
+    try {
+      await invoke("run_automation", { automationId });
+      return true;
+    } catch (error) {
+      this.reportFailure("run automation", error);
+      return false;
+    }
   }
 
   deleteAutomation(automationId: string) {
     void invoke("delete_automation", { automationId }).catch(console.error);
   }
 
-  delegate(from: string, name: string, command: string, task: string, cwd = ".", workspaceId?: string, permission?: string, accountId?: string, boardId?: string, initialInput?: string) {
-    void invoke("delegate", { from, name, command, task, cwd, workspaceId: workspaceId ?? null, permission: permission ?? null, accountId: accountId ?? null, boardId: boardId ?? null, initialInput: initialInput ?? null }).catch(
-      (e) => this.reportFailure("delegate", e),
-    );
+  delegate(from: string, name: string, command: string, task: string, cwd = ".", workspaceId?: string, permission?: string, accountId?: string, boardId?: string, initialInput?: string, requestId?: string): boolean {
+    void invoke("delegate", { from, name, command, task, cwd, workspaceId: workspaceId ?? null, permission: permission ?? null, accountId: accountId ?? null, boardId: boardId ?? null, initialInput: initialInput ?? null, requestId: requestId ?? null }).catch((e) => {
+      const message = typeof e === "string" ? e : e instanceof Error ? e.message : String(e);
+      if (requestId) this.handlers.onControl({ type: "delegation_rejected", request_id: requestId, from, name, message });
+      else this.reportFailure("delegate", e);
+    });
+    return true;
   }
 
-  studioDoc() {
-    void invoke("studio_doc", {}).catch(console.error);
+  studioDoc(boardId?: string) {
+    void invoke("studio_doc", { boardId: boardId ?? "main" }).catch((error) =>
+      this.reportFailure("studio_doc", error),
+    );
+    return true;
   }
 
   vaultList(dir: string) {
@@ -253,7 +342,10 @@ export class TauriCanvasClient {
   }
 
   vaultRead(dir: string, path: string) {
-    void invoke("vault_read", { dir, path }).catch(console.error);
+    void invoke("vault_read", { dir, path }).catch((error) => {
+      this.handlers.onControl({ type: "vault_read_failed", dir, path });
+      this.reportFailure("vault_read", error);
+    });
   }
 
   vaultPeek(dir: string, path: string) {
@@ -264,12 +356,16 @@ export class TauriCanvasClient {
     void invoke("vault_asset", { dir, path }).catch(console.error);
   }
 
-  vaultAppend(dir: string, path: string, text: string) {
-    void invoke("vault_append", { dir, path, text }).catch(console.error);
+  vaultAppend(dir: string, path: string, text: string): boolean {
+    void invoke("vault_append", { dir, path, text }).catch((error) => {
+      this.reportFailure("vault_append", error);
+    });
+    return true;
   }
 
-  vaultWrite(dir: string, path: string, text: string, baseText?: string): Promise<void> {
-    return invoke("vault_write", { dir, path, text, baseText });
+  async vaultWrite(dir: string, path: string, text: string, baseText?: string, createOnly = false): Promise<boolean> {
+    await invoke("vault_write", { dir, path, text, baseText: baseText ?? null, createOnly });
+    return true;
   }
 
   async vaultWriteAsset(dir: string, path: string, data: string): Promise<{ path: string; confirmed: boolean }> {
@@ -277,11 +373,11 @@ export class TauriCanvasClient {
     return { path, confirmed: true };
   }
 
-  vaultDelete(dir: string, path: string) {
-    return invoke("vault_delete", { dir, path });
+  async vaultDelete(dir: string, path: string): Promise<void> {
+    await invoke("vault_delete", { dir, path });
   }
-  vaultRename(dir: string, path: string, newPath: string) {
-    return invoke("vault_rename", { dir, path, newPath });
+  async vaultRename(dir: string, path: string, newPath: string): Promise<void> {
+    await invoke("vault_rename", { dir, path, newPath });
   }
   vaultGraph(dir: string) {
     void invoke("vault_graph", { dir }).catch(console.error);
@@ -311,24 +407,33 @@ export class TauriCanvasClient {
     void invoke("git_push", { agentId }).catch(console.error);
   }
 
-  artifactCreate(boardId: string | undefined, kind: string, title: string, path?: string, text?: string) {
-    void invoke("artifact_create", { boardId, kind, title, path, text }).catch(console.error);
+  async artifactCreate(boardId: string | undefined, kind: string, title: string, path?: string, text?: string): Promise<boolean> {
+    try {
+      await invoke("artifact_create", { boardId, kind, title, path, text });
+      return true;
+    } catch (error) {
+      this.handlers.onError?.(`artifact create failed: ${String(error)}`);
+      return false;
+    }
   }
 
   artifactDelete(artifactId: string) {
     void invoke("artifact_delete", { artifactId }).catch(console.error);
   }
 
-  noteUpsert(noteId: string | null, boardId: string | undefined, col: string, text: string, pos?: number, due?: string) {
-    void invoke("note_upsert", { noteId, boardId, col, text, pos, due }).catch(console.error);
+  noteUpsert(noteId: string | null, boardId: string | undefined, col: string, text: string, pos?: number, due?: string): boolean {
+    void invoke("note_upsert", { noteId, boardId, col, text, pos, due }).catch((error) => {
+      this.reportFailure("note_upsert", error);
+    });
+    return true;
   }
 
   noteDelete(noteId: string) {
     void invoke("note_delete", { noteId }).catch(console.error);
   }
 
-  digest() {
-    void invoke("session_digest").catch(console.error);
+  digest(boardId: string) {
+    void invoke("session_digest", { boardId }).catch(console.error);
   }
 
   memoryRead(nodeId: string) {
@@ -359,8 +464,11 @@ export class TauriCanvasClient {
     void invoke("delete_account", { accountId }).catch(console.error);
   }
 
-  createBoard(name: string) {
-    invoke("create_board", { name }).catch(console.error);
+  createBoard(name: string): boolean {
+    void invoke("create_board", { name }).catch((error) => {
+      this.reportFailure("create_board", error);
+    });
+    return true;
   }
 
   moveToBoard(nodeId: string, boardId: string) {

@@ -889,15 +889,11 @@ async fn supervised_input_is_gated_until_approved() {
     .await
     .unwrap();
     let seen = collect_until(&mut ws, Duration::from_secs(3), |m| {
-        m["type"] == "error"
-            && m["message"]
-                .as_str()
-                .unwrap_or("")
-                .contains("no pending input")
+        m["type"] == "approval_failed" && m["pending"] == false
     })
     .await;
     assert!(
-        seen.iter().any(|m| m["type"] == "error"),
+        seen.iter().any(|m| m["type"] == "approval_failed"),
         "deny must drop the stashed input"
     );
 
@@ -1933,15 +1929,11 @@ async fn held_input_is_dropped_when_the_agent_exits() {
     .await
     .unwrap();
     let seen = collect_until(&mut ws, Duration::from_secs(3), |m| {
-        m["type"] == "error"
-            && m["message"]
-                .as_str()
-                .unwrap_or("")
-                .contains("no pending input")
+        m["type"] == "approval_failed" && m["pending"] == false
     })
     .await;
     assert!(
-        seen.iter().any(|m| m["type"] == "error"),
+        seen.iter().any(|m| m["type"] == "approval_failed"),
         "held input must be dropped at exit; saw {seen:?}"
     );
 }

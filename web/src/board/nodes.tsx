@@ -19,6 +19,7 @@ export const STATUS_COLOR: Record<AgentStatus, string> = {
   working: "var(--cv-working)",
   waiting: "var(--cv-waiting)",
   blocked: "var(--cv-blocked)",
+  paused: "var(--cv-idle)",
   done: "var(--cv-done)",
   idle: "var(--cv-idle)",
 };
@@ -27,6 +28,7 @@ export const STATUS_LABEL: Record<AgentStatus, string> = {
   working: "running",
   waiting: "waiting",
   blocked: "blocked",
+  paused: "paused",
   done: "done",
   idle: "idle",
 };
@@ -65,7 +67,13 @@ const PERMISSION_LABEL: Record<string, string> = {
 };
 
 export function cliMeta(cli: string) {
-  return CLI_META[cli.toLowerCase()] ?? { mark: "▢", label: cli, color: "var(--cv-ink)" };
+  // A plain object lookup also finds INHERITED properties — a custom spawn
+  // named "constructor" (or "toString", "hasOwnProperty", ...) would return
+  // the prototype's function instead of the fallback, and every meta.label/
+  // meta.color access downstream degraded or crashed the card render.
+  const key = cli.toLowerCase();
+  const meta = Object.prototype.hasOwnProperty.call(CLI_META, key) ? CLI_META[key] : undefined;
+  return meta ?? { mark: "▢", label: cli, color: "var(--cv-ink)" };
 }
 
 const ANSI_RE = /\u001b\[[0-9;?><=!$]*[a-zA-Z@]|\u001b\][^\u0007]*(?:\u0007|\u001b\\)|\u001b[()][0-9A-B]|\u001b[=>#]?[0-9]*.?/g;
@@ -248,7 +256,7 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
   // CLI identity is carried only by the small icon and tinted badge. State
   // also lives in the bars glyph + label inside the header.
   const wired = data.delegating;
-  const live = data.status === "working" || data.status === "waiting" || data.status === "blocked";
+  const live = data.status === "working" || data.status === "waiting" || data.status === "blocked" || data.status === "paused";
   const border = live
     ? `1.5px solid color-mix(in srgb, ${statusColor} ${data.status === "working" ? 85 : 95}%, transparent)`
     : `1px solid color-mix(in srgb, ${statusColor} 35%, transparent)`;
@@ -409,7 +417,7 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
           >
             {termTitle}
           </div>
-          {roleLabel && (
+          {roleLabel && roleLabel.toLowerCase() !== meta.label.toLowerCase() && roleLabel !== termTitle && (
             <span data-testid="agent-card-role" style={{ fontSize: "var(--cv-text-xs)", fontWeight: 400, color: "var(--cv-ink-faint)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", maxWidth: 84, minWidth: 18, flex: "0 3 auto" }} title={data.name}>
               {roleLabel}
             </span>
@@ -424,7 +432,9 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
             style={{ display: "inline-flex", alignItems: "center", gap: 5, flex: "none", fontSize: "var(--cv-text-sm)", fontWeight: 600, color: statusColor, whiteSpace: "nowrap" }}
           >
             <StatusBars color={statusColor} />
-            {STATUS_LABEL[data.status]}
+            <span title={data.statusSource === "heuristic" ? "Inferred from terminal output and timing; the CLI does not report this state." : data.statusSource === "stored" ? "Restored from saved status; it may be stale." : data.statusSource === "process" ? "Reported by the operating system process." : data.statusSource === "canvas" ? "Reported by Agent Canvas." : data.statusSource === "hook" ? "Reported by an agent lifecycle hook." : undefined}>
+              {STATUS_LABEL[data.status]}{data.statusSource === "heuristic" || data.statusSource === "stored" ? " ~" : ""}
+            </span>
           </span>
           {data.accountLabel && !tightHeader && (
             <span title="account" style={{ maxWidth: 104, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", borderLeft: "1px solid var(--cv-glass-edge)", paddingLeft: 7, fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)", flex: "0 1 auto", minWidth: 0 }}>
@@ -459,6 +469,8 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
               boxShadow: `inset 0 0 0 1px color-mix(in srgb, ${meta.color} 25%, transparent)`,
             }}
             title={meta.label}
+            role="img"
+            aria-label={meta.label}
           >
             <CliMark cli={data.cli} color={meta.color} size={11} />
             <span data-testid="agent-card-cli-label" style={{ overflow: "hidden", textOverflow: "ellipsis", minWidth: 0 }}>{meta.label}</span>
@@ -1014,7 +1026,7 @@ export const OrchestratorNode = memo(function OrchestratorNode({
                 <button
                   key={aid}
                   className="nodrag"
-                  title={`${a.name} · ${meta?.label ?? cli} · ${a.status} — click to focus`}
+                  title={`${a.name} · ${meta?.label ?? cli} · ${a.paused ? "paused" : a.status} — click to focus`}
                   onClick={() => useBoard.getState().requestFocus(aid)}
                   style={{
                     display: "flex",
@@ -1053,7 +1065,7 @@ export const OrchestratorNode = memo(function OrchestratorNode({
             placeholder={
               roster.length
                 ? `Command ${roster.length} agent${roster.length === 1 ? "" : "s"} · @ to direct…`
-                : "Try 'spawn two reviewers'…"
+                : "Try 'parallel 2 codex review the change'…"
             }
             style={{
               flex: 1,
@@ -1069,7 +1081,7 @@ export const OrchestratorNode = memo(function OrchestratorNode({
           <button
             onClick={send}
             disabled={!cmd.trim()}
-            title="Send the command to every wired console — 'spawn two codex' also works"
+            title="Command wired agents or delegate a task — e.g. 'parallel 2 codex review the change'"
             style={{
               background: "var(--cv-accent)",
               border: "none",

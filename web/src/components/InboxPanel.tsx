@@ -1,3 +1,4 @@
+import { useRef, useState } from "react";
 import { useBoard } from "../store/board";
 import { panelRoot } from "./panelChrome";
 import { EmptyState } from "./EmptyState";
@@ -27,10 +28,13 @@ const groupLabel: React.CSSProperties = {
 /** Deska-style inbox: work grouped by what it needs from you — agents
  * waiting on input, blocked runs, delegations still in flight. */
 export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void }) {
+  const [batchAction, setBatchAction] = useState<"approveInput" | "denyInput" | null>(null);
+  const batchInProgress = useRef(false);
   const agents = useBoard((s) => s.agents);
   const activityLines = useBoard((s) => s.activityLines);
   const edges = useBoard((s) => s.edges);
   const approvals = useBoard((s) => s.approvals);
+  const approvalRequests = useBoard((s) => s.approvalRequests);
   const attention = useBoard((s) => s.attention);
 
   const alerts = Object.entries(attention).map(([id, reason]) => ({
@@ -42,14 +46,37 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
     id,
     line,
     name: agents[id]?.name ?? id.slice(0, 8),
+    pending: Boolean(approvalRequests[id]),
   }));
-  const needsYou = Object.values(agents).filter(
-    (a) => a.status === "waiting" || a.status === "blocked",
+  const actionableHeld = held.filter((h) => !h.pending);
+  const sendApprovals = async (action: "approveInput" | "denyInput", label: string) => {
+    if (batchInProgress.current) return;
+    batchInProgress.current = true;
+    setBatchAction(action);
+    let sent = 0;
+    try {
+      for (const item of actionableHeld) {
+        if (await useBoard.getState()[action](item.id)) sent += 1;
+      }
+      const failed = actionableHeld.length - sent;
+      useBoard.getState().notify(
+        failed === 0
+          ? `${label}: ${sent} command${sent === 1 ? "" : "s"} sent`
+          : `${label}: ${sent} sent, ${failed} failed — reconnect and retry`,
+      );
+    } finally {
+      batchInProgress.current = false;
+      setBatchAction(null);
+    }
+  };
+  const needsYou = Object.values(agents).filter((a) => a.status === "blocked");
+  const possiblyWaiting = Object.values(agents).filter(
+    (a) => a.status === "waiting" && a.statusSource !== "process" && a.statusSource !== "canvas",
   );
   const inFlight = Object.values(edges).filter((e) => e.state === "delegated");
   const done = Object.values(edges).filter((e) => e.state === "returned");
   const empty =
-    held.length === 0 && alerts.length === 0 && needsYou.length === 0 &&
+    held.length === 0 && alerts.length === 0 && needsYou.length === 0 && possiblyWaiting.length === 0 &&
     inFlight.length === 0 && done.length === 0;
 
   return (
@@ -62,7 +89,7 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
           <EmptyState
             icon="inbox"
             title="Nothing needs you"
-            hint="waiting · blocked · approvals · returns"
+            hint="blocked · approvals · alerts · returns"
           >
             Agents report here when they pause for input, hit a gated command, or return a delegation.
           </EmptyState>
@@ -108,16 +135,18 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
                   <button
                     title="approve every held command"
                     style={{ border: "none", background: "none", cursor: "pointer", fontSize: "var(--cv-text-xxs)", fontWeight: 600, color: "var(--cv-done)" }}
-                    onClick={() => held.forEach((h) => useBoard.getState().approveInput(h.id))}
+                    disabled={actionableHeld.length === 0 || batchAction !== null}
+                    onClick={() => void sendApprovals("approveInput", "Approve all")}
                   >
-                    approve all
+                    {batchAction === "approveInput" ? "sending…" : "approve all"}
                   </button>
                   <button
                     title="deny every held command"
                     style={{ border: "none", background: "none", cursor: "pointer", fontSize: "var(--cv-text-xxs)", fontWeight: 600, color: "var(--cv-danger, #c66)" }}
-                    onClick={() => held.forEach((h) => useBoard.getState().denyInput(h.id))}
+                    disabled={actionableHeld.length === 0 || batchAction !== null}
+                    onClick={() => void sendApprovals("denyInput", "Deny all")}
                   >
-                    deny all
+                    {batchAction === "denyInput" ? "sending…" : "deny all"}
                   </button>
                 </span>
               )}
@@ -136,6 +165,11 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
                       {(agents[h.id]?.permission ?? "supervised").replace(/_/g, " ")}
                     </span>
                   </span>
+                  {h.pending && (
+                    <span role="status" style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-waiting)" }}>
+                      awaiting daemon confirmation
+                    </span>
+                  )}
                   <span
                     style={{
                       fontSize: "var(--cv-text-xxs)",
@@ -164,25 +198,28 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
                   </button>
                   <button
                     className="cv-mini-btn"
+                    disabled={h.pending || batchAction !== null}
                     style={{ padding: "2px 11px", color: "var(--cv-done)" }}
                     onClick={() => useBoard.getState().approveInput(h.id)}
                   >
-                    allow
+                    {h.pending ? "sending…" : "allow"}
                   </button>
                   <button
                     className="cv-mini-btn"
+                    disabled={h.pending || batchAction !== null}
                     style={{ padding: "2px 11px", color: "var(--cv-blocked)" }}
                     onClick={() => useBoard.getState().denyInput(h.id)}
                   >
-                    deny
+                    {h.pending ? "sending…" : "deny"}
                   </button>
                   <button
                     className="cv-mini-btn"
+                    disabled={h.pending || batchAction !== null}
                     style={{ padding: "2px 11px", color: "var(--cv-waiting)" }}
                     title="Allow this one and stop asking — agent moves to auto"
                     onClick={() => useBoard.getState().approveAlways(h.id)}
                   >
-                    always
+                    {h.pending ? "sending…" : "always"}
                   </button>
                 </span>
               </div>
@@ -197,7 +234,7 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
                 <button style={{ ...rowStyle, flex: 1 }} className="inbox-row" onClick={() => onOpenAgent(a.id)}>
                   <span style={{ fontSize: "var(--cv-text-xs)", fontWeight: 600 }}>{a.name}</span>
                   <span style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                    {activityLines[a.id] ?? a.lastLine ?? (a.status === "blocked" ? "blocked" : "waiting for input")}
+                    {activityLines[a.id] ?? a.lastLine ?? "blocked"}
                   </span>
                 </button>
                 <button
@@ -224,6 +261,22 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
                   </button>
                 ))}
               </div>
+            ))}
+          </>
+        )}
+        {possiblyWaiting.length > 0 && (
+          <>
+            <div style={{ ...groupLabel, color: "var(--cv-ink-faint)" }}>Possibly waiting</div>
+            <div style={{ ...groupLabel, paddingTop: 0, textTransform: "none", fontWeight: 400 }}>
+              Inferred from terminal output. Check the terminal before responding.
+            </div>
+            {possiblyWaiting.map((a) => (
+              <button key={a.id} style={rowStyle} className="inbox-row" onClick={() => onOpenAgent(a.id)}>
+                <span style={{ fontSize: "var(--cv-text-xs)", fontWeight: 600 }}>{a.name}</span>
+                <span style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  {activityLines[a.id] ?? a.lastLine ?? "prompt-like terminal output detected"}
+                </span>
+              </button>
             ))}
           </>
         )}

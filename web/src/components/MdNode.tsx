@@ -6,6 +6,7 @@ import { headingLineFor } from "./noteHeadings";
 import { useBoard } from "../store/board";
 import { countRender } from "../lib/renderProbe";
 import { Icon } from "./icons";
+import { normalizeVaultRoot } from "../board/vaultIdentity";
 
 /** The Obsidian-style reading view is the heavy half of the old VaultPanel —
  * it lazy-loads so vault rendering stays out of the base canvas bundle.
@@ -25,9 +26,13 @@ const IMAGE_RE = /\.(png|jpe?g|gif|webp|svg|ico)$/i;
 
 export const MdNode = memo(function MdNode({ id, data, selected }: NodeProps<Node<MdNodeData>>) {
   countRender("MdNode", id);
-  const text = useBoard((s) => s.mdContents[data.path]);
+  const activeVaultDir = useBoard((s) => s.vaultDir);
+  const vaultMatches = Boolean(activeVaultDir && data.vaultDir) && normalizeVaultRoot(data.vaultDir ?? "") === normalizeVaultRoot(activeVaultDir);
+  const vaultIdentityKnown = Boolean(data.vaultDir);
+  const text = useBoard((s) => vaultMatches ? s.mdContents[data.path] : undefined);
   const entries = useBoard((s) => s.vaultEntries);
   const mdNodeRemove = useBoard((s) => s.mdNodeRemove);
+  const mdNodeBindVault = useBoard((s) => s.mdNodeBindVault);
   const resizeMdNode = useBoard((s) => s.resizeMdNode);
   const boardId = useBoard((s) => s.activeBoard);
   const vaultWrite = useBoard((s) => s.vaultWrite);
@@ -105,16 +110,17 @@ export const MdNode = memo(function MdNode({ id, data, selected }: NodeProps<Nod
   }, [text]);
 
   useEffect(() => {
-    const tick = () => useBoard.getState().vaultRead(data.path);
+    if (!vaultMatches) return;
+    const tick = () => useBoard.getState().vaultPeek(data.path);
     tick();
     const t = setInterval(tick, POLL_MS);
     return () => clearInterval(t);
-  }, [data.path]);
+  }, [data.path, data.vaultDir, activeVaultDir, vaultMatches]);
 
   const openLinkedNote = (name: string) => {
     const base = name.split("#")[0].trim();
     const path = resolveNotePath(entries, base);
-    if (path) useBoard.getState().vaultRead(path);
+    if (path) void useBoard.getState().vaultOpenNote(path);
   };
   const resolveEmbed = (name: string) => {
     const isImage = IMAGE_RE.test(name);
@@ -130,29 +136,30 @@ export const MdNode = memo(function MdNode({ id, data, selected }: NodeProps<Nod
       <div style={{ display: "flex", alignItems: "center", gap: 6, padding: "7px 10px", borderBottom: "1px solid var(--cv-glass-edge)", fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)" }}>
         <img src="/obsidian.svg" alt="" width={12} height={12} />
         <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{basename}</span>
-        {editing ? (
+        {editing && vaultMatches ? (
           <>
             <span role="status" style={{ fontSize: "var(--cv-text-xxs)", color: conflict || saveFailed ? "var(--cv-blocked)" : dirty.current ? "var(--cv-waiting)" : "var(--cv-ink-faint)" }}>
               {conflict ? "CHANGED IN OBSIDIAN" : saveFailed ? "SAVE FAILED" : saving ? "SAVING" : dirty.current ? "UNSAVED" : "EDITING"}
             </span>
             {conflict && <button className="nodrag" onClick={() => { draftRef.current = text ?? ""; setDraft(text ?? ""); editBase.current = text ?? ""; dirty.current = false; setConflict(false); setSaveFailed(false); }} style={toolButton}>Reload</button>}
-            <button className="nodrag" disabled={!dirty.current || conflict || saving} onClick={() => void saveDraft()} style={toolButton}>{saving ? "Saving…" : "Save"}</button>
+            <button className="nodrag" disabled={!vaultMatches || !dirty.current || conflict || saving} onClick={() => { if (vaultMatches) void saveDraft(); }} style={toolButton}>{saving ? "Saving…" : "Save"}</button>
             <button className="nodrag" onClick={() => { draftRef.current = text ?? ""; setDraft(text ?? ""); editBase.current = text ?? ""; dirty.current = false; setConflict(false); setEditing(false); }} style={toolButton}>Cancel</button>
           </>
         ) : (
           <>
-            <span style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-waiting)" }}>LIVE VAULT</span>
-            <button className="nodrag" aria-label={`Edit ${basename}`} title="Edit this vault note" onClick={() => { draftRef.current = text ?? ""; setDraft(text ?? ""); editBase.current = text ?? ""; dirty.current = false; setConflict(false); setSaveFailed(false); setEditing(true); }} style={toolButton}>Edit</button>
+            <span style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-waiting)" }}>{vaultMatches ? "LIVE VAULT" : vaultIdentityKnown ? "OTHER VAULT" : "VAULT UNRESOLVED"}</span>
+            {vaultMatches && <button className="nodrag" aria-label={`Edit ${basename}`} title="Edit this vault note" onClick={() => { draftRef.current = text ?? ""; setDraft(text ?? ""); editBase.current = text ?? ""; dirty.current = false; setConflict(false); setSaveFailed(false); setEditing(true); }} style={toolButton}>Edit</button>}
           </>
         )}
         <button className="nodrag cv-card-btn cv-card-close" aria-label={`Remove ${basename} from board`} title="Remove from board" onClick={() => mdNodeRemove(id)}
           style={{ opacity: selected ? 1 : 0, pointerEvents: selected ? "auto" : "none" }}><Icon name="ph-x" size={12} /></button>
       </div>
-      {text == null ? <div style={{ padding: 12, color: "var(--cv-ink-faint)", fontSize: "var(--cv-text-xxs)" }}>Loading note…</div> : editing ? (
+      {!vaultMatches ? <div style={{ padding: 12, color: "var(--cv-ink-faint)", fontSize: "var(--cv-text-xxs)", display: "flex", flexDirection: "column", gap: 8 }}><span>{vaultIdentityKnown ? "This note is pinned from another vault." : "This older pin has no saved vault identity."} Switch to its original vault or intentionally rebind it; same-path notes can differ.</span><button className="nodrag" disabled={!activeVaultDir} onClick={() => mdNodeBindVault(id)} style={toolButton}>{vaultIdentityKnown ? "Rebind to current vault" : "Bind to current vault"}</button></div> : text == null ? <div style={{ padding: 12, color: "var(--cv-ink-faint)", fontSize: "var(--cv-text-xxs)" }}>Loading note…</div> : editing ? (
         <textarea
           aria-label={`Edit ${basename}`}
           className="nodrag nowheel"
           value={draft}
+          readOnly={saving}
           spellCheck={false}
           onChange={(event) => { draftRef.current = event.target.value; setDraft(event.target.value); dirty.current = true; setSaveFailed(false); }}
           onKeyDown={(event) => { if ((event.metaKey || event.ctrlKey) && event.key === "s") { event.preventDefault(); void saveDraft(); } if (event.key === "Escape") { draftRef.current = text ?? ""; setDraft(text); editBase.current = text ?? ""; dirty.current = false; setEditing(false); setConflict(false); setSaveFailed(false); } }}

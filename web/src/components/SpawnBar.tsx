@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { AGENT_CARD_GAP, DEFAULT_AGENT_CARD_SIZE, getAgentSpawnPositions, useBoard, PERMISSION_LEVELS } from "../store/board";
 import { CliMark } from "./CliMark";
 import { cliMeta } from "../board/nodes";
+import { AGENT_CHOICES } from "../agentChoices";
 
 const inputStyle: React.CSSProperties = {
   background: "var(--cv-glass-hi)",
@@ -23,29 +24,6 @@ const sectionLabel: React.CSSProperties = {
   color: "var(--cv-ink-faint)",
   padding: "6px 4px 2px",
 };
-
-/** Official agent CLIs offered by the picker — Deska-style agent chooser.
- * "custom" keeps free-text for anything else (aider, scripts, …). */
-const AGENT_CHOICES = [
-  { cmd: "claude", label: "Claude Code" },
-  { cmd: "codex", label: "Codex" },
-  { cmd: "gemini", label: "Gemini CLI" },
-  { cmd: "aider", label: "Aider" },
-  { cmd: "cursor-agent", label: "Cursor" },
-  { cmd: "opencode", label: "OpenCode" },
-  { cmd: "amp", label: "Amp" },
-  { cmd: "droid", label: "Droid" },
-  { cmd: "goose", label: "Goose" },
-  { cmd: "kilocode", label: "Kilocode" },
-  { cmd: "qwen", label: "Qwen Code" },
-  { cmd: "hermes", label: "Hermes" },
-  { cmd: "kimi", label: "Kimi Code" },
-  { cmd: "vibe", label: "Mistral Vibe" },
-  { cmd: "pi", label: "Pi" },
-  { cmd: "antigravity", label: "Antigravity" },
-  { cmd: "bash", label: "Terminal" },
-  { cmd: "custom", label: "custom command…" },
-];
 
 /** One "+" bubble bottom-center → opens an Apple-style popover that asks
  * what to spawn: CLI grid, workspace, permission, account. The canvas

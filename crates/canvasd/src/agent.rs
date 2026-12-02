@@ -18,6 +18,70 @@ use tracing::info;
 
 pub type AgentId = String;
 
+/// Whether terminal output after an injected prompt contains anything beyond
+/// the terminal's possible local echo of that prompt. Used to re-arm idle
+/// loops only after the CLI has responded, not after PTY echo alone.
+pub fn has_output_after_prompt_echo(baseline: &str, current: &str, prompt: &str) -> bool {
+    let baseline = strip_ansi(baseline).replace('\r', "");
+    let current = strip_ansi(current).replace('\r', "");
+    fn has_substantive_output(text: &str) -> bool {
+        text.chars().any(|c| {
+            !(c.is_whitespace()
+                || matches!(c, '>' | '$' | '#' | '❯' | '›' | ':' | '⏎')
+                || ('\u{2500}'..='\u{259f}').contains(&c))
+        })
+    }
+    fn normalize_terminal_text(text: &str) -> String {
+        let mut normalized = String::with_capacity(text.len());
+        for c in text.chars() {
+            if c.is_whitespace() || ('\u{2500}'..='\u{259f}').contains(&c) {
+                continue;
+            }
+            normalized.push(c);
+        }
+        normalized
+    }
+    fn recent(text: &str) -> &str {
+        let mut start = text.len().saturating_sub(4096);
+        while !text.is_char_boundary(start) {
+            start += 1;
+        }
+        &text[start..]
+    }
+    let baseline = recent(&baseline);
+    let current = recent(&current);
+    let max_overlap = baseline.len().min(current.len());
+    let overlap = (0..=max_overlap)
+        .rev()
+        .find(|n| {
+            baseline.is_char_boundary(baseline.len() - n)
+                && current.is_char_boundary(*n)
+                && baseline[baseline.len() - n..] == current[..*n]
+        })
+        .unwrap_or(0);
+    let appended = normalize_terminal_text(&current[overlap..]);
+    let echoed_prompt = normalize_terminal_text(prompt.trim_end_matches(['\r', '\n']));
+    if echoed_prompt.is_empty() {
+        return false;
+    }
+    let Some(echo_at) = appended.find(&echoed_prompt) else {
+        let max_prefix = appended.len().min(echoed_prompt.len());
+        for n in (1..=max_prefix).rev() {
+            if !appended.is_char_boundary(appended.len() - n)
+                || !echoed_prompt.is_char_boundary(n)
+                || !appended.ends_with(&echoed_prompt[..n])
+            {
+                continue;
+            }
+            return has_substantive_output(&appended[..appended.len() - n]);
+        }
+        return has_substantive_output(&appended);
+    };
+    let prefix = &appended[..echo_at];
+    let remainder = &appended[echo_at + echoed_prompt.len()..];
+    has_substantive_output(prefix) || has_substantive_output(remainder)
+}
+
 /// Bound PTY input retained in the dedicated writer, including the write
 /// currently blocked on kernel PTY capacity. This keeps a paused or wedged
 /// child from turning repeated large pastes into unbounded memory growth.
@@ -86,12 +150,17 @@ pub struct Agent {
     /// session (old output plus everything appended since), so scrollback
     /// reads the file instead of the live tail.
     pub replay_disk: bool,
+    /// Whether this process was successfully suspended by the operator.
+    suspended: std::sync::atomic::AtomicBool,
 }
 
 impl Agent {
     /// Derive a coarse status from PTY activity — CLI-agnostic. Where a CLI
     /// exposes real hooks later, they override this.
     pub fn derived_status(&self) -> &'static str {
+        if self.suspended.load(std::sync::atomic::Ordering::Relaxed) {
+            return "paused";
+        }
         if !self.is_alive() {
             return "exited";
         }
@@ -247,12 +316,25 @@ impl Agent {
 
     #[cfg(unix)]
     pub fn suspend(&self) -> bool {
-        self.signal(libc::SIGSTOP)
+        let changed = !self.suspended.load(std::sync::atomic::Ordering::Relaxed);
+        if changed && self.signal(libc::SIGSTOP) {
+            self.suspended
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            true
+        } else {
+            false
+        }
     }
 
     #[cfg(unix)]
     pub fn resume(&self) -> bool {
-        self.signal(libc::SIGCONT)
+        if self.suspended.load(std::sync::atomic::Ordering::Relaxed) && self.signal(libc::SIGCONT) {
+            self.suspended
+                .store(false, std::sync::atomic::Ordering::Relaxed);
+            true
+        } else {
+            false
+        }
     }
 
     /// Windows v1 has no agent pause/resume: SIGSTOP/SIGCONT do not exist
@@ -314,6 +396,22 @@ pub struct AgentManager {
     extra_env: Mutex<HashMap<String, String>>,
     path_entries: Mutex<Vec<PathBuf>>,
     agent_env_hook: Mutex<Option<AgentEnvHook>>,
+}
+
+impl Drop for AgentManager {
+    fn drop(&mut self) {
+        // The daemon owns the PTY process groups for its lifetime. Terminate
+        // them on graceful shutdown so CLI children do not keep running after
+        // the canvas process exits. SIGKILL cannot run Drop; recovery for that
+        // case requires a separately validated process identity at startup.
+        let agents = self
+            .agents
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for agent in agents.values() {
+            agent.kill();
+        }
+    }
 }
 
 /// Cap transcripts at ~1MB; when exceeded keep the newest 512KB.
@@ -810,6 +908,7 @@ impl AgentManager {
             last_output_at,
             tail,
             replay_disk,
+            suspended: std::sync::atomic::AtomicBool::new(false),
         };
         self.agents.lock().unwrap().insert(agent_id.clone(), agent);
         info!(agent_id, name, command, "agent spawned");
@@ -904,6 +1003,15 @@ impl AgentManager {
             .unwrap()
             .get(id)
             .map(|a| a.last_output_at.lock().unwrap().elapsed().as_secs())
+    }
+
+    /// Current heuristic status for one live agent.
+    pub fn status(&self, id: &str) -> Option<&'static str> {
+        self.agents
+            .lock()
+            .unwrap()
+            .get(id)
+            .map(Agent::derived_status)
     }
 
     pub fn set_hang_notified(&self, id: &str, notified: bool) {
@@ -1573,6 +1681,65 @@ mod tests {
             assert!(
                 Instant::now() < deadline,
                 "descendant {child_pid} still alive: {state}"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        std::fs::remove_dir_all(&repo).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dropping_agent_manager_terminates_descendants_in_the_pty_process_group() {
+        use std::time::{Duration, Instant};
+
+        let repo = git_temp_root();
+        assert!(git(&["init"], &repo).status.success());
+        let pid_file = repo.join("descendant.pid");
+        let command = format!(
+            "sh -c 'trap \"\" HUP; sleep 60 & echo $! > \"{}\"; wait'",
+            pid_file.display()
+        );
+        let mgr = AgentManager::new();
+        let (out_tx, out_rx) = mpsc::unbounded_channel();
+        let (exit_tx, exit_rx) = mpsc::unbounded_channel();
+        mgr.spawn(
+            "Drop-tree",
+            &command,
+            ".",
+            &repo,
+            "full",
+            out_tx,
+            exit_tx,
+            &[],
+        )
+        .unwrap();
+        let _keep_receivers_alive = (out_rx, exit_rx);
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !pid_file.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        let child_pid: i32 = std::fs::read_to_string(&pid_file)
+            .expect("agent should write descendant PID")
+            .trim()
+            .parse()
+            .unwrap();
+
+        drop(mgr);
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let status = std::process::Command::new("ps")
+                .args(["-o", "stat=", "-p", &child_pid.to_string()])
+                .output()
+                .unwrap();
+            let state = String::from_utf8_lossy(&status.stdout).trim().to_string();
+            if state.is_empty() || state.starts_with('Z') {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "descendant {child_pid} still alive after manager drop: {state}"
             );
             std::thread::sleep(Duration::from_millis(50));
         }

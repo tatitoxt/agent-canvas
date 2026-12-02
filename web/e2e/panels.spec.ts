@@ -788,6 +788,8 @@ test("topbar Tasks, Worktrees, Search, and Extras actions reach their destinatio
   await expect(page.locator(".react-flow__node-panel [data-panel='vault']").first()).toBeVisible();
 });
 
+
+
 test("topbar controls fuse into one glass bubble on hover", async ({ page }) => {
   await boot(page);
   const showChrome = page.getByTitle("Show panels and menus");
@@ -1249,6 +1251,12 @@ test("Session digest and Studio doc render real daemon content", async ({ page }
   await expect(page.locator("pre").filter({ hasText: "README.md" })).toBeVisible();
 });
 
+
+
+
+
+
+
 test("Add to canvas closes Tools and mounts a live Inbox panel", async ({ page }) => {
   await boot(page);
   await page.locator("button[title^='Tools —']").click();
@@ -1603,7 +1611,95 @@ test("Obsidian reading tools support bookmarks, outline, graphs, backlinks, expo
   await expect(page.locator(".react-flow__node[data-id^='md-']")).toBeVisible();
 });
 
+test("Add Artifacts to canvas closes Tools and mounts the interactive artifact library", async ({ page }) => {
+  await boot(page);
+  await addObsidianPanel(page);
+  const panel = page.locator(".react-flow__node-panel [data-panel='vault']").first();
+  const row = panel.locator("button.vault-file").filter({ hasText: "Projects: Q4" });
+  await row.click();
+  const reader = page.locator(".react-flow__node-panel [data-panel='vault']").last();
+  const title = reader.locator("span[title='click to rename / move (use folder/name)']");
+  await expect(title).toHaveText("Projects: Q4");
+  await title.click();
+  const rename = reader.locator("input").first();
+  await expect(rename).toBeVisible();
+  // The input intentionally unmounts synchronously on blur. Dispatch blur on
+  // the current element instead of asking Playwright to keep re-resolving a
+  // locator that the expected state transition removes.
+  await rename.evaluate((input: HTMLInputElement) => input.blur());
+  await expect.poll(() => existsSync(resolve(vault, original))).toBe(true);
+  await expect.poll(() => existsSync(resolve(vault, "Projects- Q4.md"))).toBe(false);
+});
+
+test("Obsidian reading tools support bookmarks, outline, graphs, backlinks, export, and board pinning", async ({ page }) => {
+  const { vault } = stack();
+  // The E2E stack shares one throwaway vault across tests. Start from a known
+  // graph so the expected nodes and links do not depend on which tests ran first.
+  for (const entry of readdirSync(vault)) rmSync(resolve(vault, entry), { recursive: true, force: true });
+  writeFileSync(resolve(vault, "Canvas E2E note.md"), "# Canvas E2E note\n\n## Linked section\n\nSee [[Linked note]].\n");
+  writeFileSync(resolve(vault, "Linked note.md"), "# Linked note\n\nMention Canvas E2E note here.\n");
+  await boot(page);
+
+  await addObsidianPanel(page);
+  const panels = page.locator(".react-flow__node-panel [data-panel='vault']");
+  const explorer = panels.first();
+  const file = (name: string) => explorer.locator("button.vault-file").filter({ hasText: name }).first();
+  await expect(file("Canvas E2E note")).toBeVisible({ timeout: 8_000 });
+  await expect(file("Linked note")).toBeVisible({ timeout: 8_000 });
+
+  const primaryFile = file("Canvas E2E note");
+  await primaryFile.hover();
+  await primaryFile.getByTitle("bookmark — pin to the top").click();
+  await expect(explorer.getByText("Bookmarks", { exact: true })).toBeVisible();
+  await expect(explorer.getByRole("button", { name: "Canvas E2E note" }).first()).toBeVisible();
+  await primaryFile.click();
+
+  const reader = panels.last();
+  await expect(reader.getByText("Linked section", { exact: false })).toBeVisible();
+  await reader.getByTitle("Outline — jump to a heading (Obsidian's Outline panel)").click();
+  const outline = reader.getByRole("button", { name: "Linked section", exact: true });
+  await expect(outline).toBeVisible();
+  await outline.click();
+  await expect(reader.locator("#vh-2")).toBeInViewport();
+
+  await reader.getByRole("button", { name: "Graph", exact: true }).click();
+  await expect(reader.locator("svg g[style*='cursor: pointer']")).toHaveCount(1);
+  await reader.getByTitle("whole-vault graph — every note and every [[link]] between them").click();
+  await expect(reader.getByText("2 notes · 1 links", { exact: true })).toBeVisible({ timeout: 8_000 });
+
+  await reader.getByTitle("Linked mentions — notes that link to this one").click();
+  await expect(reader.getByRole("button", { name: "Linked note" })).toBeVisible({ timeout: 8_000 });
+  await expect(reader.getByRole("button", { name: /Linked note:3.*Mention Canvas E2E note here/ })).toBeVisible();
+
+  await reader.getByTitle("Export as PDF (saved to artifacts)").click();
+  await page.locator("button[title^='Tools —']").click();
+  const tools = page.getByRole("dialog", { name: "Tools panel" });
+  await tools.getByRole("button", { name: "Add Artifacts to canvas" }).click();
+  await expect(page.locator(".react-flow__node-panel [data-panel='artifacts']").getByText("PDF — Canvas E2E note", { exact: true })).toBeVisible({ timeout: 8_000 });
+
+  const linkedFile = file("Linked note");
+  await linkedFile.hover();
+  await expect(linkedFile.getByTitle("pin as live card on the board")).toBeVisible();
+  await linkedFile.getByTitle("pin as live card on the board").click();
+  await expect(page.locator(".react-flow__node[data-id^='md-']")).toBeVisible();
+});
+
 test("Add Artifacts to canvas closes Tools and mounts a full artifact window", async ({ page }) => {
+test("Obsidian creates, opens, renames, and trashes a note from Files", async ({ page }) => {
+  test.setTimeout(20_000);
+  const sentFrames: string[] = [];
+  page.on("websocket", (socket) => socket.on("framesent", (frame) => {
+    if (typeof frame.payload === "string") sentFrames.push(frame.payload);
+  }));
+  const { vault } = await boot(page);
+  await page.locator("button[title='Files — open your Obsidian vault']").click();
+  const panels = page.locator(".react-flow__node-panel [data-panel='vault']");
+  const explorer = panels.first();
+  await expect(explorer).toBeVisible();
+
+
+
+test("Add Artifacts to canvas closes Tools and mounts the interactive artifact library", async ({ page }) => {
   const { vault } = await boot(page);
   await page.locator("button[title^='Tools —']").click();
   const dock = page.getByRole("dialog", { name: "Tools panel" });
@@ -1670,6 +1766,103 @@ test("Add Artifacts to canvas closes Tools and mounts a full artifact window", a
   expect(shapeId).toMatch(/^artifact-/);
   const saved = await page.evaluate((id) => JSON.parse(localStorage.getItem("cv-shapes") ?? "{}").main?.[id], shapeId);
   expect(saved).toMatchObject({ artifactId: expect.any(String), artifactKind: "note", title, text: body });
+  const originalShape = await page.evaluate((id) => {
+    const all = JSON.parse(localStorage.getItem("cv-shapes") ?? "{}");
+    return all.main?.[id] ?? null;
+  }, shapeId);
+  const handle = await grip.boundingBox();
+  expect(original).not.toBeNull();
+  expect(handle).not.toBeNull();
+  const handleIsHitTarget = await page.evaluate(({ x, y }) => {
+    const target = document.elementFromPoint(x, y);
+    return !!target?.closest(".react-flow__resize-control.line.right");
+  }, { x: handle!.x + handle!.width / 2, y: handle!.y + handle!.height / 2 });
+  expect(handleIsHitTarget, "the invisible right-edge resize zone must receive the pointer").toBe(true);
+  await page.mouse.move(handle!.x + handle!.width / 2, handle!.y + handle!.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(handle!.x + handle!.width / 2 + 50, handle!.y + handle!.height / 2, { steps: 6 });
+  await page.mouse.up();
+  const afterRightShape = await page.evaluate((id) => {
+    const all = JSON.parse(localStorage.getItem("cv-shapes") ?? "{}");
+    return all.main?.[id] ?? null;
+  }, shapeId);
+  await expect.poll(async () => page.evaluate((id) => {
+    const all = JSON.parse(localStorage.getItem("cv-shapes") ?? "{}");
+    return all.main?.[id]?.w ?? 0;
+  }, shapeId)).toBeGreaterThan(originalShape.w + 20);
+  await expect.poll(async () => (await card.boundingBox())?.width ?? 0).toBeGreaterThan(original!.width + 20);
+
+  // Resizing from the corner should grow both dimensions while anchoring the
+  // opposite (top-left) edge. The hit zone is invisible but still interactive.
+  const afterRightEdge = await card.boundingBox();
+  const corner = card.locator(".react-flow__resize-control.handle.bottom.right");
+  await expect(corner).toHaveCSS("opacity", "0");
+  const cornerBox = await corner.boundingBox();
+  expect(afterRightEdge).not.toBeNull();
+  expect(cornerBox).not.toBeNull();
+  // The right-edge drag can move this newly pinned card past the viewport's
+  // right edge. Fit the canvas before checking the corner so its invisible
+  // hit area is actually on-screen; resizing the corner must then preserve
+  // the new screen-space top-left, not its pre-fit position.
+  await page.getByRole("button", { name: "Zoom to fit — frame the whole board" }).click();
+  let fitSamples = 0;
+  let previousFitRect = "";
+  await expect.poll(async () => {
+    const rect = await card.boundingBox();
+    const current = rect ? `${rect.x.toFixed(1)}:${rect.y.toFixed(1)}:${rect.width.toFixed(1)}:${rect.height.toFixed(1)}` : "";
+    fitSamples = current && current === previousFitRect ? fitSamples + 1 : 0;
+    previousFitRect = current;
+    return fitSamples;
+  }, { intervals: [100, 100, 100, 100, 100], timeout: 3_000 }).toBeGreaterThanOrEqual(3);
+  const cornerAnchor = await card.boundingBox();
+  const fittedCornerBox = await corner.boundingBox();
+  expect(cornerAnchor).not.toBeNull();
+  expect(fittedCornerBox).not.toBeNull();
+  const visibleCorner = await page.evaluate((id) => {
+    const node = document.querySelector(`.react-flow__node-shape[data-id="${id}"]`);
+    const zone = node?.querySelector(".react-flow__resize-control.handle.bottom.right");
+    if (!zone) return false;
+    const r = zone.getBoundingClientRect();
+    return r.x + r.width / 2 >= 0 && r.x + r.width / 2 < innerWidth &&
+      r.y + r.height / 2 >= 0 && r.y + r.height / 2 < innerHeight;
+  }, shapeId);
+  expect(visibleCorner, "the invisible bottom-right corner must be in the viewport before hit-testing").toBe(true);
+  // Measure and hit-test in ONE evaluate: splitting them lets a React
+  // re-render commit between the two CDP roundtrips and the point lands
+  // where the corner zone was a frame ago — a pure measurement race.
+  await expect.poll(async () => page.evaluate((id) => {
+    const node = document.querySelector(`.react-flow__node-shape[data-id="${id}"]`);
+    const zone = node?.querySelector(".react-flow__resize-control.handle.bottom.right");
+    if (!zone) return false;
+    const r = zone.getBoundingClientRect();
+    const target = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+    return !!target?.closest(".react-flow__resize-control.handle.bottom.right");
+  }, shapeId), { timeout: 4_000, message: "the invisible bottom-right corner zone must win over both edge zones" }).toBe(true);
+  await page.mouse.move(fittedCornerBox!.x + fittedCornerBox!.width / 2, fittedCornerBox!.y + fittedCornerBox!.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(fittedCornerBox!.x + fittedCornerBox!.width / 2 + 55, fittedCornerBox!.y + fittedCornerBox!.height / 2 + 45, { steps: 8 });
+  await page.mouse.up();
+  await expect.poll(async () => page.evaluate((id) => {
+    const all = JSON.parse(localStorage.getItem("cv-shapes") ?? "{}");
+    return all.main?.[id]?.w ?? 0;
+  }, shapeId)).toBeGreaterThan(afterRightShape.w + 30);
+  await expect.poll(async () => page.evaluate((id) => {
+    const all = JSON.parse(localStorage.getItem("cv-shapes") ?? "{}");
+    return all.main?.[id]?.h ?? 0;
+  }, shapeId)).toBeGreaterThan(afterRightShape.h + 30);
+  const afterCorner = await card.boundingBox();
+  expect(afterCorner).not.toBeNull();
+  expect(Math.abs(afterCorner!.x - cornerAnchor!.x)).toBeLessThan(4);
+  expect(Math.abs(afterCorner!.y - cornerAnchor!.y)).toBeLessThan(4);
+  const savedShape = await page.evaluate((id) => {
+    const all = JSON.parse(localStorage.getItem("cv-shapes") ?? "{}");
+    return all.main?.[id] ?? null;
+  }, shapeId);
+  expect(savedShape.w).toBeGreaterThan(originalShape.w + 40);
+  expect(savedShape.h).toBeGreaterThan(originalShape.h + 30);
+  // The daemon is shared across the E2E run and may have several live PTYs;
+  // wait for the app document, then let the node assertion verify restoration
+  // instead of waiting for every embedded page and terminal to finish loading.
   await page.reload({ waitUntil: "domcontentloaded", timeout: 15_000 });
   const restoredCard = page.locator(`.react-flow__node-shape[data-id="${shapeId}"]`);
   await expect(restoredCard).toBeVisible();
@@ -1682,6 +1875,137 @@ test("Add Artifacts to canvas closes Tools and mounts a full artifact window", a
     try { return readFileSync(pinnedNote, "utf8"); } catch { return ""; }
   }).toBe(`## ${title}\n\n${body}\n`);
   unlinkSync(pinnedNote);
+});
+
+test("Artifacts actions save to Obsidian, publish, download PDFs, and delete", async ({ page }) => {
+  const { vault } = await boot(page);
+  await page.locator("button[title^='Tools —']").click();
+  const tools = page.getByRole("dialog", { name: "Tools panel" });
+  await tools.getByRole("button", { name: "Add Artifacts to canvas" }).click();
+  const panel = page.locator(".react-flow__node-panel [data-panel='artifacts']").first();
+  await expect(panel).toBeVisible();
+  await panel.getByRole("button", { name: "+ new" }).click();
+  const title = `Artifact PDF ${Date.now()}`;
+  const body = `e2e artifact contents ${Date.now()}`;
+  await panel.getByRole("combobox").selectOption("pdf");
+  await panel.getByPlaceholder("title").fill(title);
+  await panel.getByPlaceholder("contents (optional)").fill(body);
+  await panel.getByRole("button", { name: "create" }).click();
+  const heading = panel.getByText(title, { exact: true });
+  await expect(heading).toBeVisible();
+  const row = heading.locator("xpath=../..");
+  const obsidian = row.locator("button[title^='save to your Obsidian vault']");
+  await obsidian.click();
+  await expect.poll(() => {
+    try { return readFileSync(resolve(vault, "Canvas", "Artifacts", `${title}.md`), "utf8"); }
+    catch { return ""; }
+  }).toContain(body);
+
+  const publish = row.locator("button[title^='publish']");
+  const shareResponse = page.waitForResponse((response) => response.url().endsWith("/api/share") && response.request().method() === "POST");
+  await publish.click();
+  const response = await shareResponse;
+  if (!response.ok()) throw new Error(`Artifact share failed: ${response.status()} ${await response.text()}`);
+  await expect(row.locator("button[title^='link copied']")).toBeVisible();
+  await expect(page.getByText("Published link copied. It remains available while this app is running.")).toBeVisible();
+
+  const pdfDownload = page.waitForEvent("download");
+  await row.locator("button[title='download PDF again']").click();
+  expect((await pdfDownload).suggestedFilename()).toMatch(/^Artifact-PDF-.*\.pdf$/);
+
+  await row.locator("button[title='delete artifact']").click();
+  await expect(heading).toBeHidden();
+});
+
+test("Artifacts surface a capacity rejection instead of silently failing", async ({ page }) => {
+  await boot(page);
+  await page.locator("button[title^='Tools —']").click();
+  const tools = page.getByRole("dialog", { name: "Tools panel" });
+  await tools.getByRole("button", { name: "Add Artifacts to canvas" }).click();
+  const panel = page.locator(".react-flow__node-panel [data-panel='artifacts']").first();
+  await expect(panel).toBeVisible();
+  await panel.getByRole("button", { name: "+ new" }).click();
+  await panel.getByRole("combobox").selectOption("pdf");
+  await panel.getByPlaceholder("title").fill("Capacity test artifact");
+  await panel.getByPlaceholder("contents (optional)").fill("capacity test body");
+  await panel.getByRole("button", { name: "create" }).click();
+  const row = panel.getByText("Capacity test artifact", { exact: true }).locator("xpath=../..");
+  await page.route("**/api/share", async (route) => route.fulfill({ status: 429, body: "share storage limit reached" }));
+  await row.locator("button[title^='publish']").click();
+  await expect(page.getByText(/Share capacity reached \(128 links \/ 64 MiB\)/)).toBeVisible();
+});
+
+test("Artifacts PDF menu exports each board document template and custom prompt", async ({ page }) => {
+  await boot(page);
+
+  await page.locator("button[title^='Tools —']").click();
+  const dock = page.getByRole("dialog", { name: "Tools panel" });
+  await dock.getByRole("button", { name: "Add Artifacts to canvas" }).click();
+  const panel = page.locator(".react-flow__node-panel [data-panel='artifacts']").first();
+  await expect(panel).toBeVisible();
+
+  const pdfMenu = panel.getByRole("button", { name: "⎙ pdf" });
+  const templates = [
+    { label: "Project overview" },
+    { label: "Onboarding guide" },
+    { label: "Architecture" },
+  ];
+  for (const template of templates) {
+    await pdfMenu.click();
+    const download = page.waitForEvent("download");
+    await panel.getByRole("button", { name: new RegExp(template.label) }).click();
+    const downloaded = await download;
+    expect(downloaded.suggestedFilename()).toContain(template.label.replaceAll(" ", "-"));
+    const pdfPath = await downloaded.path();
+    expect(pdfPath).not.toBeNull();
+    expect(readFileSync(pdfPath!).subarray(0, 8).toString()).toBe("%PDF-1.4");
+    await expect(panel.getByRole("button", { name: "+ new" })).toBeVisible();
+  }
+
+  await pdfMenu.click();
+  const question = `E2E custom PDF ${Date.now()}`;
+  await panel.getByPlaceholder("Ask for anything…").fill(question);
+  const customDownload = page.waitForEvent("download");
+  await panel.getByTitle("Write a PDF about this from the board's state").click();
+  const customFile = await customDownload;
+  expect(customFile.suggestedFilename()).toContain(question.slice(0, 40).replaceAll(" ", "-"));
+  const customPath = await customFile.path();
+  expect(customPath).not.toBeNull();
+  expect(readFileSync(customPath!).subarray(0, 8).toString()).toBe("%PDF-1.4");
+  await expect(panel.getByRole("button", { name: "+ new" })).toBeVisible();
+  await expect(panel.getByRole("button", { name: "+ new" })).toBeVisible();
+});
+
+test("Artifacts draft stays with its canvas database across a Dex handoff and reload", async ({ page }) => {
+  await boot(page);
+  await page.locator("button[title^='Tools —']").click();
+  const dock = page.getByRole("dialog", { name: "Tools panel" });
+  await dock.getByRole("button", { name: "Add Artifacts to canvas" }).click();
+
+  const panel = page.locator(".react-flow__node-panel [data-panel='artifacts']").first();
+  await panel.getByRole("button", { name: "+ new" }).click();
+  const title = `Unsaved artifact ${Date.now()}`;
+  const body = `private draft ${Date.now()}`;
+  await panel.getByPlaceholder("title").fill(title);
+  await panel.getByPlaceholder("contents (optional)").fill(body);
+
+  const search = panel.getByPlaceholder("Search artifacts (press Enter to ask Dex if none match)");
+  await search.fill(`ask Dex ${Date.now()}`);
+  await search.press("Enter");
+  await expect(panel.getByPlaceholder("title")).toHaveValue(title);
+  await expect(panel.getByPlaceholder("contents (optional)")).toHaveValue(body);
+
+  await page.reload();
+  await expect(page.locator(".react-flow")).toBeVisible({ timeout: 15_000 });
+  await page.locator("button[title^='Tools —']").click();
+  const reopenedDock = page.getByRole("dialog", { name: "Tools panel" });
+  await reopenedDock.getByRole("button", { name: "Add Artifacts to canvas" }).click();
+  const restored = page.locator(".react-flow__node-panel [data-panel='artifacts']").first();
+  await expect(restored.getByPlaceholder("title")).toHaveValue(title);
+  await expect(restored.getByPlaceholder("contents (optional)")).toHaveValue(body);
+  const draftKeys = await page.evaluate(() => Object.keys(localStorage).filter((key) => key.startsWith("cv-artifact-draft:")));
+  expect(draftKeys).toHaveLength(1);
+  expect(draftKeys[0]).toMatch(/^cv-artifact-draft:[^:]+:main$/);
 });
 
 test("Artifacts actions save to Obsidian, publish, download PDFs, and delete", async ({ page }) => {
@@ -2328,7 +2652,7 @@ test("panel card drags to a new position", async ({ page }) => {
   await page.mouse.move(box.x + box.width / 2 + 140, box.y + 100, { steps: 12 });
   await expect(node).toHaveClass(/dragging/);
   const grabAnimation = await node.evaluate((el) => getComputedStyle(el.firstElementChild as Element).animationName);
-  expect(grabAnimation).toBe("cv-card-grab");
+  expect(grabAnimation).toBe("cv-node-pickup");
   await page.mouse.up();
   await expect(node).not.toHaveClass(/dragging/);
   await expect.poll(async () => {

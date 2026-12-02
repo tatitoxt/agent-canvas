@@ -500,19 +500,8 @@ body,
 }
 .react-flow__node.dragging > * {
   opacity: 0.92 !important;
-  /* A short grab response makes the card feel picked up. Keep this on the
-     card surface, never the React Flow wrapper, so pointer tracking stays
-     direct and the node's position transform remains untouched. */
-  animation: cv-card-grab 180ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
   transform-origin: center;
   transform-box: border-box;
-  rotate: 0deg;
-}
-@keyframes cv-card-grab {
-  0% { rotate: 0deg; }
-  35% { rotate: -0.35deg; }
-  70% { rotate: 0.22deg; }
-  100% { rotate: 0deg; }
 }
 .edge-delegated .react-flow__edge-path {
   stroke-dasharray: 5 5;
@@ -595,6 +584,16 @@ body,
 }
 .react-flow__node.selected .card-chrome,
 .react-flow__node.selected .cv-card-chrome {
+  opacity: 1 !important;
+  pointer-events: auto;
+}
+/* Keep the visually hidden titlebar buttons keyboard reachable: opacity
+   hides them visually, while pointer-events only governs mouse hit testing. */
+.cv-card-chrome button:focus-visible {
+  outline: 2px solid var(--cv-accent);
+  outline-offset: 1px;
+}
+.cv-card-chrome:has(button:focus-visible) {
   opacity: 1 !important;
   pointer-events: auto;
 }

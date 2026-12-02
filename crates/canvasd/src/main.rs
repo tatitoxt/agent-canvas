@@ -3,7 +3,7 @@
 //! Binds to 127.0.0.1 only. Every connection requires the per-launch session
 //! token (`?token=` on /ws, `Authorization: Bearer` on /api/*).
 
-use anyhow::Result;
+use anyhow::{anyhow, Result};
 use axum::{
     extract::{
         ws::{close_code, CloseFrame, Message, WebSocket},
@@ -299,11 +299,13 @@ fn gated_write(state: &Arc<AppState>, agent_id: &str, bytes: &[u8]) -> bool {
                 }));
                 return true;
             }
-            state
-                .pending_inputs
-                .lock()
-                .unwrap()
-                .insert(agent_id.to_string(), bytes.to_vec());
+            {
+                let mut pending = state.pending_inputs.lock().unwrap();
+                if pending.contains_key(agent_id) {
+                    return false;
+                }
+                pending.insert(agent_id.to_string(), bytes.to_vec());
+            }
             let _ = state.events.send(Event::Control(ServerMsg::NeedsApproval {
                 agent_id: agent_id.to_string(),
                 line,
@@ -320,6 +322,27 @@ fn gated_write(state: &Arc<AppState>, agent_id: &str, bytes: &[u8]) -> bool {
             }));
             false
         }
+    }
+}
+
+/// Enqueue an approved payload without opening a gap in the approval gate.
+/// The PTY write only enqueues on an unbounded channel, so holding this lock
+/// does not wait for the child process or its writer thread.
+fn write_approved_input(
+    pending_inputs: &std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>,
+    agent_id: &str,
+    enqueue: impl FnOnce(&[u8]) -> Result<(), String>,
+) -> Result<(), Option<String>> {
+    let mut pending = pending_inputs.lock().unwrap();
+    match pending.remove(agent_id) {
+        Some(bytes) => match enqueue(&bytes) {
+            Ok(()) => Ok(()),
+            Err(message) => {
+                pending.insert(agent_id.to_string(), bytes);
+                Err(Some(message))
+            }
+        },
+        None => Err(None),
     }
 }
 
@@ -520,64 +543,6 @@ fn vault_list_entries(root: &PathBuf) -> Vec<String> {
     }
     entries.sort();
     entries
-}
-
-fn vault_delete_file(state: &AppState, dir: &str, path: &str) -> Result<Vec<String>, String> {
-    let file = vault_sandbox_resolve(state, dir, path)?;
-    let root = vault_sandbox_dir(state, dir)?;
-    if !path.ends_with(".md") || !file.is_file() {
-        return Err(format!("vault delete refused: {path}"));
-    }
-    let trash = root.join(".trash");
-    if std::fs::symlink_metadata(&trash)
-        .map(|m| m.file_type().is_symlink())
-        .unwrap_or(false)
-    {
-        return Err("vault delete refused: .trash is a symlink".into());
-    }
-    let base = file.file_name().ok_or("vault file has no name")?;
-    let mut dest = trash.join(base);
-    if dest.exists() {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(|e| e.to_string())?
-            .as_secs();
-        let stem = file.file_stem().unwrap_or_default().to_string_lossy();
-        dest = trash.join(format!("{stem}.{stamp}.md"));
-    }
-    std::fs::create_dir_all(&trash).map_err(|e| format!("vault delete failed: {e}"))?;
-    std::fs::rename(&file, &dest).map_err(|e| format!("vault delete failed: {e}"))?;
-    let mut entries = vault_list_entries(&root);
-    entries.truncate(2000);
-    Ok(entries)
-}
-
-fn vault_rename_file(
-    state: &AppState,
-    dir: &str,
-    path: &str,
-    new_path: &str,
-) -> Result<(Option<String>, Vec<String>), String> {
-    let from = vault_sandbox_resolve(state, dir, path)?;
-    let to = vault_sandbox_resolve(state, dir, new_path)?;
-    if !path.ends_with(".md") || !new_path.ends_with(".md") || !from.is_file() {
-        return Err(format!("vault rename refused: {path}"));
-    }
-    if to.exists() {
-        return Err(format!("vault rename refused: {new_path} already exists"));
-    }
-    let root = vault_sandbox_dir(state, dir)?;
-    if let Some(parent) = to.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("vault rename failed: {e}"))?;
-    }
-    std::fs::rename(&from, &to).map_err(|e| format!("vault rename failed: {e}"))?;
-    // A readback failure cannot turn a completed filesystem rename into a
-    // failed mutation. The client keeps its already-open text and updates
-    // only the path when the correlated success arrives.
-    let text = std::fs::read_to_string(&to).ok();
-    let mut entries = vault_list_entries(&root);
-    entries.truncate(2000);
-    Ok((text, entries))
 }
 
 /// Recursively list ALL files under a repo root for the explorer panel.
@@ -784,6 +749,16 @@ fn spawn_agent(
     )
 }
 
+fn cleanup_unregistered_agent(state: &Arc<AppState>, id: &str) {
+    state.pending_fallbacks.lock().unwrap().remove(id);
+    state.pending_inputs.lock().unwrap().remove(id);
+    state.agents.clear_automation(id);
+    if let Err(e) = state.agents.kill(id) {
+        warn!(agent_id = id, error = %e, "failed to stop agent after registration error");
+    }
+    let _ = state.store.agent_status(id, "exited");
+}
+
 #[allow(clippy::too_many_arguments)]
 fn spawn_agent_inner(
     state: &Arc<AppState>,
@@ -825,6 +800,7 @@ fn spawn_agent_inner(
         // (spawn error paths) releases the watcher too.
         let _ = ready_rx.await;
         while let Some(id) = exit_rx.recv().await {
+            let mut fallback_started = false;
             // Chain fallback: a PTY dying within seconds of launch never gave
             // the user a working agent — retry the next CLI with the same
             // parameters and announce the replacement.
@@ -859,6 +835,7 @@ fn spawn_agent_inner(
                         // the dead agent's id.
                         fb.automation,
                     ) {
+                        fallback_started = true;
                         if let Some(text) = fb.initial_input.clone() {
                             let st4 = state_fb.clone();
                             let target = new_id.clone();
@@ -924,11 +901,32 @@ fn spawn_agent_inner(
                     }
                 }
             }
+            // A shell can start successfully while the requested CLI is
+            // missing. That failure only appears in the PTY transcript, so
+            // without this check the UI reports the process as ordinary
+            // "done". If a fallback is already running, let its own exit
+            // decide whether the chain ultimately failed.
+            if !fallback_started {
+                if let Some(output) = agents3.scrollback(&id) {
+                    if let Some(message) = shell_startup_failure(&output) {
+                        let _ = ev2.send(Event::Control(ServerMsg::Error {
+                            agent_id: Some(id.clone()),
+                            message,
+                        }));
+                    }
+                }
+            }
             let _ = store2.agent_status(&id, "exited");
             // Held input keyed to a dead agent can never be approved —
             // drop it. On fallback the re-injection re-holds against the
             // replacement through the gate.
-            inputs2.lock().unwrap().remove(&id);
+            if inputs2.lock().unwrap().remove(&id).is_some() {
+                let _ = ev2.send(Event::Control(ServerMsg::ApprovalFailed {
+                    agent_id: id.clone(),
+                    pending: false,
+                    message: "agent exited before approval; pending input was discarded".into(),
+                }));
+            }
             // A dead agent is never "hung": drop its automation guardrails
             // so the hang ticker doesn't fire a spurious idle alert for it.
             // On fallback the guardrails already ride the replacement.
@@ -967,6 +965,7 @@ fn spawn_agent_inner(
             let _ = ev2.send(Event::Control(ServerMsg::Status {
                 agent_id: id,
                 status: AgentStatus::Exited,
+                source: canvasd::protocol::StatusSource::Process,
             }));
         }
     });
@@ -1110,11 +1109,21 @@ fn spawn_agent_inner(
             permission,
             board.as_deref(),
             account_id,
-            cwd,
         )
     };
     if let Err(e) = persist_result {
-        warn!(error = %e, "failed to persist agent");
+        cleanup_unregistered_agent(state, &id);
+        return Err(anyhow!(
+            "failed to persist agent before announcing spawn: {e}"
+        ));
+    }
+    if let Some(prepared) = &prepared_session {
+        if let Err(e) = state.store.set_agent_session(&id, &prepared.descriptor) {
+            cleanup_unregistered_agent(state, &id);
+            return Err(anyhow!(
+                "failed to persist provider session before announcing spawn: {e}"
+            ));
+        }
     }
     if let Some(prepared) = &prepared_session {
         if let Err(e) = state.store.set_agent_session(&id, &prepared.descriptor) {
@@ -1145,13 +1154,12 @@ fn respawn_agent(state: &Arc<AppState>, agent_id: &str) -> Result<()> {
     if !worktree.is_dir() {
         anyhow::bail!("worktree is gone — spawn a new agent instead");
     }
-    // Launch in the subdirectory the original spawn used.
+    // Launch in the subdirectory the original spawn used — the row
+    // stores it as `cwd` (v16), the same field resume paths honor.
     let spawn_rel = state
         .store
-        .agent_spawn_dir(&id)
-        .ok()
-        .flatten()
-        .unwrap_or_else(|| ".".to_string());
+        .agent_cwd(&id)
+        .unwrap_or_else(|_| ".".to_string());
     let (id, board, ready) = spawn_agent_inner(
         state,
         Some(&id),
@@ -1198,8 +1206,32 @@ fn respawn_agent(state: &Arc<AppState>, agent_id: &str) -> Result<()> {
     let _ = state.events.send(Event::Control(ServerMsg::Status {
         agent_id: id,
         status: AgentStatus::Idle,
+        source: crate::protocol::StatusSource::Process,
     }));
     Ok(())
+}
+
+fn shell_startup_failure(output: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(output);
+    let failure = text.lines().rev().find(|line| {
+        let line = line.trim().to_ascii_lowercase();
+        // Bash reports a missing program at the launch `exec` boundary. Do
+        // not classify arbitrary command-not-found or missing-file output in
+        // the interactive CLI transcript as a failed agent startup.
+        (line.contains("exec:")
+            && (line.contains(": not found")
+                || line.contains("no such file or directory")
+                || line.contains("cannot execute")))
+            || line.contains("is not recognized as an internal or external command")
+    })?;
+    let detail = failure
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .take(200)
+        .collect::<String>();
+    Some(format!(
+        "Agent failed to start: {detail}. Check that the selected CLI is installed and available on PATH."
+    ))
 }
 
 async fn ws_handler(
@@ -1219,6 +1251,7 @@ async fn ws_handler(
 
 async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>) {
     let mut rx = state.events.subscribe();
+    let mut rejected_input_notices = std::collections::HashMap::new();
     info!("websocket client connected");
 
     // Replay board state first: one shared snapshot builder serves canvasd,
@@ -1330,7 +1363,32 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>) {
                     }
                     // [id_len][agent_id][payload] — client typing into a PTY.
                     if let Some((id, payload)) = decode_pty_frame(&frame) {
-                        let _ = gated_write(&state, id, payload);
+                        if gated_write(&state, id, payload) {
+                            rejected_input_notices.remove(id);
+                        } else {
+                            let waiting_for_approval =
+                                state.pending_inputs.lock().unwrap().contains_key(id);
+                            let message = if waiting_for_approval {
+                                "Sensitive input is waiting for approval; additional terminal input is paused."
+                            } else {
+                                "Terminal process is unavailable; this input was not sent."
+                            };
+                            if should_notify_pty_input_rejection(
+                                &mut rejected_input_notices,
+                                id,
+                                message,
+                            ) {
+                                let error = ServerMsg::Error {
+                                    agent_id: Some(id.to_string()),
+                                    message: message.into(),
+                                };
+                                if let Ok(text) = serde_json::to_string(&error) {
+                                    if socket.send(Message::Text(text.into())).await.is_err() {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 Some(Ok(Message::Ping(_))) | Some(Ok(Message::Pong(_))) => {}
@@ -1340,6 +1398,106 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>) {
         }
     }
     info!("websocket client disconnected");
+}
+
+fn should_notify_pty_input_rejection(
+    notices: &mut std::collections::HashMap<String, &'static str>,
+    agent_id: &str,
+    message: &'static str,
+) -> bool {
+    if notices.get(agent_id).copied() == Some(message) {
+        return false;
+    }
+    // A client can send arbitrary agent IDs. Keep this per-connection
+    // suppression cache bounded even when those IDs are never real agents.
+    const MAX_REJECTION_NOTICES: usize = 256;
+    if notices.len() >= MAX_REJECTION_NOTICES && !notices.contains_key(agent_id) {
+        return true;
+    }
+    notices.insert(agent_id.to_string(), message);
+    true
+}
+
+#[cfg(test)]
+mod pty_rejection_notice_tests {
+    use super::should_notify_pty_input_rejection;
+
+    #[test]
+    fn suppresses_repeated_notice_but_reports_a_new_rejection_reason() {
+        let mut notices = std::collections::HashMap::new();
+        let pending =
+            "Sensitive input is waiting for approval; additional terminal input is paused.";
+        let unavailable = "Terminal process is unavailable; this input was not sent.";
+
+        assert!(should_notify_pty_input_rejection(
+            &mut notices,
+            "agent-1",
+            pending
+        ));
+        assert!(!should_notify_pty_input_rejection(
+            &mut notices,
+            "agent-1",
+            pending
+        ));
+        assert!(should_notify_pty_input_rejection(
+            &mut notices,
+            "agent-1",
+            unavailable
+        ));
+        assert!(should_notify_pty_input_rejection(
+            &mut notices,
+            "agent-2",
+            pending
+        ));
+    }
+}
+
+#[cfg(test)]
+mod approval_gate_tests {
+    use super::write_approved_input;
+    use std::collections::HashMap;
+    use std::sync::{mpsc, Arc, Mutex};
+
+    #[test]
+    fn approval_gate_stays_locked_until_the_payload_is_enqueued() {
+        let pending = Arc::new(Mutex::new(HashMap::from([(
+            "agent-1".to_string(),
+            b"approved command".to_vec(),
+        )])));
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let worker_pending = pending.clone();
+        let worker = std::thread::spawn(move || {
+            write_approved_input(&worker_pending, "agent-1", |bytes| {
+                assert_eq!(bytes, b"approved command");
+                entered_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+                Ok(())
+            })
+        });
+
+        entered_rx.recv().unwrap();
+        assert!(pending.try_lock().is_err(), "approval gap must stay closed");
+        release_tx.send(()).unwrap();
+        assert_eq!(worker.join().unwrap(), Ok(()));
+        assert!(pending.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn failed_approved_enqueue_restores_the_pending_payload() {
+        let pending = Mutex::new(HashMap::from([(
+            "agent-1".to_string(),
+            b"approved command".to_vec(),
+        )]));
+
+        let result = write_approved_input(&pending, "agent-1", |_| Err("pty gone".into()));
+
+        assert_eq!(result, Err(Some("pty gone".into())));
+        assert_eq!(
+            pending.lock().unwrap().get("agent-1"),
+            Some(&b"approved command".to_vec())
+        );
+    }
 }
 
 /// Send the policy close and keep the socket alive long enough to finish the
@@ -1365,6 +1523,91 @@ async fn close_rate_limited_socket(socket: &mut WebSocket, reason: &'static str)
         }
     })
     .await;
+}
+
+fn finish_vault_mutation(
+    send_control: &impl Fn(ServerMsg),
+    request_id: Option<String>,
+    operation: &str,
+    path: String,
+    new_path: Option<String>,
+    result: Result<(), String>,
+) {
+    if let Some(request_id) = request_id {
+        let error = result.as_ref().err().cloned();
+        send_control(ServerMsg::VaultMutationResult {
+            request_id,
+            operation: operation.to_string(),
+            success: result.is_ok(),
+            error,
+            path,
+            new_path,
+        });
+    } else if let Err(message) = result {
+        send_control(ServerMsg::Error {
+            agent_id: None,
+            message,
+        });
+    }
+}
+
+#[cfg(test)]
+mod vault_mutation_ack_tests {
+    use super::{finish_vault_mutation, ServerMsg};
+    use std::cell::RefCell;
+
+    #[test]
+    fn correlated_mutations_return_success_or_failure_to_the_requester() {
+        let messages = RefCell::new(Vec::new());
+        let send = |message| messages.borrow_mut().push(message);
+
+        finish_vault_mutation(
+            &send,
+            Some("delete-1".into()),
+            "delete",
+            "note.md".into(),
+            None,
+            Ok(()),
+        );
+        finish_vault_mutation(
+            &send,
+            Some("rename-1".into()),
+            "rename",
+            "old.md".into(),
+            Some("new.md".into()),
+            Err("destination exists".into()),
+        );
+
+        let messages = messages.into_inner();
+        assert!(matches!(
+            &messages[0],
+            ServerMsg::VaultMutationResult { request_id, operation, success: true, path, new_path: None, error: None }
+                if request_id == "delete-1" && operation == "delete" && path == "note.md"
+        ));
+        assert!(matches!(
+            &messages[1],
+            ServerMsg::VaultMutationResult { request_id, operation, success: false, path, new_path: Some(new_path), error: Some(error) }
+                if request_id == "rename-1" && operation == "rename" && path == "old.md" && new_path == "new.md" && error == "destination exists"
+        ));
+    }
+
+    #[test]
+    fn legacy_mutation_errors_remain_visible_as_generic_errors() {
+        let messages = RefCell::new(Vec::new());
+        let send = |message| messages.borrow_mut().push(message);
+        finish_vault_mutation(
+            &send,
+            None,
+            "delete",
+            "note.md".into(),
+            None,
+            Err("disk full".into()),
+        );
+        assert!(matches!(
+            messages.into_inner().as_slice(),
+            [ServerMsg::Error { agent_id: None, message }] if message == "disk full"
+        ));
+    }
 }
 
 fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(ServerMsg)) {
@@ -1526,13 +1769,13 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                     // re-running it on the replacement is the correct retry
                     // semantics.
                     if let Some(text) = initial_input {
-                        let agents = state.agents.clone();
+                        let gate_state = state.clone();
                         let target = id.clone();
                         tokio::spawn(async move {
                             tokio::time::sleep(std::time::Duration::from_secs(3)).await;
                             let mut data = text.into_bytes();
                             data.push(b'\r');
-                            let _ = agents.write(&target, &data);
+                            let _ = gated_write(&gate_state, &target, &data);
                         });
                     }
                     // spawn_agent registers nothing beyond what the spawn
@@ -1658,13 +1901,14 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                 });
                 return;
             }
-            let Some(prepared) = canvasd::cli_session::prepare_session(&row.2) else {
-                send_control(ServerMsg::Error {
-                    agent_id: Some(agent_id),
-                    message: "fresh sessions are not supported for this command".into(),
-                });
-                return;
-            };
+            // Known providers receive a fresh provider session descriptor.
+            // Plain shells and custom commands have no conversation adapter,
+            // but can still start a new process using their stored command.
+            let prepared = canvasd::cli_session::prepare_session(&row.2);
+            let launch_command = prepared
+                .as_ref()
+                .map(|session| session.launch_command.clone())
+                .unwrap_or_else(|| row.2.clone());
             if let Err(error) = state.store.agent_resume_started(&agent_id) {
                 send_control(ServerMsg::Error {
                     agent_id: Some(agent_id),
@@ -1676,19 +1920,22 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                 state,
                 Some(&row.0),
                 &row.1,
-                &prepared.launch_command,
+                &launch_command,
                 ".",
                 row.5.as_deref(),
                 &row.6,
                 row.7.as_deref(),
                 row.8.as_deref(),
                 None,
-                Some(vec![prepared.launch_command.clone()]),
+                Some(vec![launch_command.clone()]),
                 None,
             ) {
                 Ok((id, board, ready)) => {
-                    if let Err(error) = state.store.set_agent_session(&id, &prepared.descriptor) {
-                        warn!(%error, "failed to persist fresh provider session descriptor");
+                    let session = prepared.map(|prepared| prepared.descriptor);
+                    if let Some(descriptor) = session.as_ref() {
+                        if let Err(error) = state.store.set_agent_session(&id, descriptor) {
+                            warn!(%error, "failed to persist fresh provider session descriptor");
+                        }
                     }
                     let _ = ready.send(());
                     let worktree = state
@@ -1704,7 +1951,7 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                         board_id: board.or(row.7),
                         fallback_from: None,
                         worktree,
-                        session: Some(prepared.descriptor),
+                        session,
                     });
                 }
                 Err(error) => {
@@ -1727,6 +1974,7 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
             account_id,
             board_id,
             initial_input,
+            request_id,
         } => {
             // A delegation IS a spawn + a persisted edge. The edge returns
             // when the child's PTY prints `CANVAS_RESULT: <summary>`.
@@ -1770,13 +2018,13 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                         // seconds of launch means its copy of the brief never
                         // completed, so re-running it on the replacement is
                         // correct.
-                        let agents = state.agents.clone();
+                        let gate_state = state.clone();
                         let target = id.clone();
                         tokio::spawn(async move {
                             tokio::time::sleep(std::time::Duration::from_secs(3)).await;
                             let mut data = text.into_bytes();
                             data.push(b'\r');
-                            let _ = agents.write(&target, &data);
+                            let _ = gated_write(&gate_state, &target, &data);
                         });
                     }
                     let wt = state
@@ -1795,16 +2043,28 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                         session: state.store.agent_session(&id).ok().flatten(),
                     });
                     send_control(ServerMsg::Delegation {
+                        request_id,
                         edge_id,
                         from,
                         to: id,
                         task,
                     });
                 }
-                Err(e) => send_control(ServerMsg::Error {
-                    agent_id: None,
-                    message: e.to_string(),
-                }),
+                Err(e) => {
+                    if let Some(request_id) = request_id {
+                        send_control(ServerMsg::DelegationRejected {
+                            request_id,
+                            from,
+                            name,
+                            message: e.to_string(),
+                        });
+                    } else {
+                        send_control(ServerMsg::Error {
+                            agent_id: None,
+                            message: e.to_string(),
+                        });
+                    }
+                }
             }
         }
         ClientMsg::PtyInput { agent_id, data } => {
@@ -1819,28 +2079,47 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
             }
         }
         ClientMsg::ApproveInput { agent_id } => {
-            let payload = state.pending_inputs.lock().unwrap().remove(&agent_id);
-            match payload {
-                Some(bytes) => {
-                    if let Err(e) = state.agents.write(&agent_id, &bytes) {
-                        send_control(ServerMsg::Error {
-                            agent_id: Some(agent_id),
-                            message: e.to_string(),
-                        });
-                    }
-                }
-                None => send_control(ServerMsg::Error {
-                    agent_id: Some(agent_id),
-                    message: "no pending input to approve".to_string(),
+            let result = write_approved_input(&state.pending_inputs, &agent_id, |bytes| {
+                state
+                    .agents
+                    .write(&agent_id, bytes)
+                    .map_err(|error| error.to_string())
+            });
+            match result {
+                Ok(()) => send_control(ServerMsg::ApprovalResolved {
+                    agent_id,
+                    approved: true,
                 }),
+                Err(message) => {
+                    let pending = message.is_some();
+                    send_control(ServerMsg::ApprovalFailed {
+                        agent_id,
+                        pending,
+                        message: message
+                            .unwrap_or_else(|| "approval expired or already resolved".to_string()),
+                    });
+                }
             }
         }
         ClientMsg::DenyInput { agent_id } => {
-            state.pending_inputs.lock().unwrap().remove(&agent_id);
-            send_control(ServerMsg::Error {
-                agent_id: Some(agent_id),
-                message: "input denied by operator".to_string(),
-            });
+            if state
+                .pending_inputs
+                .lock()
+                .unwrap()
+                .remove(&agent_id)
+                .is_some()
+            {
+                send_control(ServerMsg::ApprovalResolved {
+                    agent_id,
+                    approved: false,
+                });
+            } else {
+                send_control(ServerMsg::ApprovalFailed {
+                    agent_id,
+                    pending: false,
+                    message: "approval expired or already resolved".to_string(),
+                });
+            }
         }
         ClientMsg::PtyResize {
             agent_id,
@@ -1876,6 +2155,7 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                             send_control(ServerMsg::Status {
                                 agent_id,
                                 status: AgentStatus::Exited,
+                                source: canvasd::protocol::StatusSource::Process,
                             });
                         }
                         Err(e) => send_control(ServerMsg::Error {
@@ -1898,6 +2178,7 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                         Ok(()) => send_control(ServerMsg::Status {
                             agent_id,
                             status: AgentStatus::Exited,
+                            source: canvasd::protocol::StatusSource::Process,
                         }),
                         Err(e) => send_control(ServerMsg::Error {
                             agent_id: Some(agent_id),
@@ -2032,12 +2313,14 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
             trigger,
             interval_secs,
             pattern,
+            max_runs,
         } => {
             let trigger = match trigger.as_str() {
                 "idle" | "match" => trigger.as_str(),
                 _ => "interval",
             };
             let interval = interval_secs.map(|v| v.clamp(30, 86_400));
+            let max_runs = max_runs.map(|v| v.clamp(1, 1_000));
             let loop_id = format!("loop-{}", uuid_like());
             match state.store.loop_insert(
                 &loop_id,
@@ -2047,6 +2330,7 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                 trigger,
                 interval,
                 pattern.as_deref(),
+                max_runs,
             ) {
                 Ok(()) => send_control(ServerMsg::LoopSaved {
                     l: protocol::SnapshotLoop {
@@ -2057,6 +2341,8 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                         trigger: trigger.to_string(),
                         interval_secs: interval,
                         pattern,
+                        max_runs,
+                        run_count: 0,
                         enabled: true,
                         last_fired_at: None,
                     },
@@ -2076,7 +2362,7 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                 .find(|r| r.0 == loop_id);
             match row {
                 Some(row) => {
-                    fire_loop(state, &row);
+                    fire_loop(state, &row, true);
                     if let Some(l) = state
                         .store
                         .loops_snapshot()
@@ -2103,7 +2389,7 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
         },
         ClientMsg::SetLoopEnabled { loop_id, enabled } => {
             match state.store.loop_set_enabled(&loop_id, enabled) {
-                Ok(()) => {
+                Ok(true) => {
                     let row = state
                         .store
                         .loops_snapshot()
@@ -2114,9 +2400,39 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                         send_control(ServerMsg::LoopSaved { l });
                     }
                 }
+                Ok(false) => send_control(ServerMsg::Error {
+                    agent_id: None,
+                    message: "loop missing or prompt-attempt limit reached".into(),
+                }),
                 Err(e) => send_control(ServerMsg::Error {
                     agent_id: None,
                     message: e.to_string(),
+                }),
+            }
+        }
+        ClientMsg::PauseAgent { agent_id } => {
+            match state.agents.suspend_many(std::slice::from_ref(&agent_id)) {
+                Ok(affected) => send_control(ServerMsg::AgentControlResult {
+                    agent_id: Some(agent_id),
+                    action: "paused".into(),
+                    affected,
+                }),
+                Err(message) => send_control(ServerMsg::Error {
+                    agent_id: Some(agent_id),
+                    message,
+                }),
+            }
+        }
+        ClientMsg::ContinueAgent { agent_id } => {
+            match state.agents.resume_many(std::slice::from_ref(&agent_id)) {
+                Ok(affected) => send_control(ServerMsg::AgentControlResult {
+                    agent_id: Some(agent_id),
+                    action: "resumed".into(),
+                    affected,
+                }),
+                Err(message) => send_control(ServerMsg::Error {
+                    agent_id: Some(agent_id),
+                    message,
                 }),
             }
         }
@@ -2220,28 +2536,34 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
             path,
             request_id,
         } => {
-            let result = vault_delete_file(state, &dir, &path);
-            let (success, error) = match result {
-                Ok(entries) => {
-                    send_control(ServerMsg::VaultListing { dir, entries });
-                    (true, None)
+            let file = vault_sandbox_resolve(state, &dir, &path);
+            let root = vault_sandbox_dir(state, &dir);
+            let result = match (file, root) {
+                (Ok(file), Ok(root)) if path.ends_with(".md") && file.is_file() => {
+                    // Obsidian-style trash: move to <vault>/.trash/ instead of
+                    // unlinking, so a delete is always recoverable.
+                    let trash = root.join(".trash");
+                    // A `.trash` symlink would move notes outside the
+                    // vault — refuse the delete rather than follow it.
+                    if std::fs::symlink_metadata(&trash)
+                        .map(|m| m.file_type().is_symlink())
+                        .unwrap_or(false)
+                    {
+                        Err("vault delete refused: .trash is a symlink".into())
+                    } else {
+                        canvasd::vault::move_note_to_trash(&file, &trash)
+                            .map(|_| ())
+                            .map_err(|e| format!("vault delete failed: {e}"))
+                    }
                 }
-                Err(error) => (false, Some(error)),
+                (Err(e), _) | (Ok(_), Err(e)) => Err(e),
+                _ => Err(format!("vault delete refused: {path}")),
             };
-            if let Some(request_id) = request_id {
-                send_control(ServerMsg::VaultMutationResult {
-                    request_id,
-                    operation: "delete".into(),
-                    path,
-                    new_path: None,
-                    success,
-                    error: error.clone(),
-                });
-            } else if let Some(error) = error {
-                send_control(ServerMsg::Error {
-                    agent_id: None,
-                    message: error,
-                });
+            finish_vault_mutation(send_control, request_id, "delete", path, None, result);
+            if let Ok(root) = vault_sandbox_dir(state, &dir) {
+                let mut entries = vault_list_entries(&root);
+                entries.truncate(2000);
+                send_control(ServerMsg::VaultListing { dir, entries });
             }
         }
         ClientMsg::VaultGraph { dir } => {
@@ -2290,34 +2612,51 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
             new_path,
             request_id,
         } => {
-            let result = vault_rename_file(state, &dir, &path, &new_path);
-            let (success, error) = match result {
-                Ok((text, entries)) => {
-                    if let Some(text) = text {
+            let from = vault_sandbox_resolve(state, &dir, &path);
+            let to = vault_sandbox_resolve(state, &dir, &new_path);
+            let result = match (from, to) {
+                (Ok(from), Ok(to))
+                    if path.ends_with(".md") && new_path.ends_with(".md") && from.is_file() =>
+                {
+                    std::fs::create_dir_all(
+                        to.parent().unwrap_or_else(|| std::path::Path::new(".")),
+                    )
+                    .and_then(|_| canvasd::vault::rename_note_noreplace(&from, &to))
+                    .map_err(|error| {
+                        if error.kind() == std::io::ErrorKind::AlreadyExists {
+                            format!("vault rename refused: {new_path} already exists")
+                        } else {
+                            format!("vault rename failed: {error}")
+                        }
+                    })
+                }
+                (Err(e), _) | (_, Err(e)) => Err(e),
+                _ => Err(format!("vault rename refused: {path}")),
+            };
+            let renamed = result.is_ok();
+            finish_vault_mutation(
+                send_control,
+                request_id,
+                "rename",
+                path.clone(),
+                Some(new_path.clone()),
+                result,
+            );
+            if renamed {
+                if let Ok(file) = vault_sandbox_resolve(state, &dir, &new_path) {
+                    if let Ok(text) = std::fs::read_to_string(file) {
                         send_control(ServerMsg::VaultFile {
+                            dir: Some(dir.clone()),
                             path: new_path.clone(),
                             text,
                         });
                     }
-                    send_control(ServerMsg::VaultListing { dir, entries });
-                    (true, None)
                 }
-                Err(error) => (false, Some(error)),
-            };
-            if let Some(request_id) = request_id {
-                send_control(ServerMsg::VaultMutationResult {
-                    request_id,
-                    operation: "rename".into(),
-                    path,
-                    new_path: Some(new_path),
-                    success,
-                    error: error.clone(),
-                });
-            } else if let Some(error) = error {
-                send_control(ServerMsg::Error {
-                    agent_id: None,
-                    message: error,
-                });
+            }
+            if let Ok(root) = vault_sandbox_dir(state, &dir) {
+                let mut entries = vault_list_entries(&root);
+                entries.truncate(2000);
+                send_control(ServerMsg::VaultListing { dir, entries });
             }
         }
         ClientMsg::RepoTree { dir } => match vault_sandbox_dir(state, &dir) {
@@ -2426,7 +2765,11 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
         ClientMsg::VaultRead { dir, path } => match vault_sandbox_resolve(state, &dir, &path) {
             Ok(file) if path.ends_with(".md") && file.is_file() => {
                 match std::fs::read_to_string(&file) {
-                    Ok(text) => send_control(ServerMsg::VaultFile { path, text }),
+                    Ok(text) => send_control(ServerMsg::VaultFile {
+                        dir: Some(dir.clone()),
+                        path,
+                        text,
+                    }),
                     _ => send_control(ServerMsg::Error {
                         agent_id: None,
                         message: format!("vault read failed: {path}"),
@@ -2445,7 +2788,11 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
         ClientMsg::VaultPeek { dir, path } => match vault_sandbox_resolve(state, &dir, &path) {
             Ok(file) if path.ends_with(".md") && file.is_file() => {
                 match std::fs::read_to_string(&file) {
-                    Ok(text) => send_control(ServerMsg::VaultPeeked { path, text }),
+                    Ok(text) => send_control(ServerMsg::VaultPeeked {
+                        dir: Some(dir.clone()),
+                        path,
+                        text,
+                    }),
                     _ => send_control(ServerMsg::Error {
                         agent_id: None,
                         message: format!("vault peek failed: {path}"),
@@ -2478,6 +2825,7 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                     Ok(bytes) if bytes.len() <= 8 * 1024 * 1024 => {
                         let data = base64::engine::general_purpose::STANDARD.encode(bytes);
                         send_control(ServerMsg::VaultAssetData {
+                            dir: Some(dir.clone()),
                             path,
                             mime: mime.to_string(),
                             data,
@@ -2526,7 +2874,11 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                     std::fs::read_to_string(&file).map_err(|e| e.to_string())
                 })();
                 match result {
-                    Ok(text) => send_control(ServerMsg::VaultFile { path, text }),
+                    Ok(text) => send_control(ServerMsg::VaultFile {
+                        dir: Some(dir.clone()),
+                        path,
+                        text,
+                    }),
                     Err(e) => send_control(ServerMsg::Error {
                         agent_id: None,
                         message: format!("vault append failed: {e}"),
@@ -2539,86 +2891,50 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
             path,
             text,
             base_text,
+            create_only,
             request_id,
         } => {
-            let file = vault_sandbox_resolve(state, &dir, &path);
-            if !path.ends_with(".md") {
-                let error = format!("vault write refused: {path}");
-                if let Some(request_id) = request_id {
-                    send_control(ServerMsg::VaultWriteResult {
-                        request_id,
-                        path,
-                        success: false,
-                        error: Some(error),
-                    });
-                } else {
-                    send_control(ServerMsg::Error {
-                        agent_id: None,
-                        message: error,
-                    });
+            let result = (|| -> Result<(), String> {
+                if !path.ends_with(".md") {
+                    return Err(format!("vault write refused: {path}"));
                 }
-            } else if let Err(e) = file {
-                if let Some(request_id) = request_id {
-                    send_control(ServerMsg::VaultWriteResult {
-                        request_id,
-                        path,
-                        success: false,
-                        error: Some(e),
-                    });
+                let file = vault_sandbox_resolve(state, &dir, &path)?;
+                if create_only {
+                    canvasd::vault::create_text_if_absent(&file, &text)
                 } else {
-                    send_control(ServerMsg::Error {
-                        agent_id: None,
-                        message: e,
-                    });
+                    canvasd::vault::write_text_if_unchanged(&file, &text, base_text.as_deref())
                 }
-            } else {
-                let file = file.unwrap();
-                let result = (|| {
-                    if let Some(base_text) = base_text {
-                        let current = std::fs::read_to_string(&file)
-                            .map_err(|_| "vault note changed or was removed since it was loaded; reload before saving".to_string())?;
-                        if current != base_text {
-                            return Err(
-                                "vault note changed since it was loaded; reload before saving"
-                                    .to_string(),
-                            );
-                        }
-                    }
-                    if let Some(parent) = file.parent() {
-                        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-                    }
-                    std::fs::write(&file, &text).map_err(|e| e.to_string())
-                })();
-                match result {
-                    Ok(()) => {
-                        send_control(ServerMsg::VaultFile {
+            })();
+
+            match result {
+                Ok(()) => {
+                    send_control(ServerMsg::VaultFile {
+                        dir: Some(dir.clone()),
+                        path: path.clone(),
+                        text,
+                    });
+                    if let Some(request_id) = request_id {
+                        send_control(ServerMsg::VaultWriteResult {
+                            request_id,
                             path: path.clone(),
-                            text,
+                            success: true,
+                            error: None,
                         });
-                        if let Some(request_id) = request_id {
-                            send_control(ServerMsg::VaultWriteResult {
-                                request_id,
-                                path,
-                                success: true,
-                                error: None,
-                            });
-                        }
                     }
-                    Err(e) => {
-                        let error = format!("vault write failed: {e}");
-                        if let Some(request_id) = request_id {
-                            send_control(ServerMsg::VaultWriteResult {
-                                request_id,
-                                path,
-                                success: false,
-                                error: Some(error),
-                            });
-                        } else {
-                            send_control(ServerMsg::Error {
-                                agent_id: None,
-                                message: error,
-                            });
-                        }
+                }
+                Err(error) => {
+                    if let Some(request_id) = request_id {
+                        send_control(ServerMsg::VaultWriteResult {
+                            request_id,
+                            path: path.clone(),
+                            success: false,
+                            error: Some(error),
+                        });
+                    } else {
+                        send_control(ServerMsg::Error {
+                            agent_id: None,
+                            message: error,
+                        });
                     }
                 }
             }
@@ -2985,10 +3301,14 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                 message: e.to_string(),
             }),
         },
-        ClientMsg::Digest => {
+        ClientMsg::Digest { board_id } => {
+            let board_id = board_id.as_deref().unwrap_or("main");
             let rows = state.store.agents_snapshot().unwrap_or_default();
-            let mut md = String::from("# Session digest\n\n");
-            for (id, name, command, _wt, status, _ws, _perm, _bd, acct) in &rows {
+            let mut md = format!("# Session digest — {board_id}\n\n");
+            for (id, name, command, _wt, status, _ws, _perm, agent_board, acct) in &rows {
+                if agent_board.as_deref().unwrap_or("main") != board_id {
+                    continue;
+                }
                 md.push_str(&format!("## {name} (`{command}`) — {status}"));
                 if let Some(l) = acct {
                     md.push_str(&format!(" · @{l}"));
@@ -3009,7 +3329,10 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                 }
                 md.push('\n');
             }
-            send_control(ServerMsg::SessionDigest { text: md });
+            send_control(ServerMsg::SessionDigest {
+                board_id: board_id.to_string(),
+                text: md,
+            });
         }
         ClientMsg::StudioDoc { board_id } => {
             let board = board_id.unwrap_or_else(|| "main".to_string());
@@ -3369,16 +3692,47 @@ fn loop_targets(state: &Arc<AppState>, board_id: &str, target: &str) -> Vec<Stri
 
 /// Fire a loop: write its instruction (gated, so a supervised console
 /// still gets its approval gate) to every resolved target.
-fn fire_loop(state: &Arc<AppState>, row: &store::LoopRow) {
-    let (loop_id, board_id, target, instruction, _, _, _, _, _) = row;
-    let ids = loop_targets(state, board_id, target);
+fn fire_loop(state: &Arc<AppState>, row: &store::LoopRow, manual: bool) -> Vec<(String, String)> {
+    let (loop_id, board_id, target, instruction, trigger, _, _, _, _, _, _, _) = row;
+    let idle = trigger == "idle" && !manual;
+    let quiet_window_secs = row.11.unwrap_or(30).max(0) as u64;
+    let ids = loop_targets(state, board_id, target)
+        .into_iter()
+        .filter(|id| !state.pending_inputs.lock().unwrap().contains_key(id))
+        .filter(|id| {
+            !idle
+                || (state.agents.status(id) == Some("idle")
+                    && state.agents.silent_for(id).unwrap_or(0) >= quiet_window_secs)
+        })
+        .collect::<Vec<_>>();
+    if ids.is_empty() {
+        return Vec::new();
+    }
+    let claimed = if manual {
+        state.store.loop_claim_manual_run(loop_id)
+    } else if idle {
+        state.store.loop_idle_fired(loop_id, quiet_window_secs)
+    } else {
+        state.store.loop_fired(loop_id)
+    };
+    if !claimed.unwrap_or(false) {
+        return Vec::new();
+    }
+    let bytes = format!("{instruction}\n");
+    let mut dispatched = Vec::new();
     for id in &ids {
-        gated_write(state, id, instruction.as_bytes());
-        gated_write(state, id, b"\n");
+        let baseline = state.agents.tail_text(id).unwrap_or_default();
+        if gated_write(state, id, bytes.as_bytes()) {
+            dispatched.push((id.clone(), baseline));
+        } else {
+            let _ = state.events.send(Event::Control(ServerMsg::Error {
+                agent_id: Some(id.clone()),
+                message: "loop prompt dispatch failed; the firing still consumed one attempt"
+                    .into(),
+            }));
+        }
     }
-    if !ids.is_empty() {
-        let _ = state.store.loop_fired(loop_id);
-    }
+    dispatched
 }
 
 /// Shared by the manual RunAutomation arm and the schedule ticker:
@@ -3567,6 +3921,12 @@ async fn main() -> Result<()> {
     {
         let tdir = repo_root.join(".canvas").join("transcripts");
         for (edge_id, to_node) in store.unresolved_delegations().unwrap_or_default() {
+            let files = store
+                .agent_worktree_abs(&to_node, &repo_root)
+                .ok()
+                .flatten()
+                .map(|worktree| dirty_file_count(&worktree))
+                .unwrap_or(0);
             let path = tdir.join(format!("{to_node}.bin"));
             let summary = std::fs::read(&path)
                 .ok()
@@ -3577,7 +3937,13 @@ async fn main() -> Result<()> {
                 .and_then(|t| canvas_result_line(&t))
                 .map(|s| s.trim().to_string());
             if let Some(summary) = summary {
-                let _ = store.delegation_resolved(&edge_id, &summary, 0);
+                let _ = store.delegation_resolved(&edge_id, &summary, files);
+            } else {
+                // The daemon has marked every prior process exited above. If
+                // its transcript has no completion marker, close the edge as
+                // failed instead of restoring a delegation that can never
+                // return after this restart.
+                let _ = store.delegation_failed(&edge_id, files);
             }
         }
     }
@@ -3748,6 +4114,10 @@ async fn main() -> Result<()> {
             // Edge detection for 'match' loops lives in AppState so a
             // respawned agent's stale `seen` flags can be cleared — the
             // revived PTY must be able to re-fire its own triggers.
+            // Do not repeat an idle prompt merely because no PTY output
+            // arrived; reset this latch only after the agent works again.
+            let mut idle_loop_fired: std::collections::HashMap<String, (String, String, String)> =
+                std::collections::HashMap::new();
             let mut last_line: std::collections::HashMap<String, String> =
                 std::collections::HashMap::new();
             let mut last_diff: std::collections::HashMap<String, (Vec<String>, String)> =
@@ -3864,7 +4234,7 @@ async fn main() -> Result<()> {
                     match store.loops_interval_due() {
                         Ok(rows) => {
                             for row in &rows {
-                                fire_loop(&sched_state, row);
+                                fire_loop(&sched_state, row, false);
                             }
                         }
                         Err(e) => warn!(error = %e, "loop schedule check failed"),
@@ -3888,7 +4258,7 @@ async fn main() -> Result<()> {
                                             .unwrap_or(false);
                                         let mut seen = sched_state.match_seen.lock().unwrap();
                                         if hit && !seen.get(&key).copied().unwrap_or(false) {
-                                            fire_loop(&sched_state, row);
+                                            fire_loop(&sched_state, row, false);
                                         }
                                         seen.insert(key, hit);
                                     }
@@ -3918,15 +4288,20 @@ async fn main() -> Result<()> {
                                     {
                                         continue;
                                     }
-                                    fire_loop(&sched_state, row);
+                                    fire_loop(&sched_state, row, false);
                                 }
                             }
                         }
-                        let _ = store.agent_status(&id, status);
+                        // A suspended process is only paused for this daemon
+                        // lifetime. If the app exits, the process cannot be
+                        // restored, so persist an ordinary idle status.
+                        let persisted_status = if status == "paused" { "idle" } else { status };
+                        let _ = store.agent_status(&id, persisted_status);
                         let s = match status {
                             "working" => AgentStatus::Working,
                             "waiting" => AgentStatus::Waiting,
                             "blocked" => AgentStatus::Blocked,
+                            "paused" => AgentStatus::Paused,
                             "done" => AgentStatus::Done,
                             "exited" => AgentStatus::Exited,
                             _ => AgentStatus::Idle,
@@ -3934,7 +4309,53 @@ async fn main() -> Result<()> {
                         let _ = ev.send(Event::Control(ServerMsg::Status {
                             agent_id: id,
                             status: s,
+                            source: canvasd::protocol::StatusSource::for_status(status),
                         }));
+                    }
+                }
+                // Recheck idle loops each tick: the status flips to `idle`
+                // after two seconds, while dispatch itself requires the full
+                // persisted quiet window (30 seconds by default).
+                if let Ok(rows) = store.loops_enabled() {
+                    let rearmed = idle_loop_fired
+                        .iter()
+                        .filter_map(|(key, (agent_id, baseline, prompt))| {
+                            let current = agents.tail_text(agent_id)?;
+                            canvasd::agent::has_output_after_prompt_echo(baseline, &current, prompt)
+                                .then(|| key.clone())
+                        })
+                        .collect::<Vec<_>>();
+                    for key in rearmed {
+                        idle_loop_fired.remove(&key);
+                    }
+                    let idle_agents = agents
+                        .statuses()
+                        .into_iter()
+                        .filter(|(_, status)| *status == "idle")
+                        .map(|(id, _)| id)
+                        .collect::<Vec<_>>();
+                    for id in idle_agents {
+                        for row in rows
+                            .iter()
+                            .filter(|r| r.4 == "idle" && (r.2 == id || r.2 == "*"))
+                        {
+                            let key = format!("{}:{id}", row.0);
+                            if idle_loop_fired.contains_key(&key) {
+                                continue;
+                            }
+                            if row.2 == "*"
+                                && !loop_targets(&sched_state, &row.1, "*").contains(&id)
+                            {
+                                continue;
+                            }
+                            let dispatched = fire_loop(&sched_state, row, false);
+                            for (target_id, baseline) in dispatched {
+                                idle_loop_fired.insert(
+                                    format!("{}:{target_id}", row.0),
+                                    (target_id, baseline, row.3.clone()),
+                                );
+                            }
+                        }
                     }
                 }
             }

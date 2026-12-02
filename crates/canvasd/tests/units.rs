@@ -113,9 +113,7 @@ fn agent_lifecycle_roundtrip() {
     let dir = temp_repo("agents");
     let store = Store::open(&dir).unwrap();
     store
-        .agent_spawned(
-            "a1", "worker", "bash", "/tmp/wt", None, "auto", None, None, ".",
-        )
+        .agent_spawned("a1", "worker", "bash", "/tmp/wt", None, "auto", None, None)
         .unwrap();
     let rows = store.agents_snapshot().unwrap();
     assert_eq!(rows.len(), 1);
@@ -139,7 +137,6 @@ fn restarting_agent_preserves_identity_command_and_worktree() {
             "auto",
             None,
             None,
-            ".",
         )
         .unwrap();
     store.agent_status("resume-id", "exited").unwrap();
@@ -175,17 +172,7 @@ fn boards_rename_delete_rules() {
 
     // an occupied board refuses deletion
     store
-        .agent_spawned(
-            "a1",
-            "w",
-            "bash",
-            "/tmp/wt",
-            None,
-            "auto",
-            Some("b1"),
-            None,
-            ".",
-        )
+        .agent_spawned("a1", "w", "bash", "/tmp/wt", None, "auto", Some("b1"), None)
         .unwrap();
     assert!(!store.board_deleted("b1").unwrap());
 
@@ -202,9 +189,7 @@ fn node_rename_hits_agents_and_workspaces() {
     let dir = temp_repo("rename");
     let store = Store::open(&dir).unwrap();
     store
-        .agent_spawned(
-            "a1", "old", "bash", "/tmp/wt", None, "auto", None, None, ".",
-        )
+        .agent_spawned("a1", "old", "bash", "/tmp/wt", None, "auto", None, None)
         .unwrap();
     store
         .workspace_created("w1", "ws-old", "/tmp/repo", None)
@@ -220,14 +205,10 @@ fn sqlite_store_keeps_sql_shaped_user_text_as_data() {
     let dir = temp_repo("sql-data");
     let store = Store::open(&dir).unwrap();
     store
-        .agent_spawned(
-            "a1", "first", "bash", "/tmp/wt1", None, "auto", None, None, ".",
-        )
+        .agent_spawned("a1", "first", "bash", "/tmp/wt1", None, "auto", None, None)
         .unwrap();
     store
-        .agent_spawned(
-            "a2", "second", "bash", "/tmp/wt2", None, "auto", None, None, ".",
-        )
+        .agent_spawned("a2", "second", "bash", "/tmp/wt2", None, "auto", None, None)
         .unwrap();
 
     let payload = "renamed' OR 1=1 --";

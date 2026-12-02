@@ -9,7 +9,7 @@ const WD = ["m", "t", "w", "t", "f", "s", "s"];
 export function CalendarPanel() {
   const vaultEntries = useBoard((s) => s.vaultEntries);
   const vaultDir = useBoard((s) => s.vaultDir);
-  const vaultOpen = useBoard((s) => s.vaultOpen);
+  const vaultOpen = useBoard((s) => s.vaultOpenNote);
   const notes = useBoard((s) => s.notes);
   const [ym, setYm] = useState(() => {
     const d = new Date();

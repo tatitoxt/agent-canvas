@@ -4,7 +4,7 @@ import { usePanelActions } from "./panelCtx";
 import { PANEL_META, type PanelMeta } from "./panelMeta";
 
 export interface PanelDef extends PanelMeta {
-  render: () => React.ReactNode;
+  render: (panelId?: string) => React.ReactNode;
 }
 
 /** Every registry panel ships in its own chunk: together they are a third of
@@ -93,7 +93,7 @@ export const PANEL_DEFS: Record<string, PanelDef> = {
   actions: { ...PANEL_META.actions, render: () => <GitHubPanel kind="actions" /> },
   notes: { ...PANEL_META.notes, render: () => <NotesPanel /> },
   artifacts: { ...PANEL_META.artifacts, render: () => <ArtifactsPanel /> },
-  vault: { ...PANEL_META.vault, render: () => <VaultPanel /> },
+  vault: { ...PANEL_META.vault, render: (panelId) => <VaultPanel panelId={panelId} /> },
   settings: { ...PANEL_META.settings, render: () => <SettingsPanel /> },
   skills: { ...PANEL_META.skills, render: () => <SkillsPanel /> },
   history: { ...PANEL_META.history, render: () => <HistoryNode /> },

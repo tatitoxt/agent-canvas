@@ -117,7 +117,7 @@ export const PanelNode = memo(function PanelNode({ id, selected }: NodeProps) {
       </div>
       {!n.collapsed && (
         <div className="nodrag nowheel" style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
-          {def.render()}
+          {def.render(id)}
         </div>
       )}
     </div>

@@ -3,7 +3,7 @@ import { memo, useEffect, useRef, useState } from "react";
 import { LazyTermHost as TermHost } from "./LazyTermHost";
 import { TerminalError } from "./TerminalError";
 import { markPtyResizeIntent } from "./ptyResize";
-import { useBoard } from "../store/board";
+import { orderedAgents, useBoard } from "../store/board";
 import { canContinueProviderConversation, canStartFreshProviderConversation } from "../cliSession";
 import { CliMark } from "./CliMark";
 import { announcedModel, STATUS_COLOR, STATUS_LABEL, StatusBars, cliMeta } from "../board/nodes";
@@ -35,6 +35,9 @@ export const TerminalPanel = memo(function TerminalPanel({ agentId, name, index 
   const [confirmingKill, setConfirmingKill] = useState(false);
   const kill = useBoard((s) => s.kill);
   const resumeAgent = useBoard((s) => s.resumeAgent);
+  const pauseAgent = useBoard((s) => s.pauseAgent);
+  const continueAgent = useBoard((s) => s.continueAgent);
+  const processSuspendSupported = useBoard((s) => s.processSuspendSupported);
   const freshAgentSession = useBoard((s) => s.freshAgentSession);
   const [pos, setPos] = useState(DEFAULT_POS);
   const dragRef = useRef<{ dx: number; dy: number; cleanup?: () => void } | null>(null);
@@ -98,11 +101,11 @@ export const TerminalPanel = memo(function TerminalPanel({ agentId, name, index 
     splitAgent && agentsMap[splitAgent] && (agentsMap[splitAgent].board_id ?? "main") === activeBoard
       ? splitAgent
       : null;
-  const termNo = Object.keys(agentsMap)
-    .filter((id) => (agentsMap[id].board_id ?? "main") === activeBoard)
-    .indexOf(agentId) + 1;
+  const termNo = orderedAgents(
+    Object.values(agentsMap).filter((a) => (a.board_id ?? "main") === activeBoard),
+  ).findIndex((a) => a.id === agentId) + 1;
   const title = terminalTitle(name, termNo);
-  const status = (agent?.status === "exited" ? "done" : agent?.status ?? "idle") as AgentStatus;
+  const status = (agent?.status === "exited" ? "done" : agent?.paused ? "paused" : agent?.status ?? "idle") as AgentStatus;
   const cli = (agent?.command ?? "bash").split(/\s+/)[0].toLowerCase();
   const meta = cliMeta(cli);
   const statusColor = STATUS_COLOR[status];
@@ -257,9 +260,23 @@ export const TerminalPanel = memo(function TerminalPanel({ agentId, name, index 
       window.removeEventListener("pointerup", up);
       try { localStorage.setItem(TERMINAL_SPLIT_KEY, String(splitRatioRef.current)); } catch { /* noop */ }
     };
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key !== "Escape") return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      up();
+    };
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
+    window.addEventListener("blur", up);
+    window.addEventListener("keydown", onKeyDown, true);
   };
+
+  useEffect(() => () => {
+    dragRef.current?.cleanup?.();
+    resizeRef.current?.cleanup?.();
+  }, []);
 
   return (
     <div
@@ -539,6 +556,17 @@ export const TerminalPanel = memo(function TerminalPanel({ agentId, name, index 
                 onClick={() => resumeAgent(agentId)}
               >
                 continue
+              </button>
+            )
+          )}
+          {confirmingKill ? null : (
+            agent && agent.status !== "exited" && processSuspendSupported && (
+              <button
+                className="text-[10px] text-[var(--cv-ink-dim)] hover:text-[var(--cv-ink)]"
+                title={agent.paused ? "Resume this agent" : "Pause this agent"}
+                onClick={() => agent.paused ? continueAgent(agentId) : pauseAgent(agentId)}
+              >
+                {agent.paused ? "resume" : "pause"}
               </button>
             )
           )}
