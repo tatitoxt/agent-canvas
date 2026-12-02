@@ -951,7 +951,6 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
     }
     setRenaming(false);
   };
-
   const shown = vaultEntries.filter((e) =>
     e.toLowerCase().includes(filter.toLowerCase()),
   );

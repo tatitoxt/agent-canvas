@@ -407,8 +407,14 @@ export class TauriCanvasClient {
     void invoke("git_push", { agentId }).catch(console.error);
   }
 
-  artifactCreate(boardId: string | undefined, kind: string, title: string, path?: string, text?: string) {
-    void invoke("artifact_create", { boardId, kind, title, path, text }).catch(console.error);
+  async artifactCreate(boardId: string | undefined, kind: string, title: string, path?: string, text?: string): Promise<boolean> {
+    try {
+      await invoke("artifact_create", { boardId, kind, title, path, text });
+      return true;
+    } catch (error) {
+      this.handlers.onError?.(`artifact create failed: ${String(error)}`);
+      return false;
+    }
   }
 
   artifactDelete(artifactId: string) {

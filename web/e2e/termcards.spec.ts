@@ -731,6 +731,36 @@ test("terminal card reflects live running/waiting state and the model announced 
   await expect(card).toContainText("GPT-6.2-e2e", { timeout: 8_000 });
 });
 
+test("Tools Pause all suspends PTY commands until Resume all", async ({ page }) => {
+  await boot(page);
+  await spawnTerm(page);
+  const card = page.locator(".agent-card").first();
+  await card.locator("[data-testid='agent-card-header']").click();
+  await card.locator("[title='Open terminal']").click();
+  const terminal = page.locator(".terminal-drawer .xterm").first();
+  await expect(terminal).toBeVisible({ timeout: 5_000 });
+  await terminal.click();
+
+  await page.keyboard.type("printf '\\x70\\x72\\x65\\x2d\\x70\\x61\\x75\\x73\\x65\\n'");
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".terminal-drawer .xterm-rows")).toContainText("pre-pause", { timeout: 8_000 });
+
+  await page.locator("button[title^='Tools —']").click();
+  const tools = page.getByRole("dialog", { name: "Tools panel" });
+  await tools.getByRole("button", { name: "Pause all", exact: true }).click();
+  await expect(tools).toBeVisible();
+  await tools.getByRole("button", { name: "Close Tools panel" }).click();
+
+  await terminal.click();
+  await page.keyboard.type("printf '\\x72\\x65\\x73\\x75\\x6d\\x65\\x2d\\x6d\\x61\\x72\\x6b\\n'");
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".terminal-drawer .xterm-rows")).not.toContainText("resume-mark", { timeout: 700 });
+
+  await page.locator("button[title^='Tools —']").click();
+  await page.getByRole("dialog", { name: "Tools panel" }).getByRole("button", { name: "Resume all", exact: true }).click();
+  await expect(page.locator(".terminal-drawer .xterm-rows")).toContainText("resume-mark", { timeout: 8_000 });
+});
+
 test("terminal search shortcut finds scrollback and Escape returns focus to the TUI", async ({ page }) => {
   await boot(page);
   await spawnTerm(page);
@@ -1242,6 +1272,100 @@ test("Escape cancels drawer resize even while xterm keeps focus", async ({ page 
   await page.mouse.up();
   await expect.poll(async () => (await panel.boundingBox())?.width ?? 0).toBeCloseTo(cancelled!.width, 0);
   await expect.poll(async () => (await panel.boundingBox())?.height ?? 0).toBeCloseTo(cancelled!.height, 0);
+});
+
+
+test("reconnect replays the latest PTY size when a resize happens before the snapshot", async ({ page }) => {
+  await page.addInitScript(() => {
+    const NativeWebSocket = window.WebSocket;
+    const sockets: WebSocket[] = [];
+    const resizeFrames: { cols: number; rows: number }[] = [];
+    Object.defineProperties(window, {
+      __canvasSockets: { value: sockets },
+      __ptyResizeFrames: { value: resizeFrames },
+      __holdReconnectSnapshot: { value: false, writable: true },
+    });
+    window.WebSocket = new Proxy(NativeWebSocket, {
+      construct(target, args) {
+        const socket = Reflect.construct(target, args) as WebSocket;
+        sockets.push(socket);
+        const send = socket.send.bind(socket);
+        socket.send = (data) => {
+          if (typeof data === "string") {
+            const message = JSON.parse(data);
+            if (message.cmd === "pty_resize") resizeFrames.push({ cols: message.cols, rows: message.rows });
+          }
+          send(data);
+        };
+        let onmessage: ((event: MessageEvent) => void) | null = null;
+        Object.defineProperty(socket, "onmessage", {
+          configurable: true,
+          get: () => onmessage,
+          set: (handler: ((event: MessageEvent) => void) | null) => {
+            onmessage = handler;
+            if (!handler) return;
+            socket.addEventListener("message", (event) => {
+              const message = typeof event.data === "string" ? JSON.parse(event.data) : null;
+              if (sockets.length === 2 && (window as any).__holdReconnectSnapshot && message?.type === "snapshot") {
+                (window as any).__snapshotHeld = true;
+                (window as any).__releaseReconnectSnapshot = () => {
+                  handler(event);
+                  (window as any).__snapshotReleased = true;
+                };
+                return;
+              }
+              handler(event);
+            });
+          },
+        });
+        return socket;
+      },
+    });
+  });
+  await boot(page);
+  await spawnTerm(page);
+  await openDrawer(page);
+  const handle = page.getByTestId("terminal-resize-handle");
+  const panel = handle.locator("xpath=..");
+  const resize = async (dx: number, dy: number) => {
+    const box = await panel.boundingBox();
+    const grip = await handle.boundingBox();
+    expect(box).not.toBeNull();
+    expect(grip).not.toBeNull();
+    await page.mouse.move(grip!.x + grip!.width / 2, grip!.y + grip!.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(grip!.x + grip!.width / 2 + dx, grip!.y + grip!.height / 2 + dy, { steps: 8 });
+    await page.mouse.up();
+    await expect.poll(async () => (await panel.boundingBox())?.width ?? 0).toBeGreaterThan(box!.width + dx * 0.5);
+  };
+
+  await page.evaluate(() => (window as any).__canvasSockets[0].close());
+  await page.waitForFunction(() => (window as any).__canvasSockets[0].readyState === WebSocket.CLOSED);
+  await page.evaluate(() => { (window as any).__holdReconnectSnapshot = true; });
+  await resize(100, 65);
+  await page.waitForFunction(() => (window as any).__canvasSockets.length >= 2, { timeout: 12_000 });
+  await page.waitForFunction(() => (window as any).__snapshotHeld === true, { timeout: 12_000 });
+
+  // This real drawer resize is sent over the newly open socket while the
+  // reconnect snapshot is held. Snapshot replay must not roll it back.
+  await resize(120, 75);
+  await page.waitForTimeout(250);
+  await page.evaluate(() => (window as any).__releaseReconnectSnapshot());
+  await page.waitForFunction(() => (window as any).__snapshotReleased === true);
+
+  const expected = await page.evaluate(() => (window as any).__ptyResizeFrames.at(-1));
+  expect(expected).toBeTruthy();
+  const terminal = page.locator(".terminal-drawer .xterm").first();
+  await terminal.click();
+  await page.keyboard.type("stty size; printf 'reconnect-latest-size-end\\n'");
+  await page.keyboard.press("Enter");
+  const rows = page.locator(".terminal-drawer .xterm-rows");
+  await expect(rows).toContainText("reconnect-latest-size-end", { timeout: 8_000 });
+  const output = await rows.textContent() ?? "";
+  const markerIndex = output.lastIndexOf("reconnect-latest-size-end");
+  const actual = output.slice(0, markerIndex).match(/(\d+)\s+(\d+)(?!.*\d+\s+\d+)/s);
+  expect(actual, "the PTY reports the final size sent through the UI").not.toBeNull();
+  expect({ rows: Number(actual![1]), cols: Number(actual![2]) }).toEqual({ rows: expected.rows, cols: expected.cols });
 });
 
 test("reconnecting rebuilds a live terminal from scrollback without duplicate history", async ({ page }) => {
