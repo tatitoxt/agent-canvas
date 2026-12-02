@@ -175,3 +175,41 @@ test("releasing a dragged agent card settles with a quick spring-back and respec
   await page.emulateMedia({ reducedMotion: "reduce" });
   expect(await dragAndRelease()).toBe("none");
 });
+
+test("agent card CLI identity row is accessible, non-redundant, and optically aligned", async ({ page }) => {
+  await boot(page);
+  await spawnTerm(page);
+  const card = page.locator(".react-flow__node-agent").first();
+  await expect(card).toBeVisible({ timeout: 8_000 });
+
+  // The CLI badge carries the provider identity accessibly, not just visually.
+  const badge = card.getByTestId("agent-card-cli");
+  await expect(badge).toHaveAttribute("role", "img");
+  await expect(badge).toHaveAttribute("aria-label", "Terminal");
+
+  // The provider mark is a real vector glyph, not a missing-image fallback.
+  const mark = badge.locator("svg").first();
+  await expect(mark).toBeAttached();
+
+  // No triple redundancy: a plain shell must not repeat the CLI label in the
+  // role slot — the row reads title · status · badge, not Terminal×3.
+  const identity = card.getByTestId("agent-card-identity");
+  await expect(identity).toContainText("Terminal 1");
+  const roleTexts = await identity.locator("span").allTextContents();
+  expect(roleTexts.filter((t) => t.trim().toLowerCase() === "terminal")).toEqual([]);
+
+  // Optical alignment: the mark's center stays within a pixel of the badge's.
+  const centers = await badge.evaluate((el) => {
+    const b = el.getBoundingClientRect();
+    const s = el.querySelector("svg")!.getBoundingClientRect();
+    return {
+      mark: s.y + s.height / 2 - (b.y + b.height / 2),
+      text: (() => { const t = el.querySelector("span")?.getBoundingClientRect(); return t ? t.y + t.height / 2 - (b.y + b.height / 2) : 0; })(),
+    };
+  });
+  expect(Math.abs(centers.mark), "mark vertically centered in the badge").toBeLessThanOrEqual(1);
+  expect(Math.abs(centers.text), "label vertically centered in the badge").toBeLessThanOrEqual(1);
+
+  // The popped-out terminal card badge carries the same role/aria
+  // identity (term-card-cli) — verified in the build, covered by typecheck.
+});

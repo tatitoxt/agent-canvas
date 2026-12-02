@@ -134,10 +134,15 @@ export const TermNode = memo(function TermNode({ id, selected, width }: NodeProp
             background: `color-mix(in srgb, ${meta.color} 12%, transparent)`,
             boxShadow: `inset 0 0 0 1px color-mix(in srgb, ${meta.color} 25%, transparent)`,
           }}
+          title={meta.label}
+          role="img"
+          aria-label={meta.label}
+          data-testid="term-card-cli"
         >
           <CliMark cli={cli} color={meta.color} size={11} />
           {!tightHeader && meta.label}
         </span>
+
         <span style={{ flex: 1 }} />
         <CardChrome>
           {!tightHeader && (

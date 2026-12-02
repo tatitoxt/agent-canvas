@@ -112,8 +112,8 @@ export function CliMark({ cli, color, size = 12 }: { cli: string; color: string;
     case "aider":
       return (
         <svg viewBox="0 0 16 16" style={s}>
-          <rect x="1.8" y="2.5" width="12.4" height="11" rx="2" {...stroke} strokeWidth={1.3} />
-          <path d="M4.5 6.5 L7 8.5 L4.5 10.5 M8.5 10.8 H12" {...stroke} strokeWidth={1.3} />
+          <rect x="1.8" y="2.5" width="12.4" height="11" rx="2" {...stroke} />
+          <path d="M4.5 6.5 L7 8.5 L4.5 10.5 M8.5 10.8 H12" {...stroke} />
         </svg>
       );
     default:
