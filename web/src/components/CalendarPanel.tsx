@@ -9,7 +9,7 @@ const WD = ["m", "t", "w", "t", "f", "s", "s"];
 export function CalendarPanel() {
   const vaultEntries = useBoard((s) => s.vaultEntries);
   const vaultDir = useBoard((s) => s.vaultDir);
-  const vaultRead = useBoard((s) => s.vaultRead);
+  const vaultOpen = useBoard((s) => s.vaultOpen);
   const notes = useBoard((s) => s.notes);
   const [ym, setYm] = useState(() => {
     const d = new Date();
@@ -40,7 +40,7 @@ export function CalendarPanel() {
 
   const openDaily = (d: number) => {
     const date = `${ym}-${String(d).padStart(2, "0")}`;
-    vaultRead(`Daily/${date}.md`);
+    vaultOpen(`Daily/${date}.md`);
   };
 
   const cells: (number | null)[] = [

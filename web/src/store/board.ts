@@ -460,6 +460,8 @@ type BoardState = {
   repoEntriesByDir: Record<string, string[]>;
   repoFiles: Record<string, { dir: string; path: string; text: string }>;
   repoFileVersions: Record<string, number>;
+  /** Path the user explicitly opened; background reads only update mdContents. */
+  vaultFileTarget: string | null;
   vaultFile: { path: string; text: string } | null;
   /** Latest vault full-text search hits. */
   vaultHits: { path: string; line: number; text: string }[];
@@ -570,10 +572,11 @@ type BoardState = {
   vaultAsset: (path: string) => void;
   vaultSearch: (query: string) => void;
   vaultAppend: (path: string, text: string) => void;
-  vaultWrite: (path: string, text: string) => void;
+  vaultWrite: (path: string, text: string, baseText?: string) => Promise<boolean>;
+  vaultOpen: (path: string) => void;
   vaultWriteAsset: (path: string, data: string, dir?: string) => Promise<{ path: string; confirmed: boolean }>;
-  vaultDelete: (path: string) => void;
-  vaultRename: (path: string, newPath: string) => void;
+  vaultDelete: (path: string) => Promise<boolean>;
+  vaultRename: (path: string, newPath: string) => Promise<boolean>;
   vaultGraphReq: () => void;
   vaultGraph: { nodes: string[]; edges: [string, string][] } | null;
   vaultDiscover: () => void;
@@ -860,6 +863,7 @@ export const useBoard = create<BoardState>((set, get) => ({
   repoEntriesByDir: {},
   repoFiles: {},
   repoFileVersions: {},
+  vaultFileTarget: null,
   vaultFile: null,
   vaultHits: [],
   vaultKnown: [],
@@ -1470,12 +1474,15 @@ export const useBoard = create<BoardState>((set, get) => ({
           case "vault_discovered":
             set({ vaultKnown: msg.vaults });
             break;
-          case "vault_file":
-            set({
-              vaultFile: { path: msg.path, text: msg.text },
-              mdContents: { ...get().mdContents, [msg.path]: msg.text },
+          case "vault_file": {
+            set((current) => {
+              const mdContents = { ...current.mdContents, [msg.path]: msg.text };
+              return current.vaultFileTarget === msg.path
+                ? { vaultFile: { path: msg.path, text: msg.text }, mdContents }
+                : { mdContents };
             });
             break;
+          }
           case "vault_peeked":
             set({ mdContents: { ...get().mdContents, [msg.path]: msg.text } });
             break;
@@ -1738,7 +1745,7 @@ export const useBoard = create<BoardState>((set, get) => ({
     })),
   dismissNotice: (id) => set((s) => ({ notices: s.notices.filter((n) => n.id !== id) })),
   vaultList: (dir) => {
-    set({ vaultDir: dir });
+    set({ vaultDir: dir, vaultFileTarget: null, vaultFile: null });
     try { localStorage.setItem("cv-vault-dir", dir); } catch { /* noop */ }
     client?.vaultList(dir);
   },
@@ -1771,18 +1778,52 @@ export const useBoard = create<BoardState>((set, get) => ({
     client?.repoWrite(dir, path, text, baseText);
   },
   vaultRead: (path) => client?.vaultRead(get().vaultDir, path),
+  vaultOpen: (path) => {
+    const cached = get().mdContents[path];
+    set({ vaultFileTarget: path, vaultFile: cached === undefined ? null : { path, text: cached } });
+    client?.vaultRead(get().vaultDir, path);
+  },
   vaultPeek: (path) => client?.vaultPeek(get().vaultDir, path),
   vaultAsset: (path) => client?.vaultAsset(get().vaultDir, path),
   vaultAppend: (path, text) => client?.vaultAppend(get().vaultDir, path, text),
-  vaultWrite: (path, text) => client?.vaultWrite(get().vaultDir, path, text),
+  vaultWrite: async (path, text, baseText) => {
+    if (!client) {
+      get().notify("error — Canvas is offline; vault note was not saved.");
+      return false;
+    }
+    try {
+      await client.vaultWrite(get().vaultDir, path, text, baseText);
+      return true;
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      get().notify(`error — vault note was not saved: ${detail}`);
+      return false;
+    }
+  },
   vaultWriteAsset: async (path, data, dir) => {
     const d = dir ?? get().vaultDir;
     if (!d) throw new Error("Open a vault before adding attachments.");
     if (!client) throw new Error("Canvas daemon is not connected; attachment was not sent.");
     return client.vaultWriteAsset(d, path, data);
   },
-  vaultDelete: (path) => client?.vaultDelete(get().vaultDir, path),
-  vaultRename: (path, newPath) => client?.vaultRename(get().vaultDir, path, newPath),
+  vaultDelete: async (path) => {
+    if (!client) { get().notify("error — Canvas is offline; vault delete was not sent."); return false; }
+    try { await client.vaultDelete(get().vaultDir, path); return true; }
+    catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      get().notify(`error — vault delete was not confirmed: ${detail}`);
+      return false;
+    }
+  },
+  vaultRename: async (path, newPath) => {
+    if (!client) { get().notify("error — Canvas is offline; vault rename was not sent."); return false; }
+    try { await client.vaultRename(get().vaultDir, path, newPath); return true; }
+    catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      get().notify(`error — vault rename was not confirmed: ${detail}`);
+      return false;
+    }
+  },
   vaultGraphReq: () => client?.vaultGraph(get().vaultDir),
   vaultGraph: null,
   vaultSearch: (query) => client?.vaultSearch(get().vaultDir, query),
@@ -1801,7 +1842,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       get().notify(error instanceof Error ? error.message : String(error));
     }
   },
-  closeVaultFile: () => set({ vaultFile: null }),
+  closeVaultFile: () => set({ vaultFileTarget: null, vaultFile: null }),
   studioDocNow: () => client?.studioDoc(),
   closeStudioDoc: () => set({ studioDoc: null }),
   webNodeAdd: (url) => {

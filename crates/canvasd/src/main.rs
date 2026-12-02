@@ -503,6 +503,64 @@ fn vault_list_entries(root: &PathBuf) -> Vec<String> {
     entries
 }
 
+fn vault_delete_file(state: &AppState, dir: &str, path: &str) -> Result<Vec<String>, String> {
+    let file = vault_sandbox_resolve(state, dir, path)?;
+    let root = vault_sandbox_dir(state, dir)?;
+    if !path.ends_with(".md") || !file.is_file() {
+        return Err(format!("vault delete refused: {path}"));
+    }
+    let trash = root.join(".trash");
+    if std::fs::symlink_metadata(&trash)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+    {
+        return Err("vault delete refused: .trash is a symlink".into());
+    }
+    let base = file.file_name().ok_or("vault file has no name")?;
+    let mut dest = trash.join(base);
+    if dest.exists() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|e| e.to_string())?
+            .as_secs();
+        let stem = file.file_stem().unwrap_or_default().to_string_lossy();
+        dest = trash.join(format!("{stem}.{stamp}.md"));
+    }
+    std::fs::create_dir_all(&trash).map_err(|e| format!("vault delete failed: {e}"))?;
+    std::fs::rename(&file, &dest).map_err(|e| format!("vault delete failed: {e}"))?;
+    let mut entries = vault_list_entries(&root);
+    entries.truncate(2000);
+    Ok(entries)
+}
+
+fn vault_rename_file(
+    state: &AppState,
+    dir: &str,
+    path: &str,
+    new_path: &str,
+) -> Result<(Option<String>, Vec<String>), String> {
+    let from = vault_sandbox_resolve(state, dir, path)?;
+    let to = vault_sandbox_resolve(state, dir, new_path)?;
+    if !path.ends_with(".md") || !new_path.ends_with(".md") || !from.is_file() {
+        return Err(format!("vault rename refused: {path}"));
+    }
+    if to.exists() {
+        return Err(format!("vault rename refused: {new_path} already exists"));
+    }
+    let root = vault_sandbox_dir(state, dir)?;
+    if let Some(parent) = to.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("vault rename failed: {e}"))?;
+    }
+    std::fs::rename(&from, &to).map_err(|e| format!("vault rename failed: {e}"))?;
+    // A readback failure cannot turn a completed filesystem rename into a
+    // failed mutation. The client keeps its already-open text and updates
+    // only the path when the correlated success arrives.
+    let text = std::fs::read_to_string(&to).ok();
+    let mut entries = vault_list_entries(&root);
+    entries.truncate(2000);
+    Ok((text, entries))
+}
+
 /// Recursively list ALL files under a repo root for the explorer panel.
 /// Same discipline as the vault walker: no dotfiles, no heavy build
 /// dirs, never follow symlinks, capped.
@@ -2037,62 +2095,33 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                 }),
             }
         }
-        ClientMsg::VaultDelete { dir, path } => {
-            let file = vault_sandbox_resolve(state, &dir, &path);
-            let root = vault_sandbox_dir(state, &dir);
-            match (file, root) {
-                (Ok(file), Ok(root)) if path.ends_with(".md") && file.is_file() => {
-                    // Obsidian-style trash: move to <vault>/.trash/ instead of
-                    // unlinking, so a delete is always recoverable.
-                    let trash = root.join(".trash");
-                    // A `.trash` symlink would move notes outside the
-                    // vault — refuse the delete rather than follow it.
-                    if std::fs::symlink_metadata(&trash)
-                        .map(|m| m.file_type().is_symlink())
-                        .unwrap_or(false)
-                    {
-                        send_control(ServerMsg::Error {
-                            agent_id: None,
-                            message: "vault delete refused: .trash is a symlink".into(),
-                        });
-                        return;
-                    }
-                    let base = file.file_name().unwrap_or_default();
-                    let mut dest = trash.join(base);
-                    if dest.exists() {
-                        let stamp = std::time::SystemTime::now()
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .map(|d| d.as_secs())
-                            .unwrap_or(0);
-                        let stem = file.file_stem().unwrap_or_default().to_string_lossy();
-                        dest = trash.join(format!("{stem}.{stamp}.md"));
-                    }
-                    match std::fs::create_dir_all(&trash)
-                        .and_then(|_| std::fs::rename(&file, &dest))
-                    {
-                        Ok(()) => {
-                            let mut entries = vault_list_entries(&root);
-                            entries.truncate(2000);
-                            send_control(ServerMsg::VaultListing { dir, entries });
-                        }
-                        Err(e) => send_control(ServerMsg::Error {
-                            agent_id: None,
-                            message: format!("vault delete failed: {e}"),
-                        }),
-                    }
+        ClientMsg::VaultDelete {
+            dir,
+            path,
+            request_id,
+        } => {
+            let result = vault_delete_file(state, &dir, &path);
+            let (success, error) = match result {
+                Ok(entries) => {
+                    send_control(ServerMsg::VaultListing { dir, entries });
+                    (true, None)
                 }
-                (Err(e), _) => send_control(ServerMsg::Error {
+                Err(error) => (false, Some(error)),
+            };
+            if let Some(request_id) = request_id {
+                send_control(ServerMsg::VaultMutationResult {
+                    request_id,
+                    operation: "delete".into(),
+                    path,
+                    new_path: None,
+                    success,
+                    error: error.clone(),
+                });
+            } else if let Some(error) = error {
+                send_control(ServerMsg::Error {
                     agent_id: None,
-                    message: e,
-                }),
-                (Ok(_), Err(e)) => send_control(ServerMsg::Error {
-                    agent_id: None,
-                    message: e,
-                }),
-                _ => send_control(ServerMsg::Error {
-                    agent_id: None,
-                    message: format!("vault delete refused: {path}"),
-                }),
+                    message: error,
+                });
             }
         }
         ClientMsg::VaultGraph { dir } => {
@@ -2139,56 +2168,36 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
             dir,
             path,
             new_path,
+            request_id,
         } => {
-            let from = vault_sandbox_resolve(state, &dir, &path);
-            let to = vault_sandbox_resolve(state, &dir, &new_path);
-            match (from, to) {
-                (Ok(from), Ok(to))
-                    if path.ends_with(".md") && new_path.ends_with(".md") && from.is_file() =>
-                {
-                    // Never clobber: the resolved destination is canonical,
-                    // so renaming onto an in-vault symlink would overwrite
-                    // the LINKED file's contents, not the link.
-                    if to.exists() {
-                        send_control(ServerMsg::Error {
-                            agent_id: None,
-                            message: format!("vault rename refused: {new_path} already exists"),
+            let result = vault_rename_file(state, &dir, &path, &new_path);
+            let (success, error) = match result {
+                Ok((text, entries)) => {
+                    if let Some(text) = text {
+                        send_control(ServerMsg::VaultFile {
+                            path: new_path.clone(),
+                            text,
                         });
-                        return;
                     }
-                    let result = (|| {
-                        if let Some(parent) = to.parent() {
-                            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-                        }
-                        std::fs::rename(&from, &to).map_err(|e| e.to_string())?;
-                        std::fs::read_to_string(&to).map_err(|e| e.to_string())
-                    })();
-                    match result {
-                        Ok(text) => {
-                            send_control(ServerMsg::VaultFile {
-                                path: new_path,
-                                text,
-                            });
-                            if let Ok(root) = vault_sandbox_dir(state, &dir) {
-                                let mut entries = vault_list_entries(&root);
-                                entries.truncate(2000);
-                                send_control(ServerMsg::VaultListing { dir, entries });
-                            }
-                        }
-                        Err(e) => send_control(ServerMsg::Error {
-                            agent_id: None,
-                            message: format!("vault rename failed: {e}"),
-                        }),
-                    }
+                    send_control(ServerMsg::VaultListing { dir, entries });
+                    (true, None)
                 }
-                (Err(e), _) | (_, Err(e)) => send_control(ServerMsg::Error {
+                Err(error) => (false, Some(error)),
+            };
+            if let Some(request_id) = request_id {
+                send_control(ServerMsg::VaultMutationResult {
+                    request_id,
+                    operation: "rename".into(),
+                    path,
+                    new_path: Some(new_path),
+                    success,
+                    error: error.clone(),
+                });
+            } else if let Some(error) = error {
+                send_control(ServerMsg::Error {
                     agent_id: None,
-                    message: e,
-                }),
-                _ => send_control(ServerMsg::Error {
-                    agent_id: None,
-                    message: format!("vault rename refused: {path}"),
-                }),
+                    message: error,
+                });
             }
         }
         ClientMsg::RepoTree { dir } => match vault_sandbox_dir(state, &dir) {
@@ -2405,32 +2414,92 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                 }
             }
         }
-        ClientMsg::VaultWrite { dir, path, text } => {
+        ClientMsg::VaultWrite {
+            dir,
+            path,
+            text,
+            base_text,
+            request_id,
+        } => {
             let file = vault_sandbox_resolve(state, &dir, &path);
             if !path.ends_with(".md") {
-                send_control(ServerMsg::Error {
-                    agent_id: None,
-                    message: format!("vault write refused: {path}"),
-                });
+                let error = format!("vault write refused: {path}");
+                if let Some(request_id) = request_id {
+                    send_control(ServerMsg::VaultWriteResult {
+                        request_id,
+                        path,
+                        success: false,
+                        error: Some(error),
+                    });
+                } else {
+                    send_control(ServerMsg::Error {
+                        agent_id: None,
+                        message: error,
+                    });
+                }
             } else if let Err(e) = file {
-                send_control(ServerMsg::Error {
-                    agent_id: None,
-                    message: e,
-                });
+                if let Some(request_id) = request_id {
+                    send_control(ServerMsg::VaultWriteResult {
+                        request_id,
+                        path,
+                        success: false,
+                        error: Some(e),
+                    });
+                } else {
+                    send_control(ServerMsg::Error {
+                        agent_id: None,
+                        message: e,
+                    });
+                }
             } else {
                 let file = file.unwrap();
                 let result = (|| {
+                    if let Some(base_text) = base_text {
+                        let current = std::fs::read_to_string(&file)
+                            .map_err(|_| "vault note changed or was removed since it was loaded; reload before saving".to_string())?;
+                        if current != base_text {
+                            return Err(
+                                "vault note changed since it was loaded; reload before saving"
+                                    .to_string(),
+                            );
+                        }
+                    }
                     if let Some(parent) = file.parent() {
                         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
                     }
                     std::fs::write(&file, &text).map_err(|e| e.to_string())
                 })();
                 match result {
-                    Ok(()) => send_control(ServerMsg::VaultFile { path, text }),
-                    Err(e) => send_control(ServerMsg::Error {
-                        agent_id: None,
-                        message: format!("vault write failed: {e}"),
-                    }),
+                    Ok(()) => {
+                        send_control(ServerMsg::VaultFile {
+                            path: path.clone(),
+                            text,
+                        });
+                        if let Some(request_id) = request_id {
+                            send_control(ServerMsg::VaultWriteResult {
+                                request_id,
+                                path,
+                                success: true,
+                                error: None,
+                            });
+                        }
+                    }
+                    Err(e) => {
+                        let error = format!("vault write failed: {e}");
+                        if let Some(request_id) = request_id {
+                            send_control(ServerMsg::VaultWriteResult {
+                                request_id,
+                                path,
+                                success: false,
+                                error: Some(error),
+                            });
+                        } else {
+                            send_control(ServerMsg::Error {
+                                agent_id: None,
+                                message: error,
+                            });
+                        }
+                    }
                 }
             }
         }

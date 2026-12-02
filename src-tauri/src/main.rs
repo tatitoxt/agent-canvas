@@ -1579,11 +1579,21 @@ fn vault_write(
     dir: String,
     path: String,
     text: String,
+    base_text: Option<String>,
 ) -> Result<(), String> {
     if !path.ends_with(".md") {
         return Err("vault write refused".into());
     }
     let file = vault_sandbox_resolve(&state.allowed_roots, &dir, &path)?;
+    if let Some(base_text) = base_text {
+        let current = std::fs::read_to_string(&file).map_err(|_| {
+            "vault note changed or was removed since it was loaded; reload before saving"
+                .to_string()
+        })?;
+        if current != base_text {
+            return Err("vault note changed since it was loaded; reload before saving".into());
+        }
+    }
     if let Some(parent) = file.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }

@@ -150,14 +150,13 @@ export function CommandPalette({
       });
     }
     for (const entry of vaultEntries) {
-      const path = `${s.vaultDir ? `${s.vaultDir}/` : ""}${entry}`;
       list.push({
         id: `file-${entry}`,
         group: "files",
         label: `file — ${entry}`,
         hint: "vault",
         run: () => {
-          s.vaultRead(path);
+          s.vaultOpen(entry);
           onNav("vault");
         },
       });
