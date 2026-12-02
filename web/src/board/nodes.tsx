@@ -736,6 +736,7 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
             ⇄ handoff
           </button>
         )}
+        <RespawnButton agentId={data.id} />
         <span style={{ marginLeft: "auto", fontFamily: "var(--cv-font-mono)" }}>
           <FooterElapsed agentId={data.id} />
           <FooterSize agentId={data.id} />
@@ -748,6 +749,37 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
     </div>
   );
 });
+
+/** Durable sessions: a dead agent whose worktree + command survived a
+ * daemon/app restart gets a one-click resume — the daemon re-launches the
+ * same command in the same worktree under the same id, scrollback intact. */
+function RespawnButton({ agentId }: { agentId?: string }) {
+  const resumable = useBoard((s) => (agentId ? s.agents[agentId]?.resumable : false));
+  const exited = useBoard((s) => (agentId ? s.agents[agentId]?.status === "exited" : false));
+  if (!agentId || !resumable || !exited) return null;
+  return (
+    <button
+      title="Respawn — relaunch this agent in its worktree (same session, scrollback kept)"
+      onClick={(e) => {
+        e.stopPropagation();
+        useBoard.getState().respawn(agentId);
+      }}
+      style={{
+        marginLeft: 8,
+        border: "1px solid color-mix(in srgb, var(--cv-accent) 40%, transparent)",
+        borderRadius: 999,
+        background: "color-mix(in srgb, var(--cv-accent) 8%, transparent)",
+        color: "var(--cv-accent)",
+        fontSize: "var(--cv-text-xxs)",
+        fontWeight: 600,
+        padding: "1px 8px",
+        cursor: "pointer",
+      }}
+    >
+      ↻ respawn
+    </button>
+  );
+}
 
 /** Live uptime for agents spawned this session (restored ones show nothing —
  * their real start predates the window). Ticks once a minute. */

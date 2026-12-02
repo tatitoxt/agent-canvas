@@ -810,6 +810,39 @@ impl Store {
         Ok(())
     }
 
+    /// Everything a respawn needs: the persisted spawn parameters of one
+    /// agent row, live or dead. Tuple shape matches `agents_snapshot`.
+    pub fn agent_record(&self, id: &str) -> Result<Option<AgentRow>> {
+        let conn = self.conn.lock().unwrap();
+        let mut st = conn.prepare(
+            "SELECT id, name, command, worktree, status, workspace_id, permission, board_id, account_id FROM agents WHERE id = ?1",
+        )?;
+        let mut rows = st.query_map([id], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+                r.get(7)?,
+                r.get(8)?,
+            ))
+        })?;
+        Ok(rows.next().transpose()?)
+    }
+
+    /// A respawned agent is live again — clear its exit stamp so the row
+    /// reads like a fresh spawn until the status ticker re-derives it.
+    pub fn agent_revived(&self, id: &str) -> Result<()> {
+        self.conn.lock().unwrap().execute(
+            "UPDATE agents SET status = 'idle', exited_at = NULL WHERE id = ?1",
+            (id,),
+        )?;
+        Ok(())
+    }
+
     /// Agents seen by this board, newest last — replayed to new clients so
     /// the canvas shows pre-existing agents, not just ones spawned live.
     /// Tuple: (id, name, command, worktree, status, workspace_id, permission).

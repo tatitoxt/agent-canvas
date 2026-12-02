@@ -358,6 +358,9 @@ export class TauriCanvasClient {
     invoke("diff_detail", { agentId }).catch(console.error);
   }
 
+  respawnAgent(agentId: string) {
+    void invoke("respawn_agent", { agentId }).catch(console.error);
+  }
   transcript(agentId: string) {
     void invoke("transcript", { agentId }).catch(console.error);
   }

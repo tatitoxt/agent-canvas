@@ -542,7 +542,94 @@ impl AgentManager {
         let id = uuid_like();
         let worktree = ensure_worktree(repo_root, &id, name)?;
         let spawn_dir = worktree.join(&rel);
+        self.launch(id, name, command, &spawn_dir, worktree, permission, out_tx, exit_tx, pty_env)
+    }
 
+    /// Re-launch an agent whose row survived a daemon restart: same id, same
+    /// worktree, same command — the durable part of a session. The worktree
+    /// is reused as-is (no `git worktree add`), so uncommitted work is still
+    /// there, and the rolling tail is seeded from the saved transcript so
+    /// the terminal's scrollback keeps its history across the respawn.
+    ///
+    /// True PTY reattach is impossible once the owning daemon died (the
+    /// master fd is gone); respawn is the honest version of "the session
+    /// came back": same node, same files, same transcript, fresh shell.
+    #[allow(clippy::too_many_arguments)]
+    pub fn respawn(
+        &self,
+        id: &str,
+        name: &str,
+        command: &str,
+        worktree: PathBuf,
+        permission: &str,
+        out_tx: mpsc::UnboundedSender<(AgentId, Vec<u8>)>,
+        exit_tx: mpsc::UnboundedSender<AgentId>,
+        pty_env: &[(String, String)],
+    ) -> Result<AgentId> {
+        if self.agents.lock().unwrap().contains_key(id) {
+            anyhow::bail!("agent is still running");
+        }
+        if !worktree.is_dir() {
+            anyhow::bail!("worktree is gone — spawn a new agent instead");
+        }
+        // Seed the rolling tail from the persisted transcript so
+        // scrollback()/reconnect replays the session's history rather than
+        // opening on an empty screen. Output keeps appending to the same
+        // transcript file, so the log reads as one continuous session.
+        let seed = std::fs::read(
+            self.transcript_dir
+                .lock()
+                .unwrap()
+                .join(format!("{id}.bin")),
+        )
+        .ok()
+        .map(|data| data[data.len().saturating_sub(65_536)..].to_vec());
+        self.launch_seeded(
+            id.to_string(),
+            name,
+            command,
+            &worktree.clone(),
+            worktree,
+            permission,
+            out_tx,
+            exit_tx,
+            pty_env,
+            seed,
+        )
+    }
+
+    /// Shared PTY launch: env-allowlisted shell command, dedicated
+    /// reader/writer threads, agent registered in the live map.
+    #[allow(clippy::too_many_arguments)]
+    fn launch(
+        &self,
+        id: String,
+        name: &str,
+        command: &str,
+        spawn_dir: &Path,
+        worktree: PathBuf,
+        permission: &str,
+        out_tx: mpsc::UnboundedSender<(AgentId, Vec<u8>)>,
+        exit_tx: mpsc::UnboundedSender<AgentId>,
+        pty_env: &[(String, String)],
+    ) -> Result<AgentId> {
+        self.launch_seeded(id, name, command, spawn_dir, worktree, permission, out_tx, exit_tx, pty_env, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn launch_seeded(
+        &self,
+        id: String,
+        name: &str,
+        command: &str,
+        spawn_dir: &Path,
+        worktree: PathBuf,
+        permission: &str,
+        out_tx: mpsc::UnboundedSender<(AgentId, Vec<u8>)>,
+        exit_tx: mpsc::UnboundedSender<AgentId>,
+        pty_env: &[(String, String)],
+        seed_tail: Option<Vec<u8>>,
+    ) -> Result<AgentId> {
         let pty_system = native_pty_system();
         let pair = pty_system.openpty(PtySize {
             rows: 24,
@@ -553,7 +640,7 @@ impl AgentManager {
 
         // Allowlisted env: the PTY does not inherit arbitrary session env.
         let mut cmd = shell_command(command);
-        cmd.cwd(&spawn_dir);
+        cmd.cwd(spawn_dir);
         cmd.env("TERM", "xterm-256color");
         cmd.env("CANVAS_AGENT_ID", &id);
         // The PTY's HOME comes from the portable resolver: $HOME verbatim
@@ -635,7 +722,7 @@ impl AgentManager {
 
         let agent_id = id.clone();
         let last_output_at = Arc::new(Mutex::new(std::time::Instant::now()));
-        let tail = Arc::new(Mutex::new(Vec::new()));
+        let tail = Arc::new(Mutex::new(seed_tail.unwrap_or_default()));
         let last_for_reader = last_output_at.clone();
         let tail_for_reader = tail.clone();
         let id_for_reader = id.clone();
@@ -1214,6 +1301,73 @@ mod tests {
         assert!(sanitize_relpath("/tmp").is_err());
         assert!(sanitize_relpath("a/../b").is_err());
         assert!(sanitize_relpath("src/lib").is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn respawn_reuses_id_and_seeds_scrollback_from_transcript() {
+        let dir = git_temp_root();
+        let transcripts = dir.join("transcripts");
+        std::fs::create_dir_all(&transcripts).unwrap();
+        let worktree = dir.join("wt");
+        std::fs::create_dir_all(&worktree).unwrap();
+        let id = "agent-respawn01";
+        std::fs::write(transcripts.join(format!("{id}.bin")), b"old session output\r\n").unwrap();
+
+        let manager = AgentManager::new();
+        manager.set_transcript_dir(transcripts.clone());
+        let (out_tx, _out_rx) = mpsc::unbounded_channel();
+        let (exit_tx, _exit_rx) = mpsc::unbounded_channel();
+        manager
+            .respawn(
+                id,
+                "respawned",
+                "echo still-alive",
+                worktree.clone(),
+                "supervised",
+                out_tx,
+                exit_tx,
+                &[],
+            )
+            .unwrap();
+        // Same id is live again, in the same worktree.
+        assert!(manager.statuses().iter().any(|(a, _)| a == id));
+        assert_eq!(manager.worktree(id).as_deref(), Some(worktree.as_path()));
+        // The new session's scrollback starts with the saved transcript.
+        assert!(manager
+            .scrollback(id)
+            .map(|b| b.starts_with(b"old session output"))
+            .unwrap_or(false));
+        // A live id cannot be respawned a second time.
+        let (out_tx, _out_rx) = mpsc::unbounded_channel();
+        let (exit_tx, _exit_rx) = mpsc::unbounded_channel();
+        assert!(manager
+            .respawn(
+                id,
+                "again",
+                "echo nope",
+                worktree.clone(),
+                "supervised",
+                out_tx,
+                exit_tx,
+                &[],
+            )
+            .is_err());
+        // A missing worktree is never respawnable.
+        let (out_tx, _out_rx) = mpsc::unbounded_channel();
+        let (exit_tx, _exit_rx) = mpsc::unbounded_channel();
+        assert!(manager
+            .respawn(
+                "agent-gone001",
+                "gone",
+                "echo nope",
+                dir.join("missing-wt"),
+                "supervised",
+                out_tx,
+                exit_tx,
+                &[],
+            )
+            .is_err());
     }
 
     fn git_temp_root() -> PathBuf {

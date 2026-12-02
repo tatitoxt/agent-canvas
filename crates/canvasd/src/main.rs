@@ -658,54 +658,14 @@ struct FallbackState {
 /// mark the agent exited at all.
 type RegistrationGate = tokio::sync::oneshot::Sender<()>;
 
-/// `spawn_agent` (standalone node) and `delegate` (edge-owned child).
-/// Memory file for a node: the board repo's `.canvas/memory.md`, or the
-/// workspace's repo memory when node_id is a workspace. Every agent
-/// spawned in that scope gets CANVAS_MEMORY pointing at it.
-fn memory_path(state: &Arc<AppState>, node_id: &str) -> PathBuf {
-    let repo = if node_id == "main" {
-        state.repo_root.clone()
-    } else {
-        state
-            .store
-            .workspace_repo(node_id)
-            .ok()
-            .flatten()
-            .map(PathBuf::from)
-            .unwrap_or_else(|| state.repo_root.clone())
-    };
-    repo.join(".canvas").join("memory.md")
-}
-
-/// A workspace-scoped agent runs inside that workspace's repo, not the
-/// daemon's default board repo.
-#[allow(clippy::too_many_arguments)]
-fn spawn_agent(
+/// Exit watcher for spawned (and respawned) agents: waits on the
+/// registration gate, then handles chain fallback, persisted status,
+/// held-input cleanup and delegation tickets for each exit.
+fn spawn_exit_watcher(
     state: &Arc<AppState>,
-    name: &str,
-    command: &str,
-    cwd: &str,
-    workspace_id: Option<&str>,
-    permission: &str,
-    board_id: Option<&str>,
-    account_id: Option<&str>,
-    initial_input: Option<&str>,
-    chain_override: Option<Vec<String>>,
-    automation: Option<(u64, bool)>,
-) -> Result<(String, Option<String>, RegistrationGate)> {
-    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<(String, Vec<u8>)>();
-    let (exit_tx, mut exit_rx) = mpsc::unbounded_channel::<String>();
-    // The exit watcher waits on this gate before processing any exit —
-    // the PTY reader can report a death before spawn even returns, and
-    // without the gate that exit would be handled with fallback state,
-    // automation metadata, or delegation tickets not yet registered.
-    let (ready_tx, ready_rx) = tokio::sync::oneshot::channel::<()>();
-    let ev = state.events.clone();
-    tokio::spawn(async move {
-        while let Some((id, bytes)) = out_rx.recv().await {
-            let _ = ev.send(Event::PtyOutput(id, bytes));
-        }
-    });
+    mut exit_rx: mpsc::UnboundedReceiver<String>,
+    ready_rx: tokio::sync::oneshot::Receiver<()>,
+) {
     let state_fb = state.clone();
     let ev2 = state.events.clone();
     let store2 = state.store.clone();
@@ -863,6 +823,57 @@ fn spawn_agent(
             }));
         }
     });
+}
+
+/// `spawn_agent` (standalone node) and `delegate` (edge-owned child).
+/// Memory file for a node: the board repo's `.canvas/memory.md`, or the
+/// workspace's repo memory when node_id is a workspace. Every agent
+/// spawned in that scope gets CANVAS_MEMORY pointing at it.
+fn memory_path(state: &Arc<AppState>, node_id: &str) -> PathBuf {
+    let repo = if node_id == "main" {
+        state.repo_root.clone()
+    } else {
+        state
+            .store
+            .workspace_repo(node_id)
+            .ok()
+            .flatten()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| state.repo_root.clone())
+    };
+    repo.join(".canvas").join("memory.md")
+}
+
+/// A workspace-scoped agent runs inside that workspace's repo, not the
+/// daemon's default board repo.
+#[allow(clippy::too_many_arguments)]
+fn spawn_agent(
+    state: &Arc<AppState>,
+    name: &str,
+    command: &str,
+    cwd: &str,
+    workspace_id: Option<&str>,
+    permission: &str,
+    board_id: Option<&str>,
+    account_id: Option<&str>,
+    initial_input: Option<&str>,
+    chain_override: Option<Vec<String>>,
+    automation: Option<(u64, bool)>,
+) -> Result<(String, Option<String>, RegistrationGate)> {
+    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<(String, Vec<u8>)>();
+    let (exit_tx, exit_rx) = mpsc::unbounded_channel::<String>();
+    // The exit watcher waits on this gate before processing any exit —
+    // the PTY reader can report a death before spawn even returns, and
+    // without the gate that exit would be handled with fallback state,
+    // automation metadata, or delegation tickets not yet registered.
+    let (ready_tx, ready_rx) = tokio::sync::oneshot::channel::<()>();
+    let ev = state.events.clone();
+    tokio::spawn(async move {
+        while let Some((id, bytes)) = out_rx.recv().await {
+            let _ = ev.send(Event::PtyOutput(id, bytes));
+        }
+    });
+    spawn_exit_watcher(state, exit_rx, ready_rx);
     let repo_root = match workspace_id.and_then(|w| state.store.workspace_repo(w).ok().flatten()) {
         Some(repo) => PathBuf::from(repo),
         None => state.repo_root.clone(),
@@ -966,6 +977,89 @@ fn spawn_agent(
         warn!(error = %e, "failed to persist agent");
     }
     Ok((id, board, ready_tx))
+}
+
+/// Re-launch an exited agent in place: same id, worktree, command and
+/// transcript — the durable-session answer to a daemon restart. True PTY
+/// reattach is impossible once the owning process died, so respawn is the
+/// honest equivalent: the node keeps its layout, edges, account and
+/// scrollback; only the shell process is new.
+fn respawn_agent(state: &Arc<AppState>, agent_id: &str) -> Result<()> {
+    let (id, name, command, _wt, status, workspace_id, permission, board_id, account_id) = state
+        .store
+        .agent_record(agent_id)?
+        .ok_or_else(|| anyhow::anyhow!("no such agent"))?;
+    if status != "exited" || state.agents.permission(&id).is_some() {
+        anyhow::bail!("agent is still running");
+    }
+    let worktree = state
+        .store
+        .agent_worktree_abs(&id, &state.repo_root)?
+        .ok_or_else(|| anyhow::anyhow!("agent has no recorded worktree"))?;
+
+    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<(String, Vec<u8>)>();
+    let (exit_tx, exit_rx) = mpsc::unbounded_channel::<String>();
+    let (ready_tx, ready_rx) = tokio::sync::oneshot::channel::<()>();
+    let ev = state.events.clone();
+    tokio::spawn(async move {
+        while let Some((id, bytes)) = out_rx.recv().await {
+            let _ = ev.send(Event::PtyOutput(id, bytes));
+        }
+    });
+    spawn_exit_watcher(state, exit_rx, ready_rx);
+
+    // Rebuild the spawn-time env exactly like a fresh spawn: named account
+    // config dir + workspace/board memory pointer.
+    let pty_env: Vec<(String, String)> = account_id
+        .as_deref()
+        .and_then(|a| state.store.account_record(a).ok().flatten())
+        .and_then(|(cli, _label, dir, env)| {
+            let abs = state.repo_root.join(&dir);
+            let _ = std::fs::create_dir_all(&abs);
+            let key = env.or_else(|| canvasd::agent::account_env_key(&cli).map(str::to_string));
+            key.map(|k| vec![(k, abs.to_string_lossy().to_string())])
+        })
+        .unwrap_or_default();
+    let mem_scope = workspace_id.as_deref().unwrap_or("main");
+    let mem_path = memory_path(state, mem_scope);
+    let _ = std::fs::create_dir_all(mem_path.parent().unwrap());
+    if !mem_path.exists() {
+        let _ = std::fs::write(&mem_path, "");
+    }
+    let mut pty_env = pty_env;
+    pty_env.push((
+        "CANVAS_MEMORY".to_string(),
+        mem_path.to_string_lossy().to_string(),
+    ));
+
+    state.agents.respawn(
+        &id,
+        &name,
+        &command,
+        worktree.clone(),
+        &permission,
+        out_tx,
+        exit_tx,
+        &pty_env,
+    )?;
+    let _ = state.store.agent_revived(&id);
+    // Registration is complete — release the exit watcher.
+    let _ = ready_tx.send(());
+    let _ = state.events.send(Event::Control(ServerMsg::Spawned {
+        agent_id: id.clone(),
+        name,
+        command,
+        permission,
+        workspace_id,
+        board_id,
+        fallback_from: None,
+        worktree: Some(worktree.to_string_lossy().to_string()),
+    }));
+    let _ = state.events.send(Event::Control(ServerMsg::Status {
+        agent_id: id,
+        status: AgentStatus::Idle,
+    }));
+    Ok(())
 }
 
 async fn ws_handler(
@@ -1691,6 +1785,15 @@ fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(S
                 }
                 Err(e) => send_control(ServerMsg::Error {
                     agent_id: None,
+                    message: e.to_string(),
+                }),
+            }
+        }
+        ClientMsg::RespawnAgent { agent_id } => {
+            match respawn_agent(state, &agent_id) {
+                Ok(()) => {}
+                Err(e) => send_control(ServerMsg::Error {
+                    agent_id: Some(agent_id),
                     message: e.to_string(),
                 }),
             }

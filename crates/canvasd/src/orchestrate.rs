@@ -281,7 +281,7 @@ impl Orchestrator {
         automation: Option<(u64, bool)>,
     ) -> Result<(String, Option<String>, RegistrationGate), String> {
         let (out_tx, mut out_rx) = mpsc::unbounded_channel::<(String, Vec<u8>)>();
-        let (exit_tx, mut exit_rx) = mpsc::unbounded_channel::<String>();
+        let (exit_tx, exit_rx) = mpsc::unbounded_channel::<String>();
         // The exit watcher waits on this gate before processing any exit —
         // the PTY reader can report a death before spawn even returns, and
         // without the gate that exit would be handled with fallback state,
@@ -295,8 +295,126 @@ impl Orchestrator {
             }
         }));
 
+        self.watch_exits(exit_rx, ready_rx, workspace_id.map(str::to_string));
+
+        let repo_root = match workspace_id.and_then(|w| self.store.workspace_repo(w).ok().flatten())
+        {
+            Some(repo) => PathBuf::from(repo),
+            None => self.repo_root.clone(),
+        };
+        // Named account: per-account config dir so several sign-ins of the
+        // same CLI coexist.
+        let pty_env: Vec<(String, String)> = account_id
+            .and_then(|a| self.store.account_record(a).ok().flatten())
+            .and_then(|(cli, _label, dir, env)| {
+                let abs = self.repo_root.join(&dir);
+                let _ = std::fs::create_dir_all(&abs);
+                // Account-level env override, else the CLI's known config-dir key.
+                let key = env.or_else(|| crate::agent::account_env_key(&cli).map(str::to_string));
+                key.map(|k| vec![(k, abs.to_string_lossy().to_string())])
+            })
+            .unwrap_or_default();
+        // Workspace (or board) memory — injected as CANVAS_MEMORY.
+        let mem_scope = workspace_id.unwrap_or("main");
+        let mem_path = self.memory_path(mem_scope);
+        if let Some(p) = mem_path.parent() {
+            let _ = std::fs::create_dir_all(p);
+        }
+        if !mem_path.exists() {
+            let _ = std::fs::write(&mem_path, "");
+        }
+        let mut pty_env = pty_env;
+        pty_env.push((
+            "CANVAS_MEMORY".to_string(),
+            mem_path.to_string_lossy().to_string(),
+        ));
+        // Fallback chain: sync spawn failures (missing binary, bad exec) retry
+        // with the next CLI; early PTY deaths retry from the exit watcher.
+        let configured = workspace_id.and_then(|w| self.store.workspace_chain(w).ok().flatten());
+        let chain =
+            chain_override.unwrap_or_else(|| chain_for_spawn(configured, command_cli(command)));
+        let mut remaining: Vec<String> = chain.iter().skip(1).cloned().collect();
+        let mut cmd_attempt = command.to_string();
+        let id = loop {
+            match self.agents.spawn(
+                name,
+                &cmd_attempt,
+                cwd,
+                &repo_root,
+                permission,
+                out_tx.clone(),
+                exit_tx.clone(),
+                &pty_env,
+            ) {
+                Ok(id) => break id,
+                Err(e) => {
+                    if let Some(next) = remaining.first().cloned() {
+                        tracing::warn!(error = %e, cli = %command_cli(&cmd_attempt), fallback = %next, "spawn failed — trying fallback CLI");
+                        cmd_attempt = substitute_cli(&cmd_attempt, &next);
+                        remaining.remove(0);
+                        continue;
+                    }
+                    return Err(e.to_string());
+                }
+            }
+        };
+        // Automation guardrails attach here — inside the spawn, before the
+        // registration gate fires — so even a PTY dying in the meantime is
+        // handled with the policy in place, and the fallback state carries it
+        // to any replacement.
+        if let Some((idle_secs, deny)) = automation {
+            self.agents.set_automation(&id, idle_secs, deny);
+        }
+        if !remaining.is_empty() {
+            self.pending_fallbacks.lock().unwrap().insert(
+                id.clone(),
+                FallbackState {
+                    spawned_at: std::time::Instant::now(),
+                    name: name.to_string(),
+                    command: cmd_attempt.clone(),
+                    cwd: cwd.to_string(),
+                    workspace_id: workspace_id.map(str::to_string),
+                    permission: permission.to_string(),
+                    board_id: board_id.map(str::to_string),
+                    account_id: account_id.map(str::to_string),
+                    automation,
+                    remaining,
+                    initial_input: initial_input.map(str::to_string),
+                },
+            );
+        }
+        // The persisted command is the one that actually launched, which may
+        // be a fallback substitute of the requested one.
+        let command = cmd_attempt.as_str();
+        // Board: explicit, else the workspace's board, else 'main'.
+        let board = board_id
+            .map(|b| b.to_string())
+            .or_else(|| workspace_id.and_then(|w| self.store.workspace_board(w).ok().flatten()));
+        if let Err(e) = self.store.agent_spawned(
+            &id,
+            name,
+            command,
+            &format!(".canvas-worktrees/{id}"),
+            workspace_id,
+            permission,
+            board.as_deref(),
+            account_id,
+        ) {
+            tracing::warn!(error = %e, "failed to persist agent");
+        }
+        Ok((id, board, ready_tx))
+    }
+
+    /// Exit watcher shared by `spawn` and `respawn`: holds processing until
+    /// the registration gate fires, then handles chain fallback, persisted
+    /// status, held-input cleanup and delegation tickets for each exit.
+    fn watch_exits(
+        &self,
+        mut exit_rx: mpsc::UnboundedReceiver<String>,
+        ready_rx: tokio::sync::oneshot::Receiver<()>,
+        original_workspace: Option<String>,
+    ) {
         let watcher = self.clone();
-        let original_workspace = workspace_id.map(str::to_string);
         (self.spawner)(Box::pin(async move {
             // Hold exit processing until the spawning call signals that all
             // registration for this agent is complete. Dropping the sender
@@ -470,26 +588,54 @@ impl Orchestrator {
                 });
             }
         }));
+    }
 
-        let repo_root = match workspace_id.and_then(|w| self.store.workspace_repo(w).ok().flatten())
-        {
-            Some(repo) => PathBuf::from(repo),
-            None => self.repo_root.clone(),
-        };
-        // Named account: per-account config dir so several sign-ins of the
-        // same CLI coexist.
+    /// Re-launch an exited agent in place: same id, same worktree, same
+    /// command — the durable-session answer to a daemon/app restart. True
+    /// PTY reattach is impossible once the owning process died, so this is
+    /// the honest equivalent: the node keeps its layout, edges, account and
+    /// transcript (the new PTY's scrollback is seeded from it), and its
+    /// uncommitted work is still sitting in the worktree.
+    pub fn respawn(&self, agent_id: &str) -> Result<(), String> {
+        let (id, name, command, _wt, status, workspace_id, permission, board_id, account_id) =
+            self.store
+                .agent_record(agent_id)
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| "no such agent".to_string())?;
+        if status != "exited" || self.agents.permission(&id).is_some() {
+            return Err("agent is still running".to_string());
+        }
+        let worktree = self
+            .store
+            .agent_worktree_abs(&id, &self.repo_root)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "agent has no recorded worktree".to_string())?;
+
+        let (out_tx, mut out_rx) = mpsc::unbounded_channel::<(String, Vec<u8>)>();
+        let (exit_tx, exit_rx) = mpsc::unbounded_channel::<String>();
+        let (ready_tx, ready_rx) = tokio::sync::oneshot::channel::<()>();
+
+        let output_core = self.clone();
+        (self.spawner)(Box::pin(async move {
+            while let Some((id, bytes)) = out_rx.recv().await {
+                output_core.emit_pty(&id, &bytes);
+            }
+        }));
+        self.watch_exits(exit_rx, ready_rx, workspace_id.clone());
+
+        // Rebuild the spawn-time env exactly like a fresh spawn: named
+        // account config dir + workspace/board memory pointer.
         let pty_env: Vec<(String, String)> = account_id
+            .as_deref()
             .and_then(|a| self.store.account_record(a).ok().flatten())
             .and_then(|(cli, _label, dir, env)| {
                 let abs = self.repo_root.join(&dir);
                 let _ = std::fs::create_dir_all(&abs);
-                // Account-level env override, else the CLI's known config-dir key.
                 let key = env.or_else(|| crate::agent::account_env_key(&cli).map(str::to_string));
                 key.map(|k| vec![(k, abs.to_string_lossy().to_string())])
             })
             .unwrap_or_default();
-        // Workspace (or board) memory — injected as CANVAS_MEMORY.
-        let mem_scope = workspace_id.unwrap_or("main");
+        let mem_scope = workspace_id.as_deref().unwrap_or("main");
         let mem_path = self.memory_path(mem_scope);
         if let Some(p) = mem_path.parent() {
             let _ = std::fs::create_dir_all(p);
@@ -502,81 +648,37 @@ impl Orchestrator {
             "CANVAS_MEMORY".to_string(),
             mem_path.to_string_lossy().to_string(),
         ));
-        // Fallback chain: sync spawn failures (missing binary, bad exec) retry
-        // with the next CLI; early PTY deaths retry from the exit watcher.
-        let configured = workspace_id.and_then(|w| self.store.workspace_chain(w).ok().flatten());
-        let chain =
-            chain_override.unwrap_or_else(|| chain_for_spawn(configured, command_cli(command)));
-        let mut remaining: Vec<String> = chain.iter().skip(1).cloned().collect();
-        let mut cmd_attempt = command.to_string();
-        let id = loop {
-            match self.agents.spawn(
-                name,
-                &cmd_attempt,
-                cwd,
-                &repo_root,
-                permission,
-                out_tx.clone(),
-                exit_tx.clone(),
+
+        self.agents
+            .respawn(
+                &id,
+                &name,
+                &command,
+                worktree.clone(),
+                &permission,
+                out_tx,
+                exit_tx,
                 &pty_env,
-            ) {
-                Ok(id) => break id,
-                Err(e) => {
-                    if let Some(next) = remaining.first().cloned() {
-                        tracing::warn!(error = %e, cli = %command_cli(&cmd_attempt), fallback = %next, "spawn failed — trying fallback CLI");
-                        cmd_attempt = substitute_cli(&cmd_attempt, &next);
-                        remaining.remove(0);
-                        continue;
-                    }
-                    return Err(e.to_string());
-                }
-            }
-        };
-        // Automation guardrails attach here — inside the spawn, before the
-        // registration gate fires — so even a PTY dying in the meantime is
-        // handled with the policy in place, and the fallback state carries it
-        // to any replacement.
-        if let Some((idle_secs, deny)) = automation {
-            self.agents.set_automation(&id, idle_secs, deny);
-        }
-        if !remaining.is_empty() {
-            self.pending_fallbacks.lock().unwrap().insert(
-                id.clone(),
-                FallbackState {
-                    spawned_at: std::time::Instant::now(),
-                    name: name.to_string(),
-                    command: cmd_attempt.clone(),
-                    cwd: cwd.to_string(),
-                    workspace_id: workspace_id.map(str::to_string),
-                    permission: permission.to_string(),
-                    board_id: board_id.map(str::to_string),
-                    account_id: account_id.map(str::to_string),
-                    automation,
-                    remaining,
-                    initial_input: initial_input.map(str::to_string),
-                },
-            );
-        }
-        // The persisted command is the one that actually launched, which may
-        // be a fallback substitute of the requested one.
-        let command = cmd_attempt.as_str();
-        // Board: explicit, else the workspace's board, else 'main'.
-        let board = board_id
-            .map(|b| b.to_string())
-            .or_else(|| workspace_id.and_then(|w| self.store.workspace_board(w).ok().flatten()));
-        if let Err(e) = self.store.agent_spawned(
-            &id,
+            )
+            .map_err(|e| e.to_string())?;
+        let _ = self.store.agent_revived(&id);
+        // Registration is complete — release the exit watcher.
+        let _ = ready_tx.send(());
+        self.emit_control(ServerMsg::Spawned {
+            agent_id: id.clone(),
             name,
             command,
-            &format!(".canvas-worktrees/{id}"),
-            workspace_id,
             permission,
-            board.as_deref(),
-            account_id,
-        ) {
-            tracing::warn!(error = %e, "failed to persist agent");
-        }
-        Ok((id, board, ready_tx))
+            workspace_id,
+            board_id,
+            fallback_from: None,
+            worktree: Some(worktree.to_string_lossy().to_string()),
+        });
+        self.emit_control(ServerMsg::Status {
+            agent_id: id,
+            status: AgentStatus::Idle,
+        });
+        Ok(())
     }
 
     /// Normal node spawn: low-level spawn + quick-request injection + Spawned event.

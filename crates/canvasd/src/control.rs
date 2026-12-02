@@ -257,6 +257,17 @@ pub fn snapshot_message(
                         (paths.len() as u32, paths, worktree_branch(&w))
                     })
                     .unwrap_or_default();
+                // A dead agent is resumable when everything its respawn
+                // needs survived: a recorded worktree that still exists on
+                // disk and the command it ran. Live agents need no resume.
+                let resumable = !live.contains_key(&id)
+                    && status == "exited"
+                    && store
+                        .agent_worktree_abs(&id, repo_root)
+                        .ok()
+                        .flatten()
+                        .map(|w| w.is_dir())
+                        .unwrap_or(false);
                 protocol::SnapshotAgent {
                     status: live
                         .get(&id)
@@ -275,6 +286,7 @@ pub fn snapshot_message(
                     files,
                     paths,
                     branch,
+                    resumable,
                 }
             },
         )
@@ -1033,6 +1045,10 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
             memory_write(orchestrator, node_id, text),
             None,
         ),
+        ClientMsg::RespawnAgent { agent_id } => {
+            let id = agent_id.clone();
+            report(orchestrator, orchestrator.respawn(&agent_id), Some(id))
+        }
         ClientMsg::Transcript { agent_id } => {
             let id = agent_id.clone();
             report(orchestrator, transcript(orchestrator, agent_id), Some(id))

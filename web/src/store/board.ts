@@ -30,6 +30,8 @@ export type LiveAgent = {
   account_label?: string | null;
   /** Present in the connect snapshot — a pre-existing (restored) session. */
   restored?: boolean;
+  /** Exited agent whose worktree+command survived — one-click respawn. */
+  resumable?: boolean;
   output_bytes?: number;
   /** Client-side first-seen time — drives the elapsed chip on live agents. */
   seenAt?: number;
@@ -630,6 +632,9 @@ type BoardState = {
   /** Hand off a finished agent's work: spawn a same-CLI successor whose first
    * input is a brief (who it replaces, branch/files it left, tail of output). */
   handoff: (agentId: string, cli?: string) => void;
+  /** Re-launch an exited agent in its saved worktree (same id, transcript
+   * and uncommitted work kept) — the durable-session resume path. */
+  respawn: (agentId: string) => void;
   approveInput: (agentId: string) => void;
   denyInput: (agentId: string) => void;
   /** Approve the held input AND lift the agent to "auto" so later
@@ -1301,6 +1306,7 @@ export const useBoard = create<BoardState>((set, get) => ({
                   worktree: a.worktree || undefined,
                   output_bytes: a.output_bytes,
                   restored: true,
+                  resumable: a.resumable ?? false,
                   files: a.files ?? 0,
                   paths: a.paths ?? [],
                   branch: a.branch ?? undefined,
@@ -2245,6 +2251,18 @@ export const useBoard = create<BoardState>((set, get) => ({
     // type the brief once the CLI boots.
     client?.delegate(agentId, name, cmd, `handoff from ${a.name}`, ".", a.workspace_id ?? undefined, a.permission, undefined, undefined, brief);
     get().notify(`handoff: ${a.name} → ${name}`);
+  },
+
+  respawn: (agentId) => {
+    const a = get().agents[agentId];
+    if (!a) return;
+    if (a.status !== "exited" || a.resumable === false) {
+      get().notify(`${a.name} is still running`);
+      return;
+    }
+    if (!client) { get().notify("daemon offline"); return; }
+    client.respawnAgent(agentId);
+    get().notify(`respawning ${a.name} in its worktree`);
   },
 
   approveInput: (agentId) => {

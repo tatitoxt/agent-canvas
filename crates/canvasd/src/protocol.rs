@@ -346,6 +346,12 @@ pub enum ClientMsg {
     ResumeAll {
         board_id: Option<String>,
     },
+    /// Re-launch an exited agent in its existing worktree with its saved
+    /// command — the durable-session path after a daemon/app restart. The
+    /// node keeps its id, layout, edges and transcript; only the PTY is new.
+    RespawnAgent {
+        agent_id: String,
+    },
     /// Stream an agent's saved transcript back as PtyOutput frames — for
     /// reading dead agents' terminals after they exited or after a
     /// daemon restart.
@@ -814,6 +820,10 @@ pub struct SnapshotAgent {
     pub files: u32,
     pub paths: Vec<String>,
     pub branch: String,
+    /// Exited agent whose worktree and command survived — it can be
+    /// relaunched in place via `respawn_agent`. The UI shows the
+    /// one-click resume affordance only when this is true.
+    pub resumable: bool,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

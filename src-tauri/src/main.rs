@@ -116,6 +116,13 @@ fn spawn_agent(
     })
 }
 
+/// Re-launch an exited agent in its saved worktree — the durable-session
+/// path after an app restart. Same id, transcript and uncommitted work.
+#[tauri::command]
+fn respawn_agent(state: State<'_, CanvasState>, agent_id: String) -> Result<(), String> {
+    state.orchestrator.respawn(&agent_id)
+}
+
 #[tauri::command]
 fn create_board(
     app: AppHandle,
@@ -3826,6 +3833,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             spawn_agent,
+            respawn_agent,
             create_board,
             create_account,
             delete_account,
