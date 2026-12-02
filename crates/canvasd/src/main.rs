@@ -4544,7 +4544,9 @@ async fn main() -> Result<()> {
                                         .scrollback(agent_id)
                                         .map(|b| String::from_utf8_lossy(&b).to_string())
                                 })
-                                .and_then(|t| canvas_result_line_for(agents.cli_kind(agent_id), &t));
+                                .and_then(|t| {
+                                    canvas_result_line_for(agents.cli_kind(agent_id), &t)
+                                });
                             if let Some(summary) = summary {
                                 resolved.push((
                                     agent_id.clone(),

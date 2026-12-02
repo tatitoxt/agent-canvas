@@ -184,7 +184,11 @@ impl CliKind {
 /// Binary name of a command token: basename, lowercase, without the
 /// Windows launcher extensions (`.exe`/`.cmd`/`.bat`).
 fn binary_basename(token: &str) -> String {
-    let base = token.rsplit(['/', '\\']).next().unwrap_or(token).to_lowercase();
+    let base = token
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(token)
+        .to_lowercase();
     for ext in [".exe", ".cmd", ".bat"] {
         if let Some(stripped) = base.strip_suffix(ext) {
             return stripped.to_string();
@@ -1230,17 +1234,34 @@ fn is_tui_noise(cli: CliKind, visible: &str) -> bool {
         return true;
     }
     // Chrome: nothing but box-drawing glyphs and whitespace.
-    if visible
-        .chars()
-        .all(|c| matches!(c, '╭' | '╮' | '╰' | '╯' | '│' | '─' | '┌' | '┐' | '└' | '┘' | '├' | '┤' | ' '))
-    {
+    if visible.chars().all(|c| {
+        matches!(
+            c,
+            '╭' | '╮'
+                | '╰'
+                | '╯'
+                | '│'
+                | '─'
+                | '┌'
+                | '┐'
+                | '└'
+                | '┘'
+                | '├'
+                | '┤'
+                | ' '
+        )
+    }) {
         return true;
     }
     if !cli.is_fullscreen_tui() {
         return false;
     }
     // A leading braille glyph is a spinner frame.
-    if visible.chars().next().is_some_and(|c| ('\u{2800}'..='\u{28ff}').contains(&c)) {
+    if visible
+        .chars()
+        .next()
+        .is_some_and(|c| ('\u{2800}'..='\u{28ff}').contains(&c))
+    {
         return true;
     }
     // Interrupt/cancel hints only render on the working-status row.
@@ -1288,7 +1309,12 @@ pub fn last_visible_line_for(cli: CliKind, tail: &str) -> Option<String> {
         .map(strip_ansi)
         .map(|l| l.trim().to_string())
         .filter(|l| !is_tui_noise(cli, l) && !is_tui_input_echo(cli, l))
-        .map(|l| strip_response_bullet(cli, &l).chars().take(160).collect::<String>())
+        .map(|l| {
+            strip_response_bullet(cli, &l)
+                .chars()
+                .take(160)
+                .collect::<String>()
+        })
         .find(|l| !l.is_empty())
 }
 
@@ -1632,19 +1658,37 @@ mod tests {
     #[test]
     fn cli_kind_detection_covers_dex_clis_and_wrappers() {
         assert_eq!(CliKind::from_command("claude"), CliKind::Claude);
-        assert_eq!(CliKind::from_command("claude --model opus"), CliKind::Claude);
+        assert_eq!(
+            CliKind::from_command("claude --model opus"),
+            CliKind::Claude
+        );
         assert_eq!(CliKind::from_command("codex"), CliKind::Codex);
         assert_eq!(CliKind::from_command("gemini"), CliKind::Gemini);
-        assert_eq!(CliKind::from_command("aider --model sonnet"), CliKind::Aider);
+        assert_eq!(
+            CliKind::from_command("aider --model sonnet"),
+            CliKind::Aider
+        );
         assert_eq!(CliKind::from_command("bash"), CliKind::Bash);
         assert_eq!(CliKind::from_command("zsh -l"), CliKind::Bash);
         // Paths, wrappers, env prefixes and Windows suffixes.
-        assert_eq!(CliKind::from_command("/usr/local/bin/claude"), CliKind::Claude);
-        assert_eq!(CliKind::from_command("npx -y @anthropic-ai/claude-code"), CliKind::Claude);
+        assert_eq!(
+            CliKind::from_command("/usr/local/bin/claude"),
+            CliKind::Claude
+        );
+        assert_eq!(
+            CliKind::from_command("npx -y @anthropic-ai/claude-code"),
+            CliKind::Claude
+        );
         assert_eq!(CliKind::from_command("npx claude"), CliKind::Claude);
         assert_eq!(CliKind::from_command("bunx codex"), CliKind::Codex);
-        assert_eq!(CliKind::from_command("ANTHROPIC_API_KEY=x claude"), CliKind::Claude);
-        assert_eq!(CliKind::from_command("C:\\tools\\codex.exe"), CliKind::Codex);
+        assert_eq!(
+            CliKind::from_command("ANTHROPIC_API_KEY=x claude"),
+            CliKind::Claude
+        );
+        assert_eq!(
+            CliKind::from_command("C:\\tools\\codex.exe"),
+            CliKind::Codex
+        );
         assert_eq!(CliKind::from_command("CLAUDE.EXE"), CliKind::Claude);
         // Unknown commands keep the generic parser.
         assert_eq!(CliKind::from_command("python3 agent.py"), CliKind::Unknown);
@@ -1667,7 +1711,10 @@ mod tests {
             Some("Drafting the patch now")
         );
         // The generic scan keeps the old behavior for unknown CLIs.
-        assert_eq!(last_visible_line(tail), last_visible_line_for(CliKind::Unknown, tail));
+        assert_eq!(
+            last_visible_line(tail),
+            last_visible_line_for(CliKind::Unknown, tail)
+        );
     }
 
     #[test]
