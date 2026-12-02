@@ -414,6 +414,8 @@ type BoardState = {
   connected: boolean;
   /** Whether the connected daemon can freeze/resume PTY child processes. */
   processSuspendSupported: boolean;
+  /** A client exists and is waiting for its first snapshot (canvas identity included). */
+  snapshotPending: boolean;
   agents: Record<string, LiveAgent>;
   /** Latest terminal activity line per agent. Kept outside `agents` so a busy
    * terminal does not rewrite every agent object — and with it every canvas node. */
@@ -560,7 +562,7 @@ type BoardState = {
   closeDigest: () => void;
   noteUpsert: (noteId: string | null, col: string, text: string, pos?: number, due?: string) => void;
   noteDelete: (noteId: string) => void;
-  artifactCreate: (kind: string, title: string, path?: string, text?: string) => void;
+  artifactCreate: (kind: string, title: string, path?: string, text?: string) => Promise<boolean>;
   gitPush: (agentId: string) => void;
   notify: (text: string) => void;
   dismissNotice: (id: number) => void;
@@ -856,6 +858,9 @@ const TOKEN = (import.meta.env.VITE_CANVAS_TOKEN as string | undefined) ??
 export const useBoard = create<BoardState>((set, get) => ({
   connected: false,
   processSuspendSupported: !/^win/i.test(navigator.platform),
+  // Don't allow create actions in the brief render before the initial daemon
+  // snapshot establishes the active canvas/board identity.
+  snapshotPending: Boolean(TOKEN) || isTauri(),
   agents: {},
   activityLines: {},
   boards: { main: "Main" },
@@ -964,6 +969,7 @@ export const useBoard = create<BoardState>((set, get) => ({
     // manual "connect" click (or the auto-reconnect timer) can retry.
     if (client && client.isClosed()) client = null;
     if (client || (!t && !isTauri())) return;
+    set({ snapshotPending: true });
     const handlers = {
       onControl: (msg: ServerMsg) => {
         const { agents, edges } = get();
@@ -1432,6 +1438,7 @@ export const useBoard = create<BoardState>((set, get) => ({
               get().ptyListeners[a.agent_id]?.forEach((cb) => cb(null));
             }
             set({
+              snapshotPending: false,
               agents,
               pendingPtyResize,
               ptyBuffers,
@@ -1462,8 +1469,16 @@ export const useBoard = create<BoardState>((set, get) => ({
               const liveAgents = new Set(
                 msg.agents.filter((a) => a.status !== "exited").map((a) => a.agent_id),
               );
-              for (const [agentId, size] of Object.entries(queuedResizes)) {
-                if (liveAgents.has(agentId)) client?.resize(agentId, size.cols, size.rows);
+              const latestSizes = get().ptySize;
+              for (const [agentId, queuedSize] of Object.entries(queuedResizes)) {
+                if (!liveAgents.has(agentId)) continue;
+                // The socket can open before this snapshot arrives. A user
+                // may resize during that gap, sending a newer size directly
+                // while the old offline size is still queued. Replay the
+                // latest local dimensions so that stale queue entry cannot
+                // overwrite the resize made after reconnect.
+                const size = latestSizes[agentId] ?? queuedSize;
+                client?.resize(agentId, size.cols, size.rows);
               }
               set({ offlinePtyResizes: {} });
             }
@@ -1614,7 +1629,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       },
       onClose: () => {
         client = null;
-        set({ connected: false });
+        set({ connected: false, snapshotPending: false });
         // Auto-reconnect: a daemon restart or a page sleep shouldn't
         // strand the board in offline mode until a manual click.
         setTimeout(() => {
@@ -2323,8 +2338,10 @@ export const useBoard = create<BoardState>((set, get) => ({
     }
     set({ mdNodes: next });
   },
-  artifactCreate: (kind, title, path, text) =>
-    client?.artifactCreate(get().activeBoard ?? undefined, kind, title, path, text),
+  artifactCreate: async (kind, title, path, text) => {
+    if (!client || !get().connected) return false;
+    return await client.artifactCreate(get().activeBoard ?? undefined, kind, title, path, text);
+  },
   artifactDelete: (artifactId) => client?.artifactDelete(artifactId),
   memoryWrite: async (nodeId, text) => {
     if (!client) {

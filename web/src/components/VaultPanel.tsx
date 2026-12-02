@@ -955,7 +955,6 @@ export function VaultPanel() {
     }
     setRenaming(false);
   };
-
   const shown = vaultEntries.filter((e) =>
     e.toLowerCase().includes(filter.toLowerCase()),
   );

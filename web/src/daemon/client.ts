@@ -350,13 +350,19 @@ export class CanvasClient {
     this.handlers.onError?.("Terminal connection is offline. Typed input was not sent; the latest resize will apply after reconnection.");
   }
 
-  private send(msg: object) {
-    if (this.ws.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(msg));
+  private send(msg: object): boolean {
+    if (this.ws.readyState !== WebSocket.OPEN) return false;
+    this.ws.send(JSON.stringify(msg));
+    return true;
   }
 
   private sendBinary(agentId: string, bytes: Uint8Array) {
     if (this.ws.readyState !== WebSocket.OPEN) {
       this.reportTerminalOffline();
+      return;
+    }
+    if (this.ws.readyState !== WebSocket.OPEN) {
+      this.handlers.onError?.("Terminal input could not be sent because the canvas connection is offline.");
       return;
     }
     const id = new TextEncoder().encode(agentId);
@@ -587,8 +593,8 @@ export class CanvasClient {
     this.send({ cmd: "git_push", agent_id: agentId });
   }
 
-  artifactCreate(boardId: string | undefined, kind: string, title: string, path?: string, text?: string) {
-    this.send({ cmd: "artifact_create", board_id: boardId, kind, title, path, text });
+  async artifactCreate(boardId: string | undefined, kind: string, title: string, path?: string, text?: string): Promise<boolean> {
+    return this.send({ cmd: "artifact_create", board_id: boardId, kind, title, path, text });
   }
 
   artifactDelete(artifactId: string) {
