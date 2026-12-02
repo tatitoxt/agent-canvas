@@ -16,6 +16,8 @@ test("Pencil markup can be exited from its toolbar, Tools, and Escape", async ({
 
   let tools = await openTools(page);
   await tools.getByRole("button", { name: "Pencil markups" }).click();
+  // The overlay's exit button carries aria-label="Turn off pencil", which
+  // overrides its visible "done esc" text in the accessible name.
   const exit = page.getByRole("button", { name: "Turn off pencil" });
   await expect(exit).toBeVisible();
 
