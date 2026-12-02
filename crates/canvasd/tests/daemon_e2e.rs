@@ -2006,21 +2006,16 @@ async fn scoped_tokens_observer_read_only_and_expiry_revocation() {
         json!({"cmd":"pause_all"}),
         json!({"cmd":"note_upsert","col":"todo","text":"x"}),
     ] {
-        ws.send(Message::Text(cmd.to_string().into())).await.unwrap();
+        ws.send(Message::Text(cmd.to_string().into()))
+            .await
+            .unwrap();
         let seen = collect_until(&mut ws, Duration::from_secs(3), |m| {
-            m["type"] == "error"
-                && m["message"]
-                    .as_str()
-                    .unwrap_or("")
-                    .contains("read-only")
+            m["type"] == "error" && m["message"].as_str().unwrap_or("").contains("read-only")
         })
         .await;
         assert!(
             seen.iter().any(|m| m["type"] == "error"
-                && m["message"]
-                    .as_str()
-                    .unwrap_or("")
-                    .contains("read-only")),
+                && m["message"].as_str().unwrap_or("").contains("read-only")),
             "{cmd} must be rejected for an observer; saw {seen:?}"
         );
     }
@@ -2029,11 +2024,7 @@ async fn scoped_tokens_observer_read_only_and_expiry_revocation() {
         .await
         .unwrap();
     let seen = collect_until(&mut ws, Duration::from_secs(3), |m| {
-        m["type"] == "error"
-            && m["message"]
-                .as_str()
-                .unwrap_or("")
-                .contains("read-only")
+        m["type"] == "error" && m["message"].as_str().unwrap_or("").contains("read-only")
     })
     .await;
     assert!(

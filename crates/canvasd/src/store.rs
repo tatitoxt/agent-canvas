@@ -564,10 +564,12 @@ impl Store {
 
     /// Revoke a token immediately; returns false when it doesn't exist.
     pub fn token_revoked(&self, token: &str) -> Result<bool> {
-        Ok(self.conn.lock().unwrap().execute(
-            "UPDATE tokens SET revoked = 1 WHERE token = ?1",
-            [token],
-        )? > 0)
+        Ok(self
+            .conn
+            .lock()
+            .unwrap()
+            .execute("UPDATE tokens SET revoked = 1 WHERE token = ?1", [token])?
+            > 0)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1671,8 +1673,7 @@ mod token_tests {
 
     #[test]
     fn scoped_tokens_enforce_ttl_and_revocation() {
-        let root =
-            std::env::temp_dir().join(format!("canvas-tokens-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("canvas-tokens-{}", uuid::Uuid::new_v4()));
         let store = Store::open(&root).unwrap();
 
         assert_eq!(store.token_active_scope("missing").unwrap(), None);
@@ -1698,7 +1699,9 @@ mod token_tests {
         );
 
         // A past expiry rejects; a future one resolves.
-        store.token_insert("expired", "operator", Some(-10)).unwrap();
+        store
+            .token_insert("expired", "operator", Some(-10))
+            .unwrap();
         assert_eq!(store.token_active_scope("expired").unwrap(), None);
         store.token_insert("alive", "operator", Some(3600)).unwrap();
         assert_eq!(

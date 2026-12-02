@@ -4002,7 +4002,10 @@ async fn token_mint(
         return (StatusCode::BAD_REQUEST, "ttl_secs must be positive").into_response();
     }
     let token = generate_token();
-    if let Err(e) = state.store.token_insert(&token, scope.as_str(), input.ttl_secs) {
+    if let Err(e) = state
+        .store
+        .token_insert(&token, scope.as_str(), input.ttl_secs)
+    {
         return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
     }
     let expires_at = state
@@ -4032,7 +4035,10 @@ async fn token_revoke(
     Json(input): Json<TokenRevokeIn>,
 ) -> axum::response::Response {
     if token_eq(&input.token, &state.token) {
-        return (StatusCode::BAD_REQUEST, "the launch token cannot be revoked")
+        return (
+            StatusCode::BAD_REQUEST,
+            "the launch token cannot be revoked",
+        )
             .into_response();
     }
     match state.store.token_revoked(&input.token) {
@@ -4944,12 +4950,16 @@ mod scope_tests {
             match_seen: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             shares: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             allowed_roots: Arc::new(std::sync::Mutex::new(vec![
-                std::fs::canonicalize(repo).unwrap(),
+                std::fs::canonicalize(repo).unwrap()
             ])),
         })
     }
 
-    fn send_scoped(state: &Arc<AppState>, cmd: serde_json::Value, scope: TokenScope) -> Vec<ServerMsg> {
+    fn send_scoped(
+        state: &Arc<AppState>,
+        cmd: serde_json::Value,
+        scope: TokenScope,
+    ) -> Vec<ServerMsg> {
         let messages = std::sync::Mutex::new(Vec::new());
         {
             let send = |msg: ServerMsg| messages.lock().unwrap().push(msg);
@@ -4959,9 +4969,9 @@ mod scope_tests {
     }
 
     fn observer_denied(messages: &[ServerMsg]) -> bool {
-        messages.iter().any(|m| {
-            matches!(m, ServerMsg::Error { message, .. } if message.contains("read-only"))
-        })
+        messages
+            .iter()
+            .any(|m| matches!(m, ServerMsg::Error { message, .. } if message.contains("read-only")))
     }
 
     #[test]
@@ -4978,7 +4988,10 @@ mod scope_tests {
             serde_json::json!({"cmd": "set_permission", "agent_id": "a", "permission": "full"}),
         ] {
             let messages = send_scoped(&state, cmd.clone(), TokenScope::Observer);
-            assert!(observer_denied(&messages), "{cmd} must be rejected: {messages:?}");
+            assert!(
+                observer_denied(&messages),
+                "{cmd} must be rejected: {messages:?}"
+            );
         }
         // And nothing reached the board: no agent, note or board was created.
         assert!(state.store.agents_snapshot().unwrap().is_empty());
@@ -5033,15 +5046,9 @@ mod scope_tests {
 
         // Minted tokens resolve to their stored scope.
         state.store.token_insert("obs-1", "observer", None).unwrap();
-        assert_eq!(
-            resolve_scope(&state, "obs-1"),
-            Some(TokenScope::Observer)
-        );
+        assert_eq!(resolve_scope(&state, "obs-1"), Some(TokenScope::Observer));
         state.store.token_insert("op-1", "operator", None).unwrap();
-        assert_eq!(
-            resolve_scope(&state, "op-1"),
-            Some(TokenScope::Operator)
-        );
+        assert_eq!(resolve_scope(&state, "op-1"), Some(TokenScope::Operator));
 
         // Revocation kicks in immediately.
         state.store.token_revoked("obs-1").unwrap();
@@ -5059,9 +5066,6 @@ mod scope_tests {
             .store
             .token_insert("fresh", "observer", Some(600))
             .unwrap();
-        assert_eq!(
-            resolve_scope(&state, "fresh"),
-            Some(TokenScope::Observer)
-        );
+        assert_eq!(resolve_scope(&state, "fresh"), Some(TokenScope::Observer));
     }
 }
