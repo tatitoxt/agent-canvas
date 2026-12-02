@@ -8,7 +8,7 @@
 //! the native shell, and the native control socket can all subscribe to the
 //! same control/PTY event streams and drive the same operations.
 
-use crate::agent::{canvas_result_line, dirty_file_count, sensitive_line, AgentManager};
+use crate::agent::{canvas_result_line_for, dirty_file_count, sensitive_line, AgentManager};
 use crate::chain::{chain_for_spawn, command_cli, substitute_cli};
 use crate::protocol::{self, AgentStatus, ServerMsg};
 use crate::store::Store;
@@ -674,7 +674,7 @@ impl Orchestrator {
                             .agents
                             .scrollback(&id)
                             .map(|b| String::from_utf8_lossy(&b).to_string())
-                            .and_then(|t| canvas_result_line(&t))
+                            .and_then(|t| canvas_result_line_for(watcher.agents.cli_kind(&id), &t))
                             .map(|s| s.trim().to_string());
                         let repo = original_workspace
                             .as_deref()

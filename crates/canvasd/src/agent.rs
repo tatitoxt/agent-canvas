@@ -118,11 +118,88 @@ impl Drop for PendingPtyWrite {
     }
 }
 
+/// The interactive CLI a PTY agent runs, derived from its spawn command.
+/// Drives per-CLI output parsing: full-screen TUIs (Claude, Codex, Gemini)
+/// interleave spinner frames, box chrome and input echoes that a plain
+/// shell never emits, so one generic scan misreads all of them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CliKind {
+    Claude,
+    Codex,
+    Gemini,
+    Aider,
+    Bash,
+    Unknown,
+}
+
+impl CliKind {
+    /// Derive the CLI kind from the spawn command's binary: the first
+    /// token's basename (or the package argument of an `npx`/`bunx`/`uvx`
+    /// wrapper), lowercased and stripped of Windows extension suffixes.
+    /// Env-assignment prefixes (`FOO=bar claude`) are skipped. Anything
+    /// unrecognized is `Unknown` and keeps the generic parser.
+    pub fn from_command(command: &str) -> CliKind {
+        let mut tokens = command.split_whitespace();
+        let mut token = tokens.next();
+        // Skip leading VAR=value env assignments.
+        while let Some(t) = token {
+            if t.contains('=') && !t.starts_with(['/', '.']) {
+                token = tokens.next();
+            } else {
+                break;
+            }
+        }
+        let mut binary = token.unwrap_or("");
+        // Wrapper launchers: the real CLI is the next argument.
+        if matches!(
+            binary_basename(binary).as_str(),
+            "npx" | "bunx" | "uvx" | "pnpm" | "yarn"
+        ) {
+            for t in tokens.by_ref() {
+                if !t.starts_with('-') {
+                    binary = t;
+                    break;
+                }
+            }
+        }
+        match binary_basename(binary).as_str() {
+            "claude" | "claude-code" => CliKind::Claude,
+            "codex" => CliKind::Codex,
+            "gemini" => CliKind::Gemini,
+            "aider" => CliKind::Aider,
+            "bash" | "sh" | "zsh" | "fish" | "dash" | "ksh" | "pwsh" | "powershell" | "cmd" => {
+                CliKind::Bash
+            }
+            _ => CliKind::Unknown,
+        }
+    }
+
+    /// Full-screen TUIs redraw spinners, box chrome and input echoes into
+    /// the PTY stream; line-oriented programs (aider, shells) do not.
+    fn is_fullscreen_tui(self) -> bool {
+        matches!(self, CliKind::Claude | CliKind::Codex | CliKind::Gemini)
+    }
+}
+
+/// Binary name of a command token: basename, lowercase, without the
+/// Windows launcher extensions (`.exe`/`.cmd`/`.bat`).
+fn binary_basename(token: &str) -> String {
+    let base = token.rsplit(['/', '\\']).next().unwrap_or(token).to_lowercase();
+    for ext in [".exe", ".cmd", ".bat"] {
+        if let Some(stripped) = base.strip_suffix(ext) {
+            return stripped.to_string();
+        }
+    }
+    base
+}
+
 pub struct Agent {
     #[allow(dead_code)]
     pub id: AgentId,
     #[allow(dead_code)]
     pub name: String,
+    /// CLI driving this PTY — parsed once at spawn from the command.
+    pub cli: CliKind,
     #[allow(dead_code)]
     pub command: String,
     #[allow(dead_code)]
@@ -896,6 +973,7 @@ impl AgentManager {
         let agent = Agent {
             id: id.clone(),
             name: name.to_string(),
+            cli: CliKind::from_command(command),
             command: command.to_string(),
             worktree,
             permission: permission.to_string(),
@@ -1111,6 +1189,17 @@ impl AgentManager {
             .map(|a| a.worktree.clone())
     }
 
+    /// CLI kind of a live agent — `Unknown` once it is gone, which
+    /// safely degrades parsing to the generic fallback.
+    pub fn cli_kind(&self, id: &str) -> CliKind {
+        self.agents
+            .lock()
+            .unwrap()
+            .get(id)
+            .map(|a| a.cli)
+            .unwrap_or(CliKind::Unknown)
+    }
+
     /// Rolling PTY tail as text, for the CANVAS_RESULT scanner.
     pub fn tail_text(&self, id: &str) -> Option<String> {
         self.agents
@@ -1125,15 +1214,82 @@ fn pause_resume_support_error(windows: bool, has_agent_targets: bool) -> Option<
     (windows && has_agent_targets).then_some("Pause and resume are not supported on Windows")
 }
 
+/// True when a visible line is TUI noise rather than agent output:
+/// full-screen CLIs (Claude, Codex, Gemini) animate spinners and draw
+/// their composer as a bordered box, all of which lands in the PTY
+/// stream interleaved with real content. Formats verified against the
+/// CLIs' own sources:
+/// - Codex's status row renders `Working (3s • esc to interrupt)`
+///   (codex-rs/tui/src/status_indicator_widget.rs).
+/// - Claude Code and Gemini CLI show the same `esc to interrupt` /
+///   `esc to cancel` hints next to a braille spinner.
+/// - Braille glyphs (U+2800–U+28FF) only ever appear as spinner frames.
+/// - Box-drawing-only lines are composer/chrome borders (`╭──╮`, `│`).
+fn is_tui_noise(cli: CliKind, visible: &str) -> bool {
+    if visible.is_empty() {
+        return true;
+    }
+    // Chrome: nothing but box-drawing glyphs and whitespace.
+    if visible
+        .chars()
+        .all(|c| matches!(c, '╭' | '╮' | '╰' | '╯' | '│' | '─' | '┌' | '┐' | '└' | '┘' | '├' | '┤' | ' '))
+    {
+        return true;
+    }
+    if !cli.is_fullscreen_tui() {
+        return false;
+    }
+    // A leading braille glyph is a spinner frame.
+    if visible.chars().next().is_some_and(|c| ('\u{2800}'..='\u{28ff}').contains(&c)) {
+        return true;
+    }
+    // Interrupt/cancel hints only render on the working-status row.
+    let lower = visible.to_lowercase();
+    lower.contains("esc to interrupt") || lower.contains("esc to cancel")
+}
+
+/// True when a visible line echoes operator input in a full-screen TUI:
+/// text typed into the composer renders inside the box (prefixed by the
+/// `│` border or the input prompt glyph), so instructions mentioning
+/// CANVAS_RESULT must never scan as the agent's own result.
+fn is_tui_input_echo(cli: CliKind, visible: &str) -> bool {
+    cli.is_fullscreen_tui()
+        && (visible.starts_with('│')
+            || visible.starts_with("> ")
+            || visible.starts_with('❯')
+            || visible.starts_with('›'))
+}
+
+/// Strip the response bullet a CLI prepends to its own output lines, so
+/// the preview and the result scanner see the content itself. Claude
+/// Code prefixes assistant lines with `⏺`; Codex renders markdown
+/// bullets as `•`.
+fn strip_response_bullet(cli: CliKind, visible: &str) -> &str {
+    let bullet = match cli {
+        CliKind::Claude => visible.strip_prefix('⏺'),
+        CliKind::Codex => visible.strip_prefix('•'),
+        _ => None,
+    };
+    bullet.map(str::trim_start).unwrap_or(visible)
+}
+
 /// Last non-empty PTY line with ANSI sequences stripped — the one-line
 /// preview the node card shows (Deska-style background summaries).
 pub fn last_visible_line(tail: &str) -> Option<String> {
+    last_visible_line_for(CliKind::Unknown, tail)
+}
+
+/// [`last_visible_line`] aware of the CLI producing the output: spinner
+/// frames, box chrome and input echoes are skipped, response bullets
+/// stripped — the preview shows real content instead of redraw noise.
+pub fn last_visible_line_for(cli: CliKind, tail: &str) -> Option<String> {
     tail.lines()
         .rev()
         .map(strip_ansi)
         .map(|l| l.trim().to_string())
+        .filter(|l| !is_tui_noise(cli, l) && !is_tui_input_echo(cli, l))
+        .map(|l| strip_response_bullet(cli, &l).chars().take(160).collect::<String>())
         .find(|l| !l.is_empty())
-        .map(|l| l.chars().take(160).collect())
 }
 
 /// `CANVAS_RESULT: <summary>` from a child PTY — the delegation edge's
@@ -1142,6 +1298,15 @@ pub fn last_visible_line(tail: &str) -> Option<String> {
 /// `\r` inside a line is a cursor return (prompt redraw before the real
 /// output) — only the last segment is what the screen actually shows.
 pub fn canvas_result_line(tail: &str) -> Option<String> {
+    canvas_result_line_for(CliKind::Unknown, tail)
+}
+
+/// [`canvas_result_line`] aware of the CLI producing the output:
+/// full-screen TUIs echo operator instructions inside their composer,
+/// so echo lines and redraw noise never count as results, while the
+/// CLI's response bullet (`⏺` for Claude, `•` for Codex) is stripped
+/// before matching so bulleted results are found at all.
+pub fn canvas_result_line_for(cli: CliKind, tail: &str) -> Option<String> {
     tail.lines()
         .rev()
         .find_map(|l| {
@@ -1158,11 +1323,21 @@ pub fn canvas_result_line(tail: &str) -> Option<String> {
                 .filter(|s| !s.is_empty())
                 .collect();
             let visible = segments.last()?;
-            if let Some(result) = visible.strip_prefix("CANVAS_RESULT:") {
+            if is_tui_noise(cli, visible) || is_tui_input_echo(cli, visible) {
+                return None;
+            }
+            let content = strip_response_bullet(cli, visible);
+            if let Some(result) = content.strip_prefix("CANVAS_RESULT:") {
                 return Some(result.trim().to_string());
             }
-            if let Some((prefix, result)) = visible.split_once("CANVAS_RESULT:") {
+            if let Some((prefix, result)) = content.split_once("CANVAS_RESULT:") {
                 if prefix.trim_end().ends_with(['$', '#']) {
+                    return Some(result.trim().to_string());
+                }
+                // A bulleted reply that leads with prose then the marker:
+                // the CLI's own output, not an echo — the echo paths are
+                // already excluded above.
+                if cli.is_fullscreen_tui() && content != visible.as_str() {
                     return Some(result.trim().to_string());
                 }
             }
@@ -1452,6 +1627,138 @@ mod tests {
         assert!(sensitive_line(b"git push origin feature\n").is_none());
         // ANSI-wrapped input still matches (real PTYs interleave escapes).
         assert!(sensitive_line("\u{1b}[?2004lrm -rf x\r".as_bytes()).is_some());
+    }
+
+    #[test]
+    fn cli_kind_detection_covers_dex_clis_and_wrappers() {
+        assert_eq!(CliKind::from_command("claude"), CliKind::Claude);
+        assert_eq!(CliKind::from_command("claude --model opus"), CliKind::Claude);
+        assert_eq!(CliKind::from_command("codex"), CliKind::Codex);
+        assert_eq!(CliKind::from_command("gemini"), CliKind::Gemini);
+        assert_eq!(CliKind::from_command("aider --model sonnet"), CliKind::Aider);
+        assert_eq!(CliKind::from_command("bash"), CliKind::Bash);
+        assert_eq!(CliKind::from_command("zsh -l"), CliKind::Bash);
+        // Paths, wrappers, env prefixes and Windows suffixes.
+        assert_eq!(CliKind::from_command("/usr/local/bin/claude"), CliKind::Claude);
+        assert_eq!(CliKind::from_command("npx -y @anthropic-ai/claude-code"), CliKind::Claude);
+        assert_eq!(CliKind::from_command("npx claude"), CliKind::Claude);
+        assert_eq!(CliKind::from_command("bunx codex"), CliKind::Codex);
+        assert_eq!(CliKind::from_command("ANTHROPIC_API_KEY=x claude"), CliKind::Claude);
+        assert_eq!(CliKind::from_command("C:\\tools\\codex.exe"), CliKind::Codex);
+        assert_eq!(CliKind::from_command("CLAUDE.EXE"), CliKind::Claude);
+        // Unknown commands keep the generic parser.
+        assert_eq!(CliKind::from_command("python3 agent.py"), CliKind::Unknown);
+        assert_eq!(CliKind::from_command(""), CliKind::Unknown);
+    }
+
+    #[test]
+    fn claude_spinner_and_chrome_are_not_preview_content() {
+        // Realistic Claude Code redraw: composer box, braille spinner with
+        // the interrupt hint, then an assistant bullet above it.
+        let tail = concat!(
+            "\u{1b}[38;5;245m\u{23fa} Drafting the patch now\u{1b}[0m\r\n",
+            "\u{280b} Thinking… (esc to interrupt)\r\n",
+            "\u{256d}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{256e}\r\n",
+            "\u{2502} > \u{2502}\r\n",
+            "\u{2570}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{256f}",
+        );
+        assert_eq!(
+            last_visible_line_for(CliKind::Claude, tail).as_deref(),
+            Some("Drafting the patch now")
+        );
+        // The generic scan keeps the old behavior for unknown CLIs.
+        assert_eq!(last_visible_line(tail), last_visible_line_for(CliKind::Unknown, tail));
+    }
+
+    #[test]
+    fn codex_status_row_is_not_preview_content() {
+        // Verbatim format from codex-rs/tui/src/status_indicator_widget.rs:
+        // `Working (3s • esc to interrupt)` behind a braille frame.
+        let tail = concat!(
+            "\u{2022} Edited crates/canvasd/src/agent.rs\r\n",
+            "\u{280b} Working (3s \u{2022} esc to interrupt)",
+        );
+        assert_eq!(
+            last_visible_line_for(CliKind::Codex, tail).as_deref(),
+            Some("Edited crates/canvasd/src/agent.rs")
+        );
+    }
+
+    #[test]
+    fn gemini_cancel_hint_is_not_preview_content() {
+        let tail = "Here is the summary you asked for.\r\n\u{2819} Thinking... (esc to cancel, 4s)";
+        assert_eq!(
+            last_visible_line_for(CliKind::Gemini, tail).as_deref(),
+            Some("Here is the summary you asked for.")
+        );
+    }
+
+    #[test]
+    fn claude_result_behind_response_bullet_is_found() {
+        // Claude Code prints assistant output behind the ⏺ bullet.
+        let tail = "\u{23fa} CANVAS_RESULT: shipped the fix\r\n\u{256d}\u{2500}\u{2500}\u{256e}\r\n\u{2570}\u{2500}\u{2500}\u{256f}";
+        assert_eq!(
+            canvas_result_line_for(CliKind::Claude, tail).as_deref(),
+            Some("shipped the fix")
+        );
+        // Claude also leads bulleted replies with prose before the marker.
+        let tail = "\u{23fa} All done — CANVAS_RESULT: shipped the fix";
+        assert_eq!(
+            canvas_result_line_for(CliKind::Claude, tail).as_deref(),
+            Some("shipped the fix")
+        );
+    }
+
+    #[test]
+    fn codex_result_behind_bullet_is_found() {
+        let tail = "\u{2022} CANVAS_RESULT: migrated the parser\r\n";
+        assert_eq!(
+            canvas_result_line_for(CliKind::Codex, tail).as_deref(),
+            Some("migrated the parser")
+        );
+    }
+
+    #[test]
+    fn tui_input_echo_never_counts_as_result() {
+        // The delegation instructions echo inside the Claude composer —
+        // the marker there is operator input, not the child's result.
+        let tail = concat!(
+            "\u{2502} > print CANVAS_RESULT: done when finished \u{2502}\r\n",
+            "\u{280b} Thinking… (esc to interrupt)",
+        );
+        assert_eq!(canvas_result_line_for(CliKind::Claude, tail), None);
+        // Submitted-input echoes carry the prompt glyph.
+        assert_eq!(
+            canvas_result_line_for(CliKind::Gemini, "> echo CANVAS_RESULT: fake"),
+            None
+        );
+    }
+
+    #[test]
+    fn spinner_frames_never_count_as_result() {
+        let tail = "\u{280b} Working (7s \u{2022} esc to interrupt)";
+        assert_eq!(canvas_result_line_for(CliKind::Codex, tail), None);
+    }
+
+    #[test]
+    fn aider_and_bash_keep_generic_result_scanning() {
+        // Aider is line-oriented: no TUI chrome, plain output lines scan
+        // exactly as before.
+        let tail = "Tokens: 12k sent, 430 received.\r\nCANVAS_RESULT: added the tests\r\n";
+        assert_eq!(
+            canvas_result_line_for(CliKind::Aider, tail).as_deref(),
+            Some("added the tests")
+        );
+        assert_eq!(
+            canvas_result_line_for(CliKind::Bash, "$ echo hi\r\nhi\r\n$ "),
+            None
+        );
+        // Unknown CLIs behave identically to the generic entry point.
+        let tail = "noise\r\nCANVAS_RESULT: done\r\n";
+        assert_eq!(
+            canvas_result_line_for(CliKind::Unknown, tail),
+            canvas_result_line(tail)
+        );
     }
 
     #[test]
