@@ -530,6 +530,8 @@ type BoardState = {
    * keystrokes into a shell that kept running would be worse than dropping
    * them. */
   offlinePtyResizes: Record<string, { cols: number; rows: number }>;
+  /** Latest resize not accepted by the transport yet; only these are replayed after reconnect. */
+  pendingPtyResize: Record<string, { cols: number; rows: number; requestId: string }>;
   connect: (token: string) => void;
   setActiveBoard: (boardId: string) => void;
   createBoard: (name: string) => void;
@@ -952,6 +954,7 @@ export const useBoard = create<BoardState>((set, get) => ({
   ptyBuffers: {},
   ptySize: {},
   offlinePtyResizes: {},
+  pendingPtyResize: {},
   sessionUse: {},
   acctLedger: loadLedger(),
 
@@ -1150,6 +1153,11 @@ export const useBoard = create<BoardState>((set, get) => ({
           }
           case "status":
             if (agents[msg.agent_id]) {
+              if (msg.status === "exited") {
+                const pendingPtyResize = { ...get().pendingPtyResize };
+                delete pendingPtyResize[msg.agent_id];
+                set({ pendingPtyResize });
+              }
               set({
                 agents: {
                   ...agents,
@@ -1347,6 +1355,9 @@ export const useBoard = create<BoardState>((set, get) => ({
                 },
               ]),
             );
+            const pendingPtyResize = Object.fromEntries(
+              Object.entries(get().pendingPtyResize).filter(([agentId]) => agents[agentId]),
+            );
             const accounts = Object.fromEntries(
               (msg.accounts ?? []).map((a) => [a.account_id, a]),
             );
@@ -1422,6 +1433,7 @@ export const useBoard = create<BoardState>((set, get) => ({
             }
             set({
               agents,
+              pendingPtyResize,
               ptyBuffers,
               positions,
               edges,
@@ -1540,6 +1552,12 @@ export const useBoard = create<BoardState>((set, get) => ({
           case "session_digest":
             set({ digest: msg.text });
             break;
+          case "agent_processes_paused":
+            get().notify(`paused ${msg.count} agents`);
+            break;
+          case "agent_processes_resumed":
+            get().notify(`resumed ${msg.count} agents`);
+            break;
           case "memory": {
             set((st) => ({ memories: { ...st.memories, [msg.node_id]: msg.text } }));
             break;
@@ -1571,6 +1589,15 @@ export const useBoard = create<BoardState>((set, get) => ({
             console.error("[canvasd]", msg.message);
             break;
           }
+          case "pty_resized": {
+            const pending = get().pendingPtyResize[msg.agent_id];
+            if (pending?.requestId === msg.request_id) {
+              const pendingPtyResize = { ...get().pendingPtyResize };
+              delete pendingPtyResize[msg.agent_id];
+              set({ pendingPtyResize });
+            }
+            break;
+          }
           default:
             break;
         }
@@ -1597,8 +1624,46 @@ export const useBoard = create<BoardState>((set, get) => ({
     };
     // Inside Tauri there is no socket and no token — the app itself is the peer.
     client = isTauri() ? new TauriCanvasClient(handlers) : new CanvasClient(t, handlers);
-    void client.whenOpen().then(() => {
+    const openingClient = client;
+    void openingClient.whenOpen().then(() => {
+      if (client !== openingClient) return;
       set({ connected: true });
+      // Only replay a resize that the transport rejected while offline. A
+      // resize accepted on this socket is already authoritative at the
+      // daemon; replaying this tab's old geometry could overwrite a newer
+      // resize from another tab sharing the same PTY.
+      const state = get();
+      const pending = state.pendingPtyResize;
+      for (const [agentId, size] of Object.entries(pending)) {
+        const requestId = crypto.randomUUID();
+        if (!state.agents[agentId] || state.agents[agentId].status === "exited") {
+          const rest = { ...get().pendingPtyResize };
+          delete rest[agentId];
+          set({ pendingPtyResize: rest });
+          continue;
+        }
+        const accepted = openingClient.resize(agentId, size.cols, size.rows, requestId);
+        if (accepted instanceof Promise) {
+          void accepted.then((ok) => {
+            const latest = get().pendingPtyResize[agentId];
+            if (ok && latest?.requestId === requestId) {
+              const rest = { ...get().pendingPtyResize };
+              delete rest[agentId];
+              set({ pendingPtyResize: rest });
+            }
+          });
+        } else if (accepted && isTauri()) {
+          // The native invoke resolves only after Rust applied the resize.
+          // WebSocket `send()` only queues bytes locally; keep that request
+          // pending until the daemon's matching `pty_resized` control frame.
+          const latest = get().pendingPtyResize[agentId];
+          if (latest?.requestId === requestId) {
+            const rest = { ...get().pendingPtyResize };
+            delete rest[agentId];
+            set({ pendingPtyResize: rest });
+          }
+        }
+      }
       // Re-mount the saved vault after (re)connect — a vaultList() sent
       // before the socket opens would be silently dropped.
       const dir = get().vaultDir || (() => {
@@ -2858,6 +2923,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       workspaces,
       workspaceSizes,
       orchestrators,
+      orchSizes,
     } = get();
     const wired = new Set(Object.values(edges).flatMap((e) => [e.from, e.to]));
     // A card is "loose" when its center isn't already inside a group frame.
@@ -3002,7 +3068,8 @@ export const useBoard = create<BoardState>((set, get) => ({
     for (const [id, o] of Object.entries(orchestrators)) {
       if (o.board !== activeBoard) continue;
       const p = positions[id] ?? { x: 420, y: 80 };
-      const measured = measureNode(id, 292, 190);
+      const size = orchSizes[`${activeBoard}:${id}`];
+      const measured = measureNode(id, size?.w ?? 292, size?.h ?? 190);
       addObstacle(p.x, p.y, measured.w, measured.h);
     }
     for (const [id, n] of Object.entries(panelNodes[activeBoard] ?? {})) {
@@ -3641,27 +3708,47 @@ export const useBoard = create<BoardState>((set, get) => ({
   sendInput: (agentId, bytes) => client?.ptyInput(agentId, bytes),
   resizePty: (agentId, cols, rows) => {
     const state = get();
-    const ptySize = { ...state.ptySize, [agentId]: { cols, rows } };
-    if (state.connected && client) {
-      // A new socket becomes writable before its snapshot arrives. If the
-      // drawer is resized in that window, the live resize supersedes any
-      // older offline value or the snapshot handler would replay stale size
-      // after this newer command.
-      const offlinePtyResizes = { ...state.offlinePtyResizes };
-      delete offlinePtyResizes[agentId];
-      set({ ptySize, offlinePtyResizes });
-      client.resize(agentId, cols, rows);
+    const size = { cols, rows };
+    const ptySize = { ...state.ptySize, [agentId]: size };
+    const requestId = crypto.randomUUID();
+    const pendingPtyResize = { ...state.pendingPtyResize, [agentId]: { ...size, requestId } };
+    const current = client;
+    if (!current || !state.connected) {
+      // Keep only the latest geometry while disconnected; don't send into a
+      // closing socket/client queue because the board-level copy owns replay.
+      set({
+        ptySize,
+        pendingPtyResize,
+        offlinePtyResizes: { ...state.offlinePtyResizes, [agentId]: size },
+      });
       return;
     }
-    // Keep only the latest geometry while disconnected; don't send into a
-    // closing socket/client queue because the board-level copy owns replay.
-    set({
-      ptySize,
-      offlinePtyResizes: {
-        ...state.offlinePtyResizes,
-        [agentId]: { cols, rows },
-      },
-    });
+    // A new socket becomes writable before its snapshot arrives. If the
+    // drawer is resized in that window, the live resize supersedes any
+    // older offline value or the snapshot handler would replay stale size
+    // after this newer command.
+    const offlinePtyResizes = { ...state.offlinePtyResizes };
+    delete offlinePtyResizes[agentId];
+    set({ ptySize, pendingPtyResize, offlinePtyResizes });
+    const accepted = current.resize(agentId, cols, rows, requestId);
+    if (accepted instanceof Promise) {
+      void accepted.then((ok) => {
+        const latest = get().pendingPtyResize[agentId];
+        if (ok && latest?.requestId === requestId) {
+          const pendingPtyResize = { ...get().pendingPtyResize };
+          delete pendingPtyResize[agentId];
+          set({ pendingPtyResize });
+        }
+      });
+    } else if (!accepted) {
+      return;
+    } else if (isTauri()) {
+      // In Tauri the successful command response confirms Rust applied it.
+      // The WebSocket path must wait for the server's request-id ACK.
+      const pendingPtyResize = { ...get().pendingPtyResize };
+      delete pendingPtyResize[agentId];
+      set({ pendingPtyResize });
+    }
   },
 
   requestTranscript: (agentId) => client?.transcript(agentId),

@@ -2,6 +2,7 @@ import { memo, useEffect, useRef, useState } from "react";
 
 import { LazyTermHost as TermHost } from "./LazyTermHost";
 import { TerminalError } from "./TerminalError";
+import { markPtyResizeIntent } from "./ptyResize";
 import { useBoard } from "../store/board";
 import { canContinueProviderConversation, canStartFreshProviderConversation } from "../cliSession";
 import { CliMark } from "./CliMark";
@@ -185,6 +186,7 @@ export const TerminalPanel = memo(function TerminalPanel({ agentId, name, index 
     if (maxed) return;
     e.preventDefault();
     e.stopPropagation();
+    markPtyResizeIntent(agentId);
     resizeRef.current?.cleanup?.();
     const resize: { x: number; y: number; width: number; height: number; cleanup?: () => void } = {
       x: e.clientX, y: e.clientY, width: size.width, height: size.height,

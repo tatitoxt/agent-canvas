@@ -134,7 +134,7 @@ describe("offline PTY resize survives client replacement", () => {
     const resizes = socketB.sent
       .map((d) => (typeof d === "string" ? JSON.parse(d) : null))
       .filter((m) => m?.cmd === "pty_resize");
-    expect(resizes).toEqual([{ cmd: "pty_resize", agent_id: "agent-live", cols: 150, rows: 50 }]);
+    expect(resizes).toEqual([{ cmd: "pty_resize", agent_id: "agent-live", cols: 150, rows: 50, request_id: expect.any(String) }]);
     expect(useBoard.getState().ptySize["agent-live"]).toEqual({ cols: 150, rows: 50 });
     expect(useBoard.getState().offlinePtyResizes).toEqual({});
 
@@ -159,7 +159,7 @@ describe("offline PTY resize survives client replacement", () => {
     const resizes = socket.sent
       .map((d) => (typeof d === "string" ? JSON.parse(d) : null))
       .filter((m) => m?.cmd === "pty_resize");
-    expect(resizes).toEqual([{ cmd: "pty_resize", agent_id: "agent-x", cols: 90, rows: 25 }]);
+    expect(resizes).toEqual([{ cmd: "pty_resize", agent_id: "agent-x", cols: 90, rows: 25, request_id: expect.any(String) }]);
   });
 
   it("uses the daemon snapshot capability to gate process pause and resume", async () => {

@@ -1260,16 +1260,20 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
             agent_id,
             cols,
             rows,
+            request_id,
         } => {
             let id = agent_id.clone();
-            report(
-                orchestrator,
-                orchestrator
-                    .agents
-                    .resize(&agent_id, cols, rows)
-                    .map_err(|e| e.to_string()),
-                Some(id),
-            )
+            match orchestrator.agents.resize(&agent_id, cols, rows) {
+                Ok(()) => {
+                    if let Some(request_id) = request_id {
+                        orchestrator.emit_control(ServerMsg::PtyResized {
+                            agent_id: id,
+                            request_id,
+                        });
+                    }
+                }
+                Err(error) => orchestrator.emit_error(Some(id), error.to_string()),
+            }
         }
         ClientMsg::KillAgent { agent_id } => {
             orchestrator.emit_error(Some(agent_id), "kill requires confirm_destructive")
@@ -1362,7 +1366,7 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
                 .agents
                 .suspend_many(&live_targets(orchestrator, &board));
             match result {
-                Ok(n) => orchestrator.emit_notice(format!("paused {n} agents")),
+                Ok(n) => orchestrator.emit_control(ServerMsg::AgentProcessesPaused { count: n }),
                 Err(error) => orchestrator.emit_error(None, error),
             }
         }
@@ -1372,7 +1376,7 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
                 .agents
                 .resume_many(&live_targets(orchestrator, &board));
             match result {
-                Ok(n) => orchestrator.emit_notice(format!("resumed {n} agents")),
+                Ok(n) => orchestrator.emit_control(ServerMsg::AgentProcessesResumed { count: n }),
                 Err(error) => orchestrator.emit_error(None, error),
             }
         }
@@ -1566,18 +1570,16 @@ mod tests {
         };
         let mut rx = orchestrator.subscribe_control();
 
-        for (cmd, expected) in [
-            ("pause_all", "paused 0 agents"),
-            ("resume_all", "resumed 0 agents"),
-        ] {
+        for (cmd, paused) in [("pause_all", true), ("resume_all", false)] {
             handle_client_msg(
                 &serde_json::json!({"cmd": cmd, "board_id": "main"}).to_string(),
                 &state,
                 &ControlIdentity::Operator,
             );
-            match rx.try_recv() {
-                Ok(ServerMsg::Notice { message }) => assert_eq!(message, expected),
-                other => panic!("expected neutral notice, got {other:?}"),
+            match (rx.try_recv(), paused) {
+                (Ok(ServerMsg::AgentProcessesPaused { count }), true) => assert_eq!(count, 0),
+                (Ok(ServerMsg::AgentProcessesResumed { count }), false) => assert_eq!(count, 0),
+                (other, _) => panic!("expected typed process outcome, got {other:?}"),
             }
         }
     }
