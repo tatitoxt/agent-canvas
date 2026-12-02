@@ -1175,18 +1175,16 @@ mod tests {
         };
         let mut rx = orchestrator.subscribe_control();
 
-        for (cmd, expected) in [
-            ("pause_all", "paused 0 agents"),
-            ("resume_all", "resumed 0 agents"),
-        ] {
+        for (cmd, paused) in [("pause_all", true), ("resume_all", false)] {
             handle_client_msg(
                 &serde_json::json!({"cmd": cmd, "board_id": "main"}).to_string(),
                 &state,
                 &ControlIdentity::Operator,
             );
-            match rx.try_recv() {
-                Ok(ServerMsg::Notice { message }) => assert_eq!(message, expected),
-                other => panic!("expected neutral notice, got {other:?}"),
+            match (rx.try_recv(), paused) {
+                (Ok(ServerMsg::AgentProcessesPaused { count }), true) => assert_eq!(count, 0),
+                (Ok(ServerMsg::AgentProcessesResumed { count }), false) => assert_eq!(count, 0),
+                (other, _) => panic!("expected typed process outcome, got {other:?}"),
             }
         }
     }
