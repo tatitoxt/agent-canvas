@@ -1,4 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import {
   MiniMap,
   ReactFlow,
@@ -22,6 +23,7 @@ import { edgePoint, obstacleRects, segmentHitsRect, type Rect } from "./componen
 import { MdNode } from "./components/MdNode";
 import { DelegationEdge } from "./board/edges";
 import { initialEdges, initialNodes } from "./board/mockData";
+import { shouldShowOfflineDemo } from "./board/demoMode";
 import { NavRail, RightRail, BottomDock } from "./components/NavRail";
 import { Icon } from "./components/icons";
 import { CanvasEmptyState } from "./components/CanvasEmptyState";
@@ -180,6 +182,7 @@ function ViewportTracker() {
 function Board() {
   countRender("Board");
   const agents = useBoard((s) => s.agents);
+  const agentTasks = useBoard((s) => s.agentTasks);
   const liveEdges = useBoard((s) => s.edges);
   const workspaces = useBoard((s) => s.workspaces);
   const workspaceSizes = useBoard((s) => s.workspaceSizes);
@@ -189,6 +192,7 @@ function Board() {
   const gatherMotion = useBoard((s) => s.gatherMotion);
   const moveNode = useBoard((s) => s.moveNode);
   const connected = useBoard((s) => s.connected);
+  const canvasId = useBoard((s) => s.canvasId);
   const activeBoard = useBoard((s) => s.activeBoard);
   const approvals = useBoard((s) => s.approvals);
   const attention = useBoard((s) => s.attention);
@@ -458,6 +462,15 @@ function Board() {
     const t = localStorage.getItem("cv-theme") ?? "obsidian";
     document.documentElement.dataset.theme = t;
   }, []);
+  const reportedCanvas = useRef<string | null>(null);
+  useEffect(() => {
+    // The native snapshot has reached the mounted board by this commit.
+    if (!isTauri() || !connected || !canvasId || reportedCanvas.current === canvasId) return;
+    reportedCanvas.current = canvasId;
+    void invoke("workspace_view_ready", { canvasId }).catch((error) => {
+      console.error("Could not confirm that the workspace opened:", error);
+    });
+  }, [canvasId, connected]);
   useEffect(() => {
     if (!isTauri()) return;
     let mounted = true;
@@ -690,7 +703,7 @@ function Board() {
           termNo: i,
           cli: (a.command ?? "bash").split(/\s+/)[0].toLowerCase(),
           permission: a.permission,
-          task: delegatedTaskByAgent.get(a.id)?.task,
+          task: delegatedTaskByAgent.get(a.id)?.task ?? agentTasks[a.id],
           accountLabel: a.account_label ?? undefined,
           delegating: inFlight.has(a.id),
           files: a.files,
@@ -794,7 +807,7 @@ function Board() {
     );
     // Demo mock only when the daemon was never connected AND there's no
     // persisted state — a transient disconnect keeps the real board.
-    const useMock = !connected && Object.keys(agents).length === 0;
+    const useMock = shouldShowOfflineDemo(isTauri(), connected, Object.keys(agents).length);
     // The demo fixture orchestrator is a resizable canvas window like any
     // other — without this the resize writes sizes nothing reads and the
     // card snaps back on release.
@@ -812,7 +825,7 @@ function Board() {
     return useMock
       ? [...demoNs, ...shapeNs, ...mdNs, ...webNs, ...live, ...orchNs, ...panelNs, ...termNs]
       : [...wsNodes, ...shapeNs, ...mdNs, ...webNs, ...live, ...orchNs, ...panelNs, ...termNs];
-  }, [agents, positions, connected, workspaces, workspaceSizes, approvals, attention, activeBoard, webNodes, webNodeSizes, orchSizes, orchestrators, liveEdges, shapes, mdNodes, mdNodeVaults, mdNodeSizes, panelNodes, termNodes, cardZ, agentSizes, gatherMotion]);
+  }, [agents, agentTasks, positions, connected, workspaces, workspaceSizes, approvals, attention, activeBoard, webNodes, webNodeSizes, orchSizes, orchestrators, liveEdges, shapes, mdNodes, mdNodeVaults, mdNodeSizes, panelNodes, termNodes, cardZ, agentSizes, gatherMotion]);
 
   // First-run canvas: connected to the daemon and not a single card on this
   // board — no agents, workspaces, panels, notes or shapes. Offline/demo never

@@ -9,6 +9,7 @@
 use anyhow::{bail, Context, Result};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
+use std::path::Path;
 use std::time::Duration;
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
@@ -25,9 +26,25 @@ fn usage() -> ! {
            boards                          list boards\n\
            spawn  --name N --cmd C [--cwd .] [--workspace W] [--board B]\n\
            delegate --name N --cli C --task T [--cwd .] [--workspace W] [--permission P]
-           artifact --kind K --title T [--path P] [--text T]"
+           artifact --kind K --title T [--path P] [--text T]\n\
+           restore-database REPO_ROOT SNAPSHOT  restore SQLite while Canvas and canvasd are closed\n\
+           export-backup REPO_ROOT PACKAGE.tar  save board records and terminal transcripts\n\
+           restore-backup REPO_ROOT PACKAGE.tar  restore into a separate workspace"
     );
     std::process::exit(2);
+}
+
+fn local_backup_paths<'a>(args: &'a [String], usage: &str) -> Result<(&'a Path, &'a Path)> {
+    let [repo, file] = args else {
+        bail!("{usage}");
+    };
+    if [repo, file]
+        .iter()
+        .any(|path| path.is_empty() || path.starts_with('-'))
+    {
+        bail!("{usage}");
+    }
+    Ok((Path::new(repo), Path::new(file)))
 }
 
 type Ws =
@@ -104,6 +121,53 @@ pub async fn run(args: Vec<String>) -> Result<()> {
     let rest: &[String] = if args.len() > 1 { &args[1..] } else { &[] };
 
     match sub {
+        "restore-database" => {
+            let (repo_root, snapshot) =
+                local_backup_paths(rest, "usage: canvasctl restore-database REPO_ROOT SNAPSHOT")?;
+            let previous = crate::store::Store::restore_database_snapshot(repo_root, snapshot)
+                .with_context(|| {
+                    format!(
+                        "could not restore the Canvas database in {}",
+                        repo_root.display()
+                    )
+                })?;
+            println!("Restored the Canvas database in {}.", repo_root.display());
+            if let Some(path) = previous {
+                println!("Previous database snapshot: {}", path.display());
+            }
+        }
+        "export-backup" => {
+            let (repo_root, package) =
+                local_backup_paths(rest, "usage: canvasctl export-backup REPO_ROOT PACKAGE.tar")?;
+            let transcripts =
+                crate::backup_package::export(repo_root, package).with_context(|| {
+                    format!(
+                        "could not export the Canvas backup to {}",
+                        package.display()
+                    )
+                })?;
+            println!(
+                "Saved the Canvas database and {transcripts} terminal transcripts to {}.",
+                package.display()
+            );
+        }
+        "restore-backup" => {
+            let (repo_root, package) = local_backup_paths(
+                rest,
+                "usage: canvasctl restore-backup REPO_ROOT PACKAGE.tar",
+            )?;
+            let transcripts =
+                crate::backup_package::restore(repo_root, package).with_context(|| {
+                    format!(
+                        "could not restore the Canvas backup in {}",
+                        repo_root.display()
+                    )
+                })?;
+            println!(
+                "Restored the Canvas database and {transcripts} terminal transcripts in {}.",
+                repo_root.display()
+            );
+        }
         "agents" | "boards" => {
             let mut ws = connect().await?;
             let snap = wait_for(&mut ws, Duration::from_secs(10), |v| {
@@ -224,8 +288,8 @@ pub async fn run(args: Vec<String>) -> Result<()> {
 }
 
 /// Synchronous entry point for thin binaries embedding the CLI. A
-/// current-thread runtime is enough: every invocation is one short-lived
-/// websocket client.
+/// current-thread runtime is enough for local maintenance and short-lived
+/// WebSocket commands.
 pub fn run_blocking(args: Vec<String>) -> Result<()> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()

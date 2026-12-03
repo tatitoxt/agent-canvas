@@ -4,13 +4,10 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import type { Handlers, SnapshotMemoryCard } from "./client";
-
-const b64encode = (bytes: Uint8Array) => {
-  let bin = "";
-  bytes.forEach((b) => (bin += String.fromCharCode(b)));
-  return btoa(bin);
-};
+import {
+  COORDINATOR_INPUT_TIMEOUT_MS, coordinatorInputRequestId, encodePtyInput, parseCoordinatorInputResult,
+  type CoordinatorInputResult, type Handlers, type SnapshotMemoryCard,
+} from "./client";
 
 const b64decode = (s: string) =>
   Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
@@ -23,6 +20,7 @@ export class TauriCanvasClient {
   private ready: Promise<void>;
   private pendingPty: Array<{ agentId: string; bytes: Uint8Array }> = [];
   private reportedPtyFailures = new Set<string>();
+  private pendingCoordinatorInputs = new Set<(result: CoordinatorInputResult) => void>();
 
   constructor(handlers: Handlers) {
     this.handlers = handlers;
@@ -76,6 +74,9 @@ export class TauriCanvasClient {
 
   dispose() {
     this.disposed = true;
+    for (const finish of this.pendingCoordinatorInputs) {
+      finish({ status: "unconfirmed", message: "The connection closed before the terminal confirmed delivery." });
+    }
     this.unlistens.splice(0).forEach((unlisten) => unlisten());
   }
 
@@ -112,13 +113,13 @@ export class TauriCanvasClient {
     );
   }
 
-  spawnAgent(name: string, command: string, cwd = ".", workspaceId?: string, permission?: string, boardId?: string, accountId?: string, initialInput?: string): boolean {
-    void invoke("spawn_agent", { name, command, cwd, workspaceId: workspaceId ?? null, permission: permission ?? null, boardId: boardId ?? null, accountId: accountId ?? null, initialInput: initialInput ?? null }).catch(
-      (e) => {
-        this.handlers.onSpawnError?.(name);
+  spawnAgent(name: string, command: string, cwd = ".", workspaceId?: string, permission?: string, boardId?: string, accountId?: string, initialInput?: string, requestId?: string): boolean {
+    void invoke<string>("spawn_agent", { name, command, cwd, workspaceId: workspaceId ?? null, permission: permission ?? null, boardId: boardId ?? null, accountId: accountId ?? null, initialInput: initialInput ?? null })
+      .then((agentId) => this.handlers.onSpawnSuccess?.(name, agentId, requestId))
+      .catch((e) => {
+        this.handlers.onSpawnError?.(name, requestId, String(e));
         this.reportFailure("spawn_agent", e);
-      },
-    );
+      });
     return true;
   }
 
@@ -129,15 +130,49 @@ export class TauriCanvasClient {
     void invoke("fresh_agent_session", { agentId }).catch((e) => this.reportFailure("fresh_agent_session", e));
   }
 
-  createWorkspace(name: string, repo: string, boardId?: string) {
-    void invoke("create_workspace", { name, repo, boardId: boardId ?? null }).catch(console.error);
+  async createWorkspace(name: string, repo: string, boardId?: string): Promise<boolean> {
+    try {
+      await invoke("create_workspace", { name, repo, boardId: boardId ?? null });
+      return true;
+    } catch (error) {
+      this.reportFailure("create workspace", error);
+      return false;
+    }
   }
 
   ptyInput(agentId: string, bytes: Uint8Array): boolean {
-    void invoke("pty_input", { agentId, data: b64encode(bytes) })
+    void invoke("pty_input", { agentId, data: encodePtyInput(bytes) })
       .then(() => this.clearPtyFailures("pty_input", agentId))
       .catch((error) => this.reportPtyFailure("pty_input", agentId, error));
     return true;
+  }
+
+  coordinatorInput(agentId: string, canvasId: string, boardId: string, bytes: Uint8Array, requestId = coordinatorInputRequestId()): Promise<CoordinatorInputResult> {
+    if (this.disposed) {
+      return Promise.resolve({ status: "rejected", message: "Terminal connection is offline; the message was not sent." });
+    }
+    const args = { agentId, canvasId, boardId, requestId, data: encodePtyInput(bytes) };
+    return new Promise((resolve) => {
+      const finish = (result: CoordinatorInputResult) => {
+        if (!this.pendingCoordinatorInputs.delete(finish)) return;
+        clearTimeout(timeout);
+        resolve(result);
+      };
+      const timeout = window.setTimeout(() => {
+        finish({ status: "unconfirmed", message: "The terminal did not confirm delivery in time." });
+      }, COORDINATOR_INPUT_TIMEOUT_MS);
+      this.pendingCoordinatorInputs.add(finish);
+      const unconfirmed = () =>
+        finish({ status: "unconfirmed", message: "The native connection could not confirm delivery." });
+      try {
+        void invoke<unknown>("coordinator_input", args).then(
+          (result) => finish(parseCoordinatorInputResult(result)),
+          unconfirmed,
+        );
+      } catch {
+        unconfirmed();
+      }
+    });
   }
 
 
@@ -157,6 +192,16 @@ export class TauriCanvasClient {
       this.reportFailure("confirm destructive action", error),
     );
     return true;
+  }
+
+  async forgetAgent(agentId: string, _requestId: string): Promise<boolean> {
+    try {
+      await invoke("confirm_destructive", { agentId, action: "forget" });
+      return true;
+    } catch (error) {
+      this.reportFailure("forget agent", error);
+      return false;
+    }
   }
 
   moveNode(agentId: string, x: number, y: number) {
@@ -398,14 +443,6 @@ export class TauriCanvasClient {
   openObsidian(vaultDir: string, path: string): Promise<void> {
     return invoke("open_obsidian", { vaultDir, path });
   }
-  async defaultVaultDir(): Promise<string | null> {
-    try {
-      return await invoke<string | null>("default_vault_dir");
-    } catch {
-      return null;
-    }
-  }
-
   vaultSearch(dir: string, query: string) {
     void invoke("vault_search", { dir, query }).catch(console.error);
   }

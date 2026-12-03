@@ -177,7 +177,7 @@ export function LoopsPanel() {
             </select>
             {trigger === "idle" && (
               <div role="note" style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)", lineHeight: 1.45, padding: "0 2px 8px" }}>
-                Idle is inferred from terminal output. This loop waits for 30 seconds of silence and will not overwrite a pending approval.
+                Idle is inferred from terminal output, so new idle loops start paused. Review the instruction, then enable the loop card when you want it to send prompts automatically. You can also run it manually. It waits for 30 seconds of silence and will not overwrite a pending approval.
               </div>
             )}
             {trigger === "interval" && (
@@ -212,7 +212,7 @@ export function LoopsPanel() {
               style={{ padding: "5px 14px", color: "var(--cv-done)" }}
               onClick={save}
             >
-              start loop
+              {trigger === "idle" ? "create paused loop" : "start loop"}
             </button>
           </div>
         )}

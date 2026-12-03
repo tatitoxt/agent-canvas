@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { CanvasClient, type ServerMsg, type SessionDescriptor, type SnapshotMemoryCard } from "../daemon/client";
+import { CanvasClient, coordinatorInputRequestId, type DelegationFailureReason, type GitAvailability, type ServerMsg, type SessionDescriptor, type SnapshotCoordinatorInput, type SnapshotMemoryCard } from "../daemon/client";
 import { isTauri, TauriCanvasClient } from "../daemon/tauriClient";
 import type { AgentStatus, StatusSource } from "../board/types";
 import { PANEL_META } from "../components/panelMeta";
@@ -10,7 +10,8 @@ import { acquireVaultDraftEditors, hasDirtyVaultPins, isVaultDraftRegistered, sa
 import { normalizeVaultRoot } from "../board/vaultIdentity";
 import { initialNodes } from "../board/mockData";
 import { planGatherLayout, type GatherRect } from "./gatherLayout";
-import { DELEGATION_REQUEST_TTL_MS, rememberDelegationRequest, takeDelegationRequest, takeLegacyDelegationRequest } from "./delegationRequests";
+import { DELEGATION_REQUEST_TTL_MS, clearParallelRetryHint, forgetRememberedDexDispatch, interruptedDexDelegations, markDelegationUncertain, noteDexDispatchEvidence, parallelRetryHint, rememberDelegationRequest, takeDelegationRequest, takeLegacyDelegationRequest, takeParallelRetryCommand } from "./delegationRequests";
+import { forgetCoordinatorReceipt, markCoordinatorUnconfirmed, pendingCoordinatorReceipts, rememberCoordinatorReceipt } from "./coordinatorRequests";
 import { describeAgentCommands, resolveAgentCommand } from "../agentChoices";
 
 const DEX_MAX_PARALLEL_AGENTS = 8;
@@ -20,10 +21,45 @@ const DEX_HELP =
     "Agents: @<agent> <msg> · @all <msg> · check/focus <agent> · approve/deny <agent>",
     `Run: spawn <cli> [task <text>] · parallel <N> <cli> <task> (up to ${DEX_MAX_PARALLEL_AGENTS} agents)`,
     "Control: kill <agent|all> · pause/resume <agent|all> · resume session <agent>",
-    "Boards: switch to/board <name> · new board <name> · apply/save preset <name> · status · dossier/summary",
-    "Canvas: open <panel> · fit view · gather · undo · hide/show chrome · bigger/smaller text · close panels · clear done",
+    "Boards: switch to/board <name> · new board <name> · apply/save preset <name> · status (daemon/agents/workspaces) · dossier/summary",
+    "Canvas: open <panel> · fit view · gather · undo · hide/show chrome · bigger/smaller text · close panels · clear done · clear returned",
     "Tools: run <automation> · handoff <agent> [to <cli>] · permission <agent> <level> · Obsidian <note> · PDF <topic> · share <artifact>",
   ].join("\n\n");
+
+const DEX_HELP_ES =
+  [
+    "Agentes: @<agente> <mensaje> · @all <mensaje> · check/focus <agente> · approve/deny <agente>",
+    `Tareas: spawn <cli> [task <texto>] · parallel <N> <cli> <tarea> (hasta ${DEX_MAX_PARALLEL_AGENTS} agentes)`,
+    "Control: kill <agente|all> · pause/resume <agente|all> · resume session <agente>",
+    "Tableros: switch to/board <nombre> · new board <nombre> · apply/save preset <nombre> · estado (daemon/agentes/espacios) · dossier/summary",
+    "Canvas: abrir <panel> · ajustar vista · ordenar · deshacer · ocultar/mostrar interfaz · texto más grande/chico · cerrar paneles · limpiar terminados/devoluciones",
+    "Herramientas: run <automation> · handoff <agente> [to <cli>] · permission <agente> <nivel> · Obsidian <nota> · PDF <tema> · share <artefacto>",
+  ].join("\n\n");
+
+// Keep typo recovery examples grounded in commands the router can execute.
+// Parameter placeholders are shown as examples; dexSuggestions matches their
+// stable command prefix so users get a useful hint while typing arguments.
+const DEX_COMMAND_EXAMPLES: DexExample[] = [
+  ...["close cards", "close panels", "close terminal cards", "gather", "fit view", "status", "hide chrome", "show chrome", "new task", "clear done", "clear returned", "limpiar devoluciones", "undo", "dossier", "summary", "help"].map((text) => ({ text })),
+  { text: "@<agent> <message>", match: "@" },
+  { text: "@all <message>", match: "@all" },
+  ...["check", "focus", "approve", "deny", "kill", "pause", "resume", "resume session"].map((verb) => ({ text: `${verb} <agent>`, match: verb })),
+  { text: "spawn <cli> task <text>", match: "spawn" },
+  { text: "parallel <N> <cli> <task>", match: "parallel" },
+  { text: "handoff <agent> to <cli>", match: "handoff" },
+  { text: "permission <agent> <level>", match: "permission" },
+  { text: "note <text>", match: "note" },
+  { text: "new board <name>", match: "new board" },
+  { text: "apply preset <name>", match: "apply preset" },
+  { text: "save preset <name>", match: "save preset" },
+  { text: "run <automation>", match: "run" },
+  { text: "open <panel>", match: "open" },
+  { text: "bigger text", match: "bigger" },
+  { text: "smaller text", match: "smaller" },
+  { text: "Obsidian <note>", match: "obsidian" },
+  { text: "PDF <topic>", match: "pdf" },
+  { text: "share <artifact>", match: "share" },
+];
 
 // Reservation closes the dispatch → daemon-ack gap: concurrent commands must
 // not allocate the same display name before a correlated delegation result.
@@ -32,7 +68,7 @@ const pendingAgentNames = new Map<string, { expiresAt: number; requestId?: strin
 const PENDING_AGENT_NAME_TTL_MS = 120_000;
 // There can be only one active Dex reply capture per PTY. A follow-up message
 // closes the previous capture before its bytes become part of the next turn.
-const activeReplyWatches = new Map<string, () => void>();
+const activeReplyWatches = new Map<string, (reason?: "canvas-switched") => void>();
 
 function clearPendingAgentName(name: string, requestId?: string) {
   const key = name.toLowerCase();
@@ -54,11 +90,11 @@ function reserveAgentName(base: string, existing: Set<string>) {
   return name;
 }
 
-function describeDexHelp() {
+function describeDexHelp(spanish = false) {
   return [
-    DEX_HELP,
-    `Panels: open <name> — ${Object.keys(DEX_PANEL_ALIASES).sort().join(", ")}`,
-    `CLIs: ${describeAgentCommands()}`,
+    spanish ? DEX_HELP_ES : DEX_HELP,
+    `${spanish ? "Paneles" : "Panels"}: open <${spanish ? "nombre" : "name"}> — ${Object.keys(DEX_PANEL_ALIASES).sort().join(", ")}`,
+    `${spanish ? "CLIs disponibles" : "CLIs"}: ${describeAgentCommands()}`,
   ].join("\n");
 }
 
@@ -84,6 +120,11 @@ const DEX_PANEL_ALIASES: Record<string, string> = {
   settings: "settings", setting: "settings",
   skills: "skills", skill: "skills",
   tasks: "history", history: "history",
+  bandeja: "inbox", "centro de notificaciones": "inbox",
+  automatizaciones: "automations", bucles: "loops", ajustes: "settings",
+  memoria: "memory", notas: "notes", artefactos: "artifacts", boveda: "vault",
+  archivos: "files", explorador: "explorer", historial: "history", cuentas: "accounts",
+  habilidades: "skills", uso: "usage", "control de versiones": "sc",
 };
 
 type DexExample = { text: string; match?: string };
@@ -95,7 +136,9 @@ function dexSuggestions(input: string, examples: DexExample[], mention = false):
   const words = query.split(" ");
   const ranked = examples.map(({ text, match }) => {
     const target = normalize(match ?? text);
-    const sample = mention ? words.slice(0, target.split(" ").length).join(" ") : query;
+    const sample = mention || (match !== undefined && target.split(" ").length === 1)
+      ? words.slice(0, target.split(" ").length).join(" ")
+      : query;
     const row = Array.from({ length: target.length + 1 }, (_, i) => i);
     for (let i = 1; i <= sample.length; i++) {
       let diagonal = row[0];
@@ -128,15 +171,9 @@ function dexRecovery(reason: string, suggestions: string[], ambiguous = suggesti
 
 function unrecognizedDexCommand(input: string, boards: Record<string, string>): string {
   const examples = [
-    ...["close cards", "close panels", "close terminal cards", "gather", "fit view", "status", "hide chrome", "show chrome", "new task", "clear done"].map((text) => ({ text })),
+    ...DEX_COMMAND_EXAMPLES,
     ...Object.values(boards).map((name) => ({ text: `switch to ${name}` })),
     ...[...new Set(Object.values(DEX_PANEL_ALIASES))].map((panel) => ({ text: `open ${panel}` })),
-    { text: "note <text>", match: "note" },
-    { text: "new board <name>", match: "new board" },
-    { text: "approve <agent>", match: "approve" },
-    { text: "run <automation>", match: "run automation" },
-    { text: "spawn bash" },
-    { text: "parallel 2 bash <task>", match: "parallel" },
   ];
   const suggestions = dexSuggestions(input, examples);
   return dexRecovery("I didn't recognize that command.", suggestions.length ? suggestions : ["status", "open settings"], suggestions.length > 1);
@@ -197,14 +234,57 @@ export type LiveWorkspace = {
   agent_chain?: string[] | null;
 };
 
+type SpawnAttempt = {
+  name: string;
+  command: string;
+  workspaceId?: string;
+  permission: string;
+  accountId?: string;
+  initialInput?: string;
+  boardId: string;
+  displayTask?: string;
+  position?: { x: number; y: number };
+};
+
+type FailedSpawn = SpawnAttempt & { requestId: string; message: string; retryRequestId?: string };
+
+function normalizeFailedSpawns(value: unknown): FailedSpawn[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((entry): FailedSpawn[] => {
+    if (!entry || typeof entry !== "object") return [];
+    const item = entry as Record<string, unknown>;
+    if (typeof item.requestId !== "string" || typeof item.name !== "string" || typeof item.command !== "string" || typeof item.permission !== "string" || typeof item.boardId !== "string" || typeof item.message !== "string") return [];
+    const rawPosition = item.position;
+    const position = rawPosition && typeof rawPosition === "object" && Number.isFinite((rawPosition as { x?: unknown }).x) && Number.isFinite((rawPosition as { y?: unknown }).y)
+      ? { x: (rawPosition as { x: number }).x, y: (rawPosition as { y: number }).y }
+      : undefined;
+    return [{
+      requestId: item.requestId,
+      name: item.name,
+      command: item.command,
+      permission: item.permission,
+      boardId: item.boardId,
+      ...(typeof item.workspaceId === "string" ? { workspaceId: item.workspaceId } : {}),
+      ...(typeof item.accountId === "string" ? { accountId: item.accountId } : {}),
+      ...(typeof item.initialInput === "string" ? { initialInput: item.initialInput } : {}),
+      ...(typeof item.displayTask === "string" ? { displayTask: item.displayTask } : {}),
+      ...(position ? { position } : {}),
+      ...(typeof item.retryRequestId === "string" ? { retryRequestId: item.retryRequestId } : {}),
+      message: item.message,
+    }];
+  });
+}
+
 export type LiveEdge = {
   id: string;
   from: string;
   to: string;
   task: string;
+  request_id?: string | null;
   result?: string;
   files?: number;
   state: "delegated" | "returned" | "failed";
+  failure_reason?: DelegationFailureReason;
   created_at?: string | null;
   resolved_at?: string | null;
 };
@@ -276,7 +356,7 @@ function newOutput(
   }
   if (start >= 0 && before && start < buf.length) appended = buf.subarray(start);
   if (appended.length === 0) return truncated ? "[earlier terminal output truncated]" : "";
-  const output = new TextDecoder()
+  const lines = new TextDecoder()
     .decode(appended)
     .replace(ANSI_RX, "")
     .replace(/\r/g, "\n")
@@ -290,11 +370,14 @@ function newOutput(
         !l.endsWith("#") &&
         !/[❯›⟩»]\s*$/.test(l) &&
         !/^[\s─━═┄┈╌╍╴╶│┃┆┊╎╏┌┐└┘├┤┬┴┼╔╗╚╝╠╣╦╩╬▏▎▍▌▋▊▉█▔▁_\-–—=~·•∙]+$/.test(l) &&
-        !l.includes(sent),
-    )
-    .slice(0, 3)
-    .join(" · ")
-    .slice(0, 160);
+        // Terminals often echo the submitted command as part of a legitimate
+        // response (for example, `status: clean`). Remove only a line that is
+        // exactly the echoed command; substring matching hides real answers.
+        l !== sent.trim(),
+    );
+  const preview = lines.slice(0, 3).join(" · ");
+  const clipped = lines.length > 3 || preview.length > 160;
+  const output = `${preview.slice(0, 160)}${clipped ? " … [reply clipped; open terminal for full output]" : ""}`;
   return truncated
     ? `[earlier terminal output truncated]${output ? ` · ${output}` : ""}`
     : output;
@@ -365,12 +448,95 @@ function isApprovalPrompt(buf: Uint8Array | undefined): boolean {
   const text = new TextDecoder()
     .decode(buf.subarray(Math.max(0, buf.length - 4096)))
     .replace(ANSI_RX, "");
-  const line = text.split(/[\r\n]/).reverse().map((part) => part.trim()).find(Boolean);
-  if (!line) return false;
-  const lower = line.toLowerCase();
+  const tail = text.split(/[\r\n]/).slice(-5).join(" ").replace(/\s+/g, " ").trim();
+  if (!tail) return false;
+  const lower = tail.toLowerCase();
   if (["(y/n)", "[y/n]", "[y]", "(yes/no)", "do you want to proceed", "would you like to proceed", "needs your approval", "press enter to"].some((phrase) => lower.includes(phrase))) return true;
   return (lower.includes("allow") || lower.includes("approve") || lower.includes("permission")) &&
-    (line.endsWith("?") || lower.startsWith("allow ") || lower.startsWith("approve "));
+    (/[?]$/.test(tail) || /\b(?:allow|approve)\b/.test(lower));
+}
+
+const pendingCoordinatorInputs = new Set<string>();
+
+function coordinatorInputKey(canvasId: string | null, agentId: string) {
+  return JSON.stringify([canvasId, agentId]);
+}
+
+function coordinatorInputBlock(get: () => BoardState, agent: LiveAgent) {
+  if (agent.status === "exited") return "exited";
+  if (agent.paused || agent.status === "paused") return "paused";
+  if (get().approvals[agent.id] || isApprovalPrompt(get().ptyBuffer(agent.id))) return "awaiting approval";
+  if (pendingCoordinatorInputs.has(coordinatorInputKey(get().canvasId, agent.id))) return "awaiting a delivery receipt";
+  return null;
+}
+
+function coordinatorInputAcknowledged(state: BoardState) {
+  return state.coordinatorInputAckSupported && state.canvasId !== null;
+}
+
+function submitCoordinatorInput(
+  get: () => BoardState,
+  post: (text: string, agentId: string, receiptId?: string) => void,
+  agent: LiveAgent,
+  label: string,
+  text: string,
+  payload: Uint8Array,
+): boolean {
+  const id = agent.id;
+  const before = get().ptyBuffer(id);
+  const beforeEnd = Math.max(ptyBufferWindow(before)?.end ?? 0, ptyBufferCursor(id) ?? 0, agent.output_bytes ?? 0);
+  const startWatch = () => watchReply(get, post, id, label, before, text, beforeEnd);
+  const origin = get().canvasId;
+  if (!coordinatorInputAcknowledged(get()) || origin === null) {
+    if (!get().sendInput(id, payload)) return false;
+    activeReplyWatches.get(id)?.();
+    startWatch();
+    return true;
+  }
+  const connection = client;
+  if (!connection || waitingForCanvasIdentity) return false;
+  const requestId = coordinatorInputRequestId();
+  const boardId = agent.board_id ?? "main";
+  if (get().coordinatorInputRecoverySupported && !rememberCoordinatorReceipt(origin, { requestId, agentId: id, boardId, label })) {
+    warnCanvasStorageUnavailable();
+  }
+  const key = coordinatorInputKey(origin, id);
+  pendingCoordinatorInputs.add(key);
+  activeReplyWatches.get(id)?.();
+  const reportUnconfirmed = (detail = "") => {
+    const threadKey = threadKeyForCanvas(origin);
+    const log = get().canvasId === origin ? get().threadLog : threadKey ? loadThreadLog(threadKey) : [];
+    if (log.some((line) => line.coordinatorReceiptId === requestId)) return;
+    post(`${label}: delivery unconfirmed. Check the terminal before retrying.${detail}`, id);
+    markCoordinatorUnconfirmed(origin, requestId);
+  };
+  void connection.coordinatorInput(id, origin, boardId, payload, requestId).then((receipt) => {
+    const detail = receipt.message ? ` ${receipt.message}` : "";
+    switch (receipt.status) {
+      case "written":
+        if (get().canvasId === origin && client === connection && !waitingForCanvasIdentity) {
+          post(`${label}: input queued by Canvas; collecting reply.`, id, requestId);
+          startWatch();
+        } else {
+          post(`${label}: input queued by Canvas. Open the original terminal to check the result.`, id, requestId);
+        }
+        break;
+      case "held":
+        post(`${label}: input awaiting approval. Review the pending input before approving or denying it.`, id, requestId);
+        break;
+      case "denied":
+        post(`${label}: input denied by the agent's policy.${detail}`, id, requestId);
+        break;
+      case "rejected":
+        post(`${label}: input rejected.${detail}`, id, requestId);
+        break;
+      case "unconfirmed":
+        reportUnconfirmed(detail);
+        return;
+    }
+    forgetCoordinatorReceipt(origin, requestId);
+  }).catch(() => reportUnconfirmed()).finally(() => pendingCoordinatorInputs.delete(key));
+  return true;
 }
 
 function watchReply(
@@ -382,6 +548,7 @@ function watchReply(
   sent: string,
   sentAtEnd?: number,
 ): () => void {
+  const origin = get().canvasId;
   const initial = get().agents[agentId];
   const beforeEnd = sentAtEnd ?? Math.max(
     ptyBufferWindow(before)?.end ?? 0,
@@ -389,6 +556,7 @@ function watchReply(
     initial?.output_bytes ?? 0,
   );
   const collect = () => {
+    if (get().canvasId !== origin) return "";
     const buf = get().ptyBuffers[agentId];
     return buf ? newOutput(buf, before, sent, beforeEnd) : "";
   };
@@ -401,10 +569,15 @@ function watchReply(
   let doneSince: number | null = null;
   let stopped = false;
   const truncationMarker = "[earlier terminal output truncated]";
-  const finish = (out: string, reason: "completed" | "ready" | "exited" | "missing" | "timeout" | "completion-timeout" | "interrupted") => {
+  const finish = (out: string, reason: "completed" | "ready" | "exited" | "missing" | "timeout" | "completion-timeout" | "interrupted" | "canvas-switched") => {
     if (stopped) return;
     stopped = true;
     if (activeReplyWatches.get(agentId) === cancel) activeReplyWatches.delete(agentId);
+    if (reason === "canvas-switched") {
+      const detail = "reply tracking stopped after the canvas switch. Open the original terminal to check the result.";
+      post(out ? `← ${name}: ${out} (partial; ${detail})` : `… ${name}: ${detail}`, agentId);
+      return;
+    }
     if (reason === "completion-timeout") {
       const detail = out === truncationMarker
         ? "terminal output was truncated and no reply text could be recovered."
@@ -423,9 +596,13 @@ function watchReply(
     if (out) post(`← ${name}: ${out}${partial ? ` (partial; ${detail})` : ""}${readyNote}${truncationNote}`, agentId);
     else post(`… ${name}: ${reason === "timeout" ? detail : `${detail} before a reply was captured`}.`, agentId);
   };
-  const cancel = () => finish(collect(), "interrupted");
+  const cancel = (reason?: "canvas-switched") => finish(collect(), reason ?? "interrupted");
   const poll = () => {
     if (stopped) return;
+    if (get().canvasId !== origin) {
+      finish("", "canvas-switched");
+      return;
+    }
     const out = collect();
     const agent = get().agents[agentId];
     if (!agent || agent.status === "exited") {
@@ -637,8 +814,37 @@ function describeAgentMatch(agents: LiveAgent[], query: string): string {
  * fields, so the agent card + usage bucket get the label optimistically
  * until the next snapshot makes it authoritative. */
 const pendingAccts = new Map<string, string>();
+const PENDING_SPAWN_TASK_TTL_MS = 5 * 60_000;
+const FAILED_SPAWNS_KEY = "cv-failed-spawns";
+const pendingSpawnAttempts = new Map<string, { attempt: SpawnAttempt; canvasId: string | null; expiresAt: number }>();
 
-type ThreadLine = { role: "you" | "thread"; text: string; agentId?: string };
+function takePendingSpawnAttempt(name: string, canvasId: string | null, requestId?: string) {
+  const now = Date.now();
+  for (const [id, pending] of pendingSpawnAttempts) {
+    if (pending.expiresAt <= now) pendingSpawnAttempts.delete(id);
+  }
+  if (requestId) {
+    const pending = pendingSpawnAttempts.get(requestId);
+    if (!pending || pending.canvasId !== canvasId || pending.attempt.name !== name) return undefined;
+    pendingSpawnAttempts.delete(requestId);
+    return { requestId, ...pending.attempt };
+  }
+  const matches = [...pendingSpawnAttempts.entries()].filter(([, pending]) => pending.canvasId === canvasId && pending.attempt.name === name);
+  if (matches.length !== 1) return undefined;
+  const [id, pending] = matches[0];
+  pendingSpawnAttempts.delete(id);
+  return { requestId: id, ...pending.attempt };
+}
+
+type ThreadLine = {
+  role: "you" | "thread";
+  text: string;
+  agentId?: string;
+  delegationFailureId?: string;
+  delegationStartedId?: string;
+  delegationResultId?: string;
+  coordinatorReceiptId?: string;
+};
 const THREAD_KEY = "cv-thread-log";
 const ORCHESTRATORS_KEY = "canvas:orchestrators";
 const DISMISSED_RETURNS_KEY = "cv-inbox-dismissed-returns";
@@ -673,7 +879,11 @@ function loadThreadLog(key = THREAD_KEY): ThreadLine[] {
         !!line && typeof line === "object" &&
         (line.role === "you" || line.role === "thread") &&
         typeof line.text === "string" &&
-        (line.agentId === undefined || typeof line.agentId === "string"),
+        (line.agentId === undefined || typeof line.agentId === "string") &&
+        (line.delegationFailureId === undefined || typeof line.delegationFailureId === "string") &&
+        (line.delegationStartedId === undefined || typeof line.delegationStartedId === "string") &&
+        (line.delegationResultId === undefined || typeof line.delegationResultId === "string") &&
+        (line.coordinatorReceiptId === undefined || typeof line.coordinatorReceiptId === "string"),
       )
       .slice(-MAX_THREAD_LINES);
   } catch {
@@ -686,7 +896,7 @@ function loadThreadLogForCanvas(
   previousCanvasId: string | null,
   currentLog: ThreadLine[],
 ): ThreadLine[] {
-  if (!canvasId) return currentLog;
+  if (!canvasId) return previousCanvasId ? [] : currentLog;
   const key = threadKeyForCanvas(canvasId);
   if (!key) return currentLog;
   if (canvasId === previousCanvasId) return currentLog;
@@ -709,7 +919,8 @@ function loadThreadLogForCanvas(
     // Messages sent before the first snapshot were memory-only. Keep them
     // after loading or migrating the durable history for this canvas.
     for (const line of pendingLog) {
-      thread = logLine(thread ?? [], line.role, line.text, line.agentId, key);
+      const { role, text, agentId, ...delegation } = line;
+      thread = logLine(thread ?? [], role, text, agentId, key, delegation);
     }
     return thread ?? pendingLog;
   } catch {
@@ -721,6 +932,8 @@ function loadThreadLogForCanvas(
 function canvasStorageKey(baseKey: string, canvasId: string | null | undefined) {
   return canvasId ? `${baseKey}:${encodeURIComponent(canvasId)}` : null;
 }
+
+const DISMISSED_RECOVERY_BACKUPS_KEY = "cv-dismissed-recovery-backups";
 
 const canvasMemoryFallbacks = new Map<string, Map<string, unknown>>();
 const legacyCanvasOwners = new Map<string, string>();
@@ -908,7 +1121,12 @@ function logLine(
   text: string,
   agentId?: string,
   storageKey: string | null = THREAD_KEY,
+  metadata: Omit<ThreadLine, "role" | "text" | "agentId"> = {},
 ): ThreadLine[] {
+  const { delegationFailureId, delegationResultId, coordinatorReceiptId } = metadata;
+  if (delegationFailureId && log.some((line) => line.delegationFailureId === delegationFailureId)) return log;
+  if (delegationResultId && log.some((line) => line.delegationResultId === delegationResultId)) return log;
+  if (coordinatorReceiptId && log.some((line) => line.coordinatorReceiptId === coordinatorReceiptId)) return log;
   const progressUpdate = role === "thread" && agentId && /^… .*: still monitoring\b/.test(text);
   const retained = progressUpdate
     ? log.filter((line) => !(
@@ -917,7 +1135,9 @@ function logLine(
         /^… .*: still monitoring\b/.test(line.text)
       ))
     : log;
-  const next = [...retained.slice(-(MAX_THREAD_LINES - 1)), { role, text, agentId }];
+  const next = [...retained.slice(-(MAX_THREAD_LINES - 1)), {
+    role, text, agentId, ...metadata,
+  }];
   try {
     const { serialized } = serializeThreadLogForStorage(next);
     if (storageKey) localStorage.setItem(storageKey, serialized);
@@ -927,12 +1147,85 @@ function logLine(
   return next;
 }
 
-function dexReplyPatch(state: BoardState, originKey: string | null, text: string, agentId?: string) {
+function logUnconfirmedDelegation(
+  log: ThreadLine[],
+  edge: LiveEdge,
+  worker: string,
+  storageKey: string | null,
+) {
+  return logLine(log, "thread",
+    `Worker ${worker} exited before returning a result. The task may have reached the worker. Review its terminal and worktree before replaying.`,
+    edge.to, storageKey, { delegationFailureId: edge.id });
+}
+
+function logDelegationResult(log: ThreadLine[], edge: LiveEdge, worker: string, storageKey: string | null) {
+  const files = edge.files ? ` (${edge.files} changed file${edge.files === 1 ? "" : "s"})` : "";
+  const text = `parallel worker ${worker} returned: ${edge.result || "completed"}${files}`;
+  if (log.some((line) => line.role === "thread" && !line.delegationResultId && line.agentId === edge.to && line.text === text)) return log;
+  return logLine(log, "thread", text, edge.to, storageKey, { delegationResultId: edge.id });
+}
+
+function restoreCoordinatorReceipts(
+  log: ThreadLine[],
+  canvasId: string,
+  receipts: SnapshotCoordinatorInput[],
+  approvals: Record<string, string>,
+) {
+  const storageKey = threadKeyForCanvas(canvasId);
+  const byId = new Map(receipts.map((receipt) => [receipt.request_id, receipt]));
+  for (const request of pendingCoordinatorReceipts(canvasId)) {
+    const { requestId, agentId, boardId, label } = request;
+    if (log.some((line) => line.coordinatorReceiptId === requestId)) {
+      forgetCoordinatorReceipt(canvasId, requestId);
+      continue;
+    }
+    const receipt = byId.get(requestId);
+    const status = receipt?.agent_id === agentId && receipt.board_id === boardId ? receipt.status : "pending";
+    const appendReceipt = (message: string) => logLine(log, "thread", `${label}: ${message}`, agentId, storageKey, { coordinatorReceiptId: requestId });
+    switch (status) {
+      case "written":
+        log = appendReceipt("input queued by Canvas before reopening. Open the terminal to check the result.");
+        break;
+      case "held": {
+        const detail = approvals[agentId]
+          ? "Review the current approval in the terminal."
+          : "The earlier approval is no longer available. Check the terminal before retrying.";
+        log = appendReceipt(`input was held for approval before reopening. ${detail}`);
+        break;
+      }
+      case "denied":
+        log = appendReceipt("input denied by the agent's policy before reopening.");
+        break;
+      case "rejected":
+        log = appendReceipt("input rejected before reopening.");
+        break;
+      default:
+        if (request.unconfirmedReported !== true && !pendingCoordinatorInputs.has(coordinatorInputKey(canvasId, agentId))) {
+          log = logLine(log, "thread", `${label}: delivery unconfirmed after reopening. Check the terminal before retrying.`, agentId, storageKey);
+          markCoordinatorUnconfirmed(canvasId, requestId);
+        }
+        continue;
+    }
+    forgetCoordinatorReceipt(canvasId, requestId);
+  }
+  return log;
+}
+
+function wasWaitingForDelegation(log: ThreadLine[], edge: LiveEdge) {
+  return log.some((line) => line.delegationStartedId === edge.id || (
+    !line.delegationStartedId && line.agentId === edge.to && line.role === "thread" &&
+    line.text.startsWith("parallel worker ") &&
+    line.text.endsWith(` started for: ${edge.task.slice(0, 160)}; waiting for CANVAS_RESULT`)
+  ));
+}
+
+function dexReplyPatch(state: BoardState, originKey: string | null, text: string, agentId?: string, receiptId?: string) {
+  const metadata = receiptId ? { coordinatorReceiptId: receiptId } : undefined;
   if (originKey && originKey !== threadKeyForCanvas(state.canvasId)) {
-    logLine(loadThreadLog(originKey), "thread", text, agentId, originKey);
+    logLine(loadThreadLog(originKey), "thread", text, agentId, originKey, metadata);
     return state;
   }
-  return { threadLog: logLine(state.threadLog, "thread", text, agentId, originKey) };
+  return { threadLog: logLine(state.threadLog, "thread", text, agentId, originKey, metadata) };
 }
 
 function serializeThreadLogForStorage(log: ThreadLine[]): { lines: ThreadLine[]; serialized: string } {
@@ -1011,10 +1304,10 @@ function saveGuardrails(guardrails: Guardrails, overrides: Record<string, boolea
 /** The 4-level permission ladder with its one-line descriptions — shown in
  * every picker that chooses a level (spawn bar, delegate, automations). */
 export const PERMISSION_LEVELS = [
-  { id: "supervised", label: "Supervised", hint: "approve every command + edit" },
-  { id: "auto_accept", label: "Auto accept edits", hint: "edits apply silently, commands still ask" },
-  { id: "auto", label: "Auto", hint: "agent decides, you review at the end" },
-  { id: "full", label: "Full access", hint: "no prompts" },
+  { id: "supervised", label: "Supervised", hint: "Canvas holds some detected sensitive input for approval" },
+  { id: "auto_accept", label: "Pass-through tier 1", hint: "No Canvas input gate; delegated children are capped at tier 1" },
+  { id: "auto", label: "Pass-through tier 2", hint: "No Canvas input gate; delegated children are capped at tier 2" },
+  { id: "full", label: "Pass-through tier 3", hint: "No Canvas input gate; this is not an OS sandbox" },
 ] as const;
 
 type BoardState = {
@@ -1025,7 +1318,14 @@ type BoardState = {
   approvalAckSupported: boolean;
   /** A client exists and is waiting for its first snapshot (canvas identity included). */
   snapshotPending: boolean;
+  coordinatorInputAckSupported: boolean;
+  coordinatorInputRecoverySupported: boolean;
+  agentForgetAckSupported: boolean;
   agents: Record<string, LiveAgent>;
+  /** Initial task brief shown on agent cards and retained per canvas locally. */
+  agentTasks: Record<string, string>;
+  /** Spawn requests the daemon rejected after the UI accepted the send. */
+  failedSpawns: FailedSpawn[];
   /** Latest terminal activity line per agent. Kept outside `agents` so a busy
    * terminal does not rewrite every agent object — and with it every canvas node. */
   activityLines: Record<string, string>;
@@ -1033,13 +1333,23 @@ type BoardState = {
   boards: Record<string, string>;
   activeBoard: string;
   edges: Record<string, LiveEdge>;
+  /** Explicit daemon rejections for correlated delegation/replay requests. */
+  delegationFailures: Record<string, string>;
   dismissedReturns: Record<string, true>;
   workspaces: Record<string, LiveWorkspace>;
   /** The board repo's origin (https) — powers the GitHub shortcuts. */
   repoUrl: string | null;
   /** Opaque identity of the SQLite canvas backing this snapshot. */
   canvasId: string | null;
+  recoveryBackupFile: string | null;
+  dismissedRecoveryBackups: Record<string, true>;
+  dismissBoardRecoveryNotice: () => void;
   cliIdentities: Record<string, { account?: string | null; model?: string | null; source?: string | null }>;
+  /** Known agent CLIs resolvable from the connected daemon's PATH; null means unknown/older daemon. */
+  detectedClis: string[] | null;
+  /** Agent CLIs checked for the daemon's fallback chain; null means unknown/older daemon. */
+  fallbackClis: string[] | null;
+  gitAvailability: GitAvailability | null;
   /** Registered named CLI accounts (id → account). */
   accounts: Record<string, { account_id: string; cli: string; label: string }>;
   /** PTY bytes produced per usage key since this client connected — the
@@ -1084,8 +1394,14 @@ type BoardState = {
    * responses still update embedded note content but cannot steal the editor. */
   vaultFileRequestPath: string | null;
   vaultReadFailure: { dir: string; path: string; message: string } | null;
-  /** Latest vault full-text search hits. */
+  vaultNavigationBlocked: { dir: string; path: string; message: string } | null;
+  vaultReloadBlocked: { dir: string; path: string; message: string } | null;
+  vaultStaleNoteRecovery: { dir: string; path: string; message: string } | null;
+  /** Latest vault full-text search hits and the query that produced them. */
   vaultHits: { path: string; line: number; text: string }[];
+  vaultHitsQuery: string | null;
+  /** Results keyed by vault + normalized query so concurrent search surfaces cannot overwrite one another. */
+  vaultSearchResults: Record<string, { hits: { path: string; line: number; text: string }[] }>;
   /** Obsidian vaults discovered on this machine (obsidian.json + markers). */
   vaultKnown: { name: string; path: string }[];
   /** Studio dossier markdown (Studios: repo → material). */
@@ -1164,7 +1480,9 @@ type BoardState = {
   /** agent_id → latest fetched unified diff text. */
   diffTexts: Record<string, string>;
   requestDiff: (agentId: string) => void;
-  spawn: (name: string, command: string, workspaceId?: string, permission?: string, accountId?: string, initialInput?: string) => boolean;
+  spawn: (name: string, command: string, workspaceId?: string, permission?: string, accountId?: string, initialInput?: string, boardId?: string, displayTask?: string, requestId?: string) => boolean;
+  retryFailedSpawn: (requestId: string) => void;
+  dismissFailedSpawn: (requestId: string) => void;
   resumeAgent: (agentId: string) => void;
   freshAgentSession: (agentId: string) => void;
   createAccount: (cli: string, label: string, env?: string) => void;
@@ -1196,6 +1514,7 @@ type BoardState = {
   vaultRead: (path: string, force?: boolean, onRead?: (text: string) => void) => Promise<boolean>;
   vaultReloadNote: (path: string, copy: (drafts: string[]) => Promise<void>) => Promise<boolean>;
   vaultOpenNote: (path: string, force?: boolean) => Promise<boolean>;
+  clearVaultNavigationBlockIfClean: () => void;
   vaultPeek: (path: string) => void;
   vaultAsset: (path: string) => void;
   vaultSearch: (query: string) => void;
@@ -1278,8 +1597,8 @@ type BoardState = {
   studioDocNow: (boardId?: string) => boolean | undefined;
   closeStudioDoc: () => void;
   artifactDelete: (artifactId: string) => void;
-  createWorkspace: (name: string, repo: string) => void;
-  delegate: (from: string, name: string, command: string, task: string, permission?: string, position?: { x: number; y: number }, boardId?: string, requestId?: string, initialInput?: string, purpose?: "handoff", workspaceId?: string) => boolean;
+  createWorkspace: (name: string, repo: string) => boolean | Promise<boolean>;
+  delegate: (from: string, name: string, command: string, task: string, permission?: string, position?: { x: number; y: number }, boardId?: string, requestId?: string, initialInput?: string, purpose?: "handoff" | "replay" | "parallel", workspaceId?: string, retryCommand?: string) => boolean;
   kill: (agentId: string) => boolean;
   /** Hand off a finished agent's work: spawn a same-CLI successor whose first
    * input is a brief (who it replaces, branch/files it left, tail of output). */
@@ -1308,7 +1627,7 @@ type BoardState = {
   bumpFont: (delta: number) => void;
   undoMove: () => boolean;
   requestView: () => void;
-  clearDone: () => number;
+  clearDone: () => Promise<number>;
   /** Local short-request router (Deska-style): runs instant commands
    * client-side — no agent spawn, no token spend. Returns feedback text. */
   quickRequest: (text: string) => string | Promise<string>;
@@ -1318,6 +1637,7 @@ type BoardState = {
   navRequest: { key: string; n: number } | null;
   edgeDetail: string | null;
   setEdgeDetail: (id: string | null) => void;
+  dismissDelegationFailure: (requestId: string) => void;
   /** Open counts the GitHub panels last fetched — shown as live facts in the Library rail. */
   ghCounts: { prs?: number; issues?: number; actions?: number };
   requestNav: (key: string) => void;
@@ -1427,7 +1747,7 @@ type BoardState = {
 };
 
 let client: DaemonTransport | null = null;
-let pendingCanvasClient: DaemonTransport | null = null;
+let waitingForCanvasIdentity = false;
 let vaultNoteSession = 0;
 let vaultNavigationIntent = 0;
 let pendingVaultListing: {
@@ -1601,6 +1921,8 @@ async function mutateVaultNote(
   }
 }
 
+const pendingAgentForgets = new Map<string, { agentId: string; resolve: (success: boolean) => void; timer: ReturnType<typeof setTimeout> }>();
+
 export const useBoard = create<BoardState>((set, get) => ({
   connected: false,
   processSuspendSupported: !/^win/i.test(navigator.platform),
@@ -1608,16 +1930,34 @@ export const useBoard = create<BoardState>((set, get) => ({
   // Don't allow create actions in the brief render before the initial daemon
   // snapshot establishes the active canvas/board identity.
   snapshotPending: Boolean(TOKEN) || isTauri(),
+  coordinatorInputAckSupported: false,
+  coordinatorInputRecoverySupported: false,
+  agentForgetAckSupported: false,
   agents: {},
+  agentTasks: {},
+  failedSpawns: [],
   activityLines: {},
   boards: { main: "Main" },
   activeBoard: "main",
   edges: {},
+  delegationFailures: {},
   dismissedReturns: {},
   workspaces: {},
   repoUrl: null,
   canvasId: null,
+  recoveryBackupFile: null,
+  dismissedRecoveryBackups: {},
+  dismissBoardRecoveryNotice: () => {
+    const { canvasId, recoveryBackupFile, dismissedRecoveryBackups } = get();
+    if (!canvasId || !recoveryBackupFile) return;
+    const dismissed = { ...dismissedRecoveryBackups, [recoveryBackupFile]: true as const };
+    set({ dismissedRecoveryBackups: dismissed });
+    persistCanvasValue(DISMISSED_RECOVERY_BACKUPS_KEY, canvasId, dismissed);
+  },
   cliIdentities: {},
+  detectedClis: null,
+  fallbackClis: null,
+  gitAvailability: null,
   accounts: {},
   memories: {},
   memoryCards: {},
@@ -1636,7 +1976,12 @@ export const useBoard = create<BoardState>((set, get) => ({
   vaultFile: null,
   vaultFileRequestPath: null,
   vaultReadFailure: null,
+  vaultNavigationBlocked: null,
+  vaultReloadBlocked: null,
+  vaultStaleNoteRecovery: null,
   vaultHits: [],
+  vaultHitsQuery: null,
+  vaultSearchResults: {},
   vaultKnown: [],
   studioDoc: null,
   theme: localStorage.getItem("cv-theme") ?? "obsidian",
@@ -1712,17 +2057,20 @@ export const useBoard = create<BoardState>((set, get) => ({
     // A client whose socket already closed is dead weight — drop it so a
     // manual "connect" click (or the auto-reconnect timer) can retry.
     if (client && client.isClosed()) client = null;
-    if (client || pendingCanvasClient || (!t && !isTauri())) return;
-    let deferredCanvasEvents: Array<() => void> | null = null;
+    if (client || (!t && !isTauri())) return;
+    waitingForCanvasIdentity = get().canvasId !== null;
+    let receivedSnapshot = false;
     let canvasSwitchVetoed = false;
     set({ snapshotPending: true });
+    const acknowledgeSpawnRetry = (requestId: string) => set((state) => {
+      if (!state.failedSpawns.some((failed) => failed.retryRequestId === requestId)) return {};
+      const failedSpawns = state.failedSpawns.filter((failed) => failed.retryRequestId !== requestId);
+      persistCanvasValue(FAILED_SPAWNS_KEY, state.canvasId, failedSpawns);
+      return { failedSpawns };
+    });
     const handlers = {
-      onControl: (msg: ServerMsg, draftsSaved = false) => {
-        if (canvasSwitchVetoed || (client !== connection && pendingCanvasClient !== connection)) return;
-        if (deferredCanvasEvents) {
-          deferredCanvasEvents.push(() => handlers.onControl(msg));
-          return;
-        }
+      onControl: (msg: ServerMsg) => {
+        if (canvasSwitchVetoed || client !== connection || (waitingForCanvasIdentity && msg.type !== "snapshot")) return;
         const { agents, edges } = get();
         switch (msg.type) {
           case "notice":
@@ -1739,8 +2087,19 @@ export const useBoard = create<BoardState>((set, get) => ({
             // Free any Dex spawn-name reservation once the daemon confirms
             // the terminal exists. The TTL remains the fallback for launches
             // rejected before a `spawned` event arrives.
-            clearPendingAgentName(msg.name);
+            if (msg.request_id) clearPendingAgentName(msg.name, msg.request_id);
+            if (msg.request_id) acknowledgeSpawnRetry(msg.request_id);
+            const previousFallback = msg.fallback_from
+              ? Object.values(agents).find((agent) => agent.name === msg.name)
+              : undefined;
+            const spawnAttempt = takePendingSpawnAttempt(msg.name, get().canvasId, msg.request_id ?? undefined);
+            const task = spawnAttempt?.displayTask ?? (previousFallback ? get().agentTasks[previousFallback.id] : undefined);
+            const agentTasks = task
+              ? { ...get().agentTasks, [msg.agent_id]: task }
+              : get().agentTasks;
+            if (task) persistCanvasValue("cv-agenttasks", get().canvasId, agentTasks);
             set({
+              ...(task ? { agentTasks } : {}),
               agents: {
                 ...agents,
                 [msg.agent_id]: {
@@ -1803,6 +2162,32 @@ export const useBoard = create<BoardState>((set, get) => ({
               const [spot] = getAgentSpawnPositions(1, st.viewportRect, occupied);
               if (spot) get().moveNode(msg.agent_id, spot.x, spot.y, false);
             }
+            break;
+          }
+          case "spawn_rejected": {
+            const attempt = takePendingSpawnAttempt(msg.name, get().canvasId, msg.request_id);
+            clearPendingAgentName(msg.name, msg.request_id);
+            const pendingTermPositions = { ...get().pendingTermPositions };
+            if (pendingTermPositions[msg.name]) {
+              delete pendingTermPositions[msg.name];
+              set({ pendingTermPositions });
+            }
+            const pendingSpawnPositions = { ...get().pendingSpawnPositions };
+            if (pendingSpawnPositions[msg.name]) {
+              delete pendingSpawnPositions[msg.name];
+              set({ pendingSpawnPositions });
+            }
+            set((state) => {
+              const retry = state.failedSpawns.find((failed) => failed.retryRequestId === msg.request_id);
+              if (!attempt && !retry) return {};
+              const updated = retry
+                ? state.failedSpawns.map((failed) => failed.retryRequestId === msg.request_id ? { ...failed, retryRequestId: undefined, message: msg.message } : failed)
+                : [...state.failedSpawns.filter((failed) => failed.requestId !== msg.request_id), { ...attempt!, message: msg.message }];
+              const failedSpawns = updated;
+              persistCanvasValue(FAILED_SPAWNS_KEY, state.canvasId, failedSpawns);
+              return { failedSpawns, spawnOpen: true };
+            });
+            get().notify(`could not start ${msg.name}: ${msg.message}`);
             break;
           }
           case "workspace_created":
@@ -2089,13 +2474,18 @@ export const useBoard = create<BoardState>((set, get) => ({
             // consume a different in-flight request with the same name.
             const pending = msg.request_id
               ? takeDelegationRequest(msg.request_id)
-              : takeLegacyDelegationRequest(msg.from, childName);
+              : takeLegacyDelegationRequest(msg.from, childName, undefined, get().canvasId);
             const matchedRequestId = msg.request_id ?? (
               pending && "requestId" in pending && typeof pending.requestId === "string"
                 ? pending.requestId
                 : undefined
             );
+            clearParallelRetryHint(matchedRequestId);
+            forgetRememberedDexDispatch(get().canvasId, matchedRequestId);
             if (matchedRequestId) clearPendingAgentName(childName, matchedRequestId);
+            // A reconnect snapshot can already include this buffered dispatch
+            // with a newer owner or a result. Its existing ticket wins.
+            if (edges[msg.edge_id]) break;
             if (pending?.position) get().moveNode(msg.to, pending.position.x, pending.position.y);
             if (pending?.purpose === "handoff") {
               const parentName = get().agents[msg.from]?.name ?? msg.from;
@@ -2109,6 +2499,7 @@ export const useBoard = create<BoardState>((set, get) => ({
                   from: msg.from,
                   to: msg.to,
                   task: msg.task,
+                  request_id: msg.request_id,
                   // Live delegation events do not carry the persisted edge
                   // timestamp. Stamp receipt so a new task wins over a
                   // restored edge for the same agent until the next snapshot.
@@ -2127,46 +2518,75 @@ export const useBoard = create<BoardState>((set, get) => ({
                 `parallel worker ${name} started for: ${msg.task.slice(0, 160)}; waiting for CANVAS_RESULT`,
                 msg.to,
                 threadKeyForCanvas(s.canvasId),
+                { delegationStartedId: msg.edge_id },
               ) }));
+            }
+            break;
+          }
+          case "delegation_already_accepted": {
+            const pending = takeDelegationRequest(msg.request_id);
+            clearParallelRetryHint(msg.request_id);
+            forgetRememberedDexDispatch(get().canvasId, msg.request_id);
+            if (!pending) break;
+            clearPendingAgentName(pending.name, msg.request_id);
+            const detail = `Delegation for ${pending.name} was already accepted as ticket ${msg.edge_id}.`;
+            if (pending.purpose === "parallel" || pending.purpose === "handoff") {
+              set((s) => ({ threadLog: logLine(s.threadLog, "thread", detail, msg.to, threadKeyForCanvas(s.canvasId)) }));
+            }
+            get().notify(detail);
+            break;
+          }
+          case "delegation_dispatch_uncertain": {
+            const pending = markDelegationUncertain(get().canvasId, msg.request_id, msg.from);
+            if (!pending) break;
+            clearParallelRetryHint(msg.request_id);
+            clearPendingAgentName(pending.name, msg.request_id);
+            const detail = `Dispatch for ${pending.name} is unconfirmed. ${msg.message} Check the board before sending a new request.`;
+            if (pending.purpose === "parallel" || pending.purpose === "handoff") {
+              set((s) => ({ threadLog: logLine(s.threadLog, "thread", detail, undefined, threadKeyForCanvas(s.canvasId)) }));
+            }
+            get().notify(detail);
+            break;
+          }
+          case "delegation_reassigned": {
+            const edge = edges[msg.edge_id];
+            if (edge?.state === "delegated" && edge.to === msg.previous_to && edge.to !== msg.to) {
+              set({ edges: { ...edges, [msg.edge_id]: { ...edge, to: msg.to } } });
             }
             break;
           }
           case "delegation_rejected": {
             const pending = takeDelegationRequest(msg.request_id);
+            const retryCommand = takeParallelRetryCommand(msg.request_id);
+            forgetRememberedDexDispatch(get().canvasId, msg.request_id);
             const name = pending?.name ?? msg.name;
             clearPendingAgentName(name, msg.request_id);
+            if (pending?.purpose === "replay") {
+              set((state) => ({ delegationFailures: { ...state.delegationFailures, [msg.request_id]: msg.message } }));
+            }
             const from = pending?.from ?? msg.from;
             const orchestrator = get().orchestrators[from];
             if (orchestrator) {
-              set((s) => ({ threadLog: logLine(s.threadLog, "thread", `parallel worker ${name} failed to start: ${msg.message}`, undefined, threadKeyForCanvas(s.canvasId)) }));
+              const retry = parallelRetryHint(pending) || (retryCommand ? ` Retry only this worker with: ${retryCommand}` : "");
+              set((s) => ({ threadLog: logLine(s.threadLog, "thread", `parallel worker ${name} failed to start: ${msg.message}.${retry}`, undefined, threadKeyForCanvas(s.canvasId)) }));
             }
             get().notify(`could not start ${name}: ${msg.message}`);
             break;
           }
           case "result": {
             const edge = edges[msg.edge_id];
-            if (edge) {
+            if (edge && (edge.state !== "returned" || edge.result !== msg.summary || edge.files !== msg.files)) {
               const to = get().agents[edge.to]?.name ?? edge.to;
               sysNotify(`${to} returned`, msg.summary ?? "delegation done", edge.to);
               const orchestrator = get().orchestrators[edge.from];
+              const returned: LiveEdge = { ...edge, result: msg.summary, files: msg.files, state: "returned", failure_reason: undefined };
               if (orchestrator) {
-                set((s) => ({ threadLog: logLine(
-                  s.threadLog,
-                  "thread",
-                  `parallel worker ${to} returned: ${msg.summary || "completed"}${msg.files ? ` (${msg.files} changed file${msg.files === 1 ? "" : "s"})` : ""}`,
-                  edge.to,
-                  threadKeyForCanvas(s.canvasId),
-                ) }));
+                set((s) => ({ threadLog: logDelegationResult(s.threadLog, returned, to, threadKeyForCanvas(s.canvasId)) }));
               }
               set({
                 edges: {
                   ...edges,
-                  [msg.edge_id]: {
-                    ...edge,
-                    result: msg.summary,
-                    files: msg.files,
-                    state: "returned",
-                  },
+                  [msg.edge_id]: returned,
                 },
               });
             }
@@ -2174,22 +2594,20 @@ export const useBoard = create<BoardState>((set, get) => ({
           }
           case "delegation_failed": {
             const edge = edges[msg.edge_id];
-            if (edge) {
-              const orchestrator = get().orchestrators[edge.from];
-              if (orchestrator) {
+            if (edge && edge.state !== "returned") {
+              const reason = msg.failure_reason ?? edge.failure_reason;
+              if (edge.state === "failed" && edge.failure_reason === reason) break;
+              if (reason === "input_delivery_unconfirmed" || get().orchestrators[edge.from]) {
                 const name = get().agents[edge.to]?.name ?? edge.to;
-                set((s) => ({ threadLog: logLine(
-                  s.threadLog,
-                  "thread",
-                  `parallel worker ${name} failed before returning a result`,
-                  edge.to,
-                  threadKeyForCanvas(s.canvasId),
-                ) }));
+                set((s) => ({ threadLog: reason === "input_delivery_unconfirmed"
+                  ? logUnconfirmedDelegation(s.threadLog, edge, name, threadKeyForCanvas(s.canvasId))
+                  : logLine(s.threadLog, "thread", `parallel worker ${name} failed before returning a result`,
+                    edge.to, threadKeyForCanvas(s.canvasId)) }));
               }
               set({
                 edges: {
                   ...edges,
-                  [msg.edge_id]: { ...edge, state: "failed" },
+                  [msg.edge_id]: { ...edge, state: "failed", failure_reason: reason },
                 },
               });
             }
@@ -2197,62 +2615,30 @@ export const useBoard = create<BoardState>((set, get) => ({
           }
           case "snapshot": {
             const snapshotCanvasId = msg.canvas_id ?? null;
-            const { canvasId: previousCanvasId, activeBoard, panelNodes } = get();
+            const previousCanvasId = get().canvasId;
             const changingCanvas = snapshotCanvasId !== previousCanvasId;
-            if (changingCanvas && !draftsSaved) {
-              const ids = Object.entries(panelNodes[activeBoard] ?? {})
-                .filter(([, node]) => node.panel === "vault").map(([id]) => id);
-              const editors = [...vaultDraftSavers.values()].filter((editor) => ids.includes(editor.panelId));
-              if (editors.some((editor) => editor.draft() !== null)) {
-                const session = vaultNoteSession;
-                const isCurrent = () => pendingCanvasClient === connection && vaultNoteSession === session &&
-                  get().canvasId === previousCanvasId && get().activeBoard === activeBoard;
-                // The replacement connection can acknowledge Vault writes, but
-                // its board events must follow the snapshot, not mutate the old canvas.
-                deferredCanvasEvents = [];
-                pendingCanvasClient = connection;
-                client = null;
-                set({ connected: false });
-                const veto = () => {
-                  canvasSwitchVetoed = true;
-                  get().notify("Canvas switch canceled; the Vault draft is still open. Copy it before reloading, or reconnect to the original canvas.");
-                  if (connection instanceof CanvasClient) connection.close();
-                  else {
-                    connection.dispose();
-                    handlers.onClose();
-                  }
-                };
-                void saveVaultDraftEditors(editors, isCurrent).then((release) => {
-                  const events = deferredCanvasEvents;
-                  deferredCanvasEvents = null;
-                  try {
-                    if (pendingCanvasClient !== connection) return;
-                    if (!release || !isCurrent()) {
-                      veto();
-                      return;
-                    }
-                    pendingCanvasClient = null;
-                    client = connection;
-                    handlers.onControl(msg, true);
-                    for (const dispatch of events ?? []) dispatch();
-                    if (client === connection) {
-                      set({ connected: true });
-                      if (get().vaultDir) get().vaultList(get().vaultDir);
-                    }
-                  } finally {
-                    release?.();
-                  }
-                }, () => {
-                  deferredCanvasEvents = null;
-                  if (pendingCanvasClient === connection) veto();
-                });
-                return;
+            const leavingKnownCanvas = changingCanvas && previousCanvasId !== null;
+            if (leavingKnownCanvas && [...vaultDraftSavers.values()].some((editor) => editor.draft() !== null)) {
+              canvasSwitchVetoed = true;
+              get().notify("Canvas switch canceled. Reconnect to the original canvas to save your Vault drafts, or copy them before switching.");
+              if (connection instanceof CanvasClient) connection.close();
+              else {
+                connection.dispose();
+                handlers.onClose();
               }
+              return;
             }
             if (changingCanvas) {
+              flushPendingPtyState(get, (patch) => set(patch));
+              for (const cancel of activeReplyWatches.values()) cancel("canvas-switched");
               vaultNoteSession++;
+              pendingVaultListing?.finish(null);
               pendingVaultRead?.finish(null);
+              for (const read of pendingPinReads.values()) read.finish(null);
             }
+            const firstSnapshotForCanvas = !receivedSnapshot || changingCanvas;
+            receivedSnapshot = true;
+            waitingForCanvasIdentity = false;
             const agents = Object.fromEntries(
               msg.agents.map((a) => [
                 a.agent_id,
@@ -2285,6 +2671,45 @@ export const useBoard = create<BoardState>((set, get) => ({
             const pendingPtyResize = Object.fromEntries(
               Object.entries(get().pendingPtyResize).filter(([agentId]) => agents[agentId]),
             );
+            const savedAgentTasks = loadCanvasValue("cv-agenttasks", snapshotCanvasId, previousCanvasId, get().agentTasks);
+            const restoredFailedSpawns = normalizeFailedSpawns(loadCanvasValue<unknown>(FAILED_SPAWNS_KEY, snapshotCanvasId, previousCanvasId, get().failedSpawns));
+            const liveAgentIds = new Set(Object.keys(agents));
+            const agentTasks: Record<string, string> = Object.fromEntries(
+              Object.entries(savedAgentTasks).filter(([agentId]) => liveAgentIds.has(agentId)),
+            );
+            let agentTasksChanged = Object.keys(agentTasks).length !== Object.keys(savedAgentTasks).length;
+            for (const agent of msg.agents) {
+              if (agentTasks[agent.agent_id]) continue;
+              const pendingAttempt = takePendingSpawnAttempt(agent.name, snapshotCanvasId);
+              if (pendingAttempt?.displayTask) {
+                agentTasks[agent.agent_id] = pendingAttempt.displayTask;
+                agentTasksChanged = true;
+              }
+            }
+            const failedSpawns = restoredFailedSpawns.flatMap((failed): FailedSpawn[] => {
+              if (!failed.retryRequestId) return [failed];
+              const namedAgents = msg.agents.filter((agent) => agent.name.toLowerCase() === failed.name.toLowerCase() && (agent.board_id ?? "main") === failed.boardId);
+              if (namedAgents.length === 0) {
+                return [{ ...failed, retryRequestId: undefined, message: "The retry did not appear in the reconnected board. You can safely try again." }];
+              }
+              if (namedAgents.length === 1) {
+                const agent = namedAgents[0];
+                const existingTask = agentTasks[agent.agent_id];
+                if (!failed.displayTask || (existingTask && existingTask !== failed.displayTask)) {
+                  return [{ ...failed, message: "Canvas reconnected while this retry was starting. Check the matching agent before retrying." }];
+                }
+                if (!existingTask && failed.displayTask) {
+                  agentTasks[agent.agent_id] = failed.displayTask;
+                  agentTasksChanged = true;
+                }
+                return [];
+              }
+              return [{ ...failed, message: "Several agents share this name; check the board before retrying to avoid a duplicate." }];
+            });
+            if (JSON.stringify(failedSpawns) !== JSON.stringify(restoredFailedSpawns)) {
+              persistCanvasValue(FAILED_SPAWNS_KEY, snapshotCanvasId, failedSpawns);
+            }
+            if (agentTasksChanged) persistCanvasValue("cv-agenttasks", snapshotCanvasId, agentTasks);
             const accounts = Object.fromEntries(
               (msg.accounts ?? []).map((a) => [a.account_id, a]),
             );
@@ -2311,9 +2736,11 @@ export const useBoard = create<BoardState>((set, get) => ({
                   from: d.from,
                   to: d.to,
                   task: d.task,
+                  request_id: d.request_id,
                   result: d.result ?? undefined,
                   files: d.files,
                   state: d.state as LiveEdge["state"],
+                  failure_reason: d.state === "failed" ? d.failure_reason ?? undefined : undefined,
                   created_at: d.created_at,
                   resolved_at: d.resolved_at,
                 },
@@ -2348,23 +2775,61 @@ export const useBoard = create<BoardState>((set, get) => ({
             // session's old xterm and preview first so the replay rebuilds
             // them once instead of appending duplicate history. Exited-agent
             // transcripts are requested separately when their view mounts.
-            const ptyBuffers = { ...get().ptyBuffers };
+            const ptyBuffers = leavingKnownCanvas ? {} : { ...get().ptyBuffers };
+            if (leavingKnownCanvas) {
+              pendingAccts.clear();
+              if (activityFlush) clearTimeout(activityFlush);
+              activityFlush = null;
+              pendingActivity = {};
+              const previous = get();
+              for (const id of new Set([...Object.keys(previous.agents), ...Object.keys(previous.ptyBuffers), ...Object.keys(agents)])) {
+                resetPtyBufferWindow(id);
+                resetScreen(id);
+                previous.ptyListeners[id]?.forEach((cb) => cb(null));
+              }
+            }
             ptySkipBytes.clear();
             for (const a of msg.agents) {
-              ptySkipBytes.set(a.agent_id, replayedPtyBytes(a.output_bytes));
               pendingPtyChunks.delete(a.agent_id);
-              if (a.status === "exited") continue;
-              delete ptyBuffers[a.agent_id];
-              resetPtyBufferWindow(a.agent_id);
               const replayBytes = replayedPtyBytes(a.output_bytes);
+              if (a.status === "exited") {
+                ptySkipBytes.set(a.agent_id, Math.min(ptyBuffers[a.agent_id]?.length ?? 0, replayBytes));
+                continue;
+              }
+              ptySkipBytes.set(a.agent_id, replayBytes);
+              delete ptyBuffers[a.agent_id];
               seedPtyBufferWindow(a.agent_id, Math.max(0, (a.output_bytes ?? 0) - replayBytes));
-              resetScreen(a.agent_id);
-              get().ptyListeners[a.agent_id]?.forEach((cb) => cb(null));
+              if (!leavingKnownCanvas) {
+                resetScreen(a.agent_id);
+                get().ptyListeners[a.agent_id]?.forEach((cb) => cb(null));
+              }
+            }
+            const orchestrators = loadOrchestratorsForCanvas(snapshotCanvasId, previousCanvasId, get().orchestrators);
+            const previousState = get();
+            let threadLog = loadThreadLogForCanvas(snapshotCanvasId, previousCanvasId, previousState.threadLog);
+            const threadKey = threadKeyForCanvas(snapshotCanvasId);
+            const coordinatorInputRecoverySupported = msg.features?.includes("coordinator_input_recovery") ?? false;
+            if (snapshotCanvasId && coordinatorInputRecoverySupported) {
+              threadLog = restoreCoordinatorReceipts(threadLog, snapshotCanvasId, msg.coordinator_input_receipts ?? [], msg.approvals ?? {});
+            }
+            for (const edge of Object.values(edges)) {
+              if (edge.failure_reason === "input_delivery_unconfirmed" &&
+                  (changingCanvas || previousState.edges[edge.id]?.failure_reason !== edge.failure_reason)) {
+                threadLog = logUnconfirmedDelegation(threadLog, edge, agents[edge.to]?.name ?? edge.to, threadKey);
+              }
+              if (edge.state === "returned" && (wasWaitingForDelegation(threadLog, edge) || (
+                !changingCanvas && orchestrators[edge.from] && previousState.edges[edge.id]?.state === "delegated"
+              ))) {
+                threadLog = logDelegationResult(threadLog, edge, agents[edge.to]?.name ?? edge.to, threadKey);
+              }
             }
             set({
               snapshotPending: false,
               agents,
               pendingPtyResize,
+              agentTasks,
+              failedSpawns,
+              spawnOpen: get().spawnOpen || failedSpawns.length > 0,
               ptyBuffers,
               positions,
               edges,
@@ -2373,10 +2838,30 @@ export const useBoard = create<BoardState>((set, get) => ({
               approvals: msg.approvals ?? {},
               approvalRequests: {},
               approvalAckSupported: msg.features?.includes("approval_ack") ?? false,
+              coordinatorInputAckSupported: msg.features?.includes("coordinator_input_ack") ?? false,
+              coordinatorInputRecoverySupported,
+              agentForgetAckSupported: msg.features?.includes("agent_forget_ack") ?? false,
               repoUrl: msg.repo_url ?? null,
               canvasId: snapshotCanvasId,
-              threadLog: loadThreadLogForCanvas(snapshotCanvasId, previousCanvasId, get().threadLog),
-              orchestrators: loadOrchestratorsForCanvas(snapshotCanvasId, previousCanvasId, get().orchestrators),
+              recoveryBackupFile: snapshotCanvasId && typeof msg.recovery_backup_file === "string"
+                && /^board\.db\.corrupt-[0-9]+(?:-[0-9]+)?$/.test(msg.recovery_backup_file)
+                ? msg.recovery_backup_file
+                : null,
+              dismissedRecoveryBackups: loadCanvasValue(
+                DISMISSED_RECOVERY_BACKUPS_KEY, snapshotCanvasId, previousCanvasId,
+                snapshotCanvasId ? get().dismissedRecoveryBackups : {},
+              ) ?? {},
+              ...(leavingKnownCanvas ? {
+                ptySize: {}, offlinePtyResizes: {}, pendingPtyResize: {}, pendingSpawnPositions: {}, pendingTermPositions: {},
+                activityLines: {}, attention: {},
+                vaultDir: "", vaultEntries: [], vaultKnown: [], vaultListing: null,
+                vaultFile: null, vaultFileRequestPath: null, vaultReadFailure: null,
+                vaultNavigationBlocked: null, vaultReloadBlocked: null, vaultStaleNoteRecovery: null,
+                vaultHits: [], vaultHitsQuery: null, vaultSearchResults: {}, vaultGraph: null,
+                mdContents: {}, vaultAssets: {},
+              } : {}),
+              threadLog,
+              orchestrators,
               webNodes: loadCanvasValue("cv-webnodes", snapshotCanvasId, previousCanvasId, get().webNodes),
               webNodeSizes: loadCanvasValue("cv-webnodesizes", snapshotCanvasId, previousCanvasId, get().webNodeSizes),
               agentSizes: loadCanvasValue("cv-agentsizes", snapshotCanvasId, previousCanvasId, get().agentSizes),
@@ -2395,6 +2880,9 @@ export const useBoard = create<BoardState>((set, get) => ({
                 ? msg.features.includes("process_suspend")
                 : !/^win/i.test(navigator.platform),
               cliIdentities: msg.cli_identities ?? {},
+              detectedClis: msg.detected_clis ?? null,
+              fallbackClis: msg.fallback_clis ?? null,
+              gitAvailability: msg.git_availability ?? null,
               automations,
               loops,
               boards: { main: "Main", ...boards },
@@ -2403,6 +2891,55 @@ export const useBoard = create<BoardState>((set, get) => ({
               artifacts,
               ...(tnTouched ? { termNodes } : {}),
             });
+            if (firstSnapshotForCanvas && snapshotCanvasId) {
+              const dir = loadCanvasValue("cv-vault-selection", snapshotCanvasId, null, "");
+              if (typeof dir === "string" && dir) void get().vaultList(dir);
+            }
+            if (snapshotCanvasId) {
+              const interrupted = interruptedDexDelegations(snapshotCanvasId, "snapshot");
+              const confirmed: string[] = [];
+              const removed: string[] = [];
+              const recorded: string[] = [];
+              const unknown: string[] = [];
+              const snapshotEdges = msg.delegations ?? [];
+              const dispatches = msg.delegation_dispatches ?? [];
+              for (const request of interrupted) {
+                const matching = snapshotEdges.filter((edge) =>
+                  edge.request_id === request.requestId && edge.from === request.from,
+                );
+                const persisted = matching.length === 0
+                  ? dispatches.find((attempt) => attempt.request_id === request.requestId && attempt.from === request.from)
+                  : undefined;
+                if (matching.length !== 1 && !persisted?.edge_id) {
+                  if (noteDexDispatchEvidence(snapshotCanvasId, request.requestId, request.from, persisted ? "recorded" : "unknown")) {
+                    (persisted ? recorded : unknown).push(request.name);
+                  }
+                  continue;
+                }
+                (persisted ? removed : confirmed).push(request.name);
+                takeDelegationRequest(request.requestId);
+                forgetRememberedDexDispatch(snapshotCanvasId, request.requestId);
+                clearParallelRetryHint(request.requestId);
+                clearPendingAgentName(request.name, request.requestId);
+                const target = matching[0]?.to;
+                const returned = matching[0] && edges[matching[0].edge_id];
+                if (returned?.state === "returned" && request.purpose === "parallel") {
+                  set((s) => ({ threadLog: logDelegationResult(s.threadLog, returned,
+                    agents[returned.to]?.name ?? returned.to, threadKey) }));
+                }
+                if (request.position && target && !positions[target]) {
+                  get().moveNode(target, request.position.x, request.position.y);
+                }
+              }
+              const detail = [
+                confirmed.length ? `delegation tickets confirmed for ${confirmed.slice(0, 5).join(", ")} (${confirmed.length})` : "",
+                removed.length ? `accepted earlier but ticket no longer on the board: ${removed.slice(0, 5).join(", ")} (${removed.length})` : "",
+                recorded.length ? `dispatch recorded without a confirmed ticket: ${recorded.slice(0, 5).join(", ")} (${recorded.length})` : "",
+                unknown.length ? `still unconfirmed: ${unknown.slice(0, 5).join(", ")} (${unknown.length})` : "",
+              ].filter(Boolean).join("; ");
+              const caution = recorded.length || unknown.length ? " Check the board before retrying to avoid duplicate work." : "";
+              if (detail) set((s) => ({ threadLog: logLine(s.threadLog, "thread", `Reconnected: ${detail}.${caution}`, undefined, threadKeyForCanvas(s.canvasId)) }));
+            }
             // Flush resizes queued while the socket was down — but only into
             // PTYs the daemon still has alive; entries for dead or exited
             // agents die with the queue. The socket is open by definition
@@ -2474,7 +3011,16 @@ export const useBoard = create<BoardState>((set, get) => ({
             });
             break;
           case "vault_hits":
-            if (msg.dir === get().vaultDir) set({ vaultHits: msg.hits });
+            if (msg.dir === get().vaultDir) set((state) => {
+              const key = `${msg.dir}\u0000${msg.query.trim().toLowerCase()}`;
+              const results = Object.fromEntries([
+                ...Object.entries(state.vaultSearchResults).filter(([existing]) => existing !== key),
+                [key, { hits: msg.hits }],
+              ]);
+              const keys = Object.keys(results);
+              if (keys.length > 24) delete results[keys[0]];
+              return { vaultHits: msg.hits, vaultHitsQuery: msg.query, vaultSearchResults: results };
+            });
             break;
           case "vault_graph":
             if (msg.dir === get().vaultDir) set({ vaultGraph: { nodes: msg.nodes, edges: msg.edges } });
@@ -2518,6 +3064,14 @@ export const useBoard = create<BoardState>((set, get) => ({
           }
           case "note_upserted": {
             set((st) => ({ notes: { ...st.notes, [msg.note.note_id]: msg.note } }));
+            break;
+          }
+          case "snapshot_notes_recovered": {
+            set((st) => ({
+              boards: { ...st.boards, ...Object.fromEntries(msg.boards.map((board) => [board.board_id, board.name])) },
+              notes: { ...st.notes, ...Object.fromEntries(msg.notes.map((note) => [note.note_id, note])) },
+              artifacts: { ...st.artifacts, ...Object.fromEntries((msg.artifacts ?? []).map((artifact) => [artifact.artifact_id, artifact])) },
+            }));
             break;
           }
           case "note_deleted": {
@@ -2590,14 +3144,22 @@ export const useBoard = create<BoardState>((set, get) => ({
             }
             break;
           }
+          case "agent_forgotten": {
+            const pending = pendingAgentForgets.get(msg.request_id);
+            if (!pending || pending.agentId !== msg.agent_id) break;
+            pendingAgentForgets.delete(msg.request_id);
+            clearTimeout(pending.timer);
+            pending.resolve(msg.success);
+            if (!msg.success) get().notify(`could not remove ${msg.agent_id} from the daemon: ${msg.error ?? "storage error"}`);
+            break;
+          }
           default:
             break;
         }
       },
       onPty: (agentId: string, bytes: Uint8Array) => {
-        if (canvasSwitchVetoed || (client !== connection && pendingCanvasClient !== connection)) return;
-        if (deferredCanvasEvents) deferredCanvasEvents.push(() => handlers.onPty(agentId, bytes));
-        else get().receivePty(agentId, bytes);
+        if (canvasSwitchVetoed || client !== connection || waitingForCanvasIdentity) return;
+        get().receivePty(agentId, bytes);
       },
       // Transport-level failures (a rejected Tauri invoke — e.g. a spawn
       // that died before its PTY existed) never arrive as control messages;
@@ -2606,7 +3168,20 @@ export const useBoard = create<BoardState>((set, get) => ({
         const detail = message.length > 240 ? `${message.slice(0, 240)}…` : message;
         get().notify(`error — ${detail}`);
       },
-      onSpawnError: (name: string) => {
+      onSpawnError: (name: string, requestId?: string, message = "The daemon could not start this agent.") => {
+        // Tauri reports invoke failures asynchronously. Correlate the failed
+        // request so a concurrent spawn with the same display name keeps its
+        // task; older transports can only safely clear an unambiguous entry.
+        const attempt = takePendingSpawnAttempt(name, get().canvasId, requestId);
+        set((state) => {
+          const retry = requestId ? state.failedSpawns.find((failed) => failed.retryRequestId === requestId) : undefined;
+          if (!attempt && !retry) return {};
+          const failedSpawns = retry
+            ? state.failedSpawns.map((failed) => failed.retryRequestId === requestId ? { ...failed, retryRequestId: undefined, message } : failed)
+            : [...state.failedSpawns.filter((failed) => failed.requestId !== attempt!.requestId), { ...attempt!, message }];
+            persistCanvasValue(FAILED_SPAWNS_KEY, state.canvasId, failedSpawns);
+          return { failedSpawns, spawnOpen: true };
+        });
         // Terminal placements are correlated by their unique spawn name, so
         // a failed request cannot consume a concurrent terminal's position.
         const pendingTermPositions = { ...get().pendingTermPositions };
@@ -2615,11 +3190,25 @@ export const useBoard = create<BoardState>((set, get) => ({
           set({ pendingTermPositions });
         }
       },
+      onSpawnSuccess: (name: string, agentId: string, requestId?: string) => {
+        const attempt = takePendingSpawnAttempt(name, get().canvasId, requestId);
+        const task = attempt?.displayTask;
+        if (task) {
+          const agentTasks = { ...get().agentTasks, [agentId]: task };
+          persistCanvasValue("cv-agenttasks", get().canvasId, agentTasks);
+          set({ agentTasks });
+        }
+        if (requestId) acknowledgeSpawnRetry(requestId);
+      },
       onClose: () => {
-        if (client !== connection && pendingCanvasClient !== connection) return;
+        if (client !== connection) return;
         client = null;
-        pendingCanvasClient = null;
-        deferredCanvasEvents = null;
+        const interrupted = interruptedDexDelegations(get().canvasId, "disconnect");
+        if (interrupted.length) set((s) => ({ threadLog: logLine(
+          s.threadLog, "thread",
+          `Connection lost before ${interrupted.length} delegation dispatches were confirmed. Check their status after reconnecting.`,
+          undefined, threadKeyForCanvas(s.canvasId),
+        ) }));
         pendingVaultListing?.finish(null, "Connection closed before the vault was listed.");
         pendingVaultRead?.finish(null, "Connection closed before the note was read.");
         for (const read of pendingPinReads.values()) read.finish(null, "Connection closed before the note was read.");
@@ -2672,22 +3261,6 @@ export const useBoard = create<BoardState>((set, get) => ({
           }
         }
       }
-      // Re-mount the saved vault after (re)connect — a vaultList() sent
-      // before the socket opens would be silently dropped.
-      const dir = get().vaultDir || (() => {
-        try { return localStorage.getItem("cv-vault-dir") ?? ""; } catch { return ""; }
-      })();
-      if (dir) {
-        get().vaultList(dir);
-      } else {
-        // First run on Tauri: auto-mount the user's real vault
-        // (~/Documents/Orkelya-Memory when it exists).
-        void client?.defaultVaultDir?.().then((d) => {
-          if (d && !get().vaultDir) get().vaultList(d);
-        });
-      }
-      // Offer the vaults the real Obsidian install already registered.
-      client?.vaultDiscover();
     }).catch((error) => {
       if (client !== connection) return;
       if (connection instanceof TauriCanvasClient) connection.dispose();
@@ -2775,17 +3348,60 @@ export const useBoard = create<BoardState>((set, get) => ({
   diffTexts: {},
   requestDiff: (agentId) => client?.diffDetail(agentId),
 
-  spawn: (name, command, workspaceId, permission, accountId, initialInput) => {
+  spawn: (name, command, workspaceId, permission, accountId, initialInput, boardId, displayTask, requestId = `spawn-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 9)}`) => {
+    if (waitingForCanvasIdentity) {
+      get().notify("Canvas is loading the current board. Try again when the board is ready.");
+      return false;
+    }
     if (!client) {
       get().notify("daemon offline — can't spawn; reconnect and try again");
       return false;
     }
-    if (!client.spawnAgent(name, command, ".", workspaceId, permission, get().activeBoard, accountId, initialInput)) return false;
+    const task = displayTask?.trim();
+    const attempt: SpawnAttempt = {
+      name,
+      command,
+      workspaceId,
+      permission: permission ?? "supervised",
+      accountId,
+      initialInput,
+      boardId: boardId ?? get().activeBoard,
+      displayTask: task,
+      position: get().pendingSpawnPositions[name],
+    };
+    pendingSpawnAttempts.set(requestId, { attempt, canvasId: get().canvasId, expiresAt: Date.now() + PENDING_SPAWN_TASK_TTL_MS });
+    if (!client.spawnAgent(name, command, ".", workspaceId, permission, boardId ?? get().activeBoard, accountId, initialInput, requestId)) {
+      pendingSpawnAttempts.delete(requestId);
+      return false;
+    }
     const acct = accountId ? get().accounts[accountId] : null;
     if (acct) pendingAccts.set(name, acct.label);
     else pendingAccts.delete(name);
     return true;
   },
+  retryFailedSpawn: (requestId) => {
+    const failed = get().failedSpawns.find((attempt) => attempt.requestId === requestId);
+    if (!failed || failed.retryRequestId) return;
+    const retryRequestId = `spawn-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 9)}`;
+    if (failed.position) get().setSpawnPositionForName(failed.name, failed.position);
+    set((state) => {
+      const failedSpawns = state.failedSpawns.map((attempt) => attempt.requestId === requestId ? { ...attempt, retryRequestId } : attempt);
+      persistCanvasValue(FAILED_SPAWNS_KEY, state.canvasId, failedSpawns);
+      return { failedSpawns };
+    });
+    if (!get().spawn(failed.name, failed.command, failed.workspaceId, failed.permission, failed.accountId, failed.initialInput, failed.boardId, failed.displayTask, retryRequestId)) {
+      set((state) => {
+        const failedSpawns = state.failedSpawns.map((attempt) => attempt.requestId === requestId ? { ...attempt, retryRequestId: undefined } : attempt);
+        persistCanvasValue(FAILED_SPAWNS_KEY, state.canvasId, failedSpawns);
+        return { failedSpawns };
+      });
+    }
+  },
+  dismissFailedSpawn: (requestId) => set((state) => {
+    const failedSpawns = state.failedSpawns.filter((attempt) => attempt.requestId !== requestId);
+    persistCanvasValue(FAILED_SPAWNS_KEY, state.canvasId, failedSpawns);
+    return { failedSpawns };
+  }),
 
   resumeAgent: (agentId) => {
     if (!client) { get().notify("daemon offline — can't resume this conversation"); return; }
@@ -2908,6 +3524,7 @@ export const useBoard = create<BoardState>((set, get) => ({
     return { terminalErrors };
   }),
   vaultList: async (dir) => {
+    if (waitingForCanvasIdentity) return false;
     const { vaultDir, canvasId, activeBoard } = get();
     const changingRoot = dir !== vaultDir;
     if (changingRoot && hasDirtyVaultPins(canvasId, activeBoard)) {
@@ -2922,7 +3539,7 @@ export const useBoard = create<BoardState>((set, get) => ({
         pendingVaultListing = null;
         window.clearTimeout(timeout);
         const current = get();
-        if (current.vaultDir !== vaultDir) {
+        if (current.canvasId !== canvasId || current.vaultDir !== vaultDir) {
           resolve(false);
           return;
         }
@@ -2936,7 +3553,7 @@ export const useBoard = create<BoardState>((set, get) => ({
         if (entries === null) {
           if (error) set({
             vaultListing: { dir, status: "unavailable", error },
-            ...(!changingRoot ? { vaultEntries: [], vaultHits: [] } : {}),
+            ...(!changingRoot ? { vaultEntries: [], vaultHits: [], vaultHitsQuery: null, vaultSearchResults: {} } : {}),
           });
           resolve(false);
           return;
@@ -2946,14 +3563,18 @@ export const useBoard = create<BoardState>((set, get) => ({
           pendingVaultRead?.finish(null);
           for (const read of pendingPinReads.values()) read.finish(null);
         }
-        try { localStorage.setItem("cv-vault-dir", dir); } catch { /* noop */ }
+        persistCanvasValue("cv-vault-selection", canvasId, dir);
         set({
           vaultDir: dir,
           vaultEntries: entries,
           vaultListing: { dir, status: "ready" },
           ...(changingRoot ? {
-            vaultHits: [], vaultGraph: null, vaultFile: null, vaultFileRequestPath: null,
-            vaultReadFailure: null, mdContents: {}, vaultAssets: {},
+            vaultHits: [], vaultHitsQuery: null, vaultSearchResults: {}, vaultGraph: null, vaultFile: null, vaultFileRequestPath: null,
+            vaultReadFailure: null,
+            vaultNavigationBlocked: null,
+            vaultReloadBlocked: null,
+            vaultStaleNoteRecovery: null,
+            mdContents: {}, vaultAssets: {},
           } : {}),
         });
         resolve(true);
@@ -2993,28 +3614,53 @@ export const useBoard = create<BoardState>((set, get) => ({
     client?.repoWrite(dir, path, text, baseText);
   },
   vaultRead: (path, force = true, onRead) => {
-    if (force) vaultNavigationIntent++;
+    if (waitingForCanvasIdentity) return Promise.resolve(false);
+    const intent = force ? ++vaultNavigationIntent : vaultNavigationIntent;
     const dir = get().vaultDir;
     const failure = get().vaultReadFailure;
     if (!onRead && pendingVaultRead?.dir === dir && pendingVaultRead.path === path) return pendingVaultRead.result;
     if (!force && (pendingVaultRead || (failure?.dir === dir && failure.path === path))) return Promise.resolve(false);
     pendingVaultRead?.finish(null);
     const id = globalThis.crypto?.randomUUID?.() ?? `vault-read-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const previousPath = get().vaultFile?.path;
+    const draftsAtStart = new Map(vaultDraftEditors(dir, previousPath).map((editor) => [editor, editor.draft()]));
     let resolve!: (ok: boolean) => void;
     const result = new Promise<boolean>((done) => { resolve = done; });
+    let navigationBlocked = false;
     const finish = (text: string | null, error?: string | null) => {
       if (pendingVaultRead?.id !== id) return;
       pendingVaultRead = null;
       window.clearTimeout(timeout);
       try {
         if (get().vaultDir !== dir) return;
+        if (intent !== vaultNavigationIntent) {
+          navigationBlocked = true;
+          set({ vaultFileRequestPath: null });
+          return;
+        }
         if (text !== null) {
+          if (previousPath !== path) {
+            const newDraft = vaultDraftEditors(dir, previousPath).find((editor) => {
+              const draft = editor.draft();
+              return draft !== null && draftsAtStart.get(editor) !== draft;
+            });
+            if (newDraft) {
+              navigationBlocked = true;
+              set({ vaultFileRequestPath: null, vaultReadFailure: null, vaultNavigationBlocked: {
+                dir, path, message: "A new Vault draft was started while opening this note.",
+              } });
+              return;
+            }
+          }
           onRead?.(text);
           if (get().vaultFile?.path !== path) vaultNoteSession++;
           set((state) => ({
             vaultFile: { path, text },
             vaultFileRequestPath: null,
             vaultReadFailure: null,
+            vaultNavigationBlocked: null,
+            vaultReloadBlocked: null,
+            vaultStaleNoteRecovery: null,
             mdContents: { ...state.mdContents, [path]: text },
           }));
         } else {
@@ -3022,12 +3668,12 @@ export const useBoard = create<BoardState>((set, get) => ({
           if (error) get().notify(`Could not read ${path}: ${error}`);
         }
       } finally {
-        resolve(text !== null && get().vaultDir === dir);
+        resolve(text !== null && !navigationBlocked && get().vaultDir === dir);
       }
     };
     const timeout = window.setTimeout(() => finish(null, "Timed out reading the note."), 10_000);
     pendingVaultRead = { id, dir, path, result, finish };
-    set({ vaultFileRequestPath: path, vaultReadFailure: null });
+    set({ vaultFileRequestPath: path, vaultReadFailure: null, vaultNavigationBlocked: null });
     if (!client?.vaultRead(dir, path, id)) finish(null, "Canvas is offline; note could not be read.");
     return result;
   },
@@ -3037,12 +3683,25 @@ export const useBoard = create<BoardState>((set, get) => ({
     const session = vaultNoteSession;
     const editors = vaultDraftEditors(dir, path);
     if (!editors.length) return false;
+    const draftsAtStart = new Map(editors.map((editor) => [editor, editor.draft()]));
     const release = acquireVaultDraftEditors(editors);
     try {
+      set({ vaultReloadBlocked: null });
       const drafts = editors.map((editor) => editor.draft()).filter((draft): draft is string => draft !== null);
       if (drafts.length) await copy(drafts);
       if (vaultNoteSession !== session || get().vaultDir !== dir || get().vaultFile?.path !== path) return false;
       if (!editors.some(isVaultDraftRegistered) || (pendingVaultRead && pendingVaultRead.path !== path)) return false;
+      const changedDraft = vaultDraftEditors(dir, path).some((editor) => {
+        const draft = editor.draft();
+        return draft !== null && draftsAtStart.get(editor) !== draft;
+      });
+      if (changedDraft) {
+        set({ vaultReloadBlocked: {
+          dir, path,
+          message: "A Vault draft changed while it was being copied. Copy drafts & reload again; no draft was reloaded.",
+        } });
+        return false;
+      }
       return await get().vaultRead(path, true, (text) => {
         if (vaultNoteSession !== session) return;
         for (const editor of editors) if (isVaultDraftRegistered(editor)) editor.reload(text);
@@ -3052,27 +3711,60 @@ export const useBoard = create<BoardState>((set, get) => ({
     }
   },
   vaultOpenNote: async (path, force = true) => {
-    vaultNavigationIntent++;
+    const intent = ++vaultNavigationIntent;
     const state = get();
     const { canvasId, activeBoard, vaultDir: dir } = state;
     const currentPath = state.vaultFile?.path;
+    const currentNoteReadFailed = currentPath && state.vaultReadFailure?.dir === dir &&
+      state.vaultReadFailure.path === currentPath;
+    const retryCurrentNote = currentNoteReadFailed && path === currentPath;
+    const staleSourcePath = currentNoteReadFailed && !state.vaultEntries.includes(currentPath);
     const session = vaultNoteSession;
-    const isCurrent = () => vaultNoteSession === session && get().canvasId === canvasId && get().activeBoard === activeBoard &&
+    const editorsAtStart = new Map(vaultDraftEditors(dir, currentPath).map((editor) => [editor, editor.draft()]));
+    if (!retryCurrentNote && staleSourcePath && [...editorsAtStart.values()].some((draft) => draft !== null)) {
+      set({ vaultFileRequestPath: null, vaultNavigationBlocked: {
+        dir, path, message: `The current note "${currentPath}" no longer exists at its old path. Copy or discard its draft before opening another note.`,
+      } });
+      return false;
+    }
+    const isCurrent = () => vaultNavigationIntent === intent && vaultNoteSession === session && get().canvasId === canvasId && get().activeBoard === activeBoard &&
       get().vaultDir === dir && get().vaultFile?.path === currentPath;
-    const release = await saveVaultDraftEditors(vaultDraftEditors(dir, currentPath), isCurrent);
+    // A read retry must not try to save a draft over the path that just failed.
+    const release = retryCurrentNote
+      ? acquireVaultDraftEditors([...editorsAtStart.keys()])
+      : await saveVaultDraftEditors([...editorsAtStart.keys()], isCurrent);
     if (!release) return false;
     try {
       if (!isCurrent()) return false;
+      const draftStartedDuringSave = vaultDraftEditors(dir, currentPath).some((editor) =>
+        editor.draft() !== null && editorsAtStart.get(editor) !== editor.draft(),
+      );
+      if (draftStartedDuringSave) {
+        set({ vaultFileRequestPath: null, vaultNavigationBlocked: {
+          dir, path, message: "A new Vault draft was started while opening this note.",
+        } });
+        return false;
+      }
       return await get().vaultRead(path, force);
     } finally {
       release();
     }
   },
+  clearVaultNavigationBlockIfClean: () => {
+    const blocked = get().vaultNavigationBlocked;
+    if (!blocked) return;
+    const editors = vaultDraftEditors(blocked.dir, get().vaultFile?.path);
+    if (!editors.some((editor) => editor.draft() !== null)) set({ vaultNavigationBlocked: null });
+  },
   vaultPeek: (path) => client?.vaultPeek(get().vaultDir, path),
   vaultAsset: (path) => client?.vaultAsset(get().vaultDir, path),
   vaultAppend: (path, text) => client?.vaultAppend(get().vaultDir, path, text) ?? false,
   vaultWrite: async (path, text, baseText, createOnly, dir = get().vaultDir, recreateMissing) => {
-    const transport = client ?? pendingCanvasClient;
+    if (waitingForCanvasIdentity) {
+      get().notify("Wait for Canvas to reconnect before saving the Vault draft.");
+      return false;
+    }
+    const transport = client;
     if (!transport) {
       get().notify("Vault connection is offline; note was not sent.");
       return false;
@@ -3090,9 +3782,35 @@ export const useBoard = create<BoardState>((set, get) => ({
     }
   },
   vaultCreateAndOpen: async (path, text) => {
-    const created = await get().vaultWrite(path, text, undefined, true);
-    if (created) await get().vaultRead(path);
-    return created;
+    const state = get();
+    const { canvasId, activeBoard, vaultDir: dir } = state;
+    const currentPath = state.vaultFile?.path;
+    const session = vaultNoteSession;
+    const intent = ++vaultNavigationIntent;
+    const editors = vaultDraftEditors(dir, currentPath);
+    const editorsAtStart = new Map(editors.map((editor) => [editor, editor.draft()]));
+    const isCurrent = () => vaultNavigationIntent === intent && vaultNoteSession === session &&
+      get().canvasId === canvasId && get().activeBoard === activeBoard &&
+      get().vaultDir === dir && get().vaultFile?.path === currentPath;
+    const release = await saveVaultDraftEditors(editors, isCurrent);
+    if (!release) return false;
+    try {
+      if (!isCurrent()) return false;
+      const draftStartedDuringSave = vaultDraftEditors(dir, currentPath).some((editor) =>
+        editor.draft() !== null && editorsAtStart.get(editor) !== editor.draft(),
+      );
+      if (draftStartedDuringSave) {
+        set({ vaultNavigationBlocked: {
+          dir, path, message: "A new Vault draft was started while creating this note.",
+        } });
+        return false;
+      }
+      const created = await get().vaultWrite(path, text, undefined, true);
+      if (!created || !isCurrent()) return false;
+      return await get().vaultRead(path);
+    } finally {
+      release();
+    }
   },
   vaultWriteAsset: async (path, data, dir) => {
     const d = dir ?? get().vaultDir;
@@ -3101,30 +3819,78 @@ export const useBoard = create<BoardState>((set, get) => ({
     return client.vaultWriteAsset(d, path, data);
   },
   vaultDelete: async (path) => {
-    if (!client || !get().vaultDir) {
+    const initial = get();
+    const { canvasId, activeBoard, vaultDir: dir } = initial;
+    if (!client || !dir) {
       get().notify("Vault is not connected; delete was not sent.");
       return false;
     }
+    const selected = initial.vaultFile?.path === path;
+    const editors = selected ? vaultDraftEditors(dir, path) : [];
+    if (editors.some((editor) => editor.draft() !== null)) {
+      get().notify("Note not deleted. Save or discard its open Vault draft first.");
+      return false;
+    }
+    const session = vaultNoteSession;
+    const isCurrent = () => {
+      const current = get();
+      return vaultNoteSession === session && current.canvasId === canvasId &&
+        current.activeBoard === activeBoard && current.vaultDir === dir &&
+        (!selected || current.vaultFile?.path === path);
+    };
+    let release: (() => void) | null = null;
     try {
-      return await mutateVaultNote(path, null, (connection, dir) => connection.vaultDelete(dir, path));
+      if (selected) {
+        release = await saveVaultDraftEditors(editors, isCurrent);
+        if (!release) return false;
+      }
+      const deleted = await mutateVaultNote(path, null, (connection, root) => connection.vaultDelete(root, path), isCurrent);
+      if (deleted && selected && isCurrent()) get().closeVaultFile();
+      return deleted;
     } catch (error) {
       get().notify(`Vault delete failed: ${error instanceof Error ? error.message : String(error)}`);
       return false;
+    } finally {
+      release?.();
     }
   },
   vaultRename: async (path, newPath) => {
-    const { canvasId, activeBoard, vaultDir: dir } = get();
+    const initial = get();
+    const { canvasId, activeBoard, vaultDir: dir } = initial;
     if (!client || !dir) {
       get().notify("Vault is not connected; rename was not sent.");
       return false;
     }
     const session = vaultNoteSession;
     const intent = vaultNavigationIntent;
-    try {
-      if (!await mutateVaultNote(path, newPath, (connection) => connection.vaultRename(dir, path, newPath),
-        () => vaultNavigationIntent === intent && vaultNoteSession === session)) return false;
+    const selected = initial.vaultFile?.path === path;
+    const editors = selected ? vaultDraftEditors(dir, path) : [];
+    const editorsAtStart = new Map(editors.map((editor) => [editor, editor.draft()]));
+    const isCurrent = () => {
       const current = get();
-      if (vaultNavigationIntent === intent && vaultNoteSession === session &&
+      return vaultNavigationIntent === intent && vaultNoteSession === session &&
+        current.canvasId === canvasId && current.activeBoard === activeBoard &&
+        current.vaultDir === dir && (!selected || current.vaultFile?.path === path);
+    };
+    let release: (() => void) | null = null;
+    try {
+      if (selected) {
+        release = await saveVaultDraftEditors(editors, isCurrent);
+        if (!release || !isCurrent()) return false;
+        const draftChanged = vaultDraftEditors(dir, path).some((editor) =>
+          editor.draft() !== null && editorsAtStart.get(editor) !== editor.draft(),
+        );
+        if (draftChanged) {
+          set({ vaultNavigationBlocked: {
+            dir, path, message: "A Vault draft changed while preparing to rename this note.",
+          } });
+          return false;
+        }
+      }
+      if (!await mutateVaultNote(path, newPath, (connection) => connection.vaultRename(dir, path, newPath),
+        isCurrent)) return false;
+      const current = get();
+      if (isCurrent() &&
           current.canvasId === canvasId && current.activeBoard === activeBoard && current.vaultDir === dir &&
           current.vaultFile?.path === path && current.vaultFileRequestPath == null) {
         await current.vaultRead(newPath);
@@ -3133,6 +3899,8 @@ export const useBoard = create<BoardState>((set, get) => ({
     } catch (error) {
       get().notify(`Vault rename failed: ${error instanceof Error ? error.message : String(error)}`);
       return false;
+    } finally {
+      release?.();
     }
   },
   vaultGraphReq: () => client?.vaultGraph(get().vaultDir),
@@ -3156,7 +3924,7 @@ export const useBoard = create<BoardState>((set, get) => ({
   closeVaultFile: () => {
     vaultNoteSession++;
     pendingVaultRead?.finish(null);
-    set({ vaultFile: null, vaultFileRequestPath: null, vaultReadFailure: null });
+    set({ vaultFile: null, vaultFileRequestPath: null, vaultReadFailure: null, vaultNavigationBlocked: null, vaultReloadBlocked: null, vaultStaleNoteRecovery: null });
   },
   studioDocNow: (boardId) => client?.studioDoc(boardId ?? get().activeBoard),
   closeStudioDoc: () => set({ studioDoc: null }),
@@ -3720,16 +4488,20 @@ export const useBoard = create<BoardState>((set, get) => ({
     }
   },
 
-  createWorkspace: (name, repo) => client?.createWorkspace(name, repo, get().activeBoard),
+  createWorkspace: (name, repo) => client?.createWorkspace(name, repo, get().activeBoard) ?? false,
 
-  delegate: (from, name, command, task, permission, position, boardId, requestId, initialInput, purpose, workspaceId) => {
+  delegate: (from, name, command, task, permission, position, boardId, requestId, initialInput, purpose, workspaceId, retryCommand) => {
+    if (waitingForCanvasIdentity) return false;
     const correlationId = requestId ?? `delegate-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-    rememberDelegationRequest(correlationId, { from, name, position, purpose });
+    const { canvasId } = get();
+    rememberDelegationRequest(correlationId, { from, name, position, purpose, retryCommand, canvasId });
     const nameKey = name.toLowerCase();
     const reservation = pendingAgentNames.get(nameKey);
     if (reservation) pendingAgentNames.set(nameKey, { ...reservation, requestId: correlationId, expiresAt: Date.now() + DELEGATION_REQUEST_TTL_MS });
     if (!client?.delegate(from, name, command, task, ".", workspaceId, permission, undefined, boardId, initialInput, correlationId)) {
       takeDelegationRequest(correlationId);
+      forgetRememberedDexDispatch(canvasId, correlationId);
+      clearParallelRetryHint(correlationId);
       clearPendingAgentName(name, correlationId);
       return false;
     }
@@ -3758,7 +4530,9 @@ export const useBoard = create<BoardState>((set, get) => ({
           .slice(-2800)
       : "";
     const cmd = (cli ?? a.command ?? "codex").toLowerCase();
-    const name = `${a.name.replace(/-next(-\d+)?$/, "")}-next`;
+    const baseName = `${a.name.replace(/-next(-\d+)?$/, "")}-next`;
+    const existingNames = new Set(Object.values(get().agents).map((agent) => agent.name.toLowerCase()));
+    const name = reserveAgentName(baseName, existingNames);
     const brief = [
       `HANDOFF — you are continuing the work of ${a.name} (${a.command ?? "?"}, ended ${a.status}).`,
       a.branch ? `It left a worktree on branch ${a.branch}.` : "",
@@ -3771,6 +4545,7 @@ export const useBoard = create<BoardState>((set, get) => ({
     // The handoff IS a delegation: wire the edge predecessor → successor and
     // type the brief once the CLI boots.
     if (!get().delegate(agentId, name, cmd, `handoff from ${a.name}`, a.permission, undefined, undefined, undefined, brief, "handoff", a.workspace_id ?? undefined)) {
+      clearPendingAgentName(name);
       return false;
     }
     return true;
@@ -3862,8 +4637,12 @@ export const useBoard = create<BoardState>((set, get) => ({
   },
 
   clearReturned: () => {
-    const { canvasId, edges, dismissedReturns } = get();
-    const toDismiss = Object.values(edges).filter((edge) => edge.state === "returned" && !Object.hasOwn(dismissedReturns, edge.id));
+    const { canvasId, activeBoard, agents, edges, dismissedReturns } = get();
+    const toDismiss = Object.values(edges).filter((edge) =>
+      edge.state === "returned" &&
+      !Object.hasOwn(dismissedReturns, edge.id) &&
+      (agents[edge.from]?.board_id ?? "main") === activeBoard
+    );
     if (!toDismiss.length) return;
     const next = { ...dismissedReturns, ...Object.fromEntries(toDismiss.map(({ id }) => [id, true as const])) };
     persistCanvasValue(DISMISSED_RETURNS_KEY, canvasId, next);
@@ -3900,29 +4679,57 @@ export const useBoard = create<BoardState>((set, get) => ({
 
   requestView: () => set((s) => ({ viewCmdN: s.viewCmdN + 1 })),
 
-  clearDone: () => {
+  clearDone: async () => {
     if (!get().connected) {
       get().notify("daemon offline — reconnect before clearing finished agents");
       return 0;
     }
     const board = get().activeBoard;
     const { agents } = get();
-    const next = { ...agents };
-    let n = 0;
-    for (const [id, a] of Object.entries(agents))
-      if (a.status === "exited" && (a.board_id ?? "main") === board) {
-        // Forget daemon-side too — otherwise the next snapshot resurrects
-        // every dead agent the client just forgot.
-        client?.confirmDestructive(id, "forget");
-        delete next[id];
-        n++;
+    const cleared = new Set<string>();
+    let attempted = 0;
+    const forget = async (id: string): Promise<boolean> => {
+      const requestId = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      if (!get().agentForgetAckSupported || isTauri()) {
+        if (isTauri() && client instanceof TauriCanvasClient) return await client.forgetAgent(id, requestId);
+        return !!client?.confirmDestructive(id, "forget");
       }
+      return new Promise((resolve) => {
+        const timer = setTimeout(() => {
+          pendingAgentForgets.delete(requestId);
+          resolve(false);
+        }, 10_000);
+        pendingAgentForgets.set(requestId, { agentId: id, resolve, timer });
+        if (!client?.forgetAgent(id, requestId)) {
+          clearTimeout(timer);
+          pendingAgentForgets.delete(requestId);
+          resolve(false);
+        }
+      });
+    };
+    const candidates = Object.entries(agents).filter(([, a]) => a.status === "exited" && (a.board_id ?? "main") === board);
+    attempted = candidates.length;
+    const results = await Promise.all(candidates.map(async ([id]) => [id, await forget(id)] as const));
+    for (const [id, success] of results) {
+      if (!success) continue;
+      cleared.add(id);
+    }
+    const n = cleared.size;
+    if (n < attempted) {
+      get().notify(n
+        ? `Cleared ${n} finished agent${n === 1 ? "" : "s"}; ${attempted - n} removal${attempted - n === 1 ? " was" : "s were"} not confirmed. Retry after checking the daemon connection.`
+        : "Finished agents were left in place because the daemon did not confirm removal. Reconnect and retry.");
+    }
     if (n) {
+      // Apply acknowledgements to the current state: agent events, spawns and
+      // board snapshots may have arrived while the daemon persisted the forget.
+      const next = { ...get().agents };
+      for (const id of cleared) delete next[id];
       // Their canvas terminal cards go too — the PTY is gone.
       const tn = { ...(get().termNodes[board] ?? {}) };
       let touched = false;
       for (const id of Object.keys(tn)) {
-        if (id.startsWith("term-") && !next[id.slice(5)]) {
+        if (id.startsWith("term-") && cleared.has(id.slice(5))) {
           delete tn[id];
           touched = true;
         }
@@ -4166,8 +4973,12 @@ export const useBoard = create<BoardState>((set, get) => ({
     const cur = get().orchestrators[orchId];
     if (!cur || !text.trim()) return;
     const threadKey = threadKeyForCanvas(get().canvasId);
-    const post = (r: string, aid?: string) =>
-      set((s) => dexReplyPatch(s, threadKey, r, aid));
+    const post = (r: string, aid?: string, receiptId?: string) =>
+      set((s) => dexReplyPatch(s, threadKey, r, aid, receiptId));
+    if (waitingForCanvasIdentity) {
+      post("Canvas is loading the current board; request not sent. Try again when the board is ready.");
+      return;
+    }
     const input = text.trim();
     const parallel = input.match(/^parallel\s+(\d+)\s+([\w-]+)\s+(.+)$/i);
     if (/^parallel\b/i.test(input) && !parallel) {
@@ -4196,6 +5007,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       const count = Math.min(n, 8);
       const existingNames = new Set(Object.values(get().agents).map((agent) => agent.name.toLowerCase()));
       let sent = 0;
+      const failedNames: string[] = [];
       for (let i = 0; i < count; i++) {
         const baseName = n > 1 || existingNames.has(role) ? `${role}-${i + 1}` : role;
         const nm = reserveAgentName(baseName, existingNames);
@@ -4204,12 +5016,19 @@ export const useBoard = create<BoardState>((set, get) => ({
           ? `You are ${role} ${i + 1} on the team. Complete this task:\n\n${m[4].trim()}`
           : `You are ${role} ${i + 1} on the team — await the next message.`;
         if (get().delegate(orchId, nm, cli, task, undefined, undefined, cur.board)) sent++;
-        else clearPendingAgentName(nm);
+        else {
+          clearPendingAgentName(nm);
+          failedNames.push(nm);
+        }
       }
       if (!sent) post("daemon connection is offline — no agents spawned; reconnect and try again");
       else {
         const cap = n > count ? ` (requested ${n}; capped at ${count})` : "";
-        post(`spawn requests sent for ${sent === count ? count : `${sent}/${count}`} ${cli} agent${sent === 1 ? "" : "s"}${cap}; waiting for daemon confirmation`);
+        const retry = m[4]?.trim() ? `parallel 1 ${cli} ${m[4].trim()}` : `spawn ${cli}`;
+        const failures = failedNames.length
+          ? `; not queued: ${failedNames.join(", ")}. Retry with "${retry}" for each failed worker`
+          : "";
+        post(`spawn requests sent for ${sent === count ? count : `${sent}/${count}`} ${cli} agent${sent === 1 ? "" : "s"}${cap}${failures}; waiting for daemon confirmation`);
       }
       return;
     }
@@ -4234,18 +5053,26 @@ export const useBoard = create<BoardState>((set, get) => ({
       const task = parallel[3].trim();
       const existingNames = new Set(Object.values(get().agents).map((agent) => agent.name.toLowerCase()));
       let sent = 0;
+      const failedNames: string[] = [];
       for (let i = 0; i < count; i++) {
         const baseName = `${role}-${i + 1}`;
         const nm = reserveAgentName(baseName, existingNames);
         existingNames.add(nm.toLowerCase());
         const instruction = `You are ${role} ${i + 1} of ${count}, working in parallel. Complete this task independently. When finished, print exactly one final line in this format so the orchestrator can collect your result: CANVAS_RESULT: <concise findings or outcome>. Do not print that marker before the work is complete.\n\nTask:\n${task}`;
-        if (get().delegate(orchId, nm, cli, instruction, undefined, undefined, cur.board)) sent++;
-        else clearPendingAgentName(nm);
+        const retryCommand = `parallel 1 ${cli} ${task.replace(/\s+/g, " ").trim()}`;
+        if (get().delegate(orchId, nm, cli, task, undefined, undefined, cur.board, undefined, instruction, "parallel", undefined, retryCommand)) sent++;
+        else {
+          clearPendingAgentName(nm);
+          failedNames.push(nm);
+        }
       }
       if (!sent) post("daemon connection is offline — no agents spawned; reconnect and try again");
       else {
         const cap = requested > count ? ` (requested ${requested}; capped at ${count})` : "";
-        post(`parallel task sent to ${sent === count ? count : `${sent}/${count}`} ${cli} agent${sent === 1 ? "" : "s"}${cap}; waiting for daemon confirmation`);
+        const failures = failedNames.length
+          ? `; not queued: ${failedNames.join(", ")}. Retry with "parallel 1 ${cli} ${task}" for each failed worker`
+          : "";
+        post(`parallel task sent to ${sent === count ? count : `${sent}/${count}`} ${cli} agent${sent === 1 ? "" : "s"}${cap}${failures}; waiting for daemon confirmation`);
       }
       return;
     }
@@ -4258,44 +5085,34 @@ export const useBoard = create<BoardState>((set, get) => ({
     const targets = new Set(cur.wired);
     for (const e of Object.values(get().edges))
       if (e.from === orchId) targets.add(e.to);
-    const liveTargets = [...targets].filter((aid) => {
+    const liveTargets = [...targets].flatMap((aid) => {
       const agent = get().agents[aid];
-      return agent && agent.status !== "exited";
+      return agent && agent.status !== "exited" && (agent.board_id ?? "main") === cur.board ? [agent] : [];
     });
     if (!liveTargets.length) {
       post("no live agents are connected to this orchestrator; wire or spawn an agent first");
       return;
     }
-    const snaps = new Map<string, { before: Uint8Array | undefined; beforeEnd: number }>();
+    const skipped: string[] = [];
     const failedTargets: string[] = [];
-    for (const aid of liveTargets) {
-      const before = get().ptyBuffers[aid];
-      const agent = get().agents[aid];
-      const beforeEnd = Math.max(
-        ptyBufferWindow(before)?.end ?? 0,
-        ptyBufferCursor(aid) ?? 0,
-        agent?.output_bytes ?? 0,
-      );
-      if (get().sendInput(aid, payload)) {
-        // A newer Dex command supersedes the previous reply collection for
-        // this agent, just like direct @agent messages do.
-        activeReplyWatches.get(aid)?.();
-        snaps.set(aid, { before, beforeEnd });
-      } else failedTargets.push(agent?.name ?? aid);
+    let sent = 0;
+    for (const agent of liveTargets) {
+      const reason = coordinatorInputBlock(get, agent);
+      if (reason) skipped.push(`${agent.name} (${reason})`);
+      else if (submitCoordinatorInput(get, post, agent, agent.name, input, payload)) sent++;
+      else failedTargets.push(agent.name);
     }
-    // Replies land in the Dex thread — the orchestrator has no log of its own.
-    for (const [aid, snap] of snaps) {
-      const agent = get().agents[aid];
-      if (agent) watchReply(get, post, aid, agent.name, snap.before, input, snap.beforeEnd);
-    }
+    const skips = skipped.length ? `; skipped: ${skipped.join(", ")}` : "";
     const failures = failedTargets.length ? `; not sent to: ${failedTargets.join(", ")}` : "";
-    if (!snaps.size) post(`message was not enqueued for any agent; failed: ${failedTargets.join(", ")}`);
-    else post(`input enqueued for ${snaps.size}/${liveTargets.length} connected agents${failures}; collecting replies`);
+    if (!sent) post(`message was not enqueued for any agent${skips}${failures}`);
+    else if (coordinatorInputAcknowledged(get())) {
+      post(`message submitted to ${sent}/${liveTargets.length} connected agents${skips}${failures}; waiting for Canvas to confirm delivery`);
+    } else post(`input enqueued for ${sent}/${liveTargets.length} connected agents${skips}${failures}; collecting replies`);
   },
 
   quickRequest: (text) => {
     const t = text.trim().toLowerCase();
-    const { bumpFont, undoMove, requestView, clearDone } = get();
+    const { bumpFont, undoMove, requestView, clearDone, clearReturned } = get();
     if (/^(?:hide|show) (?:chrome|panels|menus|ui)$/.test(t)) {
       const hidden = t.startsWith("hide ");
       set({ chromeHidden: hidden });
@@ -4341,8 +5158,19 @@ export const useBoard = create<BoardState>((set, get) => ({
     }
     if (/^(?:clear|clean|clear done|clear finished|clear done agents|clear exited agents(?: on this board)?|limpiar|limpiar terminados)$/.test(t)) {
       if (!get().connected) return "daemon offline — reconnect before clearing finished agents";
-      const n = clearDone();
-      return n ? `cleared ${n} finished agent${n === 1 ? "" : "s"}` : "nothing to clear";
+      return clearDone().then((n) => n ? `cleared ${n} finished agent${n === 1 ? "" : "s"}` : "nothing cleared; daemon did not confirm removal or nothing was finished");
+    }
+    if (/^(?:clear|dismiss|hide) (?:returned|returns|returned results|returned delegations|completed returns|resultados devueltos|devoluciones)$/.test(t) || /^(?:limpiar|ocultar) (?:devoluciones|resultados devueltos)$/.test(t)) {
+      const { activeBoard, agents, edges, dismissedReturns } = get();
+      const count = Object.values(edges).filter((edge) =>
+        edge.state === "returned" &&
+        !Object.hasOwn(dismissedReturns, edge.id) &&
+        (agents[edge.from]?.board_id ?? "main") === activeBoard
+      ).length;
+      clearReturned();
+      return count
+        ? `cleared ${count} returned delegation result${count === 1 ? "" : "s"} from the canvas`
+        : "no returned delegation results to clear";
     }
     if (/^(?:(?:new|spawn|open) )?terminal(?: card)?$/.test(t)) {
       if (!get().connected) return "daemon is offline — terminal not spawned; reconnect and try again";
@@ -4356,12 +5184,43 @@ export const useBoard = create<BoardState>((set, get) => ({
       return "opening the agent spawner";
     }
     if (/^(?:help|commands|ayuda|comandos|\?)$/.test(t)) {
-      return describeDexHelp();
+      return describeDexHelp(/^(?:ayuda|comandos)$/.test(t));
     }
-    const pm = t.match(/^(?:open |show )?(.+)$/);
+    if (/^(?:status|estado|estado actual|board status|resumen)$/.test(t)) {
+      const state = get();
+      const boardId = state.activeBoard;
+      const agents = Object.values(state.agents).filter((agent) => (agent.board_id ?? "main") === boardId);
+      const count = (status: LiveAgent["status"]) => agents.filter((agent) => agent.status === status).length;
+      const working = count("working");
+      const waiting = count("waiting");
+      const blocked = count("blocked");
+      const paused = count("paused");
+      const done = count("done");
+      const idle = count("idle");
+      const exited = count("exited");
+      const failed = Object.values(state.edges).filter((edge) => edge.state === "failed" && (state.agents[edge.from]?.board_id ?? "main") === boardId).length;
+      const returned = Object.values(state.edges).filter((edge) => edge.state === "returned" && !Object.hasOwn(state.dismissedReturns, edge.id) && (state.agents[edge.from]?.board_id ?? "main") === boardId).length;
+      const workspaceCount = Object.values(state.workspaces).filter((workspace) => (workspace.board_id ?? "main") === boardId).length;
+      const boardName = state.boards[boardId] ?? boardId;
+      const daemon = state.connected ? "online" : "offline";
+      if (/^(?:estado|estado actual|resumen)$/.test(t)) {
+        return `${boardName} · daemon ${state.connected ? "conectado" : "desconectado"} · ${agents.length} agentes: ${working} trabajando, ${waiting} esperando, ${blocked} bloqueados, ${paused} pausados, ${done} terminados, ${idle} inactivos, ${exited} cerrados · ${failed} delegaciones fallidas · ${returned} resultados devueltos · ${workspaceCount} espacios de trabajo`;
+      }
+      return `${boardName} · daemon ${daemon} · ${agents.length} agents: ${working} working, ${waiting} waiting, ${blocked} blocked, ${paused} paused, ${done} done, ${idle} idle, ${exited} exited · ${failed} failed delegations · ${returned} returned results · ${workspaceCount} workspace${workspaceCount === 1 ? "" : "s"}`;
+    }
+    const normalizedT = t.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+    if (/^(?:new task|nueva tarea|crear(?: una)? tarea)$/.test(normalizedT)) {
+      get().setSpawnOpen(true);
+      return /^(?:nueva tarea|crear(?: una)? tarea)$/.test(normalizedT)
+        ? "Selector de agentes abierto en el Orchestrator."
+        : "opening the agent spawner";
+    }
+    const spanishPanelCommand = /^(?:abrir|mostrar)\s+/.test(normalizedT);
+    const pm = normalizedT.match(/^(?:open |show |abrir |mostrar )?(.+)$/);
     if (pm && Object.hasOwn(DEX_PANEL_ALIASES, pm[1])) {
       get().openPanelNode(DEX_PANEL_ALIASES[pm[1]]);
-      return `opened ${pm[1]}`;
+      const label = pm[1] === "boveda" ? "bóveda" : pm[1];
+      return spanishPanelCommand ? `Abriendo ${label}.` : `opened ${pm[1]}`;
     }
     return unrecognizedDexCommand(t, get().boards);
   },
@@ -4372,6 +5231,12 @@ export const useBoard = create<BoardState>((set, get) => ({
   requestNav: (key) => set((s) => ({ navRequest: { key, n: (s.navRequest?.n ?? 0) + 1 } })),
   edgeDetail: null,
   setEdgeDetail: (id) => set({ edgeDetail: id }),
+  dismissDelegationFailure: (requestId) => set((state) => {
+    if (!(requestId in state.delegationFailures)) return {};
+    const delegationFailures = { ...state.delegationFailures };
+    delete delegationFailures[requestId];
+    return { delegationFailures };
+  }),
   panelSummaries: localStorage.getItem("cv-panel-summaries") !== "false",
   togglePanelSummaries: () => {
     const panelSummaries = !get().panelSummaries;
@@ -4705,17 +5570,29 @@ export const useBoard = create<BoardState>((set, get) => ({
     if (!t) return;
     const threadKey = threadKeyForCanvas(get().canvasId);
     set((s) => ({ threadLog: logLine(s.threadLog, "you", text, undefined, threadKey) }));
-    const reply = (r: string, aid?: string) =>
-      set((s) => dexReplyPatch(s, threadKey, r, aid));
+    const reply = (r: string, aid?: string, receiptId?: string) =>
+      set((s) => dexReplyPatch(s, threadKey, r, aid, receiptId));
     const replyQuick = (input: string) => {
-      const result = get().quickRequest(input);
       const post = (message: string) => reply(message.startsWith("try:") ? `can't parse that — ${message}` : message);
-      if (typeof result === "string") post(result);
-      else void result.then(post);
+      const fail = (error: unknown) => {
+        const detail = error instanceof Error ? error.message : String(error);
+        post(`command failed: ${detail || "unexpected error"}`);
+      };
+      try {
+        const result = get().quickRequest(input);
+        if (typeof result === "string") post(result);
+        else void Promise.resolve(result).then(post, fail);
+      } catch (error) {
+        fail(error);
+      }
     };
     const low = t.toLowerCase();
     // These commands enqueue daemon work; their completion arrives later.
     const daemonOnline = () => {
+      if (waitingForCanvasIdentity) {
+        reply("Canvas is loading the current board; request not sent. Try again when the board is ready.");
+        return false;
+      }
       if (get().connected) return true;
       reply("daemon is offline — request not sent; reconnect and try again");
       return false;
@@ -4724,10 +5601,7 @@ export const useBoard = create<BoardState>((set, get) => ({
     // agent's PTY (command the board without touching terminals). Names
     // have spaces ("Terminal 1"), so match the longest name prefix.
     if (t.startsWith("@")) {
-      if (!get().connected) {
-        reply("terminal connection is offline; message not sent");
-        return;
-      }
+      if (!daemonOnline()) return;
       const rest = t.slice(1);
       const boardAgents = Object.values(get().agents).filter(
         (a) => (a.board_id ?? "main") === get().activeBoard,
@@ -4740,37 +5614,41 @@ export const useBoard = create<BoardState>((set, get) => ({
       if (all) {
         const msg = all[1].trim();
         const live = boardAgents.filter((a) => a.status !== "exited");
+        const skippedByReason = new Map<string, string[]>();
+        const ready = live.filter((a) => {
+          const reason = coordinatorInputBlock(get, a) ??
+            (["working", "done", "waiting"].includes(a.status) ? null : a.status);
+          if (!reason) return true;
+          const terminals = skippedByReason.get(reason) ?? [];
+          terminals.push(`Terminal ${boardAgents.indexOf(a) + 1}`);
+          skippedByReason.set(reason, terminals);
+          return false;
+        });
+        const skipped = [...skippedByReason].map(([reason, terminals]) => `${reason}: ${terminals.join(", ")}`);
         if (!msg) reply(`@all needs a message`);
-        else if (!live.length) reply("no live agents on this board");
+        else if (!ready.length) reply(`no ready agents on this board${skipped.length ? `; skipped ${skipped.join("; ")}` : ""}`);
         else {
           // Interactive PTYs submit with CR. LF is Ctrl+J in raw mode and
           // can insert a newline without executing the requested message.
           const payload = new TextEncoder().encode(msg + "\r");
-          const snaps = new Map<string, { before: Uint8Array | undefined; beforeEnd: number }>();
-          for (const a of live) {
-            const before = get().ptyBuffers[a.id];
-            const beforeEnd = Math.max(
-              ptyBufferWindow(before)?.end ?? 0,
-              ptyBufferCursor(a.id) ?? 0,
-              a.output_bytes ?? 0,
-            );
-            if (get().sendInput(a.id, payload)) {
-              activeReplyWatches.get(a.id)?.();
-              snaps.set(a.id, { before, beforeEnd });
-            }
-          }
-          const sent = live.filter((a) => snaps.has(a.id));
+          const failedTargets: string[] = [];
+          const sent = ready.filter((a) => {
+            const name = `Terminal ${boardAgents.indexOf(a) + 1}`;
+            if (submitCoordinatorInput(get, reply, a, name, msg, payload)) return true;
+            failedTargets.push(`${name} (${a.name})`);
+            return false;
+          });
           if (!sent.length) {
-            reply("terminal connection is offline; message not sent");
+            reply(`message was not enqueued for any ready agent; couldn't reach: ${failedTargets.join(", ") || "terminal connection"}`);
             return;
           }
-          reply(`input enqueued for ${sent.length === live.length ? "all" : `${sent.length}/${live.length}`} agents; collecting replies: ${msg.slice(0, 60)}`);
-          sent.forEach((a) => {
-            const name = `Terminal ${boardAgents.indexOf(a) + 1}`;
-            const snap = snaps.get(a.id);
-            if (!snap) return;
-            watchReply(get, reply, a.id, name, snap.before, msg, snap.beforeEnd);
-          });
+          const queued = sent.length === ready.length
+            ? `${sent.length} ready agent${sent.length === 1 ? "" : "s"}`
+            : `${sent.length}/${ready.length} ready agents`;
+          const failures = failedTargets.length ? [`couldn't reach: ${failedTargets.join(", ")}`] : [];
+          const targets = `${queued}${skipped.length ? `; skipped ${skipped.join("; ")}` : ""}${failures.length ? `; ${failures.join("; ")}` : ""}`;
+          if (coordinatorInputAcknowledged(get())) reply(`message submitted to ${targets}; waiting for Canvas to confirm delivery`);
+          else reply(`input enqueued for ${targets}; collecting replies: ${msg.slice(0, 60)}`);
         }
         return;
       }
@@ -4814,27 +5692,26 @@ export const useBoard = create<BoardState>((set, get) => ({
         const fallback = active.length === 1 ? terminalMention(active[0])
           : active.length ? "@Terminal <number> <message>" : "status";
         reply(dexRecovery("No agent matches that mention on this board.", suggestions.length ? suggestions : [fallback]));
-      } else if (target.status === "exited") {
-        reply(`${label || target.name} already exited`);
       } else {
+        const name = label || target.name;
+        const reason = coordinatorInputBlock(get, target);
+        if (reason) {
+          const detail = reason === "exited" ? "already exited"
+            : reason === "paused" ? "is paused; resume it before sending a message"
+              : reason === "awaiting approval" ? "has an approval pending; approve or deny it before sending a message"
+                : "is still awaiting a delivery receipt for the previous message";
+          reply(`${name} ${detail}`);
+          return;
+        }
         const msg = rest.slice(labelLen).trim();
-        if (!msg) reply(`@${label || target.name} needs a message`);
+        if (!msg) reply(`@${name} needs a message`);
         else {
-          const id = target.id;
-          const name = label || target.name;
-          const before = get().ptyBuffers[id];
-          const beforeEnd = Math.max(
-            ptyBufferWindow(before)?.end ?? 0,
-            ptyBufferCursor(id) ?? 0,
-            target.output_bytes ?? 0,
-          );
-          if (!get().sendInput(id, new TextEncoder().encode(msg + "\r"))) {
+          if (!submitCoordinatorInput(get, reply, target, name, msg, new TextEncoder().encode(msg + "\r"))) {
             reply("terminal connection is offline; message not sent");
             return;
           }
-          activeReplyWatches.get(id)?.();
-          reply(`input enqueued for ${name}; collecting reply: ${msg.slice(0, 60)}`);
-          watchReply(get, reply, id, name, before, msg, beforeEnd);
+          if (coordinatorInputAcknowledged(get())) reply(`message submitted to ${name}; waiting for Canvas to confirm delivery`);
+          else reply(`input enqueued for ${name}; collecting reply: ${msg.slice(0, 60)}`);
         }
       }
       return;
@@ -5065,14 +5942,20 @@ export const useBoard = create<BoardState>((set, get) => ({
       return;
     }
     const PANELS = ["inbox", "automations", "loops", "presets", "history", "accounts", "memory", "notes", "artifacts", "vault", "skills", "settings", "canvas", "usage"];
-    const om = low.match(/^(?:open|show|go to)\s+([\w\s]+?)$/);
+    const normalizedLow = low.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+    const spanishPanelCommand = /^(?:abrir|mostrar)\s+([\w\s]+?)$/.test(normalizedLow);
+    const om = low.match(/^(?:open|show|go to)\s+([\w\s]+?)$/) ??
+      normalizedLow.match(/^(?:abrir|mostrar)\s+([\w\s]+?)$/);
     if (om) {
-      const panelName = om[1].trim();
+      const panelName = om[1].trim().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
       const hit = PANELS.find((p) => panelName === p) ??
-        (panelName === "juice" ? "usage" : undefined);
+        (panelName === "juice" ? "usage" : undefined) ??
+        (Object.hasOwn(DEX_PANEL_ALIASES, panelName) ? DEX_PANEL_ALIASES[panelName] : undefined);
       if (hit) {
-        get().requestNav(hit);
-        reply(`opened ${hit}`);
+        if (PANELS.includes(hit)) get().requestNav(hit);
+        else get().openPanelNode(hit);
+        const label = panelName === "boveda" ? "bóveda" : panelName;
+        reply(spanishPanelCommand ? `Abrí ${label}.` : `opened ${hit}`);
         return;
       }
       // `go to <agent>` is also a natural focus command. Resolve it before
@@ -5138,6 +6021,19 @@ export const useBoard = create<BoardState>((set, get) => ({
       if (!daemonOnline()) return;
       const n = Math.min(requested, DEX_MAX_PARALLEL_AGENTS);
       const task = parm[3];
+      const boardId = get().activeBoard;
+      let orchestratorId = Object.entries(get().orchestrators)
+        .find(([, orchestrator]) => orchestrator.board === boardId)?.[0];
+      if (!orchestratorId) {
+        orchestratorId = `orch-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
+        const orchestrators = {
+          ...get().orchestrators,
+          [orchestratorId]: { name: "Dex", board: boardId, wired: [] as string[] },
+        };
+        persistOrchestrators(get().canvasId, orchestrators);
+        set({ orchestrators });
+        get().moveNode(orchestratorId, 420, 80);
+      }
       let sent = 0;
       const existingNames = new Set(
         Object.values(get().agents)
@@ -5147,14 +6043,9 @@ export const useBoard = create<BoardState>((set, get) => ({
       for (let i = 0; i < n; i++) {
         const name = reserveAgentName(`${cmd}-p${i + 1}`, existingNames);
         existingNames.add(name.toLowerCase());
-        if (get().spawn(
-          name,
-          cmd,
-          undefined,
-          undefined,
-          undefined,
-          `You are worker ${i + 1} of ${n} on a parallel task — each worker has its own worktree, work independently.\n\n${task}`,
-        )) sent++;
+        const instruction = `You are worker ${i + 1} of ${n} on a parallel task — each worker has its own worktree, work independently. When finished, print exactly one final line in this format so the orchestrator can collect your result: CANVAS_RESULT: <concise findings or outcome>. Do not print that marker before the work is complete.\n\nTask:\n${task}`;
+        const retryCommand = `parallel 1 ${cmd} ${task.replace(/\s+/g, " ").trim()}`;
+        if (get().delegate(orchestratorId, name, cmd, task, undefined, undefined, boardId, undefined, instruction, "parallel", undefined, retryCommand)) sent++;
         else clearPendingAgentName(name);
       }
       if (!sent) reply("daemon connection is offline — no parallel workers spawned; reconnect and try again");
@@ -5162,7 +6053,7 @@ export const useBoard = create<BoardState>((set, get) => ({
         const capped = requested > DEX_MAX_PARALLEL_AGENTS
           ? ` (requested ${requested}; limit ${DEX_MAX_PARALLEL_AGENTS})`
           : "";
-        reply(`spawn requests sent for ${sent === n ? n : `${sent}/${n}`} of ${requested} requested ${cmd} workers${capped} on "${task.slice(0, 60)}" — waiting for daemon confirmation`);
+        reply(`parallel delegation requests sent for ${sent === n ? n : `${sent}/${n}`} of ${requested} requested ${cmd} workers${capped} on "${task.slice(0, 60)}" — waiting for daemon confirmation`);
       }
       return;
     }
@@ -5181,7 +6072,7 @@ export const useBoard = create<BoardState>((set, get) => ({
           reply("handoff request was not sent — daemon connection is unavailable; reconnect and try again");
           return;
         }
-        reply(`handoff request sent for ${hit.label} → ${hit.agent.name.replace(/-next(-\d+)?$/, "")}-next (${hoff[2] ?? hit.agent.command ?? "same cli"}); waiting for daemon confirmation`);
+        reply(`handoff request sent for ${hit.label} (${hoff[2] ?? hit.agent.command ?? "same cli"}); waiting for daemon confirmation`);
       }
       return;
     }
@@ -5333,12 +6224,15 @@ export const useBoard = create<BoardState>((set, get) => ({
       }
       return;
     }
-    if (low === "new task") {
+    if (/^(?:new task|nueva tarea|crear(?: una)? tarea)$/.test(normalizedLow)) {
       get().focusSpawn();
-      reply("spawn chooser is on the Orchestrator card");
+      reply(/^(?:nueva tarea|crear(?: una)? tarea)$/.test(normalizedLow)
+        ? "Selector de agentes abierto en la tarjeta del Orchestrator."
+        : "spawn chooser is on the Orchestrator card");
       return;
     }
-    const bm = low === "switch to" ? null : low.match(/^(?:board|space|switch(?:\s+to)?)\s+(.+)$/);
+    const spanishBoardCommand = /^(?:tablero|cambiar\s+a|cambiar\s+al\s+tablero|ir\s+al\s+tablero)\s+.+$/.test(normalizedLow);
+    const bm = normalizedLow === "switch to" ? null : normalizedLow.match(/^(?:board|space|switch(?:\s+to)?|tablero|cambiar\s+a|cambiar\s+al\s+tablero|ir\s+al\s+tablero)\s+(.+)$/);
     if (bm) {
       const q = bm[1].replace(/[?.\s]+$/, "").replace(/^(?:board|space)\s+/, "").trim();
       const hit = Object.entries(get().boards).find(
@@ -5347,11 +6241,15 @@ export const useBoard = create<BoardState>((set, get) => ({
       );
       if (hit) {
         const switched = get().setActiveBoard(hit[0]);
-        const report = (ok: boolean) => reply(ok ? `switched to ${hit[1]}` : "switch canceled; board was left open");
+        const report = (ok: boolean) => reply(spanishBoardCommand
+          ? ok ? `Cambié al tablero ${hit[1]}.` : "Cambio cancelado; el tablero actual quedó abierto."
+          : ok ? `switched to ${hit[1]}` : "switch canceled; board was left open");
         if (typeof switched === "boolean") report(switched);
         else void switched.then(report);
       } else {
-        reply(`no board "${q}" — boards: ${Object.values(get().boards).join(", ")}`);
+        reply(spanishBoardCommand
+          ? `No existe el tablero "${q}". Tableros: ${Object.values(get().boards).join(", ")}`
+          : `no board "${q}" — boards: ${Object.values(get().boards).join(", ")}`);
       }
       return;
     }
@@ -5361,13 +6259,16 @@ export const useBoard = create<BoardState>((set, get) => ({
       return;
     }
     const statusQuestion = low.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
-    if (/^(?:status|how are we|report|board state|what(?:'s| is) happening|what(?:'s| is) running|what agents are running|list agents|agent status|what needs attention|who needs me|what needs my attention|que esta pasando|que esta corriendo|que agentes estan corriendo|quien necesita mi atencion|que necesita mi atencion|estado de agentes)\??$/.test(statusQuestion)) {
+    if (/^(?:status|how are we|report|board state|what(?:'s| is) happening|what(?:'s| is) running|what agents are running|list agents|agent status|what needs attention|who needs me|what needs my attention|que esta pasando|que esta corriendo|que agentes estan corriendo|agentes activos|agentes corriendo|quien necesita mi atencion|que necesita mi atencion|estado|resumen|estado de agentes)\??$/.test(statusQuestion)) {
       const boardId = get().activeBoard;
-      const runningQuery = /^(?:what(?:'s| is) running|what agents are running|que esta corriendo|que agentes estan corriendo)\??$/.test(statusQuestion);
+      const runningQuery = /^(?:what(?:'s| is) running|what agents are running|que esta corriendo|que agentes estan corriendo|agentes activos|agentes corriendo)\??$/.test(statusQuestion);
+      const spanishQuery = /^(?:que esta pasando|que esta corriendo|que agentes estan corriendo|agentes activos|agentes corriendo|quien necesita mi atencion|que necesita mi atencion|estado|resumen|estado de agentes)\??$/.test(statusQuestion);
       const boardAgents = Object.values(get().agents).filter((a) => (a.board_id ?? "main") === boardId);
       const as = runningQuery ? boardAgents.filter((a) => a.status !== "exited") : boardAgents;
       if (!as.length) {
-        reply(runningQuery ? "no live agents on this board" : "no agents on this board — 'spawn <cli>' to start");
+        reply(spanishQuery
+          ? runningQuery ? "no hay agentes activos en este tablero" : "no hay agentes en este tablero — usa 'spawn <cli>' para iniciar uno"
+          : runningQuery ? "no live agents on this board" : "no agents on this board — 'spawn <cli>' to start");
         return;
       }
       const stateOf = (a: LiveAgent) => {
@@ -5384,17 +6285,40 @@ export const useBoard = create<BoardState>((set, get) => ({
         return a.statusSource === "heuristic" ? `${status} (inferred from terminal)` :
           a.statusSource === "stored" ? `${status} (restored; verify)` : status;
       };
+      const displayStatus = (agent: LiveAgent) => {
+        const status = stateOf(agent);
+        if (!spanishQuery) return status;
+        return status
+          .replace("needs attention", "necesita atención")
+          .replace("working", "trabajando")
+          .replace("waiting", "esperando")
+          .replace("paused", "pausado")
+          .replace("done", "terminado")
+          .replace("blocked", "bloqueado")
+          .replace("exited", "finalizado")
+          .replace("inferred from terminal", "inferido de la terminal")
+          .replace("restored; verify", "restaurado; verificar");
+      };
       const by = new Map<string, number>();
       for (const a of as) {
-        const status = stateOf(a);
+        const status = displayStatus(a);
         by.set(status, (by.get(status) ?? 0) + 1);
       }
+      const orderedBoardAgents = orderedAgents(boardAgents);
+      const terminalRows = orderedBoardAgents.flatMap((agent, index) => as.includes(agent)
+        ? [`Terminal ${index + 1} — ${agent.name}: ${displayStatus(agent)}`]
+        : []);
       const pending = Object.keys(get().approvals).filter((id) => as.some((a) => a.id === id));
       const names = pending.map((id) => get().agents[id]?.name ?? id).slice(0, 3);
       const boardName = get().boards[boardId] ?? boardId;
       const summary = [...by].map(([k, v]) => `${v} ${k}`).join(", ");
-      reply(`${boardName}: ${as.length} ${runningQuery ? "live agent" : "agent"}${as.length === 1 ? "" : "s"} — ${summary}` +
-        (pending.length ? `; ${pending.length} approval${pending.length === 1 ? "" : "s"} needed${names.length ? ` (${names.join(", ")}${pending.length > names.length ? ", …" : ""})` : ""}` : ""));
+      reply(spanishQuery
+        ? `${boardName}: ${as.length} ${runningQuery ? "agente activo" : "agente"}${as.length === 1 ? "" : "s"} — ${summary}` +
+          (pending.length ? `; ${pending.length} aprobación${pending.length === 1 ? "" : "es"} pendiente${pending.length === 1 ? "" : "s"}${names.length ? ` (${names.join(", ")}${pending.length > names.length ? ", …" : ""})` : ""}` : "") +
+          `\n${terminalRows.join("\n")}`
+        : `${boardName}: ${as.length} ${runningQuery ? "live agent" : "agent"}${as.length === 1 ? "" : "s"} — ${summary}` +
+          (pending.length ? `; ${pending.length} approval${pending.length === 1 ? "" : "s"} needed${names.length ? ` (${names.join(", ")}${pending.length > names.length ? ", …" : ""})` : ""}` : "") +
+        `\n${terminalRows.join("\n")}`);
       return;
     }
     const fm = low.match(/^(?:focus|find|go to|show)\s+(?:agent|terminal)?\s*(.+)$/);
@@ -5441,12 +6365,16 @@ export const useBoard = create<BoardState>((set, get) => ({
       }
       return;
     }
-    if (/^(?:help|commands|what can you do)\s*\??$/.test(low)) {
-      reply(describeDexHelp());
+    if (/^(?:help|commands|what can you do|ayuda|comandos)\s*\??$/.test(low)) {
+      reply(describeDexHelp(/^(?:ayuda|comandos)\s*\??$/.test(low)));
       return;
     }
     if (/^(?:clear|wipe) thread$/.test(low)) {
-      const storageKey = threadKeyForCanvas(get().canvasId);
+      const canvasId = get().canvasId;
+      const storageKey = threadKeyForCanvas(canvasId);
+      if (canvasId) {
+        for (const request of pendingCoordinatorReceipts(canvasId)) forgetCoordinatorReceipt(canvasId, request.requestId);
+      }
       if (storageKey) localStorage.removeItem(storageKey);
       set({ threadLog: [{ role: "thread", text: "thread cleared" }] });
       if (storageKey) {
@@ -5531,7 +6459,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       return { ptyListeners: set_.size ? { ...rest, [agentId]: set_ } : rest };
     }),
 
-  sendInput: (agentId, bytes) => client?.ptyInput(agentId, bytes) ?? false,
+  sendInput: (agentId, bytes) => !waitingForCanvasIdentity && (client?.ptyInput(agentId, bytes) ?? false),
   resizePty: (agentId, cols, rows) => {
     const state = get();
     const size = { cols, rows };
@@ -5577,7 +6505,9 @@ export const useBoard = create<BoardState>((set, get) => ({
     }
   },
 
-  requestTranscript: (agentId) => client?.transcript(agentId),
+  requestTranscript: (agentId) => {
+    if (!waitingForCanvasIdentity) client?.transcript(agentId);
+  },
 }));
 
 // Dev-only handle for console debugging — never shipped to Tauri prod usage.

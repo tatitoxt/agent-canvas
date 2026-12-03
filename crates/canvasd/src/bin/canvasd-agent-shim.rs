@@ -23,6 +23,29 @@ mod imp {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
+    fn broadcast_clients(clients: &Mutex<HashMap<u64, UnixStream>>, tag: u8, payload: &[u8]) {
+        // Clone descriptors under the registry lock, then release it before
+        // any IO. A stalled peer must not prevent disconnects or new clients.
+        let peers: Vec<_> = clients
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|(id, stream)| stream.try_clone().ok().map(|peer| (*id, peer)))
+            .collect();
+        for (id, mut peer) in peers {
+            if peer
+                .set_write_timeout(Some(Duration::from_millis(100)))
+                .is_err()
+                || write_frame(&mut peer, tag, payload).is_err()
+            {
+                // A frame may have been written partially. Close both
+                // directions so its suffix cannot be mistaken for a header.
+                let _ = peer.shutdown(std::net::Shutdown::Both);
+                clients.lock().unwrap().remove(&id);
+            }
+        }
+    }
+
     struct Shared {
         clients: Mutex<HashMap<u64, UnixStream>>,
         /// STDIN frames land here instead of being written inline: a paste
@@ -39,8 +62,7 @@ mod imp {
 
     impl Shared {
         fn broadcast(&self, tag: u8, payload: &[u8]) {
-            let mut clients = self.clients.lock().unwrap();
-            clients.retain(|_, s| write_frame(s, tag, payload).is_ok());
+            broadcast_clients(&self.clients, tag, payload);
         }
 
         /// SIGSTOP/SIGCONT the PTY foreground work: same targeting as the
@@ -100,6 +122,24 @@ mod imp {
         let sock = PathBuf::from(arg_value(&args, "--sock")?);
         let spec_path = PathBuf::from(arg_value(&args, "--spec")?);
         let transcript_path = PathBuf::from(arg_value(&args, "--transcript")?);
+
+        // These guards live in the supervisor so daemon shutdown never
+        // makes a live PTY appear safe to restore or reconcile as stale.
+        let canvas_dir = transcript_path
+            .parent()
+            .and_then(|path| path.parent())
+            .context("transcript must be inside a Canvas state directory")?;
+        let agent_id = arg_value(&args, "--id")?;
+        let _agent_lease =
+            canvasd::agent::AgentLease::try_acquire(&canvas_dir.join("agent-leases"), &agent_id)?
+                .context("agent is already owned by another runtime")?;
+        let board_lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(canvas_dir.join("board-runtime.lock"))?;
+        fs2::FileExt::try_lock_shared(&board_lock).context("board restore is in progress")?;
 
         let spec: SpawnSpec =
             serde_json::from_slice(&std::fs::read(&spec_path)?).context("invalid spawn spec")?;
@@ -211,6 +251,17 @@ mod imp {
         while !(shared.exited.load(Ordering::SeqCst) && shared.clients.lock().unwrap().is_empty()) {
             match listener.accept() {
                 Ok((stream, _)) => {
+                    // BSD/macOS may inherit O_NONBLOCK from the listener.
+                    // Framed peer readers block until a complete command arrives.
+                    if stream.set_nonblocking(false).is_err() {
+                        continue;
+                    }
+                    if stream
+                        .set_write_timeout(Some(Duration::from_millis(100)))
+                        .is_err()
+                    {
+                        continue;
+                    }
                     let conn_id = shared.next_conn.fetch_add(1, Ordering::SeqCst);
                     let ready = serde_json::json!({
                         "child_pid": child_pid,
@@ -280,6 +331,33 @@ mod imp {
 
         let _ = std::fs::remove_file(&sock);
         Ok(())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn nonreading_peer_is_disconnected_without_blocking_healthy_output() {
+            let (stalled, _nonreader) = UnixStream::pair().unwrap();
+            let (healthy, mut reader) = UnixStream::pair().unwrap();
+            reader
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let payload = vec![b'x'; 2 * 1024 * 1024];
+            let expected = payload.clone();
+            let received = std::thread::spawn(move || {
+                let frame = read_frame(&mut reader).unwrap().unwrap();
+                assert_eq!(frame.0, TAG_OUTPUT);
+                assert_eq!(frame.1, expected);
+            });
+            let clients = Mutex::new(HashMap::from([(1, stalled), (2, healthy)]));
+            let start = std::time::Instant::now();
+            broadcast_clients(&clients, TAG_OUTPUT, &payload);
+            assert!(start.elapsed() < Duration::from_secs(3));
+            assert!(!clients.lock().unwrap().contains_key(&1));
+            received.join().unwrap();
+        }
     }
 }
 

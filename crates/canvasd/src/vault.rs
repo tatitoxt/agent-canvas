@@ -8,6 +8,159 @@ use crate::protocol::VaultLocation;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
+/// Persist an operator-approved sandbox root without replacing entries that
+/// another canvasd/Tauri process may have appended concurrently.
+pub fn persist_allowed_root(config_dir: &Path, root: &Path) -> Result<(), String> {
+    use std::io::Write;
+
+    let line = root.to_string_lossy();
+    if line.contains('\n') || line.contains('\r') {
+        return Err("access grant path cannot contain a newline".into());
+    }
+    std::fs::create_dir_all(config_dir).map_err(|error| {
+        format!(
+            "could not create Canvas config directory {}: {error}",
+            config_dir.display()
+        )
+    })?;
+    let list = config_dir.join("allowed-roots");
+    let previous = match std::fs::read_to_string(&list) {
+        Ok(contents) => contents,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => {
+            return Err(format!(
+                "could not read access grants {}: {error}",
+                list.display()
+            ))
+        }
+    };
+    if previous.lines().any(|entry| entry.trim() == line) {
+        return Ok(());
+    }
+
+    let mut addition = String::new();
+    if !previous.is_empty() && !previous.ends_with('\n') {
+        addition.push('\n');
+    }
+    addition.push_str(&line);
+    addition.push('\n');
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&list)
+        .map_err(|error| format!("could not open access grants {}: {error}", list.display()))?;
+    file.write_all(addition.as_bytes())
+        .map_err(|error| format!("could not persist access grant {}: {error}", list.display()))
+}
+
+/// Extract Obsidian wikilinks and local Markdown links for graph/backlink views.
+/// Headings and aliases are presentation details; graph edges target notes.
+pub fn note_links(text: &str) -> Vec<String> {
+    let mut links = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("[[") {
+        let inner = &rest[start + 2..];
+        let Some(end) = inner.find("]]") else { break };
+        let target = inner[..end]
+            .split('|')
+            .next()
+            .unwrap_or("")
+            .split('#')
+            .next()
+            .unwrap_or("")
+            .trim();
+        if !target.is_empty() {
+            links.push(target.to_string());
+        }
+        rest = &inner[end + 2..];
+    }
+
+    let mut rest = text;
+    while let Some(start) = rest.find("](") {
+        let inner = &rest[start + 2..];
+        let Some(end) = inner.find(')') else { break };
+        let target = inner[..end]
+            .trim()
+            .trim_start_matches('<')
+            .trim_end_matches('>');
+        let target = target.split(['#', '?']).next().unwrap_or("").trim();
+        if target.to_lowercase().ends_with(".md") {
+            links.push(target.to_string());
+        }
+        rest = &inner[end + 1..];
+    }
+    links
+}
+
+/// Resolve an Obsidian/Markdown link against vault entries. Explicit paths
+/// match from the vault root or source folder; bare names prefer the source
+/// folder and only fall back to a vault-wide basename when that name is unique.
+/// Ambiguous names stay unresolved instead of producing a false graph edge.
+pub fn resolve_note_link(entries: &[String], source: &str, name: &str) -> Option<String> {
+    fn normalize(path: &str) -> Option<String> {
+        let mut parts: Vec<&str> = Vec::new();
+        let normalized = path.replace('\\', "/");
+        for part in normalized.split('/') {
+            match part {
+                "" | "." => {}
+                ".." if parts.pop().is_none() => return None,
+                ".." => {}
+                other => parts.push(other),
+            }
+        }
+        Some(parts.join("/").to_lowercase())
+    }
+    fn with_extension(name: &str) -> String {
+        if name.to_lowercase().ends_with(".md") {
+            name.to_string()
+        } else {
+            format!("{name}.md")
+        }
+    }
+
+    let raw = name.trim().split('#').next()?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let target = with_extension(raw.trim_start_matches('/'));
+    let target_key = normalize(&target)?;
+    let find_path = |candidate: &str| -> Option<String> {
+        let key = normalize(candidate)?;
+        entries
+            .iter()
+            .find(|entry| normalize(entry).as_deref() == Some(key.as_str()))
+            .cloned()
+    };
+
+    if raw.contains('/') || raw.contains('\\') {
+        if let Some(path) = find_path(&target) {
+            return Some(path);
+        }
+        let parent = std::path::Path::new(source).parent()?.to_string_lossy();
+        return find_path(&format!("{parent}/{target}"));
+    }
+
+    let parent = std::path::Path::new(source)
+        .parent()
+        .unwrap_or_else(|| Path::new(""));
+    if let Some(path) = find_path(&parent.join(&target).to_string_lossy()) {
+        return Some(path);
+    }
+    let basename = target_key.rsplit('/').next()?;
+    let mut matches = entries.iter().filter(|entry| {
+        normalize(entry)
+            .and_then(|key| key.rsplit('/').next().map(str::to_string))
+            .as_deref()
+            == Some(basename)
+    });
+    let first = matches.next()?.clone();
+    if matches.next().is_some() {
+        None
+    } else {
+        Some(first)
+    }
+}
+
 // Vault writes can arrive on multiple client connections (or through the
 // desktop command bridge) at the same time. Keep the compare-and-write window
 // serialized inside this process so two stale editors cannot both pass the

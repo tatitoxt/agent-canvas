@@ -1,13 +1,14 @@
 //! Full board-state dump — the `/api/export` JSON. Shared by the daemon's
 //! HTTP endpoint and the Tauri shell so both runtimes answer the identical
-//! shape: the portable answer to "do my canvases persist" (restore happens
-//! by moving `.canvas/board.db` between machines).
+//! shape. This is a partial diagnostic snapshot, not a restorable backup:
+//! transcripts, credentials, local UI state, repositories and external vaults
+//! are stored elsewhere and are intentionally not included here.
 
 use crate::store::Store;
 
-/// Snapshot every board-scoped table as JSON. Per-table failures degrade
-/// to empty collections rather than failing the whole dump — a partial
-/// export still restores most of a board.
+/// Snapshot the currently supported export tables as JSON. Per-table failures
+/// degrade to empty collections rather than failing the dump. This endpoint
+/// is for diagnostics and portability inspection, not backup/restore.
 pub fn state_json(store: &Store) -> serde_json::Value {
     serde_json::json!({
         "version": 1,

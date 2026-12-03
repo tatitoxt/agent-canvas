@@ -1,0 +1,209 @@
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { SettingsPanel } from "./SettingsPanel";
+
+const desktop = vi.hoisted(() => ({
+  isTauri: vi.fn(() => true),
+  invoke: vi.fn(),
+  open: vi.fn(),
+  save: vi.fn(),
+}));
+vi.mock("../daemon/tauriClient", async (importActual) => ({
+  ...await importActual<typeof import("../daemon/tauriClient")>(),
+  isTauri: desktop.isTauri,
+}));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: desktop.invoke }));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: desktop.open, save: desktop.save }));
+
+const snapshot = "/backups/board.db";
+const backup = "/backups/board.tar";
+const workspace = "/workspaces/restored";
+let host: HTMLDivElement;
+let root: Root;
+let pending: boolean;
+let pendingBackup: string | null;
+
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  pending = false;
+  pendingBackup = null;
+  desktop.isTauri.mockReset().mockReturnValue(true);
+  desktop.open.mockReset().mockResolvedValue(snapshot);
+  desktop.save.mockReset().mockResolvedValue(backup);
+  desktop.invoke.mockReset().mockImplementation(async (command: string, args?: { destination: string }) => {
+    switch (command) {
+      case "local_data_location":
+        return "/workspace/.canvas/board.db";
+      case "database_restore_pending":
+        return pending;
+      case "inspect_database_snapshot":
+        return {
+          format: "agent-canvas-sqlite-snapshot",
+          schemaVersion: 18,
+          canvasId: "snapshot-canvas",
+          fileSizeBytes: 1024,
+          recoverableArtifactCount: 1,
+          integrityOk: true,
+          tableCounts: { boards: 1, notes: 1 },
+        };
+      case "schedule_database_restore":
+        pending = true;
+        return;
+      case "cancel_database_restore":
+        pending = false;
+        return;
+      case "backup_export_pending":
+        return pendingBackup;
+      case "schedule_backup_export":
+        pendingBackup = args?.destination ?? null;
+        return;
+      case "cancel_backup_export":
+        pendingBackup = null;
+        return;
+      case "restore_backup_package":
+        return 2;
+      case "open_backup_workspace":
+        return;
+      default:
+        throw new Error(`Unexpected command ${command}`);
+    }
+  });
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+});
+
+afterEach(() => {
+  act(() => root.unmount());
+  host.remove();
+  vi.unstubAllGlobals();
+});
+
+function button(text: string) {
+  return [...host.querySelectorAll("button")].find((candidate) =>
+    candidate.textContent?.trim() === text || candidate.getAttribute("aria-label") === text,
+  );
+}
+
+async function click(text: string) {
+  const target = button(text);
+  expect(target).toBeDefined();
+  await act(async () => {
+    target!.click();
+    await vi.dynamicImportSettled();
+  });
+}
+
+async function renderSettings() {
+  await act(async () => root.render(<SettingsPanel />));
+  await act(async () => vi.dynamicImportSettled());
+}
+
+it("requires confirmation before scheduling, then reloads and cancels the pending restore", async () => {
+  await renderSettings();
+  await click("Inspect database snapshot");
+  expect(button("Recover board content")).toBeDefined();
+  expect(button("Schedule restore")).toBeUndefined();
+
+  await click("Restore database…");
+  expect(host.textContent).toContain("save a rollback copy");
+  await click("Keep current database");
+  expect(desktop.invoke.mock.calls.some(([command]) => command === "schedule_database_restore")).toBe(false);
+
+  await click("Restore database…");
+  await click("Schedule restore");
+  expect(desktop.invoke).toHaveBeenCalledWith("schedule_database_restore", { path: snapshot, canvasId: "snapshot-canvas" });
+  expect(host.textContent).toContain("Database restore scheduled");
+
+  act(() => root.render(null));
+  await renderSettings();
+  expect(button("Restore database…")).toBeUndefined();
+  await click("Cancel scheduled restore");
+  expect(desktop.invoke).toHaveBeenCalledWith("cancel_database_restore");
+  expect(host.textContent).toContain("Scheduled restore canceled");
+  expect(button("Cancel scheduled restore")).toBeUndefined();
+});
+
+it("queues an archive export and allows cancellation after reopening Settings", async () => {
+  await renderSettings();
+  await click("Schedule backup…");
+  expect(desktop.save).toHaveBeenCalledWith(expect.objectContaining({
+    defaultPath: expect.stringMatching(/\.tar$/),
+    filters: [{ name: "Canvas backup package", extensions: ["tar"] }],
+  }));
+  expect(desktop.invoke).toHaveBeenCalledWith("schedule_backup_export", { destination: backup });
+  expect(host.textContent).toContain(`Backup scheduled for ${backup}`);
+  expect(host.textContent).toContain("then reopen Canvas");
+  expect(button("Schedule backup…")?.disabled).toBe(true);
+
+  act(() => root.render(null));
+  await renderSettings();
+  expect(host.textContent).toContain(`Backup scheduled for ${backup}`);
+  await click("Cancel scheduled backup");
+  expect(desktop.invoke).toHaveBeenCalledWith("cancel_backup_export");
+  expect(host.textContent).toContain("Scheduled backup canceled.");
+  expect(button("Schedule backup…")?.disabled).toBe(false);
+});
+
+it("confirms both paths before restoring an archive and opens only on request", async () => {
+  await renderSettings();
+  desktop.open
+    .mockResolvedValueOnce(backup).mockResolvedValueOnce(workspace)
+    .mockResolvedValueOnce(backup).mockResolvedValueOnce(workspace);
+  await click("Restore backup…");
+  expect(desktop.open.mock.calls[1][0]).toMatchObject({ directory: true });
+  expect(host.textContent).toContain(`Restore ${backup} into ${workspace}`);
+  expect(desktop.invoke).not.toHaveBeenCalledWith("restore_backup_package", expect.anything());
+  await click("Cancel backup restore");
+  expect(button("Restore to this folder")).toBeUndefined();
+  expect(desktop.invoke).not.toHaveBeenCalledWith("restore_backup_package", expect.anything());
+
+  await click("Restore backup…");
+  await click("Restore to this folder");
+  expect(desktop.invoke).toHaveBeenCalledWith("restore_backup_package", { source: backup, destination: workspace });
+  expect(host.textContent).toContain(`Board restored to ${workspace} with 2 terminal transcripts.`);
+  expect(desktop.invoke).not.toHaveBeenCalledWith("open_backup_workspace", expect.anything());
+  await click("Open restored workspace");
+  expect(desktop.invoke).toHaveBeenCalledWith("open_backup_workspace", { workspace });
+
+  desktop.invoke.mockClear();
+  act(() => root.render(null));
+  await renderSettings();
+  desktop.open.mockResolvedValueOnce(workspace);
+  await click("Open workspace folder…");
+  expect(desktop.invoke).toHaveBeenCalledWith("open_backup_workspace", { workspace });
+  expect(host.textContent).toContain("The workspace is still starting.");
+});
+
+it("waits for the new window to load before confirming the workspace opened", async () => {
+  await renderSettings();
+  desktop.open.mockResolvedValueOnce(workspace);
+  let finishLaunch!: (outcome: "ready") => void;
+  desktop.invoke.mockImplementationOnce(() => new Promise<"ready">((resolve) => {
+    finishLaunch = resolve;
+  }));
+
+  await click("Open workspace folder…");
+  expect(host.textContent).toContain("Opening the workspace…");
+  expect(host.textContent).not.toContain("Workspace opened in a new window.");
+  expect(button("Open workspace folder…")?.disabled).toBe(true);
+  await click("Open workspace folder…");
+  expect(desktop.invoke.mock.calls.filter(([command]) => command === "open_backup_workspace")).toEqual([
+    ["open_backup_workspace", { workspace }],
+  ]);
+
+  await act(async () => finishLaunch("ready"));
+  expect(host.textContent).toContain("Workspace opened in a new window.");
+  expect(button("Open workspace folder…")?.disabled).toBe(false);
+});
+
+it("keeps native backup and restore controls out of the browser", async () => {
+  desktop.isTauri.mockReturnValue(false);
+  await renderSettings();
+  expect(button("Inspect database snapshot")).toBeUndefined();
+  expect(button("Schedule backup…")).toBeUndefined();
+  expect(button("Restore backup…")).toBeUndefined();
+  expect(button("Open workspace folder…")).toBeUndefined();
+  expect(desktop.invoke).not.toHaveBeenCalled();
+});

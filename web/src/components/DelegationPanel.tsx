@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useBoard } from "../store/board";
 
 const field: React.CSSProperties = {
@@ -28,11 +28,59 @@ export function DelegationPanel({
 }) {
   const edge = useBoard((s) => s.edges[edgeId]);
   const agents = useBoard((s) => s.agents);
+  const edges = useBoard((s) => s.edges);
+  const orchestrators = useBoard((s) => s.orchestrators);
+  const canvasId = useBoard((s) => s.canvasId);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [replayPending, setReplayPending] = useState(false);
+  const [replayUncertain, setReplayUncertain] = useState(false);
+  const [confirmReplay, setConfirmReplay] = useState<string | null>(null);
+  const [replayRequestId, setReplayRequestId] = useState<string | null>(null);
+  const [replayName, setReplayName] = useState<string | null>(null);
+  const [replayError, setReplayError] = useState<string | null>(null);
+  const replayFailure = useBoard((s) => replayRequestId ? s.delegationFailures[replayRequestId] : undefined);
+  const dismissDelegationFailure = useBoard((s) => s.dismissDelegationFailure);
+  const sameTaskRunning = edge ? Object.values(edges).some((candidate) =>
+    candidate.id !== edge.id && candidate.from === edge.from && candidate.task === edge.task && candidate.state === "delegated",
+  ) : false;
+  const replayEdgeExists = !!(edge && replayName && Object.values(edges).some((candidate) =>
+    candidate.from === edge.from && candidate.task === edge.task && agents[candidate.to]?.name === replayName,
+  ));
+  const replayChildRunning = !!(replayName && !replayEdgeExists && Object.values(agents).some((agent) =>
+    agent.name === replayName && agent.status !== "exited",
+  ));
+  useEffect(() => {
+    if (replayFailure && replayRequestId) {
+      setReplayPending(false);
+      setReplayUncertain(false);
+      setConfirmReplay(null);
+      setReplayError(replayFailure);
+      dismissDelegationFailure(replayRequestId);
+      return;
+    }
+    if (sameTaskRunning || replayEdgeExists) {
+      setReplayPending(false);
+      setReplayUncertain(false);
+      setConfirmReplay(null);
+      return;
+    }
+    if (!replayPending) return;
+    // A timeout cannot prove the spawn failed. Keep the UI in an explicit
+    // uncertain state so a delayed acceptance cannot cause a duplicate task.
+    const timeout = window.setTimeout(() => {
+      setReplayPending(false);
+      setReplayUncertain(true);
+    }, 15_000);
+    return () => window.clearTimeout(timeout);
+  }, [replayPending, sameTaskRunning, replayEdgeExists, replayFailure, replayRequestId, dismissDelegationFailure]);
   if (!edge) return null;
 
   const from = agents[edge.from];
   const to = agents[edge.to];
+  const inputDeliveryUnconfirmed = edge.state === "failed" && edge.failure_reason === "input_delivery_unconfirmed";
+  const reviewRequired = replayUncertain || inputDeliveryUnconfirmed;
+  const confirmationKey = JSON.stringify([canvasId, edge.id, edge.to, replayUncertain, inputDeliveryUnconfirmed]);
+  const replayConfirmed = confirmReplay === confirmationKey;
 
   return (
     <div
@@ -64,9 +112,22 @@ export function DelegationPanel({
           ✕
         </button>
       </div>
-      <div style={{ fontSize: "var(--cv-text-xxs)", color: stateColor[edge.state] ?? "var(--cv-ink-dim)" }}>
-        {edge.state}
+      <div role="status" aria-label={`Delegation status: ${edge.state}`} style={{ fontSize: "var(--cv-text-xxs)", color: stateColor[edge.state] ?? "var(--cv-ink-dim)" }}>
+        <strong>{edge.state === "returned" ? "Result received" : edge.state === "failed" ? "Failed" : to?.status === "exited" ? "Worker exited; result not confirmed" : "In progress"}</strong>
+        {edge.state === "delegated" && (
+          <div style={{ marginTop: 3, lineHeight: 1.4, color: "var(--cv-ink-dim)" }}>
+            {to?.status === "exited" ? "The worker process ended without a recorded result." : "Waiting for the worker to return a result."}
+          </div>
+        )}
+        {edge.state === "returned" && <div style={{ marginTop: 3, lineHeight: 1.4, color: "var(--cv-ink-dim)" }}>The worker completed this task and returned its result below.</div>}
       </div>
+      {edge.state === "failed" && (
+        <div style={{ marginTop: 4, fontSize: "var(--cv-text-xxs)", lineHeight: 1.45, color: "var(--cv-blocked)" }}>
+          {inputDeliveryUnconfirmed
+            ? "The task may have reached the worker. Review its terminal and worktree before replaying."
+            : <>Worker ended without a <code>CANVAS_RESULT</code> summary. Review its terminal output, then replay this task with a fresh worker if needed.</>}
+        </div>
+      )}
 
       <div style={field}>From</div>
       <button
@@ -81,7 +142,8 @@ export function DelegationPanel({
 
       <div style={field}>To</div>
       <button
-        onClick={() => to && to.status !== "exited" && onOpenAgent(edge.to, to.name)}
+        onClick={() => to && (to.status !== "exited" || inputDeliveryUnconfirmed) && onOpenAgent(edge.to, to.name)}
+        aria-label={inputDeliveryUnconfirmed && to ? `Open ${to.name} terminal` : undefined}
         style={{ background: "none", border: "none", padding: 0, cursor: "pointer", fontSize: "var(--cv-text-sm)", fontWeight: 600, color: "var(--cv-ink)", fontFamily: "inherit" }}
       >
         {to?.name ?? edge.to.slice(0, 8)}
@@ -93,7 +155,7 @@ export function DelegationPanel({
       <div style={field}>Task</div>
       <div style={{ fontSize: "var(--cv-text-xs)", color: "var(--cv-ink)", lineHeight: 1.45 }}>{edge.task}</div>
 
-      {edge.result && (
+      {edge.result != null && (
         <>
           <div style={field}>Result</div>
           <div style={{ fontSize: "var(--cv-text-xs)", color: "var(--cv-ink)", lineHeight: 1.45 }}>{edge.result}</div>
@@ -133,12 +195,57 @@ export function DelegationPanel({
 
       {to && edge.state !== "delegated" && (
         <button
-          onClick={() =>
-            useBoard
-              .getState()
-              .delegate(edge.from, `${to.name}-retry`, to.command ?? "bash", edge.task, to.permission)
-          }
-          title="Run this same task again — spawns a fresh child agent wired to the same delegator"
+          onClick={() => {
+            if (replayPending || sameTaskRunning || replayChildRunning) return;
+            if (reviewRequired && !replayConfirmed) {
+              setConfirmReplay(confirmationKey);
+              return;
+            }
+            const board = useBoard.getState();
+            const retryName = `${to.name}-retry-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+            const requestId = globalThis.crypto?.randomUUID?.() ?? `replay-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+            setReplayName(retryName);
+            setReplayRequestId(requestId);
+            setReplayError(null);
+            setReplayUncertain(false);
+            setConfirmReplay(null);
+            const sent = board.delegate(
+              edge.from,
+              retryName,
+              to.command ?? "bash",
+              edge.task,
+              to.permission,
+              undefined,
+              agents[edge.from]?.board_id ?? orchestrators[edge.from]?.board ?? undefined,
+              requestId,
+              `You are ${to.command ?? "the delegated agent"}, replaying a task for the orchestrator. Complete it and print exactly one final line in this format: CANVAS_RESULT: <concise findings or outcome>. Do not print the marker before the work is complete.\n\nTask:\n${edge.task}`,
+              "replay",
+            );
+            board.notify(sent
+              ? `replay requested for ${to.name} — waiting for daemon confirmation`
+              : "replay was not sent — daemon connection unavailable; reconnect and retry");
+            setReplayPending(sent);
+            if (!sent) {
+              setReplayRequestId(null);
+              setReplayName(null);
+            }
+          }}
+          disabled={replayPending || sameTaskRunning || replayChildRunning}
+          title={replayChildRunning
+            ? "The replay worker is still running; wait for it to finish"
+            : sameTaskRunning
+            ? "This task already has a running retry"
+            : replayConfirmed
+              ? inputDeliveryUnconfirmed
+                ? "Confirm replay after reviewing the worker’s terminal and worktree"
+                : "Click again to send another replay after checking the board"
+            : replayUncertain
+              ? "The outcome is unknown. Check the board for the retry worker before confirming another replay."
+            : inputDeliveryUnconfirmed
+              ? "Review the worker’s terminal and worktree before confirming replay"
+            : replayPending
+              ? "Waiting for the daemon to accept the retry"
+              : "Run this same task again — spawns a fresh child agent wired to the same delegator"}
           style={{
             marginTop: 10,
             width: "100%",
@@ -149,12 +256,21 @@ export function DelegationPanel({
             fontSize: "var(--cv-text-xs)",
             fontWeight: 600,
             padding: "7px 0",
-            cursor: "pointer",
+            cursor: replayPending || sameTaskRunning || replayChildRunning ? "wait" : "pointer",
+            opacity: replayPending || sameTaskRunning || replayChildRunning ? 0.65 : 1,
           }}
         >
-          ↺ replay this delegation
+          {replayPending ? "replay requested…"
+            : replayChildRunning ? "replay worker running…"
+              : sameTaskRunning ? "same task running…"
+                : replayConfirmed ? inputDeliveryUnconfirmed ? "confirm replay after reviewing work" : "confirm replay after checking board"
+                  : replayUncertain ? "replay outcome unknown — check board"
+                  : "↺ replay this delegation"}
         </button>
       )}
+      {replayError && <div role="status" style={{ marginTop: 6, color: "var(--cv-blocked)", fontSize: "var(--cv-text-xxs)" }}>
+        Replay failed to start: {replayError}
+      </div>}
       <button
         onClick={() => {
           if (confirmDelete) {

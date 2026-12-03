@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useBoard, PERMISSION_LEVELS } from "../store/board";
+import { PermissionNotice } from "./PermissionNotice";
 
 const inputStyle: React.CSSProperties = {
   background: "var(--cv-glass-hi)",
@@ -28,13 +29,18 @@ export function DelegateDialog({
   const [name, setName] = useState(`${parent?.name ?? "agent"}-task`);
   const [command, setCommand] = useState("bash");
   const [task, setTask] = useState("");
-  // Children inherit the parent's permission level — a supervised parent
-  // can't spawn a more autonomous child than itself.
+  // Children can use less authority than the parent, but never more.
   const [permission, setPermission] = useState(parent?.permission ?? "supervised");
+  const parentPermission = parent?.permission ?? "supervised";
+  const parentPermissionIndex = Math.max(0, PERMISSION_LEVELS.findIndex((level) => level.id === parentPermission));
+  const allowedPermissions = PERMISSION_LEVELS.slice(0, parentPermissionIndex + 1);
+  const selectedPermission = allowedPermissions.some((level) => level.id === permission)
+    ? permission
+    : allowedPermissions[allowedPermissions.length - 1]?.id ?? "supervised";
 
   const submit = () => {
     if (!task.trim() || !command.trim()) return;
-    delegate(from, name.trim() || command.trim(), command.trim(), task.trim(), permission, at);
+    delegate(from, name.trim() || command.trim(), command.trim(), task.trim(), selectedPermission, at);
     onClose();
   };
 
@@ -83,14 +89,18 @@ export function DelegateDialog({
       />
       <select
         style={{ ...inputStyle, cursor: "pointer" }}
-        value={permission}
+        value={selectedPermission}
         onChange={(e) => setPermission(e.target.value)}
-        title="child permission level"
+        title={`Child Canvas input handling cannot exceed the parent's ${parentPermission} level`}
       >
-        {PERMISSION_LEVELS.map((p) => (
+        {allowedPermissions.map((p) => (
           <option key={p.id} value={p.id}>{p.label} — {p.hint}</option>
         ))}
       </select>
+      <div style={{ color: "var(--cv-ink-faint)", fontSize: "var(--cv-text-xxs)", marginTop: -7 }}>
+        The child's Canvas input handling is capped at the parent agent's {parentPermission} level.
+      </div>
+      <PermissionNotice level={selectedPermission} />
       <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
         <button
           className="glass-pill"

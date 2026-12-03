@@ -51,7 +51,27 @@ pub fn shim_dir(transcript_dir: &Path) -> PathBuf {
 }
 
 pub fn sock_path(shim_dir: &Path, agent_id: &str) -> PathBuf {
-    shim_dir.join(format!("{agent_id}.sock"))
+    let local = shim_dir.join(format!("{agent_id}.sock"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        if local.as_os_str().as_bytes().len() >= 100 {
+            // Fixed FNV-1a keeps the endpoint stable across daemon upgrades.
+            let hash = local
+                .as_os_str()
+                .as_bytes()
+                .iter()
+                .fold(0xcbf29ce484222325u64, |hash, byte| {
+                    (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3)
+                });
+            // macOS limits sockaddr_un paths to 104 bytes. Keep only the
+            // endpoint here; specs and transcripts remain in the workspace.
+            let uid = unsafe { libc::geteuid() };
+            return PathBuf::from(format!("/tmp/canvas-shims-{uid}"))
+                .join(format!("{hash:016x}.sock"));
+        }
+    }
+    local
 }
 
 pub fn spec_path(shim_dir: &Path, agent_id: &str) -> PathBuf {
@@ -114,4 +134,22 @@ pub fn write_frame(w: &mut impl Write, tag: u8, payload: &[u8]) -> std::io::Resu
     frame.extend_from_slice(payload);
     w.write_all(&frame)?;
     w.flush()
+}
+
+#[cfg(all(test, unix))]
+mod socket_path_tests {
+    use super::*;
+    use std::os::unix::ffi::OsStrExt;
+
+    #[test]
+    fn socket_paths_keep_short_workspaces_and_bound_long_workspace_paths() {
+        let short = Path::new("/tmp/canvas/.canvas/shims");
+        assert_eq!(sock_path(short, "worker"), short.join("worker.sock"));
+        let long = PathBuf::from(format!("/tmp/{}/.canvas/shims", "project".repeat(30)));
+        let first = sock_path(&long, "worker");
+        assert!(first.as_os_str().as_bytes().len() < 100);
+        assert_eq!(first, sock_path(&long, "worker"));
+        assert_ne!(first, sock_path(&long, "another-worker"));
+        assert_ne!(first, sock_path(&long.join("another"), "worker"));
+    }
 }

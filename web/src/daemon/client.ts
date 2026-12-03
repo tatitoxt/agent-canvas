@@ -8,6 +8,41 @@ export type SessionDescriptor = {
   strategy: string;
 };
 
+export type GitAvailability = "available" | "missing" | "mac_developer_tools_missing";
+export type DelegationFailureReason = "input_delivery_unconfirmed";
+export type CoordinatorInputStatus = "written" | "held" | "denied" | "rejected" | "unconfirmed";
+export type CoordinatorInputResult = { status: CoordinatorInputStatus; message?: string };
+export type SnapshotCoordinatorInput = {
+  request_id: string;
+  agent_id: string;
+  board_id: string;
+  status: Exclude<CoordinatorInputStatus, "unconfirmed"> | "pending";
+};
+
+export const COORDINATOR_INPUT_TIMEOUT_MS = 5_000;
+
+export function coordinatorInputRequestId(): string {
+  return globalThis.crypto?.randomUUID?.() ?? `coordinator-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
+export function encodePtyInput(bytes: Uint8Array): string {
+  let binary = "";
+  bytes.forEach((byte) => { binary += String.fromCharCode(byte); });
+  return btoa(binary);
+}
+
+export function parseCoordinatorInputResult(value: unknown): CoordinatorInputResult {
+  if (value && typeof value === "object" && "status" in value) {
+    const { status } = value;
+    if (status === "written" || status === "held" || status === "denied" || status === "rejected" || status === "unconfirmed") {
+      return "message" in value && typeof value.message === "string"
+        ? { status, message: value.message }
+        : { status };
+    }
+  }
+  return { status: "unconfirmed", message: "The terminal did not return a valid receipt." };
+}
+
 export type SnapshotAgent = {
   agent_id: string;
   name: string;
@@ -72,7 +107,8 @@ export type SnapshotAccount = {
 
 export type ServerMsg =
   | { type: "notice"; message: string }
-  | { type: "spawned"; agent_id: string; name: string; command?: string; permission?: string; workspace_id?: string | null; board_id?: string | null; fallback_from?: string | null; worktree?: string | null; session?: SessionDescriptor | null }
+  | { type: "spawned"; agent_id: string; name: string; command?: string; permission?: string; workspace_id?: string | null; board_id?: string | null; fallback_from?: string | null; worktree?: string | null; session?: SessionDescriptor | null; request_id?: string | null }
+  | { type: "spawn_rejected"; request_id: string; name: string; message: string }
   | { type: "workspace_created"; workspace_id: string; name: string; repo: string; board_id?: string | null }
   | { type: "board_created"; board_id: string; name: string }
   | { type: "board_moved"; node_id: string; board_id: string }
@@ -91,9 +127,11 @@ export type ServerMsg =
   | { type: "agent_control_result"; agent_id: string | null; action: string; affected: number }
   | { type: "agent_processes_paused" | "agent_processes_resumed"; count: number }
   | { type: "pty_resized"; agent_id: string; request_id: string }
+  | { type: "agent_forgotten"; agent_id: string; request_id: string; success: boolean; error?: string | null }
   | { type: "needs_approval"; agent_id: string; line: string }
   | { type: "approval_resolved"; agent_id: string; approved: boolean }
   | { type: "approval_failed"; agent_id: string; pending: boolean; message: string }
+  | { type: "coordinator_input_result"; request_id: string; agent_id: string; status: CoordinatorInputStatus; message?: string | null }
   | { type: "needs_attention"; agent_id: string; reason: string }
   | { type: "automation_saved"; automation: AutomationDef }
   | { type: "automation_ran"; automation_id: string; last_run_at?: string | null; next_run_at?: string | null }
@@ -112,6 +150,10 @@ export type ServerMsg =
   | { type: "memory_cards"; scope_id: string; cards: SnapshotMemoryCard[] }
   | { type: "memory_cards_write_result"; request_id: string; scope_id: string; success: boolean; error?: string | null }
   | { type: "note_upserted"; note: SnapshotNote }
+  | { type: "delegation_already_accepted"; request_id: string; edge_id: string; from: string; to: string }
+  | { type: "delegation_dispatch_uncertain"; request_id: string; from: string; name: string; message: string }
+  | { type: "delegation_reassigned"; edge_id: string; previous_to: string; to: string }
+  | { type: "snapshot_notes_recovered"; boards: { board_id: string; name: string }[]; notes: SnapshotNote[]; artifacts?: SnapshotArtifact[] }
   | { type: "note_deleted"; note_id: string }
   | { type: "artifact_created"; artifact: SnapshotArtifact }
   | { type: "artifact_deleted"; artifact_id: string }
@@ -130,7 +172,7 @@ export type ServerMsg =
   | { type: "vault_discovered"; vaults: { name: string; path: string }[] }
   | { type: "delegation"; request_id?: string | null; edge_id: string; from: string; to: string; task: string }
   | { type: "result"; edge_id: string; summary: string; files?: number }
-  | { type: "delegation_failed"; edge_id: string }
+  | { type: "delegation_failed"; edge_id: string; failure_reason?: DelegationFailureReason | null }
   | {
       type: "snapshot";
       /** Additive protocol features let newer clients safely talk to older
@@ -140,6 +182,8 @@ export type ServerMsg =
       boards?: { board_id: string; name: string }[];
       agents: SnapshotAgent[];
       delegations?: SnapshotDelegation[];
+      delegation_dispatches?: { from: string; request_id: string; edge_id?: string }[];
+      coordinator_input_receipts?: SnapshotCoordinatorInput[];
       workspaces?: SnapshotWorkspace[];
       layout: Record<string, [number, number]>;
       approvals?: Record<string, string>;
@@ -150,6 +194,10 @@ export type ServerMsg =
     artifacts?: SnapshotArtifact[];
       repo_url?: string | null;
       cli_identities?: Record<string, { account?: string | null; model?: string | null; source?: string | null }>;
+      detected_clis?: string[];
+      fallback_clis?: string[];
+      git_availability?: GitAvailability;
+      recovery_backup_file?: string | null;
     };
 
 export type SnapshotWorkspace = {
@@ -164,12 +212,14 @@ export type VaultAssetWriteResult = { path: string; confirmed: boolean };
 
 export type SnapshotDelegation = {
   edge_id: string;
+  request_id?: string | null;
   from: string;
   to: string;
   task: string;
   result?: string | null;
   files?: number;
   state: string;
+  failure_reason?: DelegationFailureReason | null;
   created_at?: string | null;
   resolved_at?: string | null;
 };
@@ -215,7 +265,8 @@ export type Handlers = {
    * as operator-visible notices instead of a silent console.error. */
   onError?: (message: string) => void;
   /** A native spawn invoke can fail before the daemon emits a control event. */
-  onSpawnError?: (name: string) => void;
+  onSpawnError?: (name: string, requestId?: string, message?: string) => void;
+  onSpawnSuccess?: (name: string, agentId: string, requestId?: string) => void;
 };
 
 export class CanvasClient {
@@ -224,6 +275,7 @@ export class CanvasClient {
   private offlineTerminalNoticeShown = false;
   private offlineControlNoticeShown = false;
   private pendingPtyResizes = new Map<string, { cols: number; rows: number }>();
+  private pendingCoordinatorInputs = new Map<string, { agentId: string; finish: (result: CoordinatorInputResult) => void }>();
   private pendingVaultAssets = new Map<string, { resolve: (result: VaultAssetWriteResult) => void; reject: (error: Error) => void; timeout: number }>();
   private pendingVaultWrites = new Map<string, { resolve: () => void; reject: (error: Error) => void; timeout: number }>();
   private pendingVaultMutations = new Map<string, { resolve: () => void; reject: (error: Error) => void; timeout: number }>();
@@ -252,6 +304,11 @@ export class CanvasClient {
     this.ws.onmessage = (ev) => {
       if (typeof ev.data === "string") {
         const msg = JSON.parse(ev.data) as ServerMsg;
+        if (msg.type === "coordinator_input_result") {
+          const pending = this.pendingCoordinatorInputs.get(msg.request_id);
+          if (pending?.agentId === msg.agent_id) pending.finish(parseCoordinatorInputResult(msg));
+          return;
+        }
         if (msg.type === "snapshot") {
           this.supportsVaultAssetAck = msg.features?.includes("vault_asset_ack") ?? false;
           this.supportsVaultWriteAck = msg.features?.includes("vault_write_ack") ?? false;
@@ -337,6 +394,9 @@ export class CanvasClient {
       this.pendingPtyResizes.clear();
     };
     this.ws.onclose = () => {
+      for (const pending of this.pendingCoordinatorInputs.values()) {
+        pending.finish({ status: "unconfirmed", message: "The connection closed before the terminal confirmed delivery." });
+      }
       for (const [id, pending] of this.pendingVaultWrites) {
         clearTimeout(pending.timeout);
         pending.reject(new Error("Connection closed before the vault write was confirmed."));
@@ -425,8 +485,8 @@ export class CanvasClient {
     this.send({ cmd: "set_agent_chain", workspace_id: workspaceId, chain });
   }
 
-  spawnAgent(name: string, command: string, cwd = ".", workspaceId?: string, permission?: string, boardId?: string, accountId?: string, initialInput?: string): boolean {
-    return this.send({ cmd: "spawn_agent", name, command, cwd, workspace_id: workspaceId ?? null, permission: permission ?? null, board_id: boardId ?? null, account_id: accountId ?? null, initial_input: initialInput ?? null });
+  spawnAgent(name: string, command: string, cwd = ".", workspaceId?: string, permission?: string, boardId?: string, accountId?: string, initialInput?: string, requestId?: string): boolean {
+    return this.send({ cmd: "spawn_agent", name, command, cwd, workspace_id: workspaceId ?? null, permission: permission ?? null, board_id: boardId ?? null, account_id: accountId ?? null, initial_input: initialInput ?? null, request_id: requestId ?? null });
   }
 
   resumeAgent(agentId: string) {
@@ -639,10 +699,6 @@ export class CanvasClient {
     const file = path.replace(/\.md$/, "");
     window.open(`obsidian://open?vault=${encodeURIComponent(vault)}&file=${encodeURIComponent(file)}`, "_blank", "noopener");
   }
-  defaultVaultDir(): Promise<string | null> {
-    return Promise.resolve(null);
-  }
-
   vaultSearch(dir: string, query: string) {
     this.send({ cmd: "vault_search", dir, query });
   }
@@ -730,7 +786,7 @@ export class CanvasClient {
   }
 
   createWorkspace(name: string, repo: string, boardId?: string) {
-    this.send({ cmd: "create_workspace", name, repo, board_id: boardId ?? null });
+    return this.send({ cmd: "create_workspace", name, repo, board_id: boardId ?? null });
   }
 
   createBoard(name: string): boolean {
@@ -770,6 +826,26 @@ export class CanvasClient {
     return this.sendBinary(agentId, bytes);
   }
 
+  coordinatorInput(agentId: string, canvasId: string, boardId: string, bytes: Uint8Array, requestId = coordinatorInputRequestId()): Promise<CoordinatorInputResult> {
+    if (this.pendingCoordinatorInputs.has(requestId)) return Promise.resolve({ status: "unconfirmed" });
+    return new Promise((resolve) => {
+      const finish = (result: CoordinatorInputResult) => {
+        clearTimeout(timeout);
+        this.pendingCoordinatorInputs.delete(requestId);
+        resolve(result);
+      };
+      const timeout = window.setTimeout(() => {
+        finish({ status: "unconfirmed", message: "The terminal did not confirm delivery in time." });
+      }, COORDINATOR_INPUT_TIMEOUT_MS);
+      this.pendingCoordinatorInputs.set(requestId, { agentId, finish });
+      const sent = this.send({
+        cmd: "coordinator_input", canvas_id: canvasId, board_id: boardId,
+        agent_id: agentId, request_id: requestId, data: encodePtyInput(bytes),
+      }, false);
+      if (!sent) finish({ status: "rejected", message: "Terminal connection is offline; the message was not sent." });
+    });
+  }
+
   resize(agentId: string, cols: number, rows: number, requestId?: string): boolean {
     if (this.ws.readyState !== WebSocket.OPEN) {
       this.pendingPtyResizes.set(agentId, { cols, rows });
@@ -784,6 +860,10 @@ export class CanvasClient {
   /** The only way to kill: explicit destructive confirmation. */
   confirmDestructive(agentId: string, action: "kill" | "forget") {
     return this.send({ cmd: "confirm_destructive", agent_id: agentId, action });
+  }
+
+  forgetAgent(agentId: string, requestId: string) {
+    return this.send({ cmd: "forget_agent", agent_id: agentId, request_id: requestId });
   }
 
   moveNode(agentId: string, x: number, y: number) {

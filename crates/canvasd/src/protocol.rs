@@ -6,6 +6,60 @@
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Deserialize)]
+pub struct CoordinatorInputRequest {
+    pub request_id: String,
+    pub canvas_id: String,
+    pub board_id: String,
+    pub agent_id: String,
+    /// Standard base64-encoded PTY bytes.
+    pub data: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CoordinatorInputStatus {
+    /// Accepted into the PTY writer queue. The CLI may not have read it yet.
+    Written,
+    Held,
+    Denied,
+    Rejected,
+    Unconfirmed,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CoordinatorInputReceipt {
+    pub status: CoordinatorInputStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+/// Durable receipt metadata. A pending request may have reached the PTY before the runtime stopped.
+#[derive(Debug, Clone, Serialize)]
+pub struct SnapshotCoordinatorInputReceipt {
+    pub request_id: String,
+    pub agent_id: String,
+    pub board_id: String,
+    pub status: String,
+}
+
+impl CoordinatorInputReceipt {
+    pub fn rejected(message: impl Into<String>) -> Self {
+        Self {
+            status: CoordinatorInputStatus::Rejected,
+            message: Some(message.into()),
+        }
+    }
+
+    pub fn for_request(self, request: CoordinatorInputRequest) -> ServerMsg {
+        ServerMsg::CoordinatorInputResult {
+            request_id: request.request_id,
+            agent_id: request.agent_id,
+            receipt: self,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum ClientMsg {
     SpawnAgent {
@@ -28,6 +82,9 @@ pub enum ClientMsg {
         /// request" — Deska-style task given at spawn time, Enter appended).
         #[serde(default)]
         initial_input: Option<String>,
+        /// Client-generated ID used to bind the spawn result to its task.
+        #[serde(default)]
+        request_id: Option<String>,
     },
     /// Explicitly continue a provider conversation for an exited agent when
     /// a verified adapter exists. The node/worktree identity is preserved.
@@ -271,6 +328,8 @@ pub enum ClientMsg {
         /// Base64-encoded bytes to write to the PTY.
         data: String,
     },
+    /// Send a coordinator prompt to a specific terminal with a scoped receipt.
+    CoordinatorInput(CoordinatorInputRequest),
     PtyResize {
         agent_id: String,
         cols: u16,
@@ -286,6 +345,11 @@ pub enum ClientMsg {
     ConfirmDestructive {
         agent_id: String,
         action: String,
+    },
+    /// Correlated forget request; replies only after the persistent row is removed.
+    ForgetAgent {
+        agent_id: String,
+        request_id: String,
     },
     /// Supervised-input gate: writes the stashed payload the operator just
     /// approved (the daemon holds one pending input per agent).
@@ -487,6 +551,9 @@ pub enum ServerMsg {
     Spawned {
         agent_id: String,
         name: String,
+        /// Echoed for client-side task correlation; absent for legacy/internal spawns.
+        #[serde(default)]
+        request_id: Option<String>,
         command: String,
         permission: String,
         workspace_id: Option<String>,
@@ -530,6 +597,13 @@ pub enum ServerMsg {
         agent_id: String,
         line: String,
     },
+    /// The receiving runtime's disposition of a single coordinator prompt.
+    CoordinatorInputResult {
+        request_id: String,
+        agent_id: String,
+        #[serde(flatten)]
+        receipt: CoordinatorInputReceipt,
+    },
     /// The daemon accepted an operator's approval or denial of held PTY input.
     ApprovalResolved {
         agent_id: String,
@@ -570,6 +644,12 @@ pub enum ServerMsg {
         action: String,
         affected: usize,
     },
+    AgentForgotten {
+        agent_id: String,
+        request_id: String,
+        success: bool,
+        error: Option<String>,
+    },
     /// A delegated child spawn was rejected before a delegation edge existed.
     DelegationRejected {
         request_id: String,
@@ -591,6 +671,12 @@ pub enum ServerMsg {
         agent_id: String,
         request_id: String,
     },
+    /// A normal spawn request failed before an agent was created.
+    SpawnRejected {
+        request_id: String,
+        name: String,
+        message: String,
+    },
     Delegation {
         #[serde(default)]
         request_id: Option<String>,
@@ -598,6 +684,24 @@ pub enum ServerMsg {
         from: String,
         to: String,
         task: String,
+    },
+    DelegationAlreadyAccepted {
+        request_id: String,
+        edge_id: String,
+        from: String,
+        to: String,
+    },
+    DelegationDispatchUncertain {
+        request_id: String,
+        from: String,
+        name: String,
+        message: String,
+    },
+    /// A CLI fallback inherited a pending ticket and its original identity.
+    DelegationReassigned {
+        edge_id: String,
+        previous_to: String,
+        to: String,
     },
     Result {
         edge_id: String,
@@ -608,6 +712,8 @@ pub enum ServerMsg {
     /// the ticket is done but empty-handed.
     DelegationFailed {
         edge_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        failure_reason: Option<DelegationFailureReason>,
     },
     WorkspaceCreated {
         workspace_id: String,
@@ -668,6 +774,11 @@ pub enum ServerMsg {
         boards: Vec<SnapshotBoard>,
         agents: Vec<SnapshotAgent>,
         delegations: Vec<SnapshotDelegation>,
+        /// Recent dispatches whose ticket is not present in this snapshot.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        delegation_dispatches: Vec<SnapshotDelegationDispatch>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        coordinator_input_receipts: Vec<SnapshotCoordinatorInputReceipt>,
         workspaces: Vec<SnapshotWorkspace>,
         layout: std::collections::HashMap<String, (f64, f64)>,
         /// Held supervised inputs: agent_id → the line awaiting approval.
@@ -688,6 +799,18 @@ pub enum ServerMsg {
         /// Detected account/model per CLI, best-effort from the CLI's own
         /// config files — `unknown` fields are simply absent.
         cli_identities: std::collections::HashMap<String, CliIdentity>,
+        /// Known agent executables available to this daemon through PATH.
+        #[serde(default)]
+        detected_clis: Vec<String>,
+        /// Executables checked when building the daemon's fallback chain.
+        #[serde(default)]
+        fallback_clis: Vec<String>,
+        /// Git prerequisites for creating the agent worktree. Older hosts omit it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        git_availability: Option<crate::git::GitAvailability>,
+        /// Basename of an on-disk quarantined board. Absolute paths stay local.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        recovery_backup_file: Option<String>,
     },
     /// A named account was registered.
     AccountCreated {
@@ -735,6 +858,11 @@ pub enum ServerMsg {
     /// A kanban note was created or edited.
     NoteUpserted {
         note: SnapshotNote,
+    },
+    SnapshotNotesRecovered {
+        boards: Vec<SnapshotBoard>,
+        notes: Vec<SnapshotNote>,
+        artifacts: Vec<SnapshotArtifact>,
     },
     /// A kanban note was removed.
     NoteDeleted {
@@ -1030,6 +1158,8 @@ pub struct SnapshotWorkspace {
 #[derive(Debug, Clone, Serialize)]
 pub struct SnapshotDelegation {
     pub edge_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
     pub from: String,
     pub to: String,
     pub task: String,
@@ -1037,9 +1167,27 @@ pub struct SnapshotDelegation {
     /// Files the child changed in its worktree — what the edge produced.
     pub files: u32,
     pub state: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failure_reason: Option<DelegationFailureReason>,
     /// ISO timestamps — the history panel replays the graph over time.
     pub created_at: Option<String>,
     pub resolved_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DelegationFailureReason {
+    /// The worker could have received the task, but no result was confirmed.
+    InputDeliveryUnconfirmed,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SnapshotDelegationDispatch {
+    pub from: String,
+    pub request_id: String,
+    /// Empty while the attempt has no proven ticket.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub edge_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1131,6 +1279,55 @@ mod vault_write_protocol_tests {
     use super::{ClientMsg, ServerMsg};
 
     #[test]
+    fn coordinator_input_uses_flat_correlated_wire_fields() {
+        let message = serde_json::json!({
+            "cmd": "coordinator_input",
+            "request_id": "request-1",
+            "canvas_id": "canvas-1",
+            "board_id": "board-1",
+            "agent_id": "agent-1",
+            "data": "aGkN",
+        });
+        let ClientMsg::CoordinatorInput(request) = serde_json::from_value(message).unwrap() else {
+            panic!("expected coordinator input");
+        };
+        assert_eq!(
+            (&*request.canvas_id, &*request.board_id, &*request.data),
+            ("canvas-1", "board-1", "aGkN")
+        );
+        let reply = super::CoordinatorInputReceipt {
+            status: super::CoordinatorInputStatus::Written,
+            message: None,
+        };
+        assert_eq!(
+            serde_json::to_value(reply.for_request(request)).unwrap(),
+            serde_json::json!({
+                "type": "coordinator_input_result",
+                "request_id": "request-1",
+                "agent_id": "agent-1",
+                "status": "written",
+            })
+        );
+    }
+
+    #[test]
+    fn delegation_failure_emits_optional_reason() {
+        let ordinary = serde_json::to_value(ServerMsg::DelegationFailed {
+            edge_id: "ticket".into(),
+            failure_reason: None,
+        })
+        .unwrap();
+        assert!(ordinary.get("failure_reason").is_none());
+
+        let uncertain = serde_json::to_value(ServerMsg::DelegationFailed {
+            edge_id: "ticket".into(),
+            failure_reason: Some(super::DelegationFailureReason::InputDeliveryUnconfirmed),
+        })
+        .unwrap();
+        assert_eq!(uncertain["failure_reason"], "input_delivery_unconfirmed");
+    }
+
+    #[test]
     fn delegate_accepts_legacy_and_correlated_requests() {
         let legacy: ClientMsg = serde_json::from_str(
             r#"{"cmd":"delegate","from":"orch-1","name":"worker","command":"claude","task":"review","cwd":"."}"#,
@@ -1218,5 +1415,44 @@ mod vault_write_protocol_tests {
             correlated,
             ClientMsg::VaultRename { request_id: Some(id), .. } if id == "rename-1"
         ));
+    }
+
+    #[test]
+    fn snapshot_serializes_detected_cli_list_additively() {
+        let message = ServerMsg::Snapshot {
+            features: vec![],
+            canvas_id: "canvas-1".into(),
+            boards: vec![],
+            agents: vec![],
+            delegations: vec![],
+            delegation_dispatches: vec![],
+            coordinator_input_receipts: vec![],
+            workspaces: vec![],
+            layout: Default::default(),
+            approvals: Default::default(),
+            automations: vec![],
+            accounts: vec![],
+            notes: vec![],
+            artifacts: vec![],
+            loops: vec![],
+            repo_url: None,
+            cli_identities: Default::default(),
+            detected_clis: vec!["codex".into(), "claude".into()],
+            fallback_clis: vec!["claude".into(), "codex".into(), "gemini".into()],
+            git_availability: Some(crate::git::GitAvailability::MacDeveloperToolsMissing),
+            recovery_backup_file: None,
+        };
+        let json = serde_json::to_value(message).unwrap();
+        assert_eq!(json["type"], "snapshot");
+        assert_eq!(
+            json["detected_clis"],
+            serde_json::json!(["codex", "claude"])
+        );
+        assert_eq!(
+            json["fallback_clis"],
+            serde_json::json!(["claude", "codex", "gemini"])
+        );
+        assert_eq!(json["git_availability"], "mac_developer_tools_missing");
+        assert!(json.get("recovery_backup_file").is_none());
     }
 }

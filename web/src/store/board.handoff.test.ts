@@ -67,4 +67,67 @@ describe("Dex handoff failure feedback", () => {
     );
     expect(useBoard.getState().notice ?? "").not.toMatch(/handoff:/i);
   });
+
+  it("reserves unique successor names and resolves a handoff to the named successor", () => {
+    const delegate = vi.fn(() => true);
+    useBoard.setState({
+      agents: {
+        codex: {
+          id: "codex",
+          name: "codex",
+          command: "codex",
+          status: "exited",
+          board_id: "main",
+        },
+      },
+      delegate,
+      handoff: runHandoff,
+    } as never);
+
+    useBoard.getState().threadSend("handoff codex");
+    expect(delegate).toHaveBeenNthCalledWith(
+      1,
+      "codex",
+      "codex-next",
+      "codex",
+      "handoff from codex",
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      expect.stringContaining("HANDOFF — you are continuing the work of codex"),
+      "handoff",
+      undefined,
+    );
+
+    useBoard.setState((state) => ({
+      agents: {
+        ...state.agents,
+        successor: {
+          id: "successor",
+          name: "codex-next",
+          command: "codex",
+          status: "exited",
+          board_id: "main",
+        },
+      },
+    }));
+    useBoard.getState().threadSend("handoff codex-next");
+
+    expect(delegate).toHaveBeenNthCalledWith(
+      2,
+      "successor",
+      "codex-next-2",
+      "codex",
+      "handoff from codex-next",
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      expect.stringContaining("HANDOFF — you are continuing the work of codex-next"),
+      "handoff",
+      undefined,
+    );
+    expect(useBoard.getState().threadLog.at(-1)?.text).toMatch(/handoff request sent for codex-next/i);
+  });
 });

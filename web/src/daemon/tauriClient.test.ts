@@ -1,10 +1,57 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const tauriMocks = vi.hoisted(() => ({ invoke: vi.fn(), listen: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: tauriMocks.invoke }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: tauriMocks.listen }));
 
 import { TauriCanvasClient } from "./tauriClient";
+
+describe("Tauri coordinator input receipts", () => {
+  beforeEach(() => vi.resetAllMocks());
+  afterEach(() => vi.useRealTimers());
+
+  async function setup(receipt: () => Promise<unknown>) {
+    tauriMocks.listen.mockResolvedValue(() => {});
+    tauriMocks.invoke.mockImplementation((command: string) => command === "coordinator_input"
+      ? receipt() : Promise.resolve({ type: "snapshot" }));
+    const client = new TauriCanvasClient({ onControl: () => {}, onPty: () => {} });
+    await client.whenOpen();
+    return client;
+  }
+
+  it.each(["written", "held", "denied", "rejected"])("returns the native outcome %s and sends the scoped request", async (status) => {
+    const client = await setup(async () => ({ status, message: "Receipt from Canvas." }));
+    const bytes = new TextEncoder().encode("hé\r");
+    await expect(client.coordinatorInput("agent-a", "canvas-a", "board-a", bytes)).resolves.toEqual({ status, message: "Receipt from Canvas." });
+    expect(tauriMocks.invoke).toHaveBeenCalledWith("coordinator_input", {
+      agentId: "agent-a", canvasId: "canvas-a", boardId: "board-a", requestId: expect.any(String), data: "aMOpDQ==",
+    });
+    client.dispose();
+  });
+
+  it("reports a native bridge failure as unconfirmed and doesn't retry", async () => {
+    const client = await setup(async () => { throw new Error("Bridge lost the response."); });
+    await expect(client.coordinatorInput("agent-a", "canvas-a", "main", new Uint8Array([13]))).resolves.toMatchObject({ status: "unconfirmed" });
+    expect(tauriMocks.invoke.mock.calls.filter(([command]) => command === "coordinator_input")).toHaveLength(1);
+    client.dispose();
+  });
+
+  it("bounds the receipt wait and settles an outstanding invoke at disposal", async () => {
+    vi.useFakeTimers();
+    const client = await setup(() => new Promise(() => {}));
+    const input = new Uint8Array([13]);
+    const timedOut = client.coordinatorInput("agent-a", "canvas-a", "main", input);
+    await vi.advanceTimersByTimeAsync(5_000);
+    await expect(timedOut).resolves.toMatchObject({ status: "unconfirmed" });
+
+    const interrupted = client.coordinatorInput("agent-a", "canvas-a", "main", input);
+    client.dispose();
+    await expect(interrupted).resolves.toMatchObject({ status: "unconfirmed" });
+    await expect(client.coordinatorInput("agent-a", "canvas-a", "main", input)).resolves.toMatchObject({ status: "rejected" });
+    expect(tauriMocks.invoke.mock.calls.filter(([command]) => command === "coordinator_input")).toHaveLength(2);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
 
 describe("Tauri PTY startup replay", () => {
   beforeEach(() => vi.resetAllMocks());
@@ -214,6 +261,26 @@ describe("Tauri PTY startup replay", () => {
     client.delegate("node-a", "Terminal", "bash", "do the thing");
     await vi.waitFor(() => expect(errors).toHaveLength(1));
     expect(errors[0]).toBe("pty open failed");
+  });
+
+  it("returns a failed workspace creation to the form and reports the native error", async () => {
+    tauriMocks.listen.mockImplementation(async () => () => {});
+    tauriMocks.invoke.mockImplementation((cmd: string) => {
+      if (cmd === "snapshot") return Promise.resolve({ type: "snapshot" });
+      if (cmd === "create_workspace") return Promise.reject(new Error("repository is not writable"));
+      return Promise.resolve(null);
+    });
+    const errors: string[] = [];
+    const client = new TauriCanvasClient({
+      onControl: () => {},
+      onPty: () => {},
+      onError: (message) => errors.push(message),
+    });
+    await client.whenOpen();
+
+    await expect(client.createWorkspace("Project", "/repo")).resolves.toBe(false);
+    expect(tauriMocks.invoke).toHaveBeenCalledWith("create_workspace", { name: "Project", repo: "/repo", boardId: null });
+    expect(errors).toEqual(["repository is not writable"]);
   });
 
   it("forwards setAgentChain to the native command with the workspace's chain", async () => {

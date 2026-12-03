@@ -14,7 +14,10 @@ use canvasd::agent::{
 use canvasd::orchestrate::{
     DelegateParams, InputDisposition, Orchestrator, SpawnParams, TaskSpawner,
 };
-use canvasd::protocol::{AgentStatus, ServerMsg, SnapshotAutomation, StatusSource};
+use canvasd::protocol::{
+    AgentStatus, CoordinatorInputReceipt, CoordinatorInputRequest, ServerMsg, SnapshotAutomation,
+    StatusSource,
+};
 use canvasd::store::Store;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -22,6 +25,39 @@ use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::broadcast;
 use tracing::warn;
+
+mod workspace_launch;
+
+struct WorkspaceLaunchReport(PathBuf);
+
+impl WorkspaceLaunchReport {
+    fn from_path(path: PathBuf) -> Option<Self> {
+        (path.is_absolute() && path.file_name().is_some_and(|name| name == "ready"))
+            .then_some(Self(path))
+    }
+
+    fn acknowledge(&self) -> std::io::Result<()> {
+        use std::io::ErrorKind;
+
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&self.0)
+        {
+            Ok(_) => Ok(()),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+                match std::fs::symlink_metadata(&self.0) {
+                    Ok(marker) if marker.is_file() && marker.len() == 0 => Ok(()),
+                    Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+                    Ok(_) => Err(error),
+                    Err(error) => Err(error),
+                }
+            }
+            Err(error) => Err(error),
+        }
+    }
+}
 
 /// Published artifacts: share id → (title, mime, bytes). Same shape as the
 /// daemon's — one contract, two serving runtimes.
@@ -55,6 +91,8 @@ struct CanvasState {
     orchestrator: Orchestrator,
     control_events: broadcast::Sender<ServerMsg>,
     pty_events: broadcast::Sender<(String, Vec<u8>)>,
+    /// Keep the process's control shim available to PTYs until app shutdown.
+    _control_shim: Option<tempfile::TempDir>,
 }
 
 fn emit_control(app: &AppHandle, msg: &ServerMsg) {
@@ -611,49 +649,29 @@ fn push_allowed_root(roots: &mut Vec<PathBuf>, canon_root: PathBuf) {
 /// Unlike the daemon's legacy fallback, this deliberately never reads or
 /// writes a repo-local grant file: a cloned repository must not be able to
 /// grant itself access to the operator's disk.
-fn persist_allowed_root(allowed_roots: &Mutex<Vec<PathBuf>>, canon_root: &Path) {
+fn persist_allowed_root(
+    allowed_roots: &Mutex<Vec<PathBuf>>,
+    canon_root: &Path,
+) -> Result<(), String> {
+    if allowed_roots
+        .lock()
+        .map_err(|_| "access grants are unavailable".to_string())?
+        .iter()
+        .any(|root| canon_root.starts_with(root))
     {
-        let mut roots = allowed_roots.lock().unwrap();
-        if roots.iter().any(|root| canon_root.starts_with(root)) {
-            return;
-        }
+        return Ok(());
+    }
+    let config = canvasd::paths::canvas_config_dir().ok_or_else(|| {
+        "could not locate the user config directory to save this access grant".to_string()
+    })?;
+    canvasd::vault::persist_allowed_root(&config, canon_root)?;
+    let mut roots = allowed_roots
+        .lock()
+        .map_err(|_| "access grants are unavailable".to_string())?;
+    if !roots.iter().any(|root| canon_root.starts_with(root)) {
         roots.push(canon_root.to_path_buf());
     }
-
-    let Some(config) = canvasd::paths::canvas_config_dir() else {
-        return;
-    };
-    // A newline in the path would smuggle extra grant lines into the config
-    // on the next boot — pathological, but cheap to refuse.
-    let line = canon_root.to_string_lossy().to_string();
-    if line.contains('\n') || line.contains('\r') {
-        return;
-    }
-    let list = config.join("allowed-roots");
-    if let Some(parent) = list.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let prev = std::fs::read_to_string(&list).unwrap_or_default();
-    if prev.lines().any(|l| l.trim() == line) {
-        return;
-    }
-    // Append rather than rewrite the whole file: canvasd may be holding the
-    // same user-level grant list, and a read/modify/write race must not drop
-    // a grant the daemon just appended. Duplicate lines are harmless.
-    use std::io::Write;
-    let mut addition = String::new();
-    if !prev.is_empty() && !prev.ends_with('\n') {
-        addition.push('\n');
-    }
-    addition.push_str(&line);
-    addition.push('\n');
-    if let Ok(mut file) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&list)
-    {
-        let _ = file.write_all(addition.as_bytes());
-    }
+    Ok(())
 }
 
 /// Initial sandbox roots: the board repo, operator-written lines in the
@@ -817,7 +835,7 @@ fn repo_tree(app: AppHandle, state: State<'_, CanvasState>, dir: String) -> Resu
                 &app,
                 &ServerMsg::Error {
                     agent_id: None,
-                    message,
+                    message: message.to_string(),
                 },
             );
             return Ok(());
@@ -883,8 +901,8 @@ fn repo_write(
 #[cfg(test)]
 mod repo_explorer_tests {
     use super::{
-        existing_default_vault, expand_home_path, read_repo_file, repo_tree_entries,
-        resolve_registered_repo_dir, uri_component, write_repo_file,
+        expand_home_path, read_repo_file, repo_tree_entries, resolve_registered_repo_dir,
+        uri_component, write_repo_file,
     };
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -981,36 +999,6 @@ mod repo_explorer_tests {
         );
     }
 
-    #[test]
-    fn default_vault_prefers_known_documents_and_falls_back_to_home() {
-        let root = temp_root();
-        let home = root.join("profile");
-        let redirected_documents = root.join("OneDrive").join("Documents");
-        std::fs::create_dir_all(home.join("Documents").join("Orkelya-Memory")).unwrap();
-        std::fs::create_dir_all(redirected_documents.join("Orkelya-Memory")).unwrap();
-        assert_eq!(
-            existing_default_vault(&home, Some(&redirected_documents)),
-            Some(redirected_documents.join("Orkelya-Memory"))
-        );
-
-        std::fs::remove_dir_all(redirected_documents.join("Orkelya-Memory")).unwrap();
-        assert_eq!(
-            existing_default_vault(&home, Some(&redirected_documents)),
-            Some(home.join("Documents").join("Orkelya-Memory"))
-        );
-        std::fs::remove_dir_all(home.join("Documents")).unwrap();
-        assert_eq!(
-            existing_default_vault(&home, Some(&redirected_documents)),
-            Some(redirected_documents.clone())
-        );
-        std::fs::remove_dir_all(root.join("OneDrive")).unwrap();
-        assert_eq!(
-            existing_default_vault(&home, Some(&redirected_documents)),
-            Some(home)
-        );
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
     #[cfg(windows)]
     #[test]
     fn expands_backslash_home_workspace_paths_on_windows() {
@@ -1095,62 +1083,6 @@ mod repo_explorer_tests {
         std::fs::remove_dir_all(root).unwrap();
         std::fs::remove_dir_all(outside).unwrap();
     }
-}
-
-fn vault_links(text: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut rest = text;
-    while let Some(start) = rest.find("[[") {
-        let inner = &rest[start + 2..];
-        let Some(end) = inner.find("]]") else { break };
-        let name = inner[..end].split('|').next().unwrap_or("").trim();
-        if !name.is_empty() {
-            out.push(name.to_string());
-        }
-        rest = &inner[end + 2..];
-    }
-    let mut rest = text;
-    while let Some(pos) = rest.find("](") {
-        let inner = &rest[pos + 2..];
-        let Some(end) = inner.find(')') else { break };
-        let target = inner[..end].trim();
-        if target.ends_with(".md") {
-            out.push(target.to_string());
-        }
-        rest = &inner[end..];
-    }
-    out
-}
-
-/// Default vault to auto-mount on first run: Orkelya-Memory under the
-/// known Documents folder, then Documents, then the user's home directory.
-#[tauri::command]
-fn default_vault_dir() -> Option<String> {
-    let home = canvasd::paths::home_dir()?;
-    let documents = canvasd::paths::documents_dir();
-    existing_default_vault(&home, documents.as_deref())
-        .map(|path| path.to_string_lossy().into_owned())
-}
-
-fn existing_default_vault(home: &Path, known_documents: Option<&Path>) -> Option<PathBuf> {
-    let mut documents = Vec::new();
-    if let Some(path) = known_documents {
-        documents.push(path.to_path_buf());
-    }
-    let home_documents = home.join("Documents");
-    if !documents.contains(&home_documents) {
-        documents.push(home_documents);
-    }
-
-    let vaults: Vec<_> = documents
-        .iter()
-        .map(|path| path.join("Orkelya-Memory"))
-        .collect();
-    let candidates = vaults
-        .into_iter()
-        .chain(documents)
-        .chain(std::iter::once(home.to_path_buf()));
-    candidates.into_iter().find(|path| path.is_dir())
 }
 
 #[tauri::command]
@@ -1242,15 +1174,22 @@ fn open_obsidian(
 /// what grants that canonical root to the sandbox and persists the grant in
 /// the user-level `allowed-roots` file.
 fn emit_vault_listing(app: &AppHandle, state: &CanvasState, dir: String) {
-    if let Ok(entries) = collect_vault_listing(state, &dir) {
-        emit_control(app, &ServerMsg::VaultListing { dir, entries });
+    match collect_vault_listing(state, &dir) {
+        Ok(entries) => emit_control(app, &ServerMsg::VaultListing { dir, entries }),
+        Err(message) => emit_control(
+            app,
+            &ServerMsg::Error {
+                agent_id: None,
+                message,
+            },
+        ),
     }
 }
 
 fn collect_vault_listing(state: &CanvasState, dir: &str) -> Result<Vec<String>, String> {
     if let Some(canon) = canon_through_missing(Path::new(dir)) {
         if !root_allowed(&state.allowed_roots, &canon) {
-            persist_allowed_root(&state.allowed_roots, &canon);
+            persist_allowed_root(&state.allowed_roots, &canon)?;
         }
     }
     let root = vault_sandbox_dir(&state.allowed_roots, dir)?;
@@ -1280,24 +1219,13 @@ fn vault_graph(app: AppHandle, state: State<'_, CanvasState>, dir: String) -> Re
             return Ok(());
         }
     };
-    let nodes = vault_list_entries(&root).unwrap_or_default();
-    let resolve = |name: &str| -> Option<String> {
-        let n = name.trim();
-        nodes
-            .iter()
-            .find(|e| {
-                e.as_str() == n
-                    || **e == format!("{n}.md")
-                    || e.ends_with(&format!("/{n}.md"))
-                    || e.trim_end_matches(".md") == n
-            })
-            .cloned()
-    };
+    let mut nodes = vault_list_entries(&root).unwrap_or_default();
+    nodes.retain(|path| path.to_lowercase().ends_with(".md"));
     let mut edges: Vec<(String, String)> = Vec::new();
     for e in &nodes {
         if let Ok(text) = std::fs::read_to_string(root.join(e)) {
-            for name in vault_links(&text) {
-                if let Some(t) = resolve(&name) {
+            for name in canvasd::vault::note_links(&text) {
+                if let Some(t) = canvasd::vault::resolve_note_link(&nodes, e, &name) {
                     if t != *e {
                         edges.push((e.clone(), t));
                     }
@@ -1956,7 +1884,8 @@ fn git_push(app: AppHandle, state: State<'_, CanvasState>, agent_id: String) -> 
         })
         .filter(|p| p.is_dir())
         .ok_or("no worktree for agent")?;
-    let out = std::process::Command::new("git")
+    let out = canvasd::git::command()
+        .map_err(|error| error.to_string())?
         .args(["-C"])
         .arg(&wt)
         .args(["push", "-u", "origin", "HEAD"])
@@ -2242,12 +2171,13 @@ fn create_workspace(
 ) -> Result<String, String> {
     // Registering a workspace is an explicit operator gesture — its repo joins
     // the sandbox so the explorer and vault operations can browse it later.
-    let expanded_repo = canvasd::paths::expand_tilde(&repo);
-    if let Some(canon) = canon_through_missing(&expanded_repo) {
-        if !root_allowed(&state.allowed_roots, &canon) {
-            persist_allowed_root(&state.allowed_roots, &canon);
-        }
+    let canon = canonical_workspace_repo(&repo)?;
+    if !root_allowed(&state.allowed_roots, &canon) {
+        persist_allowed_root(&state.allowed_roots, &canon)?;
     }
+    // Persist the absolute canonical path: spawn/worktree code consumes this
+    // value directly and must not see a literal `~` or a relative path.
+    let repo = canon.to_string_lossy().into_owned();
     let id = uuid_v4ish();
     state
         .store
@@ -2263,6 +2193,69 @@ fn create_workspace(
         },
     );
     Ok(id)
+}
+
+fn canonical_workspace_repo(repo: &str) -> Result<PathBuf, String> {
+    let expanded = canvasd::paths::expand_tilde(repo.trim());
+    if expanded.as_os_str().is_empty() {
+        return Err("Choose a repository folder for this workspace.".into());
+    }
+    let metadata = std::fs::metadata(&expanded).map_err(|error| {
+        format!(
+            "Repository folder does not exist or cannot be opened: {} ({error})",
+            expanded.display()
+        )
+    })?;
+    if !metadata.is_dir() {
+        return Err(format!(
+            "Repository path is not a folder: {}",
+            expanded.display()
+        ));
+    }
+    std::fs::canonicalize(&expanded).map_err(|error| {
+        format!(
+            "Could not resolve repository folder {} ({error})",
+            expanded.display()
+        )
+    })
+}
+
+#[cfg(test)]
+mod workspace_repo_tests {
+    use super::canonical_workspace_repo;
+
+    #[test]
+    fn normalizes_an_existing_repo_folder_to_an_absolute_canonical_path() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        let alias = repo.join("..").join("repo");
+
+        assert_eq!(
+            canonical_workspace_repo(alias.to_str().unwrap()).unwrap(),
+            repo.canonicalize().unwrap()
+        );
+    }
+
+    #[test]
+    fn rejects_a_missing_repo_folder_before_workspace_creation() {
+        let temp = tempfile::tempdir().unwrap();
+        let missing = temp.path().join("does-not-exist");
+
+        let error = canonical_workspace_repo(missing.to_str().unwrap()).unwrap_err();
+        assert!(error.contains("does not exist or cannot be opened"));
+        assert!(!missing.exists());
+    }
+
+    #[test]
+    fn rejects_a_file_as_the_workspace_repo() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("README.md");
+        std::fs::write(&file, "repo file").unwrap();
+
+        let error = canonical_workspace_repo(file.to_str().unwrap()).unwrap_err();
+        assert!(error.contains("Repository path is not a folder"));
+    }
 }
 
 /// Set the ordered CLI fallback chain for a workspace — spawned agents
@@ -2307,7 +2300,7 @@ fn delegate(
     board_id: Option<String>,
     initial_input: Option<String>,
     request_id: Option<String>,
-) -> Result<String, String> {
+) -> Result<Option<String>, String> {
     state.orchestrator.delegate(DelegateParams {
         from,
         name,
@@ -2675,6 +2668,8 @@ fn run_automation_row(
             fallback_from: None,
             worktree: wt,
             session: state.orchestrator.store.agent_session(&id).ok().flatten(),
+
+            request_id: None,
         },
     );
     // Inject the saved prompt — the kernel PTY buffer holds it until the
@@ -2683,13 +2678,8 @@ fn run_automation_row(
     let disposition = state
         .orchestrator
         .gated_write_disposition(&id, bytes.as_bytes());
-    // Prompt disposition vs. fallback retry:
-    // - written or held: the fallback-state copy STAYS — fallback only
-    //   fires when the original died within seconds of launch, so its copy
-    //   of the prompt never completed (a write into the kernel PTY buffer
-    //   of a dying CLI delivers nothing); the replacement re-runs it.
-    // - dropped by deny-policy: a deliberate drop must NOT retry on the
-    //   replacement — clear the copy so fallback skips re-injection.
+    // Queued input prevents fallback at the PTY layer. A brief deliberately
+    // dropped by policy must not be passed on either.
     if matches!(disposition, Ok(InputDisposition::Denied)) {
         if let Some(fb) = state.pending_fallbacks.lock().unwrap().get_mut(&id) {
             fb.initial_input = None;
@@ -2743,6 +2733,26 @@ fn pty_input(
             Err(message)
         }
     }
+}
+
+#[tauri::command]
+fn coordinator_input(
+    state: State<'_, CanvasState>,
+    canvas_id: String,
+    board_id: String,
+    agent_id: String,
+    request_id: String,
+    data: String,
+) -> CoordinatorInputReceipt {
+    state
+        .orchestrator
+        .coordinator_input(&CoordinatorInputRequest {
+            canvas_id,
+            board_id,
+            agent_id,
+            request_id,
+            data,
+        })
 }
 
 #[tauri::command]
@@ -3335,6 +3345,426 @@ fn export_state(state: State<'_, CanvasState>) -> Result<serde_json::Value, Stri
     Ok(canvasd::export::state_json(&state.store))
 }
 
+/// Export a transactionally consistent copy of local SQLite board state.
+/// Reject live PTYs so the DB and transcript directory can later be captured
+/// as one stable versioned backup package.
+#[tauri::command]
+fn backup_database(destination: String, state: State<'_, CanvasState>) -> Result<(), String> {
+    state
+        .store
+        .backup_database(std::path::Path::new(&destination))
+        .map_err(|error| format!("could not export database snapshot: {error:#}"))
+}
+
+#[tauri::command]
+fn inspect_database_snapshot(
+    path: String,
+    state: State<'_, CanvasState>,
+) -> Result<canvasd::store::DatabaseSnapshotPreview, String> {
+    state
+        .store
+        .inspect_database_snapshot(std::path::Path::new(&path))
+        .map_err(|error| format!("could not inspect database snapshot: {error:#}"))
+}
+
+#[tauri::command]
+fn database_restore_pending(state: State<'_, CanvasState>) -> Result<bool, String> {
+    state
+        .store
+        .database_restore_pending()
+        .map_err(|error| format!("could not check for a scheduled restore: {error:#}"))
+}
+
+#[tauri::command]
+async fn schedule_database_restore(
+    state: State<'_, CanvasState>,
+    path: String,
+    canvas_id: String,
+) -> Result<(), String> {
+    let store = Arc::clone(&state.store);
+    tauri::async_runtime::spawn_blocking(move || {
+        store.schedule_database_restore(Path::new(&path), &canvas_id)
+    })
+    .await
+    .map_err(|error| format!("restore preparation could not finish: {error}"))?
+    .map_err(|error| format!("{error:#}"))
+}
+
+#[tauri::command]
+fn cancel_database_restore(state: State<'_, CanvasState>) -> Result<(), String> {
+    state
+        .store
+        .cancel_database_restore()
+        .map_err(|error| format!("{error:#}"))
+}
+
+#[tauri::command]
+fn backup_export_pending(state: State<'_, CanvasState>) -> Result<Option<String>, String> {
+    canvasd::backup_package::pending_export(&state.store)
+        .map(|destination| destination.map(|path| path.to_string_lossy().into_owned()))
+        .map_err(|error| format!("{error:#}"))
+}
+
+#[tauri::command]
+fn schedule_backup_export(
+    state: State<'_, CanvasState>,
+    destination: String,
+) -> Result<(), String> {
+    canvasd::backup_package::schedule_export(&state.store, Path::new(&destination))
+        .map_err(|error| format!("{error:#}"))
+}
+
+#[tauri::command]
+fn cancel_backup_export(state: State<'_, CanvasState>) -> Result<(), String> {
+    canvasd::backup_package::cancel_export(&state.store).map_err(|error| format!("{error:#}"))
+}
+
+#[tauri::command]
+async fn restore_backup_package(source: String, destination: String) -> Result<usize, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        canvasd::backup_package::restore(Path::new(&destination), Path::new(&source))
+    })
+    .await
+    .map_err(|error| format!("backup recovery could not finish: {error}"))?
+    .map_err(|error| format!("{error:#}"))
+}
+
+fn separate_workspace_root(current: &Path, workspace: &Path) -> anyhow::Result<PathBuf> {
+    use anyhow::Context;
+
+    let workspace = workspace
+        .canonicalize()
+        .context("find the workspace folder")?;
+    anyhow::ensure!(
+        workspace
+            != current
+                .canonicalize()
+                .context("find the current workspace")?,
+        "this workspace is already open"
+    );
+    anyhow::ensure!(workspace.is_dir(), "choose a workspace folder");
+    Ok(workspace)
+}
+
+fn backup_workspace_root(current: &Path, workspace: &Path) -> anyhow::Result<PathBuf> {
+    use anyhow::Context;
+
+    let workspace = separate_workspace_root(current, workspace)?;
+    let metadata = std::fs::symlink_metadata(workspace.join(".canvas/board.db"))
+        .context("the selected folder has no Canvas board database")?;
+    anyhow::ensure!(
+        metadata.is_file(),
+        "the selected folder has no regular board database"
+    );
+    Ok(workspace)
+}
+
+fn project_workspace_root(current: &Path, workspace: &Path) -> anyhow::Result<PathBuf> {
+    use anyhow::Context;
+    use std::io::ErrorKind;
+
+    let workspace = separate_workspace_root(current, workspace)?;
+    anyhow::ensure!(
+        workspace.join(".git").exists(),
+        "Choose the root folder of an existing Git checkout."
+    );
+    let git = canvasd::git::command()?;
+    canvasd::agent::require_checkout_commit(git.get_program(), &workspace)?;
+
+    let data = workspace.join(".canvas");
+    match std::fs::symlink_metadata(&data) {
+        Ok(metadata) if metadata.is_dir() => {}
+        Ok(_) => anyhow::bail!("The project’s .canvas path must be a local folder."),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(workspace),
+        Err(error) => return Err(error).context("could not inspect the project’s Canvas data"),
+    }
+    match std::fs::symlink_metadata(data.join("board.db")) {
+        Ok(metadata) if metadata.is_file() => {}
+        Ok(_) => anyhow::bail!("The project’s Canvas database must be a regular file."),
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => return Err(error).context("could not inspect the project’s Canvas database"),
+    }
+    Ok(workspace)
+}
+
+#[cfg(test)]
+mod workspace_open_tests {
+    use super::{
+        backup_workspace_root, pick_repo_root, project_workspace_root, Store, WorkspaceLaunchReport,
+    };
+
+    fn run_git(folder: &std::path::Path, args: &[&str]) {
+        let result = canvasd::git::command()
+            .unwrap()
+            .args(args)
+            .current_dir(folder)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "Git {args:?}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+
+    #[test]
+    fn project_workspace_accepts_a_checkout_and_refuses_plain_subfolders_and_unborn_repos() {
+        let current = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        assert!(project_workspace_root(current.path(), project.path()).is_err());
+        run_git(project.path(), &["init"]);
+        let error = project_workspace_root(current.path(), project.path()).unwrap_err();
+        assert!(error.to_string().contains("commit"));
+        run_git(
+            project.path(),
+            &[
+                "-c",
+                "user.name=Canvas Test",
+                "-c",
+                "user.email=test@localhost",
+                "commit",
+                "--no-gpg-sign",
+                "--allow-empty",
+                "-m",
+                "Initial commit",
+            ],
+        );
+        let child = project.path().join("child");
+        std::fs::create_dir(&child).unwrap();
+        assert!(project_workspace_root(current.path(), &child).is_err());
+        assert!(project_workspace_root(project.path(), project.path()).is_err());
+        assert_eq!(
+            project_workspace_root(current.path(), project.path()).unwrap(),
+            project.path().canonicalize().unwrap()
+        );
+        assert!(!project.path().join(".canvas").exists());
+        let linked = current.path().join("linked worktree");
+        run_git(
+            project.path(),
+            &["worktree", "add", "--detach", linked.to_str().unwrap()],
+        );
+        assert_eq!(
+            project_workspace_root(current.path(), &linked).unwrap(),
+            linked.canonicalize().unwrap()
+        );
+        let data = project.path().join(".canvas");
+        std::fs::create_dir(&data).unwrap();
+        std::fs::create_dir(data.join("board.db")).unwrap();
+        assert!(project_workspace_root(current.path(), project.path()).is_err());
+    }
+
+    #[test]
+    fn workspace_selection_requires_an_existing_separate_board() {
+        let current = tempfile::tempdir().unwrap();
+        let selected = tempfile::tempdir().unwrap();
+        assert!(backup_workspace_root(current.path(), current.path()).is_err());
+        assert!(backup_workspace_root(current.path(), selected.path()).is_err());
+        let _store = Store::open(selected.path()).unwrap();
+        assert_eq!(
+            backup_workspace_root(current.path(), selected.path()).unwrap(),
+            selected.path().canonicalize().unwrap()
+        );
+    }
+
+    #[test]
+    fn explicit_workspace_path_preserves_trailing_spaces() {
+        let current = tempfile::tempdir().unwrap();
+        let named = current.path().join("Folder with a space ");
+        assert_eq!(
+            pick_repo_root(named.to_str(), current.path(), current.path()),
+            named
+        );
+    }
+
+    #[test]
+    fn workspace_readiness_marker_is_idempotent_and_preserves_existing_content() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("ready");
+        assert!(WorkspaceLaunchReport::from_path("ready".into()).is_none());
+        let report = WorkspaceLaunchReport::from_path(path.clone()).unwrap();
+        report.acknowledge().unwrap();
+        report.acknowledge().unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
+        std::fs::write(&path, b"existing").unwrap();
+        assert!(report.acknowledge().is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"existing");
+    }
+}
+
+#[tauri::command]
+async fn open_backup_workspace(
+    state: State<'_, CanvasState>,
+    workspace: String,
+) -> Result<workspace_launch::LaunchOutcome, String> {
+    let current = state.repo_root.clone();
+    let store = Arc::clone(&state.store);
+    let workspace = tauri::async_runtime::spawn_blocking(move || {
+        use anyhow::Context;
+
+        let workspace = backup_workspace_root(&current, Path::new(&workspace))?;
+        store
+            .inspect_database_snapshot(&workspace.join(".canvas/board.db"))
+            .context("could not read the selected Canvas workspace")?;
+        Ok::<_, anyhow::Error>(workspace)
+    })
+    .await
+    .map_err(|error| format!("workspace inspection could not finish: {error}"))?
+    .map_err(|error| format!("{error:#}"))?;
+    launch_workspace_window(&workspace).await
+}
+
+#[tauri::command]
+async fn open_project_workspace(
+    state: State<'_, CanvasState>,
+    workspace: String,
+) -> Result<workspace_launch::LaunchOutcome, String> {
+    let current = state.repo_root.clone();
+    let workspace = tauri::async_runtime::spawn_blocking(move || {
+        project_workspace_root(&current, Path::new(&workspace))
+    })
+    .await
+    .map_err(|error| format!("workspace inspection could not finish: {error}"))?
+    .map_err(|error| format!("{error:#}"))?;
+    launch_workspace_window(&workspace).await
+}
+
+async fn launch_workspace_window(
+    workspace: &Path,
+) -> Result<workspace_launch::LaunchOutcome, String> {
+    let executable = std::env::current_exe()
+        .map_err(|error| format!("could not find the Canvas executable: {error}"))?;
+    workspace_launch::launch_workspace(&executable, workspace)
+        .await
+        .map_err(|error| format!("{error:#}"))
+}
+
+#[tauri::command]
+fn workspace_view_ready(
+    app: AppHandle,
+    state: State<'_, CanvasState>,
+    canvas_id: String,
+) -> Result<(), String> {
+    let Some(report) = app.try_state::<WorkspaceLaunchReport>() else {
+        return Ok(());
+    };
+    if canvas_id != state.store.canvas_id() {
+        return Err("the window loaded a different Canvas board".into());
+    }
+    report.acknowledge().map_err(|error| {
+        warn!(%error, "could not report workspace readiness");
+        "could not confirm that the workspace opened".to_string()
+    })
+}
+
+fn show_backup_export_result(
+    app: &AppHandle,
+    result: anyhow::Result<Option<canvasd::backup_package::ScheduledExport>>,
+) {
+    use canvasd::backup_package::ScheduledExport;
+    use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+
+    let (kind, title, message) = match result {
+        Ok(None) => return,
+        Ok(Some(ScheduledExport::Exported { destination, transcripts })) => (
+            MessageDialogKind::Info,
+            "Backup saved",
+            format!("Canvas saved the board and {transcripts} terminal transcripts to:\n{}", destination.display()),
+        ),
+        Ok(Some(ScheduledExport::Deferred)) => (
+            MessageDialogKind::Warning,
+            "Backup still pending",
+            "Quit every copy of Canvas and canvasd using this workspace, then reopen Canvas to export the backup.".into(),
+        ),
+        Ok(Some(ScheduledExport::Interrupted { destination })) => (
+            MessageDialogKind::Warning,
+            "Backup was interrupted",
+            format!("Check the destination before scheduling another backup:\n{}", destination.display()),
+        ),
+        Err(error) => (MessageDialogKind::Error, "Backup could not finish", format!("{error:#}")),
+    };
+    app.dialog()
+        .message(message)
+        .title(title)
+        .kind(kind)
+        .show(|_| {});
+}
+
+fn show_database_restore_result(
+    app: &AppHandle,
+    result: anyhow::Result<Option<canvasd::store::ScheduledDatabaseRestore>>,
+) {
+    use canvasd::store::ScheduledDatabaseRestore;
+    use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+
+    let (kind, title, message) = match result {
+        Ok(None) => return,
+        Ok(Some(ScheduledDatabaseRestore::Restored { rollback })) => {
+            let mut message =
+                "Your board database was restored. Scheduled automations and loops are paused."
+                    .to_string();
+            if let Some(path) = rollback {
+                message.push_str(&format!("\n\nPrevious database snapshot:\n{}", path.display()));
+            }
+            (MessageDialogKind::Info, "Board restored", message)
+        }
+        Ok(Some(ScheduledDatabaseRestore::Deferred)) => (
+            MessageDialogKind::Warning,
+            "Board restore still pending",
+            "Another Canvas or canvasd process is using the board. Quit every process using this board, then reopen Canvas to apply the restore.".into(),
+        ),
+        Ok(Some(ScheduledDatabaseRestore::Interrupted { snapshot })) => (
+            MessageDialogKind::Warning,
+            "Board restore was interrupted",
+            format!("Review the current boards before retrying. Canvas preserved the selected snapshot at:\n{}", snapshot.display()),
+        ),
+        Err(error) => (
+            MessageDialogKind::Error,
+            "Board restore could not finish",
+            format!("{error:#}"),
+        ),
+    };
+    app.dialog()
+        .message(message)
+        .title(title)
+        .kind(kind)
+        .show(|_| {});
+}
+
+#[tauri::command]
+async fn recover_snapshot_content(
+    app: AppHandle,
+    state: State<'_, CanvasState>,
+    path: String,
+    canvas_id: String,
+) -> Result<(usize, usize, usize), String> {
+    let store = Arc::clone(&state.store);
+    let canvasd::store::RecoveredBoardContent {
+        boards,
+        notes,
+        artifacts,
+    } = tauri::async_runtime::spawn_blocking(move || {
+        store.recover_snapshot_content(Path::new(&path), &canvas_id)
+    })
+    .await
+    .map_err(|error| format!("board recovery could not finish: {error}"))?
+    .map_err(|error| format!("could not recover board content: {error:#}"))?;
+    let counts = (boards.len(), notes.len(), artifacts.len());
+    emit_control(
+        &app,
+        &ServerMsg::SnapshotNotesRecovered {
+            boards,
+            notes,
+            artifacts,
+        },
+    );
+    Ok(counts)
+}
+
+#[tauri::command]
+fn local_data_location(state: State<'_, CanvasState>) -> String {
+    state.store.database_path().display().to_string()
+}
+
 #[cfg(test)]
 mod share_server_tests {
     use super::{share_server_export, share_server_get, ShareMap, ShareServerState};
@@ -3543,7 +3973,7 @@ mod share_server_tests {
 ///   `Store::open` dies trying to create `/.canvas` (the launch crash), or
 ///   a random folder — lands in the per-user default `~/Canvas`.
 fn pick_repo_root(canvas_repo: Option<&str>, cwd: &Path, home: &Path) -> PathBuf {
-    if let Some(dir) = canvas_repo.map(str::trim).filter(|dir| !dir.is_empty()) {
+    if let Some(dir) = canvas_repo.filter(|dir| !dir.trim().is_empty()) {
         return PathBuf::from(dir);
     }
     let looks_like_board = cwd.join(".canvas").is_dir() || cwd.join(".git").exists();
@@ -3566,9 +3996,14 @@ fn posix_shell_quote(value: &str) -> String {
 #[cfg(not(windows))]
 fn canvasctl_shim_contents(exe: &Path) -> String {
     format!(
-        "#!/bin/sh\n# Generated by Canvas; overwritten when the app path changes.\nexec {} --canvasctl \"$@\"\n",
+        "#!/bin/sh\n# Generated for this Canvas process.\nexec {} --canvasctl \"$@\"\n",
         posix_shell_quote(&exe.to_string_lossy())
     )
+}
+
+#[cfg(target_os = "macos")]
+fn git_shim_contents(executable: &str) -> String {
+    format!("#!/bin/sh\nexec {} \"$@\"\n", posix_shell_quote(executable))
 }
 
 /// Windows command-file equivalent. `%*` preserves the original argument
@@ -3576,7 +4011,7 @@ fn canvasctl_shim_contents(exe: &Path) -> String {
 #[cfg(windows)]
 fn canvasctl_shim_contents(exe: &Path) -> String {
     format!(
-        "@echo off\r\nrem Generated by Canvas; overwritten when the app path changes.\r\n\"{}\" --canvasctl %*\r\n",
+        "@echo off\r\nrem Generated for this Canvas process.\r\n\"{}\" --canvasctl %*\r\n",
         exe.to_string_lossy()
     )
 }
@@ -3632,32 +4067,264 @@ fn attach_parent_console_for_canvasctl() {
     }
 }
 
-/// Install/update the user-level shim and return the directory PTYs should
-/// prepend to PATH. Lives in user config, never the board repo: checkout
-/// contents must not be able to replace the control binary agents execute.
-fn install_canvasctl_shim() -> Option<PathBuf> {
-    let dir = canvasd::paths::canvas_config_dir()?.join("bin");
-    let exe = std::env::current_exe()
-        .ok()
-        .and_then(|p| std::fs::canonicalize(&p).ok().or(Some(p)))?;
-    std::fs::create_dir_all(&dir).ok()?;
-    let path = dir.join(if cfg!(windows) {
+/// Give each desktop process its own shim outside the board repository.
+fn install_canvasctl_shim(exe: &Path) -> std::io::Result<tempfile::TempDir> {
+    let dir = tempfile::Builder::new()
+        .prefix("canvas-control-")
+        .tempdir()?;
+    let path = dir.path().join(if cfg!(windows) {
         "canvasctl.cmd"
     } else {
         "canvasctl"
     });
-    std::fs::write(&path, canvasctl_shim_contents(&exe)).ok()?;
+    std::fs::write(&path, canvasctl_shim_contents(exe))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).ok()?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))?;
     }
-    Some(dir)
+    #[cfg(target_os = "macos")]
+    if let Some(git) = canvasd::git::terminal_git_override() {
+        if let Some(git) = git.to_str() {
+            use std::os::unix::fs::PermissionsExt;
+
+            let path = dir.path().join("git");
+            if let Err(error) = std::fs::write(&path, git_shim_contents(git)).and_then(|()| {
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))
+            }) {
+                warn!(%error, "standalone Git could not be exposed in the terminal");
+            }
+        }
+    }
+    Ok(dir)
 }
 
 /// Forward the transport-independent buses into the webview. This is the
 /// only Tauri-specific event adaptation left: control events keep the exact
 /// ServerMsg JSON shape, PTY chunks keep the existing base64 payload shape.
+#[cfg(test)]
+mod native_restart_tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn reattaches_worker_and_restores_pending_ticket() {
+        let directory = tempfile::tempdir().unwrap();
+        let id = "native-restart-worker";
+        let worktree = directory.path().join(".canvas-worktrees").join(id);
+        canvasd::agent::initialize_default_repo(directory.path()).unwrap();
+        let transcripts = directory.path().join(".canvas/transcripts");
+        let shim = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("binaries")
+            .join(format!(
+                "canvasd-agent-shim-{}",
+                env!("TAURI_ENV_TARGET_TRIPLE")
+            ));
+        assert!(
+            shim.is_file(),
+            "build the desktop sidecar before running this regression"
+        );
+        let agents = AgentManager::new();
+        agents.set_transcript_dir(transcripts.clone());
+        agents.set_shim_exe(&shim);
+        let (out, mut output) = tokio::sync::mpsc::unbounded_channel();
+        let (exit, _) = tokio::sync::mpsc::unbounded_channel();
+        agents
+            .spawn_with_id(
+                id,
+                "worker",
+                "cat",
+                ".",
+                directory.path(),
+                "supervised",
+                out,
+                exit,
+                &[],
+            )
+            .unwrap();
+        agents.write(id, b"native-before-restart\r").unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            let mut seen = String::new();
+            while let Some((_, bytes)) = output.recv().await {
+                seen.push_str(&String::from_utf8_lossy(&bytes));
+                if seen.contains("native-before-restart") {
+                    return true;
+                }
+            }
+            false
+        })
+        .await
+        .map(|seen| assert!(seen, "terminal ended before readiness"))
+        .unwrap();
+        drop(agents);
+        let store = Arc::new(Store::open(directory.path()).unwrap());
+        store
+            .agent_spawned(
+                id,
+                "worker",
+                "cat",
+                worktree.to_str().unwrap(),
+                None,
+                "supervised",
+                Some("main"),
+                None,
+            )
+            .unwrap();
+        store
+            .delegation_created("native-ticket", "parent", id, "task", None)
+            .unwrap();
+        let restored = Arc::new(AgentManager::new());
+        restored.set_transcript_dir(transcripts);
+        restored.set_shim_exe(shim);
+        let core = Orchestrator::new(
+            store,
+            restored,
+            directory.path().to_path_buf(),
+            canvasd::orchestrate::tokio_task_spawner(),
+        );
+        restore_native_sessions(
+            &core,
+            Some(12345),
+            &canvasd::control::ControlAuth::new("fixture".into()),
+        )
+        .unwrap();
+        assert_eq!(
+            core.pending_results
+                .lock()
+                .unwrap()
+                .get(id)
+                .map(String::as_str),
+            Some("native-ticket")
+        );
+        let mut output = core.subscribe_pty();
+        core.agents.write(id, b"native-after-restart\r").unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            let mut seen = String::new();
+            while let Ok((_, bytes)) = output.recv().await {
+                seen.push_str(&String::from_utf8_lossy(&bytes));
+                if seen.contains("native-after-restart") {
+                    return true;
+                }
+            }
+            false
+        })
+        .await
+        .map(|seen| assert!(seen, "reattached terminal ended before output"))
+        .unwrap();
+        core.agents.kill(id).unwrap();
+    }
+
+    #[test]
+    fn absent_workers_recover_saved_results_and_fail_unfinished_tickets() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(directory.path()).unwrap());
+        store
+            .delegation_created("returned", "parent", "gone-result", "task", None)
+            .unwrap();
+        store
+            .delegation_created("unfinished", "parent", "gone-empty", "task", None)
+            .unwrap();
+        let transcripts = directory.path().join(".canvas/transcripts");
+        std::fs::create_dir_all(&transcripts).unwrap();
+        std::fs::write(
+            transcripts.join("gone-result.bin"),
+            b"CANVAS_RESULT: completed\n",
+        )
+        .unwrap();
+        let core = Orchestrator::new(
+            store.clone(),
+            Arc::new(AgentManager::new()),
+            directory.path().to_path_buf(),
+            Arc::new(|_| panic!("no workers should be launched")),
+        );
+        restore_native_sessions(
+            &core,
+            None,
+            &canvasd::control::ControlAuth::new("fixture".into()),
+        )
+        .unwrap();
+        assert!(store.unresolved_delegations().unwrap().is_empty());
+        assert!(core.pending_results.lock().unwrap().is_empty());
+        let edges = store.delegations_snapshot().unwrap();
+        assert!(edges
+            .iter()
+            .any(|edge| edge.0 == "returned" && edge.5 == "returned"));
+        assert!(edges
+            .iter()
+            .any(|edge| edge.0 == "unfinished" && edge.5 == "failed"));
+    }
+}
+
+fn restore_native_sessions(
+    core: &Orchestrator,
+    port: Option<u16>,
+    auth: &canvasd::control::ControlAuth,
+) -> anyhow::Result<()> {
+    #[cfg(not(unix))]
+    core.store.mark_all_exited()?;
+    #[cfg(unix)]
+    for (id, name, command, worktree, _, _, permission, _, _) in core.store.agents_snapshot()? {
+        let (output, mut output_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (exits, mut exit_rx) = tokio::sync::mpsc::unbounded_channel();
+        if !core.agents.reattach_detached(
+            &id,
+            &name,
+            &command,
+            Path::new(&worktree),
+            &permission,
+            output,
+            exits,
+        ) {
+            continue;
+        }
+        if let Some(port) = port {
+            let dir = canvasd::shim_proto::shim_dir(&core.repo_root.join(".canvas/transcripts"));
+            canvasd::shim_proto::write_runtime_file(
+                &canvasd::shim_proto::runtime_path(&dir, &id),
+                port,
+                &auth.issue_agent_token(&id),
+            )?;
+        } else {
+            let dir = canvasd::shim_proto::shim_dir(&core.repo_root.join(".canvas/transcripts"));
+            let runtime = canvasd::shim_proto::runtime_path(&dir, &id);
+            if let Err(error) = std::fs::remove_file(&runtime) {
+                if error.kind() != std::io::ErrorKind::NotFound {
+                    warn!(%error, agent_id = %id, "could not remove stale native control address");
+                }
+            }
+            warn!(agent_id = %id, "reattached terminal has no native control server; in-PTY orchestration is unavailable");
+        }
+        let output_core = core.clone();
+        tauri::async_runtime::spawn(async move {
+            while let Some((id, bytes)) = output_rx.recv().await {
+                output_core.emit_pty(&id, &bytes);
+            }
+        });
+        let exit_core = core.clone();
+        tauri::async_runtime::spawn(async move {
+            while let Some(id) = exit_rx.recv().await {
+                let _ = exit_core.store.agent_status(&id, "exited");
+                exit_core.agents.clear_automation(&id);
+                exit_core.emit_control(ServerMsg::Status {
+                    agent_id: id,
+                    status: AgentStatus::Exited,
+                    source: canvasd::protocol::StatusSource::Process,
+                });
+            }
+        });
+    }
+    // Reconcile only unowned workers. A failed attach can mean another
+    // runtime currently owns the same worker lease.
+    canvasd::recovery::reconcile_after_restart(&core.store, &core.repo_root)?;
+    let live: HashMap<_, _> = core.agents.statuses().into_iter().collect();
+    for (edge, child) in core.store.unresolved_delegations()? {
+        if live.get(&child).is_some_and(|status| *status != "exited") {
+            core.pending_results.lock().unwrap().insert(child, edge);
+        }
+    }
+    Ok(())
+}
+
 fn forward_core_events(app: &AppHandle, orchestrator: &Orchestrator) {
     let ui = app.clone();
     let mut control_rx = orchestrator.subscribe_control();
@@ -3704,6 +4371,53 @@ fn forward_core_events(app: &AppHandle, orchestrator: &Orchestrator) {
 mod canvasctl_shim_tests {
     use super::*;
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn standalone_git_shim_uses_the_selected_executable_and_keeps_arguments() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let executable = dir.path().join("standalone Git's executable");
+        let shim = dir.path().join("git");
+        std::fs::write(&executable, "#!/bin/sh\nprintf '%s\\n' \"$@\"\n").unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::write(&shim, git_shim_contents(executable.to_str().unwrap())).unwrap();
+        let result = std::process::Command::new("/bin/sh")
+            .arg(&shim)
+            .args(["status", "path with spaces"])
+            .output()
+            .unwrap();
+        assert!(result.status.success());
+        assert_eq!(result.stdout, b"status\npath with spaces\n");
+    }
+
+    #[test]
+    fn concurrent_desktop_instances_keep_independent_control_shims() {
+        let first_exe = Path::new("Installed Canvas/canvas-app");
+        let second_exe = Path::new("Pilot Canvas/canvas-app");
+        let first = install_canvasctl_shim(first_exe).unwrap();
+        let second = install_canvasctl_shim(second_exe).unwrap();
+        let filename = if cfg!(windows) {
+            "canvasctl.cmd"
+        } else {
+            "canvasctl"
+        };
+        let first_path = first.path().join(filename);
+        let second_path = second.path().join(filename);
+        assert_ne!(first_path, second_path);
+        assert_eq!(
+            std::fs::read_to_string(&first_path).unwrap(),
+            canvasctl_shim_contents(first_exe)
+        );
+        assert_eq!(
+            std::fs::read_to_string(&second_path).unwrap(),
+            canvasctl_shim_contents(second_exe)
+        );
+        drop(second);
+        assert!(!second_path.exists());
+        assert!(first_path.is_file());
+    }
+
     #[test]
     fn posix_single_quote_escapes_embedded_quotes() {
         assert_eq!(posix_shell_quote("/tmp/plain"), "'/tmp/plain'");
@@ -3740,6 +4454,12 @@ fn main() {
         return;
     }
 
+    let workspace_launch_report = std::env::var_os(workspace_launch::READY_FILE_ENV)
+        .and_then(|path| WorkspaceLaunchReport::from_path(path.into()));
+    if workspace_launch_report.is_some() {
+        std::env::remove_var(workspace_launch::READY_FILE_ENV);
+    }
+
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -3750,7 +4470,10 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
-        .setup(|app| {
+        .setup(move |app| {
+            if let Some(report) = workspace_launch_report {
+                app.manage(report);
+            }
             let repo_root = {
                 let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
                 let home = std::env::var("HOME")
@@ -3765,53 +4488,37 @@ fn main() {
                     // of the box. Best effort — a missing git binary must
                     // not stop the app.
                     let _ = std::fs::create_dir_all(&root);
-                    if !root.join(".git").exists() {
-                        let _ = std::process::Command::new("git")
-                            .arg("init")
-                            .arg(&root)
-                            .output();
+                    if let Err(error) = canvasd::agent::initialize_default_repo(&root) {
+                        tracing::debug!(%error, "default workspace Git setup is unavailable");
                     }
-                    // `git init` alone leaves the repo commitless — no HEAD
-                    // for `git worktree add` to branch from, so every spawn
-                    // died before its PTY existed. Bootstrap the empty
-                    // initial commit up front (also covers a ~/Canvas that
-                    // was init'ed by an older build and never committed).
-                    canvasd::agent::ensure_initial_commit(&root);
                 }
                 root
             };
-            let store = Arc::new(Store::open(&repo_root)?);
-            store.mark_all_exited()?;
-            // Update check on launch: downloads + installs when GitHub
-            // Releases publishes a newer signed build. Silent on failure —
-            // offline dev runs should not complain.
-            {
-                use tauri_plugin_updater::UpdaterExt;
-                let handle = app.handle().clone();
-                tauri::async_runtime::spawn(async move {
-                    if let Ok(updater) = handle.updater() {
-                        if let Ok(Some(update)) = updater.check().await {
-                            let _ = update.download_and_install(|_, _| {}, || {}).await;
-                        }
-                    }
-                });
-            }
-            // Sweep: results that landed while the app was closed.
-            {
-                let tdir = repo_root.join(".canvas").join("transcripts");
-                for (edge_id, to_node) in store.unresolved_delegations().unwrap_or_default() {
-                    let summary = std::fs::read(tdir.join(format!("{to_node}.bin")))
-                        .ok()
-                        .map(|b| {
-                            let tail = &b[b.len().saturating_sub(8192)..];
-                            String::from_utf8_lossy(tail).to_string()
-                        })
-                        .and_then(|t| canvas_result_line(&t));
-                    if let Some(summary) = summary {
-                        let _ = store.delegation_resolved(&edge_id, summary.trim(), 0);
-                    }
-                }
-            }
+            let export_result = canvasd::backup_package::apply_scheduled_export(&repo_root);
+            let restore_result = if matches!(
+                &export_result,
+                Ok(None | Some(canvasd::backup_package::ScheduledExport::Exported { .. }))
+            ) {
+                Store::apply_scheduled_database_restore(&repo_root)
+            } else {
+                // If the backup is still pending or needs attention, leave the
+                // current board available before attempting database replacement.
+                Ok(None)
+            };
+            let store = Arc::new(Store::open(&repo_root).map_err(|error| {
+                use tauri_plugin_dialog::DialogExt;
+                let message = format!(
+                    "Canvas could not open its local board at {}. Check that the folder is writable and the disk has space, then restart the app.\n\nDetails: {error:#}",
+                    repo_root.display()
+                );
+                app.dialog()
+                    .message(message.clone())
+                    .title("Canvas could not start")
+                    .show(|_| {});
+                anyhow::anyhow!(message)
+            })?);
+            // Automatic updates stay disabled until signed artifacts,
+            // platform coverage, and a user-visible update flow are verified.
             let agents = Arc::new(AgentManager::new());
             agents.set_transcript_dir(repo_root.join(".canvas").join("transcripts"));
             // Native agents authenticate as themselves: every PTY receives a
@@ -3831,12 +4538,18 @@ fn main() {
             // Make the generated re-entry shim visible inside PTYs. The exe
             // dir still leads PATH (canvasd development layout); this dir is
             // the first place a packaged native app can actually provide one.
-            match install_canvasctl_shim() {
-                Some(dir) => agents.prepend_path_entry(dir),
-                None => warn!(
-                    "could not install canvasctl shim — in-PTY orchestration may be unavailable"
-                ),
-            }
+            let control_shim = match std::env::current_exe().and_then(|exe| {
+                install_canvasctl_shim(&std::fs::canonicalize(&exe).unwrap_or(exe))
+            }) {
+                Ok(dir) => {
+                    agents.prepend_path_entry(dir.path());
+                    Some(dir)
+                }
+                Err(error) => {
+                    warn!(%error, "could not install canvasctl shim — in-PTY orchestration may be unavailable");
+                    None
+                }
+            };
             let allowed_roots = initial_allowed_roots(&repo_root, &store);
 
             // Transport-independent orchestration core. Tauri commands can be
@@ -3878,6 +4591,7 @@ fn main() {
                     println!("CANVAS_CONTROL_TOKEN={}", control_auth.operator_token());
                 }
             }
+            restore_native_sessions(&orchestrator, share_port, &control_auth)?;
             app.manage(CanvasState {
                 agents,
                 store: store.clone(),
@@ -3891,6 +4605,7 @@ fn main() {
                 orchestrator: orchestrator.clone(),
                 control_events: orchestrator.control_sender(),
                 pty_events: orchestrator.pty_sender(),
+                _control_shim: control_shim,
             });
             forward_core_events(app.handle(), &orchestrator);
             if let Some(listener) = share_listener {
@@ -3943,15 +4658,20 @@ fn main() {
                             .worktree(&agent_id)
                             .map(|wt| dirty_file_count(&wt))
                             .unwrap_or(0);
-                        let _ = state.store.delegation_resolved(&edge_id, &summary, files);
-                        emit_control(
-                            &handle,
-                            &ServerMsg::Result {
-                                edge_id,
-                                summary,
-                                files,
-                            },
-                        );
+                        if state
+                            .store
+                            .delegation_resolved_for_child(&edge_id, &agent_id, &summary, files)
+                            .unwrap_or(false)
+                        {
+                            emit_control(
+                                &handle,
+                                &ServerMsg::Result {
+                                    edge_id,
+                                    summary,
+                                    files,
+                                },
+                            );
+                        }
                     }
 
                     // Activity pass: broadcast the agent's latest PTY line
@@ -4166,6 +4886,8 @@ fn main() {
                     }
                 }
             });
+            show_backup_export_result(app.handle(), export_result);
+            show_database_restore_result(app.handle(), restore_result);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -4208,12 +4930,12 @@ fn main() {
             vault_discover,
             vault_register,
             open_obsidian,
-            default_vault_dir,
             create_workspace,
             set_agent_chain,
             move_to_board,
             delegate,
             pty_input,
+            coordinator_input,
             approve_input,
             deny_input,
             set_permission,
@@ -4239,6 +4961,20 @@ fn main() {
             github_proxy,
             share_create,
             export_state,
+            backup_database,
+            inspect_database_snapshot,
+            recover_snapshot_content,
+            database_restore_pending,
+            schedule_database_restore,
+            cancel_database_restore,
+            backup_export_pending,
+            schedule_backup_export,
+            cancel_backup_export,
+            restore_backup_package,
+            open_backup_workspace,
+            open_project_workspace,
+            workspace_view_ready,
+            local_data_location,
         ])
         .run(tauri::generate_context!())
         .expect("error while running canvas");

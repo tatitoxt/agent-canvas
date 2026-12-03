@@ -7,14 +7,17 @@ export default defineConfig({
   build: {
     rollupOptions: {
       output: {
-        // React's runtime changes far less often than the canvas. Keeping it
-        // in a stable shared chunk avoids invalidating the browser cache when
-        // app code changes and keeps the entry chunk below Vite's warning
-        // threshold without delaying any code required for the initial view.
+        // Framework and canvas runtimes change far less often than app code.
+        // Stable shared chunks avoid invalidating their browser caches on
+        // routine UI edits and keep the application entry smaller without
+        // delaying code required to render the initial canvas.
         manualChunks(id) {
           const normalized = id.replaceAll("\\", "/");
           if (/\/node_modules\/(?:react|react-dom|scheduler)\//.test(normalized)) {
             return "react-runtime";
+          }
+          if (/\/node_modules\/@xyflow\/(?:react|system)\//.test(normalized)) {
+            return "canvas-flow";
           }
         },
       },

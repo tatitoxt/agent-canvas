@@ -138,13 +138,17 @@ pub fn substitute_cli(command: &str, cli: &str) -> String {
     }
 }
 
-/// Global default chain: known CLIs actually installed, in preference order.
-/// The PATH scan itself is portable (platform separators + Windows
-/// PATHEXT) and lives in `paths` so the logic is unit-testable.
+/// Known executable CLIs in the same host search paths supplied to agent
+/// terminals, in provider preference order.
 pub fn detected_chain() -> Vec<String> {
+    let paths = crate::paths::agent_cli_paths();
+    detected_chain_in(&paths)
+}
+
+fn detected_chain_in(paths: &[std::path::PathBuf]) -> Vec<String> {
     KNOWN_CLIS
         .iter()
-        .filter(|c| crate::paths::binary_on_path(c))
+        .filter(|c| crate::paths::binary_in_paths(c, paths))
         .map(|c| c.to_string())
         .collect()
 }
@@ -263,6 +267,24 @@ mod tests {
     fn command_cli_reads_first_token() {
         assert_eq!(command_cli("codex -a x"), "codex");
         assert_eq!(command_cli(""), "");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn detection_uses_the_shared_search_dirs_in_provider_preference_order() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = tempfile::tempdir().unwrap();
+        for executable in ["codex", "claude"] {
+            let path = directory.path().join(executable);
+            std::fs::write(&path, "").unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        std::fs::write(directory.path().join("gemini"), "not executable").unwrap();
+        assert_eq!(
+            detected_chain_in(&[directory.path().to_path_buf()]),
+            ["claude", "codex"]
+        );
     }
 
     #[test]

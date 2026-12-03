@@ -8,10 +8,17 @@
 //! the native shell, and the native control socket can all subscribe to the
 //! same control/PTY event streams and drive the same operations.
 
-use crate::agent::{canvas_result_line_for, dirty_file_count, sensitive_line, AgentManager};
+use crate::agent::{sensitive_line, AgentManager};
 use crate::chain::{chain_for_spawn, command_cli, substitute_cli};
-use crate::protocol::{self, AgentStatus, ServerMsg};
-use crate::store::Store;
+use crate::control::{
+    finish_worker_tickets, reassign_fallback_tickets, terminal_delegation_result,
+};
+use crate::protocol::{
+    self, AgentStatus, CoordinatorInputReceipt, CoordinatorInputRequest, CoordinatorInputStatus,
+    ServerMsg,
+};
+use crate::store::{CoordinatorInputReservation, Store};
+use base64::Engine;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -60,9 +67,7 @@ pub struct FallbackState {
     pub remaining: Vec<String>,
     /// Task text queued for the original PTY — re-injected into the
     /// replacement so a fallback never silently drops the user's task.
-    /// Never cleared on a successful write: fallback only fires when the
-    /// original DIED within seconds of launch, so its copy of the task
-    /// never completed and re-running it is the correct retry semantics.
+    /// Passed to a replacement only when no terminal input was queued.
     pub initial_input: Option<String>,
 }
 
@@ -102,12 +107,316 @@ pub struct DelegateParams {
 /// What happened to a supervised-gated input write.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InputDisposition {
-    /// Bytes reached the PTY.
+    /// Bytes were accepted into the PTY writer queue.
     Written,
     /// Bytes are parked in pending_inputs awaiting operator approval.
     Held,
     /// An automation deny-policy deliberately dropped the bytes.
     Denied,
+}
+
+fn approval_gate(
+    agents: &AgentManager,
+    agent_id: &str,
+    permission: &str,
+    bytes: &[u8],
+) -> Option<(InputDisposition, ServerMsg)> {
+    if permission != "supervised" {
+        return None;
+    }
+    let line = sensitive_line(bytes)?;
+    let agent_id = agent_id.to_string();
+    if agents
+        .automation(&agent_id)
+        .is_some_and(|run| run.deny_approvals)
+    {
+        return Some((
+            InputDisposition::Denied,
+            ServerMsg::NeedsAttention {
+                agent_id,
+                reason: format!("automation policy denied: {line}"),
+            },
+        ));
+    }
+    Some((
+        InputDisposition::Held,
+        ServerMsg::NeedsApproval { agent_id, line },
+    ))
+}
+
+/// Authoritatively route a coordinator prompt and report the PTY queue decision.
+pub fn coordinator_input(
+    store: &Store,
+    agents: &AgentManager,
+    pending_inputs: &Mutex<HashMap<String, Vec<u8>>>,
+    request: &CoordinatorInputRequest,
+    emit: impl FnOnce(ServerMsg),
+) -> CoordinatorInputReceipt {
+    use CoordinatorInputStatus::{Denied, Held, Rejected, Unconfirmed, Written};
+
+    let unconfirmed = || CoordinatorInputReceipt {
+        status: Unconfirmed,
+        message: Some(
+            "Delivery could not be confirmed. Check the terminal before sending again.".into(),
+        ),
+    };
+
+    if request.canvas_id != store.canvas_id() {
+        return CoordinatorInputReceipt::rejected("The selected canvas has changed.");
+    }
+    if request.request_id.is_empty()
+        || request.request_id.len() > 128
+        || !request
+            .request_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':'))
+    {
+        return CoordinatorInputReceipt::rejected("Invalid coordinator request ID.");
+    }
+    if [&request.agent_id, &request.board_id]
+        .into_iter()
+        .any(|id| id.is_empty() || id.len() > 256)
+    {
+        return CoordinatorInputReceipt::rejected("Invalid coordinator target.");
+    }
+    match store.reserve_coordinator_input(&request.request_id, &request.agent_id, &request.board_id)
+    {
+        Ok(CoordinatorInputReservation::New) => {}
+        Ok(CoordinatorInputReservation::Existing(record)) => {
+            let status = match record.status.as_str() {
+                "written" => Written,
+                "held" => Held,
+                "denied" => Denied,
+                "rejected" => Rejected,
+                _ => return unconfirmed(),
+            };
+            return CoordinatorInputReceipt {
+                status,
+                message: None,
+            };
+        }
+        Ok(CoordinatorInputReservation::TargetMismatch) => {
+            return CoordinatorInputReceipt::rejected(
+                "This request ID already belongs to a different terminal or board.",
+            );
+        }
+        Err(error) => {
+            tracing::warn!(%error, "could not reserve coordinator input");
+            return unconfirmed();
+        }
+    }
+
+    let (receipt, event) = write_coordinator_input(store, agents, pending_inputs, request);
+    let status = match receipt.status {
+        Written => "written",
+        Held => "held",
+        Denied => "denied",
+        Rejected => "rejected",
+        Unconfirmed => return unconfirmed(),
+    };
+    let saved = store.finish_coordinator_input(&request.request_id, status);
+    if let Some(event) = event {
+        emit(event);
+    }
+    if let Err(error) = saved {
+        tracing::warn!(%error, "could not finalize coordinator input receipt");
+        return unconfirmed();
+    }
+    receipt
+}
+
+fn write_coordinator_input(
+    store: &Store,
+    agents: &AgentManager,
+    pending_inputs: &Mutex<HashMap<String, Vec<u8>>>,
+    request: &CoordinatorInputRequest,
+) -> (CoordinatorInputReceipt, Option<ServerMsg>) {
+    use CoordinatorInputStatus::{Denied, Held, Written};
+
+    let rejected = |message| (CoordinatorInputReceipt::rejected(message), None);
+    let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&request.data) else {
+        return rejected("Terminal input was not valid base64.");
+    };
+    if bytes.is_empty() {
+        return rejected("The message is empty.");
+    }
+
+    let agent_id = &request.agent_id;
+    let decision = store.with_agent_on_board(agent_id, &request.board_id, || {
+        let mut pending = pending_inputs.lock().unwrap();
+        if pending.contains_key(agent_id) {
+            return Err("An approval is already pending for this agent.".into());
+        }
+        agents.with_coordinator_input_target(agent_id, |agent| {
+            if let Some((disposition, event)) =
+                approval_gate(agents, agent_id, &agent.permission, &bytes)
+            {
+                if disposition == InputDisposition::Held {
+                    pending.insert(agent_id.clone(), bytes);
+                }
+                return Ok((disposition, Some(event)));
+            }
+            agent.write(&bytes).map_err(|error| error.to_string())?;
+            Ok((InputDisposition::Written, None))
+        })
+    });
+    let (disposition, event) = match decision {
+        Ok(Some(Ok(decision))) => decision,
+        Ok(Some(Err(error))) => return (CoordinatorInputReceipt::rejected(error), None),
+        Ok(None) => return rejected("Agent is no longer on the selected board."),
+        Err(_) => return rejected("Could not verify the agent's board."),
+    };
+    let (status, message) = match disposition {
+        InputDisposition::Written => (Written, None),
+        InputDisposition::Held => (Held, Some("Waiting for operator approval.".into())),
+        InputDisposition::Denied => (
+            Denied,
+            Some("The automation's approval policy denied this input.".into()),
+        ),
+    };
+    (CoordinatorInputReceipt { status, message }, event)
+}
+
+#[cfg(all(test, unix))]
+mod coordinator_input_tests {
+    use super::*;
+    use crate::agent::initialize_default_repo;
+
+    #[tokio::test]
+    async fn coordinator_respects_board_process_pause_and_approval_state() {
+        use CoordinatorInputStatus::{Denied, Held, Rejected, Unconfirmed, Written};
+
+        let directory = tempfile::tempdir().unwrap();
+        initialize_default_repo(directory.path()).unwrap();
+        let store = Arc::new(Store::open(directory.path()).unwrap());
+        let agents = Arc::new(AgentManager::new());
+        let core = Orchestrator::new(
+            store.clone(),
+            agents.clone(),
+            directory.path().to_path_buf(),
+            tokio_task_spawner(),
+        );
+        let mut control = core.subscribe_control();
+        let mut pty = core.subscribe_pty();
+        let agent_id = core
+            .spawn_node(SpawnParams {
+                name: "fixture".into(),
+                command: "cat".into(),
+                cwd: ".".into(),
+                workspace_id: None,
+                permission: Some("supervised".into()),
+                board_id: None,
+                account_id: None,
+                initial_input: None,
+            })
+            .unwrap();
+        let request = |canvas: &str, board: &str, bytes: &[u8]| CoordinatorInputRequest {
+            request_id: uuid::Uuid::new_v4().to_string(),
+            canvas_id: canvas.into(),
+            board_id: board.into(),
+            agent_id: agent_id.clone(),
+            data: base64::engine::general_purpose::STANDARD.encode(bytes),
+        };
+        let current = |bytes| request(store.canvas_id(), "main", bytes);
+
+        assert_eq!(
+            core.coordinator_input(&request("other-canvas", "main", b"check"))
+                .status,
+            Rejected
+        );
+        store.board_created("other-board", "Other").unwrap();
+        store.node_moved_to_board(&agent_id, "other-board").unwrap();
+        assert_eq!(core.coordinator_input(&current(b"check")).status, Rejected);
+        store.node_moved_to_board(&agent_id, "main").unwrap();
+
+        assert_eq!(agents.suspend_many(std::slice::from_ref(&agent_id)), Ok(1));
+        let paused = core.coordinator_input(&current(b"check"));
+        assert_eq!(paused.status, Rejected);
+        assert!(paused.message.unwrap().contains("paused"));
+        assert_eq!(agents.resume_many(std::slice::from_ref(&agent_id)), Ok(1));
+
+        // This phrase trips the existing gate and must never reach the PTY
+        // until explicitly approved. The fixture only ever runs `cat`.
+        let sensitive = b"Check the sudo policy\r";
+        assert_eq!(core.coordinator_input(&current(sensitive)).status, Held);
+        let subsequent = core.coordinator_input(&current(b"follow-up\r"));
+        assert_eq!(subsequent.status, Rejected);
+        assert!(subsequent
+            .message
+            .unwrap()
+            .contains("approval is already pending"));
+        assert_eq!(
+            core.pending_inputs
+                .lock()
+                .unwrap()
+                .remove(&agent_id)
+                .as_deref(),
+            Some(sensitive.as_slice())
+        );
+        assert!(std::iter::from_fn(|| control.try_recv().ok()).any(
+            |msg| matches!(msg, ServerMsg::NeedsApproval { agent_id: id, .. } if id == agent_id)
+        ));
+
+        agents.set_automation(&agent_id, 60, true);
+        assert_eq!(core.coordinator_input(&current(sensitive)).status, Denied);
+        assert!(core.pending_inputs.lock().unwrap().is_empty());
+        assert!(std::iter::from_fn(|| control.try_recv().ok()).any(
+            |msg| matches!(msg, ServerMsg::NeedsAttention { agent_id: id, .. } if id == agent_id)
+        ));
+
+        let mut written = current(b"coordinator fixture\r");
+        assert_eq!(core.coordinator_input(&written).status, Written);
+
+        // Even another Store connection must use the saved outcome instead of
+        // writing a second time, including if the request now carries other bytes.
+        let reopened = Store::open(directory.path()).unwrap();
+        written.data = base64::engine::general_purpose::STANDARD.encode(b"unexpected duplicate\r");
+        assert_eq!(
+            coordinator_input(&reopened, &agents, &core.pending_inputs, &written, |_| {}).status,
+            Written
+        );
+        written.board_id = "other-board".into();
+        assert_eq!(core.coordinator_input(&written).status, Rejected);
+
+        let pending = current(b"unexpected pending input\r");
+        assert!(matches!(
+            store
+                .reserve_coordinator_input(&pending.request_id, &agent_id, "main")
+                .unwrap(),
+            CoordinatorInputReservation::New
+        ));
+        assert_eq!(core.coordinator_input(&pending).status, Unconfirmed);
+
+        assert_eq!(
+            core.coordinator_input(&current(b"read after duplicate checks\r"))
+                .status,
+            Written
+        );
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let (id, _) = pty.recv().await.unwrap();
+                if id == agent_id
+                    && agents
+                        .tail_text(&agent_id)
+                        .is_some_and(|tail| tail.contains("read after duplicate checks"))
+                {
+                    break;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        let tail = agents.tail_text(&agent_id).unwrap();
+        assert!(tail.contains("coordinator fixture"));
+        assert!(!tail.contains("unexpected duplicate"));
+        assert!(!tail.contains("unexpected pending input"));
+
+        agents.kill(&agent_id).unwrap();
+        assert_eq!(
+            core.coordinator_input(&current(b"closed\r")).status,
+            Rejected
+        );
+    }
 }
 
 /// Transport-independent agent orchestration state and operations.
@@ -230,45 +539,37 @@ impl Orchestrator {
         agent_id: &str,
         bytes: &[u8],
     ) -> Result<InputDisposition, String> {
-        let supervised = self
-            .agents
-            .permission(agent_id)
-            .map(|p| p == "supervised")
-            .unwrap_or(false);
-        if supervised {
-            if let Some(line) = sensitive_line(bytes) {
-                // Automation guardrail: a run whose approval policy is "deny"
-                // never waits on a human — the input is dropped and reported.
-                if self
-                    .agents
-                    .automation(agent_id)
-                    .map(|m| m.deny_approvals)
-                    .unwrap_or(false)
-                {
-                    self.emit_control(ServerMsg::NeedsAttention {
-                        agent_id: agent_id.to_string(),
-                        reason: format!("automation policy denied: {line}"),
-                    });
-                    return Ok(InputDisposition::Denied);
+        let permission = self.agents.permission(agent_id).unwrap_or_default();
+        if let Some((disposition, event)) =
+            approval_gate(&self.agents, agent_id, &permission, bytes)
+        {
+            if disposition == InputDisposition::Held {
+                let mut pending = self.pending_inputs.lock().unwrap();
+                if self.agents.exited_without_queued_input(agent_id).is_some() {
+                    return Err("agent terminal has closed".into());
                 }
-                {
-                    let mut pending = self.pending_inputs.lock().unwrap();
-                    if pending.contains_key(agent_id) {
-                        return Err("an approval is already pending for this agent".to_string());
-                    }
-                    pending.insert(agent_id.to_string(), bytes.to_vec());
+                if pending.contains_key(agent_id) {
+                    return Err("an approval is already pending for this agent".to_string());
                 }
-                self.emit_control(ServerMsg::NeedsApproval {
-                    agent_id: agent_id.to_string(),
-                    line,
-                });
-                return Ok(InputDisposition::Held);
+                pending.insert(agent_id.to_string(), bytes.to_vec());
             }
+            self.emit_control(event);
+            return Ok(disposition);
         }
         self.agents
             .write(agent_id, bytes)
             .map_err(|e| e.to_string())?;
         Ok(InputDisposition::Written)
+    }
+
+    pub fn coordinator_input(&self, request: &CoordinatorInputRequest) -> CoordinatorInputReceipt {
+        coordinator_input(
+            &self.store,
+            &self.agents,
+            &self.pending_inputs,
+            request,
+            |message| self.emit_control(message),
+        )
     }
 
     /// Write PTY input honoring the supervised-input gate. Returns true when
@@ -527,7 +828,7 @@ impl Orchestrator {
         &self,
         mut exit_rx: mpsc::UnboundedReceiver<String>,
         ready_rx: tokio::sync::oneshot::Receiver<()>,
-        original_workspace: Option<String>,
+        _original_workspace: Option<String>,
     ) {
         let watcher = self.clone();
         (self.spawner)(Box::pin(async move {
@@ -536,14 +837,14 @@ impl Orchestrator {
             // (spawn error paths) releases the watcher too.
             let _ = ready_rx.await;
             while let Some(id) = exit_rx.recv().await {
-                // Chain fallback: a PTY dying within seconds of launch never
-                // gave the operator a working agent — retry the next CLI with
-                // the same parameters and announce the replacement.
+                // Only retry startup before any input was queued. Once
+                // queued, a worker may have acted even without a result.
                 let fb = watcher.pending_fallbacks.lock().unwrap().remove(&id);
-                let mut fell_back = false;
                 if let Some(fb) = fb {
                     if fb.spawned_at.elapsed() < std::time::Duration::from_secs(5)
                         && !fb.remaining.is_empty()
+                        && watcher.agents.exited_without_queued_input(&id) == Some(true)
+                        && terminal_delegation_result(&watcher.agents, &id).is_none()
                     {
                         let next = fb.remaining[0].clone();
                         let cmd = substitute_cli(&fb.command, &next);
@@ -567,66 +868,59 @@ impl Orchestrator {
                             fb.automation,
                         );
                         if let Ok((new_id, new_board, new_ready)) = respawned {
-                            fell_back = true;
-                            // Re-inject the queued task into the replacement —
-                            // gated, so a supervised automation keeps its
-                            // approval gate on the fallback too.
-                            if let Some(text) = fb.initial_input.clone() {
-                                let delayed = watcher.clone();
-                                let target = new_id.clone();
-                                (watcher.spawner)(Box::pin(async move {
-                                    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-                                    let mut data = text.into_bytes();
-                                    data.push(b'\r');
-                                    delayed.gated_write(&target, &data);
-                                }));
-                            }
-                            // A delegation awaiting this child's result moves to
-                            // the replacement — otherwise the original exit marks
-                            // the ticket failed and the parent's result is lost.
-                            let edge = watcher.pending_results.lock().unwrap().remove(&id);
-                            if let Some(edge) = edge {
-                                // The replacement may have exited in the microseconds
-                                // since spawn — its exit runs on a different watcher,
-                                // so a ticket keyed to it would strand in flight.
-                                // Already dead: fail the ticket now instead.
-                                let replacement_live = watcher
-                                    .agents
-                                    .statuses()
-                                    .iter()
-                                    .any(|(aid, st)| aid == &new_id && *st != "exited");
-                                if replacement_live {
-                                    watcher
-                                        .pending_results
-                                        .lock()
-                                        .unwrap()
-                                        .insert(new_id.clone(), edge);
-                                } else {
-                                    let _ = watcher.store.delegation_failed(&edge, 0);
-                                    watcher.emit_control(ServerMsg::DelegationFailed {
-                                        edge_id: edge,
+                            match reassign_fallback_tickets(
+                                &watcher.store,
+                                &watcher.pending_results,
+                                &id,
+                                &new_id,
+                            ) {
+                                Ok(Some(tickets)) => {
+                                    let wt = watcher
+                                        .agents
+                                        .worktree(&new_id)
+                                        .map(|p| p.to_string_lossy().to_string());
+                                    watcher.emit_control(ServerMsg::Spawned {
+                                        agent_id: new_id.clone(),
+                                        name: fb.name.clone(),
+                                        command: cmd.clone(),
+                                        permission: fb.permission.clone(),
+                                        workspace_id: fb.workspace_id.clone(),
+                                        board_id: new_board.or(fb.board_id.clone()),
+                                        fallback_from: Some(command_cli(&fb.command).to_string()),
+                                        worktree: wt,
+                                        session: None,
+                                        request_id: None,
                                     });
+                                    for edge_id in tickets {
+                                        watcher.emit_control(ServerMsg::DelegationReassigned {
+                                            edge_id,
+                                            previous_to: id.clone(),
+                                            to: new_id.clone(),
+                                        });
+                                    }
+                                    let _ = new_ready.send(());
+                                    if let Some(text) = fb.initial_input {
+                                        let delayed = watcher.clone();
+                                        (watcher.spawner)(Box::pin(async move {
+                                            tokio::time::sleep(std::time::Duration::from_secs(3))
+                                                .await;
+                                            let mut data = text.into_bytes();
+                                            data.push(b'\r');
+                                            delayed.gated_write(&new_id, &data);
+                                        }));
+                                    }
+                                }
+                                Ok(None) => watcher.cleanup_unregistered_agent(&new_id),
+                                Err(error) => {
+                                    watcher.cleanup_unregistered_agent(&new_id);
+                                    watcher.emit_error(
+                                        Some(id.clone()),
+                                        format!(
+                                            "could not transfer delegation to fallback: {error:#}"
+                                        ),
+                                    );
                                 }
                             }
-                            // Registration for the replacement is complete
-                            // (fallback state inside spawn, ticket transfer
-                            // above) — release its exit watcher.
-                            let _ = new_ready.send(());
-                            let wt = watcher
-                                .agents
-                                .worktree(&new_id)
-                                .map(|p| p.to_string_lossy().to_string());
-                            watcher.emit_control(ServerMsg::Spawned {
-                                agent_id: new_id,
-                                name: fb.name.clone(),
-                                command: cmd.clone(),
-                                permission: fb.permission.clone(),
-                                workspace_id: fb.workspace_id.clone(),
-                                board_id: new_board.or(fb.board_id.clone()),
-                                fallback_from: Some(command_cli(&fb.command).to_string()),
-                                worktree: wt,
-                                session: None,
-                            });
                         }
                     }
                 }
@@ -641,68 +935,14 @@ impl Orchestrator {
                         message: "agent exited before approval; pending input was discarded".into(),
                     });
                 }
-                // Close delegation tickets waiting on this agent: last-chance
-                // CANVAS_RESULT scan, else fail so the board isn't stuck in
-                // flight. Skipped when the agent fell back — its ticket moved
-                // to the replacement and belongs to the replacement's exit.
-                if !fell_back {
-                    // The in-memory ticket map is the primary key (a fallback
-                    // replacement inherits the ticket under its own id, while
-                    // the store row keeps the original's); the store scan
-                    // sweeps tickets the map no longer holds — e.g. one
-                    // removed by a kill confirmation before the PTY died.
-                    let mut edges: Vec<String> = watcher
-                        .pending_results
-                        .lock()
-                        .unwrap()
-                        .remove(&id)
-                        .into_iter()
-                        .collect();
-                    for (edge_id, _) in watcher
-                        .store
-                        .unresolved_delegations()
-                        .unwrap_or_default()
-                        .into_iter()
-                        .filter(|(_, to)| to == &id)
-                    {
-                        if !edges.contains(&edge_id) {
-                            edges.push(edge_id);
-                        }
-                    }
-                    if !edges.is_empty() {
-                        let summary = watcher
-                            .agents
-                            .scrollback(&id)
-                            .map(|b| String::from_utf8_lossy(&b).to_string())
-                            .and_then(|t| canvas_result_line_for(watcher.agents.cli_kind(&id), &t))
-                            .map(|s| s.trim().to_string());
-                        let repo = original_workspace
-                            .as_deref()
-                            .and_then(|w| watcher.store.workspace_repo(w).ok().flatten())
-                            .map(PathBuf::from)
-                            .unwrap_or_else(|| watcher.repo_root.clone());
-                        let files = watcher
-                            .store
-                            .agent_worktree_abs(&id, &repo)
-                            .ok()
-                            .flatten()
-                            .map(|w| dirty_file_count(&w))
-                            .unwrap_or(0);
-                        for edge_id in edges {
-                            if let Some(summary) = summary.clone() {
-                                let _ =
-                                    watcher.store.delegation_resolved(&edge_id, &summary, files);
-                                watcher.emit_control(ServerMsg::Result {
-                                    edge_id,
-                                    summary,
-                                    files,
-                                });
-                            } else {
-                                let _ = watcher.store.delegation_failed(&edge_id, files);
-                                watcher.emit_control(ServerMsg::DelegationFailed { edge_id });
-                            }
-                        }
-                    }
+                for event in finish_worker_tickets(
+                    &watcher.store,
+                    &watcher.agents,
+                    &watcher.pending_results,
+                    &watcher.repo_root,
+                    &id,
+                ) {
+                    watcher.emit_control(event);
                 }
                 watcher.emit_control(ServerMsg::Status {
                     agent_id: id,
@@ -761,6 +1001,7 @@ impl Orchestrator {
         let _ = ready.send(());
         let session = self.store.agent_session(&id).ok().flatten();
         self.emit_control(ServerMsg::Spawned {
+            request_id: None,
             agent_id: id.clone(),
             name,
             command,
@@ -834,6 +1075,7 @@ impl Orchestrator {
             .worktree(&id)
             .map(|p| p.to_string_lossy().to_string());
         self.emit_control(ServerMsg::Spawned {
+            request_id: None,
             agent_id: id.clone(),
             name: row.1,
             command: row.2,
@@ -901,6 +1143,7 @@ impl Orchestrator {
             .worktree(&id)
             .map(|p| p.to_string_lossy().to_string());
         self.emit_control(ServerMsg::Spawned {
+            request_id: None,
             agent_id: id.clone(),
             name: row.1,
             command: row.2,
@@ -931,11 +1174,8 @@ impl Orchestrator {
             None,
         )?;
         if let Some(text) = params.initial_input.clone() {
-            // Quick request: type the task once the CLI has booted. The copy
-            // in the fallback state is NOT cleared on write — fallback only
-            // fires when the original died within seconds of launch, so its
-            // copy of the task never completed and re-running it on the
-            // replacement is the correct retry semantics.
+            // Quick request: type the task once the CLI has booted. If the
+            // terminal closes first, only the fallback may pass on the brief.
             let delayed = self.clone();
             let target = id.clone();
             (self.spawner)(Box::pin(async move {
@@ -956,6 +1196,7 @@ impl Orchestrator {
             .worktree(&id)
             .map(|p| p.to_string_lossy().to_string());
         self.emit_control(ServerMsg::Spawned {
+            request_id: None,
             agent_id: id.clone(),
             name: params.name,
             command: params.command,
@@ -971,11 +1212,40 @@ impl Orchestrator {
 
     /// Delegation: spawn a child and persist its result edge. The child must
     /// never climb above its parent's permission level.
-    pub fn delegate(&self, params: DelegateParams) -> Result<String, String> {
+    pub fn delegate(&self, params: DelegateParams) -> Result<Option<String>, String> {
         let parent_level = self.store.agent_permission(&params.from).ok().flatten();
         if parent_level.is_none() && !params.allow_unpersisted_parent {
             return Err(format!("unknown delegation parent: {}", params.from));
         }
+        match self
+            .store
+            .prepare_delegation_dispatch(&params.from, params.request_id.as_deref())
+            .map_err(|error| format!("could not check delegation dispatch: {error:#}"))?
+        {
+            crate::store::DelegationDispatch::New => {}
+            crate::store::DelegationDispatch::Uncertain { request_id } => {
+                self.emit_control(ServerMsg::DelegationDispatchUncertain {
+                    request_id,
+                    from: params.from,
+                    name: params.name,
+                    message: "The previous attempt has no confirmed ticket.".into(),
+                });
+                return Ok(None);
+            }
+            crate::store::DelegationDispatch::Accepted {
+                request_id,
+                edge_id,
+                child_id,
+            } => {
+                self.emit_control(ServerMsg::DelegationAlreadyAccepted {
+                    request_id,
+                    edge_id,
+                    from: params.from,
+                    to: child_id.clone(),
+                });
+                return Ok(Some(child_id));
+            }
+        };
         let requested = protocol::normalize_permission(params.permission.as_deref());
         // A missing row is only reachable for a trusted operator surface such
         // as an orchestrator card; then there is no agent ceiling to inherit.
@@ -1005,17 +1275,31 @@ impl Orchestrator {
             None,
             None,
         )?;
-        let edge_id = format!("edge-{}", &id[..8.min(id.len())]);
-        let _ = self
-            .store
-            .delegation_created(&edge_id, &params.from, &id, &params.task);
+        let edge_id = format!("edge-{id}");
+        if let Err(error) = self.store.delegation_created(
+            &edge_id,
+            &params.from,
+            &id,
+            &params.task,
+            params.request_id.as_deref(),
+        ) {
+            self.cleanup_unregistered_agent(&id);
+            let message = format!("failed to persist delegation before announcing spawn: {error}");
+            if let Some(request_id) = params.request_id {
+                self.emit_control(ServerMsg::DelegationDispatchUncertain {
+                    request_id,
+                    from: params.from,
+                    name: params.name,
+                    message,
+                });
+                return Ok(None);
+            }
+            return Err(message);
+        }
         self.pending_results
             .lock()
             .unwrap()
             .insert(id.clone(), edge_id.clone());
-        // The delegation ticket is the registration the exit watcher needs —
-        // release it only now that the ticket is in place.
-        let _ = ready.send(());
         if let Some(text) = initial_input {
             // Type the brief once the CLI has booted (same delay as spawn).
             let delayed = self.clone();
@@ -1035,6 +1319,7 @@ impl Orchestrator {
             .worktree(&id)
             .map(|p| p.to_string_lossy().to_string());
         self.emit_control(ServerMsg::Spawned {
+            request_id: None,
             agent_id: id.clone(),
             name: params.name,
             command: params.command,
@@ -1052,7 +1337,10 @@ impl Orchestrator {
             to: id.clone(),
             task: params.task,
         });
-        Ok(id)
+        // Publish the original edge before its exit watcher can reassign it
+        // or return a result, even when the process exits immediately.
+        let _ = ready.send(());
+        Ok(Some(id))
     }
 
     /// Register an artifact and emit the protocol event. Returns the wire
@@ -1152,6 +1440,159 @@ impl Orchestrator {
         match bytes {
             Some(b) => self.agents.write(agent_id, &b).map_err(|e| e.to_string()),
             None => Err("no pending input to approve".to_string()),
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod fallback_tests {
+    use super::*;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn fallback_retries_only_before_any_input_was_queued() {
+        #[derive(Clone, Copy)]
+        enum OriginalExit {
+            Returned,
+            BeforeInput,
+            AfterInput,
+        }
+        use OriginalExit::*;
+
+        for original_exit in [Returned, BeforeInput, AfterInput] {
+            let directory = tempfile::tempdir().unwrap();
+            let workspace = directory.path().join("repo");
+            let bin = directory.path().join("bin");
+            fs::create_dir(&workspace).unwrap();
+            fs::create_dir(&bin).unwrap();
+            crate::agent::initialize_default_repo(&workspace).unwrap();
+
+            let first_output = match original_exit {
+                Returned => "#!/bin/sh\nprintf 'CANVAS_RESULT: completed by original\\n'\n",
+                BeforeInput => "#!/bin/sh\nexit 1\n",
+                AfterInput => {
+                    "#!/bin/sh\nIFS= read -r brief\nprintf 'Read: %s\\n' \"$brief\"\nexit 1\n"
+                }
+            };
+            for (name, body) in [
+                ("claude", first_output),
+                (
+                    "codex",
+                    "#!/bin/sh\nprintf 'CANVAS_RESULT: completed by fallback\\n'\n",
+                ),
+            ] {
+                let path = bin.join(name);
+                fs::write(&path, body).unwrap();
+                fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+            }
+
+            let store = Arc::new(Store::open(&workspace).unwrap());
+            store
+                .workspace_created("test", "Test", workspace.to_str().unwrap(), None)
+                .unwrap();
+            store
+                .set_workspace_chain("test", &["claude".into(), "codex".into()])
+                .unwrap();
+            let agents = Arc::new(AgentManager::new());
+            agents.set_transcript_dir(workspace.join(".canvas/transcripts"));
+            agents.prepend_path_entry(&bin);
+            let core = Orchestrator::new(store.clone(), agents, workspace, tokio_task_spawner());
+            let mut events = core.subscribe_control();
+            let request = DelegateParams {
+                from: "parent".into(),
+                name: "Worker".into(),
+                command: "claude".into(),
+                task: "Review the fixture".into(),
+                cwd: ".".into(),
+                workspace_id: Some("test".into()),
+                permission: Some("supervised".into()),
+                account_id: None,
+                board_id: None,
+                initial_input: None,
+                request_id: Some("dispatch".into()),
+                allow_unpersisted_parent: true,
+            };
+            let first = core.delegate(request.clone()).unwrap().unwrap();
+            if matches!(original_exit, AfterInput) {
+                assert_eq!(
+                    core.gated_write_disposition(&first, b"Review the fixture\n")
+                        .unwrap(),
+                    InputDisposition::Written
+                );
+            }
+            let mut saw_initial_ticket = false;
+            let mut replacement = None;
+            let summary = tokio::time::timeout(Duration::from_secs(4), async {
+                loop {
+                    match events.recv().await.unwrap() {
+                        ServerMsg::Delegation { to, .. } => {
+                            assert_eq!(to, first);
+                            saw_initial_ticket = true;
+                        }
+                        ServerMsg::DelegationReassigned {
+                            previous_to, to, ..
+                        } => {
+                            assert!(saw_initial_ticket);
+                            assert_eq!(previous_to, first);
+                            replacement = Some(to);
+                        }
+                        ServerMsg::Result {
+                            edge_id, summary, ..
+                        } => {
+                            assert!(saw_initial_ticket);
+                            assert_eq!(edge_id, format!("edge-{first}"));
+                            break Some(summary);
+                        }
+                        ServerMsg::DelegationFailed {
+                            edge_id,
+                            failure_reason,
+                        } => {
+                            assert!(saw_initial_ticket);
+                            assert!(matches!(original_exit, AfterInput));
+                            assert_eq!(edge_id, format!("edge-{first}"));
+                            assert_eq!(
+                                failure_reason,
+                                Some(protocol::DelegationFailureReason::InputDeliveryUnconfirmed)
+                            );
+                            break None;
+                        }
+                        _ => (),
+                    }
+                }
+            })
+            .await
+            .expect("worker should settle its ticket");
+            let (owner, state) = match original_exit {
+                Returned => {
+                    assert!(replacement.is_none());
+                    assert_eq!(summary.as_deref(), Some("completed by original"));
+                    assert_eq!(store.agents_snapshot().unwrap().len(), 1);
+                    (first.clone(), "returned")
+                }
+                BeforeInput => {
+                    assert_eq!(summary.as_deref(), Some("completed by fallback"));
+                    (
+                        replacement.expect("received the fallback ticket"),
+                        "returned",
+                    )
+                }
+                AfterInput => {
+                    assert!(replacement.is_none());
+                    assert_eq!(store.agents_snapshot().unwrap().len(), 1);
+                    let transcript = core.agents.scrollback(&first).unwrap();
+                    assert!(
+                        String::from_utf8_lossy(&transcript).contains("Read: Review the fixture")
+                    );
+                    (first.clone(), "failed")
+                }
+            };
+            assert_eq!(core.delegate(request).unwrap(), Some(owner.clone()));
+            let tickets = store.delegations_snapshot().unwrap();
+            assert_eq!(tickets.len(), 1);
+            assert_eq!(tickets[0].2, owner);
+            assert_eq!(tickets[0].5, state);
         }
     }
 }
@@ -1262,8 +1703,16 @@ mod resume_tests {
                 .contains("previous conversation tail")
         );
 
+        let expected_cwd = std::fs::canonicalize(worktree.join("docs/guide"))
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
         for _ in 0..100 {
-            if args_path.exists() {
+            let args_ready = std::fs::read_to_string(&args_path)
+                .is_ok_and(|args| args.trim() == "--mini --continue");
+            let cwd_ready = std::fs::read_to_string(&cwd_path)
+                .is_ok_and(|cwd| cwd.trim() == expected_cwd);
+            if args_ready && cwd_ready {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -1274,9 +1723,7 @@ mod resume_tests {
         );
         assert_eq!(
             std::fs::read_to_string(&cwd_path).unwrap().trim(),
-            std::fs::canonicalize(worktree.join("docs/guide"))
-                .unwrap()
-                .to_string_lossy()
+            expected_cwd
         );
         assert_eq!(store.agents_snapshot().unwrap()[0].0, resumed_id);
         assert_eq!(store.agents_snapshot().unwrap()[0].4, "idle");
@@ -1311,6 +1758,92 @@ mod resume_tests {
 
         assert!(!error.is_empty());
         assert_eq!(store.agents_snapshot().unwrap()[0].4, "exited");
+    }
+
+    #[tokio::test]
+    async fn failed_delegation_persistence_cleans_up_child_without_success_events() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        for args in [
+            vec!["init"],
+            vec!["config", "user.email", "canvas@test"],
+            vec!["config", "user.name", "Canvas Test"],
+        ] {
+            assert!(Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(args)
+                .status()
+                .unwrap()
+                .success());
+        }
+        std::fs::write(root.join("README.md"), "fixture\n").unwrap();
+        assert!(Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(["add", "README.md"])
+            .status()
+            .unwrap()
+            .success());
+        assert!(Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(["commit", "-m", "fixture"])
+            .status()
+            .unwrap()
+            .success());
+
+        let store = Arc::new(Store::open(&root).unwrap());
+        let db = rusqlite::Connection::open(root.join(".canvas").join("board.db")).unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER reject_delegation_insert
+             BEFORE INSERT ON delegations
+             BEGIN SELECT RAISE(ABORT, 'forced delegation insert failure'); END;",
+        )
+        .unwrap();
+        drop(db);
+
+        let agents = Arc::new(AgentManager::new());
+        let orchestrator =
+            Orchestrator::new(store.clone(), agents.clone(), root, tokio_task_spawner());
+        let mut control = orchestrator.subscribe_control();
+        let outcome = orchestrator
+            .delegate(DelegateParams {
+                from: "operator".into(),
+                name: "delegation-child".into(),
+                command: "sleep 120".into(),
+                task: "complete the task".into(),
+                cwd: ".".into(),
+                workspace_id: None,
+                permission: None,
+                account_id: None,
+                board_id: None,
+                initial_input: None,
+                request_id: Some("forced-db-error".into()),
+                allow_unpersisted_parent: true,
+            })
+            .unwrap();
+
+        assert!(outcome.is_none());
+        assert!(
+            matches!(control.try_recv().unwrap(), ServerMsg::DelegationDispatchUncertain { request_id, message, .. }
+            if request_id == "forced-db-error" && message.contains("forced delegation insert failure"))
+        );
+        assert!(
+            agents.list().is_empty(),
+            "the spawned PTY was not cleaned up"
+        );
+        assert!(orchestrator.pending_results.lock().unwrap().is_empty());
+        assert!(store.delegations_snapshot().unwrap().is_empty());
+        let child = store
+            .agents_snapshot()
+            .unwrap()
+            .into_iter()
+            .find(|row| row.1 == "delegation-child")
+            .expect("spawned child row should remain for audit");
+        assert_eq!(child.4, "exited");
+        assert!(control.try_recv().is_err(), "success event was emitted");
     }
 
     #[tokio::test]

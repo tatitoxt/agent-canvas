@@ -77,6 +77,7 @@ export const Topbar = memo(function Topbar({
   countRender("Topbar");
   const lastGather = useBoard((s) => s.lastGather);
   const connected = useBoard((s) => s.connected);
+  const desktop = isTauri();
   const workspaces = useBoard((s) => s.workspaces);
   const agents = useBoard((s) => s.agents);
   const edges = useBoard((s) => s.edges);
@@ -116,6 +117,10 @@ export const Topbar = memo(function Topbar({
   const [menu, setMenu] = useState<"machine" | "ws" | "wt" | "tasks" | "panels" | null>(null);
   const [wsName, setWsName] = useState("");
   const [wsRepo, setWsRepo] = useState("");
+  const [wsSubmitting, setWsSubmitting] = useState(false);
+  const wsSubmitRef = useRef(false);
+  const [openingGitProject, setOpeningGitProject] = useState(false);
+  const openGitProjectPending = useRef(false);
 
   // ── Deska "Panels" switcher: every open window on the board, grouped by
   // the region rect its center sits in. Click focuses the card.
@@ -265,6 +270,56 @@ export const Topbar = memo(function Topbar({
   const openSearch = () =>
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "f", metaKey: true, bubbles: true }));
 
+  const openGitProject = async () => {
+    if (openGitProjectPending.current) return;
+    openGitProjectPending.current = true;
+    setOpeningGitProject(true);
+    try {
+      const { open } = await import("@tauri-apps/plugin-dialog");
+      const workspace = await open({ directory: true, multiple: false, title: "Choose the root of a Git checkout" });
+      if (typeof workspace !== "string") return;
+      const { invoke } = await import("@tauri-apps/api/core");
+      const outcome = await invoke<"ready" | "starting">("open_project_workspace", { workspace });
+      useBoard.getState().notify(outcome === "ready"
+        ? "Git project opened in a new Canvas window."
+        : "The Git project is still opening. Check for the new Canvas window.");
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      useBoard.getState().notify(`Could not open the Git project: ${detail}`);
+    } finally {
+      openGitProjectPending.current = false;
+      setOpeningGitProject(false);
+    }
+  };
+
+  const chooseWorkspaceRepo = async () => {
+    try {
+      const { open } = await import("@tauri-apps/plugin-dialog");
+      const selected = await open({ directory: true, multiple: false, title: "Repo for the workspace" });
+      if (typeof selected === "string" && selected) setWsRepo(selected);
+    } catch (error) {
+      useBoard.getState().notify(`Could not choose the repo folder: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  };
+
+  const submitWorkspace = async () => {
+    const name = wsName.trim();
+    const repo = wsRepo.trim();
+    if (!name || !repo || wsSubmitRef.current) return;
+    wsSubmitRef.current = true;
+    setWsSubmitting(true);
+    try {
+      if (await useBoard.getState().createWorkspace(name, repo)) {
+        setWsName("");
+        setWsRepo("");
+        setMenu(null);
+      }
+    } finally {
+      wsSubmitRef.current = false;
+      setWsSubmitting(false);
+    }
+  };
+
   return (
     <div
       ref={wrap}
@@ -346,34 +401,48 @@ export const Topbar = memo(function Topbar({
           {drop("ws", (
             <>
               <div className="cv-section-label" style={sectionLabel}>Workspaces</div>
+              {desktop && (
+                <button
+                  type="button"
+                  style={{ ...menuRow, opacity: openingGitProject ? 0.55 : 1, cursor: openingGitProject ? "wait" : "pointer" }}
+                  title="Open a Git checkout in its own Canvas window"
+                  disabled={openingGitProject}
+                  onClick={() => { void openGitProject(); }}
+                >
+                  <Icon name="worktree" size={14} color="var(--cv-ink-dim)" />
+                  {openingGitProject ? "Opening Git project…" : "Open Git project…"}
+                </button>
+              )}
               {wsList.length === 0 &&
                 row("ws", "no workspaces", "add one below")}
               {wsList.map((w) =>
                 row("ws", w.name, w.repo ?? "", () => useBoard.getState().requestFocus(w.id)),
               )}
-              <div style={{ display: "flex", flexDirection: "column", gap: 4, padding: "6px 4px 2px", borderTop: "1px solid var(--cv-glass-edge)" }}>
-                <input style={miniInput} placeholder="+ workspace name" value={wsName} onChange={(e) => setWsName(e.target.value)} />
+              <form
+                onSubmit={(event) => { event.preventDefault(); void submitWorkspace(); }}
+                style={{ display: "flex", flexDirection: "column", gap: 4, padding: "6px 4px 2px", borderTop: "1px solid var(--cv-glass-edge)" }}
+              >
+                <input style={miniInput} placeholder="Workspace name" aria-label="Workspace name" value={wsName} onChange={(e) => setWsName(e.target.value)} />
                 {isTauri() && (
                   <button
                     style={{ ...miniInput, width: "auto", cursor: "pointer", flexShrink: 0 } as React.CSSProperties}
                     title="pick the repo folder with the native dialog"
-                    onClick={async () => {
-                      const { open } = await import("@tauri-apps/plugin-dialog");
-                      const dir = await open({ directory: true, title: "Repo for the workspace" });
-                      if (typeof dir === "string") setWsRepo(dir);
-                    }}
+                    onClick={() => { void chooseWorkspaceRepo(); }}
+                    disabled={wsSubmitting}
+                    type="button"
                   >
                     📁 pick folder…
                   </button>
                 )}
-                <input style={miniInput} placeholder="repo path (~/repos/my-app)" value={wsRepo} onChange={(e) => setWsRepo(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && wsName.trim() && wsRepo.trim()) {
-                      useBoard.getState().createWorkspace(wsName.trim(), wsRepo.trim());
-                      setWsName(""); setWsRepo(""); setMenu(null);
-                    }
-                  }} />
-              </div>
+                <input style={miniInput} placeholder="Repository path" aria-label="Repository path" value={wsRepo} onChange={(e) => setWsRepo(e.target.value)} />
+                <button
+                  type="submit"
+                  disabled={!wsName.trim() || !wsRepo.trim() || wsSubmitting}
+                  style={{ ...miniInput, height: 28, cursor: wsSubmitting ? "wait" : "pointer", opacity: !wsName.trim() || !wsRepo.trim() ? 0.55 : 1, fontWeight: 600 }}
+                >
+                  {wsSubmitting ? "Adding workspace…" : "Add workspace"}
+                </button>
+              </form>
             </>
           ))}
         </div>
@@ -438,8 +507,20 @@ export const Topbar = memo(function Topbar({
         <span
           data-testid="daemon-status"
           role="status"
-          aria-label={connected ? "Canvas daemon connected" : "Canvas demo mode; daemon offline"}
-          title={connected ? "canvasd connected" : "demo mode · start canvasd to connect"}
+          aria-label={
+            connected
+              ? "Canvas daemon connected"
+              : desktop
+                ? "Local Canvas daemon offline"
+                : "Canvas demo preview; daemon offline"
+          }
+          title={
+            connected
+              ? "canvasd connected"
+              : desktop
+                ? "waiting for local canvasd"
+                : "browser demo preview · start canvasd to connect"
+          }
           style={{
             width: 7,
             height: 7,

@@ -4,146 +4,133 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Installer version (vMAJOR.MINOR.PATCH)"
+        required: true
+        type: string
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   release-macos:
     runs-on: macos-latest
-    env:
-      SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
     steps:
       - uses: actions/checkout@v4
-
       - uses: actions/setup-node@v4
         with:
           node-version: 20
-
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
       - uses: dtolnay/rust-toolchain@stable
-
-      - name: install frontend deps + build
-        run: |
-          cd web
-          npm ci
-          npm run build
-
-      - name: install tauri cli
-        run: npm install -g @tauri-apps/cli@^2
-
-      - name: sync version with tag
-        run: |
-          sed -i '' 's/"version": "[^"]*"/"version": "${GITHUB_REF_NAME#v}"/' src-tauri/tauri.conf.json && grep '"version"' src-tauri/tauri.conf.json | head -1
-
-      - name: unsigned build fallback (no signing keys configured)
-        if: ${{ env.SIGNING_PRIVATE_KEY == '' }}
-        run: |
-          sed -i '' 's/"createUpdaterArtifacts": true/"createUpdaterArtifacts": false/' src-tauri/tauri.conf.json
-
-      - name: build the app
+      - name: validate installer version
+        env:
+          TAG: ${{ inputs.version || github.ref_name }}
+        run: python3 scripts/set-installer-version.py "$TAG"
+      - name: install locked frontend and Tauri dependencies
+        working-directory: web
+        run: npm ci
+      - name: build desktop bundles
+        env:
+          APPLE_SIGNING_IDENTITY: "-"
         working-directory: src-tauri
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: tauri build
-
-      - name: upload release artifacts
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node ../web/node_modules/@tauri-apps/cli/tauri.js build --ci --bundles dmg -- --locked
+      - name: verify macOS pilot installer
         run: |
-          TAG="${GITHUB_REF_NAME}"
-          gh release create "$TAG" --title "$TAG" --generate-notes || true
-          BUNDLE="src-tauri/target/release/bundle"
-          for f in "$BUNDLE"/macos/*.app.tar.gz "$BUNDLE"/macos/*.app.tar.gz.sig "$BUNDLE"/dmg/*.dmg; do
-            [ -f "$f" ] && gh release upload "$TAG" "$f" --clobber
-          done
-          # updater manifest: signed app tarball + signature, consumed by tauri-plugin-updater
-          python3 - <<'PY'
-          import glob, json, os, subprocess
-          tars = glob.glob("src-tauri/target/release/bundle/macos/*.app.tar.gz")
-          if not tars:
-              print("no updater tarball; skipping latest.json")
-              raise SystemExit(0)
-          tar = tars[0]
-          sig_path = tar + ".sig"
-          sig = open(sig_path).read().strip() if os.path.exists(sig_path) else ""
-          tag = os.environ["GITHUB_REF_NAME"]
-          repo = os.environ["GITHUB_REPOSITORY"]
-          ver = tag.lstrip("v")
-          name = os.path.basename(tar)
-          url = f"https://github.com/{repo}/releases/download/{tag}/{name}"
-          manifest = {
-              "version": ver,
-              "notes": f"Canvas {ver}",
-              "pub_date": subprocess.check_output(["date", "-u", "+%Y-%m-%dT%H:%M:%SZ"]).decode().strip(),
-              "platforms": {
-                  "darwin-aarch64": {"signature": sig, "url": url},
-                  "darwin-x86_64": {"signature": sig, "url": url},
-              },
-          }
-          with open("latest.json", "w") as fh:
-              json.dump(manifest, fh, indent=2)
-          print("latest.json written")
-          PY
-          if [ -f latest.json ]; then gh release upload "$TAG" latest.json --clobber; else echo "no updater manifest (unsigned build) — skipping"; fi
-
+          shopt -s nullglob
+          bundles=(src-tauri/target/release/bundle/dmg/*.dmg)
+          if [[ ${#bundles[@]} -ne 1 ]]; then
+            echo "Expected exactly one macOS DMG" >&2
+            exit 1
+          fi
+          identifier=$(python3 -c 'import json; print(json.load(open("src-tauri/tauri.conf.json"))["identifier"])')
+          version=$(python3 -c 'import json; print(json.load(open("src-tauri/tauri.conf.json"))["version"])')
+          bash scripts/verify-macos-pilot.sh --check-backup "${bundles[0]}" "$identifier" "$version" "$(uname -m)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: src-tauri/target/release/bundle/dmg/*.dmg
+          if-no-files-found: error
+          retention-days: 7
 
   release-windows:
     runs-on: windows-latest
-    env:
-      SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
     defaults:
       run:
-        # The version-sed and artifact-upload steps are POSIX shell (for/do,
-        # [ -f ]); windows-latest defaults `run` to pwsh, where they are
-        # syntax errors. Git Bash is present on the runner as `bash`.
         shell: bash
     steps:
       - uses: actions/checkout@v4
-
       - uses: actions/setup-node@v4
         with:
           node-version: 20
-
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
       - uses: dtolnay/rust-toolchain@stable
-
-      - name: install frontend deps + build
-        run: |
-          cd web
-          npm ci
-          npm run build
-
-      - name: install tauri cli
-        run: npm install -g @tauri-apps/cli@^2
-
-      - name: sync version with tag
-        # GNU sed on Git Bash — no backup-suffix argument needed
-        run: |
-          sed -i 's/"version": "[^"]*"/"version": "${GITHUB_REF_NAME#v}"/' src-tauri/tauri.conf.json && grep '"version"' src-tauri/tauri.conf.json | head -1
-
-      # Same fallback as the macOS job: without signing keys the updater
-      # artifacts cannot be signed and `tauri build` exits non-zero at the
-      # very end — after the installers are already written — failing the
-      # whole job for a cosmetic reason.
-      - name: unsigned build fallback (no signing keys configured)
-        if: ${{ env.SIGNING_PRIVATE_KEY == '' }}
-        run: |
-          sed -i 's/"createUpdaterArtifacts": true/"createUpdaterArtifacts": false/' src-tauri/tauri.conf.json
-
-      - name: build the app
+        with:
+          targets: x86_64-pc-windows-msvc
+      - name: validate installer version
+        env:
+          TAG: ${{ inputs.version || github.ref_name }}
+        run: python scripts/set-installer-version.py "$TAG"
+      - name: install locked frontend and Tauri dependencies
+        working-directory: web
+        run: npm ci
+      - name: build Windows x64 bundles
         working-directory: src-tauri
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: tauri build
-
-      - name: upload release artifacts
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node ../web/node_modules/@tauri-apps/cli/tauri.js build --target x86_64-pc-windows-msvc --bundles msi,nsis -- --locked
+      - name: require Windows installers
         run: |
-          TAG="${GITHUB_REF_NAME}"
-          gh release create "$TAG" --title "$TAG" --generate-notes || true
-          BUNDLE="src-tauri/target/release/bundle"
-          for f in "$BUNDLE"/msi/*.msi "$BUNDLE"/nsis/*.exe "$BUNDLE"/nsis/*.exe.sig; do
-            [ -f "$f" ] && gh release upload "$TAG" "$f" --clobber
-          done
+          bundle="src-tauri/target/x86_64-pc-windows-msvc/release/bundle"
+          test -n "$(find "$bundle/msi" -maxdepth 1 -name '*.msi' -print -quit)"
+          test -n "$(find "$bundle/nsis" -maxdepth 1 -name '*.exe' -print -quit)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows-x64
+          path: |
+            src-tauri/target/x86_64-pc-windows-msvc/release/bundle/msi/*.msi
+            src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
+          if-no-files-found: error
+          retention-days: 7
+
+  installer-checksums:
+    needs: [release-macos, release-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-macos
+          path: dist/macos
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-windows-x64
+          path: dist/windows-x64
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+      - name: create checksums for the pilot installers
+        run: |
+          python3 - <<'PY'
+          import glob, hashlib, os
+          paths = sorted(p for p in glob.glob("dist/**/*", recursive=True) if os.path.isfile(p))
+          if not any(p.endswith(".dmg") for p in paths):
+              raise SystemExit("missing macOS DMG")
+          if not any(p.endswith(".msi") for p in paths) or not any(p.endswith(".exe") for p in paths):
+              raise SystemExit("missing Windows MSI or NSIS installer")
+          with open("SHA256SUMS.txt", "w", encoding="utf-8") as out:
+              for path in paths:
+                  digest = hashlib.sha256()
+                  with open(path, "rb") as artifact:
+                      for chunk in iter(lambda: artifact.read(1024 * 1024), b""):
+                          digest.update(chunk)
+                  out.write(f"{digest.hexdigest()}  {os.path.basename(path)}\n")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer-checksums
+          path: SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 7

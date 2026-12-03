@@ -112,8 +112,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: npm ci
         working-directory: web
-      - run: npm run build
-        working-directory: web
+      - name: build frontend and desktop supervisor
+        run: node scripts/build-desktop.cjs
       - run: cargo check
         working-directory: src-tauri
 

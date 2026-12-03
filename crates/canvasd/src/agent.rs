@@ -3,7 +3,9 @@
 //! git worktree, so two agents never share a working directory.
 
 use anyhow::{Context, Result};
+use fs2::FileExt;
 use portable_pty::{native_pty_system, Child, CommandBuilder, PtySize};
+use std::fs::{File, OpenOptions};
 use std::{
     collections::HashMap,
     io::{Read, Write},
@@ -17,6 +19,46 @@ use tokio::sync::mpsc;
 use tracing::info;
 
 pub type AgentId = String;
+
+/// Advisory cross-process ownership of a persisted agent id. The lock file is
+/// intentionally stable and never removed; the OS releases its lock on exit.
+pub struct AgentLease {
+    file: File,
+}
+
+impl Drop for AgentLease {
+    fn drop(&mut self) {
+        // A concurrent fork may still hold a copy of the descriptor until exec.
+        // Release ownership at the end of this lease, even in that window.
+        let _ = FileExt::unlock(&self.file);
+    }
+}
+
+impl AgentLease {
+    pub fn try_acquire(lease_dir: &Path, agent_id: &str) -> Result<Option<Self>> {
+        anyhow::ensure!(
+            !agent_id.is_empty()
+                && agent_id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'),
+            "invalid agent id for runtime lease"
+        );
+        std::fs::create_dir_all(lease_dir)?;
+        let path = lease_dir.join(format!("{agent_id}.lock"));
+        let file = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .open(&path)?;
+        match file.try_lock_exclusive() {
+            Ok(()) => Ok(Some(Self { file })),
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => Ok(None),
+            Err(error) => {
+                Err(error).with_context(|| format!("locking agent lease {}", path.display()))
+            }
+        }
+    }
+}
 
 /// Whether terminal output after an injected prompt contains anything beyond
 /// the terminal's possible local echo of that prompt. Used to re-arm idle
@@ -109,6 +151,12 @@ fn reserve_writer_bytes(pending: &AtomicUsize, len: usize) -> Result<()> {
 struct PendingPtyWrite {
     data: Vec<u8>,
     pending_bytes: Arc<AtomicUsize>,
+}
+
+impl AsRef<[u8]> for PendingPtyWrite {
+    fn as_ref(&self) -> &[u8] {
+        &self.data
+    }
 }
 
 impl Drop for PendingPtyWrite {
@@ -225,6 +273,32 @@ fn binary_basename(token: &str) -> String {
     base
 }
 
+#[derive(Default)]
+struct PtyInputState {
+    queued_input: bool,
+    reader_closed: bool,
+}
+
+impl PtyInputState {
+    fn enqueue<T: AsRef<[u8]>>(
+        &mut self,
+        writer: &std::sync::mpsc::Sender<T>,
+        data: T,
+    ) -> Result<()> {
+        anyhow::ensure!(!self.reader_closed, "pty reader closed");
+        let has_input = !data.as_ref().is_empty();
+        writer
+            .send(data)
+            .map_err(|_| anyhow::anyhow!("pty writer thread gone"))?;
+        self.queued_input |= has_input;
+        Ok(())
+    }
+
+    fn exited_without_queued_input(&self) -> Option<bool> {
+        self.reader_closed.then_some(!self.queued_input)
+    }
+}
+
 pub struct Agent {
     #[allow(dead_code)]
     pub id: AgentId,
@@ -247,6 +321,7 @@ pub struct Agent {
     /// Bytes reserved by queued and in-flight writes. The writer releases the
     /// reservation only after write_all completes or fails.
     writer_pending_bytes: Arc<AtomicUsize>,
+    input_state: Arc<Mutex<PtyInputState>>,
     transport: Transport,
     #[cfg(unix)]
     process_group_leader: Option<u32>,
@@ -260,6 +335,7 @@ pub struct Agent {
     pub replay_disk: bool,
     /// Whether this process was successfully suspended by the operator.
     suspended: std::sync::atomic::AtomicBool,
+    lease: Mutex<Option<AgentLease>>,
 }
 
 /// Where the agent's PTY actually lives. `Direct` is the historical model:
@@ -289,11 +365,11 @@ impl Agent {
     /// Derive a coarse status from PTY activity — CLI-agnostic. Where a CLI
     /// exposes real hooks later, they override this.
     pub fn derived_status(&self) -> &'static str {
-        if self.suspended.load(std::sync::atomic::Ordering::Relaxed) {
-            return "paused";
-        }
         if !self.is_alive() {
             return "exited";
+        }
+        if self.suspended.load(std::sync::atomic::Ordering::Relaxed) {
+            return "paused";
         }
         let quiet_for = self.last_output_at.lock().unwrap().elapsed();
         if quiet_for < std::time::Duration::from_secs(2) {
@@ -323,13 +399,16 @@ fn looks_like_waiting_prompt(tail: &str) -> bool {
     }) else {
         return false;
     };
-    let lower = line.to_lowercase();
-
     // Shell prompts and the prompt glyphs used by Claude Code and Codex.
     if line.ends_with(['$', '#', '>', '❯', '›']) {
         return true;
     }
 
+    looks_like_approval_prompt(&line)
+}
+
+fn looks_like_approval_prompt(line: &str) -> bool {
+    let lower = line.to_lowercase();
     // Only treat approval language as a prompt when the visible line reads
     // like an actual question/action gate; ordinary output can mention these
     // words without waiting for input.
@@ -365,9 +444,10 @@ impl Agent {
             data: data.to_vec(),
             pending_bytes: Arc::clone(&self.writer_pending_bytes),
         };
-        if self.writer_tx.send(write).is_err() {
-            anyhow::bail!("pty writer thread gone");
-        }
+        self.input_state
+            .lock()
+            .unwrap()
+            .enqueue(&self.writer_tx, write)?;
         Ok(())
     }
 
@@ -531,13 +611,15 @@ impl Agent {
 
     #[allow(dead_code)]
     pub fn is_alive(&self) -> bool {
-        match &self.transport {
-            Transport::Direct { child, .. } => {
-                matches!(child.lock().unwrap().try_wait(), Ok(None))
-            }
+        let alive = match &self.transport {
+            Transport::Direct { child, .. } => matches!(child.lock().unwrap().try_wait(), Ok(None)),
             #[cfg(unix)]
             Transport::Shim { exited, .. } => !exited.load(std::sync::atomic::Ordering::SeqCst),
+        };
+        if !alive {
+            self.lease.lock().unwrap().take();
         }
+        alive
     }
 }
 
@@ -657,61 +739,174 @@ fn sanitize_relpath(cwd: &str) -> Result<PathBuf> {
     Ok(rel.to_path_buf())
 }
 
-/// A commitless repository has no HEAD for `git worktree add` to branch
-/// from, so every spawn dies before the PTY exists — the first-run failure
-/// of a fresh `~/Canvas`. Bootstrap one empty commit so the worktree model
-/// holds in scratch repos. Best effort: a missing git binary or a directory
-/// that is not a git repo at all falls through to the worktree error, which
-/// the caller surfaces to the operator.
-pub fn ensure_initial_commit(repo_root: &Path) {
-    let head_resolves = std::process::Command::new("git")
-        .args(["rev-parse", "--verify", "HEAD"])
-        .current_dir(repo_root)
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false);
-    if head_resolves {
-        return;
+/// Only the operator's default scratch workspace is initialized for them.
+/// A machine without Git can still open Canvas and work with board data.
+pub fn initialize_default_repo(repo_root: &Path) -> Result<()> {
+    let git = crate::git::command()?;
+    let git_dir = repo_root.join(".git");
+    // Only bootstrap the Git directory this call creates. A concurrent
+    // launch, a linked worktree, or a user's existing .git gets a read check.
+    match std::fs::create_dir(&git_dir) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            return require_checkout_commit(git.get_program(), repo_root);
+        }
+        Err(error) => return Err(error).context("could not prepare Git in the default workspace"),
     }
-    // Only bootstrap inside an existing git repository — never `git init`
-    // a plain directory as a side effect of spawning a terminal.
-    let is_repo = std::process::Command::new("git")
+    let init = default_workspace_git(git.get_program(), repo_root)
+        .args(["init", "--template="])
+        .output()
+        .context("could not run Git to initialize the default workspace")?;
+    anyhow::ensure!(
+        init.status.success(),
+        "could not initialize the default workspace: {}",
+        String::from_utf8_lossy(&init.stderr).trim()
+    );
+    bootstrap_default_commit(repo_root, git.get_program())
+}
+
+fn default_workspace_git(git: &std::ffi::OsStr, repo_root: &Path) -> std::process::Command {
+    let mut command = std::process::Command::new(git);
+    // A terminal launch can inherit repository-local variables. Bootstrap
+    // must only write to the scratch checkout just created by Canvas.
+    command
+        .current_dir(repo_root)
+        .args(["--git-dir=.git", "--work-tree=."])
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_COMMON_DIR")
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_OBJECT_DIRECTORY")
+        .env_remove("GIT_ALTERNATE_OBJECT_DIRECTORIES");
+    command
+}
+
+/// Worktrees branch from committed history. Keep this check read-only so
+/// opening or using an existing checkout never commits the operator's files.
+pub fn require_checkout_commit(git: &std::ffi::OsStr, directory: &Path) -> Result<()> {
+    let checkout = std::process::Command::new(git)
         .args(["rev-parse", "--is-inside-work-tree"])
-        .current_dir(repo_root)
+        .current_dir(directory)
         .output()
-        .map(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == "true")
-        .unwrap_or(false);
-    if !is_repo {
-        return;
-    }
+        .context("could not check whether the folder is a Git checkout")?;
+    anyhow::ensure!(
+        checkout.status.success() && String::from_utf8_lossy(&checkout.stdout).trim() == "true",
+        "Choose a Git checkout to start an agent. Canvas needs it to create the agent's worktree."
+    );
+    let head = std::process::Command::new(git)
+        .args(["rev-parse", "--verify", "HEAD^{commit}"])
+        .current_dir(directory)
+        .output()
+        .context("could not check Git HEAD")?;
+    anyhow::ensure!(
+        head.status.success(),
+        "This Git checkout has no commit at HEAD. Create the first commit or check out an existing branch, then retry."
+    );
+    Ok(())
+}
+
+fn bootstrap_default_commit(repo_root: &Path, git: &std::ffi::OsStr) -> Result<()> {
     // Inline identity: a fresh machine may have no user.name/user.email
     // configured, and --no-gpg-sign keeps commit.gpgsign=true setups from
-    // blocking on a key prompt. The commit is empty — no content authorship.
-    let _ = std::process::Command::new("git")
+    // blocking on a key prompt. --only leaves any staged files untouched.
+    let commit = default_workspace_git(git, repo_root)
         .args([
             "-c",
             "user.name=Canvas",
             "-c",
             "user.email=canvas@localhost",
+            "-c",
+            "core.hooksPath=.git/canvas-disabled-hooks",
             "commit",
+            "--only",
             "--allow-empty",
             "--no-gpg-sign",
             "-m",
             "canvas: initial commit",
         ])
-        .current_dir(repo_root)
-        .output();
+        .output()
+        .context("could not run Git to create the initial commit")?;
+    anyhow::ensure!(
+        commit.status.success(),
+        "could not create the initial Git commit: {}",
+        String::from_utf8_lossy(&commit.stderr).trim()
+    );
+    Ok(())
 }
 
 /// Create (or reuse) a git worktree for the agent under
 /// `<repo>/.canvas-worktrees/<agent_id>`.
 fn ensure_worktree(repo_root: &Path, agent_id: &str, branch: &str) -> Result<PathBuf> {
+    if !repo_root.is_dir() {
+        anyhow::bail!(
+            "project folder does not exist or is not a directory: {}",
+            repo_root.display()
+        );
+    }
+    let git = crate::git::command()?;
     let dir = repo_root.join(".canvas-worktrees").join(agent_id);
     if dir.exists() {
+        if std::fs::symlink_metadata(&dir)
+            .with_context(|| {
+                format!(
+                    "failed to inspect existing agent worktree {}",
+                    dir.display()
+                )
+            })?
+            .file_type()
+            .is_symlink()
+        {
+            anyhow::bail!(
+                "agent worktree path must not be a symlink: {}. Remove or repair it before retrying.",
+                dir.display()
+            );
+        }
+        let canonical_dir = std::fs::canonicalize(&dir).with_context(|| {
+            format!(
+                "failed to resolve existing agent worktree {}",
+                dir.display()
+            )
+        })?;
+        let worktree_path = canonical_dir.to_str().context("non-utf8 worktree path")?;
+        let top = std::process::Command::new(git.get_program())
+            .args(["-C", worktree_path, "rev-parse", "--show-toplevel"])
+            .output()
+            .context("failed to inspect existing agent worktree")?;
+        let top_root = std::fs::canonicalize(String::from_utf8_lossy(&top.stdout).trim()).ok();
+        if !top.status.success() || top_root.as_deref() != Some(canonical_dir.as_path()) {
+            anyhow::bail!(
+                "existing agent worktree path is invalid: {}. Remove or repair it before retrying.",
+                dir.display()
+            );
+        }
+        let repo_root_path = repo_root.to_str().context("non-utf8 repository path")?;
+        let listed = std::process::Command::new(git.get_program())
+            .args(["-C", repo_root_path, "worktree", "list", "--porcelain"])
+            .output()
+            .context("failed to list repository worktrees")?;
+        if !listed.status.success() {
+            anyhow::bail!(
+                "could not verify existing agent worktree {}: {}",
+                dir.display(),
+                String::from_utf8_lossy(&listed.stderr).trim()
+            );
+        }
+        let registered = String::from_utf8_lossy(&listed.stdout)
+            .lines()
+            .filter_map(|line| line.strip_prefix("worktree "))
+            .any(|path| {
+                std::fs::canonicalize(path).ok().as_deref() == Some(canonical_dir.as_path())
+            });
+        if !registered {
+            anyhow::bail!(
+                "existing agent path is not a worktree of this repository: {}. Remove or repair it before retrying.",
+                dir.display()
+            );
+        }
         return Ok(dir);
     }
-    ensure_initial_commit(repo_root);
-    let status = std::process::Command::new("git")
+    require_checkout_commit(git.get_program(), repo_root)?;
+    let status = std::process::Command::new(git.get_program())
         .args([
             "worktree",
             "add",
@@ -741,11 +936,17 @@ fn ensure_worktree(repo_root: &Path, agent_id: &str, branch: &str) -> Result<Pat
 /// not remain as an extra process.
 #[cfg(unix)]
 fn unix_shell_script(command: &str) -> String {
-    // bash -l sources login profiles before this script. Those profiles are
-    // allowed to customize PATH, but they must not hide the control helper:
-    // re-apply the exe/shim prefix after login startup and before exec.
+    // Keep login customizations ahead of the host CLI paths, with the
+    // Canvas control shim first. Login profiles can replace inherited PATH.
     format!(
-        "stty -echo -icanon 2>/dev/null; if [ -n \"$CANVAS_PATH_PREPEND\" ]; then export PATH=\"$CANVAS_PATH_PREPEND:$PATH\"; fi; exec {}",
+        concat!(
+            "if [ -n \"${{CANVAS_PATH_PREPEND:-}}\" ]; then ",
+            "export PATH=\"$CANVAS_PATH_PREPEND${{PATH:+:$PATH}}\"; fi; ",
+            "if [ -n \"${{CANVAS_CLI_PATH_FALLBACK:-}}\" ]; then ",
+            "case \":${{PATH:-}}:\" in *\":$CANVAS_CLI_PATH_FALLBACK:\"*) ;; ",
+            "*) export PATH=\"${{PATH:+$PATH:}}$CANVAS_CLI_PATH_FALLBACK\" ;; esac; fi; ",
+            "stty -echo -icanon 2>/dev/null; exec {}",
+        ),
         command
     )
 }
@@ -795,12 +996,16 @@ fn control_path_prefix(extra_entries: &[PathBuf]) -> Option<std::ffi::OsString> 
     std::env::join_paths(control_path_entries(extra_entries)?).ok()
 }
 
-/// Prepend the control-helper directories to the ambient PATH using the host
-/// platform's separator.
-fn path_with_exe_dir(extra_entries: &[PathBuf]) -> Option<std::ffi::OsString> {
+/// Prepend the control-helper directories to the shared provider search path.
+fn path_with_exe_dir(
+    extra_entries: &[PathBuf],
+    search_paths: &[PathBuf],
+) -> Option<std::ffi::OsString> {
     let mut entries = control_path_entries(extra_entries)?;
-    if let Some(path) = std::env::var_os("PATH") {
-        entries.extend(std::env::split_paths(&path));
+    for path in search_paths {
+        if !entries.contains(path) {
+            entries.push(path.clone());
+        }
     }
     std::env::join_paths(entries).ok()
 }
@@ -929,6 +1134,7 @@ fn spawn_shim_reader(
     tail: Arc<Mutex<Vec<u8>>>,
     last_output_at: Arc<Mutex<std::time::Instant>>,
     exited: Arc<std::sync::atomic::AtomicBool>,
+    input_state: Arc<Mutex<PtyInputState>>,
     out_tx: mpsc::UnboundedSender<(AgentId, Vec<u8>)>,
     exit_tx: mpsc::UnboundedSender<AgentId>,
 ) {
@@ -945,6 +1151,7 @@ fn spawn_shim_reader(
                 Ok(Some(_)) => {}
             }
         }
+        input_state.lock().unwrap().reader_closed = true;
         exited.store(true, std::sync::atomic::Ordering::SeqCst);
         let _ = exit_tx.send(id);
     });
@@ -1092,6 +1299,9 @@ impl AgentManager {
         // must not reach either one.
         secure_shim_dir(&dir)?;
         let sock = sock_path(&dir, id);
+        if let Some(parent) = sock.parent() {
+            secure_shim_dir(parent)?;
+        }
         let spec_file = spec_path(&dir, id);
         let transcript = self.transcript_path(id);
         // The shell may outlive this daemon; canvasctl re-reads this file
@@ -1217,6 +1427,9 @@ impl AgentManager {
             secure_shim_dir(&dir)?;
         }
         let sock = sock_path(&dir, id);
+        if let Some(parent) = sock.parent() {
+            secure_shim_dir(parent)?;
+        }
         // The socket file only exists after the shim binds, and a just-
         // spawned shim needs a moment: connect-retry handles both cases.
         let mut stream = None;
@@ -1252,6 +1465,7 @@ impl AgentManager {
         // One mutex for BOTH directions of the control socket: stdin frames
         // from the writer thread and resize/signal/kill frames share the
         // same byte stream, so every write_frame must hold the same lock.
+        let input_state = Arc::new(Mutex::new(PtyInputState::default()));
         let control = Arc::new(Mutex::new(stream.try_clone()?));
         let sink = PtySink::Sock(control.clone());
         let exited = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -1264,6 +1478,7 @@ impl AgentManager {
             tail.clone(),
             last_output_at.clone(),
             exited.clone(),
+            input_state.clone(),
             out_tx,
             exit_tx,
         );
@@ -1277,6 +1492,7 @@ impl AgentManager {
             permission: permission.to_string(),
             writer_tx,
             writer_pending_bytes,
+            input_state: input_state.clone(),
             transport: Transport::Shim {
                 control,
                 child_pid,
@@ -1287,6 +1503,7 @@ impl AgentManager {
             tail,
             replay_disk,
             suspended: std::sync::atomic::AtomicBool::new(false),
+            lease: Mutex::new(None),
         };
         self.agents.lock().unwrap().insert(id.to_string(), agent);
         info!(agent_id = %id, name, command, "agent attached via shim");
@@ -1370,7 +1587,7 @@ impl AgentManager {
                 // the new PTY prints — scrollback replays from disk.
                 replay_disk = true;
             }
-        }
+        };
         let id = id.to_string();
         // A supervised shell may still be alive under its shim even though
         // the daemon (or this manager entry) went away: re-attach instead
@@ -1471,10 +1688,10 @@ impl AgentManager {
         for (k, v) in pty_env {
             env.push((k.clone(), v.clone()));
         }
-        // Put the directory holding this binary (canvasd / the app) first
-        // on PATH so `canvasctl` is reachable inside every PTY. If the exe
-        // path is unavailable, CommandBuilder still inherits the ambient PATH.
+        // Agents receive the same search paths used for CLI discovery.
+        // Control helpers stay in front of both host and login paths.
         let extra_path_entries = self.path_entries.lock().unwrap().clone();
+        let search_paths = crate::paths::agent_cli_paths();
         if let Some(prefix) = control_path_prefix(&extra_path_entries) {
             // Read by unix_shell_script after login profiles have run.
             env.push((
@@ -1482,8 +1699,15 @@ impl AgentManager {
                 prefix.to_string_lossy().to_string(),
             ));
         }
-        if let Some(path) = path_with_exe_dir(&extra_path_entries) {
+        if let Some(path) = path_with_exe_dir(&extra_path_entries, &search_paths) {
             env.push(("PATH".into(), path.to_string_lossy().to_string()));
+        }
+        #[cfg(unix)]
+        if let Ok(fallback) = std::env::join_paths(&search_paths) {
+            env.push((
+                "CANVAS_CLI_PATH_FALLBACK".into(),
+                fallback.to_string_lossy().into_owned(),
+            ));
         }
         #[cfg(windows)]
         // cmd.exe otherwise searches the worktree itself before PATH for a
@@ -1531,6 +1755,15 @@ impl AgentManager {
             cmd.env(k, v);
         }
 
+        let lease_dir = self
+            .transcript_dir
+            .lock()
+            .unwrap()
+            .parent()
+            .unwrap_or(Path::new("."))
+            .join("agent-leases");
+        let lease = AgentLease::try_acquire(&lease_dir, &id)?
+            .context("agent id is already owned by another runtime")?;
         let child = pair.slave.spawn_command(cmd)?;
         drop(pair.slave);
         #[cfg(unix)]
@@ -1539,6 +1772,7 @@ impl AgentManager {
         let mut reader = pair.master.try_clone_reader()?;
         let writer = pair.master.take_writer()?;
 
+        let input_state = Arc::new(Mutex::new(PtyInputState::default()));
         let (writer_tx, writer_pending_bytes) = spawn_writer(PtySink::Pty(writer));
 
         let agent_id = id.clone();
@@ -1548,15 +1782,13 @@ impl AgentManager {
         let last_for_reader = last_output_at.clone();
         let tail_for_reader = tail.clone();
         let id_for_reader = id.clone();
+        let reader_input_state = input_state.clone();
         std::thread::spawn(move || {
             let mut buf = [0u8; 8192];
             let _ = std::fs::create_dir_all(transcript_path.parent().unwrap());
-            loop {
+            let reached_eof = loop {
                 match reader.read(&mut buf) {
-                    Ok(0) | Err(_) => {
-                        let _ = exit_tx.send(id_for_reader.clone());
-                        break;
-                    }
+                    Ok(0) | Err(_) => break true,
                     Ok(n) => {
                         if !ingest_output(
                             &id_for_reader,
@@ -1566,10 +1798,14 @@ impl AgentManager {
                             Some(&transcript_path),
                             &out_tx,
                         ) {
-                            break;
+                            break false;
                         }
                     }
                 }
+            };
+            reader_input_state.lock().unwrap().reader_closed = true;
+            if reached_eof {
+                let _ = exit_tx.send(id_for_reader);
             }
         });
 
@@ -1582,6 +1818,7 @@ impl AgentManager {
             permission: permission.to_string(),
             writer_tx,
             writer_pending_bytes,
+            input_state: input_state.clone(),
             transport: Transport::Direct {
                 master: Mutex::new(pair.master),
                 child: Mutex::new(child),
@@ -1592,6 +1829,7 @@ impl AgentManager {
             tail,
             replay_disk,
             suspended: std::sync::atomic::AtomicBool::new(false),
+            lease: Mutex::new(Some(lease)),
         };
         self.agents.lock().unwrap().insert(agent_id.clone(), agent);
         info!(agent_id, name, command, "agent spawned");
@@ -1602,6 +1840,50 @@ impl AgentManager {
         let agents = self.agents.lock().unwrap();
         let agent = agents.get(agent_id).context("no such agent")?;
         agent.write(data)
+    }
+
+    /// Keep the operator's pause state and the terminal session stable until
+    /// an input is enqueued or held for approval by the coordinator.
+    pub(crate) fn with_coordinator_input_target<T>(
+        &self,
+        agent_id: &str,
+        action: impl FnOnce(&Agent) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let agents = self.agents.lock().unwrap();
+        let agent = agents
+            .get(agent_id)
+            .ok_or("Terminal process is unavailable.")?;
+        if !agent.is_alive() || agent.input_state.lock().unwrap().reader_closed {
+            return Err("Terminal process is unavailable.".into());
+        }
+        if agent.suspended.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err("Agent is paused. Resume it before sending a message.".into());
+        }
+        {
+            let tail = agent.tail.lock().unwrap();
+            let tail = String::from_utf8_lossy(&tail[tail.len().saturating_sub(4096)..]);
+            if last_visible_line(&tail).is_some_and(|line| looks_like_approval_prompt(&line)) {
+                return Err(
+                    "The terminal has an approval prompt. Review it before sending a message."
+                        .into(),
+                );
+            }
+        }
+        action(agent)
+    }
+
+    /// Some(true) means the PTY reader closed before any nonempty input was
+    /// queued. Some(false) means a write reached the queue and might have been
+    /// processed. None means the reader remains open or the agent is unknown.
+    pub fn exited_without_queued_input(&self, agent_id: &str) -> Option<bool> {
+        self.agents
+            .lock()
+            .unwrap()
+            .get(agent_id)?
+            .input_state
+            .lock()
+            .unwrap()
+            .exited_without_queued_input()
     }
 
     pub fn resize(&self, agent_id: &str, cols: u16, rows: u16) -> Result<()> {
@@ -2077,11 +2359,12 @@ fn strip_ansi(s: &str) -> String {
 /// `-uall` expands untracked directories into their files — otherwise a
 /// new dir counts as one entry and hides what the child actually wrote.
 pub fn dirty_files(worktree: &Path) -> Vec<String> {
-    let Ok(out) = std::process::Command::new("git")
-        .args(["status", "--porcelain=v1", "--untracked-files=all"])
-        .current_dir(worktree)
-        .output()
-    else {
+    let Ok(out) = crate::git::command().and_then(|mut git| {
+        Ok(git
+            .args(["status", "--porcelain=v1", "--untracked-files=all"])
+            .current_dir(worktree)
+            .output()?)
+    }) else {
         return Vec::new();
     };
     String::from_utf8_lossy(&out.stdout)
@@ -2103,12 +2386,15 @@ pub fn dirty_files(worktree: &Path) -> Vec<String> {
 /// edge actually produced. Includes untracked files via `git add -N` so
 /// new files show up; capped so a huge diff can't flood the socket.
 pub fn dirty_diff(worktree: &Path) -> String {
+    let Ok(git) = crate::git::command() else {
+        return String::new();
+    };
     // Intent-to-add makes `git diff` cover untracked files too.
-    let _ = std::process::Command::new("git")
+    let _ = std::process::Command::new(git.get_program())
         .args(["add", "-N", "."])
         .current_dir(worktree)
         .output();
-    let Ok(out) = std::process::Command::new("git")
+    let Ok(out) = std::process::Command::new(git.get_program())
         .args(["diff", "--no-color", "--no-ext-diff", "HEAD"])
         .current_dir(worktree)
         .output()
@@ -2135,10 +2421,13 @@ pub fn dirty_file_count(worktree: &Path) -> u32 {
 /// Current branch of the agent's worktree (`canvas/<name>-<id>`) — the
 /// node's branch badge; empty string when git can't answer.
 pub fn worktree_branch(worktree: &Path) -> String {
-    std::process::Command::new("git")
-        .args(["rev-parse", "--abbrev-ref", "HEAD"])
-        .current_dir(worktree)
-        .output()
+    crate::git::command()
+        .and_then(|mut git| {
+            Ok(git
+                .args(["rev-parse", "--abbrev-ref", "HEAD"])
+                .current_dir(worktree)
+                .output()?)
+        })
         .ok()
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .filter(|s| !s.is_empty() && s != "HEAD")
@@ -2166,6 +2455,66 @@ mod tests {
     use super::*;
 
     #[test]
+    fn pty_input_state_reports_a_closed_reader_after_input_was_queued() {
+        let (writer, receiver) = std::sync::mpsc::channel();
+        let mut state = PtyInputState::default();
+
+        assert_eq!(state.exited_without_queued_input(), None);
+        state.enqueue(&writer, b"brief\r".to_vec()).unwrap();
+        assert_eq!(state.exited_without_queued_input(), None);
+        state.reader_closed = true;
+
+        assert_eq!(state.exited_without_queued_input(), Some(false));
+        assert!(state.enqueue(&writer, b"late".to_vec()).is_err());
+        assert_eq!(receiver.try_recv().unwrap(), b"brief\r");
+        assert!(receiver.try_recv().is_err());
+    }
+
+    #[test]
+    fn pty_input_state_rejects_input_after_reader_closes_before_a_write() {
+        let (writer, receiver) = std::sync::mpsc::channel();
+        let mut state = PtyInputState::default();
+
+        state.enqueue(&writer, Vec::new()).unwrap();
+        state.reader_closed = true;
+
+        assert_eq!(state.exited_without_queued_input(), Some(true));
+        assert!(state.enqueue(&writer, b"late".to_vec()).is_err());
+        assert_eq!(receiver.try_recv().unwrap(), Vec::<u8>::new());
+        assert!(receiver.try_recv().is_err());
+    }
+
+    #[test]
+    fn pty_input_state_does_not_count_a_failed_enqueue_as_input() {
+        let (writer, receiver) = std::sync::mpsc::channel();
+        let mut state = PtyInputState::default();
+        drop(receiver);
+
+        assert!(state.enqueue(&writer, b"brief".to_vec()).is_err());
+        state.reader_closed = true;
+        assert_eq!(state.exited_without_queued_input(), Some(true));
+    }
+
+    #[test]
+    fn agent_lease_is_exclusive_until_owner_drops_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = AgentLease::try_acquire(dir.path(), "agent_123")
+            .unwrap()
+            .unwrap();
+        let contender_dir = dir.path().to_path_buf();
+        let contender = std::thread::spawn(move || {
+            AgentLease::try_acquire(&contender_dir, "agent_123")
+                .unwrap()
+                .is_none()
+        });
+        assert!(contender.join().unwrap());
+        drop(first);
+        assert!(AgentLease::try_acquire(dir.path(), "agent_123")
+            .unwrap()
+            .is_some());
+    }
+
+    #[test]
     fn pause_resume_reports_platform_limit_only_for_live_windows_agents() {
         assert_eq!(
             pause_resume_support_error(true, true),
@@ -2178,24 +2527,73 @@ mod tests {
     #[test]
     fn registered_path_entry_is_prepended_after_the_exe_dir() {
         let extra = PathBuf::from("/tmp/canvas-test-shim-dir");
-        let path = path_with_exe_dir(std::slice::from_ref(&extra)).unwrap();
+        let provider_bin = extra.join("agent-bin");
+        let path = path_with_exe_dir(
+            std::slice::from_ref(&extra),
+            &[extra.clone(), provider_bin.clone()],
+        )
+        .unwrap();
         let entries: Vec<PathBuf> = std::env::split_paths(&path).collect();
         let exe_dir = std::env::current_exe()
             .unwrap()
             .parent()
             .unwrap()
             .to_path_buf();
-        assert_eq!(entries[0], exe_dir);
-        assert_eq!(entries[1], extra);
+        assert_eq!(entries, [exe_dir, extra, provider_bin]);
     }
 
     #[cfg(unix)]
     #[test]
     fn unix_shell_script_reapplies_control_path_after_login_profiles() {
         let script = unix_shell_script("claude --help");
-        let export = "export PATH=\"$CANVAS_PATH_PREPEND:$PATH\"";
+        let export = "export PATH=\"$CANVAS_PATH_PREPEND${PATH:+:$PATH}\"";
         assert!(script.contains(export), "{script}");
         assert!(script.find(export).unwrap() < script.find("exec claude").unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_terminal_finds_host_cli_and_its_runtime_after_a_login_path_change() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = tempfile::tempdir().unwrap();
+        let host = root.path().join("Host CLI bin");
+        let login = root.path().join("Login CLI bin");
+        std::fs::create_dir(&host).unwrap();
+        std::fs::create_dir(&login).unwrap();
+        let write_cli = |path: &Path, body: &str| {
+            std::fs::write(path, body).unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        };
+        write_cli(
+            &host.join("canvas-path-probe"),
+            "#!/usr/bin/env canvas-runtime-probe\n",
+        );
+        write_cli(
+            &host.join("canvas-runtime-probe"),
+            "#!/bin/sh\nprintf 'host runtime'\n",
+        );
+        let execute = || {
+            std::process::Command::new("/bin/sh")
+                .args(["-c", &unix_shell_script("canvas-path-probe")])
+                .env("PATH", &login)
+                .env_remove("CANVAS_PATH_PREPEND")
+                .env("CANVAS_CLI_PATH_FALLBACK", &host)
+                .output()
+                .unwrap()
+        };
+
+        let inherited = execute();
+        assert!(inherited.status.success());
+        assert_eq!(inherited.stdout, b"host runtime");
+
+        write_cli(
+            &login.join("canvas-path-probe"),
+            "#!/bin/sh\nprintf 'login CLI'\n",
+        );
+        let preferred = execute();
+        assert!(preferred.status.success());
+        assert_eq!(preferred.stdout, b"login CLI");
     }
 
     #[test]
@@ -2468,10 +2866,11 @@ mod tests {
         let dir = git_temp_root();
         let transcripts = dir.join("transcripts");
         std::fs::create_dir_all(&transcripts).unwrap();
-        // An existing worktree dir is reused as-is — no `git worktree add`.
+        // A registered worktree survives while the process is respawned.
         let id = "agent-respawn01";
         let worktree = dir.join(".canvas-worktrees").join(id);
-        std::fs::create_dir_all(&worktree).unwrap();
+        initialize_default_repo(&dir).unwrap();
+        ensure_worktree(&dir, id, "respawned").unwrap();
         std::fs::write(
             transcripts.join(format!("{id}.bin")),
             b"old session output\r\n",
@@ -2547,24 +2946,73 @@ mod tests {
     }
 
     #[test]
-    fn worktree_bootstraps_commitless_repo() {
-        // The first-run ~/Canvas failure: `git init` happened but no commit
-        // exists, so HEAD is unborn and plain `git worktree add … HEAD` dies.
+    fn worktree_refuses_unborn_checkout_without_touching_the_index() {
         let repo = git_temp_root();
         assert!(git(&["init"], &repo).status.success());
-        assert!(!head_resolves(&repo));
+        let file = repo.join("draft.txt");
+        std::fs::write(&file, "staged work\n").unwrap();
+        assert!(git(&["add", "draft.txt"], &repo).status.success());
+        std::fs::write(&file, "unstaged work\n").unwrap();
+        let index_path = repo.join(".git/index");
+        let index = std::fs::read(&index_path).unwrap();
 
-        let wt = ensure_worktree(&repo, "testagent01", "Terminal").unwrap();
-        assert!(wt.exists());
-        assert!(head_resolves(&repo));
-        // Exactly one commit — the empty bootstrap — and the worktree branch
-        // forked off it.
-        let log = git(&["log", "--oneline"], &repo);
-        assert_eq!(String::from_utf8_lossy(&log.stdout).lines().count(), 1);
-        let branch = git(&["rev-parse", "--abbrev-ref", "HEAD"], &wt);
+        let error = ensure_worktree(&repo, "testagent01", "Terminal").unwrap_err();
+        assert!(error.to_string().contains("Create the first commit"));
+        assert!(!head_resolves(&repo));
+        assert_eq!(std::fs::read(index_path).unwrap(), index);
+        assert_eq!(std::fs::read_to_string(file).unwrap(), "unstaged work\n");
+        assert!(!repo.join(".canvas-worktrees").exists());
+        std::fs::remove_dir_all(&repo).unwrap();
+    }
+
+    #[test]
+    fn default_setup_refuses_to_modify_an_existing_unborn_checkout() {
+        let repo = git_temp_root();
+        assert!(git(&["init"], &repo).status.success());
+        std::fs::write(repo.join("draft.txt"), "staged work\n").unwrap();
+        assert!(git(&["add", "draft.txt"], &repo).status.success());
+        let index_path = repo.join(".git/index");
+        let index = std::fs::read(&index_path).unwrap();
+
+        let error = initialize_default_repo(&repo).unwrap_err();
+        assert!(error.to_string().contains("Create the first commit"));
+        assert!(!head_resolves(&repo));
+        assert_eq!(std::fs::read(index_path).unwrap(), index);
+        std::fs::remove_dir_all(&repo).unwrap();
+    }
+
+    #[test]
+    fn rejects_stale_directory_at_existing_worktree_path() {
+        let repo = git_temp_root();
+        assert!(git(&["init"], &repo).status.success());
+        let stale = repo.join(".canvas-worktrees").join("testagent02");
+        std::fs::create_dir_all(&stale).unwrap();
+
+        let error = ensure_worktree(&repo, "testagent02", "Terminal").unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("existing agent worktree path is invalid"));
+        assert!(stale.is_dir());
+        assert!(!stale.join(".git").exists());
+        std::fs::remove_dir_all(&repo).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlink_to_another_registered_agent_worktree() {
+        use std::os::unix::fs::symlink;
+
+        let repo = git_temp_root();
+        initialize_default_repo(&repo).unwrap();
+        let first = ensure_worktree(&repo, "testagent03", "Terminal").unwrap();
+        let alias = repo.join(".canvas-worktrees").join("testagent04");
+        symlink(&first, &alias).unwrap();
+
+        let error = ensure_worktree(&repo, "testagent04", "Terminal").unwrap_err();
+        assert!(error.to_string().contains("must not be a symlink"));
         assert_eq!(
-            String::from_utf8_lossy(&branch.stdout).trim(),
-            "canvas/Terminal-testagent01"
+            std::fs::canonicalize(&alias).unwrap(),
+            std::fs::canonicalize(&first).unwrap()
         );
         std::fs::remove_dir_all(&repo).unwrap();
     }
@@ -2572,13 +3020,21 @@ mod tests {
     #[test]
     fn bootstrap_does_not_add_commits_to_a_committed_repo() {
         let repo = git_temp_root();
-        assert!(git(&["init"], &repo).status.success());
-        ensure_initial_commit(&repo);
+        initialize_default_repo(&repo).unwrap();
         assert!(head_resolves(&repo));
-        // Second run is a no-op — one commit total, not one per spawn.
-        ensure_initial_commit(&repo);
+        // A later default re-open preserves staging and the existing HEAD.
+        std::fs::write(repo.join("draft.txt"), "staged work\n").unwrap();
+        assert!(git(&["add", "draft.txt"], &repo).status.success());
+        initialize_default_repo(&repo).unwrap();
         let log = git(&["log", "--oneline"], &repo);
         assert_eq!(String::from_utf8_lossy(&log.stdout).lines().count(), 1);
+        assert!(git(&["ls-tree", "--name-only", "HEAD"], &repo)
+            .stdout
+            .is_empty());
+        assert_eq!(
+            git(&["diff", "--cached", "--name-only"], &repo).stdout,
+            b"draft.txt\n"
+        );
         std::fs::remove_dir_all(&repo).unwrap();
     }
 
@@ -2611,7 +3067,7 @@ mod tests {
         use std::time::{Duration, Instant};
 
         let repo = git_temp_root();
-        assert!(git(&["init"], &repo).status.success());
+        initialize_default_repo(&repo).unwrap();
         let pid_file = repo.join("descendant.pid");
         let command = format!(
             "sh -c 'trap \"\" HUP; sleep 60 & echo $! > \"{}\"; wait'",
@@ -2635,14 +3091,19 @@ mod tests {
         let _keep_receivers_alive = (out_rx, exit_rx);
 
         let deadline = Instant::now() + Duration::from_secs(5);
-        while !pid_file.exists() && Instant::now() < deadline {
+        let child_pid: i32 = loop {
+            if let Some(pid) = std::fs::read_to_string(&pid_file)
+                .ok()
+                .and_then(|text| text.trim().parse().ok())
+            {
+                break pid;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "agent should write descendant PID"
+            );
             std::thread::sleep(Duration::from_millis(25));
-        }
-        let child_pid: i32 = std::fs::read_to_string(&pid_file)
-            .expect("agent should write descendant PID")
-            .trim()
-            .parse()
-            .unwrap();
+        };
 
         mgr.kill(&id).unwrap();
 
@@ -2671,7 +3132,7 @@ mod tests {
         use std::time::{Duration, Instant};
 
         let repo = git_temp_root();
-        assert!(git(&["init"], &repo).status.success());
+        initialize_default_repo(&repo).unwrap();
         let pid_file = repo.join("descendant.pid");
         let command = format!(
             "sh -c 'trap \"\" HUP; sleep 60 & echo $! > \"{}\"; wait'",
@@ -2730,7 +3191,7 @@ mod tests {
         use std::time::{Duration, Instant};
 
         let repo = git_temp_root();
-        assert!(git(&["init"], &repo).status.success());
+        initialize_default_repo(&repo).unwrap();
         let pid_file = repo.join("descendant.pid");
         let script = repo.join("spawn-child.ps1");
         std::fs::write(
@@ -2798,7 +3259,7 @@ mod tests {
         use std::time::{Duration, Instant};
 
         let repo = git_temp_root();
-        assert!(git(&["init"], &repo).status.success());
+        initialize_default_repo(&repo).unwrap();
         let mgr = AgentManager::new();
         // Receivers stay alive for the whole test (unbounded sends never
         // need polling) — dropping them would kill the reader thread.
@@ -2933,10 +3394,22 @@ mod tests {
     #[test]
     fn bootstrap_never_inits_a_plain_directory() {
         let dir = git_temp_root();
-        ensure_initial_commit(&dir);
+        let error = ensure_worktree(&dir, "testagent02", "Terminal").unwrap_err();
+        assert!(error.to_string().contains("Choose a Git checkout"));
         assert!(!dir.join(".git").exists());
-        // …and the worktree failure still surfaces rather than being hidden.
-        assert!(ensure_worktree(&dir, "testagent02", "Terminal").is_err());
+        assert!(!dir.join(".canvas-worktrees").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn initializes_the_default_workspace_for_the_first_agent() {
+        let dir = git_temp_root();
+        assert!(!dir.join(".git").exists());
+        initialize_default_repo(&dir).unwrap();
+        assert!(head_resolves(&dir));
+        let worktree = ensure_worktree(&dir, "first-agent", "Terminal").unwrap();
+        assert!(worktree.join(".git").is_file());
+        assert_eq!(worktree_branch(&worktree), "canvas/Terminal-first-agent");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -2991,7 +3464,7 @@ mod tests {
         let transcripts = dir.join("transcripts");
         std::fs::create_dir_all(&transcripts).unwrap();
         let id = "agent-shim-reatt";
-        std::fs::create_dir_all(dir.join(".canvas-worktrees").join(id)).unwrap();
+        initialize_default_repo(&dir).unwrap();
 
         // First "daemon run": spawn a shell under the detached shim.
         let manager = AgentManager::new();
@@ -3032,6 +3505,21 @@ mod tests {
         // the supervised shell.
         drop(manager);
         assert!(unsafe { libc::kill(pid_before.unwrap() as i32, 0) } == 0);
+        assert!(
+            AgentLease::try_acquire(&dir.join("agent-leases"), id)
+                .unwrap()
+                .is_none(),
+            "the detached supervisor must retain its agent lease"
+        );
+        let board_lock = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(dir.join("board-runtime.lock"))
+            .unwrap();
+        assert!(
+            fs2::FileExt::try_lock_exclusive(&board_lock).is_err(),
+            "restore must remain blocked while the detached supervisor is alive"
+        );
 
         // Second "daemon run": a fresh manager reattaches instead of
         // respawning — same shim socket, same child pid.
@@ -3086,7 +3574,7 @@ mod tests {
         let transcripts = dir.join("transcripts");
         std::fs::create_dir_all(&transcripts).unwrap();
         let id = "agent-shim-dead0";
-        std::fs::create_dir_all(dir.join(".canvas-worktrees").join(id)).unwrap();
+        initialize_default_repo(&dir).unwrap();
 
         let manager = AgentManager::new();
         manager.set_transcript_dir(transcripts.clone());

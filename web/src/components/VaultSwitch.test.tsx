@@ -21,6 +21,9 @@ class Socket {
   constructor() { sockets.push(this); }
   send(data: string) { this.sent.push(JSON.parse(data)); }
   close() { this.readyState = Socket.CLOSED; this.onclose?.(); }
+  snapshot(canvasId: string) {
+    this.onmessage?.({ data: JSON.stringify({ type: "snapshot", canvas_id: canvasId, agents: [], layout: {}, features: ["vault_list_result"] }) });
+  }
   listRequest() { return this.sent.filter((message) => message.cmd === "vault_list").at(-1)!; }
   reply(request: Message, entries: string[] | null, error: string | null = null) {
     this.onmessage?.({ data: JSON.stringify({
@@ -31,6 +34,8 @@ class Socket {
 
 const initial = useBoard.getInitialState();
 const sockets: Socket[] = [];
+const canvasId = "vault-switch-canvas";
+const selectionKey = `cv-vault-selection:${canvasId}`;
 const dirA = "/vault-a";
 const dirB = "/vault-b";
 const note = { path: "Alpha.md", text: "Alpha text" };
@@ -42,14 +47,17 @@ let root: ReturnType<typeof createRoot>;
 beforeEach(async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("WebSocket", Socket);
-  localStorage.setItem("cv-vault-dir", dirA);
-  useBoard.setState({ vaultDir: dirA, vaultFile: note, vaultWrite: write });
+  localStorage.setItem(selectionKey, JSON.stringify(dirA));
+  useBoard.setState({ canvasId, vaultDir: dirA, vaultFile: note, vaultWrite: write });
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
   await act(async () => initial.connect("test-token"));
   const socket = sockets.at(-1)!;
-  await act(async () => socket.reply(socket.listRequest(), [note.path]));
+  await act(async () => {
+    socket.snapshot(canvasId);
+    socket.reply(socket.listRequest(), [note.path]);
+  });
   await act(async () => root.render(<VaultPanel />));
 });
 
@@ -61,7 +69,7 @@ afterEach(() => {
   vi.useRealTimers();
   sockets.length = 0;
   useBoard.setState(initial, true);
-  localStorage.removeItem("cv-vault-dir");
+  localStorage.removeItem(selectionKey);
   write.mockClear();
   vi.unstubAllGlobals();
 });
@@ -84,7 +92,7 @@ async function switchToB() {
 
 function expectVaultA() {
   expect(useBoard.getState()).toMatchObject({ vaultDir: dirA, vaultFile: note, vaultEntries: [note.path] });
-  expect(localStorage.getItem("cv-vault-dir")).toBe(dirA);
+  expect(localStorage.getItem(selectionKey)).toBe(JSON.stringify(dirA));
   expect(host.querySelector(".vault-file")?.textContent).toContain("Alpha");
   expect(host.textContent).toContain(note.text);
 }
@@ -115,7 +123,7 @@ it("commits the requested root and listing together only after the matching conf
   expectVaultA();
   await act(async () => socket.reply(request, ["Beta.md"]));
   expect(useBoard.getState()).toMatchObject({ vaultDir: dirB, vaultFile: null, vaultEntries: ["Beta.md"] });
-  expect(localStorage.getItem("cv-vault-dir")).toBe(dirB);
+  expect(localStorage.getItem(selectionKey)).toBe(JSON.stringify(dirB));
   expect(host.querySelector(".vault-file")?.textContent).toContain("Beta");
   expect(host.textContent).not.toContain(note.text);
   expect(host.querySelector('input[placeholder="/path/to/vault"]')).toBeNull();
@@ -185,6 +193,7 @@ it("reconnects to A after B is rejected", async () => {
   } finally {
     vi.useRealTimers();
   }
+  await act(async () => sockets[1].snapshot(canvasId));
   expect(sockets[1].listRequest()).toMatchObject({ dir: dirA });
   await act(async () => sockets[1].reply(sockets[1].listRequest(), [note.path]));
 });

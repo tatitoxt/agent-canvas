@@ -148,7 +148,7 @@ describe("canvas storage migration fallback", () => {
     expect(localStorage.getItem("cv-thread-log:dex-destination")).toBe(destinationSaved);
     const originSaved = JSON.parse(localStorage.getItem("cv-thread-log:dex-origin")!);
     expect(originSaved.slice(0, -1)).toEqual(originLog);
-    expect(originSaved.at(-1)?.text).toBe("… Builder: agent is no longer available before a reply was captured.");
+    expect(originSaved.at(-1)?.text).toBe("… Builder: reply tracking stopped after the canvas switch. Open the original terminal to check the result.");
 
     socketB.close();
     await connect(origin);
@@ -222,7 +222,7 @@ describe("canvas storage migration fallback", () => {
       click(host, "replay this delegation");
       const [frame] = send.mock.calls[0];
       expect(JSON.parse(String(frame))).toMatchObject({
-        cmd: "delegate", from: "parent", name: "Child-retry", command: "bash", task: "Review the result",
+        cmd: "delegate", from: "parent", name: expect.stringMatching(/^Child-retry-/), command: "bash", task: "Review the result",
       });
       act(() => MockWS.instances.at(-1)!.control({
         type: "result", edge_id: pending.edge_id, summary: "Another review completed", files: 0,
