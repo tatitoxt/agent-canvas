@@ -695,6 +695,7 @@ function Board() {
         position,
         ...(csz ? { style: { width: csz.w, ...(csz.h ? { height: csz.h } : {}) } } : {}),
         ...(ws ? { parentId: ws.id, extent: "parent" as const } : {}),
+        zIndex: cardZ[a.id] ?? 0,
         className: motionClassFor(a.id).trim() || undefined,
         data: {
           kind: "agent" as const,
@@ -750,6 +751,7 @@ function Board() {
       deletable: false,
         position: positions[id] ?? { x: 420, y: 80 },
         style: { width: orchSizes[`${activeBoard}:${id}`]?.w ?? 292, height: orchSizes[`${activeBoard}:${id}`]?.h ?? 190 },
+        zIndex: cardZ[id] ?? 0,
         className: motionClassFor(id).trim() || undefined,
         data: {
           kind: "orchestrator" as const,
@@ -934,14 +936,18 @@ function Board() {
     [setRfNodes],
   );
 
+  const raiseWindow = (node: Node, preserveOrder = false) => {
+    // Keep the active window above its siblings and floating rails. Every
+    // canvas window shares one persistent z-order regardless of its content.
+    if (!preserveOrder && ["agent", "orchestrator", "shape", "panel", "term", "web", "md"].includes(node.type ?? "")) {
+      useBoard.getState().bringCardToFront(node.id);
+    }
+  };
+
   const onNodeClick: NodeMouseHandler = (e, node) => {
     // Shift+click is multi-select — don't change the visual stacking order.
     if (e.shiftKey) return;
-    // Keep the active window above its siblings and floating rails. Every
-    // canvas window shares one persistent z-order regardless of its content.
-    if (["shape", "panel", "term", "web", "md"].includes(node.type ?? "")) {
-      useBoard.getState().bringCardToFront(node.id);
-    }
+    raiseWindow(node);
     // In Connect mode a click on an agent card wires/unwires it to the
     // orchestrator. Otherwise React Flow keeps the click as pure selection.
     if (wiringFrom && agents[node.id]) {
@@ -1093,7 +1099,10 @@ function Board() {
   }, [screenToFlowPosition]);
 
 
-  const onNodeDragStart: OnNodeDrag = (_, node, nodes) => {
+  const onNodeDragStart: OnNodeDrag = (event, node, nodes) => {
+    // Dragging a window activates it just like clicking. Keep the relative
+    // order of a group intact, including Shift-initiated selection drags.
+    raiseWindow(node, nodes.length > 1 || ("shiftKey" in event && event.shiftKey));
     // Multi-select drags move every selected card — track them all, or a
     // blur rescue (and the sync effect's in-flight trust) covers only the
     // primary card and the rest snap back mid-drag.
@@ -1475,6 +1484,9 @@ function Board() {
         edges={edges}
         nodeTypes={nodeTypes}
         edgeTypes={edgeTypes}
+        // Persistent cardZ is the window order; selection must not add an
+        // implicit +1000 that hides newly opened panels behind agent cards.
+        elevateNodesOnSelect={false}
         onNodesChange={onNodesChange}
         onNodeClick={onNodeClick}
         onNodeDoubleClick={onNodeDoubleClick}
