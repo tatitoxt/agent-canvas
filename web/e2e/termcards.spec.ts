@@ -1,4 +1,4 @@
-import { test, expect } from "./fixtures.mjs";
+import { test, expect, selectFixtureVault } from "./fixtures.mjs";
 import { readFileSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import WebSocket from "ws";
@@ -32,7 +32,7 @@ async function boot(page: import("@playwright/test").Page) {
 
 test("typed memory card pin appends its live content to the registered Obsidian vault", async ({ page }) => {
   const { vault } = await boot(page);
-  await page.evaluate((dir) => localStorage.setItem("cv-vault-dir", dir), vault);
+  await selectFixtureVault(page, vault);
   await page.reload();
   await expect(page.locator(".react-flow")).toBeVisible({ timeout: 15_000 });
   await expect(page.getByTestId("daemon-status")).toHaveAttribute("aria-label", "Canvas daemon connected", { timeout: 10_000 });
@@ -457,11 +457,13 @@ test("split down stacks a second live pane below the first", async ({ page }) =>
   await expect(panes).toHaveCount(2, { timeout: 6_000 });
   // down = vertical arrangement: the second pane sits BELOW the first,
   // not beside it — that's what distinguishes it from split right.
-  const b0 = await panes.nth(0).boundingBox();
-  const b1 = await panes.nth(1).boundingBox();
-  expect(b0).not.toBeNull();
-  expect(b1).not.toBeNull();
-  expect(b1!.y).toBeGreaterThan(b0!.y + b0!.height - 40);
+  // Mounting the second xterm precedes the flex layout/fit pass. Wait for
+  // that same vertical arrangement rather than reading the old first height.
+  await expect.poll(async () => {
+    const b0 = await panes.nth(0).boundingBox();
+    const b1 = await panes.nth(1).boundingBox();
+    return !!b0 && !!b1 && b1.y > b0.y + b0.height - 40;
+  }).toBe(true);
   // PTY-level: typing into the second pane produces output in ITS rows,
   // and the first pane stays clean — the panes are independent sessions.
   await panes.nth(1).click();
@@ -738,6 +740,15 @@ test("offscreen terminal stays mounted, suspends writes, and flushes output on r
 
   const suffix = String(Date.now());
   const marker = `offscreen-flush-${suffix}`;
+  const preview = page.locator(".agent-card [data-testid='agent-terminal-preview']").first();
+  // Establish both screen models before leaving the viewport. MiniTerm is
+  // intentionally absent until it has parsed its first nonempty screen.
+  const baseline = `onscreen-baseline-${suffix}`;
+  await cardTerminal.click();
+  await page.keyboard.type(`printf 'onscreen-baseline-%s\\n' ${suffix}`);
+  await page.keyboard.press("Enter");
+  await expect(cardTerminal.locator(".xterm-rows")).toContainText(baseline);
+  await expect(preview).toContainText(baseline);
 
   const panBy = async (dx: number, dy: number, steps: number) => {
     // Drive the real pane wheel handler directly. This is exactly reversible
@@ -805,7 +816,6 @@ test("offscreen terminal stays mounted, suspends writes, and flushes output on r
   // but both must retain enough state to catch up losslessly on return.
   await page.waitForTimeout(900);
   const rows = page.locator(".react-flow__node-term .xterm-rows");
-  const preview = page.locator(".agent-card [data-testid='agent-terminal-preview']").first();
   await expect(rows).not.toContainText(marker);
   await expect(preview).not.toContainText(marker);
   expect(await page.locator(".react-flow__node-term .xterm").count()).toBe(1);

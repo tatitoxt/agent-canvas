@@ -1,4 +1,4 @@
-import { test, expect } from "./fixtures.mjs";
+import { test, expect, selectFixtureVault } from "./fixtures.mjs";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { execSync } from "node:child_process";
@@ -103,16 +103,16 @@ test("topbar keeps connection status compact and accessible in demo mode", async
   await page.goto(`http://127.0.0.1:${port}/`);
   const status = page.getByTestId("daemon-status");
   await expect(status).toHaveAttribute("role", "status");
-  await expect(status).toHaveAttribute("aria-label", "Canvas demo mode; daemon offline");
-  await expect(status).toHaveAttribute("title", "demo mode · start canvasd to connect");
+  await expect(status).toHaveAttribute("aria-label", "Canvas demo preview; daemon offline");
+  await expect(status).toHaveAttribute("title", "browser demo preview · start canvasd to connect");
   await expect(page.locator(".cv-topbar-fuse")).not.toContainText("offline");
 });
 
 async function boot(page: import("@playwright/test").Page) {
   const { port, token, vault, repo } = stack();
-  await page.addInitScript((v) => localStorage.setItem("cv-vault-dir", v), vault);
   await page.goto(`http://127.0.0.1:${port}/?token=${token}`);
   await expect(page.locator(".react-flow")).toBeVisible({ timeout: 15_000 });
+  await selectFixtureVault(page, vault);
   return { port, token, vault, repo };
 }
 
@@ -204,10 +204,10 @@ test("Files and Code editor keep independent workspace listings and Files recove
   const workspacePanelButton = page.locator("button[title='Workspaces']");
   const addWorkspace = async (name: string, repo: string) => {
     await workspacePanelButton.click();
-    await page.getByPlaceholder("+ workspace name").fill(name);
-    const repoInput = page.getByPlaceholder("repo path (~/repos/my-app)");
+    await page.getByLabel("Workspace name").fill(name);
+    const repoInput = page.getByLabel("Repository path");
     await repoInput.fill(repo);
-    await repoInput.press("Enter");
+    await page.getByRole("button", { name: "Add workspace", exact: true }).click();
     await expect(page.locator(".react-flow__node-workspace").filter({ hasText: name }).first()).toBeVisible({ timeout: 8_000 });
   };
   await addWorkspace("Files Alpha", repoA);
@@ -399,9 +399,9 @@ test("Files and Code editor tolerate prototype-named relative repository paths b
   page.on("pageerror", (error) => errors.push(error.message));
   const workspacePanelButton = page.locator("button[title='Workspaces']");
   await workspacePanelButton.click();
-  await page.getByPlaceholder("+ workspace name").fill("Prototype Path Workspace");
-  await page.getByPlaceholder("repo path (~/repos/my-app)").fill("constructor");
-  await page.getByPlaceholder("repo path (~/repos/my-app)").press("Enter");
+  await page.getByLabel("Workspace name").fill("Prototype Path Workspace");
+  await page.getByLabel("Repository path").fill("constructor");
+  await page.getByRole("button", { name: "Add workspace", exact: true }).click();
   await expect(page.locator(".react-flow__node-workspace").filter({ hasText: "Prototype Path Workspace" })).toBeVisible({ timeout: 8_000 });
 
   await page.getByTestId("dock-files").click();
@@ -1238,8 +1238,7 @@ test("Pause all and Resume all return process outcomes without error notices", a
 
 test("Canvas shot exports a PNG download", async ({ page }) => {
   await boot(page);
-  await page.evaluate(() => localStorage.setItem("cv-panelnodes", JSON.stringify({ main: { "panel-inbox": { panel: "inbox", x: 120, y: 160, w: 460, h: 320 } } })));
-  await page.reload();
+  await page.locator("button[title='delegations, status, results and changed files']").click();
   await expect(page.locator(".react-flow__node-panel [data-panel='inbox']")).toBeVisible();
   await page.locator("button[title^='Tools —']").click();
   const dock = page.getByRole("dialog", { name: "Tools panel" });

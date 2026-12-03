@@ -1,4 +1,4 @@
-import { test, expect } from "./fixtures.mjs";
+import { test, expect, selectFixtureVault } from "./fixtures.mjs";
 import { readFileSync, writeFileSync } from "node:fs";
 import { resolve, join } from "node:path";
 
@@ -42,6 +42,7 @@ test("Add to Board carries the visible heading and lands beside the vault card",
   await page.addInitScript((v) => localStorage.setItem("cv-vault-dir", v), vault);
   await page.goto(`http://127.0.0.1:${port}/?token=${token}`);
   await expect(page.locator(".react-flow")).toBeVisible({ timeout: 15_000 });
+  await selectFixtureVault(page, vault);
 
   // Open the vault panel and the pre-seeded note (reading view is default).
   await page.locator("button[title*='your real vault']").first().click();
