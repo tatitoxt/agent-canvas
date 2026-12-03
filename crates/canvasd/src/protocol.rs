@@ -547,6 +547,8 @@ pub fn clamp_to_parent<'a>(requested: &'a str, parent: Option<&str>) -> &'a str 
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
+// Snapshots carry the complete board; ordinary events use the same wire enum.
+#[allow(clippy::large_enum_variant)]
 pub enum ServerMsg {
     Spawned {
         agent_id: String,

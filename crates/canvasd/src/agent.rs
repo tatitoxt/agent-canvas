@@ -47,6 +47,7 @@ impl AgentLease {
         let path = lease_dir.join(format!("{agent_id}.lock"));
         let file = OpenOptions::new()
             .create(true)
+            .truncate(false)
             .read(true)
             .write(true)
             .open(&path)?;
@@ -1128,6 +1129,7 @@ fn secure_shim_dir(dir: &Path) -> Result<()> {
 /// exited — the socket going away while the child lives only happens
 /// when the shim itself died, in which case the session is over anyway.
 #[cfg(unix)]
+#[allow(clippy::too_many_arguments)]
 fn spawn_shim_reader(
     stream: std::os::unix::net::UnixStream,
     id: String,
