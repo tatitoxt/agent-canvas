@@ -95,7 +95,7 @@ files that implement it; "next" items are staged, not committed.
   continuity automatically. A dead owning process cannot be reattached.
 - Local automated reattach checks cover the implementation. Clean-profile
   desktop installation, upgrade and recovery acceptance remain release
-  gates; the complete closing E2E run is still pending.
+  gates; closing E2E results are tracked in the integration PR.
 
 **Stage 3 — machines & bridges**
 - The Topbar machine menu already stubs `Cloud box` and `Phone`
