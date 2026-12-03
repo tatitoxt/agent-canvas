@@ -151,6 +151,28 @@ describe("coordinator terminal delivery", () => {
     useBoard.setState(useBoard.getInitialState(), true);
   });
 
+  it("blocks terminal writes and new sessions when the snapshot reports no local connection", async () => {
+    const agentId = "unreachable-worker";
+    const message = recoverySnapshot("unreachable-runtime", agentId);
+    const socket = await connect({
+      ...message,
+      agents: message.agents.map((agent) => ({ ...agent, runtime_connection: "unavailable" as const })),
+    });
+    expect(useBoard.getState().agents[agentId].runtime_connection).toBe("unavailable");
+    const sentBefore = socket.sent.length;
+    const pendingKeysBefore = Object.keys(localStorage).filter(key => key.startsWith("cv-coordinator-receipt:"));
+    expect(useBoard.getState().sendInput(agentId, encoder.encode("raw input"))).toBe(false);
+    useBoard.getState().threadSend("@Builder inspect the project");
+    useBoard.getState().resumeAgent(agentId);
+    useBoard.getState().freshAgentSession(agentId);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(socket.sent).toHaveLength(sentBefore);
+    expectNoResend(socket);
+    expect(Object.keys(localStorage).filter(key => key.startsWith("cv-coordinator-receipt:"))).toEqual(pendingKeysBefore);
+    expect(threadText()).toContain("no terminal connection in this window");
+    expect(useBoard.getState().agents[agentId].status).toBe("working");
+  });
+
   it.each([
     ["broadcast", false], ["wired orchestrator", false],
     ["broadcast", true], ["wired orchestrator", true],
