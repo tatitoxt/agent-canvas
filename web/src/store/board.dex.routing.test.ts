@@ -6,6 +6,9 @@ describe("Dex command recovery", () => {
   const actions = {
     closeAllCards: vi.fn(async () => true),
     setActiveBoard: vi.fn(() => true),
+    requestNav: vi.fn(),
+    focusSpawn: vi.fn(),
+    setSpawnOpen: vi.fn(),
     openPanelNode: vi.fn(),
     vaultAppend: vi.fn(),
     sendInput: vi.fn(() => true),
@@ -14,6 +17,7 @@ describe("Dex command recovery", () => {
     approveInput: vi.fn(async () => true),
     denyInput: vi.fn(async () => true),
     kill: vi.fn(() => true),
+    clearDone: vi.fn(async () => 0),
   };
 
   beforeEach(() => {
@@ -30,6 +34,39 @@ describe("Dex command recovery", () => {
   afterEach(() => {
     useBoard.setState(initial);
     localStorage.removeItem("cv-thread-log:dex-recovery");
+    localStorage.removeItem("cv-inbox-dismissed-returns:dex-recovery");
+  });
+
+  it("answers Spanish help requests in Spanish without dispatching work", async () => {
+    const quick = await useBoard.getState().quickRequest("ayuda");
+    useBoard.getState().threadSend("comandos");
+    const threadReply = useBoard.getState().threadLog.at(-1)?.text ?? "";
+    for (const action of Object.values(actions)) expect(action).not.toHaveBeenCalled();
+    for (const text of [quick, threadReply]) {
+      expect(text).toContain("Agentes:");
+      expect(text).toContain("Tableros:");
+      expect(text).toContain("Paneles:");
+      expect(text).toContain("CLIs disponibles:");
+    }
+  });
+
+  it("routes common Spanish panel, board, and task commands without spawning agents", () => {
+    useBoard.getState().threadSend("abrir bóveda");
+    expect(actions.requestNav).toHaveBeenCalledWith("vault");
+    expect(useBoard.getState().threadLog.at(-1)?.text).toContain("Abrí bóveda");
+
+    useBoard.getState().threadSend("cambiar al tablero QA");
+    expect(actions.setActiveBoard).toHaveBeenCalledExactlyOnceWith("qa");
+    expect(useBoard.getState().threadLog.at(-1)?.text).toContain("Cambié al tablero QA");
+
+    useBoard.getState().threadSend("crear una tarea");
+    expect(actions.focusSpawn).toHaveBeenCalledExactlyOnceWith();
+    expect(useBoard.getState().threadLog.at(-1)?.text).toContain("Selector de agentes abierto");
+  });
+
+  it("opens a Spanish panel alias from quick request", () => {
+    expect(useBoard.getState().quickRequest("mostrar bandeja")).toBe("Abriendo bandeja.");
+    expect(actions.openPanelNode).toHaveBeenCalledExactlyOnceWith("inbox");
   });
 
   it.each([
@@ -38,13 +75,16 @@ describe("Dex command recovery", () => {
     ["switch to", "switch to QA"],
     ["open setings", "open settings"],
     ["go to setings", "open settings"],
-    ["open constructor", "status"],
+    ["open constructor", "open <panel>"],
     ["close", "close cards"],
     ["close the cards", "close cards"],
     ["gathering notes", "gather"],
     ["noteable", "note <text>"],
     ["approveBuilder", "approve <agent>"],
     ["@Buidler check the build", "@Builder <message>"],
+    ["permision builder", "permission <agent> <level>"],
+    ["handof builder", "handoff <agent> to <cli>"],
+    ["obsidain roadmap", "Obsidian <note>"],
   ])("suggests a supported command for %j without running anything", (input, suggestion) => {
     useBoard.getState().threadSend(input);
     const [request, reply] = useBoard.getState().threadLog;
@@ -95,6 +135,121 @@ describe("Dex command recovery", () => {
     expect(actions.noteUpsert).toHaveBeenCalledWith(null, "todo", "Check the build");
     useBoard.getState().threadSend("approve Builder");
     expect(actions.approveInput).toHaveBeenCalledWith("builder");
+  });
+
+  it("reports a rejected local async command instead of leaving Dex with an unhandled promise", async () => {
+    actions.clearDone.mockRejectedValueOnce(new Error("daemon request timed out"));
+
+    useBoard.getState().threadSend("clear done");
+    await vi.waitFor(() => expect(useBoard.getState().threadLog.at(-1)?.text).toBe("command failed: daemon request timed out"));
+    expect(actions.clearDone).toHaveBeenCalledOnce();
+  });
+
+  it("includes per-terminal states aligned with visible Terminal N references", () => {
+    useBoard.setState({
+      activeBoard: "main",
+      boards: { main: "Main", qa: "QA" },
+      connected: true,
+      agents: {
+        late: { id: "late", name: "Codex", status: "paused", statusSource: "process", board_id: "main", seenAt: 20 },
+        early: { id: "early", name: "Claude", status: "working", statusSource: "heuristic", board_id: "main", seenAt: 10 },
+        other: { id: "other", name: "Gemini", status: "waiting", board_id: "qa", seenAt: 5 },
+      },
+      threadLog: [],
+    } as never);
+
+    useBoard.getState().threadSend("status");
+
+    expect(useBoard.getState().threadLog.at(-1)?.text).toBe(
+        "Main: 2 agents — 1 paused, 1 working (inferred from terminal)\nTerminal 1 — Claude: working (inferred from terminal)\nTerminal 2 — Codex: paused",
+    );
+  });
+
+  it.each(["estado", "resumen", "que esta pasando"])("answers the Spanish %s status shortcut in Spanish", (command) => {
+    useBoard.setState({
+      activeBoard: "main", boards: { main: "Main" }, connected: true,
+      agents: { builder: { id: "builder", name: "Builder", status: "working", statusSource: "process", board_id: "main", seenAt: 1 } },
+      threadLog: [],
+    } as never);
+
+    useBoard.getState().threadSend(command);
+
+    expect(useBoard.getState().threadLog.at(-1)?.text).toContain("Main: 1 agente — 1 trabajando");
+    expect(useBoard.getState().threadLog.at(-1)?.text).toContain("Terminal 1 — Builder: trabajando");
+  });
+
+  it("shows and clears returned delegation results only on the active board", () => {
+    useBoard.setState({
+      activeBoard: "main",
+      canvasId: "dex-recovery",
+      agents: {
+        builder: { id: "builder", name: "Builder", status: "exited", board_id: "main" },
+        reviewer: { id: "reviewer", name: "Reviewer", status: "exited", board_id: "qa" },
+      },
+      edges: {
+        mainResult: { id: "mainResult", from: "builder", to: "done-main", task: "main", state: "returned", result: "ok" },
+        qaResult: { id: "qaResult", from: "reviewer", to: "done-qa", task: "qa", state: "returned", result: "ok" },
+      },
+      dismissedReturns: {},
+    } as never);
+
+    expect(useBoard.getState().quickRequest("status")).toContain("1 returned results");
+    expect(useBoard.getState().quickRequest("clear returned results")).toBe(
+      "cleared 1 returned delegation result from the canvas",
+    );
+    expect(useBoard.getState().dismissedReturns).toEqual({ mainResult: true });
+  });
+
+  it("lists only live agents for the Spanish active-agents shortcut", () => {
+    useBoard.setState({
+      activeBoard: "main", connected: true,
+      agents: {
+        exited: { id: "exited", name: "Old task", status: "exited", board_id: "main", seenAt: 1 },
+        live: { id: "live", name: "Builder", status: "working", board_id: "main", seenAt: 2 },
+      },
+      threadLog: [],
+    } as never);
+
+    useBoard.getState().threadSend("agentes activos");
+
+    expect(useBoard.getState().threadLog.at(-1)?.text).toContain("1 agente activo — 1 trabajando");
+    expect(useBoard.getState().threadLog.at(-1)?.text).toContain("Builder");
+    expect(useBoard.getState().threadLog.at(-1)?.text).not.toContain("Old task");
+  });
+
+  it("keeps Terminal N aligned when exited agents are omitted from running-only status", () => {
+    useBoard.setState({
+      activeBoard: "main", connected: true,
+      agents: {
+        exited: { id: "exited", name: "Old task", status: "exited", board_id: "main", seenAt: 1 },
+        live: { id: "live", name: "Builder", status: "working", board_id: "main", seenAt: 2 },
+      },
+      threadLog: [],
+    } as never);
+
+    useBoard.getState().threadSend("what agents are running");
+
+    expect(useBoard.getState().threadLog.at(-1)?.text).toContain("Terminal 2 — Builder");
+  });
+
+  it.each([
+    ["paused", false, "Builder is paused; resume it before sending a message"],
+    ["waiting", true, "Builder has an approval pending; approve or deny it before sending a message"],
+  ] as const)("does not enqueue a direct mention to a %s terminal with pending approval=%s", (status, approval, message) => {
+    vi.useFakeTimers();
+    const sendInput = vi.fn(() => true);
+    useBoard.setState({
+      activeBoard: "main", connected: true,
+      agents: { builder: { id: "builder", name: "Builder", status, board_id: "main" } },
+      approvals: approval ? { builder: "pending shell input" } : {},
+      ptyBuffers: {}, sendInput, threadLog: [],
+    } as never);
+
+    useBoard.getState().threadSend("@Builder continue the task");
+
+    expect(sendInput).not.toHaveBeenCalled();
+    expect(useBoard.getState().threadLog.at(-1)?.text).toBe(message);
+    vi.clearAllTimers();
   });
 
   it.each([
@@ -189,10 +344,67 @@ describe("Dex terminal reference routing", () => {
       threadLog: [],
     } as never);
 
-    useBoard.getState().commandAgents("orch", "status update");
+    useBoard.getState().threadSend("@all status update");
 
     expect(sendInput).toHaveBeenCalledTimes(2);
-    expect(useBoard.getState().threadLog.at(-1)?.text).toBe("input enqueued for 2/2 connected agents; collecting replies");
+    expect(useBoard.getState().threadLog.at(-1)?.text).toBe("input enqueued for 2 ready agents; collecting replies: status update");
+    vi.clearAllTimers();
+  });
+
+  it("does not broadcast to exited, paused, or approval-waiting terminals", () => {
+    vi.useFakeTimers();
+    const sendInput = vi.fn((_agentId: string, _bytes: Uint8Array) => true);
+    useBoard.setState({
+      activeBoard: "main",
+      agents: {
+        ready: { id: "ready", name: "Codex", status: "working", board_id: "main" },
+        paused: { id: "paused", name: "Claude", status: "paused", board_id: "main" },
+        waiting: { id: "waiting", name: "Gemini", status: "waiting", board_id: "main" },
+        blocked: { id: "blocked", name: "Aider", status: "blocked", board_id: "main" },
+        idle: { id: "idle", name: "Shell", status: "idle", board_id: "main" },
+        exited: { id: "exited", name: "Aider", status: "exited", board_id: "main" },
+      },
+      approvals: { waiting: "approval requested" },
+      connected: true,
+      canvasId: "test-canvas",
+      ptyBuffers: {},
+      sendInput,
+      threadLog: [],
+    } as never);
+
+    useBoard.getState().threadSend("@all inspect the current branch");
+
+    expect(sendInput).toHaveBeenCalledTimes(1);
+    expect(sendInput.mock.calls[0][0]).toBe("ready");
+    expect(useBoard.getState().threadLog.at(-1)?.text).toBe(
+      "input enqueued for 1 ready agent; skipped paused: Terminal 2; awaiting approval: Terminal 3; blocked: Terminal 4; idle: Terminal 5; collecting replies: inspect the current branch",
+    );
+    vi.clearAllTimers();
+  });
+
+  it("reports exactly which Terminal failed during a partial @all broadcast", () => {
+    vi.useFakeTimers();
+    const sendInput = vi.fn((agentId: string, _bytes: Uint8Array) => agentId !== "first");
+    useBoard.setState({
+      activeBoard: "main",
+      agents: {
+        first: { id: "first", name: "Codex", status: "working", board_id: "main", seenAt: 1 },
+        second: { id: "second", name: "Claude", status: "done", board_id: "main", seenAt: 2 },
+        third: { id: "third", name: "Gemini", status: "working", board_id: "main", seenAt: 3 },
+      },
+      connected: true,
+      canvasId: "test-canvas",
+      ptyBuffers: {},
+      sendInput,
+      threadLog: [],
+    } as never);
+
+    useBoard.getState().threadSend("@all report your test results");
+
+    expect(sendInput).toHaveBeenCalledTimes(3);
+    expect(useBoard.getState().threadLog.at(-1)?.text).toBe(
+      "input enqueued for 2/3 ready agents; couldn't reach: Terminal 1 (Codex); collecting replies: report your test results",
+    );
     vi.clearAllTimers();
   });
 
@@ -205,6 +417,8 @@ describe("Dex terminal reference routing", () => {
       _permission?: string,
       _position?: { x: number; y: number },
       _board?: string,
+      _requestId?: string,
+      _initialInput?: string,
     ) => true);
     useBoard.setState({
       connected: true,
@@ -222,11 +436,67 @@ describe("Dex terminal reference routing", () => {
     expect(new Set(delegate.mock.calls.map((call) => call[1].toLowerCase())).size).toBe(4);
     for (const call of delegate.mock.calls) {
       expect(call[2]).toBe("codex");
-      expect(call[3]).toContain("CANVAS_RESULT: <concise findings or outcome>");
+      expect(call[3]).toMatch(/audit Obsidian reliability|check Dex response routing/);
+      expect(call[8]).toContain("CANVAS_RESULT: <concise findings or outcome>");
+      expect(call[8]).toContain(call[3]);
     }
     expect(delegate.mock.calls[0][3]).toContain("audit Obsidian reliability");
     expect(delegate.mock.calls[2][3]).toContain("check Dex response routing");
     expect(useBoard.getState().threadLog.at(-1)?.text).toContain("parallel task sent to 2 codex agents");
+  });
+
+  it("identifies rejected parallel workers and gives a one-worker retry command", () => {
+    const delegate = vi.fn((_from: string, _name: string) => delegate.mock.calls.length !== 2);
+    useBoard.setState({
+      connected: true, canvasId: "test-canvas",
+      orchestrators: { orch: { name: "Dex", board: "main", wired: [] } },
+      agents: {}, delegate, threadLog: [],
+    } as never);
+
+    useBoard.getState().commandAgents("orch", "parallel 3 codex audit the vault");
+
+    expect(delegate).toHaveBeenCalledTimes(3);
+    expect(useBoard.getState().threadLog.at(-1)?.text).toContain("parallel task sent to 2/3 codex agents");
+    expect(useBoard.getState().threadLog.at(-1)?.text).toContain(`not queued: ${delegate.mock.calls[1][1]}`);
+    expect(useBoard.getState().threadLog.at(-1)?.text).toContain('Retry with "parallel 1 codex audit the vault"');
+    expect(new Set(delegate.mock.calls.map((call) => call[1])).size).toBe(3);
+  });
+
+  it("sends global parallel work as delegations with a result protocol", () => {
+    const delegate = vi.fn((
+      _from: string,
+      _name: string,
+      _cli: string,
+      _task: string,
+      _permission?: string,
+      _position?: { x: number; y: number },
+      _board?: string,
+      _requestId?: string,
+      _initialInput?: string,
+    ) => true);
+    useBoard.setState({
+      activeBoard: "main",
+      canvasId: "dex-global-parallel",
+      connected: true,
+      orchestrators: {},
+      agents: {},
+      delegate,
+      threadLog: [],
+    } as never);
+
+    useBoard.getState().threadSend("parallel 2 codex Summarize README.md");
+
+    expect(delegate).toHaveBeenCalledTimes(2);
+    const orchestratorId = delegate.mock.calls[0][0];
+    expect(orchestratorId).toMatch(/^orch-/);
+    for (const call of delegate.mock.calls) {
+      expect(call[0]).toBe(orchestratorId);
+      expect(call[3]).toContain("Summarize README.md");
+      expect(call[8]).toContain("CANVAS_RESULT: <concise findings or outcome>");
+      expect(call[8]).toContain(call[3]);
+      expect(call[6]).toBe("main");
+    }
+    expect(useBoard.getState().threadLog.at(-1)?.text).toContain("parallel delegation requests sent");
   });
 
   it("describes a targeted PTY input as queued while its reply is being collected", () => {

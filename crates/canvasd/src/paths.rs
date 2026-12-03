@@ -11,6 +11,8 @@
 //! the pre-port behavior — existing installs keep their grants, vaults
 //! and config exactly where they already are.
 
+use std::collections::HashSet;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 /// Compile-time platform selector. The public helpers bind it here, so
@@ -193,7 +195,15 @@ pub fn executable_extensions_for(platform: Platform, pathext: Option<&str>) -> V
 /// filesystem is case-insensitive in practice, but checking both keeps
 /// the lookup deterministic on any filesystem).
 pub fn binary_in_dir_for(platform: Platform, dir: &Path, bin: &str, pathext: Option<&str>) -> bool {
-    if dir.join(bin).is_file() {
+    let bare = dir.join(bin);
+    #[cfg(unix)]
+    if platform == Platform::Unix {
+        use std::os::unix::fs::PermissionsExt;
+        return bare.metadata().is_ok_and(|metadata| {
+            metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
+        });
+    }
+    if bare.is_file() {
         return true;
     }
     executable_extensions_for(platform, pathext)
@@ -220,9 +230,136 @@ pub fn binary_on_path(bin: &str) -> bool {
         .any(|dir| binary_in_dir_for(current_platform(), &dir, bin, pathext.as_deref()))
 }
 
+/// Directories used to detect and launch agent CLIs. Finder does not inherit
+/// a terminal's PATH, so on macOS also look in common installation folders.
+/// Keep the supplied order and resolve relative entries before entering an
+/// agent worktree, where they could otherwise refer to different files.
+pub fn agent_cli_paths() -> Vec<PathBuf> {
+    let path = std::env::var_os("PATH");
+    let cwd = std::env::current_dir().ok();
+    let home = home_dir();
+    agent_cli_paths_for(
+        path.as_deref(),
+        cwd.as_deref(),
+        cfg!(target_os = "macos"),
+        home.as_deref(),
+    )
+}
+
+fn agent_cli_paths_for(
+    path: Option<&OsStr>,
+    cwd: Option<&Path>,
+    macos: bool,
+    home: Option<&Path>,
+) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    let mut seen = HashSet::new();
+    let mut add = |entry: PathBuf| {
+        if entry.as_os_str().is_empty() {
+            return;
+        }
+        let entry = if entry.is_absolute() {
+            entry
+        } else if let Some(cwd) = cwd {
+            cwd.join(entry)
+        } else {
+            return;
+        };
+        // A relative PATH entry can resolve beneath a directory containing the
+        // PATH separator. Such a directory cannot be passed to the terminal.
+        if entry.is_absolute()
+            && std::env::join_paths([&entry]).is_ok()
+            && seen.insert(entry.clone())
+        {
+            paths.push(entry);
+        }
+    };
+    if let Some(path) = path {
+        for entry in std::env::split_paths(path) {
+            add(entry);
+        }
+    }
+    if macos {
+        for entry in ["/opt/homebrew/bin", "/usr/local/bin"] {
+            add(PathBuf::from(entry));
+        }
+        if let Some(home) = home {
+            for entry in [".local/bin", ".bun/bin", ".cargo/bin", ".volta/bin"] {
+                add(home.join(entry));
+            }
+        }
+    }
+    paths
+}
+
+/// Find a CLI in the same directory list used to construct its terminal PATH.
+pub fn binary_in_paths(bin: &str, search_paths: &[PathBuf]) -> bool {
+    let pathext = std::env::var("PATHEXT").ok();
+    search_paths
+        .iter()
+        .any(|dir| binary_in_dir_for(current_platform(), dir, bin, pathext.as_deref()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn agent_cli_paths_extend_finder_path_after_existing_entries() {
+        let paths = agent_cli_paths_for(
+            Some(OsStr::new(
+                "/usr/bin::tools:/usr/local/bin:/work/tools:/bin",
+            )),
+            Some(Path::new("/work")),
+            true,
+            Some(Path::new("/Users/operator")),
+        );
+        assert_eq!(
+            paths,
+            [
+                "/usr/bin",
+                "/work/tools",
+                "/usr/local/bin",
+                "/bin",
+                "/opt/homebrew/bin",
+                "/Users/operator/.local/bin",
+                "/Users/operator/.bun/bin",
+                "/Users/operator/.cargo/bin",
+                "/Users/operator/.volta/bin",
+            ]
+            .map(PathBuf::from)
+        );
+    }
+
+    #[test]
+    fn agent_cli_paths_without_macos_fallbacks_keep_the_normal_path_order() {
+        let root = std::env::temp_dir();
+        let path = std::env::join_paths(["second", "", "first", "./second"]).unwrap();
+        let paths = agent_cli_paths_for(Some(&path), Some(&root), false, Some(&root));
+        assert_eq!(paths, [root.join("second"), root.join("first")]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn agent_cli_paths_find_a_local_executable_missing_from_finder_path() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let home = tempfile::tempdir().unwrap();
+        let local_bin = home.path().join(".local/bin");
+        std::fs::create_dir_all(&local_bin).unwrap();
+        let cli = local_bin.join("canvas-test-cli");
+        std::fs::write(&cli, "#!/bin/sh\n").unwrap();
+        let paths = agent_cli_paths_for(
+            Some(OsStr::new("/usr/bin:/bin")),
+            None,
+            true,
+            Some(home.path()),
+        );
+        assert!(!binary_in_paths("canvas-test-cli", &paths));
+        std::fs::set_permissions(cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(binary_in_paths("canvas-test-cli", &paths));
+    }
 
     // ---------- tilde expansion ----------
 
@@ -456,6 +593,14 @@ mod tests {
         std::fs::write(dir.join("plain"), "x").unwrap();
         std::fs::write(dir.join("wincli.exe"), "x").unwrap();
 
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let plain = dir.join("plain");
+            std::fs::set_permissions(&plain, std::fs::Permissions::from_mode(0o600)).unwrap();
+            assert!(!binary_in_dir_for(Platform::Unix, &dir, "plain", None));
+            std::fs::set_permissions(&plain, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
         // Bare names resolve identically on both platforms.
         assert!(binary_in_dir_for(Platform::Unix, &dir, "plain", None));
         assert!(binary_in_dir_for(Platform::Windows, &dir, "plain", None));

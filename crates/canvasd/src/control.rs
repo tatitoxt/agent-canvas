@@ -7,7 +7,8 @@
 //! WebSocket framing contract cannot drift apart.
 
 use crate::agent::{
-    dirty_diff, dirty_files, last_visible_line_for, sensitive_line, worktree_branch, AgentManager,
+    canvas_result_line_for, dirty_diff, dirty_file_count, dirty_files, last_visible_line_for,
+    sensitive_line, worktree_branch, AgentManager,
 };
 use crate::orchestrate::{DelegateParams, Orchestrator, SpawnParams};
 use crate::protocol::{self, ClientMsg, ServerMsg};
@@ -27,7 +28,7 @@ use base64::Engine;
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -334,7 +335,8 @@ pub fn loop_to_snapshot(
 /// snapshots; remotes may be proxies embedding the real host in the path, so
 /// prefer the innermost github.com/… segment when one is present.
 pub fn repo_url(repo_root: &Path) -> Option<String> {
-    std::process::Command::new("git")
+    crate::git::command()
+        .ok()?
         .args([
             "-C",
             &repo_root.to_string_lossy(),
@@ -366,6 +368,89 @@ pub fn approval_lines(pending_inputs: &Mutex<HashMap<String, Vec<u8>>>) -> HashM
         .unwrap()
         .iter()
         .filter_map(|(id, bytes)| sensitive_line(bytes).map(|line| (id.clone(), line)))
+        .collect()
+}
+
+pub fn terminal_delegation_result(agents: &AgentManager, id: &str) -> Option<String> {
+    let bytes = agents.scrollback(id)?;
+    canvas_result_line_for(agents.cli_kind(id), &String::from_utf8_lossy(&bytes))
+        .map(|summary| summary.trim().to_string())
+}
+
+/// Persist the new owner before forwarding any task or releasing the
+/// replacement's exit watcher. The in-memory map is a fast-path cache.
+pub fn reassign_fallback_tickets(
+    store: &Store,
+    pending: &Mutex<HashMap<String, String>>,
+    previous: &str,
+    replacement: &str,
+) -> Result<Option<Vec<String>>> {
+    let tracked = pending.lock().unwrap().get(previous).cloned();
+    let moved = store.reassign_open_delegations(previous, replacement)?;
+    if tracked.is_some() && moved.is_empty() {
+        // A result or removal already won. Discard the spare worker before
+        // it can receive the original task.
+        return Ok(None);
+    }
+    let mut pending = pending.lock().unwrap();
+    pending.remove(previous);
+    if let Some(edge) = tracked
+        .filter(|id| moved.contains(id))
+        .or_else(|| moved.first().cloned())
+    {
+        pending.insert(replacement.into(), edge);
+    }
+    Ok(Some(moved))
+}
+
+pub fn finish_worker_tickets(
+    store: &Store,
+    agents: &AgentManager,
+    pending: &Mutex<HashMap<String, String>>,
+    repo_root: &Path,
+    id: &str,
+) -> Vec<ServerMsg> {
+    let mut edges: Vec<_> = pending.lock().unwrap().remove(id).into_iter().collect();
+    for (edge_id, child) in store.unresolved_delegations().unwrap_or_default() {
+        if child == id && !edges.contains(&edge_id) {
+            edges.push(edge_id);
+        }
+    }
+    if edges.is_empty() {
+        return Vec::new();
+    }
+    let summary = terminal_delegation_result(agents, id);
+    let failure_reason = (agents.exited_without_queued_input(id) != Some(true))
+        .then_some(protocol::DelegationFailureReason::InputDeliveryUnconfirmed);
+    let root = store.agent_repo(id).ok().flatten().map(PathBuf::from);
+    let files = store
+        .agent_worktree_abs(id, root.as_deref().unwrap_or(repo_root))
+        .ok()
+        .flatten()
+        .map(|path| dirty_file_count(&path))
+        .unwrap_or(0);
+    edges
+        .into_iter()
+        .filter_map(|edge_id| {
+            if let Some(summary) = &summary {
+                store
+                    .delegation_resolved_for_child(&edge_id, id, summary, files)
+                    .unwrap_or(false)
+                    .then(|| ServerMsg::Result {
+                        edge_id,
+                        summary: summary.clone(),
+                        files,
+                    })
+            } else {
+                store
+                    .delegation_failed_for_child_with_reason(&edge_id, id, files, failure_reason)
+                    .unwrap_or(false)
+                    .then_some(ServerMsg::DelegationFailed {
+                        edge_id,
+                        failure_reason,
+                    })
+            }
+        })
         .collect()
 }
 
@@ -437,6 +522,18 @@ pub fn snapshot_message(
                         .map(|w| w.is_dir())
                         .unwrap_or(false);
                 protocol::SnapshotAgent {
+                    runtime_connection: if !live.contains_key(&id)
+                        && crate::agent::AgentLease::try_acquire(
+                            &repo_root.join(".canvas/agent-leases"),
+                            &id,
+                        )
+                        .map(|lease| lease.is_none())
+                        .unwrap_or(true)
+                    {
+                        Some("unavailable".into())
+                    } else {
+                        None
+                    },
                     paused: live.get(&id).copied() == Some("paused"),
                     status_source: live
                         .get(&id)
@@ -467,6 +564,8 @@ pub fn snapshot_message(
         )
         .collect();
 
+    let (delegations, delegation_dispatches, failure_reasons) =
+        store.delegation_reconnect_snapshot_with_failure_reasons()?;
     Ok(ServerMsg::Snapshot {
         features: snapshot_features(),
         canvas_id: store.canvas_id().to_string(),
@@ -477,12 +576,14 @@ pub fn snapshot_message(
             .map(|(board_id, name)| protocol::SnapshotBoard { board_id, name })
             .collect(),
         agents: snapshot_agents,
-        delegations: store
-            .delegations_snapshot()
-            .unwrap_or_default()
+        delegations: delegations
             .into_iter()
             .map(
-                |(edge_id, from, to, task, result, state, files, created_at, resolved_at)| {
+                |(
+                    (edge_id, from, to, task, result, state, files, created_at, resolved_at),
+                    request_id,
+                )| {
+                    let failure_reason = failure_reasons.get(&edge_id).copied();
                     protocol::SnapshotDelegation {
                         edge_id,
                         from,
@@ -493,9 +594,22 @@ pub fn snapshot_message(
                         state,
                         created_at,
                         resolved_at,
+                        request_id,
+                        failure_reason,
                     }
                 },
             )
+            .collect(),
+        delegation_dispatches,
+        coordinator_input_receipts: store
+            .recent_coordinator_inputs()?
+            .into_iter()
+            .map(|record| protocol::SnapshotCoordinatorInputReceipt {
+                request_id: record.request_id,
+                agent_id: record.agent_id,
+                board_id: record.board_id,
+                status: record.status,
+            })
             .collect(),
         workspaces: store
             .workspaces_snapshot()
@@ -573,6 +687,13 @@ pub fn snapshot_message(
             .collect(),
         repo_url,
         cli_identities: crate::detect::detect_cli_identities(crate::chain::KNOWN_CLIS),
+        detected_clis: crate::chain::detected_chain(),
+        fallback_clis: crate::chain::KNOWN_CLIS
+            .iter()
+            .map(|cli| (*cli).to_string())
+            .collect(),
+        git_availability: Some(crate::git::availability()),
+        recovery_backup_file: store.recovery_backup_file(),
     })
 }
 
@@ -587,6 +708,9 @@ fn snapshot_features() -> Vec<String> {
         "memory_write_ack".to_string(),
         "memory_cards".to_string(),
         "approval_ack".to_string(),
+        "coordinator_input_ack".to_string(),
+        "coordinator_input_recovery".to_string(),
+        "agent_forget_ack".to_string(),
         "status_source".to_string(),
     ];
     #[cfg(unix)]
@@ -742,7 +866,15 @@ async fn handle_socket(
                         }
                         break;
                     }
-                    handle_client_msg(&text, &state, &identity);
+                    let mut direct_reply = None;
+                    handle_client_msg(&text, &state, &identity, |reply| direct_reply = Some(reply));
+                    if let Some(reply) = direct_reply {
+                        if let Ok(text) = serde_json::to_string(&reply) {
+                            if sender.send(Message::Text(text.into())).await.is_err() {
+                                break;
+                            }
+                        }
+                    }
                 }
                 Some(Ok(Message::Binary(frame))) => {
                     if !ingress.allow_pty(frame.len()) {
@@ -1089,7 +1221,12 @@ fn unsupported(orchestrator: &Orchestrator, cmd: &str) {
 /// the orchestration/core board subset an in-PTY agent needs; heavy UI file
 /// browsers and daemon scheduling surfaces stay on their existing native or
 /// daemon transports rather than being reimplemented behind agent tokens.
-fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlIdentity) {
+fn handle_client_msg(
+    text: &str,
+    state: &ControlSocketState,
+    identity: &ControlIdentity,
+    reply: impl FnOnce(ServerMsg),
+) {
     let orchestrator = &state.orchestrator;
     let msg: ClientMsg = match serde_json::from_str(text) {
         Ok(m) => m,
@@ -1109,6 +1246,7 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
             board_id,
             account_id,
             initial_input,
+            request_id: _,
         } => {
             let mut params = SpawnParams {
                 name,
@@ -1342,6 +1480,16 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
                 Err(message) => orchestrator.emit_error(Some(agent_id), message),
             }
         }
+        ClientMsg::CoordinatorInput(request) => {
+            let receipt = if matches!(identity, ControlIdentity::Operator) {
+                orchestrator.coordinator_input(&request)
+            } else {
+                protocol::CoordinatorInputReceipt::rejected(
+                    "Coordinator input requires operator identity.",
+                )
+            };
+            reply(receipt.for_request(request));
+        }
         ClientMsg::PtyResize {
             agent_id,
             cols,
@@ -1369,6 +1517,7 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
         // another terminal. Kill already requires this command, so both sides
         // of the destructive/approval surface stay unavailable here.
         ClientMsg::ConfirmDestructive { .. } => unsupported(orchestrator, "confirm_destructive"),
+        ClientMsg::ForgetAgent { .. } => unsupported(orchestrator, "forget_agent"),
         ClientMsg::ApproveInput { .. } => unsupported(orchestrator, "approve_input"),
         ClientMsg::DenyInput { .. } => unsupported(orchestrator, "deny_input"),
         ClientMsg::MoveNode { agent_id, x, y } => report(
@@ -1568,6 +1717,139 @@ mod tests {
     use std::time::Duration;
 
     #[test]
+    fn snapshot_reports_the_preserved_database_after_reopening() {
+        let root = tempfile::tempdir().unwrap();
+        let state_dir = root.path().join(".canvas");
+        std::fs::create_dir(&state_dir).unwrap();
+        std::fs::write(state_dir.join("board.db"), b"damaged local board").unwrap();
+        drop(Store::open(root.path()).unwrap());
+        let store = Store::open(root.path()).unwrap();
+        let message = snapshot_message(
+            &store,
+            &AgentManager::new(),
+            root.path(),
+            None,
+            HashMap::new(),
+        )
+        .unwrap();
+        let wire = serde_json::to_value(message).unwrap();
+        let backup = wire["recovery_backup_file"]
+            .as_str()
+            .expect("snapshot recovery notice");
+        assert!(backup.starts_with("board.db.corrupt-"));
+        assert_eq!(
+            Path::new(backup).file_name().and_then(|name| name.to_str()),
+            Some(backup)
+        );
+        assert_eq!(
+            std::fs::read(state_dir.join(backup)).unwrap(),
+            b"damaged local board"
+        );
+    }
+
+    #[test]
+    fn snapshot_preserves_dispatch_ids_after_opening_an_old_database() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::open(root.path()).unwrap();
+        store
+            .delegation_created("old", "parent", "legacy", "Review", None)
+            .unwrap();
+        let path = store.database_path().to_owned();
+        drop(store);
+        let old_schema = rusqlite::Connection::open(path).unwrap();
+        old_schema
+            .execute_batch(
+                "ALTER TABLE delegations DROP COLUMN request_id;
+                 ALTER TABLE delegations DROP COLUMN failure_reason;
+                 DROP TABLE delegation_dispatches;
+                 PRAGMA user_version = 16;",
+            )
+            .unwrap();
+        drop(old_schema);
+
+        let store = Store::open(root.path()).unwrap();
+        store
+            .delegation_created("new", "parent", "child", "Review", Some("dispatch-17"))
+            .unwrap();
+        store
+            .prepare_delegation_dispatch("parent", Some("interrupted"))
+            .unwrap();
+        store
+            .delegation_created("removed", "parent", "child", "Review", Some("archived"))
+            .unwrap();
+        assert!(store.delegation_delete("removed").unwrap());
+        drop(store);
+        let store = Store::open(root.path()).unwrap();
+        let snapshot = snapshot_message(
+            &store,
+            &AgentManager::new(),
+            root.path(),
+            None,
+            HashMap::new(),
+        )
+        .unwrap();
+        let json = serde_json::to_value(snapshot).unwrap();
+        let tickets = json["delegations"].as_array().unwrap();
+        let old = tickets
+            .iter()
+            .find(|ticket| ticket["edge_id"] == "old")
+            .unwrap();
+        let new = tickets
+            .iter()
+            .find(|ticket| ticket["edge_id"] == "new")
+            .unwrap();
+        assert!(old.get("request_id").is_none());
+        assert_eq!(new["request_id"], "dispatch-17");
+        assert_eq!(
+            json["delegation_dispatches"],
+            serde_json::json!([
+                { "from": "parent", "request_id": "archived", "edge_id": "removed" },
+                { "from": "parent", "request_id": "interrupted" }
+            ])
+        );
+    }
+
+    #[test]
+    fn snapshot_recovers_coordinator_receipts_without_prompt_data() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::open(root.path()).unwrap();
+        store
+            .reserve_coordinator_input("earlier", "agent-1", "main")
+            .unwrap();
+        store
+            .finish_coordinator_input("earlier", "written")
+            .unwrap();
+        store
+            .reserve_coordinator_input("interrupted", "agent-2", "main")
+            .unwrap();
+        drop(store);
+
+        let store = Store::open(root.path()).unwrap();
+        let snapshot = snapshot_message(
+            &store,
+            &AgentManager::new(),
+            root.path(),
+            None,
+            HashMap::new(),
+        )
+        .unwrap();
+        let json = serde_json::to_value(snapshot).unwrap();
+        assert!(json["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|feature| feature == "coordinator_input_recovery"));
+        let receipts = json["coordinator_input_receipts"].as_array().unwrap();
+        assert_eq!(receipts.len(), 2);
+        assert!(receipts.contains(&serde_json::json!({
+            "request_id": "earlier", "agent_id": "agent-1", "board_id": "main", "status": "written",
+        })));
+        assert!(receipts.contains(&serde_json::json!({
+            "request_id": "interrupted", "agent_id": "agent-2", "board_id": "main", "status": "pending",
+        })));
+    }
+
+    #[test]
     fn snapshot_advertises_process_suspend_only_on_supported_platforms() {
         assert_eq!(
             snapshot_features()
@@ -1585,6 +1867,13 @@ mod tests {
         assert!(snapshot_features()
             .iter()
             .any(|feature| feature == "vault_create_exclusive"));
+    }
+
+    #[test]
+    fn snapshot_advertises_confirmed_agent_forget() {
+        assert!(snapshot_features()
+            .iter()
+            .any(|feature| feature == "agent_forget_ack"));
     }
 
     #[test]
@@ -1671,6 +1960,44 @@ mod tests {
     }
 
     #[test]
+    fn coordinator_input_replies_directly_and_requires_operator_on_native_socket() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(tmp.path()).unwrap());
+        let orchestrator = Orchestrator::new(
+            store,
+            Arc::new(AgentManager::new()),
+            tmp.path().into(),
+            crate::orchestrate::tokio_task_spawner(),
+        );
+        let mut listener = orchestrator.subscribe_control();
+        let state = ControlSocketState {
+            orchestrator,
+            auth: ControlAuth::new("operator-token".into()),
+        };
+        let message = serde_json::json!({
+            "cmd": "coordinator_input", "request_id": "r1", "board_id": "main",
+            "canvas_id": state.orchestrator.store.canvas_id(), "agent_id": "a1", "data": "aGk=",
+        })
+        .to_string();
+        let mut direct = None;
+        handle_client_msg(
+            &message,
+            &state,
+            &ControlIdentity::Agent("a1".into()),
+            |reply| direct = Some(reply),
+        );
+        assert!(
+            matches!(direct, Some(ServerMsg::CoordinatorInputResult { request_id, agent_id, receipt })
+            if request_id == "r1" && agent_id == "a1" && receipt.status == protocol::CoordinatorInputStatus::Rejected
+                && receipt.message.as_deref().is_some_and(|message| message.contains("operator identity")))
+        );
+        assert!(matches!(
+            listener.try_recv(),
+            Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+        ));
+    }
+
+    #[test]
     fn operator_confirmation_messages_are_rejected_on_the_agent_socket() {
         let tmp = tempfile::tempdir().unwrap();
         let store = std::sync::Arc::new(Store::open(&tmp.path().join("c.db")).unwrap());
@@ -1695,6 +2022,7 @@ mod tests {
                 &serde_json::to_string(&msg).unwrap(),
                 &state,
                 &ControlIdentity::Operator,
+                |_| panic!("unexpected direct reply"),
             );
             match rx.try_recv() {
                 Ok(ServerMsg::Error { message, .. }) => {
@@ -1729,6 +2057,7 @@ mod tests {
                 &serde_json::json!({"cmd": cmd, "board_id": "main"}).to_string(),
                 &state,
                 &ControlIdentity::Operator,
+                |_| {},
             );
             match (rx.try_recv(), paused) {
                 (Ok(ServerMsg::AgentProcessesPaused { count }), true) => assert_eq!(count, 0),

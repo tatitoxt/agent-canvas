@@ -480,10 +480,7 @@ body,
   outline: 1.5px solid var(--cv-accent) !important;
   outline-offset: 0;
   border-radius: 12px;
-  /* Put the selected node's resize handles above floating canvas rails.
-     A local handle z-index cannot escape the node's React Flow stacking
-     context, so the selected node itself must win hit testing. */
-  z-index: 30 !important;
+  /* Window order comes from cardZ; selection only changes the accent ring. */
 }
 
 /* Drag pickup — keep the card readable under the pointer while the wrapper
@@ -496,7 +493,6 @@ body,
      outside the drop rect. */
   outline-offset: -1.5px;
   border-radius: 14px;
-  z-index: 40 !important;
 }
 .react-flow__node.dragging > * {
   opacity: 0.92 !important;
@@ -834,6 +830,11 @@ button.cv-card-close:hover,
 .cv-menu-scroll {
   scrollbar-width: thin;
   scrollbar-color: color-mix(in srgb, var(--cv-ink) 22%, transparent) transparent;
+}
+/* One scroll area for the spawn form: flex compression must not collapse
+   the CLI grid under the availability notice or task controls. */
+.cv-spawn-menu > * {
+  flex-shrink: 0;
 }
 .cv-menu-scroll::-webkit-scrollbar {
   width: 5px;

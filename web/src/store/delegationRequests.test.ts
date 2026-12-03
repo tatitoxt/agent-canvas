@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { rememberDelegationRequest, takeDelegationRequest, takeLegacyDelegationRequest } from "./delegationRequests";
+import { DELEGATION_REQUEST_TTL_MS, PARALLEL_RETRY_HINT_TTL_MS, clearParallelRetryHint, forgetRememberedDexDispatch, interruptedDexDelegations, noteDexDispatchEvidence, rememberDelegationRequest, restoreRememberedDexDispatches, takeDelegationRequest, takeLegacyDelegationRequest, takeParallelRetryCommand } from "./delegationRequests";
 
 describe("correlated delegation requests", () => {
   afterEach(() => vi.useRealTimers());
@@ -38,5 +38,89 @@ describe("correlated delegation requests", () => {
     expect(takeLegacyDelegationRequest("orch", "worker")).toBeUndefined();
     expect(takeDelegationRequest("legacy-a")).toMatchObject({ position: { x: 10, y: 20 } });
     expect(takeDelegationRequest("legacy-b")).toMatchObject({ position: { x: 30, y: 40 } });
+  });
+
+  it("leaves restored attempts for correlation by ID and scopes legacy replies to the active canvas", () => {
+    const worker = { from: "orch", name: "worker" };
+    rememberDelegationRequest("saved", { ...worker, purpose: "parallel", canvasId: "a" });
+    takeDelegationRequest("saved");
+    restoreRememberedDexDispatches("a");
+    rememberDelegationRequest("live-a", { ...worker, canvasId: "a" });
+    rememberDelegationRequest("live-b", { ...worker, canvasId: "b" });
+
+    expect(takeLegacyDelegationRequest("orch", "worker", undefined, "b")?.requestId).toBe("live-b");
+    expect(takeLegacyDelegationRequest("orch", "worker", undefined, "a")?.requestId).toBe("live-a");
+    expect(takeLegacyDelegationRequest("orch", "worker", undefined, "a")).toBeUndefined();
+    expect(takeDelegationRequest("saved")?.restoredFromStorage).toBe(true);
+    forgetRememberedDexDispatch("a", "saved");
+  });
+
+  it("retains recorded evidence after placement expires and never downgrades it", () => {
+    vi.useFakeTimers();
+    const canvasId = "expired-placement-canvas";
+    const requestId = "expired-placement";
+    rememberDelegationRequest(requestId, {
+      canvasId,
+      from: "orch",
+      name: "worker",
+      purpose: "parallel",
+      position: { x: 10, y: 20 },
+      retryCommand: "parallel 1 codex sample",
+    });
+    interruptedDexDelegations(canvasId, "disconnect");
+    expect(noteDexDispatchEvidence(canvasId, requestId, "orch", "recorded")).toBeDefined();
+    expect(takeParallelRetryCommand(requestId)).toBeUndefined();
+
+    vi.advanceTimersByTime(DELEGATION_REQUEST_TTL_MS + 1);
+    const pending = interruptedDexDelegations(canvasId, "snapshot").find((row) => row.requestId === requestId);
+    expect(pending).toMatchObject({ interruption: "recorded", restoredFromStorage: true });
+    expect(pending?.position).toBeUndefined();
+    expect(noteDexDispatchEvidence(canvasId, requestId, "orch", "unknown")).toBeUndefined();
+    expect(takeLegacyDelegationRequest("orch", "worker", undefined, canvasId)).toBeUndefined();
+    takeDelegationRequest(requestId);
+    forgetRememberedDexDispatch(canvasId, requestId);
+  });
+
+  it("keeps parallel retry text after the short name reservation expires", () => {
+    vi.useFakeTimers();
+    rememberDelegationRequest("parallel-slow", {
+      from: "orch",
+      name: "codex-1",
+      purpose: "parallel",
+      retryCommand: "parallel 1 codex inspect release",
+    });
+
+    vi.advanceTimersByTime(120_001);
+
+    expect(takeDelegationRequest("parallel-slow")).toBeUndefined();
+    expect(takeParallelRetryCommand("parallel-slow")).toBe("parallel 1 codex inspect release");
+    expect(takeParallelRetryCommand("parallel-slow")).toBeUndefined();
+  });
+
+  it("clears retry metadata as soon as the worker is accepted", () => {
+    rememberDelegationRequest("parallel-accepted", {
+      from: "orch",
+      name: "codex-1",
+      purpose: "parallel",
+      retryCommand: "parallel 1 codex inspect release",
+    });
+
+    clearParallelRetryHint("parallel-accepted");
+
+    expect(takeParallelRetryCommand("parallel-accepted")).toBeUndefined();
+  });
+
+  it("expires retry metadata after its independent retention window", () => {
+    vi.useFakeTimers();
+    rememberDelegationRequest("parallel-expired", {
+      from: "orch",
+      name: "codex-1",
+      purpose: "parallel",
+      retryCommand: "parallel 1 codex inspect release",
+    });
+
+    vi.advanceTimersByTime(PARALLEL_RETRY_HINT_TTL_MS + 1);
+
+    expect(takeParallelRetryCommand("parallel-expired")).toBeUndefined();
   });
 });

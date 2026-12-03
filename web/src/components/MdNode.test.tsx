@@ -204,7 +204,7 @@ describe("pinned Vault drafts", () => {
 
   it("vetoes switching to vault B with a dirty Ideas.md pin in vault A, including during Save", async () => {
     const lists = vi.fn();
-    let socket!: { onclose?: () => void };
+    let socket!: { onclose?: () => void; onmessage?: (event: { data: string }) => void };
     vi.stubGlobal("WebSocket", class {
       static OPEN = 1;
       readyState = 1;
@@ -223,7 +223,12 @@ describe("pinned Vault drafts", () => {
     let finish!: (success: boolean) => void;
     write.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
     await act(async () => {
+      useBoard.setState({ canvasId: "md-node-vault-canvas" });
       original.connect("test-token");
+      socket.onmessage?.({ data: JSON.stringify({
+        type: "snapshot", canvas_id: "md-node-vault-canvas", agents: [], layout: {},
+      }) });
+      await useBoard.getState().vaultList(a);
       useBoard.setState({ vaultKnown: [{ name: "Vault A", path: a }, { name: "Vault B", path: b }] });
       root.render(<><PinnedNote /><VaultPanel /></>);
     });
@@ -245,7 +250,7 @@ describe("pinned Vault drafts", () => {
     await chooseB();
     expect(useBoard.getState().vaultDir).toBe(a);
     expect(editor().value).toBe(draft);
-    expect(localStorage.getItem("cv-vault-dir")).not.toBe(b);
+    expect(localStorage.getItem("cv-vault-selection:md-node-vault-canvas")).not.toBe(JSON.stringify(b));
 
     await act(async () => finish(false));
     expect(editor().value).toBe(draft);
@@ -254,7 +259,7 @@ describe("pinned Vault drafts", () => {
     await chooseB();
     expect(useBoard.getState().vaultDir).toBe(b);
     expect(lists.mock.calls).toEqual([[a], [b]]);
-    expect(localStorage.getItem("cv-vault-dir")).toBe(b);
+    expect(localStorage.getItem("cv-vault-selection:md-node-vault-canvas")).toBe(JSON.stringify(b));
     expect(host.textContent).toContain("OTHER VAULT");
     expect(editor()).toBeNull();
     expect(write.mock.calls).toEqual(Array(2).fill([path, draft, base, false, a]));

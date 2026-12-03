@@ -10,6 +10,7 @@ import { ReadingView, IMAGE_RE } from "./noteView";
 import { resolveNotePath } from "./notePath";
 import { GeneratePdfMenu } from "./GeneratePdfMenu";
 import { createVaultDraftLock, isVaultDraftRegistered, saveVaultDraftEditors, vaultDraftEditors, vaultDraftSavers } from "../board/vaultDraftRegistry";
+import { loadVaultPreferences, removeVaultPreferencePath, renameVaultPreferencePath, saveVaultPreferences, type VaultPreferences } from "./vaultPreferences";
 
 const tabBtn = (on: boolean): React.CSSProperties => ({
   border: "none",
@@ -105,11 +106,13 @@ function GraphView({ text, path, entries, onOpen }: {
     [...text.matchAll(/\[\[([^\]|]+)(?:\|[^\]]*)?\]\]/g)].map((m) => m[1].trim()),
   )];
   const mdLinks = [...new Set(
-    [...text.matchAll(/\[([^\]]+)\]\(([^)]+\.md)\)/g)].map((m) => m[2].trim()),
+    [...text.matchAll(/\[[^\]]*\]\((<[^>]+>|[^)\s]+)(?:\s+[^)]*)?\)/g)]
+      .map((m) => m[1].replace(/^<|>$/g, "").trim())
+      .filter((target) => /\.md(?:[?#]|$)/i.test(target))
+      .map((target) => target.split(/[?#]/, 1)[0]),
   )];
   const all = [...new Set([...links, ...mdLinks])];
-  const resolve = (name: string) =>
-    entries.find((e) => e === name || e.endsWith(`/${name}.md`) || e === `${name}.md` || e.replace(/\.md$/, "") === name);
+  const resolve = (name: string) => resolveNotePath(entries, name, path);
 
   const W = 560, H = 520, cx = W / 2, cy = H / 2;
   const R = Math.min(210, 90 + all.length * 9);
@@ -259,10 +262,6 @@ function sortDir(d: TreeDir): TreeDir[] {
   return [...d.dirs.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
 
-const BOOKMARKS_KEY = "cv-vault-bookmarks";
-const RECENT_KEY = "cv-vault-recent";
-const COLLAPSED_KEY = "cv-vault-collapsed";
-
 function FileTree({ entries, collapsed, toggle, vaultFile, onOpen, onPin, onBookmark, onDelete, onContext, armedDel, bookmarks, depth = 0 }: {
   entries: TreeDir;
   collapsed: Set<string>;
@@ -411,6 +410,15 @@ function SourceEditor({ path, text, vaultDir, panelId, onDraft, onResolveConflic
     }
   }, [path, text, vaultDir]);
   const dirty = draft !== saved;
+  const missingAfterReadFailure = (candidatePath: string) => {
+    const state = useBoard.getState();
+    return state.vaultDir === vaultDir && state.vaultReadFailure?.dir === vaultDir &&
+      state.vaultReadFailure.path === candidatePath && !state.vaultEntries.includes(candidatePath);
+  };
+
+  useEffect(() => {
+    if (!dirty) useBoard.getState().clearVaultNavigationBlockIfClean();
+  }, [dirty]);
 
   useEffect(() => {
     const save = async () => {
@@ -421,6 +429,10 @@ function SourceEditor({ path, text, vaultDir, panelId, onDraft, onResolveConflic
       }
       const savedPath = syncedRef.current.path;
       const snapshot = draftRef.current;
+      if (missingAfterReadFailure(savedPath)) {
+        setSaveError("This note was moved or removed from the vault. Saving here could recreate it at the old path; copy or discard the draft first.");
+        return false;
+      }
       savingRef.current = true;
       setSaving(true);
       setSaveError(null);
@@ -469,6 +481,7 @@ function SourceEditor({ path, text, vaultDir, panelId, onDraft, onResolveConflic
     return () => {
       vaultDraftSavers.delete(id);
       lock.dispose();
+      queueMicrotask(() => useBoard.getState().clearVaultNavigationBlockIfClean());
     };
   }, [notify, onDraft, panelId, path, vaultWrite, vaultDir]);
 
@@ -476,6 +489,10 @@ function SourceEditor({ path, text, vaultDir, panelId, onDraft, onResolveConflic
     if (transitioning || savingRef.current) return;
     const savedPath = path;
     const snapshot = draftRef.current;
+    if (missingAfterReadFailure(savedPath)) {
+      setSaveError("This note was moved or removed from the vault. Saving here could recreate it at the old path; copy or discard the draft first.");
+      return;
+    }
     savingRef.current = true;
     setSaving(true);
     setSaveError(null);
@@ -596,6 +613,19 @@ function SourceEditor({ path, text, vaultDir, panelId, onDraft, onResolveConflic
         >
           {saving ? "saving…" : dirty ? "save to vault ⌘S" : "saved"}
         </button>
+        {dirty && <button
+          type="button"
+          disabled={saving || transitioning}
+          onClick={() => {
+            draftRef.current = savedRef.current;
+            setDraft(savedRef.current);
+            setSaveError(null);
+            onDraft?.(path, savedRef.current);
+          }}
+          style={{ padding: "3px 8px", borderRadius: 8, fontSize: "var(--cv-text-xxs)", cursor: "pointer", border: "1px solid var(--cv-glass-edge)", background: "var(--cv-glass-hi)", color: "var(--cv-ink)" }}
+        >
+          discard draft
+        </button>}
         {saveError && <span role="alert" style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-blocked)" }}>{saveError}</span>}
         {saveError && onResolveConflict && (
           <button
@@ -623,6 +653,9 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
   const vaultListing = useBoard((s) => s.vaultListing);
   const vaultFile = useBoard((s) => s.vaultFile);
   const vaultReadFailure = useBoard((s) => s.vaultReadFailure);
+  const vaultNavigationBlocked = useBoard((s) => s.vaultNavigationBlocked);
+  const vaultReloadBlocked = useBoard((s) => s.vaultReloadBlocked);
+  const vaultStaleNoteRecovery = useBoard((s) => s.vaultStaleNoteRecovery);
   const vaultList = useBoard((s) => s.vaultList);
   const vaultRead = useBoard((s) => s.vaultRead);
   const vaultCreateAndOpen = useBoard((s) => s.vaultCreateAndOpen);
@@ -631,7 +664,7 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
   const vaultAssets = useBoard((s) => s.vaultAssets);
   const mdContents = useBoard((s) => s.mdContents);
   const closeVaultFile = useBoard((s) => s.closeVaultFile);
-  const vaultHits = useBoard((s) => s.vaultHits);
+  const vaultSearchResults = useBoard((s) => s.vaultSearchResults);
   const vaultSearch = useBoard((s) => s.vaultSearch);
   const vaultKnown = useBoard((s) => s.vaultKnown);
   const vaultDiscover = useBoard((s) => s.vaultDiscover);
@@ -643,54 +676,53 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
   const vaultGraph = useBoard((s) => s.vaultGraph);
   const vaultGraphReq = useBoard((s) => s.vaultGraphReq);
   const notify = useBoard((s) => s.notify);
-  const [dir, setDir] = useState(vaultDir || "");
+  const [dir, setDir] = useState(() => {
+    if (vaultDir) return vaultDir;
+    // Older builds may have auto-mounted this path. Offer it for review.
+    try { return localStorage.getItem("cv-selected-vault-dir") ?? localStorage.getItem("cv-vault-dir") ?? ""; } catch { return ""; }
+  });
   const [filter, setFilter] = useState("");
+  const searchResult = vaultSearchResults[`${vaultDir}\u0000${filter.trim().toLowerCase()}`];
+  const searchReady = searchResult !== undefined;
+  const searchHits = searchResult?.hits ?? [];
   const activeVault = vaultKnown.find((v) => v.path === vaultDir);
 
-  const [bookmarks, setBookmarks] = useState<Set<string>>(() => {
-    try { return new Set(JSON.parse(localStorage.getItem(BOOKMARKS_KEY) ?? "[]")); } catch { return new Set(); }
-  });
-  const [collapsed, setCollapsed] = useState<Set<string>>(() => {
-    try { return new Set(JSON.parse(localStorage.getItem(COLLAPSED_KEY) ?? "[]")); } catch { return new Set(); }
-  });
+  const [storedPreferences, setStoredPreferences] = useState<{ dir: string; value: VaultPreferences }>(() => ({
+    dir: vaultDir,
+    value: loadVaultPreferences(vaultDir),
+  }));
+  // Derive from the newly selected vault during render so one frame of the
+  // previous vault's preferences is never interactive after a root switch.
+  const preferences = storedPreferences.dir === vaultDir ? storedPreferences.value : loadVaultPreferences(vaultDir);
+  const bookmarks = useMemo(() => new Set(preferences.bookmarks), [preferences.bookmarks]);
+  const collapsed = useMemo(() => new Set(preferences.collapsed), [preferences.collapsed]);
+  useEffect(() => {
+    setStoredPreferences({ dir: vaultDir, value: loadVaultPreferences(vaultDir) });
+  }, [vaultDir]);
+  const persistPreferences = (next: VaultPreferences) => {
+    setStoredPreferences({ dir: vaultDir, value: next });
+    saveVaultPreferences(vaultDir, next);
+  };
   const toggleCollapsed = (p: string) => {
-    setCollapsed((prev) => {
-      const next = new Set(prev);
-      if (next.has(p)) next.delete(p); else next.add(p);
-      localStorage.setItem(COLLAPSED_KEY, JSON.stringify([...next]));
-      return next;
-    });
+    const next = new Set(preferences.collapsed);
+    if (next.has(p)) next.delete(p); else next.add(p);
+    persistPreferences({ ...preferences, collapsed: [...next] });
   };
   const toggleBookmark = (p: string) => {
-    setBookmarks((prev) => {
-      const next = new Set(prev);
-      if (next.has(p)) next.delete(p); else next.add(p);
-      localStorage.setItem(BOOKMARKS_KEY, JSON.stringify([...next]));
-      return next;
-    });
+    const next = new Set(preferences.bookmarks);
+    if (next.has(p)) next.delete(p); else next.add(p);
+    persistPreferences({ ...preferences, bookmarks: [...next] });
   };
   // Recent files — Obsidian tracks what you opened; we keep the last 8.
-  const [recent, setRecent] = useState<string[]>(() => {
-    try { return JSON.parse(localStorage.getItem(RECENT_KEY) ?? "[]"); } catch { return []; }
-  });
+  const recent = preferences.recent;
   useEffect(() => {
     const p = vaultFile?.path;
-    if (!p) return;
-    setRecent((prev) => {
-      const next = [p, ...prev.filter((r) => r !== p)].slice(0, 8);
-      try { localStorage.setItem(RECENT_KEY, JSON.stringify(next)); } catch { /* noop */ }
-      return next;
-    });
-  }, [vaultFile?.path]);
-  // Your vault, always mounted: reopen the last vault dir automatically.
-  useEffect(() => {
-    if (vaultDir) return;
-    let saved: string | null = null;
-    try { saved = localStorage.getItem("cv-vault-dir"); } catch { saved = null; }
-    if (saved) vaultList(saved);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [vaultDir]);
-
+    if (!p || !vaultDir) return;
+    const next = [p, ...preferences.recent.filter((r) => r !== p)].slice(0, 8);
+    if (next.length !== preferences.recent.length || next.some((value, index) => value !== preferences.recent[index])) {
+      persistPreferences({ ...preferences, recent: next });
+    }
+  }, [vaultDir, vaultFile?.path, preferences]);
   // Debounced full-text search — filename filter stays instant, content
   // hits arrive via `vault_hits`.
   useEffect(() => {
@@ -713,13 +745,14 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
     setRenName(path?.replace(/\.md$/i, "") ?? "");
     setRenamePrompt(null);
   }, [vaultFile?.path]);
-  // Keep the reading pane in sync with edits made in Obsidian itself. Pause
-  // polling while Source/Split is active so an in-progress draft stays local.
+  // Keep the open note in sync with edits made in Obsidian itself, including
+  // removals/renames while Source or Split is active. SourceEditor accepts a
+  // fresh read only while clean, and Split renders its local draft, so polling
+  // does not replace an in-progress editor draft.
   useEffect(() => {
     // Keep the title input mounted while the user renames/moves a note. A
-    // background read replaces vaultFile on every poll and can otherwise
-    // interrupt the focused draft before Enter/blur commits it.
-    if (!vaultFile || view !== "reading" || renaming) return;
+    // background read can otherwise interrupt the focused title before commit.
+    if (!vaultFile || renaming) return;
     const timer = window.setInterval(() => {
       // Vault panels share the selected-file store. Any other panel instance
       // can otherwise refresh that file while this instance has a rename
@@ -733,18 +766,24 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
       }
     }, 1800);
     return () => window.clearInterval(timer);
-  }, [view, vaultFile?.path, vaultRead, renaming]);
+  }, [vaultFile?.path, vaultRead, renaming]);
   const [splitDraft, setSplitDraft] = useState<{ path: string; text: string } | null>(null);
   const onSourceDraft = useCallback((path: string, text: string) => setSplitDraft({ path, text }), []);
   const previewText = view === "split" && splitDraft && splitDraft.path === vaultFile?.path ? splitDraft.text : vaultFile?.text ?? "";
   const previewRef = useRef<HTMLDivElement>(null);
   const copyDraftsAndReload = async (path: string) => {
     try {
-      await useBoard.getState().vaultReloadNote(path, async (drafts) => {
+      const reloaded = await useBoard.getState().vaultReloadNote(path, async (drafts) => {
         const backup = drafts.map((draft, index) => `--- ${path} · draft ${index + 1} ---\n${draft}`).join("\n\n");
         await navigator.clipboard.writeText(backup);
         notify(`${drafts.length} draft${drafts.length === 1 ? "" : "s"} copied for ${path}.`);
       });
+      if (!reloaded) {
+        const blocked = useBoard.getState().vaultReloadBlocked;
+        notify(blocked?.path === path
+          ? `Drafts were copied, but the note was not reloaded: ${blocked.message}`
+          : `The note was not reloaded; drafts remain in the editor.`);
+      }
     } catch {
       notify("Could not copy the drafts; they are still in the editor.");
     }
@@ -762,9 +801,59 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
       release();
     }
   };
+  const toggleTask = async (line: number, done: boolean) => {
+    const visible = useBoard.getState().vaultFile;
+    if (!visible) return;
+    const draftsBeforeSave = vaultDraftEditors(vaultDir, visible.path)
+      .map((editor) => editor.draft())
+      .filter((draft): draft is string => draft !== null);
+    const expectedText = draftsBeforeSave.at(-1) ?? visible.text;
+    await withSavedDrafts(async () => {
+      const before = useBoard.getState().vaultFile;
+      if (before?.path !== visible.path || before.text !== visible.text) return false;
+      if (!await vaultRead(visible.path, true)) return false;
+      const fresh = useBoard.getState().vaultFile;
+      if (fresh?.path !== visible.path) return false;
+      if (fresh.text !== expectedText) {
+        notify("This note changed since the current view. It was refreshed; review the task and click again.");
+        return false;
+      }
+      const lines = fresh.text.split("\n");
+      const taskLine = lines[line];
+      if (!taskLine || !/^\s*[-*]\s+\[[ xX]\]\s+/.test(taskLine)) {
+        notify("This task line changed. The note was refreshed; review it and click again.");
+        return false;
+      }
+      lines[line] = taskLine.replace(/^(\s*[-*]\s+\[)[ xX](\])/, `$1${done ? "x" : " "}$2`);
+      const next = lines.join("\n");
+      if (!await vaultWrite(visible.path, next, fresh.text, false, vaultDir)) return false;
+      return await vaultRead(visible.path, true);
+    });
+  };
   const openNote = async (path: string) => {
     if (useBoard.getState().vaultFile?.path === path) return;
     await useBoard.getState().vaultOpenNote(path);
+  };
+  const refreshAfterReadFailure = async () => {
+    const failure = useBoard.getState().vaultReadFailure;
+    if (!failure || failure.dir !== vaultDir || !await vaultList(vaultDir)) return;
+    const refreshed = useBoard.getState();
+    if (refreshed.vaultDir !== vaultDir || refreshed.vaultFile?.path !== failure.path) return;
+    if (refreshed.vaultEntries.includes(failure.path)) {
+      if (useBoard.getState().vaultStaleNoteRecovery?.path === failure.path) useBoard.setState({ vaultStaleNoteRecovery: null });
+      return;
+    }
+    const current = useBoard.getState();
+    if (current.vaultDir === vaultDir && current.vaultFile?.path === failure.path && !current.vaultEntries.includes(failure.path)) {
+      const hasDraft = vaultDraftEditors(vaultDir, failure.path).some((editor) => editor.draft() !== null);
+      useBoard.setState({ vaultStaleNoteRecovery: {
+        dir: vaultDir,
+        path: failure.path,
+        message: hasDraft
+          ? `“${failure.path}” is missing from the vault. Its draft remains open; saving to the old path could recreate a duplicate. Copy or discard the draft before leaving this note.`
+          : `“${failure.path}” is missing from the vault. Choose a possible renamed note below or close this note.`,
+      } });
+    }
   };
   const [genOpen, setGenOpen] = useState(false);
   const [newNote, setNewNote] = useState(false);
@@ -784,6 +873,17 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
   const [backlinksOpen, setBacklinksOpen] = useState(false);
   const [imgView, setImgView] = useState<string | null>(null);
   const [pendingAnchor, setPendingAnchor] = useState<string | null>(null);
+  const staleRecoveryActive = vaultStaleNoteRecovery?.dir === vaultDir && vaultStaleNoteRecovery.path === vaultFile?.path;
+  const staleRecoveryCandidates = useMemo(() => {
+    if (!staleRecoveryActive || !vaultStaleNoteRecovery) return [];
+    const basename = vaultStaleNoteRecovery.path.split("/").pop()?.toLowerCase();
+    if (!basename) return [];
+    return vaultEntries.filter((entry) => entry.toLowerCase() !== vaultStaleNoteRecovery.path.toLowerCase() &&
+      entry.split("/").pop()?.toLowerCase() === basename);
+  }, [staleRecoveryActive, vaultStaleNoteRecovery, vaultEntries]);
+  const staleRecoveryHasDraft = staleRecoveryActive && vaultStaleNoteRecovery
+    ? vaultDraftEditors(vaultDir, vaultStaleNoteRecovery.path).some((editor) => editor.draft() !== null)
+    : false;
 
   // Click in the tree: .md opens the reader, an image opens a lightbox.
   const openEntry = (e: string) => {
@@ -798,6 +898,19 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
       if (!await vaultList(nextDir)) return false;
       setSplitDraft(null);
     });
+  };
+
+  const chooseVaultFolder = async () => {
+    try {
+      const { open } = await import("@tauri-apps/plugin-dialog");
+      const selected = await open({ directory: true, multiple: false, title: "Open a notes folder" });
+      if (typeof selected !== "string" || !selected) return;
+      setDir(selected);
+      const changed = await changeVault(selected);
+      if (changed) setSwitchOpen(false);
+    } catch (error) {
+      notify(`Could not open the folder picker: ${error instanceof Error ? error.message : String(error)}`);
+    }
   };
 
   // Backlinks — Obsidian's "Linked mentions": fetch the vault graph when a
@@ -816,9 +929,14 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [backlinksOpen, vaultFile?.path]);
   const unlinked = useMemo(() => {
-    if (!backlinksOpen || !noteTitle) return [] as typeof vaultHits;
-    return vaultHits.filter((h) => h.text.includes(noteTitle) && !h.text.includes(`[[${noteTitle}`));
-  }, [vaultHits, noteTitle, backlinksOpen]);
+    if (!backlinksOpen || !noteTitle) return [] as typeof searchHits;
+    const title = noteTitle.toLowerCase();
+    const result = vaultSearchResults[`${vaultDir}\u0000${title}`];
+    return (result?.hits ?? []).filter((h) => {
+      const line = h.text.toLowerCase();
+      return line.includes(title) && !line.includes(`[[${title}`);
+    });
+  }, [vaultSearchResults, vaultDir, noteTitle, backlinksOpen]);
 
   /** Headings of the open note for the Outline dropdown (Obsidian's Outline
    * panel): skips frontmatter and fenced code, keeps the line index used by
@@ -890,6 +1008,7 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
     if (armedDel === p) {
       const deleteFile = async () => {
         if (!await vaultDelete(p)) return;
+        persistPreferences(removeVaultPreferencePath(preferences, p));
         setArmedDel(null);
         const current = useBoard.getState();
         if (current.vaultDir === vaultDir && current.vaultFile?.path === p) {
@@ -913,6 +1032,7 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
       renameCommit.current = false;
       return;
     }
+    persistPreferences(renameVaultPreferencePath(preferences, path, newPath));
     notify(`renamed → ${newPath}`);
     setRenaming(false);
   };
@@ -1003,16 +1123,23 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
     const [base, ...rest] = name.split("#");
     const anchor = rest.join("#").trim().toLowerCase();
     const target = base.trim().replace(/\.md$/i, "");
-    const hit = resolveNotePath(vaultEntries, target);
-    const existing = hit ?? vaultEntries.find(
-      (entry) => entry.toLowerCase() === `${target}.md`.toLowerCase(),
-    );
+    const existing = resolveNotePath(vaultEntries, target, vaultFile?.path);
     if (existing) {
       if (useBoard.getState().vaultFile?.path === existing) {
         if (anchor) setPendingAnchor(anchor);
         return;
       }
-      if (await useBoard.getState().vaultOpenNote(existing) && anchor) setPendingAnchor(anchor);
+      const opened = await useBoard.getState().vaultOpenNote(existing);
+      if (!opened) {
+        const current = useBoard.getState();
+        if (current.vaultReadFailure?.dir === current.vaultDir && current.vaultReadFailure.path === existing) return;
+        const currentPath = current.vaultFile?.path;
+        notify(currentPath
+          ? `Couldn't open "${existing}". "${currentPath}" is still open with its draft preserved. Save or discard that draft, then click the link again.`
+          : `Couldn't open "${existing}". No navigation occurred; reconnect or retry the link.`);
+        return;
+      }
+      if (anchor) setPendingAnchor(anchor);
       return;
     }
     // Obsidian creates a note when an unresolved wikilink is opened. Keep
@@ -1229,11 +1356,12 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
           </button>
           <button
             type="button"
-            title="detect vaults the real Obsidian app registered on this machine"
+            title="Find Obsidian vaults on this computer"
             onClick={vaultDiscover}
-            style={{ display: "inline-flex", alignItems: "center", background: "none", border: "none", color: "var(--cv-ink-faint)", cursor: "pointer", padding: 2, flexShrink: 0 }}
+            className="cv-mini-btn"
+            style={{ flexShrink: 0 }}
           >
-            <Icon name="ph-refresh" size={13} />
+            Find vaults
           </button>
         </form>
       )}
@@ -1392,12 +1520,17 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
             Files
           </div>
         )}
-        {filter.trim().length >= 2 && vaultHits.length > 0 && (
+        {filter.trim().length >= 2 && !searchReady && (
+          <div role="status" style={{ padding: "8px 12px", fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)" }}>
+            Searching vault…
+          </div>
+        )}
+        {filter.trim().length >= 2 && searchReady && searchHits.length > 0 && (
           <>
             <div style={{ fontSize: "var(--cv-text-xxs)", fontWeight: 400, letterSpacing: "0.02em", color: "var(--cv-ink-faint)", padding: "10px 12px 4px" }}>
               Content matches
             </div>
-            {vaultHits.map((h, i) => (
+            {searchHits.map((h, i) => (
               <button
                 key={`${h.path}:${h.line}:${i}`}
                 onClick={() => { void openNote(h.path); }}
@@ -1446,12 +1579,15 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
               compact
               icon="vault"
               title="Vault unavailable"
-              actions={[{ label: "Retry", onClick: () => {
-                if (vaultListing.dir === vaultDir) void vaultList(vaultDir);
-                else void changeVault(vaultListing.dir).then((changed) => { if (changed) setSwitchOpen(false); });
-              } }]}
+              actions={[
+                { label: "Retry", onClick: () => {
+                  if (vaultListing.dir === vaultDir) void vaultList(vaultDir);
+                  else void changeVault(vaultListing.dir).then((changed) => { if (changed) setSwitchOpen(false); });
+                } },
+                ...(isTauri() ? [{ label: "Choose another folder", onClick: () => { void chooseVaultFolder(); } }] : []),
+              ]}
             >
-              {vaultListing.error}
+              <>{vaultListing.error} If the folder is read-only or access was denied, grant access to it and retry, or choose another folder.</>
             </EmptyState>
           </div>
         )}
@@ -1470,7 +1606,7 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
             Write the first note, or drop markdown files here — they land straight in the vault.
           </EmptyState>
         )}
-        {shown.length === 0 && vaultDir && vaultEntries.length > 0 && (
+        {shown.length === 0 && vaultDir && vaultEntries.length > 0 && (filter.trim().length < 2 || (searchReady && searchHits.length === 0)) && (
           <EmptyState compact icon="search" title="No notes match">
             Nothing in titles or contents — try fewer letters.
           </EmptyState>
@@ -1538,9 +1674,39 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
                 {vaultFile.path.replace(/\.md$/, "").split("/").join(" › ")}
               </span>
             )}
+            {vaultNavigationBlocked?.dir === vaultDir && (
+              <span role="status" style={{ color: "var(--cv-amber)", fontSize: "var(--cv-text-xxs)" }}>
+                {vaultNavigationBlocked.message} Save or discard that draft before opening another note.
+              </span>
+            )}
+            {vaultReloadBlocked?.dir === vaultDir && vaultReloadBlocked.path === vaultFile.path && (
+              <span role="status" style={{ color: "var(--cv-amber)", fontSize: "var(--cv-text-xxs)" }}>
+                {vaultReloadBlocked.message}
+              </span>
+            )}
+            {vaultStaleNoteRecovery?.dir === vaultDir && vaultStaleNoteRecovery.path === vaultFile.path && (
+              <div role="status" style={{ color: "var(--cv-amber)", fontSize: "var(--cv-text-xxs)", display: "flex", gap: 5, alignItems: "center", flexWrap: "wrap" }}>
+                <span>{vaultStaleNoteRecovery.message}</span>
+                {staleRecoveryCandidates.length > 0 && <span>Possible matches:</span>}
+                {staleRecoveryCandidates.map((candidate) => (
+                  <button
+                    key={candidate}
+                    type="button"
+                    className="cv-mini-btn"
+                    style={actionBtn}
+                    disabled={staleRecoveryHasDraft}
+                    title={staleRecoveryHasDraft ? "Copy or discard the old draft before opening another note." : `Open ${candidate}`}
+                    onClick={() => { void openNote(candidate); }}
+                  >
+                    {candidate}
+                  </button>
+                ))}
+              </div>
+            )}
             {vaultReadFailure?.dir === vaultDir && (
               <span role="alert" style={{ color: "var(--cv-blocked)", fontSize: "var(--cv-text-xxs)" }}>
                 Could not read {vaultReadFailure.path}. <button className="cv-mini-btn" style={actionBtn} title={vaultReadFailure.message} onClick={() => void useBoard.getState().vaultOpenNote(vaultReadFailure.path, true)}>Retry</button>
+                <button className="cv-mini-btn" style={actionBtn} onClick={() => void refreshAfterReadFailure()}>Refresh notes</button>
               </span>
             )}
             <div style={{ display: "flex", gap: 5, alignItems: "center", flexWrap: "wrap", flex: "0 1 auto", marginLeft: "auto" }}>
@@ -1646,11 +1812,7 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
               embedFetch={vaultPeek}
               embedAsset={(p) => vaultAssets[p]}
               embedAssetFetch={vaultAsset}
-              onToggleTask={(ln, done) => {
-                const ls = vaultFile.text.split("\n");
-                ls[ln] = ls[ln].replace(/- \[[ xX]\]/, done ? "- [x]" : "- [ ]");
-                void vaultWrite(vaultFile.path, ls.join("\n"), vaultFile.text);
-              }}
+              onToggleTask={(ln, done) => { void toggleTask(ln, done); }}
             />
           )}
           {/* Keep the editor mounted across view changes so its draft and save

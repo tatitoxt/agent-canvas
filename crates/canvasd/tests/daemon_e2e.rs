@@ -738,6 +738,97 @@ async fn delegation_resolves_on_canvas_result() {
     assert!(result["summary"].as_str().unwrap().contains("shipped it"));
 }
 
+#[tokio::test]
+async fn reattached_delegation_resolves_after_daemon_restart() {
+    let mut d = Daemon::start();
+    let (mut ws, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .expect("ws connect");
+    let snap = next_ctrl(&mut ws, Duration::from_secs(5)).await.unwrap();
+    assert_eq!(snap["type"], "snapshot");
+
+    ws.send(Message::Text(
+        json!({
+            "cmd": "delegate", "from": "orchestrator", "name": "child",
+            "command": "bash", "task": "prove it", "cwd": ".",
+            "workspace_id": null, "permission": "full"
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let seen = collect_until(&mut ws, Duration::from_secs(5), |m| {
+        m["type"] == "delegation"
+    })
+    .await;
+    let child = seen
+        .iter()
+        .find(|m| m["type"] == "spawned")
+        .expect("delegation spawns a child agent")["agent_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let edge_id = seen.iter().find(|m| m["type"] == "delegation").unwrap()["edge_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    ws.send(Message::Binary(
+        pty_frame(&child, b"printf '\nreattach-ready\n'\r").into(),
+    ))
+    .await
+    .unwrap();
+    assert!(
+        collect_pty_until(&mut ws, Duration::from_secs(5), b"reattach-ready").await,
+        "child must respond before restart"
+    );
+
+    let _ = ws.close(None).await;
+    d.restart();
+    let (mut ws, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .expect("reconnect after restart");
+    let snapshot = next_ctrl(&mut ws, Duration::from_secs(5)).await.unwrap();
+    let agent = snapshot["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|agent| agent["agent_id"] == child)
+        .unwrap();
+    let shim_log =
+        std::fs::read_to_string(d.repo.join(".canvas/shims").join(format!("{child}.log")))
+            .unwrap_or_default();
+    assert_ne!(
+        agent["status"], "exited",
+        "child must reattach without respawning: {shim_log}"
+    );
+    let ticket = snapshot["delegations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|ticket| ticket["edge_id"] == edge_id)
+        .unwrap();
+    assert_eq!(ticket["state"], "delegated");
+
+    // Child prints the protocol line; the tail scanner resolves the edge.
+    ws.send(Message::Binary(
+        pty_frame(&child, b"echo 'CANVAS_RESULT: shipped it'\r").into(),
+    ))
+    .await
+    .unwrap();
+    let seen = collect_until(&mut ws, Duration::from_secs(8), |m| m["type"] == "result").await;
+    let result = seen.iter().find(|m| m["type"] == "result").unwrap_or_else(|| {
+        let transcript = std::fs::read(d.repo.join(".canvas/transcripts").join(format!("{child}.bin")))
+            .map(|bytes| String::from_utf8_lossy(&bytes).to_string())
+            .unwrap_or_else(|error| format!("<transcript unavailable: {error}>"));
+        let parsed = canvasd::agent::canvas_result_line(&transcript);
+        panic!("edge must resolve; events: {seen:?}; parsed: {parsed:?}; transcript: {transcript:?}")
+    });
+    assert_eq!(result["edge_id"].as_str().unwrap(), edge_id);
+    assert!(result["summary"].as_str().unwrap().contains("shipped it"));
+}
+
 /// Scan binary PTY frames for `needle` (echoed input / command output)
 /// until the deadline; skips control messages.
 async fn collect_pty_until(ws: &mut Ws, timeout: Duration, needle: &[u8]) -> bool {

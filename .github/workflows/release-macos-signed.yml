@@ -1,0 +1,108 @@
+name: release macOS signed
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Installer version (vMAJOR.MINOR.PATCH)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  release-macos-signed:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: macos-latest
+    timeout-minutes: 60
+    environment: macos-signing
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+      - uses: dtolnay/rust-toolchain@stable
+      - name: validate installer version
+        env:
+          TAG: ${{ inputs.version }}
+        run: python3 scripts/set-installer-version.py "$TAG"
+      - name: install locked frontend and Tauri dependencies
+        working-directory: web
+        run: npm ci
+      - name: sign the desktop app and disk image
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ vars.APPLE_SIGNING_IDENTITY }}
+        working-directory: src-tauri
+        run: |
+          : "${APPLE_CERTIFICATE:?Configure APPLE_CERTIFICATE in macos-signing}"
+          : "${APPLE_CERTIFICATE_PASSWORD:?Configure APPLE_CERTIFICATE_PASSWORD in macos-signing}"
+          if [[ "$APPLE_SIGNING_IDENTITY" != "Developer ID Application: "* ]]; then
+            echo "Configure APPLE_SIGNING_IDENTITY with the full Developer ID Application name." >&2
+            exit 1
+          fi
+          node ../web/node_modules/@tauri-apps/cli/tauri.js build --ci --bundles dmg -- --locked
+      - name: notarize and verify the disk image
+        env:
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_NOTARY_KEY_BASE64: ${{ secrets.APPLE_NOTARY_KEY_BASE64 }}
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+        run: |
+          : "${APPLE_API_ISSUER:?Configure APPLE_API_ISSUER in macos-signing}"
+          : "${APPLE_API_KEY:?Configure APPLE_API_KEY in macos-signing}"
+          : "${APPLE_NOTARY_KEY_BASE64:?Configure APPLE_NOTARY_KEY_BASE64 in macos-signing}"
+          : "${APPLE_TEAM_ID:?Configure APPLE_TEAM_ID in macos-signing}"
+
+          shopt -s nullglob
+          bundles=(src-tauri/target/release/bundle/dmg/*.dmg)
+          if [[ ${#bundles[@]} -ne 1 ]]; then
+            echo "Expected exactly one macOS DMG." >&2
+            exit 1
+          fi
+          dmg=${bundles[0]}
+          umask 077
+          notary_dir=$(mktemp -d "${RUNNER_TEMP}/canvas-notary.XXXXXX")
+          trap 'rm -f "$notary_dir/key.p8" "$notary_dir/result.json"; rmdir "$notary_dir"' EXIT
+          printf '%s' "$APPLE_NOTARY_KEY_BASE64" | base64 -D > "$notary_dir/key.p8"
+
+          if ! xcrun notarytool submit "$dmg" --wait --timeout 30m --output-format json \
+            --key "$notary_dir/key.p8" --key-id "$APPLE_API_KEY" --issuer "$APPLE_API_ISSUER" \
+            > "$notary_dir/result.json"; then
+            cat "$notary_dir/result.json" >&2
+            exit 1
+          fi
+          python3 - "$notary_dir/result.json" <<'PY'
+          import json
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as source:
+              result = json.load(source)
+          print(f"Notarization {result.get('id')}: {result.get('status')}")
+          if result.get("status") != "Accepted":
+              raise SystemExit(result.get("message") or "Apple did not accept the disk image.")
+          PY
+          xcrun stapler staple "$dmg"
+
+          identifier=$(python3 -c 'import json; print(json.load(open("src-tauri/tauri.conf.json"))["identifier"])')
+          version=$(python3 -c 'import json; print(json.load(open("src-tauri/tauri.conf.json"))["version"])')
+          bash scripts/verify-macos-pilot.sh --check-backup "$dmg" "$identifier" "$version" "$(uname -m)" "$APPLE_TEAM_ID"
+          (cd "$(dirname "$dmg")" && shasum -a 256 "$(basename "$dmg")" > SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-macos-signed
+          path: |
+            src-tauri/target/release/bundle/dmg/*.dmg
+            src-tauri/target/release/bundle/dmg/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 7

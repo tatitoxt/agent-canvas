@@ -30,6 +30,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --workspace --bins
       - run: cargo test --workspace
 
   # Compile and exercise Windows PTY process-tree termination; Unix signals
@@ -112,8 +113,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: npm ci
         working-directory: web
-      - run: npm run build
-        working-directory: web
+      - name: build frontend and desktop supervisor
+        run: node scripts/build-desktop.cjs
       - run: cargo check
         working-directory: src-tauri
 
@@ -150,6 +151,12 @@ jobs:
         working-directory: web
       - run: npm run build
         working-directory: web
+      - name: prepare real supervisor for native restart regression
+        run: |
+          cargo build --locked -p canvasd --bin canvasd-agent-shim
+          canvas_test_target="$(rustc -vV | sed -n 's/^host: //p')"
+          mkdir -p src-tauri/binaries
+          cp target/debug/canvasd-agent-shim "src-tauri/binaries/canvasd-agent-shim-${canvas_test_target}"
       # cargo test compiles and links the whole crate — a superset of the
       # old cargo check gate — then runs the unit suite.
       - run: cargo test

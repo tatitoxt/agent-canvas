@@ -1,10 +1,68 @@
 //! Local-first persistence: one SQLite file per board under
 //! `<repo>/.canvas/board.db`. Boards also export to JSON for diffing/git.
 
-use anyhow::Result;
-use rusqlite::{Connection, Error as SqliteError, ErrorCode, OptionalExtension};
+use crate::protocol::{DelegationFailureReason, SnapshotArtifact, SnapshotBoard, SnapshotNote};
+use anyhow::{Context, Result};
+use fs2::FileExt;
+use rusqlite::{Connection, Error as SqliteError, ErrorCode, OpenFlags, OptionalExtension};
+use serde::Serialize;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+
+const CURRENT_SCHEMA_VERSION: u32 = 21;
+const INPUT_DELIVERY_UNCONFIRMED: &str = "input_delivery_unconfirmed";
+const PENDING_RESTORE: &str = "restore-pending.db";
+const APPLYING_RESTORE: &str = "restore-applying.db";
+
+pub enum ScheduledDatabaseRestore {
+    Restored { rollback: Option<PathBuf> },
+    Deferred,
+    Interrupted { snapshot: PathBuf },
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DatabaseSnapshotPreview {
+    pub format: &'static str,
+    pub format_version: u32,
+    pub schema_version: u32,
+    pub canvas_id: String,
+    pub file_size_bytes: u64,
+    pub integrity_ok: bool,
+    pub recoverable_artifact_count: u64,
+    /// `None` means the backup predates that table; counts are never guessed.
+    pub table_counts: BTreeMap<String, Option<u64>>,
+}
+
+pub struct RecoveredBoardContent {
+    pub boards: Vec<SnapshotBoard>,
+    pub notes: Vec<SnapshotNote>,
+    pub artifacts: Vec<SnapshotArtifact>,
+}
+
+fn recovered_board_id(
+    boards: &mut BTreeMap<String, SnapshotBoard>,
+    source_id: &str,
+    name: Option<String>,
+) -> String {
+    boards
+        .entry(source_id.into())
+        .or_insert_with(|| {
+            let title = name
+                .as_deref()
+                .map(str::trim)
+                .filter(|title| !title.is_empty())
+                .unwrap_or("Untitled board");
+            let id = uuid::Uuid::new_v4().simple().to_string();
+            SnapshotBoard {
+                board_id: format!("recovered-{id}"),
+                name: format!("{title} · Recovered ({})", &id[..6]),
+            }
+        })
+        .board_id
+        .clone()
+}
 
 /// Row of the agents table: (id, name, command, worktree, status,
 /// workspace_id, permission).
@@ -37,6 +95,9 @@ pub type DelegationRow = (
     Option<String>,
     Option<String>,
 );
+type CorrelatedDelegationRow = (DelegationRow, Option<String>);
+type DelegationDispatchSnapshot = Vec<crate::protocol::SnapshotDelegationDispatch>;
+type DelegationFailureReasons = BTreeMap<String, DelegationFailureReason>;
 /// Row of the automations table: (id, name, prompt, command, workspace_id,
 /// permission, idle_secs, on_approval, last_run_at, interval_secs, next_run_at).
 pub type AutomationRow = (
@@ -86,14 +147,299 @@ pub type ArtifactRow = (
 );
 /// Row of the notes table: (id, board_id, col, text, pos, due).
 pub type NoteRow = (String, String, String, String, i64, Option<String>);
-/// Row of the tokens table: (token, scope, created_at, expires_at, revoked).
-pub type TokenRow = (String, String, String, Option<String>, bool);
 /// Row of the typed project-memory card table.
+/// Row of scoped auth tokens: token, scope, creation, expiry, revocation.
+pub type TokenRow = (String, String, String, Option<String>, bool);
 pub type MemoryCardRow = (String, String, String, String, String, String);
 
 pub struct Store {
     conn: Mutex<Connection>,
+    db_path: PathBuf,
     canvas_id: String,
+    startup_notice: Option<String>,
+    _runtime_lock: Option<BoardLock>,
+}
+
+struct BoardLock(std::fs::File);
+
+impl Drop for BoardLock {
+    fn drop(&mut self) {
+        // Store drops its connection before its lock. Release explicitly in
+        // case a concurrent fork still has the descriptor before exec.
+        let _ = FileExt::unlock(&self.0);
+    }
+}
+
+pub enum DelegationDispatch {
+    New,
+    Uncertain {
+        request_id: String,
+    },
+    Accepted {
+        request_id: String,
+        edge_id: String,
+        child_id: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct CoordinatorInputRecord {
+    pub request_id: String,
+    pub agent_id: String,
+    pub board_id: String,
+    pub status: String,
+}
+
+impl CoordinatorInputRecord {
+    fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            request_id: row.get(0)?,
+            agent_id: row.get(1)?,
+            board_id: row.get(2)?,
+            status: row.get(3)?,
+        })
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum CoordinatorInputReservation {
+    New,
+    Existing(CoordinatorInputRecord),
+    TargetMismatch,
+}
+
+#[cfg(test)]
+mod coordinator_receipt_tests {
+    use super::{CoordinatorInputReservation, Store, CURRENT_SCHEMA_VERSION};
+
+    #[test]
+    fn reconciles_main_token_and_pilot_receipt_lineages() {
+        for main_lineage in [true, false] {
+            let root = tempfile::tempdir().unwrap();
+            let store = Store::open(root.path()).unwrap();
+            store
+                .reserve_coordinator_input("saved", "agent", "main")
+                .unwrap();
+            store.finish_coordinator_input("saved", "written").unwrap();
+            {
+                let conn = store.conn.lock().unwrap();
+                if main_lineage {
+                    conn.execute_batch(
+                        "DROP TABLE coordinator_input_receipts;
+                        DROP TABLE delegation_dispatches;
+                        ALTER TABLE delegations DROP COLUMN failure_reason;
+                        ALTER TABLE delegations DROP COLUMN request_id;
+                        INSERT INTO tokens(token,scope) VALUES ('preserved','observer');
+                        PRAGMA user_version=17;",
+                    )
+                    .unwrap();
+                } else {
+                    conn.execute_batch("DROP TABLE tokens; PRAGMA user_version=20;")
+                        .unwrap();
+                }
+            }
+            let snapshot = root.path().join("lineage.db");
+            store.backup_database(&snapshot).unwrap();
+            store.inspect_database_snapshot(&snapshot).unwrap();
+            if main_lineage {
+                let damaged = root.path().join("bad-lineage.db");
+                store.backup_database(&damaged).unwrap();
+                let conn = rusqlite::Connection::open(&damaged).unwrap();
+                conn.execute_batch("ALTER TABLE tokens DROP COLUMN scope;")
+                    .unwrap();
+                drop(conn);
+                assert!(store.inspect_database_snapshot(&damaged).is_err());
+            }
+            drop(store);
+            let reopened = Store::open(root.path()).unwrap();
+            let conn = reopened.conn.lock().unwrap();
+            assert_eq!(
+                conn.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))
+                    .unwrap(),
+                21
+            );
+            conn.prepare("SELECT request_id,failure_reason FROM delegations")
+                .unwrap();
+            conn.prepare("SELECT * FROM delegation_dispatches").unwrap();
+            if main_lineage {
+                assert_eq!(
+                    conn.query_row(
+                        "SELECT scope FROM tokens WHERE token='preserved'",
+                        [],
+                        |r| r.get::<_, String>(0)
+                    )
+                    .unwrap(),
+                    "observer"
+                );
+            } else {
+                assert_eq!(
+                    conn.query_row(
+                        "SELECT status FROM coordinator_input_receipts WHERE request_id='saved'",
+                        [],
+                        |r| r.get::<_, String>(0)
+                    )
+                    .unwrap(),
+                    "written"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn coordinator_receipt_reserves_one_request_across_concurrent_stores() {
+        use CoordinatorInputReservation::{Existing, New};
+
+        let root = tempfile::tempdir().unwrap();
+        let first = Store::open(root.path()).unwrap();
+        let second = Store::open(root.path()).unwrap();
+        let barrier = std::sync::Barrier::new(2);
+        let outcomes = std::thread::scope(|scope| {
+            let reserve = |store: &Store| {
+                barrier.wait();
+                store
+                    .reserve_coordinator_input("request", "agent", "board")
+                    .unwrap()
+            };
+            let other = scope.spawn(move || reserve(&second));
+            (reserve(&first), other.join().unwrap())
+        });
+        match outcomes {
+            (New, Existing(receipt)) | (Existing(receipt), New) => {
+                assert_eq!(receipt.status, "pending");
+            }
+            other => panic!("expected one new reservation: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn coordinator_receipts_survive_reopen_and_keep_terminal_outcome_immutable() {
+        use CoordinatorInputReservation::{Existing, New, TargetMismatch};
+
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::open(root.path()).unwrap();
+        assert_eq!(
+            store
+                .reserve_coordinator_input("request", "agent", "board")
+                .unwrap(),
+            New
+        );
+        drop(store);
+
+        let store = Store::open(root.path()).unwrap();
+        assert!(matches!(
+            store.reserve_coordinator_input("request", "agent", "board").unwrap(),
+            Existing(receipt) if receipt.status == "pending"
+        ));
+        assert_eq!(
+            store
+                .reserve_coordinator_input("request", "other", "board")
+                .unwrap(),
+            TargetMismatch
+        );
+        assert_eq!(
+            store
+                .reserve_coordinator_input("request", "agent", "other")
+                .unwrap(),
+            TargetMismatch
+        );
+        assert!(store
+            .finish_coordinator_input("missing", "written")
+            .is_err());
+        assert!(store
+            .finish_coordinator_input("request", "pending")
+            .is_err());
+        store
+            .finish_coordinator_input("request", "written")
+            .unwrap();
+        store.finish_coordinator_input("request", "denied").unwrap();
+        drop(store);
+
+        let store = Store::open(root.path()).unwrap();
+        let recent = store.recent_coordinator_inputs().unwrap();
+        assert_eq!(recent.len(), 1);
+        assert_eq!(recent[0].request_id, "request");
+        assert_eq!(recent[0].agent_id, "agent");
+        assert_eq!(recent[0].board_id, "board");
+        assert_eq!(recent[0].status, "written");
+        assert_eq!(
+            store
+                .reserve_coordinator_input("request", "agent", "board")
+                .unwrap(),
+            Existing(recent[0].clone())
+        );
+    }
+
+    #[test]
+    fn coordinator_receipt_snapshot_is_bounded_without_expiring_requests() {
+        use CoordinatorInputReservation::Existing;
+
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::open(root.path()).unwrap();
+        for index in 0..129 {
+            store
+                .reserve_coordinator_input(&index.to_string(), "agent", "board")
+                .unwrap();
+        }
+        let recent = store.recent_coordinator_inputs().unwrap();
+        assert_eq!(recent.len(), 128);
+        assert_eq!(recent.first().unwrap().request_id, "128");
+        assert_eq!(recent.last().unwrap().request_id, "1");
+        assert!(matches!(
+            store
+                .reserve_coordinator_input("0", "agent", "board")
+                .unwrap(),
+            Existing(_)
+        ));
+    }
+
+    #[test]
+    fn coordinator_receipt_schema_restores_v19_and_rejects_malformed_v20() {
+        let root = tempfile::tempdir().unwrap();
+        let original = Store::open(root.path()).unwrap();
+        let snapshot = root.path().join("older.db");
+        original.backup_database(&snapshot).unwrap();
+        let conn = rusqlite::Connection::open(&snapshot).unwrap();
+        conn.execute_batch(
+            "DROP TABLE coordinator_input_receipts;
+             PRAGMA user_version = 19;",
+        )
+        .unwrap();
+        assert_eq!(
+            original
+                .inspect_database_snapshot(&snapshot)
+                .unwrap()
+                .schema_version,
+            19
+        );
+
+        let destination = tempfile::tempdir().unwrap();
+        Store::restore_database_snapshot(destination.path(), &snapshot).unwrap();
+        let upgraded = Store::open(destination.path()).unwrap();
+        assert_eq!(
+            upgraded
+                .inspect_database_snapshot(upgraded.database_path())
+                .unwrap()
+                .schema_version,
+            CURRENT_SCHEMA_VERSION
+        );
+        assert!(upgraded.recent_coordinator_inputs().unwrap().is_empty());
+
+        conn.execute_batch(
+            "CREATE TABLE coordinator_input_receipts (
+                request_id TEXT NOT NULL,
+                agent_id TEXT NOT NULL,
+                board_id TEXT NOT NULL,
+                status TEXT NOT NULL,
+                PRIMARY KEY(request_id, agent_id)
+             );
+             PRAGMA user_version = 20;",
+        )
+        .unwrap();
+        let error = original.inspect_database_snapshot(&snapshot).unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("invalid coordinator input receipt columns"));
+    }
 }
 
 #[cfg(test)]
@@ -186,24 +532,99 @@ impl Store {
     pub fn open(repo_root: &Path) -> Result<Self> {
         let dir = repo_root.join(".canvas");
         std::fs::create_dir_all(&dir)?;
+        let mut lock = Self::shared_board_lock(&dir)?;
         let db_path = dir.join("board.db");
-        let opened = match Self::open_database(&db_path) {
-            Ok(store) => return Ok(store),
+        let mut opened = match Self::open_database(&db_path) {
+            Ok(store) => store,
             Err(error) if is_corrupt_database(&error) => {
-                let quarantined = quarantine_database(&db_path)?;
-                tracing::error!(database = %db_path.display(), quarantined = %quarantined.display(), error = %error,
-                    "Canvas database was corrupt; preserved it and created a fresh local board");
-                Self::open_database(&db_path)?
+                drop(lock);
+                let quarantined = Self::recover_damaged_database(&dir, &db_path)?;
+                lock = Self::shared_board_lock(&dir)?;
+                let mut store = Self::open_database(&db_path)?;
+                if let Some(quarantined) = quarantined {
+                    store.startup_notice = Some(format!(
+                        "Canvas found a damaged local board database and preserved it at {}. A fresh board was created; the old file is available for recovery.",
+                        quarantined.display()
+                    ));
+                }
+                store
             }
             Err(error) => return Err(error),
         };
+        opened._runtime_lock = Some(lock);
         Ok(opened)
     }
 
+    fn shared_board_lock(dir: &Path) -> Result<BoardLock> {
+        let lock = Self::board_lock(dir)?;
+        FileExt::try_lock_shared(&lock)
+            .context("cannot open the board while a restore or recovery is running")?;
+        Ok(BoardLock(lock))
+    }
+
+    fn recover_damaged_database(dir: &Path, db_path: &Path) -> Result<Option<PathBuf>> {
+        let lock = Self::board_lock(dir)?;
+        FileExt::try_lock_exclusive(&lock)
+            .context("close every other Canvas or canvasd process using this workspace before recovering the damaged board")?;
+        let _lock = BoardLock(lock);
+        // Recheck after dropping the shared lock. A concurrent process may
+        // have already repaired the board.
+        match Self::open_database(db_path) {
+            Ok(_) => Ok(None),
+            Err(error) if is_corrupt_database(&error) => {
+                let quarantined = quarantine_database(db_path)?;
+                // Close the connection before releasing exclusivity. The
+                // caller will reopen it with its normal lifetime lease.
+                drop(Self::open_database(db_path)?);
+                tracing::error!(database = %db_path.display(), quarantined = %quarantined.display(), error = %error,
+                    "Canvas database was corrupt; preserved it and created a fresh local board");
+                Ok(Some(quarantined))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn board_lock(dir: &Path) -> Result<std::fs::File> {
+        Ok(std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(dir.join("board-runtime.lock"))?)
+    }
+
+    pub fn startup_notice(&self) -> Option<&str> {
+        self.startup_notice.as_deref()
+    }
+
+    /// The latest quarantined board file still present next to this database.
+    /// Return its basename so clients do not receive a local absolute path.
+    pub fn recovery_backup_file(&self) -> Option<String> {
+        std::fs::read_dir(self.db_path.parent()?)
+            .ok()?
+            .filter_map(Result::ok)
+            .filter_map(|entry| {
+                if !entry.file_type().ok()?.is_file() {
+                    return None;
+                }
+                let name = entry.file_name().into_string().ok()?;
+                let (timestamp, suffix) = recovery_backup_order(&name)?;
+                Some((timestamp, suffix, name))
+            })
+            .max()
+            .map(|(_, _, name)| name)
+    }
+
+    /// Location of the local SQLite database for recovery guidance and tools.
+    pub fn database_path(&self) -> &Path {
+        &self.db_path
+    }
+
     fn open_database(db_path: &Path) -> Result<Self> {
-        let conn = Connection::open(db_path)?;
+        let mut conn = Connection::open(db_path)?;
         conn.execute_batch(
-            "PRAGMA journal_mode=WAL;
+            "PRAGMA trusted_schema=OFF;
+             PRAGMA journal_mode=WAL;
              CREATE TABLE IF NOT EXISTS agents (
                id TEXT PRIMARY KEY,
                name TEXT NOT NULL,
@@ -477,28 +898,756 @@ impl Store {
             }
             conn.execute_batch("PRAGMA user_version = 16;")?;
         }
-        // v16 → v17: scoped auth tokens — TTL and revocation for
-        // operator/observer credentials minted after the launch token.
-        if version < 17 {
-            conn.execute_batch(
-                "CREATE TABLE IF NOT EXISTS tokens (
-                   token TEXT PRIMARY KEY,
-                   scope TEXT NOT NULL,
-                   created_at TEXT NOT NULL DEFAULT (datetime('now')),
-                   expires_at TEXT,
-                   revoked INTEGER NOT NULL DEFAULT 0
-                 );
-                 PRAGMA user_version = 17;",
-            )?;
+        if version < CURRENT_SCHEMA_VERSION {
+            let migration =
+                conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            // Another process may have upgraded the board between the initial
+            // user_version read and acquisition of the write lock.
+            let version: u32 = migration.pragma_query_value(None, "user_version", |r| r.get(0))?;
+            let has_request_id: bool = migration.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('delegations') WHERE name='request_id')", [], |row| row.get(0))?;
+            if !has_request_id {
+                migration.execute("ALTER TABLE delegations ADD COLUMN request_id TEXT", [])?;
+            }
+            if version < 21 {
+                migration.execute_batch(
+                    "CREATE TABLE IF NOT EXISTS delegation_dispatches (
+                        from_node TEXT NOT NULL,
+                        request_id TEXT NOT NULL,
+                        edge_id TEXT,
+                        child_id TEXT,
+                        PRIMARY KEY (from_node, request_id)
+                    );
+                    INSERT OR IGNORE INTO delegation_dispatches
+                        (from_node, request_id, edge_id, child_id)
+                        SELECT from_node, request_id, id, to_node FROM delegations
+                        WHERE request_id IS NOT NULL ORDER BY created_at, id;",
+                )?;
+            }
+            let has_failure_reason: bool = migration.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('delegations') WHERE name='failure_reason')", [], |row| row.get(0))?;
+            if !has_failure_reason {
+                migration.execute("ALTER TABLE delegations ADD COLUMN failure_reason TEXT", [])?;
+            }
+            if version < 21 {
+                migration.execute_batch(
+                    "CREATE TABLE IF NOT EXISTS coordinator_input_receipts (
+                        request_id TEXT NOT NULL PRIMARY KEY,
+                        agent_id TEXT NOT NULL,
+                        board_id TEXT NOT NULL,
+                        status TEXT NOT NULL DEFAULT 'pending'
+                            CHECK(status IN ('pending', 'written', 'held', 'denied', 'rejected'))
+                    );",
+                )?;
+                migration.execute_batch(
+                    "CREATE TABLE IF NOT EXISTS tokens (
+                       token TEXT PRIMARY KEY,
+                       scope TEXT NOT NULL,
+                       created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                       expires_at TEXT,
+                       revoked INTEGER NOT NULL DEFAULT 0
+                     );",
+                )?;
+                migration.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)?;
+            }
+            migration.commit()?;
         }
-        let canvas_id: String = conn.query_row(
+        let canvas_id = conn.query_row(
             "SELECT value FROM metadata WHERE key = 'canvas_id'",
             [],
             |row| row.get(0),
         )?;
         Ok(Self {
             conn: Mutex::new(conn),
+            db_path: db_path.to_path_buf(),
             canvas_id,
+            startup_notice: None,
+            _runtime_lock: None,
+        })
+    }
+
+    /// Write a consistent SQLite snapshot to a new file. This is only the
+    /// database layer of a future full backup package: PTY transcripts, UI
+    /// localStorage, repositories, worktrees, vaults and CLI credentials are
+    /// not included. The destination is never overwritten.
+    pub fn backup_database(&self, destination: &Path) -> Result<()> {
+        if destination.canonicalize().ok() == self.db_path.canonicalize().ok()
+            && destination.exists()
+        {
+            anyhow::bail!("backup destination cannot be the active database");
+        }
+        Self::write_snapshot(&self.conn.lock().unwrap(), destination)
+    }
+
+    fn write_snapshot(source: &Connection, destination: &Path) -> Result<()> {
+        match destination.symlink_metadata() {
+            Ok(_) => anyhow::bail!(
+                "backup destination already exists: {}",
+                destination.display()
+            ),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+            Err(error) => return Err(error.into()),
+        }
+        let parent = destination
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        std::fs::create_dir_all(parent)?;
+        let file_name = destination
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("canvas-backup.db");
+        let temporary = parent.join(format!(".{file_name}.{}.partial", uuid::Uuid::new_v4()));
+
+        let result = (|| -> Result<()> {
+            let mut create = std::fs::OpenOptions::new();
+            create.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                create.mode(0o600);
+            }
+            create.open(&temporary)?;
+            let mut target = Connection::open(&temporary)?;
+            Self::copy_database(source, &mut target)?;
+            let integrity: String =
+                target.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
+            if integrity != "ok" {
+                anyhow::bail!("SQLite backup failed integrity check: {integrity}");
+            }
+            drop(target);
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&temporary)?
+                .sync_all()?;
+            // A plain rename can replace a destination created between the
+            // earlier existence check and this point. A hard link publishes
+            // the finished file atomically and fails if the name was taken.
+            std::fs::hard_link(&temporary, destination)?;
+            let _ = std::fs::remove_file(&temporary);
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = std::fs::remove_file(&temporary);
+        }
+        result
+    }
+
+    fn copy_database(source: &Connection, target: &mut Connection) -> Result<()> {
+        use rusqlite::backup::{Backup, StepResult};
+
+        let copy = Backup::new(source, target)?;
+        anyhow::ensure!(
+            matches!(copy.step(-1)?, StepResult::Done),
+            "could not copy the database because it is busy"
+        );
+        Ok(())
+    }
+
+    pub fn schedule_database_restore(&self, snapshot: &Path, canvas_id: &str) -> Result<()> {
+        anyhow::ensure!(
+            !self.database_restore_pending()?,
+            "a restore is already scheduled. Cancel it before scheduling another."
+        );
+        anyhow::ensure!(
+            snapshot.canonicalize()? != self.db_path.canonicalize()?,
+            "choose a backup file, not the active board"
+        );
+        let (source, size) = Self::open_snapshot(snapshot)?;
+        let source_view = source.unchecked_transaction()?;
+        let preview = Self::validate_restore_source(&source_view, size)?;
+        anyhow::ensure!(
+            preview.canvas_id == canvas_id,
+            "snapshot changed since inspection. Inspect it again before scheduling."
+        );
+        let dir = self
+            .db_path
+            .parent()
+            .context("board database has no directory")?;
+        Self::write_snapshot(&source_view, &dir.join(PENDING_RESTORE))
+            .context("could not save the scheduled snapshot")
+    }
+
+    pub fn database_restore_pending(&self) -> Result<bool> {
+        let dir = self
+            .db_path
+            .parent()
+            .context("board database has no directory")?;
+        Ok(dir.join(PENDING_RESTORE).try_exists()?)
+    }
+
+    pub fn cancel_database_restore(&self) -> Result<()> {
+        let dir = self
+            .db_path
+            .parent()
+            .context("board database has no directory")?;
+        match std::fs::remove_file(dir.join(PENDING_RESTORE)) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error).context("could not cancel the scheduled restore"),
+        }
+    }
+
+    /// Consume an explicitly queued desktop restore before opening the Store.
+    /// An interrupted attempt is preserved for a person to inspect and is
+    /// never applied again automatically.
+    pub fn apply_scheduled_database_restore(
+        repo_root: &Path,
+    ) -> Result<Option<ScheduledDatabaseRestore>> {
+        let dir = repo_root.join(".canvas");
+        let pending = dir.join(PENDING_RESTORE);
+        let applying = dir.join(APPLYING_RESTORE);
+        if !pending.try_exists()? && !applying.try_exists()? {
+            return Ok(None);
+        }
+
+        let lock = Self::board_lock(&dir)?;
+        match FileExt::try_lock_exclusive(&lock) {
+            Ok(()) => (),
+            Err(error) if error.raw_os_error() == fs2::lock_contended_error().raw_os_error() => {
+                return Ok(Some(ScheduledDatabaseRestore::Deferred));
+            }
+            Err(error) => {
+                return Err(error).context("could not lock the board for scheduled restore")
+            }
+        }
+        let _lock = BoardLock(lock);
+        if applying.try_exists()? {
+            let archived = dir.join(format!("restore-interrupted-{}.db", uuid::Uuid::new_v4()));
+            std::fs::rename(&applying, &archived)
+                .context("could not preserve the interrupted restore")?;
+            return Ok(Some(ScheduledDatabaseRestore::Interrupted {
+                snapshot: archived,
+            }));
+        }
+        if !pending.try_exists()? {
+            return Ok(None);
+        }
+        std::fs::rename(&pending, &applying).context("could not claim the scheduled restore")?;
+        #[cfg(unix)]
+        std::fs::File::open(&dir)?.sync_all()?;
+
+        match Self::restore_database_snapshot_locked(&dir, &applying) {
+            Ok(rollback) => {
+                if let Err(error) = std::fs::remove_file(&applying) {
+                    tracing::warn!(path = %applying.display(), %error, "could not remove applied restore snapshot");
+                }
+                Ok(Some(ScheduledDatabaseRestore::Restored { rollback }))
+            }
+            Err(error) => {
+                let archived = dir.join(format!("restore-failed-{}.db", uuid::Uuid::new_v4()));
+                let preserved = match std::fs::rename(&applying, &archived) {
+                    Ok(()) => archived,
+                    Err(archive_error) => {
+                        tracing::warn!(%archive_error, "could not archive failed restore snapshot");
+                        applying
+                    }
+                };
+                Err(error).with_context(|| {
+                    format!("scheduled snapshot preserved at {}", preserved.display())
+                })
+            }
+        }
+    }
+
+    /// Restore a trusted local snapshot while all runtimes for this board are
+    /// closed. SQLite replaces the live database transactionally. A separate
+    /// rollback snapshot stays on disk when replacing an existing board.
+    pub fn restore_database_snapshot(repo_root: &Path, snapshot: &Path) -> Result<Option<PathBuf>> {
+        Self::with_offline_board(repo_root, |dir| {
+            anyhow::ensure!(
+                !dir.join(PENDING_RESTORE).try_exists()?,
+                "a restore is already scheduled in Canvas. Cancel it in Settings before using the terminal command."
+            );
+            Self::restore_database_snapshot_locked(dir, snapshot)
+        })
+    }
+
+    pub(crate) fn with_offline_board<T>(
+        repo_root: &Path,
+        operation: impl FnOnce(&Path) -> Result<T>,
+    ) -> Result<T> {
+        let root = repo_root
+            .canonicalize()
+            .context("resolve board directory")?;
+        anyhow::ensure!(root.is_dir(), "board directory must be a directory");
+        let dir = root.join(".canvas");
+        std::fs::create_dir_all(&dir)?;
+        let lock = Self::board_lock(&dir)?;
+        FileExt::try_lock_exclusive(&lock)
+            .context("quit Canvas and stop canvasd for this board before continuing")?;
+        let _lock = BoardLock(lock);
+        operation(&dir)
+    }
+
+    pub(crate) fn package_database(
+        board_dir: &Path,
+        destination: &Path,
+    ) -> Result<(String, Vec<String>)> {
+        let (source, size) = Self::open_snapshot(&board_dir.join("board.db"))?;
+        let source_view = source.unchecked_transaction()?;
+        let preview = Self::validate_restore_source(&source_view, size)?;
+        Self::write_snapshot(&source_view, destination)?;
+        Ok((preview.canvas_id, Self::snapshot_agent_ids(&source_view)?))
+    }
+
+    fn snapshot_agent_ids(conn: &Connection) -> Result<Vec<String>> {
+        let mut query = conn.prepare("SELECT id FROM agents ORDER BY id")?;
+        let ids = query
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<Vec<String>>>()?;
+        Ok(ids)
+    }
+
+    pub(crate) fn restore_database_snapshot_locked(
+        dir: &Path,
+        snapshot: &Path,
+    ) -> Result<Option<PathBuf>> {
+        let target = dir.join("board.db");
+        let existing = match target.symlink_metadata() {
+            Ok(metadata) => {
+                anyhow::ensure!(metadata.is_file(), "active board must be a regular file");
+                anyhow::ensure!(
+                    snapshot.canonicalize()? != target.canonicalize()?,
+                    "choose a backup file, not the active board"
+                );
+                true
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(error) => return Err(error.into()),
+        };
+        let (source, size) = Self::open_snapshot(snapshot)?;
+        let source_view = source.unchecked_transaction()?;
+        Self::validate_restore_source(&source_view, size)?;
+        let staging = dir.join(format!(".restore-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&staging)?;
+        let result = (|| -> Result<Option<PathBuf>> {
+            let staged_path = staging.join("board.db");
+            Self::write_snapshot(&source_view, &staged_path)?;
+            let staged =
+                Self::open_database(&staged_path).context("migrate the staged snapshot")?;
+            let mut conn = staged.conn.lock().unwrap();
+            let invalid_ids: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM agents WHERE id = '' OR id GLOB '*[^A-Za-z0-9_-]*')",
+                [],
+                |row| row.get(0),
+            )?;
+            anyhow::ensure!(!invalid_ids, "snapshot contains an invalid agent ID");
+            let tx = conn.transaction()?;
+            // A database snapshot has no live PTYs or transcript files. Do not
+            // use newer transcript files to resolve older delegation attempts.
+            tx.execute_batch(
+                "UPDATE automations SET next_run_at = NULL;
+                 UPDATE loops SET enabled = 0;
+                 UPDATE agents SET status = 'exited', exited_at = COALESCE(exited_at, datetime('now'))
+                   WHERE status != 'exited';",
+            )?;
+            tx.execute(
+                "UPDATE delegations SET state = 'failed', failure_reason = ?1, resolved_at = datetime('now')
+                 WHERE state = 'delegated'",
+                [INPUT_DELIVERY_UNCONFIRMED],
+            )?;
+            tx.commit()?;
+            let journal_mode: String =
+                conn.query_row("PRAGMA journal_mode=DELETE", [], |row| row.get(0))?;
+            anyhow::ensure!(
+                journal_mode == "delete",
+                "could not make staged database standalone"
+            );
+            Self::preview_snapshot(&conn, std::fs::metadata(&staged_path)?.len())?;
+
+            if existing {
+                let mut active =
+                    Connection::open_with_flags(&target, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+                active.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL;")?;
+                let rollback = dir.join(format!("before-restore-{}.db", uuid::Uuid::new_v4()));
+                Self::write_snapshot(&active, &rollback)
+                    .context("preserve the current board for rollback")?;
+                Self::copy_database(&conn, &mut active).with_context(|| {
+                    format!(
+                        "replace the board database (rollback saved at {})",
+                        rollback.display()
+                    )
+                })?;
+                Ok(Some(rollback))
+            } else {
+                anyhow::ensure!(
+                    !dir.join("board.db-wal").exists()
+                        && !dir.join("board.db-shm").exists()
+                        && !dir.join("board.db-journal").exists(),
+                    "board database is missing but SQLite sidecars remain"
+                );
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(&staged_path)?
+                    .sync_all()?;
+                std::fs::hard_link(&staged_path, &target)?;
+                Ok(None)
+            }
+        })();
+        if let Err(error) = std::fs::remove_dir_all(&staging) {
+            tracing::warn!(path = %staging.display(), %error, "could not remove restore staging directory");
+        }
+        result
+    }
+
+    fn validate_restore_source(conn: &Connection, size: u64) -> Result<DatabaseSnapshotPreview> {
+        let custom_objects: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type IN ('trigger', 'view'))
+               OR EXISTS(SELECT 1 FROM pragma_table_list WHERE schema = 'main' AND type IN ('virtual', 'shadow'))",
+            [],
+            |row| row.get(0),
+        )?;
+        anyhow::ensure!(
+            !custom_objects,
+            "snapshot contains unsupported SQLite schema objects"
+        );
+        Self::preview_snapshot(conn, size)
+    }
+
+    pub(crate) fn verify_package_database(path: &Path, canvas_id: &str) -> Result<Vec<String>> {
+        let (source, size) = Self::open_snapshot(path)?;
+        let preview = Self::validate_restore_source(&source, size)?;
+        anyhow::ensure!(
+            preview.canvas_id == canvas_id,
+            "backup manifest does not match the board database"
+        );
+        Self::snapshot_agent_ids(&source)
+    }
+
+    /// An imported copy has independent UI state even when the source
+    /// workspace stays open in another window of the same desktop bundle.
+    pub(crate) fn isolate_portable_canvas(path: &Path) -> Result<()> {
+        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        conn.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL;")?;
+        let updated = conn.execute(
+            "UPDATE metadata SET value = ?1 WHERE key = 'canvas_id'",
+            [uuid::Uuid::new_v4().to_string()],
+        )?;
+        anyhow::ensure!(updated == 1, "restored board has no canvas identity");
+        Ok(())
+    }
+
+    /// Inspect a standalone SQLite database snapshot without migrating or
+    /// modifying it. This is the read-only preview before a restore.
+    pub fn inspect_database_snapshot(&self, path: &Path) -> Result<DatabaseSnapshotPreview> {
+        let (conn, size) = Self::open_snapshot(path)?;
+        Self::preview_snapshot(&conn, size)
+    }
+
+    fn open_snapshot(path: &Path) -> Result<(Connection, u64)> {
+        let metadata = std::fs::symlink_metadata(path)?;
+        if !metadata.file_type().is_file() {
+            anyhow::bail!("database snapshot must be a regular file");
+        }
+        if metadata.len() == 0 {
+            anyhow::bail!("database snapshot is empty");
+        }
+        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        conn.execute_batch("PRAGMA trusted_schema = OFF")?;
+        Ok((conn, metadata.len()))
+    }
+
+    fn preview_snapshot(
+        conn: &Connection,
+        file_size_bytes: u64,
+    ) -> Result<DatabaseSnapshotPreview> {
+        let integrity: String = conn.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
+        if integrity != "ok" {
+            anyhow::bail!("database snapshot failed integrity check: {integrity}");
+        }
+        let schema_version: u32 =
+            conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if schema_version == 0 {
+            anyhow::bail!("file is not an Agent Canvas database snapshot");
+        }
+        if schema_version > CURRENT_SCHEMA_VERSION {
+            anyhow::bail!(
+                "database snapshot schema {schema_version} is newer than supported schema {CURRENT_SCHEMA_VERSION}"
+            );
+        }
+        let has_metadata: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'metadata')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_metadata {
+            anyhow::bail!("database snapshot is missing Agent Canvas metadata");
+        }
+        let canvas_id = conn.query_row(
+            "SELECT value FROM metadata WHERE key = 'canvas_id'",
+            [],
+            |row| row.get::<_, String>(0),
+        )?;
+        if canvas_id.trim().is_empty() {
+            anyhow::bail!("database snapshot has an empty canvas identity");
+        }
+        // A valid SQLite page graph can still be an incomplete Agent Canvas
+        // database. Require every table introduced by the declared schema
+        // version so the preview doesn't call a partial file usable.
+        let required_tables = [
+            ("agents", 1),
+            ("agent_sessions", 1),
+            ("delegations", 1),
+            ("workspaces", 1),
+            ("layout", 1),
+            ("metadata", 1),
+            ("automations", 4),
+            ("boards", 5),
+            ("accounts", 7),
+            ("notes", 8),
+            ("artifacts", 9),
+            ("loops", 11),
+            ("memory_cards", 13),
+            ("delegation_dispatches", 18),
+            ("coordinator_input_receipts", 20),
+            ("tokens", 21),
+        ];
+        for (table, introduced_in) in required_tables {
+            if schema_version < introduced_in {
+                continue;
+            }
+            let exists: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+                [table],
+                |row| row.get(0),
+            )?;
+            if !exists {
+                anyhow::bail!(
+                    "database snapshot schema {schema_version} is missing required table {table}"
+                );
+            }
+        }
+        if schema_version >= 17 {
+            let has_request_id: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('delegations') WHERE name='request_id' AND upper(type)='TEXT')", [], |row| row.get(0))?;
+            let valid_tokens: bool = conn.query_row(
+                "SELECT COUNT(*)=5 AND SUM((name='token' AND upper(type)='TEXT' AND pk=1) OR
+                    (name IN ('scope','created_at') AND upper(type)='TEXT' AND [notnull]=1) OR
+                    (name='expires_at' AND upper(type)='TEXT') OR
+                    (name='revoked' AND upper(type)='INTEGER' AND [notnull]=1))=5
+                    FROM pragma_table_info('tokens')",
+                [],
+                |row| row.get(0),
+            )?;
+            anyhow::ensure!(
+                has_request_id || (schema_version == 17 && valid_tokens),
+                "database snapshot is missing delegation request IDs"
+            );
+            anyhow::ensure!(
+                schema_version < 21 || valid_tokens,
+                "database snapshot has invalid token columns"
+            );
+        }
+        if schema_version >= 19 {
+            let has_failure_reason: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('delegations') WHERE name = 'failure_reason')",
+                [],
+                |row| row.get(0),
+            )?;
+            anyhow::ensure!(
+                has_failure_reason,
+                "database snapshot schema {schema_version} is missing the delegation failure reason column"
+            );
+        }
+        if schema_version >= 20 {
+            let receipt_columns_valid: bool = conn.query_row(
+                "SELECT COUNT(*) = 4 AND SUM(upper(type) = 'TEXT' AND [notnull] = 1 AND (
+                    (name = 'request_id' AND pk = 1) OR
+                    (name IN ('agent_id', 'board_id', 'status') AND pk = 0)
+                 )) = 4 AND EXISTS (
+                    SELECT 1 FROM pragma_table_list('coordinator_input_receipts')
+                    WHERE schema = 'main' AND type = 'table' AND wr = 0
+                 ) FROM pragma_table_info('coordinator_input_receipts')",
+                [],
+                |row| row.get(0),
+            )?;
+            anyhow::ensure!(
+                receipt_columns_valid,
+                "database snapshot schema {schema_version} has invalid coordinator input receipt columns"
+            );
+        }
+        let mut table_counts = BTreeMap::new();
+        for (table, query) in [
+            ("boards", "SELECT COUNT(*) FROM boards"),
+            ("agents", "SELECT COUNT(*) FROM agents"),
+            ("workspaces", "SELECT COUNT(*) FROM workspaces"),
+            ("delegations", "SELECT COUNT(*) FROM delegations"),
+            ("notes", "SELECT COUNT(*) FROM notes"),
+            ("artifacts", "SELECT COUNT(*) FROM artifacts"),
+            ("accounts", "SELECT COUNT(*) FROM accounts"),
+            ("automations", "SELECT COUNT(*) FROM automations"),
+            ("loops", "SELECT COUNT(*) FROM loops"),
+            ("memory_cards", "SELECT COUNT(*) FROM memory_cards"),
+        ] {
+            let exists: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+                [table],
+                |row| row.get(0),
+            )?;
+            let count = if exists {
+                Some(conn.query_row(query, [], |row| row.get::<_, i64>(0))? as u64)
+            } else {
+                None
+            };
+            table_counts.insert(table.to_string(), count);
+        }
+        let recoverable_artifact_count =
+            if table_counts.get("artifacts").copied().flatten().is_some() {
+                conn.query_row(
+                    "SELECT COUNT(*) FROM artifacts WHERE text IS NOT NULL",
+                    [],
+                    |row| row.get::<_, i64>(0),
+                )? as u64
+            } else {
+                0
+            };
+        Ok(DatabaseSnapshotPreview {
+            format: "agent-canvas-sqlite-snapshot",
+            format_version: 0,
+            schema_version,
+            canvas_id,
+            file_size_bytes,
+            integrity_ok: true,
+            recoverable_artifact_count,
+            table_counts,
+        })
+    }
+
+    /// Copy task notes and inline artifacts into fresh boards without carrying
+    /// over references to agents or files from the source canvas.
+    pub fn recover_snapshot_content(
+        &self,
+        path: &Path,
+        expected_canvas_id: &str,
+    ) -> Result<RecoveredBoardContent> {
+        let (mut source, size) = Self::open_snapshot(path)?;
+        let read = source.transaction()?;
+        let preview = Self::preview_snapshot(&read, size)?;
+        if preview.canvas_id != expected_canvas_id {
+            anyhow::bail!("snapshot changed; inspect it again before recovering notes");
+        }
+        let count = preview
+            .table_counts
+            .get("notes")
+            .copied()
+            .flatten()
+            .unwrap_or(0);
+        let total_count = count + preview.recoverable_artifact_count;
+        if total_count == 0 || total_count > 500 {
+            anyhow::bail!("recovery requires a snapshot containing 1 to 500 recoverable items");
+        }
+        let due_column = if preview.schema_version < 10 {
+            "NULL"
+        } else {
+            "n.due"
+        };
+        let query = format!(
+            "SELECT n.board_id, (SELECT substr(b.name, 1, 80) FROM boards b WHERE b.id = n.board_id),
+                    n.col, n.text, {due_column}
+             FROM notes n ORDER BY n.board_id, n.pos, n.id"
+        );
+        let mut notes = Vec::with_capacity(count as usize);
+        let mut boards = BTreeMap::new();
+        let mut previous_source = None::<String>;
+        let mut position = 0;
+        let mut total_bytes = 0;
+        if count > 0 {
+            let mut stmt = read.prepare(&query)?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                let source_id = row.get_ref(0)?.as_str()?;
+                let col = row.get_ref(2)?.as_str()?;
+                let text = row.get_ref(3)?.as_str()?;
+                let due = match row.get_ref(4)? {
+                    rusqlite::types::ValueRef::Null => None,
+                    value => Some(value.as_str()?),
+                };
+                total_bytes += text.len();
+                if source_id.len() > 128
+                    || total_bytes > 2 * 1024 * 1024
+                    || !matches!(col, "todo" | "doing" | "done")
+                    || due.is_some_and(|value| value.len() > 32)
+                {
+                    anyhow::bail!("snapshot contains oversized or invalid notes");
+                }
+                if previous_source.as_deref() != Some(source_id) {
+                    previous_source = Some(source_id.to_owned());
+                    position = 0;
+                }
+                notes.push(SnapshotNote {
+                    note_id: format!("note-{}", uuid::Uuid::new_v4()),
+                    board_id: recovered_board_id(&mut boards, source_id, row.get(1)?),
+                    col: col.into(),
+                    text: text.into(),
+                    pos: position,
+                    due: due.map(str::to_owned),
+                });
+                position += 1;
+            }
+        }
+        let mut artifacts = Vec::new();
+        if preview.recoverable_artifact_count > 0 {
+            let mut stmt = read.prepare(
+                "SELECT a.board_id, (SELECT substr(b.name, 1, 80) FROM boards b WHERE b.id = a.board_id),
+                        a.kind, a.title, a.text, COALESCE(a.created_at, '')
+                 FROM artifacts a WHERE a.text IS NOT NULL ORDER BY a.board_id, a.created_at, a.id",
+            )?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                let source_id = row.get_ref(0)?.as_str()?;
+                let kind = row.get_ref(2)?.as_str()?;
+                let title = row.get_ref(3)?.as_str()?;
+                let text = row.get_ref(4)?.as_str()?;
+                let created_at = row.get_ref(5)?.as_str()?;
+                total_bytes += title.len() + text.len();
+                if source_id.len() > 128 || total_bytes > 2 * 1024 * 1024 || created_at.len() > 64 {
+                    anyhow::bail!("snapshot contains oversized or invalid artifacts");
+                }
+                let kind = match kind {
+                    "report" | "plan" | "diff" | "log" | "pdf" => kind,
+                    _ => "note",
+                };
+                artifacts.push(SnapshotArtifact {
+                    artifact_id: format!("art-{}", uuid::Uuid::new_v4()),
+                    board_id: recovered_board_id(&mut boards, source_id, row.get(1)?),
+                    agent_id: None,
+                    agent_name: None,
+                    kind: kind.into(),
+                    title: title.into(),
+                    path: None,
+                    text: Some(text.into()),
+                    created_at: created_at.into(),
+                });
+            }
+        }
+        read.commit()?;
+        let boards: Vec<_> = boards.into_values().collect();
+        let mut connection = self.conn.lock().unwrap();
+        let write = connection.transaction()?;
+        for board in &boards {
+            write.execute(
+                "INSERT INTO boards (id, name) VALUES (?1, ?2)",
+                (&board.board_id, &board.name),
+            )?;
+        }
+        for note in &notes {
+            write.execute(
+                "INSERT INTO notes (id, board_id, col, text, pos, due) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                rusqlite::params![note.note_id, note.board_id, note.col, note.text, note.pos, note.due],
+            )?;
+        }
+        for artifact in &artifacts {
+            write.execute(
+                "INSERT INTO artifacts (id, board_id, kind, title, text, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                rusqlite::params![artifact.artifact_id, artifact.board_id, artifact.kind, artifact.title, artifact.text, artifact.created_at],
+            )?;
+        }
+        write.commit()?;
+        Ok(RecoveredBoardContent {
+            boards,
+            notes,
+            artifacts,
         })
     }
 
@@ -508,11 +1657,7 @@ impl Store {
         &self.canvas_id
     }
 
-    /// Register a token. `ttl_secs` counts seconds from now (`None` = never
-    /// expires); negative values are accepted so tests can mint an
-    /// already-expired token. Re-inserting a token replaces its row,
-    /// which also un-revokes it. The deadline is stored at sub-second
-    /// precision so a small TTL still outlives the client's first request.
+    /// Insert or renew a token, clearing revocation and resetting its expiry.
     pub fn token_insert(&self, token: &str, scope: &str, ttl_secs: Option<i64>) -> Result<()> {
         self.conn.lock().unwrap().execute(
             "INSERT OR REPLACE INTO tokens (token, scope, expires_at) \
@@ -523,8 +1668,6 @@ impl Store {
         Ok(())
     }
 
-    /// The scope a token may exercise right now, or None when the token is
-    /// unknown, revoked, or past its expiry.
     pub fn token_active_scope(&self, token: &str) -> Result<Option<String>> {
         Ok(self
             .conn
@@ -541,7 +1684,6 @@ impl Store {
             .optional()?)
     }
 
-    /// The stored row for a token in any state — for mint responses.
     pub fn token_info(&self, token: &str) -> Result<Option<TokenRow>> {
         Ok(self
             .conn
@@ -564,7 +1706,6 @@ impl Store {
             .optional()?)
     }
 
-    /// Revoke a token immediately; returns false when it doesn't exist.
     pub fn token_revoked(&self, token: &str) -> Result<bool> {
         Ok(self
             .conn
@@ -747,6 +1888,25 @@ impl Store {
         Ok(rows.next().transpose()?.flatten())
     }
 
+    /// Run a short operation only while the agent belongs to the requested board.
+    pub(crate) fn with_agent_on_board<T>(
+        &self,
+        id: &str,
+        board: &str,
+        action: impl FnOnce() -> T,
+    ) -> Result<Option<T>> {
+        // Keep moves and deletes through this store serialized with the operation.
+        let conn = self.conn.lock().unwrap();
+        let current: Option<String> = conn
+            .query_row(
+                "SELECT COALESCE(board_id, 'main') FROM agents WHERE id = ?1",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok((current.as_deref() == Some(board)).then(action))
+    }
+
     /// Board a workspace node lives on — spawned agents inherit it.
     pub fn workspace_board(&self, id: &str) -> Result<Option<String>> {
         let conn = self.conn.lock().unwrap();
@@ -806,6 +1966,20 @@ impl Store {
         Ok(())
     }
 
+    /// Mark only agents whose runtime lease was acquired by the recovering process.
+    pub fn mark_agents_exited(&self, ids: &[String]) -> Result<()> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        for id in ids {
+            tx.execute(
+                "UPDATE agents SET status = 'exited', exited_at = COALESCE(exited_at, datetime('now')) WHERE id = ?1 AND status != 'exited'",
+                [id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn set_agent_permission(&self, id: &str, level: &str) -> Result<()> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
@@ -833,6 +2007,34 @@ impl Store {
         Ok(())
     }
 
+    /// Forget only a row already marked exited. Missing rows count as success
+    /// so a retry after a lost ACK is idempotent; live rows and their layout
+    /// remain untouched.
+    pub fn remove_exited_agent(&self, id: &str) -> Result<bool> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let status = tx
+            .query_row("SELECT status FROM agents WHERE id = ?1", (id,), |row| {
+                row.get::<_, String>(0)
+            })
+            .optional()?;
+        let Some(status) = status else {
+            tx.commit()?;
+            return Ok(true);
+        };
+        if status != "exited" {
+            tx.commit()?;
+            return Ok(false);
+        }
+        tx.execute(
+            "DELETE FROM agents WHERE id = ?1 AND status = 'exited'",
+            (id,),
+        )?;
+        tx.execute("DELETE FROM layout WHERE node_id = ?1", (id,))?;
+        tx.commit()?;
+        Ok(true)
+    }
+
     pub fn agent_status(&self, id: &str, status: &str) -> Result<()> {
         self.conn.lock().unwrap().execute(
             "UPDATE agents SET status = ?2, exited_at = CASE WHEN ?2 = 'exited' THEN datetime('now') ELSE exited_at END WHERE id = ?1",
@@ -841,8 +2043,29 @@ impl Store {
         Ok(())
     }
 
-    /// Mark an exited, persisted agent ready for an explicit conversation
-    /// resume while retaining its node identity and worktree association.
+    /// Read the persisted parameters required to respawn this agent.
+    pub fn agent_record(&self, id: &str) -> Result<Option<AgentRow>> {
+        let conn = self.conn.lock().unwrap();
+        let mut st = conn.prepare(
+            "SELECT id, name, command, worktree, status, workspace_id, permission, board_id, account_id FROM agents WHERE id = ?1",
+        )?;
+        let mut rows = st.query_map([id], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+                r.get(7)?,
+                r.get(8)?,
+            ))
+        })?;
+        Ok(rows.next().transpose()?)
+    }
+
+    /// Mark a persisted agent ready to resume in its existing worktree.
     pub fn agent_restarted(&self, id: &str) -> Result<()> {
         let changed = self.conn.lock().unwrap().execute(
             "UPDATE agents SET status = 'idle', exited_at = NULL WHERE id = ?1",
@@ -915,32 +2138,248 @@ impl Store {
         ).optional().map_err(Into::into)
     }
 
-    #[allow(dead_code)]
-    pub fn delegation_created(&self, id: &str, from: &str, to: &str, task: &str) -> Result<()> {
-        self.conn.lock().unwrap().execute(
-            "INSERT INTO delegations (id, from_node, to_node, task) VALUES (?1, ?2, ?3, ?4)",
-            (id, from, to, task),
+    /// Commit the receipt ID before any PTY side effect. An existing pending
+    /// receipt can mean the previous process stopped after enqueueing input.
+    pub fn reserve_coordinator_input(
+        &self,
+        request_id: &str,
+        agent_id: &str,
+        board_id: &str,
+    ) -> Result<CoordinatorInputReservation> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let inserted = tx.execute(
+            "INSERT INTO coordinator_input_receipts (request_id, agent_id, board_id)
+             VALUES (?1, ?2, ?3) ON CONFLICT(request_id) DO NOTHING",
+            (request_id, agent_id, board_id),
         )?;
+        let reservation = if inserted == 1 {
+            CoordinatorInputReservation::New
+        } else {
+            let existing = tx.query_row(
+                "SELECT request_id, agent_id, board_id, status FROM coordinator_input_receipts
+                 WHERE request_id = ?1",
+                [request_id],
+                CoordinatorInputRecord::from_row,
+            )?;
+            if existing.agent_id == agent_id && existing.board_id == board_id {
+                CoordinatorInputReservation::Existing(existing)
+            } else {
+                CoordinatorInputReservation::TargetMismatch
+            }
+        };
+        tx.commit()?;
+        Ok(reservation)
+    }
+
+    pub fn finish_coordinator_input(&self, request_id: &str, status: &str) -> Result<()> {
+        anyhow::ensure!(
+            matches!(status, "written" | "held" | "denied" | "rejected"),
+            "invalid coordinator input outcome"
+        );
+        let conn = self.conn.lock().unwrap();
+        let updated = conn.execute(
+            "UPDATE coordinator_input_receipts SET status = ?2
+             WHERE request_id = ?1 AND status = 'pending'",
+            (request_id, status),
+        )?;
+        if updated == 0 {
+            let exists: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM coordinator_input_receipts WHERE request_id = ?1)",
+                [request_id],
+                |row| row.get(0),
+            )?;
+            anyhow::ensure!(exists, "coordinator input was not reserved");
+        }
         Ok(())
+    }
+
+    /// Bound reconnect payloads without expiring recorded request IDs.
+    pub fn recent_coordinator_inputs(&self) -> Result<Vec<CoordinatorInputRecord>> {
+        let conn = self.conn.lock().unwrap();
+        let mut query = conn.prepare(
+            "SELECT request_id, agent_id, board_id, status FROM coordinator_input_receipts
+             ORDER BY rowid DESC LIMIT 128",
+        )?;
+        let rows = query.query_map([], CoordinatorInputRecord::from_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn prepare_delegation_dispatch(
+        &self,
+        parent: &str,
+        request_id: Option<&str>,
+    ) -> Result<DelegationDispatch> {
+        let Some(request_id) = request_id else {
+            return Ok(DelegationDispatch::New);
+        };
+        // Commit the claim before opening a PTY. A retained claim with no
+        // ticket means the original launch may have been interrupted.
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let claimed = tx.execute(
+            "INSERT INTO delegation_dispatches (from_node, request_id) VALUES (?1, ?2)
+             ON CONFLICT(from_node, request_id) DO NOTHING",
+            (parent, request_id),
+        )?;
+        let disposition = if claimed == 1 {
+            DelegationDispatch::New
+        } else {
+            let (edge_id, child_id): (Option<String>, Option<String>) = tx.query_row(
+                "SELECT a.edge_id, COALESCE(d.to_node, a.child_id)
+                 FROM delegation_dispatches a LEFT JOIN delegations d ON d.id = a.edge_id
+                 WHERE a.from_node = ?1 AND a.request_id = ?2",
+                (parent, request_id),
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            match (edge_id, child_id) {
+                (Some(edge_id), Some(child_id)) => DelegationDispatch::Accepted {
+                    request_id: request_id.into(),
+                    edge_id,
+                    child_id,
+                },
+                _ => DelegationDispatch::Uncertain {
+                    request_id: request_id.into(),
+                },
+            }
+        };
+        tx.commit()?;
+        Ok(disposition)
+    }
+
+    pub fn delegation_created(
+        &self,
+        id: &str,
+        from: &str,
+        to: &str,
+        task: &str,
+        request_id: Option<&str>,
+    ) -> Result<()> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        tx.execute(
+            "INSERT INTO delegations (id, from_node, to_node, task, request_id) VALUES (?1, ?2, ?3, ?4, ?5)",
+            (id, from, to, task, request_id),
+        )?;
+        if let Some(request_id) = request_id {
+            let updated = tx.execute(
+                "INSERT INTO delegation_dispatches (from_node, request_id, edge_id, child_id)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(from_node, request_id) DO UPDATE
+                 SET edge_id = excluded.edge_id, child_id = excluded.child_id
+                 WHERE delegation_dispatches.edge_id IS NULL",
+                (from, request_id, id, to),
+            )?;
+            anyhow::ensure!(updated == 1, "delegation dispatch already has a ticket");
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Move still-open tickets to a fallback worker without changing the
+    /// ticket or request IDs. Keep the retained dispatch owner in sync even
+    /// if the visible ticket is deleted later.
+    pub fn reassign_open_delegations(
+        &self,
+        old_child: &str,
+        new_child: &str,
+    ) -> Result<Vec<String>> {
+        if old_child == new_child {
+            return Ok(Vec::new());
+        }
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let mut ids = {
+            let mut stmt = tx.prepare(
+                "UPDATE delegations SET to_node = ?2
+                 WHERE to_node = ?1 AND state = 'delegated' RETURNING id",
+            )?;
+            let rows = stmt.query_map((old_child, new_child), |row| row.get::<_, String>(0))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        for id in &ids {
+            tx.execute(
+                "UPDATE delegation_dispatches SET child_id = ?2 WHERE edge_id = ?1",
+                (id, new_child),
+            )?;
+        }
+        tx.commit()?;
+        ids.sort_unstable();
+        Ok(ids)
     }
 
     /// Child exited without returning a result — close the ticket as
     /// failed so it doesn't hang as "in flight" forever. `files` keeps the
     /// child's remaining worktree edits visible on the ticket.
-    pub fn delegation_failed(&self, id: &str, files: u32) -> Result<()> {
-        self.conn.lock().unwrap().execute(
-            "UPDATE delegations SET state = 'failed', files_changed = ?2, resolved_at = datetime('now') WHERE id = ?1",
-            (id, files),
-        )?;
-        Ok(())
+    pub fn delegation_failed(&self, id: &str, files: u32) -> Result<bool> {
+        self.delegation_failed_matching(id, None, files, None)
     }
 
-    pub fn delegation_resolved(&self, id: &str, result: &str, files: u32) -> Result<()> {
-        self.conn.lock().unwrap().execute(
-            "UPDATE delegations SET result = ?2, files_changed = ?3, state = 'returned', resolved_at = datetime('now') WHERE id = ?1",
-            (id, result, files),
+    pub fn delegation_failed_for_child(
+        &self,
+        id: &str,
+        child_id: &str,
+        files: u32,
+    ) -> Result<bool> {
+        self.delegation_failed_for_child_with_reason(id, child_id, files, None)
+    }
+
+    pub fn delegation_failed_for_child_with_reason(
+        &self,
+        id: &str,
+        child_id: &str,
+        files: u32,
+        reason: Option<DelegationFailureReason>,
+    ) -> Result<bool> {
+        self.delegation_failed_matching(id, Some(child_id), files, reason)
+    }
+
+    fn delegation_failed_matching(
+        &self,
+        id: &str,
+        child_id: Option<&str>,
+        files: u32,
+        reason: Option<DelegationFailureReason>,
+    ) -> Result<bool> {
+        let reason = reason.map(|reason| match reason {
+            DelegationFailureReason::InputDeliveryUnconfirmed => INPUT_DELIVERY_UNCONFIRMED,
+        });
+        let changed = self.conn.lock().unwrap().execute(
+            "UPDATE delegations SET state = 'failed', files_changed = ?2, resolved_at = datetime('now'), failure_reason = ?4
+             WHERE id = ?1 AND state = 'delegated' AND (?3 IS NULL OR to_node = ?3)",
+            (id, files, child_id, reason),
         )?;
-        Ok(())
+        Ok(changed > 0)
+    }
+
+    pub fn delegation_resolved(&self, id: &str, result: &str, files: u32) -> Result<bool> {
+        self.delegation_resolved_matching(id, None, result, files)
+    }
+
+    pub fn delegation_resolved_for_child(
+        &self,
+        id: &str,
+        child_id: &str,
+        result: &str,
+        files: u32,
+    ) -> Result<bool> {
+        self.delegation_resolved_matching(id, Some(child_id), result, files)
+    }
+
+    fn delegation_resolved_matching(
+        &self,
+        id: &str,
+        child_id: Option<&str>,
+        result: &str,
+        files: u32,
+    ) -> Result<bool> {
+        let changed = self.conn.lock().unwrap().execute(
+            "UPDATE delegations SET result = ?2, files_changed = ?3, state = 'returned', resolved_at = datetime('now'), failure_reason = NULL
+             WHERE id = ?1 AND (state = 'delegated' OR (state = 'failed' AND result IS NULL))
+               AND (?4 IS NULL OR to_node = ?4)",
+            (id, result, files, child_id),
+        )?;
+        Ok(changed > 0)
     }
 
     pub fn delegation_delete(&self, id: &str) -> Result<bool> {
@@ -1205,31 +2644,6 @@ impl Store {
         Ok(())
     }
 
-    /// Everything a respawn needs: the persisted spawn parameters of one
-    /// agent row, live or dead. Tuple shape matches `agents_snapshot`.
-    pub fn agent_record(&self, id: &str) -> Result<Option<AgentRow>> {
-        let conn = self.conn.lock().unwrap();
-        let mut st = conn.prepare(
-            "SELECT id, name, command, worktree, status, workspace_id, permission, board_id, account_id FROM agents WHERE id = ?1",
-        )?;
-        let mut rows = st.query_map([id], |r| {
-            Ok((
-                r.get(0)?,
-                r.get(1)?,
-                r.get(2)?,
-                r.get(3)?,
-                r.get(4)?,
-                r.get(5)?,
-                r.get(6)?,
-                r.get(7)?,
-                r.get(8)?,
-            ))
-        })?;
-        Ok(rows.next().transpose()?)
-    }
-
-    /// A respawned agent is live again — clear its exit stamp so the row
-    /// reads like a fresh spawn until the status ticker re-derives it.
     /// Agents seen by this board, newest last — replayed to new clients so
     /// the canvas shows pre-existing agents, not just ones spawned live.
     /// Tuple: (id, name, command, worktree, status, workspace_id, permission).
@@ -1257,20 +2671,87 @@ impl Store {
     /// Delegation edges seen by this board — replayed on connect.
     pub fn delegations_snapshot(&self) -> Result<Vec<DelegationRow>> {
         let conn = self.conn.lock().unwrap();
+        Ok(Self::read_delegations(&conn)?
+            .into_iter()
+            .map(|(row, _)| row)
+            .collect())
+    }
+
+    /// Read both sides of dispatch reconciliation at the same SQLite
+    /// revision. A commit between the queries must not hide a request.
+    pub fn delegation_reconnect_snapshot(
+        &self,
+    ) -> Result<(Vec<CorrelatedDelegationRow>, DelegationDispatchSnapshot)> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let tickets = Self::read_delegations(&tx)?;
+        let dispatches = Self::read_dispatches_without_ticket(&tx)?;
+        tx.commit()?;
+        Ok((tickets, dispatches))
+    }
+
+    /// Include failure reasons from the same revision as the ticket state.
+    pub fn delegation_reconnect_snapshot_with_failure_reasons(
+        &self,
+    ) -> Result<(
+        Vec<CorrelatedDelegationRow>,
+        DelegationDispatchSnapshot,
+        DelegationFailureReasons,
+    )> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let tickets = Self::read_delegations(&tx)?;
+        let dispatches = Self::read_dispatches_without_ticket(&tx)?;
+        let reasons = {
+            let mut query = tx.prepare(
+                "SELECT id FROM delegations WHERE state = 'failed' AND failure_reason = ?1",
+            )?;
+            let rows = query.query_map([INPUT_DELIVERY_UNCONFIRMED], |row| {
+                Ok((
+                    row.get(0)?,
+                    DelegationFailureReason::InputDeliveryUnconfirmed,
+                ))
+            })?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        tx.commit()?;
+        Ok((tickets, dispatches, reasons))
+    }
+
+    fn read_dispatches_without_ticket(conn: &Connection) -> Result<DelegationDispatchSnapshot> {
+        let mut query = conn.prepare(
+            "SELECT a.from_node, a.request_id, a.edge_id
+             FROM delegation_dispatches a LEFT JOIN delegations d ON d.id = a.edge_id
+             WHERE d.id IS NULL ORDER BY a.rowid DESC LIMIT 128",
+        )?;
+        let rows = query.query_map([], |row| {
+            Ok(crate::protocol::SnapshotDelegationDispatch {
+                from: row.get(0)?,
+                request_id: row.get(1)?,
+                edge_id: row.get(2)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    fn read_delegations(conn: &Connection) -> Result<Vec<CorrelatedDelegationRow>> {
         let mut st = conn.prepare(
-            "SELECT id, from_node, to_node, task, result, state, files_changed, created_at, resolved_at FROM delegations ORDER BY created_at",
+            "SELECT id, from_node, to_node, task, result, state, files_changed, created_at, resolved_at, request_id FROM delegations ORDER BY created_at",
         )?;
         let rows = st.query_map([], |r| {
             Ok((
-                r.get(0)?,
-                r.get(1)?,
-                r.get(2)?,
-                r.get(3)?,
-                r.get(4)?,
-                r.get(5)?,
-                r.get(6)?,
-                r.get(7)?,
-                r.get(8)?,
+                (
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                    r.get(8)?,
+                ),
+                r.get(9)?,
             ))
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -1400,7 +2881,7 @@ impl Store {
         max_runs: Option<u32>,
     ) -> Result<()> {
         self.conn.lock().unwrap().execute(
-            "INSERT INTO loops (id, board_id, target, instruction, trigger_kind, interval_secs, pattern, max_runs, idle_quiet_secs) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, CASE WHEN ?5 = 'idle' THEN 30 ELSE NULL END)",
+            "INSERT INTO loops (id, board_id, target, instruction, trigger_kind, interval_secs, pattern, max_runs, idle_quiet_secs, enabled) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, CASE WHEN ?5 = 'idle' THEN 30 ELSE NULL END, CASE WHEN ?5 = 'idle' THEN 0 ELSE 1 END)",
             (id, board_id, target, instruction, trigger, interval_secs.map(|v| v as i64), pattern, max_runs.map(i64::from)),
         )?;
         Ok(())
@@ -1559,8 +3040,341 @@ impl Store {
 }
 
 #[cfg(test)]
+mod database_restore_tests {
+    use super::{ScheduledDatabaseRestore, Store, APPLYING_RESTORE, PENDING_RESTORE};
+
+    #[test]
+    fn scheduled_restore_uses_queued_snapshot_after_restart_and_applies_once() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("snapshot.db");
+        let store = Store::open(root.path()).unwrap();
+        store
+            .note_upsert("note", "main", "todo", "Snapshot data", 0, None)
+            .unwrap();
+        store.backup_database(&source).unwrap();
+        assert!(store
+            .schedule_database_restore(&source, "wrong-canvas")
+            .is_err());
+        assert!(!store.database_restore_pending().unwrap());
+        store
+            .schedule_database_restore(&source, store.canvas_id())
+            .unwrap();
+        assert!(store
+            .schedule_database_restore(&source, store.canvas_id())
+            .is_err());
+        std::fs::remove_file(&source).unwrap();
+        store
+            .note_upsert("note", "main", "done", "Last edit", 0, None)
+            .unwrap();
+        assert!(matches!(
+            Store::apply_scheduled_database_restore(root.path()).unwrap(),
+            Some(ScheduledDatabaseRestore::Deferred)
+        ));
+        assert!(store.database_restore_pending().unwrap());
+        drop(store);
+        assert!(Store::restore_database_snapshot(root.path(), &source)
+            .unwrap_err()
+            .to_string()
+            .contains("already scheduled"));
+
+        let Some(ScheduledDatabaseRestore::Restored {
+            rollback: Some(rollback),
+        }) = Store::apply_scheduled_database_restore(root.path()).unwrap()
+        else {
+            panic!("expected restore with rollback");
+        };
+        assert!(Store::apply_scheduled_database_restore(root.path())
+            .unwrap()
+            .is_none());
+        let restored = Store::open(root.path()).unwrap();
+        assert!(!restored.database_restore_pending().unwrap());
+        assert_eq!(
+            restored.notes_snapshot("main").unwrap()[0].3,
+            "Snapshot data"
+        );
+        let before = rusqlite::Connection::open(&rollback).unwrap();
+        let text: String = before
+            .query_row("SELECT text FROM notes", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(text, "Last edit");
+    }
+
+    #[test]
+    fn canceled_and_interrupted_restores_cannot_replace_the_board() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("snapshot.db");
+        let store = Store::open(root.path()).unwrap();
+        store
+            .note_upsert("note", "main", "todo", "Snapshot data", 0, None)
+            .unwrap();
+        store.backup_database(&source).unwrap();
+        store
+            .schedule_database_restore(&source, store.canvas_id())
+            .unwrap();
+        store.cancel_database_restore().unwrap();
+        store.cancel_database_restore().unwrap();
+        drop(store);
+        assert!(Store::apply_scheduled_database_restore(root.path())
+            .unwrap()
+            .is_none());
+
+        let store = Store::open(root.path()).unwrap();
+        store
+            .schedule_database_restore(&source, store.canvas_id())
+            .unwrap();
+        store
+            .note_upsert("note", "main", "done", "Active data", 0, None)
+            .unwrap();
+        drop(store);
+        let dir = root.path().join(".canvas");
+        std::fs::rename(dir.join(PENDING_RESTORE), dir.join(APPLYING_RESTORE)).unwrap();
+        let Some(ScheduledDatabaseRestore::Interrupted { snapshot }) =
+            Store::apply_scheduled_database_restore(root.path()).unwrap()
+        else {
+            panic!("expected interruption to be reported");
+        };
+        assert!(snapshot.is_file());
+        assert!(Store::apply_scheduled_database_restore(root.path())
+            .unwrap()
+            .is_none());
+        let store = Store::open(root.path()).unwrap();
+        assert_eq!(store.notes_snapshot("main").unwrap()[0].3, "Active data");
+        store
+            .schedule_database_restore(&source, store.canvas_id())
+            .unwrap();
+        assert!(store.database_restore_pending().unwrap());
+    }
+
+    #[test]
+    fn database_restore_preserves_rollback_and_disarms_restored_runtime() {
+        let root = tempfile::tempdir().unwrap();
+        let snapshot = root.path().join("snapshot.db");
+        let store = Store::open(root.path()).unwrap();
+        let canvas_id = store.canvas_id().to_owned();
+        store
+            .note_upsert("note", "main", "todo", "Before", 0, None)
+            .unwrap();
+        store
+            .conn
+            .lock()
+            .unwrap()
+            .execute_batch(
+                "INSERT INTO agents (id, name, command, worktree, status)
+                VALUES ('child','Child','codex','.canvas-worktrees/child','working');
+             INSERT INTO delegations (id, from_node, to_node, task)
+                VALUES ('ticket','parent','child','Review');
+             INSERT INTO loops (id, target, instruction)
+                VALUES ('loop','child','Check');
+             INSERT INTO automations (id, name, prompt, command, interval_secs, next_run_at)
+                VALUES ('auto','Review','Check','codex',60,'2000-01-01 00:00:00');",
+            )
+            .unwrap();
+        store.backup_database(&snapshot).unwrap();
+        store
+            .note_upsert("note", "main", "done", "After", 0, None)
+            .unwrap();
+        let second = Store::open(root.path()).unwrap();
+        assert!(Store::restore_database_snapshot(root.path(), &snapshot).is_err());
+        drop(store);
+        assert!(Store::restore_database_snapshot(root.path(), &snapshot).is_err());
+        drop(second);
+
+        let rollback = Store::restore_database_snapshot(root.path(), &snapshot)
+            .unwrap()
+            .unwrap();
+        let restored = Store::open(root.path()).unwrap();
+        assert_eq!(restored.canvas_id(), canvas_id);
+        let conn = restored.conn.lock().unwrap();
+        let (note, agent, ticket, enabled, next): (String, String, String, i64, Option<String>) =
+            conn.query_row(
+                "SELECT (SELECT text FROM notes WHERE id = 'note'),
+                    (SELECT status FROM agents WHERE id = 'child'),
+                    (SELECT state FROM delegations WHERE id = 'ticket'),
+                    (SELECT enabled FROM loops WHERE id = 'loop'),
+                    (SELECT next_run_at FROM automations WHERE id = 'auto')",
+                [],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            (
+                note.as_str(),
+                agent.as_str(),
+                ticket.as_str(),
+                enabled,
+                next
+            ),
+            ("Before", "exited", "failed", 0, None)
+        );
+        drop(conn);
+        assert_eq!(
+            restored
+                .delegation_reconnect_snapshot_with_failure_reasons()
+                .unwrap()
+                .2
+                .get("ticket"),
+            Some(&super::DelegationFailureReason::InputDeliveryUnconfirmed)
+        );
+        drop(restored);
+        Store::restore_database_snapshot(root.path(), &rollback).unwrap();
+        let restored = Store::open(root.path()).unwrap();
+        let text: String = restored
+            .conn
+            .lock()
+            .unwrap()
+            .query_row("SELECT text FROM notes WHERE id = 'note'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(text, "After");
+    }
+
+    #[test]
+    fn database_restore_validates_and_migrates_before_publishing() {
+        let source_root = tempfile::tempdir().unwrap();
+        let store = Store::open(source_root.path()).unwrap();
+        let snapshot = source_root.path().join("previous-version.db");
+        store.backup_database(&snapshot).unwrap();
+        let copy = rusqlite::Connection::open(&snapshot).unwrap();
+        copy.execute_batch(
+            "DROP TABLE coordinator_input_receipts;
+             DROP TABLE delegation_dispatches;
+             ALTER TABLE delegations DROP COLUMN failure_reason;
+             PRAGMA user_version=17;
+             CREATE TRIGGER imported_trigger AFTER INSERT ON notes BEGIN SELECT 1; END;",
+        )
+        .unwrap();
+        let destination = tempfile::tempdir().unwrap();
+        let error = Store::restore_database_snapshot(destination.path(), &snapshot).unwrap_err();
+        assert!(error.to_string().contains("unsupported SQLite schema"));
+        assert!(!destination.path().join(".canvas/board.db").exists());
+
+        copy.execute_batch("DROP TRIGGER imported_trigger;")
+            .unwrap();
+        drop(copy);
+        assert!(
+            Store::restore_database_snapshot(destination.path(), &snapshot)
+                .unwrap()
+                .is_none()
+        );
+        let restored = Store::open(destination.path()).unwrap();
+        let preview = restored
+            .inspect_database_snapshot(restored.database_path())
+            .unwrap();
+        assert_eq!(preview.schema_version, super::CURRENT_SCHEMA_VERSION);
+        assert_eq!(preview.canvas_id, store.canvas_id());
+    }
+}
+
+#[cfg(test)]
+mod exited_agent_forget_tests {
+    use super::Store;
+
+    fn store_path(prefix: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("{prefix}-{}", uuid::Uuid::new_v4()))
+    }
+
+    #[test]
+    fn forget_refuses_live_rows_and_preserves_their_layout() {
+        let root = store_path("canvas-forget-live");
+        let store = Store::open(&root).unwrap();
+        store
+            .agent_spawned(
+                "live",
+                "Live",
+                "codex",
+                ".canvas-worktrees/live",
+                None,
+                "supervised",
+                None,
+                None,
+            )
+            .unwrap();
+        store.save_node_position("live", 12.0, 34.0).unwrap();
+
+        assert!(!store.remove_exited_agent("live").unwrap());
+        assert_eq!(store.agents_snapshot().unwrap()[0].0, "live");
+        assert_eq!(store.layout_map().unwrap().get("live"), Some(&(12.0, 34.0)));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn forget_removes_only_exited_rows_and_is_safe_to_retry() {
+        let root = store_path("canvas-forget-exited");
+        let store = Store::open(&root).unwrap();
+        store
+            .agent_spawned(
+                "done",
+                "Done",
+                "codex",
+                ".canvas-worktrees/done",
+                None,
+                "supervised",
+                None,
+                None,
+            )
+            .unwrap();
+        store.agent_status("done", "exited").unwrap();
+        store.save_node_position("done", 12.0, 34.0).unwrap();
+
+        assert!(store.remove_exited_agent("done").unwrap());
+        assert!(store.agents_snapshot().unwrap().is_empty());
+        assert!(!store.layout_map().unwrap().contains_key("done"));
+        assert!(store.remove_exited_agent("done").unwrap());
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+#[cfg(test)]
 mod corruption_tests {
     use super::Store;
+
+    #[test]
+    fn idle_loops_start_disabled_but_can_be_run_manually() {
+        let root =
+            std::env::temp_dir().join(format!("canvas-idle-loop-opt-in-{}", uuid::Uuid::new_v4()));
+        let store = Store::open(&root).unwrap();
+        store
+            .loop_insert(
+                "idle",
+                "main",
+                "*",
+                "check status",
+                "idle",
+                None,
+                None,
+                Some(3),
+            )
+            .unwrap();
+        store
+            .loop_insert(
+                "interval",
+                "main",
+                "*",
+                "check status",
+                "interval",
+                Some(60),
+                None,
+                Some(3),
+            )
+            .unwrap();
+
+        let rows = store.loops_snapshot().unwrap();
+        assert!(!rows.iter().find(|row| row.0 == "idle").unwrap().9);
+        assert!(rows.iter().find(|row| row.0 == "interval").unwrap().9);
+        assert!(!store.loop_idle_fired("idle", 30).unwrap());
+        assert!(store.loop_claim_manual_run("idle").unwrap());
+
+        let _ = std::fs::remove_dir_all(root);
+    }
 
     #[test]
     fn corrupt_database_is_preserved_and_recreated() {
@@ -1572,6 +3386,7 @@ mod corruption_tests {
         std::fs::write(&db, b"not a sqlite database").unwrap();
 
         let store = Store::open(&root).expect("store should recover from a corrupt database");
+        assert!(store.startup_notice().unwrap().contains("preserved it at"));
         assert!(!store.canvas_id().is_empty());
         assert_eq!(store.agents_snapshot().unwrap().len(), 0);
         let quarantined = std::fs::read_dir(&dir)
@@ -1586,12 +3401,127 @@ mod corruption_tests {
             })
             .expect("corrupt database should be preserved under a quarantine name");
         assert_eq!(
-            std::fs::read(quarantined).unwrap(),
+            std::fs::read(&quarantined).unwrap(),
             b"not a sqlite database"
         );
         assert!(db.exists(), "a fresh board database should be created");
+        let name = quarantined.file_name().unwrap().to_str().unwrap();
+        assert_eq!(store.recovery_backup_file().as_deref(), Some(name));
         drop(store);
+        let reopened = Store::open(&root).unwrap();
+        assert!(reopened.startup_notice().is_none());
+        assert_eq!(reopened.recovery_backup_file().as_deref(), Some(name));
+        drop(reopened);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn corrupt_database_is_not_quarantined_while_another_board_lease_is_active() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join(".canvas");
+        std::fs::create_dir(&dir).unwrap();
+        let db = dir.join("board.db");
+        std::fs::write(&db, b"preserve this damaged board").unwrap();
+        {
+            let _other_runtime = Store::shared_board_lock(&dir).unwrap();
+            let error = Store::open(root.path()).err().expect("recovery must wait");
+            assert!(error
+                .to_string()
+                .contains("close every other Canvas or canvasd"));
+            assert_eq!(std::fs::read(&db).unwrap(), b"preserve this damaged board");
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+        }
+
+        let store = Store::open(root.path()).unwrap();
+        assert!(store.recovery_backup_file().is_some());
+    }
+
+    #[test]
+    fn recovery_rechecks_a_board_repaired_by_another_process() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::open(root.path()).unwrap();
+        let db = store.database_path().to_owned();
+        let id = store.canvas_id().to_owned();
+        drop(store);
+        assert!(Store::recover_damaged_database(db.parent().unwrap(), &db)
+            .unwrap()
+            .is_none());
+        let store = Store::open(root.path()).unwrap();
+        assert_eq!(store.canvas_id(), id);
+        assert!(store.recovery_backup_file().is_none());
+    }
+
+    #[test]
+    fn recovery_backup_file_uses_numeric_order_for_regular_board_files() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::open(root.path()).unwrap();
+        let dir = store.database_path().parent().unwrap();
+        for name in [
+            "board.db.corrupt-9-100",
+            "board.db.corrupt-10",
+            "board.db.corrupt-10-9",
+            "board.db.corrupt-10-10",
+            "board.db.corrupt-11-wal",
+            "board.db.corrupt-12-shm",
+            "board.db.corrupt-13-journal",
+            "board.db.corrupt-14-",
+            "board.db.corrupt-+15",
+        ] {
+            std::fs::write(dir.join(name), b"fixture").unwrap();
+        }
+        std::fs::create_dir(dir.join("board.db.corrupt-100")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(
+            dir.join("board.db.corrupt-10-10"),
+            dir.join("board.db.corrupt-101"),
+        )
+        .unwrap();
+        assert_eq!(
+            store.recovery_backup_file().as_deref(),
+            Some("board.db.corrupt-10-10")
+        );
+    }
+
+    #[test]
+    fn quarantine_preserves_the_rollback_journal_with_the_database() {
+        let root = tempfile::tempdir().unwrap();
+        let db = root.path().join("board.db");
+        let journal = db.with_extension("db-journal");
+        std::fs::write(&db, b"damaged").unwrap();
+        std::fs::write(&journal, b"rollback state").unwrap();
+        let quarantined = super::quarantine_database(&db).unwrap();
+        assert!(!journal.exists());
+        let mut backup_journal = quarantined.as_os_str().to_owned();
+        backup_journal.push("-journal");
+        assert_eq!(std::fs::read(backup_journal).unwrap(), b"rollback state");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn quarantine_treats_dangling_symlinks_as_existing_entries() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("board.db.corrupt-10");
+        std::os::unix::fs::symlink("absent", &path).unwrap();
+        assert!(super::quarantine_entry_exists(&path).unwrap());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn quarantine_keeps_sidecar_paths_with_non_utf8_components() {
+        use std::os::unix::ffi::OsStringExt;
+
+        let root = tempfile::tempdir().unwrap();
+        let board_dir = root
+            .path()
+            .join(std::ffi::OsString::from_vec(b"workspace-\xff".to_vec()));
+        std::fs::create_dir(&board_dir).unwrap();
+        let db = board_dir.join("board.db");
+        std::fs::write(&db, b"damaged").unwrap();
+        std::fs::write(db.with_extension("db-journal"), b"rollback state").unwrap();
+        let quarantined = super::quarantine_database(&db).unwrap();
+        let mut backup_journal = quarantined.as_os_str().to_owned();
+        backup_journal.push("-journal");
+        assert_eq!(std::fs::read(backup_journal).unwrap(), b"rollback state");
     }
 }
 
@@ -1601,6 +3531,26 @@ fn is_corrupt_database(error: &anyhow::Error) -> bool {
             Some(SqliteError::SqliteFailure(code, _))
                 if matches!(code.code, ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase))
     })
+}
+
+fn recovery_backup_order(name: &str) -> Option<(u64, u32)> {
+    let ending = name.strip_prefix("board.db.corrupt-")?;
+    let (timestamp, suffix) = ending.split_once('-').unwrap_or((ending, "0"));
+    if ![timestamp, suffix]
+        .iter()
+        .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+    {
+        return None;
+    }
+    Some((timestamp.parse().ok()?, suffix.parse().ok()?))
+}
+
+fn quarantine_entry_exists(path: &Path) -> Result<bool> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.into()),
+    }
 }
 
 fn quarantine_database(db_path: &Path) -> Result<PathBuf> {
@@ -1620,98 +3570,508 @@ fn quarantine_database(db_path: &Path) -> Result<PathBuf> {
             format!("-{suffix}")
         };
         let quarantine = parent.join(format!("{filename}.corrupt-{stamp}{extra}"));
-        let sidecars = [
-            (
-                db_path.with_extension("db-wal"),
-                PathBuf::from(format!("{}-wal", quarantine.display())),
-            ),
-            (
-                db_path.with_extension("db-shm"),
-                PathBuf::from(format!("{}-shm", quarantine.display())),
-            ),
-        ];
-        if !quarantine.exists() && sidecars.iter().all(|(_, target)| !target.exists()) {
+        let sidecars = ["-wal", "-shm", "-journal"].map(|ending| {
+            let mut source = db_path.as_os_str().to_owned();
+            let mut target = quarantine.as_os_str().to_owned();
+            source.push(ending);
+            target.push(ending);
+            (PathBuf::from(source), PathBuf::from(target))
+        });
+        let taken = sidecars.iter().try_fold(
+            quarantine_entry_exists(&quarantine)?,
+            |taken, (_, target)| Ok::<_, anyhow::Error>(taken || quarantine_entry_exists(target)?),
+        )?;
+        if !taken {
             break (quarantine, sidecars);
         }
         suffix = suffix
             .checked_add(1)
             .ok_or_else(|| anyhow::anyhow!("could not find a unique quarantine filename"))?;
     };
+    let mut sidecars_to_move = Vec::new();
+    for (source, target) in sidecars {
+        if quarantine_entry_exists(&source)? {
+            sidecars_to_move.push((source, target));
+        }
+    }
     std::fs::rename(db_path, &quarantine)?;
     let mut moved_sidecars: Vec<(PathBuf, PathBuf)> = Vec::new();
-    for (source, target) in sidecars {
-        if source.exists() {
-            if let Err(error) = std::fs::rename(&source, &target) {
-                // Roll back every earlier move as a unit. Leaving a WAL in
-                // quarantine beside a restored database can hide committed
-                // pages from SQLite on the next open.
-                let mut rollback_errors = Vec::new();
-                for (moved_source, moved_target) in moved_sidecars.into_iter().rev() {
-                    if let Err(rollback) = std::fs::rename(&moved_target, &moved_source) {
-                        rollback_errors.push(format!("{}: {rollback}", moved_source.display()));
-                    }
+    for (source, target) in sidecars_to_move {
+        if let Err(error) = std::fs::rename(&source, &target) {
+            // Roll back every earlier move as a unit. Leaving a WAL in
+            // quarantine beside a restored database can hide committed
+            // pages from SQLite on the next open.
+            let mut rollback_errors = Vec::new();
+            for (moved_source, moved_target) in moved_sidecars.into_iter().rev() {
+                if let Err(rollback) = std::fs::rename(&moved_target, &moved_source) {
+                    rollback_errors.push(format!("{}: {rollback}", moved_source.display()));
                 }
-                if let Err(rollback) = std::fs::rename(&quarantine, db_path) {
-                    rollback_errors.push(format!("{}: {rollback}", db_path.display()));
-                }
-                if rollback_errors.is_empty() {
-                    return Err(error.into());
-                }
-                anyhow::bail!(
-                    "failed to quarantine {}: {error}; rollback also failed: {}",
-                    db_path.display(),
-                    rollback_errors.join("; ")
-                );
             }
-            moved_sidecars.push((source, target));
+            if let Err(rollback) = std::fs::rename(&quarantine, db_path) {
+                rollback_errors.push(format!("{}: {rollback}", db_path.display()));
+            }
+            if rollback_errors.is_empty() {
+                return Err(error.into());
+            }
+            anyhow::bail!(
+                "failed to quarantine {}: {error}; rollback also failed: {}",
+                db_path.display(),
+                rollback_errors.join("; ")
+            );
         }
+        moved_sidecars.push((source, target));
     }
     Ok(quarantine)
 }
 
 #[cfg(test)]
-mod token_tests {
+mod database_snapshot_inspection_tests {
     use super::Store;
 
     #[test]
-    fn scoped_tokens_enforce_ttl_and_revocation() {
-        let root = std::env::temp_dir().join(format!("canvas-tokens-{}", uuid::Uuid::new_v4()));
-        let store = Store::open(&root).unwrap();
-
-        assert_eq!(store.token_active_scope("missing").unwrap(), None);
-        store.token_insert("obs", "observer", None).unwrap();
-        assert_eq!(
-            store.token_active_scope("obs").unwrap().as_deref(),
-            Some("observer")
-        );
-        let row = store.token_info("obs").unwrap().unwrap();
-        assert_eq!(row.1, "observer");
-        assert!(row.3.is_none(), "no TTL = no expiry");
-        assert!(!row.4);
-
-        // Revoked tokens stop authenticating; re-inserting restores them.
-        assert!(store.token_revoked("obs").unwrap());
-        assert!(!store.token_revoked("obs-again-nope").unwrap() || true);
-        assert!(!store.token_revoked("never-existed").unwrap());
-        assert_eq!(store.token_active_scope("obs").unwrap(), None);
-        store.token_insert("obs", "observer", None).unwrap();
-        assert_eq!(
-            store.token_active_scope("obs").unwrap().as_deref(),
-            Some("observer")
-        );
-
-        // A past expiry rejects; a future one resolves.
+    fn recovers_source_boards_separately_without_replacing_live_notes() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::open(root.path()).unwrap();
+        let path = root.path().join("notes.db");
         store
-            .token_insert("expired", "operator", Some(-10))
+            .note_upsert(
+                "shared",
+                "main",
+                "doing",
+                "From backup",
+                0,
+                Some("2026-12-31"),
+            )
             .unwrap();
-        assert_eq!(store.token_active_scope("expired").unwrap(), None);
-        store.token_insert("alive", "operator", Some(3600)).unwrap();
+        store.board_created("review", "Review queue").unwrap();
+        store
+            .note_upsert("review-note", "review", "todo", "Review changes", 0, None)
+            .unwrap();
+        store
+            .artifact_created(
+                "review-plan",
+                "review",
+                None,
+                "plan",
+                "Review plan",
+                None,
+                Some("Read the change."),
+            )
+            .unwrap();
+        store.backup_database(&path).unwrap();
+        store
+            .note_upsert("shared", "main", "done", "Live edit", 0, None)
+            .unwrap();
+        let super::RecoveredBoardContent {
+            boards,
+            notes: recovered,
+            artifacts,
+        } = store
+            .recover_snapshot_content(&path, store.canvas_id())
+            .unwrap();
+
+        assert_eq!(boards.len(), 2);
+        assert_eq!(recovered.len(), 2);
+        let board = &boards[0];
+        assert!(board.name.starts_with("Main · Recovered"));
+        assert!(boards[1].name.starts_with("Review queue · Recovered"));
+        assert_eq!(recovered[1].board_id, boards[1].board_id);
+        assert_eq!(artifacts.len(), 1);
+        assert_eq!(artifacts[0].board_id, boards[1].board_id);
+        assert_eq!(recovered[1].text, "Review changes");
+        assert_eq!(recovered[1].pos, 0);
+        assert_ne!(recovered[0].note_id, "shared");
+        assert_eq!(recovered[0].board_id, board.board_id);
+        assert_eq!(recovered[0].col, "doing");
+        assert_eq!(recovered[0].due.as_deref(), Some("2026-12-31"));
+        let notes = store.all_notes().unwrap();
+        assert!(notes
+            .iter()
+            .any(|note| note.0 == "shared" && note.3 == "Live edit"));
+        assert!(notes
+            .iter()
+            .any(|note| note.1 == board.board_id && note.3 == "From backup"));
+    }
+
+    #[test]
+    fn recovers_inline_artifacts_without_source_paths_or_agent_links() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::open(root.path()).unwrap();
+        store.board_created("delivery", "Delivery").unwrap();
+        store
+            .artifact_created(
+                "report",
+                "delivery",
+                Some("old-agent"),
+                "report",
+                "QA report",
+                Some("/source/report.md"),
+                Some("Everything passed"),
+            )
+            .unwrap();
+        store
+            .artifact_created(
+                "file",
+                "delivery",
+                None,
+                "pdf",
+                "File only",
+                Some("/source/file.pdf"),
+                None,
+            )
+            .unwrap();
+        let snapshot = root.path().join("content.db");
+        store.backup_database(&snapshot).unwrap();
+        let preview = store.inspect_database_snapshot(&snapshot).unwrap();
+        assert_eq!(preview.table_counts["artifacts"], Some(2));
+        assert_eq!(preview.recoverable_artifact_count, 1);
+        let recovered = store
+            .recover_snapshot_content(&snapshot, store.canvas_id())
+            .unwrap();
+        assert_eq!(recovered.boards.len(), 1);
+        assert!(recovered.boards[0].name.starts_with("Delivery · Recovered"));
+        assert!(recovered.notes.is_empty());
+        assert_eq!(recovered.artifacts.len(), 1);
+        let artifact = &recovered.artifacts[0];
+        assert_ne!(artifact.artifact_id, "report");
+        assert_eq!(artifact.board_id, recovered.boards[0].board_id);
+        assert_eq!(artifact.kind, "report");
+        assert_eq!(artifact.text.as_deref(), Some("Everything passed"));
+        assert!(artifact.path.is_none());
+        assert!(artifact.agent_id.is_none());
+        assert_eq!(store.artifacts_snapshot().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn previews_a_complete_snapshot_with_schema_and_table_counts() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::open(root.path()).unwrap();
+        let snapshot = root.path().join("snapshot.db");
+        store.backup_database(&snapshot).unwrap();
+
+        let preview = store.inspect_database_snapshot(&snapshot).unwrap();
+        assert_eq!(preview.format, "agent-canvas-sqlite-snapshot");
+        assert_eq!(preview.schema_version, super::CURRENT_SCHEMA_VERSION);
+        assert!(!preview.canvas_id.is_empty());
+        assert!(preview.integrity_ok);
+        assert_eq!(preview.table_counts.get("notes"), Some(&Some(0)));
+        assert_eq!(preview.table_counts.get("memory_cards"), Some(&Some(0)));
+    }
+
+    #[test]
+    fn accepts_an_older_supported_schema_without_later_tables() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::open(root.path()).unwrap();
+        let snapshot = root.path().join("snapshot-v7.db");
+        store.backup_database(&snapshot).unwrap();
+
+        let older = rusqlite::Connection::open(&snapshot).unwrap();
+        older
+            .execute_batch(
+                "DROP TABLE coordinator_input_receipts;
+                 DROP TABLE notes;
+                 DROP TABLE artifacts;
+                 DROP TABLE loops;
+                 DROP TABLE memory_cards;
+                 PRAGMA user_version = 7;
+                 PRAGMA wal_checkpoint(TRUNCATE);
+                 PRAGMA journal_mode = DELETE;",
+            )
+            .unwrap();
+        drop(older);
+
+        let preview = store.inspect_database_snapshot(&snapshot).unwrap();
+        assert_eq!(preview.schema_version, 7);
+        assert_eq!(preview.table_counts.get("notes"), Some(&None));
+        assert_eq!(preview.table_counts.get("accounts"), Some(&Some(0)));
+    }
+
+    #[test]
+    fn rejects_integral_snapshot_missing_a_table_required_by_its_schema() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::open(root.path()).unwrap();
+        let snapshot = root.path().join("snapshot.db");
+        store.backup_database(&snapshot).unwrap();
+
+        let damaged = rusqlite::Connection::open(&snapshot).unwrap();
+        damaged
+            .execute_batch(
+                "DROP TABLE notes;
+                 PRAGMA wal_checkpoint(TRUNCATE);
+                 PRAGMA journal_mode = DELETE;",
+            )
+            .unwrap();
+        drop(damaged);
+
+        let error = store.inspect_database_snapshot(&snapshot).unwrap_err();
+        assert!(format!("{error:#}").contains("missing required table notes"));
+    }
+}
+
+#[cfg(test)]
+mod delegation_dispatch_tests {
+    use super::{DelegationDispatch, Store};
+
+    #[test]
+    fn fallback_keeps_ticket_identity_and_rejects_its_previous_worker() {
+        let root = tempfile::tempdir().unwrap();
+        let writer = Store::open(root.path()).unwrap();
+        let stale_reader = Store::open(root.path()).unwrap();
+        writer
+            .delegation_created("ticket", "parent", "first", "Review", Some("dispatch"))
+            .unwrap();
+        writer
+            .delegation_created("legacy", "parent", "first", "Review", None)
+            .unwrap();
+        writer
+            .delegation_created("closed", "parent", "first", "Earlier", Some("done"))
+            .unwrap();
+        assert!(writer.delegation_resolved("closed", "complete", 0).unwrap());
+        assert!(stale_reader
+            .unresolved_delegations()
+            .unwrap()
+            .contains(&("ticket".into(), "first".into())));
+
         assert_eq!(
-            store.token_active_scope("alive").unwrap().as_deref(),
+            writer
+                .reassign_open_delegations("first", "replacement")
+                .unwrap(),
+            vec!["legacy", "ticket"]
+        );
+        assert!(!stale_reader
+            .delegation_failed_for_child("ticket", "first", 1)
+            .unwrap());
+        assert!(!stale_reader
+            .delegation_resolved_for_child("ticket", "first", "stale", 1)
+            .unwrap());
+        let (tickets, pending) = stale_reader.delegation_reconnect_snapshot().unwrap();
+        let (ticket, request) = tickets.iter().find(|(row, _)| row.0 == "ticket").unwrap();
+        assert_eq!(ticket.2, "replacement");
+        assert_eq!(ticket.5, "delegated");
+        assert_eq!(request.as_deref(), Some("dispatch"));
+        assert_eq!(
+            tickets
+                .iter()
+                .find(|(row, _)| row.0 == "closed")
+                .unwrap()
+                .0
+                 .2,
+            "first"
+        );
+        assert!(pending.is_empty());
+
+        assert!(writer
+            .delegation_failed_for_child("legacy", "replacement", 2)
+            .unwrap());
+        assert!(writer
+            .delegation_resolved_for_child("ticket", "replacement", "fresh", 3)
+            .unwrap());
+        assert!(writer.delegation_delete("ticket").unwrap());
+        drop(writer);
+        drop(stale_reader);
+
+        let reopened = Store::open(root.path()).unwrap();
+        assert!(matches!(
+            reopened.prepare_delegation_dispatch("parent", Some("dispatch")).unwrap(),
+            DelegationDispatch::Accepted { request_id, edge_id, child_id }
+                if request_id == "dispatch" && edge_id == "ticket" && child_id == "replacement"
+        ));
+    }
+
+    #[test]
+    fn keeps_a_dispatch_visible_while_another_connection_commits_its_ticket() {
+        let root = tempfile::tempdir().unwrap();
+        let reader = Store::open(root.path()).unwrap();
+        let writer = Store::open(root.path()).unwrap();
+        writer
+            .prepare_delegation_dispatch("parent", Some("dispatch"))
+            .unwrap();
+
+        let mut read_conn = reader.conn.lock().unwrap();
+        let read = read_conn.transaction().unwrap();
+        assert!(Store::read_delegations(&read).unwrap().is_empty());
+        writer
+            .delegation_created("ticket", "parent", "worker", "Review", Some("dispatch"))
+            .unwrap();
+        let pending = Store::read_dispatches_without_ticket(&read).unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].request_id, "dispatch");
+        assert!(pending[0].edge_id.is_none());
+        read.commit().unwrap();
+        drop(read_conn);
+
+        let (tickets, pending) = reader.delegation_reconnect_snapshot().unwrap();
+        assert_eq!(tickets[0].1.as_deref(), Some("dispatch"));
+        assert!(pending.is_empty());
+    }
+
+    #[test]
+    fn survives_reopen_before_ticket_commit_and_after_ticket_deletion() {
+        let root = tempfile::tempdir().unwrap();
+        let first = Store::open(root.path()).unwrap();
+        assert!(matches!(
+            first
+                .prepare_delegation_dispatch("parent", Some("dispatch"))
+                .unwrap(),
+            DelegationDispatch::New
+        ));
+        drop(first);
+
+        let second = Store::open(root.path()).unwrap();
+        assert!(matches!(
+            second
+                .prepare_delegation_dispatch("parent", Some("dispatch"))
+                .unwrap(),
+            DelegationDispatch::Uncertain { .. }
+        ));
+        assert!(matches!(
+            second
+                .prepare_delegation_dispatch("other-parent", Some("dispatch"))
+                .unwrap(),
+            DelegationDispatch::New
+        ));
+        second
+            .delegation_created("ticket", "parent", "child", "Review", Some("dispatch"))
+            .unwrap();
+        assert!(second.delegation_delete("ticket").unwrap());
+        drop(second);
+
+        let reopened = Store::open(root.path()).unwrap();
+        assert!(
+            matches!(reopened.prepare_delegation_dispatch("parent", Some("dispatch")).unwrap(), DelegationDispatch::Accepted { edge_id, child_id, .. } if edge_id == "ticket" && child_id == "child")
+        );
+    }
+
+    #[test]
+    fn v18_delegation_can_record_uncertain_failure_and_later_return() {
+        use super::DelegationFailureReason::InputDeliveryUnconfirmed;
+
+        let root = tempfile::tempdir().unwrap();
+        let original = Store::open(root.path()).unwrap();
+        original
+            .delegation_created("ticket", "parent", "child", "Review", Some("dispatch"))
+            .unwrap();
+        let database = original.database_path().to_path_buf();
+        drop(original);
+        let v18 = rusqlite::Connection::open(database).unwrap();
+        v18.execute_batch(
+            "DROP TABLE coordinator_input_receipts;
+             ALTER TABLE delegations DROP COLUMN failure_reason;
+             PRAGMA user_version = 18;",
+        )
+        .unwrap();
+        drop(v18);
+
+        let upgraded = Store::open(root.path()).unwrap();
+        assert!(upgraded
+            .delegation_reconnect_snapshot_with_failure_reasons()
+            .unwrap()
+            .2
+            .is_empty());
+        assert!(!upgraded
+            .delegation_failed_for_child_with_reason(
+                "ticket",
+                "stale",
+                0,
+                Some(InputDeliveryUnconfirmed)
+            )
+            .unwrap());
+        assert!(upgraded
+            .delegation_failed_for_child_with_reason(
+                "ticket",
+                "child",
+                0,
+                Some(InputDeliveryUnconfirmed)
+            )
+            .unwrap());
+        drop(upgraded);
+
+        let reopened = Store::open(root.path()).unwrap();
+        let (tickets, dispatches, reasons) = reopened
+            .delegation_reconnect_snapshot_with_failure_reasons()
+            .unwrap();
+        assert_eq!(tickets[0].0 .5, "failed");
+        assert_eq!(tickets[0].1.as_deref(), Some("dispatch"));
+        assert!(dispatches.is_empty());
+        assert_eq!(reasons.get("ticket"), Some(&InputDeliveryUnconfirmed));
+        assert!(reopened
+            .delegation_resolved_for_child("ticket", "child", "Finished", 1)
+            .unwrap());
+        let (tickets, _, reasons) = reopened
+            .delegation_reconnect_snapshot_with_failure_reasons()
+            .unwrap();
+        assert_eq!(tickets[0].0 .5, "returned");
+        assert_eq!(tickets[0].0 .4.as_deref(), Some("Finished"));
+        assert!(reasons.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod scoped_token_integration_tests {
+    use super::Store;
+
+    #[test]
+    fn scoped_tokens_preserve_ttl_and_revocation_after_reopen() {
+        let directory = tempfile::tempdir().unwrap();
+        {
+            let store = Store::open(directory.path()).unwrap();
+            assert_eq!(store.token_active_scope("missing").unwrap(), None);
+            store.token_insert("observer", "observer", None).unwrap();
+            store
+                .token_insert("expired", "operator", Some(-10))
+                .unwrap();
+            store
+                .token_insert("active", "operator", Some(3600))
+                .unwrap();
+            assert!(store.token_revoked("observer").unwrap());
+            assert!(!store.token_revoked("missing").unwrap());
+        }
+        let store = Store::open(directory.path()).unwrap();
+        assert_eq!(store.token_active_scope("observer").unwrap(), None);
+        assert_eq!(store.token_active_scope("expired").unwrap(), None);
+        assert_eq!(
+            store.token_active_scope("active").unwrap().as_deref(),
             Some("operator")
         );
-        assert!(store.token_info("alive").unwrap().unwrap().3.is_some());
+        let row = store.token_info("observer").unwrap().unwrap();
+        assert_eq!(
+            (&row.0, &row.1, row.4),
+            (&"observer".to_string(), &"observer".to_string(), true)
+        );
+        assert!(store.token_info("active").unwrap().unwrap().3.is_some());
+        store.token_insert("observer", "observer", None).unwrap();
+        assert_eq!(
+            store.token_active_scope("observer").unwrap().as_deref(),
+            Some("observer")
+        );
+    }
 
-        let _ = std::fs::remove_dir_all(root);
+    #[test]
+    fn agent_record_matches_persisted_snapshot_and_survives_reopen() {
+        let directory = tempfile::tempdir().unwrap();
+        let expected = {
+            let store = Store::open(directory.path()).unwrap();
+            assert!(store.agent_record("missing").unwrap().is_none());
+            store
+                .agent_spawned(
+                    "resume-agent",
+                    "Builder",
+                    "codex",
+                    ".canvas-worktrees/resume-agent",
+                    None,
+                    "supervised",
+                    Some("main"),
+                    None,
+                )
+                .unwrap();
+            let row = store.agents_snapshot().unwrap().pop().unwrap();
+            assert_eq!(
+                store.agent_record("resume-agent").unwrap(),
+                Some(row.clone())
+            );
+            row
+        };
+        let store = Store::open(directory.path()).unwrap();
+        assert_eq!(store.agent_record("resume-agent").unwrap(), Some(expected));
     }
 }

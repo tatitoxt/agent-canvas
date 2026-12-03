@@ -20,11 +20,12 @@ use axum::{
 use base64::Engine;
 use canvasd::agent::{
     canvas_result_line_for, dirty_diff, dirty_file_count, dirty_files, last_visible_line_for,
-    sensitive_line, worktree_branch, AgentManager, CliKind,
+    sensitive_line, worktree_branch, AgentManager,
 };
 use canvasd::chain::{command_cli, substitute_cli};
 use canvasd::control::{
-    generate_token, loop_to_snapshot, token_eq, uuid_like, SharedWsIngressLimiter, TokenScope,
+    finish_worker_tickets, generate_token, loop_to_snapshot, reassign_fallback_tickets,
+    terminal_delegation_result, token_eq, uuid_like, SharedWsIngressLimiter, TokenScope,
 };
 use canvasd::protocol;
 use canvasd::store;
@@ -156,42 +157,28 @@ fn root_allowed(state: &AppState, canon_root: &std::path::Path) -> bool {
 /// (newline-guarded, deduped) and to the in-memory list. The mount
 /// gesture comes over the authenticated control socket from the user's
 /// own UI — file operations themselves never trigger this.
-fn persist_allowed_root(state: &AppState, canon_root: &std::path::Path) {
+fn persist_allowed_root(state: &AppState, canon_root: &std::path::Path) -> Result<(), String> {
+    if state
+        .allowed_roots
+        .lock()
+        .map_err(|_| "access grants are unavailable".to_string())?
+        .iter()
+        .any(|root| canon_root.starts_with(root))
     {
-        let mut roots = state.allowed_roots.lock().unwrap();
-        if roots.iter().any(|ar| canon_root.starts_with(ar)) {
-            return;
-        }
+        return Ok(());
+    }
+    let config = canvasd::paths::canvas_config_dir().ok_or_else(|| {
+        "could not locate the user config directory to save this access grant".to_string()
+    })?;
+    canvasd::vault::persist_allowed_root(&config, canon_root)?;
+    let mut roots = state
+        .allowed_roots
+        .lock()
+        .map_err(|_| "access grants are unavailable".to_string())?;
+    if !roots.iter().any(|root| canon_root.starts_with(root)) {
         roots.push(canon_root.to_path_buf());
     }
-    // Persistence requires the operator's user config dir — the fallback
-    // path lives inside the checkout, and a repo-controlled symlink there
-    // would redirect the write into an unrelated user file. No resolvable
-    // config dir → the grant stays in-memory for this boot only.
-    let Some(config) = canvasd::paths::canvas_config_dir() else {
-        return;
-    };
-    // A newline in the path would smuggle extra grant lines into the
-    // config on the next boot — pathological, but cheap to refuse.
-    let line = canon_root.to_string_lossy().to_string();
-    if line.contains('\n') || line.contains('\r') {
-        return;
-    }
-    let list = config.join("allowed-roots");
-    if let Some(parent) = list.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let prev = std::fs::read_to_string(&list).unwrap_or_default();
-    let already = prev.lines().any(|l| l.trim() == line);
-    if !already {
-        let mut text = prev;
-        if !text.is_empty() && !text.ends_with('\n') {
-            text.push('\n');
-        }
-        text.push_str(&line);
-        text.push('\n');
-        let _ = std::fs::write(&list, text);
-    }
+    Ok(())
 }
 
 /// Deska-style sandbox: every vault path is validated in the daemon,
@@ -364,7 +351,9 @@ fn gated_write(state: &Arc<AppState>, agent_id: &str, bytes: &[u8]) -> bool {
             }
             {
                 let mut pending = state.pending_inputs.lock().unwrap();
-                if pending.contains_key(agent_id) {
+                if pending.contains_key(agent_id)
+                    || state.agents.exited_without_queued_input(agent_id).is_some()
+                {
                     return false;
                 }
                 pending.insert(agent_id.to_string(), bytes.to_vec());
@@ -750,33 +739,6 @@ fn atomic_replace_repo_file(path: &std::path::Path, text: &str) -> Result<(), St
     Err("write failed: could not allocate temporary file".into())
 }
 
-/// Extract link targets from markdown text: `[[name|alias]]` → `name`,
-/// `](path.md)` → `path`. No regex dep — manual scanning.
-fn vault_links(text: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut rest = text;
-    while let Some(start) = rest.find("[[") {
-        let inner = &rest[start + 2..];
-        let Some(end) = inner.find("]]") else { break };
-        let name = inner[..end].split('|').next().unwrap_or("").trim();
-        if !name.is_empty() {
-            out.push(name.to_string());
-        }
-        rest = &inner[end + 2..];
-    }
-    let mut rest = text;
-    while let Some(pos) = rest.find("](") {
-        let inner = &rest[pos + 2..];
-        let Some(end) = inner.find(')') else { break };
-        let target = inner[..end].trim();
-        if target.ends_with(".md") {
-            out.push(target.to_string());
-        }
-        rest = &inner[end..];
-    }
-    out
-}
-
 /// Fallback chain for a spawn: the workspace's configured chain when it has
 /// one, else the daemon-wide auto-detected one. The CLI itself leads the
 /// chain even when the configuration omits it — the resolution logic lives
@@ -803,11 +765,8 @@ struct FallbackState {
     automation: Option<(u64, bool)>,
     /// CLIs not yet tried, in order.
     remaining: Vec<String>,
-    /// Task text queued for the original PTY — re-injected into the
-    /// replacement so a fallback never silently drops the user's task.
-    /// Never cleared on a successful write: fallback only fires when the
-    /// original DIED within seconds of launch, so its copy of the task
-    /// never completed and re-running it is the correct retry semantics.
+    /// Brief to pass to a replacement if the original terminal closes
+    /// before any input is queued.
     initial_input: Option<String>,
 }
 
@@ -923,13 +882,14 @@ fn spawn_agent_inner(
         let _ = ready_rx.await;
         while let Some(id) = exit_rx.recv().await {
             let mut fallback_started = false;
-            // Chain fallback: a PTY dying within seconds of launch never gave
-            // the user a working agent — retry the next CLI with the same
-            // parameters and announce the replacement.
+            // Only retry startup before any input was queued. Once
+            // queued, a worker may have acted even without a result.
             let fb = state_fb.pending_fallbacks.lock().unwrap().remove(&id);
             if let Some(fb) = fb {
                 if fb.spawned_at.elapsed() < std::time::Duration::from_secs(5)
                     && !fb.remaining.is_empty()
+                    && agents3.exited_without_queued_input(&id) == Some(true)
+                    && terminal_delegation_result(&agents3, &id).is_none()
                 {
                     let next = fb.remaining[0].clone();
                     let cmd = substitute_cli(&fb.command, &next);
@@ -957,69 +917,54 @@ fn spawn_agent_inner(
                         // the dead agent's id.
                         fb.automation,
                     ) {
-                        fallback_started = true;
-                        if let Some(text) = fb.initial_input.clone() {
-                            let st4 = state_fb.clone();
-                            let target = new_id.clone();
-                            tokio::spawn(async move {
-                                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-                                // gated_write, not raw input: a supervised
-                                // automation that falls back keeps its
-                                // approval gate on the replacement too.
-                                let mut data = text.into_bytes();
-                                data.push(b'\r');
-                                gated_write(&st4, &target, &data);
-                            });
-                        }
-                        // A delegation awaiting this child's result moves to
-                        // the replacement — otherwise the original exit marks
-                        // the ticket failed and the parent's result is lost.
-                        // The lock guard must drop before re-locking — an
-                        // if-let keeps the first guard alive through its
-                        // body and std::sync::Mutex is not reentrant.
-                        let edge = state_fb.pending_results.lock().unwrap().remove(&id);
-                        if let Some(edge) = edge {
-                            // The replacement may have exited in the microseconds
-                            // since spawn — its exit runs on a different watcher,
-                            // so a ticket keyed to it would strand in flight.
-                            // Already dead: fail the ticket now instead.
-                            let replacement_live = state_fb
-                                .agents
-                                .statuses()
-                                .iter()
-                                .any(|(aid, st)| aid == &new_id && *st != "exited");
-                            if replacement_live {
-                                state_fb
-                                    .pending_results
-                                    .lock()
-                                    .unwrap()
-                                    .insert(new_id.clone(), edge);
-                            } else {
-                                let _ = store2.delegation_failed(&edge, 0);
-                                let _ = ev2.send(Event::Control(ServerMsg::DelegationFailed {
-                                    edge_id: edge,
+                        match reassign_fallback_tickets(&store2, &pending, &id, &new_id) {
+                            Ok(Some(tickets)) => {
+                                fallback_started = true;
+                                let wt = agents3
+                                    .worktree(&new_id)
+                                    .map(|p| p.to_string_lossy().to_string());
+                                let _ = ev2.send(Event::Control(ServerMsg::Spawned {
+                                    agent_id: new_id.clone(),
+                                    name: fb_nm,
+                                    command: fb_cmd,
+                                    permission: fb.permission.clone(),
+                                    workspace_id: fb.workspace_id.clone(),
+                                    board_id: new_board.or(fb.board_id.clone()),
+                                    fallback_from: Some(command_cli(&fb.command).to_string()),
+                                    worktree: wt,
+                                    session: None,
+                                    request_id: None,
+                                }));
+                                for edge_id in tickets {
+                                    let _ =
+                                        ev2.send(Event::Control(ServerMsg::DelegationReassigned {
+                                            edge_id,
+                                            previous_to: id.clone(),
+                                            to: new_id.clone(),
+                                        }));
+                                }
+                                let _ = new_ready.send(());
+                                if let Some(text) = fb.initial_input {
+                                    let st4 = state_fb.clone();
+                                    tokio::spawn(async move {
+                                        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                                        let mut data = text.into_bytes();
+                                        data.push(b'\r');
+                                        gated_write(&st4, &new_id, &data);
+                                    });
+                                }
+                            }
+                            Ok(None) => cleanup_unregistered_agent(&state_fb, &new_id),
+                            Err(error) => {
+                                cleanup_unregistered_agent(&state_fb, &new_id);
+                                let _ = ev2.send(Event::Control(ServerMsg::Error {
+                                    agent_id: Some(id.clone()),
+                                    message: format!(
+                                        "could not transfer delegation to fallback: {error:#}"
+                                    ),
                                 }));
                             }
                         }
-                        // Registration for the replacement is complete
-                        // (fallback state inside spawn_agent, ticket transfer
-                        // above) — release its exit watcher.
-                        let _ = new_ready.send(());
-                        let wt = state_fb
-                            .agents
-                            .worktree(&new_id)
-                            .map(|p| p.to_string_lossy().to_string());
-                        let _ = state_fb.events.send(Event::Control(ServerMsg::Spawned {
-                            agent_id: new_id,
-                            name: fb_nm,
-                            command: fb_cmd,
-                            permission: fb.permission.clone(),
-                            workspace_id: fb.workspace_id.clone(),
-                            board_id: new_board.or(fb.board_id.clone()),
-                            fallback_from: Some(command_cli(&fb.command).to_string()),
-                            worktree: wt,
-                            session: None,
-                        }));
                     }
                 }
             }
@@ -1053,37 +998,8 @@ fn spawn_agent_inner(
             // so the hang ticker doesn't fire a spurious idle alert for it.
             // On fallback the guardrails already ride the replacement.
             agents3.clear_automation(&id);
-            // Final result scan: a fast child may print CANVAS_RESULT and
-            // exit inside the same second — before the ticker runs. The
-            // transcript on disk still has the line.
-            if let Some(edge_id) = pending.lock().unwrap().remove(&id) {
-                let cli = agents3.cli_kind(&id);
-                let summary = agents3
-                    .scrollback(&id)
-                    .map(|b| String::from_utf8_lossy(&b).to_string())
-                    .and_then(|t| canvas_result_line_for(cli, &t))
-                    .map(|s| s.trim().to_string());
-                // Files the child left dirty in its worktree — kept on
-                // the ticket for the failed path too.
-                let files = store2
-                    .agent_worktree_abs(&id, &repo_root2)
-                    .ok()
-                    .flatten()
-                    .map(|w| dirty_file_count(&w))
-                    .unwrap_or(0);
-                if let Some(summary) = summary {
-                    let _ = store2.delegation_resolved(&edge_id, &summary, files);
-                    let _ = ev2.send(Event::Control(ServerMsg::Result {
-                        edge_id,
-                        summary,
-                        files,
-                    }));
-                } else {
-                    // Exited without a result: close the ticket so the
-                    // board stops showing it as in flight.
-                    let _ = store2.delegation_failed(&edge_id, files);
-                    let _ = ev2.send(Event::Control(ServerMsg::DelegationFailed { edge_id }));
-                }
+            for event in finish_worker_tickets(&store2, &agents3, &pending, &repo_root2, &id) {
+                let _ = ev2.send(Event::Control(event));
             }
             let _ = ev2.send(Event::Control(ServerMsg::Status {
                 agent_id: id,
@@ -1307,6 +1223,7 @@ fn respawn_agent(state: &Arc<AppState>, agent_id: &str) -> Result<()> {
     // Registration is complete — release the exit watcher.
     let _ = ready.send(());
     let _ = state.events.send(Event::Control(ServerMsg::Spawned {
+        request_id: None,
         agent_id: id.clone(),
         name,
         command,
@@ -1371,6 +1288,19 @@ fn resolve_scope(state: &AppState, token: &str) -> Option<TokenScope> {
         .ok()
         .flatten()
         .and_then(|scope| TokenScope::parse(&scope))
+}
+
+#[cfg(test)]
+mod shell_startup_failure_tests {
+    use super::shell_startup_failure;
+
+    #[test]
+    fn explains_missing_cli_and_does_not_match_later_interactive_errors() {
+        let failure =
+            shell_startup_failure(b"/bin/bash: line 1: exec: codex: not found\n").unwrap();
+        assert!(failure.contains("CLI is installed and available on PATH"));
+        assert!(shell_startup_failure(b"task: command not found\n").is_none());
+    }
 }
 
 async fn ws_handler(
@@ -1550,7 +1480,21 @@ async fn handle_socket(
                         close_rate_limited_socket(&mut socket, "control input rate exceeded").await;
                         break;
                     }
-                    handle_client_msg_scoped(&text, &state, &send_control, scope);
+                    let direct_reply = std::cell::RefCell::new(None);
+                    handle_client_msg_scoped(&text, &state, &|message| {
+                        if matches!(message, ServerMsg::CoordinatorInputResult { .. }) {
+                            direct_reply.replace(Some(message));
+                        } else {
+                            send_control(message);
+                        }
+                    }, scope);
+                    if let Some(reply) = direct_reply.into_inner() {
+                        if let Ok(text) = serde_json::to_string(&reply) {
+                            if socket.send(Message::Text(text.into())).await.is_err() {
+                                break;
+                            }
+                        }
+                    }
                 }
                 Message::Binary(frame) => {
                     if !state.ws_ingress.allow_pty(frame.len()) {
@@ -1939,7 +1883,13 @@ fn handle_client_msg_scoped(
             // can browse it.
             if let Some(canon) = canon_through_missing(std::path::Path::new(&repo)) {
                 if !root_allowed(state, &canon) {
-                    persist_allowed_root(state, &canon);
+                    if let Err(error) = persist_allowed_root(state, &canon) {
+                        send_control(ServerMsg::Error {
+                            agent_id: None,
+                            message: error,
+                        });
+                        return;
+                    }
                 }
             }
             // Path validated on spawn side; a workspace is just a named
@@ -1981,6 +1931,7 @@ fn handle_client_msg_scoped(
             board_id,
             account_id,
             initial_input,
+            request_id,
         } => {
             let level = protocol::normalize_permission(permission.as_deref());
             match spawn_agent(
@@ -2000,11 +1951,8 @@ fn handle_client_msg_scoped(
                     // Quick request: type the task into the fresh PTY once the
                     // CLI has had a moment to boot (CLIs redraw their TUI on
                     // stdin, so arriving text just queues as the first line).
-                    // The copy in the fallback state is NOT cleared on write —
-                    // fallback only fires when the original died within seconds
-                    // of launch, so its copy of the task never completed and
-                    // re-running it on the replacement is the correct retry
-                    // semantics.
+                    // The PTY queue marks the point beyond which fallback
+                    // must leave the original brief with this worker.
                     if let Some(text) = initial_input {
                         let gate_state = state.clone();
                         let target = id.clone();
@@ -2032,12 +1980,23 @@ fn handle_client_msg_scoped(
                         fallback_from: None,
                         worktree: wt,
                         session: state.store.agent_session(&id).ok().flatten(),
+                        request_id: request_id.clone(),
                     });
                 }
-                Err(e) => send_control(ServerMsg::Error {
-                    agent_id: None,
-                    message: e.to_string(),
-                }),
+                Err(e) => {
+                    if let Some(request_id) = request_id {
+                        send_control(ServerMsg::SpawnRejected {
+                            request_id,
+                            name,
+                            message: e.to_string(),
+                        });
+                    } else {
+                        send_control(ServerMsg::Error {
+                            agent_id: None,
+                            message: e.to_string(),
+                        });
+                    }
+                }
             }
         }
         ClientMsg::ResumeAgent { agent_id } => {
@@ -2107,6 +2066,8 @@ fn handle_client_msg_scoped(
                         fallback_from: None,
                         worktree,
                         session,
+
+                        request_id: None,
                     });
                 }
                 Err(error) => send_control(ServerMsg::Error {
@@ -2189,6 +2150,8 @@ fn handle_client_msg_scoped(
                         fallback_from: None,
                         worktree,
                         session,
+
+                        request_id: None,
                     });
                 }
                 Err(error) => {
@@ -2215,6 +2178,51 @@ fn handle_client_msg_scoped(
         } => {
             // A delegation IS a spawn + a persisted edge. The edge returns
             // when the child's PTY prints `CANVAS_RESULT: <summary>`.
+            match state
+                .store
+                .prepare_delegation_dispatch(&from, request_id.as_deref())
+            {
+                Ok(store::DelegationDispatch::New) => {}
+                Ok(store::DelegationDispatch::Uncertain { request_id }) => {
+                    send_control(ServerMsg::DelegationDispatchUncertain {
+                        request_id,
+                        from,
+                        name,
+                        message: "The previous attempt has no confirmed ticket.".into(),
+                    });
+                    return;
+                }
+                Ok(store::DelegationDispatch::Accepted {
+                    request_id,
+                    edge_id,
+                    child_id,
+                }) => {
+                    send_control(ServerMsg::DelegationAlreadyAccepted {
+                        request_id,
+                        edge_id,
+                        from,
+                        to: child_id,
+                    });
+                    return;
+                }
+                Err(error) => {
+                    let message = format!("could not check delegation dispatch: {error:#}");
+                    if let Some(request_id) = request_id {
+                        send_control(ServerMsg::DelegationRejected {
+                            request_id,
+                            from,
+                            name,
+                            message,
+                        });
+                    } else {
+                        send_control(ServerMsg::Error {
+                            agent_id: None,
+                            message,
+                        });
+                    }
+                    return;
+                }
+            };
             let parent_level = state.store.agent_permission(&from).ok().flatten();
             let requested = protocol::normalize_permission(permission.as_deref());
             let level = protocol::clamp_to_parent(requested, parent_level.as_deref());
@@ -2235,26 +2243,41 @@ fn handle_client_msg_scoped(
                 None,
             ) {
                 Ok((id, board, ready)) => {
-                    let edge_id = format!("edge-{}", &id[..8.min(id.len())]);
-                    if let Err(e) = state.store.delegation_created(&edge_id, &from, &id, &task) {
-                        warn!(error = %e, "failed to persist delegation");
+                    let edge_id = format!("edge-{id}");
+                    if let Err(e) = state.store.delegation_created(
+                        &edge_id,
+                        &from,
+                        &id,
+                        &task,
+                        request_id.as_deref(),
+                    ) {
+                        cleanup_unregistered_agent(state, &id);
+                        let message =
+                            format!("failed to persist delegation before announcing spawn: {e}");
+                        if let Some(request_id) = request_id {
+                            send_control(ServerMsg::DelegationDispatchUncertain {
+                                request_id,
+                                from,
+                                name,
+                                message,
+                            });
+                        } else {
+                            send_control(ServerMsg::Error {
+                                agent_id: Some(id),
+                                message,
+                            });
+                        }
+                        return;
                     }
                     state
                         .pending_results
                         .lock()
                         .unwrap()
                         .insert(id.clone(), edge_id.clone());
-                    // The delegation ticket is the registration the exit
-                    // watcher needs — release it only now that the ticket
-                    // is in place.
-                    let _ = ready.send(());
                     if let Some(text) = initial_input {
                         // Type the brief once the CLI has booted (same delay
-                        // as spawn_agent). The fallback-state copy is NOT
-                        // cleared on write — the original dying within
-                        // seconds of launch means its copy of the brief never
-                        // completed, so re-running it on the replacement is
-                        // correct.
+                        // as spawn_agent). An early exit can pass the brief
+                        // to a fallback if the current worker returns no result.
                         let gate_state = state.clone();
                         let target = id.clone();
                         tokio::spawn(async move {
@@ -2278,6 +2301,8 @@ fn handle_client_msg_scoped(
                         fallback_from: None,
                         worktree: wt,
                         session: state.store.agent_session(&id).ok().flatten(),
+
+                        request_id: None,
                     });
                     send_control(ServerMsg::Delegation {
                         request_id,
@@ -2286,6 +2311,9 @@ fn handle_client_msg_scoped(
                         to: id,
                         task,
                     });
+                    // Publish the original edge before its exit watcher can
+                    // reassign it or return a result.
+                    let _ = ready.send(());
                 }
                 Err(e) => {
                     if let Some(request_id) = request_id {
@@ -2314,6 +2342,16 @@ fn handle_client_msg_scoped(
                     message: format!("bad base64: {e}"),
                 }),
             }
+        }
+        ClientMsg::CoordinatorInput(request) => {
+            let receipt = canvasd::orchestrate::coordinator_input(
+                &state.store,
+                &state.agents,
+                &state.pending_inputs,
+                &request,
+                send_control,
+            );
+            send_control(receipt.for_request(request));
         }
         ClientMsg::ApproveInput { agent_id } => {
             let result = write_approved_input(&state.pending_inputs, &agent_id, |bytes| {
@@ -2426,6 +2464,43 @@ fn handle_client_msg_scoped(
                 other => send_control(ServerMsg::Error {
                     agent_id: Some(agent_id),
                     message: format!("unknown destructive action: {other}"),
+                }),
+            }
+        }
+        ClientMsg::ForgetAgent {
+            agent_id,
+            request_id,
+        } => {
+            let result = match state.agents.status(&agent_id) {
+                Some(status) if status != "exited" => Err(anyhow!(
+                    "agent is still active ({status}); it was left in place"
+                )),
+                _ => state
+                    .store
+                    .remove_exited_agent(&agent_id)
+                    .and_then(|removed| {
+                        if removed {
+                            Ok(())
+                        } else {
+                            Err(anyhow!("agent is not marked exited; it was left in place"))
+                        }
+                    }),
+            };
+            match result {
+                Ok(()) => {
+                    state.pending_fallbacks.lock().unwrap().remove(&agent_id);
+                    send_control(ServerMsg::AgentForgotten {
+                        agent_id,
+                        request_id,
+                        success: true,
+                        error: None,
+                    });
+                }
+                Err(error) => send_control(ServerMsg::AgentForgotten {
+                    agent_id,
+                    request_id,
+                    success: false,
+                    error: Some(error.to_string()),
                 }),
             }
         }
@@ -2580,7 +2655,10 @@ fn handle_client_msg_scoped(
                         pattern,
                         max_runs,
                         run_count: 0,
-                        enabled: true,
+                        // Idle is inferred from PTY silence, not an agent-native
+                        // completion signal. Require an explicit opt-in before
+                        // a newly created idle loop can send prompts on its own.
+                        enabled: trigger != "idle",
                         last_fired_at: None,
                     },
                 }),
@@ -2748,24 +2826,23 @@ fn handle_client_msg_scoped(
             }
         }
         ClientMsg::VaultList { dir, request_id } => {
-            // Listing IS the mount gesture for an operator — the user
-            // pointed the Vault panel at this directory, so its canonical
-            // root is auto-whitelisted (persisted) before the sandbox
-            // check. Observers never widen the sandbox: for them an
-            // ungranted root just fails the sandbox check below.
-            if scope != TokenScope::Observer {
-                if let Some(canon) = canon_through_missing(std::path::Path::new(&dir)) {
-                    if !root_allowed(state, &canon) {
-                        persist_allowed_root(state, &canon);
+            // Listing IS the mount gesture — the user pointed the Vault
+            // panel at this directory, so its canonical root is
+            // auto-whitelisted (persisted) before the sandbox check.
+            let result = (|| -> Result<Vec<String>, String> {
+                if scope != TokenScope::Observer {
+                    if let Some(canon) = canon_through_missing(std::path::Path::new(&dir)) {
+                        if !root_allowed(state, &canon) {
+                            persist_allowed_root(state, &canon)?;
+                        }
                     }
                 }
-            }
-            let result = vault_sandbox_dir(state, &dir).and_then(|root| {
+                let root = vault_sandbox_dir(state, &dir)?;
                 let mut entries = vault_list_entries(&root)
                     .map_err(|e| format!("Could not list vault {dir}: {e}"))?;
                 entries.truncate(2000);
                 Ok(entries)
-            });
+            })();
             match (request_id, result) {
                 (Some(request_id), result) => {
                     let (entries, error) = match result {
@@ -2834,24 +2911,13 @@ fn handle_client_msg_scoped(
                     return;
                 }
             };
-            let nodes = vault_list_entries(&root).unwrap_or_default();
-            let resolve = |name: &str| -> Option<String> {
-                let n = name.trim();
-                nodes
-                    .iter()
-                    .find(|e| {
-                        e.as_str() == n
-                            || **e == format!("{n}.md")
-                            || e.ends_with(&format!("/{n}.md"))
-                            || e.trim_end_matches(".md") == n
-                    })
-                    .cloned()
-            };
+            let mut nodes = vault_list_entries(&root).unwrap_or_default();
+            nodes.retain(|path| path.to_lowercase().ends_with(".md"));
             let mut edges: Vec<(String, String)> = Vec::new();
             for e in &nodes {
                 if let Ok(text) = std::fs::read_to_string(root.join(e)) {
-                    for name in vault_links(&text) {
-                        if let Some(t) = resolve(&name) {
+                    for name in canvasd::vault::note_links(&text) {
+                        if let Some(t) = canvasd::vault::resolve_note_link(&nodes, e, &name) {
                             if t != *e {
                                 edges.push((e.clone(), t));
                             }
@@ -3487,11 +3553,13 @@ fn handle_client_msg_scoped(
                 .filter(|p| p.is_dir());
             match wt {
                 Some(dir) => {
-                    let out = std::process::Command::new("git")
-                        .args(["-C"])
-                        .arg(&dir)
-                        .args(["push", "-u", "origin", "HEAD"])
-                        .output();
+                    let out = canvasd::git::command().and_then(|mut git| {
+                        Ok(git
+                            .args(["-C"])
+                            .arg(&dir)
+                            .args(["push", "-u", "origin", "HEAD"])
+                            .output()?)
+                    });
                     match out {
                         Ok(o) if o.status.success() => send_control(ServerMsg::GitPushed {
                             agent_id,
@@ -4072,6 +4140,8 @@ fn run_automation_row(state: &Arc<AppState>, row: store::AutomationRow) {
                 fallback_from: None,
                 worktree: wt,
                 session: state.store.agent_session(&agent_id).ok().flatten(),
+
+                request_id: None,
             }));
             // Inject the saved prompt — the kernel PTY buffer holds it
             // until the CLI reads stdin, gated like operator input.
@@ -4125,15 +4195,8 @@ fn run_automation_row(state: &Arc<AppState>, row: store::AutomationRow) {
                     gated_write(&st, &target, &bytes.into_bytes());
                 });
             }
-            // Prompt disposition vs. fallback retry:
-            // - written or held: the fallback-state copy STAYS — fallback
-            //   only fires when the original died within seconds of launch,
-            //   so its copy of the prompt never completed (a write into the
-            //   kernel PTY buffer of a dying CLI delivers nothing); the
-            //   replacement re-runs it.
-            // - dropped by deny-policy: a deliberate drop must NOT retry on
-            //   the replacement — clear the copy so fallback skips
-            //   re-injection.
+            // Queued input prevents fallback at the PTY layer. A brief
+            // deliberately dropped by policy must not be passed on either.
             if !write_prompt {
                 let denied = state
                     .agents
@@ -4288,50 +4351,6 @@ async fn main() -> Result<()> {
     let token = generate_token();
     let (events, _) = broadcast::channel(512);
     let store = Arc::new(store::Store::open(&repo_root)?);
-    store.mark_all_exited()?;
-    // The launch token is deliberately NOT store-backed: it is resolved
-    // directly by resolve_scope, so a restart mints a fresh credential and
-    // every earlier launch token dies with its daemon.
-    // Sweep: children that printed CANVAS_RESULT while the daemon was
-    // down still resolve — their transcript files survived the restart.
-    // Delegations without a result marker are NOT failed yet: a supervised
-    // shell may still be alive and about to be reattached below, in which
-    // case it can still deliver its result.
-    let mut stale_delegations: Vec<(String, String, u32)> = Vec::new();
-    {
-        let tdir = repo_root.join(".canvas").join("transcripts");
-        for (edge_id, to_node) in store.unresolved_delegations().unwrap_or_default() {
-            let files = store
-                .agent_worktree_abs(&to_node, &repo_root)
-                .ok()
-                .flatten()
-                .map(|worktree| dirty_file_count(&worktree))
-                .unwrap_or(0);
-            let path = tdir.join(format!("{to_node}.bin"));
-            let summary = std::fs::read(&path)
-                .ok()
-                .map(|b| {
-                    let tail = &b[b.len().saturating_sub(8192)..];
-                    String::from_utf8_lossy(tail).to_string()
-                })
-                .and_then(|t| {
-                    let cli = store
-                        .agents_snapshot()
-                        .unwrap_or_default()
-                        .into_iter()
-                        .find(|a| a.0 == to_node)
-                        .map(|a| CliKind::from_command(&a.2))
-                        .unwrap_or(CliKind::Unknown);
-                    canvas_result_line_for(cli, &t)
-                })
-                .map(|s| s.trim().to_string());
-            if let Some(summary) = summary {
-                let _ = store.delegation_resolved(&edge_id, &summary, files);
-            } else {
-                stale_delegations.push((edge_id, to_node, files));
-            }
-        }
-    }
     // The repo's origin remote as an https URL — git@/ssh/… normalized,
     // trailing ".git" stripped. One shot at startup; remotes rarely move.
     let repo_url = std::process::Command::new("git")
@@ -4557,15 +4576,14 @@ async fn main() -> Result<()> {
             });
         }
     }
-    // Delegations that never produced a result are failed only when their
-    // agent is genuinely gone — a reattached supervised shell can still
-    // print CANVAS_RESULT and resolve the edge through the live watcher.
+    // Probe leases only after adopting surviving supervised shells. A live
+    // runtime retains its agents and tickets; stale work is reconciled once.
+    canvasd::recovery::reconcile_after_restart(&state.store, &state.repo_root)?;
     let live: std::collections::HashMap<String, &str> =
         state.agents.statuses().into_iter().collect();
-    for (edge_id, to_node, files) in stale_delegations {
-        let still_live = live.get(&to_node).map(|s| *s != "exited").unwrap_or(false);
-        if !still_live {
-            let _ = state.store.delegation_failed(&edge_id, files);
+    for (edge_id, child) in state.store.unresolved_delegations()? {
+        if live.get(&child).is_some_and(|status| *status != "exited") {
+            state.pending_results.lock().unwrap().insert(child, edge_id);
         }
     }
     // Status ticker: re-derive every agent's status each second and emit a
@@ -4629,12 +4647,16 @@ async fn main() -> Result<()> {
                             .worktree(&agent_id)
                             .map(|wt| dirty_file_count(&wt))
                             .unwrap_or(0);
-                        let _ = store.delegation_resolved(&edge_id, &summary, files);
-                        let _ = ev.send(Event::Control(ServerMsg::Result {
-                            edge_id,
-                            summary,
-                            files,
-                        }));
+                        if store
+                            .delegation_resolved_for_child(&edge_id, &agent_id, &summary, files)
+                            .unwrap_or(false)
+                        {
+                            let _ = ev.send(Event::Control(ServerMsg::Result {
+                                edge_id,
+                                summary,
+                                files,
+                            }));
+                        }
                     }
                 }
                 // Activity pass: broadcast the agent's latest PTY line
@@ -4985,6 +5007,42 @@ mod vault_write_asset_sandbox_tests {
             ws_clients: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             max_ws_clients: DEFAULT_MAX_WS_CLIENTS,
         })
+    }
+
+    #[test]
+    fn websocket_resend_acknowledges_existing_ticket_without_spawning() {
+        let root = tempfile::tempdir().unwrap();
+        let state = state_for_repo(root.path());
+        state
+            .store
+            .delegation_created(
+                "existing",
+                "operator",
+                "original",
+                "Review",
+                Some("dispatch-1"),
+            )
+            .unwrap();
+        state
+            .store
+            .delegation_resolved("existing", "Already finished", 2)
+            .unwrap();
+        let messages = std::sync::Mutex::new(Vec::new());
+        let input = serde_json::json!({
+            "cmd": "delegate", "request_id": "dispatch-1", "from": "operator",
+            "name": "replacement", "command": "sleep 120", "task": "Review", "cwd": "."
+        });
+        handle_client_msg(&input.to_string(), &state, &|message| {
+            messages.lock().unwrap().push(message)
+        });
+        assert!(matches!(messages.into_inner().unwrap().as_slice(),
+            [ServerMsg::DelegationAlreadyAccepted { request_id, edge_id, from, to }]
+                if request_id == "dispatch-1" && edge_id == "existing" && from == "operator" && to == "original"));
+        assert!(state.agents.list().is_empty());
+        assert!(state.store.agents_snapshot().unwrap().is_empty());
+        let tickets = state.store.delegations_snapshot().unwrap();
+        assert_eq!(tickets.len(), 1);
+        assert_eq!(tickets[0].5, "returned");
     }
 
     /// A vault two levels below the temp root: `../../etc/passwd` from it
@@ -5613,5 +5671,109 @@ mod exposure_tests {
                 .unwrap(),
             "*"
         );
+    }
+}
+
+#[cfg(all(test, unix))]
+mod delegate_rejection_tests {
+    use super::*;
+    use std::collections::HashMap;
+    use std::process::Command;
+    use std::sync::Mutex;
+
+    fn git(repo: &std::path::Path, args: &[&str]) {
+        let output = Command::new("git")
+            .args(["-C"])
+            .arg(repo)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[tokio::test]
+    async fn failed_websocket_delegation_persistence_marks_dispatch_uncertain() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q"]);
+        git(&repo, &["config", "user.email", "canvas@test"]);
+        git(&repo, &["config", "user.name", "Canvas Test"]);
+        std::fs::write(repo.join("README.md"), "fixture\n").unwrap();
+        git(&repo, &["add", "README.md"]);
+        git(&repo, &["commit", "-m", "fixture", "-q"]);
+
+        let store = Arc::new(store::Store::open(&repo).unwrap());
+        let db = rusqlite::Connection::open(repo.join(".canvas").join("board.db")).unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER reject_delegation_insert
+             BEFORE INSERT ON delegations
+             BEGIN SELECT RAISE(ABORT, 'forced delegation insert failure'); END;",
+        )
+        .unwrap();
+        drop(db);
+
+        let (events, _) = broadcast::channel(16);
+        let agents = Arc::new(AgentManager::new());
+        let state = Arc::new(AppState {
+            token: "test".into(),
+            events,
+            ws_ingress: SharedWsIngressLimiter::new(),
+            agents: agents.clone(),
+            store: store.clone(),
+            repo_root: repo.clone(),
+            repo_url: None,
+            pending_results: Arc::new(Mutex::new(HashMap::new())),
+            pending_fallbacks: Arc::new(Mutex::new(HashMap::new())),
+            pending_inputs: Arc::new(Mutex::new(HashMap::new())),
+            match_seen: Arc::new(Mutex::new(HashMap::new())),
+            exposed: false,
+            ws_clients: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            max_ws_clients: DEFAULT_MAX_WS_CLIENTS,
+            shares: Arc::new(Mutex::new(HashMap::new())),
+            allowed_roots: Arc::new(Mutex::new(vec![std::fs::canonicalize(&repo).unwrap()])),
+        });
+        let messages = Mutex::new(Vec::new());
+        let send = |message| messages.lock().unwrap().push(message);
+        let request_id = "delegate-request-1";
+        let input = serde_json::json!({
+            "cmd": "delegate",
+            "request_id": request_id,
+            "from": "operator",
+            "name": "delegation-child",
+            "command": "sleep 120",
+            "task": "complete the task",
+            "cwd": ".",
+        });
+
+        handle_client_msg(&input.to_string(), &state, &send);
+        handle_client_msg(&input.to_string(), &state, &send);
+
+        let messages = messages.into_inner().unwrap();
+        assert!(
+            matches!(
+                messages.as_slice(),
+                [ServerMsg::DelegationDispatchUncertain {
+                    request_id: id,
+                    from,
+                    name,
+                    message,
+                }, ServerMsg::DelegationDispatchUncertain { request_id: repeated, .. }] if id == request_id
+                    && repeated == request_id
+                    && from == "operator"
+                    && name == "delegation-child"
+                    && message.contains("forced delegation insert failure")
+            ),
+            "unexpected delegation response: {messages:?}"
+        );
+        assert!(agents.list().is_empty(), "the child PTY was not cleaned up");
+        assert_eq!(store.agents_snapshot().unwrap().len(), 1);
+        assert!(state.pending_results.lock().unwrap().is_empty());
+        assert!(store.delegations_snapshot().unwrap().is_empty());
     }
 }

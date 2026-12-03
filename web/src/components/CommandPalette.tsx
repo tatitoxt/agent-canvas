@@ -9,7 +9,7 @@ type Action = {
   label: string;
   hint?: string;
   cli?: string;
-  run: () => void;
+  run: () => unknown;
 };
 
 const CLI_SPAWNS: Array<[string, string]> = [

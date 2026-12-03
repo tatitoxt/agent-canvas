@@ -9,6 +9,7 @@ export default defineConfig({
   globalSetup: "./e2e/globalSetup.mjs",
   globalTeardown: "./e2e/globalTeardown.mjs",
   use: {
+    screenshot: "only-on-failure",
     viewport: { width: 1440, height: 900 },
   },
 });

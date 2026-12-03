@@ -1,4 +1,4 @@
-import { test, expect } from "./fixtures.mjs";
+import { test, expect, selectFixtureVault } from "./fixtures.mjs";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import WebSocket from "ws";
@@ -34,6 +34,7 @@ async function boot(page: import("@playwright/test").Page) {
   await page.addInitScript((v) => localStorage.setItem("cv-vault-dir", v), vault);
   await page.goto(`http://127.0.0.1:${port}/?token=${token}`);
   await expect(page.locator(".react-flow")).toBeVisible({ timeout: 15_000 });
+  await selectFixtureVault(page, vault);
   return { port, token, vault, repo };
 }
 

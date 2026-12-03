@@ -2,6 +2,17 @@
 
 **Date:** 2026-11-30 · **Scope:** product-readiness comparison for the local beta of Agent Canvas against two external reference products, **Deska** (deska.dev) and **Symvibe** (symvibe.com).
 
+**Historical snapshot, not the current release checklist.** The matrices and
+PR references below describe the revisions audited on 2026-11-30. For the
+integrated beta candidate see [PR #145](https://github.com/tatitoxt/agent-canvas/pull/145),
+the current `README.md` and `docs/ROADMAP.md`. Unix supervisor reattach and
+supported provider-session continuation are now implemented; Windows retains
+the exited/resumable fallback. Vault access now requires an explicit user
+selection rather than automatic mounting. Clean-profile GUI installation and
+upgrade acceptance and distribution signing remain pending. The complete
+closing E2E run is still in progress; this historical audit does not establish
+its result.
+
 **Method:** Two independent read-only research agents crawled the official sites and docs of deska.dev and symvibe.com on 2026-11-30 (feature inventories archived in session attachments). The authoring agent verified every matrix row against the repo: `main` @ `0e5b29a` and the open PR #119 head `705b65b` (129-commit stack on `codex/dock-tooltip-files-pr109` → `codex/github-actions-panel`). No application code was modified; this is the only file on this branch.
 
 **Status legend:** ✅ implemented · 🟡 partial · ❌ missing · ❓ not verifiable from code/docs.

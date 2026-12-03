@@ -3,15 +3,18 @@
 //! (native commands/events).
 
 pub mod agent;
+pub mod backup_package;
 pub mod chain;
 pub mod cli_session;
 pub mod control;
 pub mod ctl;
 pub mod detect;
 pub mod export;
+pub mod git;
 pub mod orchestrate;
 pub mod paths;
 pub mod protocol;
+pub mod recovery;
 pub mod share;
 pub mod shim_proto;
 pub mod store;

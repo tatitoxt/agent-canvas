@@ -239,7 +239,7 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
   const connected = useBoard((s) => s.connected);
   const agentStatus = useBoard((s) => data.id ? s.agents[data.id]?.status : undefined);
   const liveStatus = agentStatus ?? (data.status === "done" ? "exited" : data.status);
-  const canSteer = connected && Boolean(data.id) && liveStatus !== "exited" && liveStatus !== "done";
+  const canSteer = data.runtime_connection !== "unavailable" && connected && Boolean(data.id) && liveStatus !== "exited" && liveStatus !== "done";
   const steeringTimer = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(steeringTimer.current), []);
   const statusColor = STATUS_COLOR[data.status];
@@ -256,7 +256,7 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
   // CLI identity is carried only by the small icon and tinted badge. State
   // also lives in the bars glyph + label inside the header.
   const wired = data.delegating;
-  const live = data.status === "working" || data.status === "waiting" || data.status === "blocked" || data.status === "paused";
+  const live = data.runtime_connection !== "unavailable" && (data.status === "working" || data.status === "waiting" || data.status === "blocked" || data.status === "paused");
   const border = live
     ? `1.5px solid color-mix(in srgb, ${statusColor} ${data.status === "working" ? 85 : 95}%, transparent)`
     : `1px solid color-mix(in srgb, ${statusColor} 35%, transparent)`;
@@ -433,7 +433,7 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
           >
             <StatusBars color={statusColor} />
             <span title={data.statusSource === "heuristic" ? "Inferred from terminal output and timing; the CLI does not report this state." : data.statusSource === "stored" ? "Restored from saved status; it may be stale." : data.statusSource === "process" ? "Reported by the operating system process." : data.statusSource === "canvas" ? "Reported by Agent Canvas." : data.statusSource === "hook" ? "Reported by an agent lifecycle hook." : undefined}>
-              {STATUS_LABEL[data.status]}{data.statusSource === "heuristic" || data.statusSource === "stored" ? " ~" : ""}
+              {data.runtime_connection === "unavailable" ? "connection unavailable" : STATUS_LABEL[data.status]}{data.statusSource === "heuristic" || data.statusSource === "stored" ? " ~" : ""}
             </span>
           </span>
           {data.accountLabel && !tightHeader && (
@@ -558,6 +558,7 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
           )}
         </div>
       )}
+      {data.runtime_connection === "unavailable" && <div role="status" style={{ padding: 10, fontSize: "var(--cv-text-xs)" }}>This window has no connection to this terminal. Its session record and ticket are preserved. Reopen Canvas to retry.</div>}
       {summaries && (data.task || data.id) && (
         <AgentTaskLine agentId={data.id} status={data.status} staticTask={data.task} />
       )}
@@ -756,7 +757,7 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
             {data.branch.replace(/^canvas\//, "")}
           </span>
         )}
-        {data.status === "done" && data.id && (
+        {data.runtime_connection !== "unavailable" && data.status === "done" && data.id && (
           <button
             title="Handoff — spawn a successor briefed with this session's tail + files"
             onClick={(e) => {
@@ -795,7 +796,7 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
  * daemon/app restart gets a one-click resume — the daemon re-launches the
  * same command in the same worktree under the same id, scrollback intact. */
 function RespawnButton({ agentId }: { agentId?: string }) {
-  const resumable = useBoard((s) => (agentId ? s.agents[agentId]?.resumable : false));
+  const resumable = useBoard((s) => (agentId ? s.agents[agentId]?.resumable && s.agents[agentId]?.runtime_connection !== "unavailable" : false));
   const exited = useBoard((s) => (agentId ? s.agents[agentId]?.status === "exited" : false));
   if (!agentId || !resumable || !exited) return null;
   return (

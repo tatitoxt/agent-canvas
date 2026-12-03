@@ -25,9 +25,9 @@ test("workspace can be resized by dragging its invisible edge and dimensions sur
   await page.goto(`http://127.0.0.1:${port}/?token=${token}`);
   await expect(page.locator(".react-flow")).toBeVisible({ timeout: 15_000 });
   await page.locator("button[title='Workspaces']").click();
-  await page.getByPlaceholder("+ workspace name").fill("Resizable workspace");
-  await page.getByPlaceholder("repo path (~/repos/my-app)").fill(workspaceRepo);
-  await page.getByPlaceholder("repo path (~/repos/my-app)").press("Enter");
+  await page.getByLabel("Workspace name").fill("Resizable workspace");
+  await page.getByLabel("Repository path").fill(workspaceRepo);
+  await page.getByLabel("Repository path").press("Enter");
 
   const workspace = page.locator(".react-flow__node-workspace").filter({ hasText: "Resizable workspace" }).first();
   await expect(workspace).toBeVisible({ timeout: 8_000 });
@@ -78,8 +78,8 @@ test("workspace moves across boards and can be renamed and deleted", async ({ pa
   await page.goto(`http://127.0.0.1:${port}/?token=${token}`);
   await expect(page.locator(".react-flow")).toBeVisible({ timeout: 15_000 });
   await page.locator("button[title='Workspaces']").click();
-  await page.getByPlaceholder("+ workspace name").fill("Workspace actions");
-  const repoInput = page.getByPlaceholder("repo path (~/repos/my-app)");
+  await page.getByLabel("Workspace name").fill("Workspace actions");
+  const repoInput = page.getByLabel("Repository path");
   await repoInput.fill(workspaceRepo);
   await repoInput.press("Enter");
 
@@ -143,9 +143,9 @@ test("spawning from the chooser runs a live command in the selected workspace wo
   await expect(page.locator(".react-flow")).toBeVisible({ timeout: 15_000 });
 
   await page.locator("button[title='Workspaces']").click();
-  await page.getByPlaceholder("+ workspace name").fill("Spawn E2E workspace");
-  await page.getByPlaceholder("repo path (~/repos/my-app)").fill(workspaceRepo);
-  await page.getByPlaceholder("repo path (~/repos/my-app)").press("Enter");
+  await page.getByLabel("Workspace name").fill("Spawn E2E workspace");
+  await page.getByLabel("Repository path").fill(workspaceRepo);
+  await page.getByLabel("Repository path").press("Enter");
   const workspace = page.locator(".react-flow__node-workspace").filter({ hasText: "Spawn E2E workspace" }).first();
   await expect(workspace).toBeVisible({ timeout: 8_000 });
   const workspaceId = await workspace.getAttribute("data-id");

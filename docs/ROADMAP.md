@@ -26,9 +26,10 @@ files that implement it; "next" items are staged, not committed.
 - Permission ladder `supervised → auto_accept → auto → full`, unknown
   values normalize to `supervised` — `protocol.rs`
   (`normalize_permission`, `permission_rank`, `clamp_to_parent`).
-- Supervised-input gate: `pty_input` is stashed until `approve_input`;
-  destructive input surfaces as `needs_approval` — `main.rs`, `agent.rs`
-  (`sensitive_line`).
+- Supervised-input gate: input matching the `sensitive_line` heuristic is
+  held for approval (or denied by an automation policy). Other input passes
+  through. This is not a CLI sandbox or a comprehensive destructive-command
+  detector — `main.rs`, `agent.rs`.
 - `confirm_destructive` gate: kills/cleanup only execute from an explicit
   control message, never from text inside a prompt.
 
@@ -83,13 +84,18 @@ files that implement it; "next" items are staged, not committed.
   bytes; next is real token/cost metering per CLI in `UsagePanel`/Juice.
 
 **Stage 2 — durable sessions**
-- Today: DB + transcripts survive restarts; live PTYs do not
-  (`mark_all_exited` on boot — `main.rs`). Exited agents restore
-  `resumable` when their worktree is intact and get one-click
-  `respawn_agent` — same id, worktree, command and scrollback (true
-  PTY reattach is impossible once the owning process died). Next:
-  keep agent shells alive under a detached supervisor so a daemon
-  restart can re-attach rather than respawn.
+- Implemented on Unix: a detached supervisor keeps live PTYs available
+  across runtime restarts; both daemon and desktop attempt
+  `AgentManager::reattach_detached` (`agent.rs`, both `main.rs` entrypoints).
+  The macOS package includes the supervisor. Windows uses exited/resumable
+  fallback; it does not have Unix live-PTY reattach.
+- Exited sessions retain transcripts and can respawn in their intact
+  worktree. `cli_session.rs` supplies continuation for supported exact CLI
+  invocations; arbitrary shell commands do not gain provider conversation
+  continuity automatically. A dead owning process cannot be reattached.
+- Local automated reattach checks cover the implementation. Clean-profile
+  desktop installation, upgrade and recovery acceptance remain release
+  gates; closing E2E results are tracked in the integration PR.
 
 **Stage 3 — machines & bridges**
 - The Topbar machine menu already stubs `Cloud box` and `Phone`

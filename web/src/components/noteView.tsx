@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type React from "react";
 import { useBoard } from "../store/board";
-import { resolveNotePath } from "./notePath";
+import { notePathCandidates } from "./notePath";
 
 /** A [[wikilink]] with Obsidian's hover page-preview: hovering ~400ms opens a
  * glass popover rendering the target note (fetched via vault_peek). Links to
@@ -9,10 +9,13 @@ import { resolveNotePath } from "./notePath";
 function WikiLink({ name, shown, onLink, entries: suppliedEntries }: { name: string; shown: string; onLink?: (name: string) => void; entries?: string[] }) {
   const boardEntries = useBoard((s) => s.vaultEntries);
   const entries = suppliedEntries ?? boardEntries;
-  const path = resolveNotePath(entries, name.split("#")[0]);
+  const sourcePath = useBoard((s) => s.vaultFile?.path);
+  const candidates = notePathCandidates(entries, name.split("#")[0], sourcePath);
+  const path = candidates.length === 1 ? candidates[0] : null;
   const text = useBoard((s) => (path ? s.mdContents[path] : undefined));
   const peek = useBoard((s) => s.vaultPeek);
   const [open, setOpen] = useState(false);
+  const [choosing, setChoosing] = useState(false);
   const timer = useRef<number | undefined>(undefined);
   const enter = () => {
     timer.current = window.setTimeout(() => {
@@ -25,8 +28,8 @@ function WikiLink({ name, shown, onLink, entries: suppliedEntries }: { name: str
   return (
     <span style={{ position: "relative" }} onMouseEnter={enter} onMouseLeave={leave}>
       <a
-        onClick={() => onLink?.(name)}
-        title={unresolved ? `${name} (not created yet)` : name}
+        onClick={() => candidates.length > 1 ? setChoosing(true) : onLink?.(name)}
+        title={candidates.length > 1 ? `${name} (choose note)` : unresolved ? `${name} (not created yet)` : name}
         style={{
           color: "var(--cv-accent)", cursor: "pointer", textDecoration: "none",
           opacity: unresolved ? 0.55 : 1,
@@ -38,7 +41,7 @@ function WikiLink({ name, shown, onLink, entries: suppliedEntries }: { name: str
       {name.includes("#") && (
         <span style={{ fontSize: "0.85em", opacity: 0.6 }}> &gt; {name.split("#")[1]}</span>
       )}
-      {open && (
+      {(open || choosing) && (
         <div
           className="glass"
           style={{
@@ -48,15 +51,40 @@ function WikiLink({ name, shown, onLink, entries: suppliedEntries }: { name: str
             boxShadow: "0 12px 40px rgba(0,0,0,0.5)", cursor: "default",
           }}
         >
-          <div style={{ fontSize: "var(--cv-text-xxs)", fontWeight: 700, color: "var(--cv-accent)", marginBottom: 4 }}>
-            {(path ?? name).replace(/\.md$/, "")}
-          </div>
-          {unresolved ? (
-            <div style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)", fontStyle: "italic" }}>note not created yet</div>
-          ) : text === undefined ? (
-            <div style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)", fontStyle: "italic" }}>loading…</div>
+          {choosing ? (
+            <>
+              <div style={{ fontSize: "var(--cv-text-xxs)", fontWeight: 700, color: "var(--cv-accent)", marginBottom: 6 }}>
+                Choose a matching note
+              </div>
+              {candidates.map((candidate) => (
+                <button
+                  key={candidate}
+                  type="button"
+                  onClick={(event) => { event.stopPropagation(); setChoosing(false); onLink?.(candidate); }}
+                  style={{ display: "block", width: "100%", padding: "5px 0", border: 0, background: "transparent", color: "var(--cv-ink)", textAlign: "left", cursor: "pointer", fontSize: "var(--cv-text-xxs)" }}
+                >
+                  {candidate}
+                </button>
+              ))}
+              <button type="button" onClick={(event) => { event.stopPropagation(); setChoosing(false); }} style={{ marginTop: 5, border: 0, background: "transparent", color: "var(--cv-ink-faint)", cursor: "pointer", fontSize: "var(--cv-text-xxs)" }}>Cancel</button>
+            </>
           ) : (
-            <ReadingView text={text} depth={1} onLink={onLink} />
+            <>
+              <div style={{ fontSize: "var(--cv-text-xxs)", fontWeight: 700, color: "var(--cv-accent)", marginBottom: 4 }}>
+                {(path ?? name).replace(/\.md$/, "")}
+              </div>
+              {candidates.length > 1 ? (
+                <div style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)", fontStyle: "italic" }}>
+                  Multiple notes match. Click this link to choose one.
+                </div>
+              ) : unresolved ? (
+                <div style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)", fontStyle: "italic" }}>note not created yet</div>
+              ) : text === undefined ? (
+                <div style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)", fontStyle: "italic" }}>loading…</div>
+              ) : (
+                <ReadingView text={text} depth={1} onLink={onLink} />
+              )}
+            </>
           )}
         </div>
       )}
@@ -153,6 +181,45 @@ function mdInline(text: string, onLink?: (name: string) => void, onTag?: (tag: s
   return out;
 }
 
+/** Lines hidden by folded Markdown headings. Uses a heading stack and a
+ * difference sweep so deeply nested notes stay linear in note length. */
+export function hiddenLinesForFoldedHeadings(lines: string[], folded: Set<number>): Set<number> {
+  const headings: [number, number][] = [];
+  let inCode = false;
+  lines.forEach((line, index) => {
+    if (/^\s*```/.test(line)) { inCode = !inCode; return; }
+    if (inCode) return;
+    const match = line.match(/^(#{1,6})\s/);
+    if (match) headings.push([index, match[1].length]);
+  });
+
+  const ends = new Map<number, number>();
+  const stack: [number, number][] = [];
+  for (const [index, level] of headings) {
+    while (stack.length && stack[stack.length - 1][1] >= level) {
+      const [previous] = stack.pop()!;
+      ends.set(previous, index);
+    }
+    stack.push([index, level]);
+  }
+  while (stack.length) ends.set(stack.pop()![0], lines.length);
+
+  const changes = new Int32Array(lines.length + 1);
+  for (const index of folded) {
+    const end = ends.get(index);
+    if (end === undefined) continue;
+    changes[index + 1]++;
+    changes[end]--;
+  }
+  const hidden = new Set<number>();
+  let depth = 0;
+  for (let index = 0; index < lines.length; index++) {
+    depth += changes[index];
+    if (depth > 0) hidden.add(index);
+  }
+  return hidden;
+}
+
 /** Per-instance footnote id scope — embeds render their own defs. */
 ReadingView.scopeN = 0;
 
@@ -178,30 +245,7 @@ export function ReadingView({ ref, text, onLink, onTag, onToggleTask, depth = 0,
   // Heading folding (Obsidian): chevron on each heading collapses the body
   // until the next same-or-higher-level heading.
   const [folded, setFolded] = useState<Set<number>>(() => new Set());
-  const { hidden } = useMemo(() => {
-    const heads: [number, number][] = [];
-    let code = false;
-    lines.forEach((l, i) => {
-      if (/^\s*```/.test(l)) { code = !code; return; }
-      if (code) return;
-      const m = l.match(/^(#{1,6})\s/);
-      if (m) heads.push([i, m[1].length]);
-    });
-    const folds = new Map<number, number>();
-    heads.forEach(([i, lvl], j) => {
-      let end = lines.length;
-      for (let k = j + 1; k < heads.length; k++) {
-        if (heads[k][1] <= lvl) { end = heads[k][0]; break; }
-      }
-      folds.set(i, end);
-    });
-    const hidden = new Set<number>();
-    folded.forEach((f) => {
-      const end = folds.get(f) ?? lines.length;
-      for (let i = f + 1; i < end; i++) hidden.add(i);
-    });
-    return { folds, hidden };
-  }, [text, folded]);
+  const hidden = useMemo(() => hiddenLinesForFoldedHeadings(lines, folded), [text, folded]);
   const toggleFold = (i: number) =>
     setFolded((s) => {
       const n = new Set(s);

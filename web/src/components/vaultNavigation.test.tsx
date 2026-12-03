@@ -36,7 +36,7 @@ it("keeps the current vault tree usable when a vault switch fails offline", asyn
     act(() => root.unmount());
     host.remove();
     useBoard.setState(initial, true);
-    localStorage.removeItem("cv-vault-dir");
+    localStorage.removeItem("cv-selected-vault-dir");
     vi.unstubAllGlobals();
   }
 });
@@ -170,6 +170,309 @@ describe("Vault note navigation outside the Vault panel", () => {
     expect(read).toHaveBeenCalledWith("another.md", true);
   });
 
+  it("will not create or open a note until the current Source draft is confirmed", async () => {
+    const draft = "keep this draft";
+    act(() => root.render(<VaultPanel />));
+    act(() => [...host.querySelectorAll("button")].find((button) => button.textContent === "Source")!.click());
+    const editor = host.querySelector("textarea")!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(editor, draft);
+      editor.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    write.mockResolvedValueOnce(false);
+
+    await act(async () => {
+      expect(await useBoard.getState().vaultCreateAndOpen("new-note.md", "# new note\n")).toBe(false);
+    });
+
+    expect(write).toHaveBeenCalledOnce();
+    expect(write).toHaveBeenCalledWith(original.path, draft, original.text, false, "/vault");
+    expect(read).not.toHaveBeenCalled();
+    expect(useBoard.getState().vaultFile).toEqual(original);
+    expect(editor.value).toBe(draft);
+  });
+
+  it("saves the selected Source draft before creating and opening another note", async () => {
+    const draft = "save before switching";
+    act(() => root.render(<VaultPanel />));
+    act(() => [...host.querySelectorAll("button")].find((button) => button.textContent === "Source")!.click());
+    const editor = host.querySelector("textarea")!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(editor, draft);
+      editor.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+
+    await act(async () => {
+      expect(await useBoard.getState().vaultCreateAndOpen("new-note.md", "# new note\n")).toBe(true);
+    });
+
+    expect(write.mock.calls).toEqual([
+      [original.path, draft, original.text, false, "/vault"],
+      ["new-note.md", "# new note\n", undefined, true],
+    ]);
+    expect(read).toHaveBeenCalledWith("new-note.md");
+    expect(useBoard.getState().vaultFile).toEqual({ path: "new-note.md", text: "target" });
+  });
+
+  it("coordinates a Reading task toggle with the editor and refreshes the saved note", async () => {
+    const visibleText = "* [ ] review the release\n";
+    const editedText = "* [ ] review the release\nAdded from Source\n";
+    let diskText = visibleText;
+    const readCurrent = vi.fn(async (path: string) => {
+      useBoard.setState({ vaultFile: { path, text: diskText } });
+      return true;
+    });
+    const writeCurrent = vi.fn(async (_path: string, next: string, base?: string) => {
+      expect(base).toBe(diskText);
+      diskText = next;
+      return true;
+    });
+    useBoard.setState({
+      vaultDir: "/vault", vaultFile: { path: "tasks.md", text: visibleText },
+      vaultEntries: ["tasks.md"], vaultRead: readCurrent, vaultWrite: writeCurrent,
+    });
+    act(() => root.render(<VaultPanel />));
+    act(() => [...host.querySelectorAll("button")].find((button) => button.textContent === "Source")!.click());
+    const editor = host.querySelector("textarea")!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(editor, editedText);
+      editor.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    act(() => [...host.querySelectorAll("button")].find((button) => button.textContent === "Reading")!.click());
+
+    await act(async () => host.querySelector<HTMLElement>('[title="Toggle task — writes the change to the vault file"]')!.click());
+
+    expect(readCurrent).toHaveBeenCalledTimes(2);
+    expect(writeCurrent.mock.calls).toEqual([
+      ["tasks.md", editedText, visibleText, false, "/vault"],
+      ["tasks.md", "* [x] review the release\nAdded from Source\n", editedText, false, "/vault"],
+    ]);
+    expect(useBoard.getState().vaultFile).toEqual({ path: "tasks.md", text: "* [x] review the release\nAdded from Source\n" });
+  });
+
+  it("refreshes instead of toggling a task when the vault changed since Reading rendered", async () => {
+    const visibleText = "- [ ] review the release\n";
+    let diskText = "- [ ] external change\n";
+    const readCurrent = vi.fn(async (path: string) => {
+      useBoard.setState({ vaultFile: { path, text: diskText } });
+      return true;
+    });
+    const writeCurrent = vi.fn(async () => true);
+    useBoard.setState({
+      vaultDir: "/vault", vaultFile: { path: "tasks.md", text: visibleText },
+      vaultEntries: ["tasks.md"], vaultRead: readCurrent, vaultWrite: writeCurrent,
+    });
+    act(() => root.render(<VaultPanel />));
+
+    await act(async () => host.querySelector<HTMLElement>('[title="Toggle task — writes the change to the vault file"]')!.click());
+
+    expect(writeCurrent).not.toHaveBeenCalled();
+    expect(useBoard.getState().vaultFile).toEqual({ path: "tasks.md", text: diskText });
+  });
+
+  it("shows a navigation warning as status, separate from read failure", async () => {
+    registerDraft(async () => false);
+    useBoard.setState({
+      vaultNavigationBlocked: { dir: "/vault", path: "another.md", message: "A new Vault draft was started while opening this note." },
+      vaultReloadBlocked: { dir: "/vault", path: original.path, message: "A Vault draft changed while it was being copied." },
+      vaultReadFailure: null,
+    });
+    act(() => root.render(<VaultPanel />));
+    expect([...host.querySelectorAll('[role="status"]')].some((node) => node.textContent?.includes("Save or discard that draft"))).toBe(true);
+    expect([...host.querySelectorAll('[role="status"]')].some((node) => node.textContent?.includes("changed while it was being copied"))).toBe(true);
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+    expect(host.textContent).not.toContain("Retry");
+  });
+
+  it("clears the navigation warning when the last draft is saved", async () => {
+    const draft = "edited draft";
+    act(() => root.render(<VaultPanel />));
+    act(() => [...host.querySelectorAll("button")].find((button) => button.textContent === "Source")!.click());
+    const editor = host.querySelector("textarea")!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(editor, draft);
+      editor.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    act(() => useBoard.setState({
+      vaultNavigationBlocked: { dir: "/vault", path: "another.md", message: "A new Vault draft was started while opening this note." },
+      vaultReadFailure: null,
+    }));
+    expect(host.querySelector('[role="status"]')?.textContent).toContain("Save or discard that draft");
+
+    await act(async () => [...host.querySelectorAll("button")].find((button) => button.textContent === "save to vault ⌘S")!.click());
+
+    expect(write).toHaveBeenCalledWith(original.path, draft, original.text, false, "/vault");
+    expect(useBoard.getState().vaultNavigationBlocked).toBeNull();
+    expect(host.textContent).not.toContain("Save or discard that draft");
+  });
+
+  it("clears the navigation warning when the last draft is explicitly discarded", async () => {
+    const draft = "edited draft";
+    act(() => root.render(<VaultPanel />));
+    act(() => [...host.querySelectorAll("button")].find((button) => button.textContent === "Source")!.click());
+    const editor = host.querySelector("textarea")!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(editor, draft);
+      editor.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    act(() => useBoard.setState({
+      vaultNavigationBlocked: { dir: "/vault", path: "another.md", message: "A new Vault draft was started while opening this note." },
+      vaultReadFailure: null,
+    }));
+    expect(host.querySelector('[role="status"]')?.textContent).toContain("Save or discard that draft");
+    expect(editor.value).toBe(draft);
+
+    act(() => [...host.querySelectorAll("button")].find((button) => button.textContent === "discard draft")!.click());
+
+    expect(editor.value).toBe(original.text);
+    expect(useBoard.getState().vaultNavigationBlocked).toBeNull();
+    expect(host.textContent).not.toContain("Save or discard that draft");
+    expect(write).not.toHaveBeenCalled();
+    await act(async () => { expect(await useBoard.getState().vaultOpenNote("another.md")).toBe(true); });
+    expect(read).toHaveBeenCalledWith("another.md", true);
+    expect(useBoard.getState().vaultFile).toEqual({ path: "another.md", text: "target" });
+  });
+
+  it("refreshes after an external rename and offers an explicit same-name candidate", async () => {
+    const list = vi.fn(async () => {
+      useBoard.setState({ vaultEntries: ["Moved/source.md"] });
+      return true;
+    });
+    useBoard.setState({
+      vaultEntries: [original.path],
+      vaultReadFailure: { dir: "/vault", path: original.path, message: "No such file or directory" },
+      vaultList: list,
+    });
+    act(() => root.render(<VaultPanel />));
+    expect(host.querySelector("button.vault-file")?.textContent).toContain("source");
+    await act(async () => {
+      [...host.querySelectorAll<HTMLButtonElement>("[role=alert] button")]
+        .find((button) => button.textContent === "Refresh notes")!.click();
+    });
+    expect(list).toHaveBeenCalledExactlyOnceWith("/vault");
+    expect(useBoard.getState().vaultEntries).toEqual(["Moved/source.md"]);
+    expect(useBoard.getState().vaultFile).toEqual(original);
+    expect(useBoard.getState().vaultStaleNoteRecovery?.path).toBe(original.path);
+    expect(host.querySelector("button.vault-file")?.textContent).toContain("source");
+
+    const candidate = [...host.querySelectorAll<HTMLButtonElement>('[role="status"] button')]
+      .find((button) => button.textContent === "Moved/source.md");
+    expect(candidate).toBeDefined();
+    await act(async () => candidate!.click());
+    expect(read).toHaveBeenCalledWith("Moved/source.md", true);
+    expect(useBoard.getState().vaultFile?.path).toBe("Moved/source.md");
+  });
+
+  it("keeps polling in Source and preserves the local draft when Obsidian changes the note", async () => {
+    const externalText = "changed in Obsidian";
+    const readCurrent = vi.fn(async (path: string) => {
+      useBoard.setState({ vaultFile: { path, text: externalText } });
+      return true;
+    });
+    useBoard.setState({
+      vaultDir: "/vault", vaultFile: original, vaultEntries: [original.path], vaultRead: readCurrent,
+    });
+    vi.useFakeTimers();
+    try {
+      act(() => root.render(<VaultPanel />));
+      act(() => [...host.querySelectorAll("button")].find((button) => button.textContent === "Source")!.click());
+      const editor = host.querySelector("textarea")!;
+      const draft = "unsaved edits in Canvas";
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(editor, draft);
+        editor.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(1800); });
+
+      expect(readCurrent).toHaveBeenCalledTimes(1);
+      expect(readCurrent).toHaveBeenCalledWith(original.path, false);
+      expect(useBoard.getState().vaultFile).toEqual({ path: original.path, text: externalText });
+      expect(editor.value).toBe(draft);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps a missing note and its draft open without trying to save to the old path", async () => {
+    const draft = "draft must remain available";
+    const save = vi.fn(async () => false);
+    const currentDraft = registerDraft(save);
+    currentDraft.mockReturnValue(draft);
+    const list = vi.fn(async () => {
+      useBoard.setState({ vaultEntries: ["Moved/source.md"] });
+      return true;
+    });
+    useBoard.setState({
+      vaultEntries: [original.path],
+      vaultReadFailure: { dir: "/vault", path: original.path, message: "No such file or directory" },
+      vaultList: list,
+    });
+    act(() => root.render(<><VaultPanel panelId="vault-a" /><VaultPanel panelId="vault-b" /></>));
+    await act(async () => {
+      [...host.querySelectorAll<HTMLButtonElement>("[role=alert] button")]
+        .find((button) => button.textContent === "Refresh notes")!.click();
+    });
+
+    expect(list).toHaveBeenCalledExactlyOnceWith("/vault");
+    expect(save).not.toHaveBeenCalled();
+    expect(currentDraft()).toBe(draft);
+    expect(useBoard.getState().vaultFile).toEqual(original);
+    expect(host.querySelector("button.vault-file")?.textContent).toContain("source");
+    expect(host.querySelector("[role=alert]")?.textContent).toContain("Could not read source.md");
+    const recoveryStatuses = [...host.querySelectorAll('[role="status"]')]
+      .filter((node) => node.textContent?.includes("Its draft remains open"));
+    expect(recoveryStatuses).toHaveLength(2);
+    expect(recoveryStatuses[0].textContent).toContain("saving to the old path could recreate a duplicate");
+    expect([...host.querySelectorAll<HTMLButtonElement>('[role="status"] button')]
+      .find((button) => button.textContent === "Moved/source.md")?.disabled).toBe(true);
+
+    await act(async () => useBoard.setState({ vaultFile: { path: "Moved/source.md", text: "renamed contents" } }));
+    expect([...host.querySelectorAll('[role="status"]')].some((node) => node.textContent?.includes("Its draft remains open"))).toBe(false);
+  });
+
+  it("does not write a stale Source draft and enables the rename candidate after discard", async () => {
+    const list = vi.fn(async () => {
+      useBoard.setState({ vaultEntries: ["Moved/source.md"] });
+      return true;
+    });
+    useBoard.setState({
+      vaultEntries: [original.path],
+      vaultReadFailure: { dir: "/vault", path: original.path, message: "No such file or directory" },
+      vaultList: list,
+    });
+    act(() => root.render(<VaultPanel />));
+    act(() => [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "Source")!.click());
+    const editor = host.querySelector<HTMLTextAreaElement>("textarea")!;
+    const draft = "changed content that must not recreate source.md";
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(editor, draft);
+      editor.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      [...host.querySelectorAll<HTMLButtonElement>("[role=alert] button")]
+        .find((button) => button.textContent === "Refresh notes")!.click();
+    });
+
+    expect(list).toHaveBeenCalledExactlyOnceWith("/vault");
+    expect(editor.value).toBe(draft);
+    act(() => [...host.querySelectorAll<HTMLButtonElement>("button")]
+      .find((button) => button.textContent === "save to vault ⌘S")!.click());
+    expect(write).not.toHaveBeenCalled();
+    expect(useBoard.getState().vaultFile).toEqual(original);
+    const candidate = [...host.querySelectorAll<HTMLButtonElement>('[role="status"] button')]
+      .find((button) => button.textContent === "Moved/source.md")!;
+    expect(candidate.disabled).toBe(true);
+
+    act(() => [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "discard draft")!.click());
+    expect(editor.value).toBe(original.text);
+    expect(candidate.disabled).toBe(false);
+    await act(async () => candidate.click());
+    expect(read).toHaveBeenCalledWith("Moved/source.md", true);
+    expect(useBoard.getState().vaultFile?.path).toBe("Moved/source.md");
+    expect(write).not.toHaveBeenCalled();
+  });
+
   it("jumps to the draft heading in the Split preview that owns the wikilink", async () => {
     useBoard.setState({
       vaultEntries: [original.path],
@@ -220,19 +523,54 @@ describe("Vault note navigation outside the Vault panel", () => {
   });
 
   it.each([
-    ["Projects/Ideas", "Projects/Ideas.md"],
-    ["Projects/Ideas.md", "Projects/Ideas.md"],
-    ["Ideas", "Archive/Projects/Ideas.md"],
-  ])("opens [[%s]] at %s", async (link, expected) => {
+    ["Projects/Ideas", "Projects/Ideas.md", false],
+    ["Projects/Ideas.md", "Projects/Ideas.md", false],
+    ["Ideas", "Archive/Projects/Ideas.md", true],
+  ])("opens [[%s]] at %s", async (link, expected, ambiguous) => {
     useBoard.setState({
       vaultEntries: ["Archive/Projects/Ideas.md", "Projects/Ideas.md", original.path],
       vaultFile: { ...original, text: `[[${link}]]` },
     });
     act(() => root.render(<VaultPanel />));
-    await act(async () => host.querySelector<HTMLAnchorElement>(`a[title="${link}"]`)!.click());
+    await act(async () => host.querySelector<HTMLAnchorElement>(`a[title="${link}${ambiguous ? " (choose note)" : ""}"]`)!.click());
+    if (ambiguous) {
+      expect(read).not.toHaveBeenCalled();
+      expect(write).not.toHaveBeenCalled();
+      await act(async () => [...host.querySelectorAll<HTMLButtonElement>("button")]
+        .find((button) => button.textContent === expected)!.click());
+    }
     expect(read).toHaveBeenCalledExactlyOnceWith(expected, true);
     expect(useBoard.getState().vaultFile?.path).toBe(expected);
     expect(write).not.toHaveBeenCalled();
+  });
+
+  it("explains a wikilink navigation block and keeps the current draft available", async () => {
+    const notify = vi.fn();
+    useBoard.setState({
+      vaultEntries: [original.path, "Target.md"],
+      vaultFile: { ...original, text: "[[Target]]" },
+      notify,
+    });
+    act(() => root.render(<VaultPanel />));
+    act(() => [...host.querySelectorAll("button")].find((button) => button.textContent === "Source")!.click());
+    const editor = host.querySelector("textarea")!;
+    const draft = "unsaved source work";
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(editor, draft);
+      editor.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    act(() => [...host.querySelectorAll("button")].find((button) => button.textContent === "Reading")!.click());
+    write.mockResolvedValueOnce(false);
+
+    await act(async () => host.querySelector<HTMLAnchorElement>('a[title="Target"]')!.click());
+
+    expect(read).not.toHaveBeenCalled();
+    expect(useBoard.getState().vaultFile).toEqual({ ...original, text: "[[Target]]" });
+    expect(editor.value).toBe(draft);
+    expect(notify).toHaveBeenCalledWith(
+      expect.stringContaining('Couldn\'t open "Target.md". "source.md" is still open with its draft preserved.'),
+    );
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("retry saving");
   });
 
   it.each(["cancel", "confirm", "no backlinks"] as const)("warns before renaming a linked note (%s)", async (action) => {

@@ -112,3 +112,27 @@ export const test = base.extend({
 });
 
 export { expect };
+
+// Vault mounting is an explicit user choice. Legacy cv-vault-dir is only a
+// suggestion; exercise the chooser so save/conflict tests mount their own
+// disposable fixture without silently opting in on the user's behalf.
+export async function selectFixtureVault(page, vault) {
+  await page.locator("button[title*='your real vault']").first().click();
+  const panel = page.locator('.react-flow__node[data-id="panel-vault"]');
+  await expect(panel).toBeVisible();
+  const path = panel.getByPlaceholder("/path/to/vault");
+  const mountedPath = panel.locator('[data-panel="vault-explorer"] span[title]').first();
+  // The panel shell appears before its lazy-loaded explorer. Wait for one
+  // of the actual setup states before choosing a branch.
+  await expect(path.or(mountedPath).first()).toBeVisible();
+  if (await path.isVisible()) {
+    await path.fill(vault);
+    await panel.getByRole("button", { name: "open", exact: true }).click();
+  }
+  // A shared daemon can already have this fixture selected by an earlier
+  // test. Verify the exact mounted path rather than reopening a hidden form.
+  await expect(mountedPath).toHaveAttribute("title", vault);
+  await expect(panel.getByRole("button", { name: "+ note", exact: true })).toBeVisible();
+  await panel.getByTitle("Close panel", { exact: true }).click();
+  await expect(panel).toHaveCount(0);
+}
