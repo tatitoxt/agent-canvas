@@ -1509,10 +1509,18 @@ impl AgentManager {
         // Only a newly launched process needs this backfill. Reattach uses
         // the board snapshot's history replay. READY fences these bytes from
         // later TAG_OUTPUT frames, so prior-session history is excluded.
-        if backfill_start.is_some() && watermark.is_some() {
-            let bytes = tail.lock().unwrap().clone();
-            if !bytes.is_empty() {
-                let _ = out_tx.send((id.to_string(), bytes));
+        if let (Some(start), Some(end)) = (backfill_start, watermark) {
+            use std::io::{Seek, SeekFrom};
+            let mut file = File::open(&transcript)?;
+            file.seek(SeekFrom::Start(start))?;
+            let mut remaining = end.saturating_sub(start);
+            let mut buffer = [0u8; 8192];
+            while remaining > 0 {
+                let limit = remaining.min(buffer.len() as u64) as usize;
+                let count = file.read(&mut buffer[..limit])?;
+                anyhow::ensure!(count > 0, "supervisor startup transcript was truncated");
+                let _ = out_tx.send((id.to_string(), buffer[..count].to_vec()));
+                remaining -= count as u64;
             }
         }
         spawn_shim_reader(
@@ -3519,7 +3527,10 @@ mod tests {
         std::fs::write(&transcript, previous).unwrap();
         let spec = SpawnSpec {
             program: "/bin/sh".into(),
-            args: vec!["-c".into(), "printf 'fresh-prefix\n'".into()],
+            args: vec![
+                "-c".into(),
+                "head -c 150000 /dev/zero | tr '\\000' x; printf fresh-prefix".into(),
+            ],
             cwd: root.path().into(),
             env: vec![],
             cols: 80,
@@ -3569,6 +3580,8 @@ mod tests {
             std::time::Duration::from_secs(2),
         );
         assert_eq!(text.matches("fresh-prefix").count(), 1);
+        assert_eq!(text, format!("{}fresh-prefix", "x".repeat(150_000)));
+        assert_eq!(manager.tail_text(id).unwrap().len(), 65_536);
         assert!(!text.contains("previous session"));
         let mut saw_exit = false;
         for _ in 0..100 {
