@@ -216,7 +216,8 @@ mod imp {
                 match reader.read(&mut buf) {
                     Ok(0) | Err(_) => break,
                     Ok(n) => {
-                        let _ = s.transcript.lock().unwrap().write_all(&buf[..n]);
+                        let mut transcript = s.transcript.lock().unwrap();
+                        let _ = transcript.write_all(&buf[..n]);
                         s.broadcast(TAG_OUTPUT, &buf[..n]);
                     }
                 }
@@ -248,7 +249,12 @@ mod imp {
         });
 
         // Serve clients until the child is gone and nobody is attached.
-        while !(shared.exited.load(Ordering::SeqCst) && shared.clients.lock().unwrap().is_empty()) {
+        let first_attach_deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !(shared.exited.load(Ordering::SeqCst)
+            && shared.clients.lock().unwrap().is_empty()
+            && (shared.next_conn.load(Ordering::SeqCst) > 0
+                || std::time::Instant::now() >= first_attach_deadline))
+        {
             match listener.accept() {
                 Ok((stream, _)) => {
                     // BSD/macOS may inherit O_NONBLOCK from the listener.
@@ -262,11 +268,16 @@ mod imp {
                     {
                         continue;
                     }
+                    // Fence READY and registration against output publication.
+                    // The peer's bounded write timeout limits this critical section.
+                    let transcript = shared.transcript.lock().unwrap();
+                    let output_offset = transcript.metadata()?.len();
                     let conn_id = shared.next_conn.fetch_add(1, Ordering::SeqCst);
                     let ready = serde_json::json!({
                         "child_pid": child_pid,
                         "pgid": pgid,
                         "exited": shared.exited.load(Ordering::SeqCst),
+                        "output_offset": output_offset,
                     })
                     .to_string();
                     let mut peer = match stream.try_clone() {
@@ -280,6 +291,7 @@ mod imp {
                         let _ = write_frame(&mut peer, TAG_EXIT, b"{}");
                     }
                     shared.clients.lock().unwrap().insert(conn_id, peer);
+                    drop(transcript);
                     let s = shared.clone();
                     std::thread::spawn(move || {
                         let mut stream = stream;

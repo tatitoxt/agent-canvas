@@ -1306,6 +1306,7 @@ impl AgentManager {
         }
         let spec_file = spec_path(&dir, id);
         let transcript = self.transcript_path(id);
+        let backfill_start = transcript.metadata().map(|meta| meta.len()).unwrap_or(0);
         // The shell may outlive this daemon; canvasctl re-reads this file
         // for the fresh port/token instead of trusting its stale env.
         // Absolute: the agent's cwd is its worktree, not the daemon's.
@@ -1387,6 +1388,7 @@ impl AgentManager {
             out_tx,
             exit_tx,
             replay_disk,
+            Some(backfill_start),
             75,
         ) {
             Ok(result) => Ok(result),
@@ -1416,6 +1418,7 @@ impl AgentManager {
         out_tx: mpsc::UnboundedSender<(AgentId, Vec<u8>)>,
         exit_tx: mpsc::UnboundedSender<AgentId>,
         replay_disk: bool,
+        backfill_start: Option<u64>,
         // Connect attempts (~40ms apart): a just-spawned shim needs time
         // to bind; a reattach probe of a stale socket gives up fast.
         retries: u32,
@@ -1454,7 +1457,7 @@ impl AgentManager {
         };
         stream.set_read_timeout(None)?;
         let ready: serde_json::Value = serde_json::from_slice(&ready)?;
-        if ready["exited"].as_bool() == Some(true) {
+        if backfill_start.is_none() && ready["exited"].as_bool() == Some(true) {
             drop(stream);
             // The old supervisor exits after its final client disconnects.
             // Wait for its lease before replacing this already-dead child.
@@ -1489,7 +1492,29 @@ impl AgentManager {
         let exited = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let last_output_at = Arc::new(Mutex::new(std::time::Instant::now()));
         let transcript = self.transcript_path(id);
-        let tail = Arc::new(Mutex::new(restored_tail(&transcript)));
+        let watermark = ready["output_offset"].as_u64();
+        let initial_tail = if let Some(end) = watermark {
+            use std::io::{Seek, SeekFrom};
+            let mut file = File::open(&transcript)?;
+            let start = backfill_start.unwrap_or(0).max(end.saturating_sub(65_536));
+            file.seek(SeekFrom::Start(start))?;
+            let mut bytes = Vec::new();
+            file.take(end.saturating_sub(start))
+                .read_to_end(&mut bytes)?;
+            bytes
+        } else {
+            restored_tail(&transcript)
+        };
+        let tail = Arc::new(Mutex::new(initial_tail));
+        // Only a newly launched process needs this backfill. Reattach uses
+        // the board snapshot's history replay. READY fences these bytes from
+        // later TAG_OUTPUT frames, so prior-session history is excluded.
+        if backfill_start.is_some() && watermark.is_some() {
+            let bytes = tail.lock().unwrap().clone();
+            if !bytes.is_empty() {
+                let _ = out_tx.send((id.to_string(), bytes));
+            }
+        }
         spawn_shim_reader(
             stream,
             id.to_string(),
@@ -1548,7 +1573,9 @@ impl AgentManager {
             return false;
         }
         matches!(
-            self.attach_shim(id, name, command, worktree, permission, out_tx, exit_tx, true, 5),
+            self.attach_shim(
+                id, name, command, worktree, permission, out_tx, exit_tx, true, None, 5
+            ),
             Ok(Some(_))
         )
     }
@@ -3473,6 +3500,99 @@ mod tests {
             }
         }
         String::from_utf8_lossy(&acc).to_string()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fresh_exited_shim_backfills_before_exit_without_old_history() {
+        use crate::shim_proto::*;
+        let root = tempfile::tempdir().unwrap();
+        let transcripts = root.path().join(".canvas/transcripts");
+        std::fs::create_dir_all(&transcripts).unwrap();
+        let manager = AgentManager::new();
+        manager.set_transcript_dir(transcripts.clone());
+        let dir = shim_dir(&transcripts);
+        secure_shim_dir(&dir).unwrap();
+        let id = "fast-backfill";
+        let transcript = transcripts.join(format!("{id}.bin"));
+        let previous = b"CANVAS_RESULT: previous session\n";
+        std::fs::write(&transcript, previous).unwrap();
+        let spec = SpawnSpec {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), "printf 'fresh-prefix\n'".into()],
+            cwd: root.path().into(),
+            env: vec![],
+            cols: 80,
+            rows: 24,
+        };
+        std::fs::write(spec_path(&dir, id), serde_json::to_vec(&spec).unwrap()).unwrap();
+        let mut supervisor = std::process::Command::new(shim_test_exe())
+            .args(["--id", id, "--sock"])
+            .arg(sock_path(&dir, id))
+            .arg("--spec")
+            .arg(spec_path(&dir, id))
+            .arg("--transcript")
+            .arg(&transcript)
+            .spawn()
+            .unwrap();
+        for _ in 0..100 {
+            if std::fs::read_to_string(&transcript)
+                .unwrap()
+                .contains("fresh-prefix")
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        // Ensure child exit is observed before the first connection.
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let (out, mut output) = mpsc::unbounded_channel();
+        let (exit, mut exits) = mpsc::unbounded_channel();
+        assert!(manager
+            .attach_shim(
+                id,
+                "fast",
+                "printf",
+                root.path(),
+                "auto",
+                out,
+                exit,
+                true,
+                Some(previous.len() as u64),
+                5
+            )
+            .unwrap()
+            .is_some());
+        let text = drain_until(
+            &mut output,
+            "fresh-prefix",
+            std::time::Duration::from_secs(2),
+        );
+        assert_eq!(text.matches("fresh-prefix").count(), 1);
+        assert!(!text.contains("previous session"));
+        let mut saw_exit = false;
+        for _ in 0..100 {
+            if exits.try_recv().is_ok() {
+                saw_exit = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(
+            saw_exit,
+            "fresh startup must deliver EXIT after its backfill"
+        );
+        assert_eq!(
+            manager
+                .tail_text(id)
+                .unwrap()
+                .matches("fresh-prefix")
+                .count(),
+            1
+        );
+        assert!(!manager.tail_text(id).unwrap().contains("previous session"));
+        drop(manager);
+        supervisor.wait().unwrap();
     }
 
     #[cfg(unix)]
