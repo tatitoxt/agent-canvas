@@ -1238,8 +1238,8 @@ test("Pause all and Resume all return process outcomes without error notices", a
 
 test("Canvas shot exports a PNG download", async ({ page }) => {
   await boot(page);
-  await page.locator("button[title='Inbox']").click();
-  await expect(page.locator(".react-flow__node-panel [data-panel='inbox']")).toBeVisible();
+  await page.getByRole("button", { name: "Inbox", exact: true }).click();
+  await expect(page.locator(".react-flow__node-panel > .glass-panel[data-panel='inbox']")).toBeVisible();
   await page.locator("button[title^='Tools —']").click();
   const dock = page.getByRole("dialog", { name: "Tools panel" });
   const download = page.waitForEvent("download");
