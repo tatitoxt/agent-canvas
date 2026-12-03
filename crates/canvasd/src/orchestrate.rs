@@ -1710,8 +1710,8 @@ mod resume_tests {
         for _ in 0..100 {
             let args_ready = std::fs::read_to_string(&args_path)
                 .is_ok_and(|args| args.trim() == "--mini --continue");
-            let cwd_ready = std::fs::read_to_string(&cwd_path)
-                .is_ok_and(|cwd| cwd.trim() == expected_cwd);
+            let cwd_ready =
+                std::fs::read_to_string(&cwd_path).is_ok_and(|cwd| cwd.trim() == expected_cwd);
             if args_ready && cwd_ready {
                 break;
             }
