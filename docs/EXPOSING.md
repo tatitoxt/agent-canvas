@@ -47,12 +47,14 @@ Run canvasd bound to loopback and let Caddy listen publicly:
 CANVASD_HOST=127.0.0.1 CANVASD_PORT=4242 CANVASD_WEB_DIR=web/dist canvasd
 ```
 
-With a loopback bind the daemon still counts as private (share links stay
-token-free, CORS permissive) — Caddy is the public boundary and the token
-is enforced on every request anyway. If you want the stricter posture
-through the proxy, bind the LAN interface instead
-(`CANVASD_HOST=<lan-ip>`) so exposed mode engages; clients then need the
-token on `/share/{id}` too, and `CANVASD_CORS_ORIGINS` controls any
+With a loopback bind the daemon still counts as private: share links stay
+token-free and CORS remains permissive. A reverse proxy does not make the
+daemon detect a public deployment. The launch token protects control routes,
+but is not enforced on every share request in this configuration. Do not
+publish this example as a hardened hosted service. To engage the daemon's
+stricter exposed-mode behavior, bind the LAN interface instead
+(`CANVASD_HOST=<lan-ip>`) so exposed mode engages; `/share/{id}` then requires
+its per-share `?key=` or a valid daemon credential, and `CANVASD_CORS_ORIGINS` controls any
 cross-origin callers.
 
 Caddy forwards `Upgrade`/`Connection` automatically, so `/ws` works with
@@ -75,9 +77,11 @@ for the socket.
 - **Plain HTTP on a WAN path.** Always terminate TLS before traffic
   leaves a trusted network.
 
-## Checklist for a hardened public deployment
+## Additional requirements before considering public exposure
 
-1. `CANVASD_HOST=127.0.0.1`, Caddy/nginx terminates TLS in front.
+1. Terminate TLS with Caddy/nginx and restrict backend access. A loopback
+   backend retains private-mode share/CORS behavior; review that boundary
+   explicitly or use exposed mode with a firewall-restricted LAN bind.
 2. Distribute scoped tokens, never the launch token.
 3. Share links for outside viewers: in exposed mode the publish link
    carries a per-share `?key=` that opens only that artifact — safe to

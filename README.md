@@ -2,7 +2,7 @@
 
 An infinite dark canvas for coordinating real coding agents. Nodes are live PTY sessions running in isolated git worktrees — spawn them, watch what they are doing at a glance, delegate work between them, and see every delegation as a first-class edge carrying the task down and the result back.
 
-**Status: working prototype.** Real PTYs, real persistence, real delegation — the interaction model and security scaffold are in place; automation, agent-native hooks and remote access are on the roadmap.
+**Status: local desktop beta candidate.** Real PTYs, persistence, delegation, automations and local agent control are implemented. Clean-profile GUI installation and upgrade acceptance, distribution signing and the complete closing E2E run remain pending; remote access is outside the local pilot.
 
 ## Architecture
 
