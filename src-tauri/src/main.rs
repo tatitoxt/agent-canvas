@@ -9,7 +9,8 @@
 
 use base64::Engine;
 use canvasd::agent::{
-    canvas_result_line, dirty_diff, dirty_file_count, dirty_files, worktree_branch, AgentManager,
+    canvas_result_line_for, dirty_diff, dirty_file_count, dirty_files, worktree_branch,
+    AgentManager,
 };
 use canvasd::orchestrate::{
     DelegateParams, InputDisposition, Orchestrator, SpawnParams, TaskSpawner,
@@ -2014,9 +2015,10 @@ fn session_digest(
             .scrollback(id)
             .map(|b| String::from_utf8_lossy(&b).to_string())
             .unwrap_or_default();
+        let cli = canvasd::agent::CliKind::from_command(command);
         let lines: Vec<String> = tail
             .lines()
-            .filter_map(canvasd::agent::last_visible_line)
+            .filter_map(|line| canvasd::agent::last_visible_line_for(cli, line))
             .filter(|l| !l.is_empty())
             .collect();
         for l in lines.iter().rev().take(6).rev() {
@@ -4645,7 +4647,9 @@ fn main() {
                                         .scrollback(agent_id)
                                         .map(|b| String::from_utf8_lossy(&b).to_string())
                                 })
-                                .and_then(|t| canvas_result_line(&t));
+                                .and_then(|t| {
+                                    canvas_result_line_for(state.agents.cli_kind(agent_id), &t)
+                                });
                             if let Some(s) = summary {
                                 resolved.push((agent_id.clone(), edge_id.clone(), s));
                             }
@@ -4680,7 +4684,9 @@ fn main() {
                         let line = state
                             .agents
                             .tail_text(&id)
-                            .and_then(|t| canvasd::agent::last_visible_line(&t));
+                            .and_then(|t| {
+                                canvasd::agent::last_visible_line_for(state.agents.cli_kind(&id), &t)
+                            });
                         if let Some(line) = line {
                             if last_line.get(&id) != Some(&line) {
                                 last_line.insert(id.clone(), line.clone());
