@@ -522,6 +522,18 @@ pub fn snapshot_message(
                         .map(|w| w.is_dir())
                         .unwrap_or(false);
                 protocol::SnapshotAgent {
+                    runtime_connection: if !live.contains_key(&id)
+                        && crate::agent::AgentLease::try_acquire(
+                            &repo_root.join(".canvas/agent-leases"),
+                            &id,
+                        )
+                        .map(|lease| lease.is_none())
+                        .unwrap_or(true)
+                    {
+                        Some("unavailable".into())
+                    } else {
+                        None
+                    },
                     paused: live.get(&id).copied() == Some("paused"),
                     status_source: live
                         .get(&id)

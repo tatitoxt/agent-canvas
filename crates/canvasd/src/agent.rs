@@ -3463,7 +3463,7 @@ mod tests {
     #[test]
     fn restart_reattaches_to_live_shim_shell() {
         let dir = git_temp_root();
-        let transcripts = dir.join("transcripts");
+        let transcripts = dir.join(".canvas/transcripts");
         std::fs::create_dir_all(&transcripts).unwrap();
         let id = "agent-shim-reatt";
         initialize_default_repo(&dir).unwrap();
@@ -3508,7 +3508,7 @@ mod tests {
         drop(manager);
         assert!(unsafe { libc::kill(pid_before.unwrap() as i32, 0) } == 0);
         assert!(
-            AgentLease::try_acquire(&dir.join("agent-leases"), id)
+            AgentLease::try_acquire(&dir.join(".canvas/agent-leases"), id)
                 .unwrap()
                 .is_none(),
             "the detached supervisor must retain its agent lease"
@@ -3516,12 +3516,52 @@ mod tests {
         let board_lock = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
-            .open(dir.join("board-runtime.lock"))
+            .open(dir.join(".canvas/board-runtime.lock"))
             .unwrap();
         assert!(
             fs2::FileExt::try_lock_exclusive(&board_lock).is_err(),
             "restore must remain blocked while the detached supervisor is alive"
         );
+
+        // A live supervisor with an unreachable socket must retain its
+        // lease and ticket, while this window reports local unavailability.
+        let socket = crate::shim_proto::sock_path(&crate::shim_proto::shim_dir(&transcripts), id);
+        let hidden_socket = socket.with_extension("temporarily-unreachable");
+        std::fs::rename(&socket, &hidden_socket).unwrap();
+        let unavailable = AgentManager::new();
+        unavailable.set_transcript_dir(transcripts.clone());
+        let (output, _) = mpsc::unbounded_channel();
+        let (exits, _) = mpsc::unbounded_channel();
+        assert!(!unavailable.reattach_detached(
+            id,
+            "sup",
+            "cat",
+            &dir,
+            "supervised",
+            output,
+            exits
+        ));
+        let store = crate::store::Store::open(&dir).unwrap();
+        store
+            .agent_spawned(id, "sup", "cat", ".", None, "supervised", None, None)
+            .unwrap();
+        store
+            .delegation_created("unreachable-ticket", "parent", id, "task", None)
+            .unwrap();
+        crate::recovery::reconcile_after_restart(&store, &dir).unwrap();
+        let snapshot = crate::control::snapshot_message(
+            &store,
+            &unavailable,
+            &dir,
+            None,
+            std::collections::HashMap::new(),
+        )
+        .unwrap();
+        let json = serde_json::to_value(snapshot).unwrap();
+        assert_eq!(json["agents"][0]["runtime_connection"], "unavailable");
+        assert_eq!(store.unresolved_delegations().unwrap().len(), 1);
+        assert!(unsafe { libc::kill(pid_before.unwrap() as i32, 0) } == 0);
+        std::fs::rename(&hidden_socket, &socket).unwrap();
 
         // Second "daemon run": a fresh manager reattaches instead of
         // respawning — same shim socket, same child pid.

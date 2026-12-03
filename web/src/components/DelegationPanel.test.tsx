@@ -21,6 +21,24 @@ describe("DelegationPanel replay", () => {
     vi.unstubAllGlobals();
   });
 
+  it("preserves an unreachable worker and disables replay", () => {
+    const delegate = vi.fn(() => true);
+    const send = useBoard.getInitialState().sendInput;
+    useBoard.setState({ agents: { child: { id: "child", name: "Worker", status: "working", runtime_connection: "unavailable" } }, edges: { edge: { id: "edge", from: "parent", to: "child", task: "Keep task", state: "failed" } }, delegate });
+    host = document.createElement("div");
+    root = createRoot(host);
+    act(() => root?.render(<DelegationPanel edgeId="edge" onClose={() => {}} onOpenAgent={() => {}} />));
+    const replay = [...host.querySelectorAll("button")].find(button => button.textContent?.includes("replay this delegation"))!;
+    expect(replay.disabled).toBe(true);
+    expect(host.textContent).toContain("Worker connection unavailable in this window");
+    expect(host.textContent).toContain("session record and ticket are preserved");
+    act(() => replay.click());
+    expect(delegate).not.toHaveBeenCalled();
+    expect(send("child", new TextEncoder().encode("message"))).toBe(false);
+    expect(useBoard.getState().agents.child.status).toBe("working");
+    expect(useBoard.getState().edges.edge.task).toBe("Keep task");
+  });
+
   it("replays the original task to its parent board with a result prompt", () => {
     const delegate = vi.fn((..._args: unknown[]) => true);
     const notify = vi.fn();

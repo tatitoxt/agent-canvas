@@ -81,6 +81,7 @@ export const TerminalPanel = memo(function TerminalPanel({ agentId, name, index 
 
   // Card-style header info: Terminal N · status · CLI mark + label.
   const agent = useBoard((s) => s.agents[agentId]);
+  const unavailable = agent?.runtime_connection === "unavailable";
   const activeBoard = useBoard((s) => s.activeBoard);
   const agentsMap = useBoard((s) => s.agents);
   const ptyBuffer = useBoard((s) => s.ptyBuffers[agentId]);
@@ -105,7 +106,7 @@ export const TerminalPanel = memo(function TerminalPanel({ agentId, name, index 
     Object.values(agentsMap).filter((a) => (a.board_id ?? "main") === activeBoard),
   ).findIndex((a) => a.id === agentId) + 1;
   const title = terminalTitle(name, termNo);
-  const status = (agent?.status === "exited" ? "done" : agent?.paused ? "paused" : agent?.status ?? "idle") as AgentStatus;
+  const status = (unavailable ? "idle" : agent?.status === "exited" ? "done" : agent?.paused ? "paused" : agent?.status ?? "idle") as AgentStatus;
   const cli = (agent?.command ?? "bash").split(/\s+/)[0].toLowerCase();
   const meta = cliMeta(cli);
   const statusColor = STATUS_COLOR[status];
@@ -351,7 +352,7 @@ export const TerminalPanel = memo(function TerminalPanel({ agentId, name, index 
             }}
           >
             <StatusBars color={statusColor} />
-            {STATUS_LABEL[status]}
+            {unavailable ? "connection unavailable" : STATUS_LABEL[status]}
           </span>
           {model && (
             <span
@@ -527,6 +528,7 @@ export const TerminalPanel = memo(function TerminalPanel({ agentId, name, index 
           >
             {listening ? "◉" : "🎙"}
           </button>
+          {unavailable && <span role="status">This window has no terminal connection. Reopen Canvas to retry. The session record and ticket are preserved.</span>}
           {confirmingKill ? (
             <>
               <span className="text-[10px] text-[var(--cv-blocked)]">confirm kill?</span>
@@ -548,7 +550,7 @@ export const TerminalPanel = memo(function TerminalPanel({ agentId, name, index 
               </button>
             </>
           ) : (
-            agent?.status === "exited" &&
+            !unavailable && agent?.status === "exited" &&
             canContinueProviderConversation(agent.command, agent.session) && (
               <button
                 className="text-[10px] text-[var(--cv-accent)] hover:text-[var(--cv-ink)]"
@@ -560,7 +562,7 @@ export const TerminalPanel = memo(function TerminalPanel({ agentId, name, index 
             )
           )}
           {confirmingKill ? null : (
-            agent && agent.status !== "exited" && processSuspendSupported && (
+            agent && !unavailable && agent.status !== "exited" && processSuspendSupported && (
               <button
                 className="text-[10px] text-[var(--cv-ink-dim)] hover:text-[var(--cv-ink)]"
                 title={agent.paused ? "Resume this agent" : "Pause this agent"}
@@ -578,7 +580,7 @@ export const TerminalPanel = memo(function TerminalPanel({ agentId, name, index 
               kill
             </button>
           )}
-          {agent?.status === "exited" && canStartFreshProviderConversation(agent.command, agent.session) && (
+          {!unavailable && agent?.status === "exited" && canStartFreshProviderConversation(agent.command, agent.session) && (
             <button
               className="text-[10px] text-[var(--cv-accent)] hover:text-[var(--cv-ink)]"
               title="start a new Claude conversation in this worktree; the saved transcript stays available"

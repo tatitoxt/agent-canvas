@@ -2,6 +2,7 @@ export type AgentStatus = "working" | "waiting" | "blocked" | "paused" | "done" 
 export type StatusSource = "process" | "canvas" | "heuristic" | "hook" | "stored";
 
 export type AgentNodeData = {
+  runtime_connection?: "unavailable";
   kind: "agent";
   /** Live agent id — needed by node-level actions (approve/deny). */
   id?: string;

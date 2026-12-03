@@ -180,6 +180,7 @@ function unrecognizedDexCommand(input: string, boards: Record<string, string>): 
 }
 
 export type LiveAgent = {
+  runtime_connection?: "unavailable";
   id: string;
   name: string;
   command?: string;
@@ -463,6 +464,7 @@ function coordinatorInputKey(canvasId: string | null, agentId: string) {
 }
 
 function coordinatorInputBlock(get: () => BoardState, agent: LiveAgent) {
+  if (agent.runtime_connection === "unavailable") return "terminal connection unavailable";
   if (agent.status === "exited") return "exited";
   if (agent.paused || agent.status === "paused") return "paused";
   if (get().approvals[agent.id] || isApprovalPrompt(get().ptyBuffer(agent.id))) return "awaiting approval";
@@ -2648,6 +2650,7 @@ export const useBoard = create<BoardState>((set, get) => ({
                   command: a.command,
                   permission: a.permission ?? "supervised",
                   status: a.status as LiveAgent["status"],
+                  runtime_connection: a.runtime_connection,
                   statusSource: a.status_source ?? (
                     a.status === "paused" || a.status === "exited" ? "process" :
                     a.status === "blocked" || a.status === "done" ? "canvas" :
@@ -3404,10 +3407,18 @@ export const useBoard = create<BoardState>((set, get) => ({
   }),
 
   resumeAgent: (agentId) => {
+    if (get().agents[agentId]?.runtime_connection === "unavailable") {
+      get().notify("This window has no connection to this terminal. Reopen Canvas to retry.");
+      return;
+    }
     if (!client) { get().notify("daemon offline — can't resume this conversation"); return; }
     client.resumeAgent(agentId);
   },
   freshAgentSession: (agentId) => {
+    if (get().agents[agentId]?.runtime_connection === "unavailable") {
+      get().notify("This window has no connection to this terminal. Reopen Canvas to retry.");
+      return;
+    }
     if (!client) { get().notify("daemon offline — can't start a fresh conversation"); return; }
     client.freshAgentSession(agentId);
   },
@@ -5699,7 +5710,7 @@ export const useBoard = create<BoardState>((set, get) => ({
           const detail = reason === "exited" ? "already exited"
             : reason === "paused" ? "is paused; resume it before sending a message"
               : reason === "awaiting approval" ? "has an approval pending; approve or deny it before sending a message"
-                : "is still awaiting a delivery receipt for the previous message";
+                : reason === "terminal connection unavailable" ? "has no terminal connection in this window; reopen Canvas to retry" : "is still awaiting a delivery receipt for the previous message";
           reply(`${name} ${detail}`);
           return;
         }
@@ -6459,7 +6470,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       return { ptyListeners: set_.size ? { ...rest, [agentId]: set_ } : rest };
     }),
 
-  sendInput: (agentId, bytes) => !waitingForCanvasIdentity && (client?.ptyInput(agentId, bytes) ?? false),
+  sendInput: (agentId, bytes) => !waitingForCanvasIdentity && get().agents[agentId]?.runtime_connection !== "unavailable" && (client?.ptyInput(agentId, bytes) ?? false),
   resizePty: (agentId, cols, rows) => {
     const state = get();
     const size = { cols, rows };

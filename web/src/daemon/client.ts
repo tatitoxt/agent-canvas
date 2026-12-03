@@ -44,6 +44,7 @@ export function parseCoordinatorInputResult(value: unknown): CoordinatorInputRes
 }
 
 export type SnapshotAgent = {
+  runtime_connection?: "unavailable";
   agent_id: string;
   name: string;
   command: string;

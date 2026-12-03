@@ -113,7 +113,7 @@ export function DelegationPanel({
         </button>
       </div>
       <div role="status" aria-label={`Delegation status: ${edge.state}`} style={{ fontSize: "var(--cv-text-xxs)", color: stateColor[edge.state] ?? "var(--cv-ink-dim)" }}>
-        <strong>{edge.state === "returned" ? "Result received" : edge.state === "failed" ? "Failed" : to?.status === "exited" ? "Worker exited; result not confirmed" : "In progress"}</strong>
+        <strong>{to?.runtime_connection === "unavailable" ? "Worker connection unavailable in this window" : edge.state === "returned" ? "Result received" : edge.state === "failed" ? "Failed" : to?.status === "exited" ? "Worker exited; result not confirmed" : "In progress"}</strong>
         {edge.state === "delegated" && (
           <div style={{ marginTop: 3, lineHeight: 1.4, color: "var(--cv-ink-dim)" }}>
             {to?.status === "exited" ? "The worker process ended without a recorded result." : "Waiting for the worker to return a result."}
@@ -193,10 +193,11 @@ export function DelegationPanel({
         <DiffBlock agentId={edge.to} />
       )}
 
+      {to?.runtime_connection === "unavailable" && <div role="status">The session record and ticket are preserved. Reopen Canvas to retry the connection before replaying.</div>}
       {to && edge.state !== "delegated" && (
         <button
           onClick={() => {
-            if (replayPending || sameTaskRunning || replayChildRunning) return;
+            if (to?.runtime_connection === "unavailable" || replayPending || sameTaskRunning || replayChildRunning) return;
             if (reviewRequired && !replayConfirmed) {
               setConfirmReplay(confirmationKey);
               return;
@@ -230,8 +231,8 @@ export function DelegationPanel({
               setReplayName(null);
             }
           }}
-          disabled={replayPending || sameTaskRunning || replayChildRunning}
-          title={replayChildRunning
+          disabled={to?.runtime_connection === "unavailable" || replayPending || sameTaskRunning || replayChildRunning}
+          title={to?.runtime_connection === "unavailable" ? "This window has no connection to the previous worker. Reopen Canvas before replaying." : replayChildRunning
             ? "The replay worker is still running; wait for it to finish"
             : sameTaskRunning
             ? "This task already has a running retry"

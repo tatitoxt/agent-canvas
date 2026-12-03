@@ -50,7 +50,7 @@ export const TermHost = memo(function TermHost({ agentId }: { agentId: string })
   const termRef = useRef<Terminal | null>(null);
   const searchRef = useRef<SearchAddon | null>(null);
   const termFont = useBoard((s) => s.termFont);
-  const connected = useBoard((s) => s.connected);
+  const connected = useBoard((s) => s.connected && s.agents[agentId]?.runtime_connection !== "unavailable");
   // In-terminal find — a mini bar over the buffer (next/prev, Enter=next).
   const [findOpen, setFindOpen] = useState(false);
   const [findQ, setFindQ] = useState("");
@@ -140,7 +140,10 @@ export const TermHost = memo(function TermHost({ agentId }: { agentId: string })
     if (useBoard.getState().agents[agentId]?.status === "exited") {
       requestTranscript(agentId);
     }
-    const alive = () => useBoard.getState().agents[agentId]?.status !== "exited";
+    const alive = () => {
+      const agent = useBoard.getState().agents[agentId];
+      return agent?.status !== "exited" && agent?.runtime_connection !== "unavailable";
+    };
     const onPaste = (event: ClipboardEvent) => {
       const text = event.clipboardData?.getData("text/plain") ?? "";
       if (!alive() || !requiresPasteConfirmation(text)) return;

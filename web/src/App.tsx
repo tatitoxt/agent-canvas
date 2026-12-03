@@ -698,6 +698,7 @@ function Board() {
         className: motionClassFor(a.id).trim() || undefined,
         data: {
           kind: "agent" as const,
+          runtime_connection: a.runtime_connection,
           id: a.id,
           name: a.name,
           termNo: i,
@@ -708,7 +709,7 @@ function Board() {
           delegating: inFlight.has(a.id),
           files: a.files,
           paths: a.paths,
-          status: a.status === "exited"
+          status: a.runtime_connection === "unavailable" ? ("idle" as const) : a.status === "exited"
             ? ("done" as const)
             : a.paused
               ? ("paused" as const)

@@ -1194,6 +1194,9 @@ pub struct SnapshotDelegationDispatch {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct SnapshotAgent {
+    /// This runtime cannot reach a terminal whose lease remains occupied.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runtime_connection: Option<String>,
     pub agent_id: String,
     pub name: String,
     pub command: String,
