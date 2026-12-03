@@ -102,10 +102,12 @@ export function SpawnBar() {
     >
       {open && (
         <div
-          className="cv-menu cv-menu-scroll"
+          className="cv-menu cv-menu-scroll cv-spawn-menu"
           style={{
             width: 300,
-            maxHeight: "62vh",
+            // Leave room for the dock and a top margin even in landscape.
+            maxHeight: "min(62vh, calc(100dvh - var(--cv-control-clearance, 64px) - 26px))",
+            boxSizing: "border-box",
             overflowY: "auto",
             padding: 10,
             marginBottom: 10,
@@ -155,8 +157,6 @@ export function SpawnBar() {
                   display: "grid",
                   gridTemplateColumns: "1fr 1fr",
                   gap: 4,
-                  maxHeight: 168,
-                  overflowY: "auto",
                   paddingRight: 2,
                 }}
               >

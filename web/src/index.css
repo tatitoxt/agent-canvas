@@ -835,6 +835,11 @@ button.cv-card-close:hover,
   scrollbar-width: thin;
   scrollbar-color: color-mix(in srgb, var(--cv-ink) 22%, transparent) transparent;
 }
+/* One scroll area for the spawn form: flex compression must not collapse
+   the CLI grid under the availability notice or task controls. */
+.cv-spawn-menu > * {
+  flex-shrink: 0;
+}
 .cv-menu-scroll::-webkit-scrollbar {
   width: 5px;
 }
