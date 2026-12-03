@@ -1454,6 +1454,22 @@ impl AgentManager {
         };
         stream.set_read_timeout(None)?;
         let ready: serde_json::Value = serde_json::from_slice(&ready)?;
+        if ready["exited"].as_bool() == Some(true) {
+            drop(stream);
+            // The old supervisor exits after its final client disconnects.
+            // Wait for its lease before replacing this already-dead child.
+            let transcript_dir = self.transcript_dir.lock().unwrap().clone();
+            let state_dir = transcript_dir
+                .parent()
+                .context("transcript directory has no parent")?;
+            for _ in 0..50 {
+                if AgentLease::try_acquire(&state_dir.join("agent-leases"), id)?.is_some() {
+                    return Ok(None);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            anyhow::bail!("the previous terminal has exited but its supervisor is still connected; retry after closing its other windows");
+        }
         let child_pid = ready["child_pid"].as_u64().map(|p| p as u32);
         let pgid = ready["pgid"].as_u64().map(|p| p as u32);
         // A shell paused (SIGSTOP) when the daemon died comes back
@@ -3457,6 +3473,99 @@ mod tests {
             }
         }
         String::from_utf8_lossy(&acc).to_string()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exited_shim_relaunches_with_the_continuation_arguments() {
+        use std::os::unix::fs::PermissionsExt;
+        for (cli, continuation) in [("codex", "resume --last"), ("gemini", "--resume latest")] {
+            let root = tempfile::tempdir().unwrap();
+            initialize_default_repo(root.path()).unwrap();
+            let bin = root.path().join("bin");
+            std::fs::create_dir(&bin).unwrap();
+            let executable = bin.join(cli);
+            let log = root.path().join("args.log");
+            std::fs::write(
+                &executable,
+                "#!/bin/sh\nprintf '%s|%s\\n' \"$*\" \"$PWD\" >> \"$CANVAS_TEST_ARGS\"\n",
+            )
+            .unwrap();
+            std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let manager = AgentManager::new();
+            manager.set_transcript_dir(root.path().join(".canvas/transcripts"));
+            manager.set_shim_exe(shim_test_exe());
+            manager.prepend_path_entry(&bin);
+            manager.set_env("CANVAS_TEST_ARGS", log.to_str().unwrap());
+            let (output, _) = mpsc::unbounded_channel();
+            let (exits, mut exit_rx) = mpsc::unbounded_channel();
+            let id = "continuation-fixture";
+            manager
+                .spawn_with_id(
+                    id,
+                    cli,
+                    cli,
+                    ".",
+                    root.path(),
+                    "auto",
+                    output.clone(),
+                    exits.clone(),
+                    &[],
+                )
+                .unwrap();
+            for _ in 0..200 {
+                if exit_rx.try_recv().is_ok() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            // Keep the dead supervisor's connection alive until the new
+            // manager has read READY, reproducing the Continue race reliably.
+            let held_connection = match &manager.agents.lock().unwrap()[id].transport {
+                Transport::Shim { control, .. } => control.lock().unwrap().try_clone().unwrap(),
+                _ => panic!("fixture requires the real supervisor"),
+            };
+            let release = std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(150));
+                drop(held_connection);
+            });
+            let command = format!("{cli} {continuation}");
+            manager
+                .spawn_with_id(
+                    id,
+                    cli,
+                    &command,
+                    ".",
+                    root.path(),
+                    "auto",
+                    output,
+                    exits,
+                    &[],
+                )
+                .unwrap();
+            for _ in 0..200 {
+                if std::fs::read_to_string(&log)
+                    .unwrap_or_default()
+                    .lines()
+                    .count()
+                    >= 2
+                {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            release.join().unwrap();
+            let contents = std::fs::read_to_string(&log).unwrap();
+            let calls: Vec<_> = contents.lines().collect();
+            assert_eq!(calls.len(), 2, "{cli}: {contents}");
+            let (args, cwd) = calls[1].split_once('|').unwrap();
+            assert_eq!(args, continuation);
+            assert_eq!(
+                Path::new(cwd).canonicalize().unwrap(),
+                manager.worktree(id).unwrap().canonicalize().unwrap()
+            );
+            manager.kill(id).ok();
+        }
     }
 
     #[cfg(unix)]

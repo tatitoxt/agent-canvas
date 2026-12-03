@@ -266,6 +266,7 @@ mod imp {
                     let ready = serde_json::json!({
                         "child_pid": child_pid,
                         "pgid": pgid,
+                        "exited": shared.exited.load(Ordering::SeqCst),
                     })
                     .to_string();
                     let mut peer = match stream.try_clone() {
