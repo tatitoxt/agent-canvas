@@ -28,11 +28,15 @@ use canvasd::control::{
 };
 use canvasd::protocol;
 use canvasd::store;
-use protocol::{decode_pty_frame, encode_pty_frame, AgentStatus, ClientMsg, ServerMsg};
+use protocol::{
+    decode_pty_frame, encode_pty_frame, AgentStatus, ClientMsg, ServerMsg, SnapshotMemoryCard,
+};
 use serde::{Deserialize, Serialize};
 use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 use tokio::sync::{broadcast, mpsc};
 use tracing::{info, warn};
+
+mod handlers;
 
 type AgentId = String;
 
@@ -182,27 +186,6 @@ fn persist_allowed_root(state: &AppState, canon_root: &std::path::Path) {
         text.push('\n');
         let _ = std::fs::write(&list, text);
     }
-}
-
-/// Deska-style sandbox: every vault path is validated in the daemon,
-/// never trusted from the client. Implementation lives in
-/// `canvasd::sandbox` — one copy shared with the Tauri shell.
-fn vault_sandbox_resolve(state: &AppState, dir: &str, path: &str) -> Result<PathBuf, String> {
-    canvasd::sandbox::resolve(&state.allowed_roots, dir, path)
-}
-
-fn vault_sandbox_dir(state: &AppState, dir: &str) -> Result<PathBuf, String> {
-    canvasd::sandbox::dir(&state.allowed_roots, dir)
-}
-
-/// Resolve a repository directory for Code Editor writes — shared
-/// implementation in `canvasd::repo`.
-fn registered_repo_dir(
-    repo_root: &std::path::Path,
-    store: &store::Store,
-    dir: &str,
-) -> Result<PathBuf, String> {
-    canvasd::repo::registered_dir(repo_root, store, dir)
 }
 
 /// Write PTY input honoring the supervised-input gate: `supervised`
@@ -466,45 +449,6 @@ async fn share_get(
         )
             .into_response(),
     }
-}
-
-/// Recursively list `.md` files under a vault root — shared
-/// implementation in `canvasd::repo`.
-fn vault_list_entries(root: &PathBuf) -> std::io::Result<Vec<String>> {
-    canvasd::repo::vault_list_entries(root)
-}
-
-/// Recursively list ALL files under a repo root for the explorer panel —
-/// shared implementation in `canvasd::repo`.
-fn repo_tree_entries(root: &PathBuf) -> Vec<String> {
-    canvasd::repo::tree_entries(root)
-}
-
-/// Extract link targets from markdown text: `[[name|alias]]` → `name`,
-/// `](path.md)` → `path`. No regex dep — manual scanning.
-fn vault_links(text: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut rest = text;
-    while let Some(start) = rest.find("[[") {
-        let inner = &rest[start + 2..];
-        let Some(end) = inner.find("]]") else { break };
-        let name = inner[..end].split('|').next().unwrap_or("").trim();
-        if !name.is_empty() {
-            out.push(name.to_string());
-        }
-        rest = &inner[end + 2..];
-    }
-    let mut rest = text;
-    while let Some(pos) = rest.find("](") {
-        let inner = &rest[pos + 2..];
-        let Some(end) = inner.find(')') else { break };
-        let target = inner[..end].trim();
-        if target.ends_with(".md") {
-            out.push(target.to_string());
-        }
-        rest = &inner[end..];
-    }
-    out
 }
 
 /// Fallback chain for a spawn: the workspace's configured chain when it has
@@ -1470,35 +1414,10 @@ async fn close_rate_limited_socket(socket: &mut WebSocket, reason: &'static str)
     .await;
 }
 
-fn finish_vault_mutation(
-    send_control: &impl Fn(ServerMsg),
-    request_id: Option<String>,
-    operation: &str,
-    path: String,
-    new_path: Option<String>,
-    result: Result<(), String>,
-) {
-    if let Some(request_id) = request_id {
-        let error = result.as_ref().err().cloned();
-        send_control(ServerMsg::VaultMutationResult {
-            request_id,
-            operation: operation.to_string(),
-            success: result.is_ok(),
-            error,
-            path,
-            new_path,
-        });
-    } else if let Err(message) = result {
-        send_control(ServerMsg::Error {
-            agent_id: None,
-            message,
-        });
-    }
-}
-
 #[cfg(test)]
 mod vault_mutation_ack_tests {
-    use super::{finish_vault_mutation, ServerMsg};
+    use super::ServerMsg;
+    use crate::handlers::vault::finish_vault_mutation;
     use std::cell::RefCell;
 
     #[test]
@@ -1591,119 +1510,36 @@ fn handle_client_msg_scoped(
 
     match msg {
         ClientMsg::CreateBoard { name } => {
-            let id = uuid_like();
-            match state.store.board_created(&id, &name) {
-                Ok(()) => send_control(ServerMsg::BoardCreated { board_id: id, name }),
-                Err(e) => send_control(ServerMsg::Error {
-                    agent_id: None,
-                    message: e.to_string(),
-                }),
-            }
+            handlers::boards::handle_create_board(state, send_control, name)
         }
         ClientMsg::MoveToBoard { node_id, board_id } => {
-            match state.store.node_moved_to_board(&node_id, &board_id) {
-                Ok(true) => send_control(ServerMsg::BoardMoved { node_id, board_id }),
-                Ok(false) => send_control(ServerMsg::Error {
-                    agent_id: None,
-                    message: "no such node".to_string(),
-                }),
-                Err(e) => send_control(ServerMsg::Error {
-                    agent_id: None,
-                    message: e.to_string(),
-                }),
-            }
+            handlers::boards::handle_move_to_board(state, send_control, node_id, board_id)
         }
         ClientMsg::RenameNode { node_id, name } => {
-            match state.store.node_renamed(&node_id, &name) {
-                Ok(true) => send_control(ServerMsg::NodeRenamed { node_id, name }),
-                _ => send_control(ServerMsg::Error {
-                    agent_id: None,
-                    message: "no such node".to_string(),
-                }),
-            }
+            handlers::boards::handle_rename_node(state, send_control, node_id, name)
         }
         ClientMsg::SetPermission {
             agent_id,
             permission,
-        } => {
-            let level = protocol::normalize_permission(Some(&permission));
-            state.agents.set_permission(&agent_id, level);
-            if let Err(e) = state.store.set_agent_permission(&agent_id, level) {
-                warn!(%e, "persist permission");
-            }
-            send_control(ServerMsg::PermissionChanged {
-                agent_id,
-                permission: level.to_string(),
-            });
-        }
+        } => handlers::agents::handle_set_permission(state, send_control, agent_id, permission),
         ClientMsg::RenameBoard { board_id, name } => {
-            match state.store.board_renamed(&board_id, &name) {
-                Ok(true) => send_control(ServerMsg::BoardRenamed { board_id, name }),
-                _ => send_control(ServerMsg::Error {
-                    agent_id: None,
-                    message: "no such board".to_string(),
-                }),
-            }
+            handlers::boards::handle_rename_board(state, send_control, board_id, name)
         }
-        ClientMsg::DeleteBoard { board_id } => match state.store.board_deleted(&board_id) {
-            Ok(true) => send_control(ServerMsg::BoardDeleted { board_id }),
-            _ => send_control(ServerMsg::Error {
-                agent_id: None,
-                message: "board not empty or is main".to_string(),
-            }),
-        },
-        ClientMsg::DeleteDelegation { edge_id } => match state.store.delegation_delete(&edge_id) {
-            Ok(true) => send_control(ServerMsg::DelegationRemoved { edge_id }),
-            _ => send_control(ServerMsg::Error {
-                agent_id: None,
-                message: "no such delegation".to_string(),
-            }),
-        },
+        ClientMsg::DeleteBoard { board_id } => {
+            handlers::boards::handle_delete_board(state, send_control, board_id)
+        }
+        ClientMsg::DeleteDelegation { edge_id } => {
+            handlers::boards::handle_delete_delegation(state, send_control, edge_id)
+        }
         ClientMsg::CreateWorkspace {
             name,
             repo,
             board_id,
-        } => {
-            // Registering a workspace is an explicit operator gesture —
-            // its repo joins the sandbox so the explorer and vault ops
-            // can browse it.
-            if let Some(canon) =
-                canvasd::sandbox::canon_through_missing(std::path::Path::new(&repo))
-            {
-                if !root_allowed(state, &canon) {
-                    persist_allowed_root(state, &canon);
-                }
-            }
-            // Path validated on spawn side; a workspace is just a named
-            // container + its repo.
-            let id = uuid::Uuid::new_v4().simple().to_string()[..12].to_string();
-            match state
-                .store
-                .workspace_created(&id, &name, &repo, board_id.as_deref())
-            {
-                Ok(()) => send_control(ServerMsg::WorkspaceCreated {
-                    workspace_id: id,
-                    name,
-                    repo,
-                    board_id,
-                }),
-                Err(e) => send_control(ServerMsg::Error {
-                    agent_id: None,
-                    message: e.to_string(),
-                }),
-            }
-        }
+        } => handlers::boards::handle_create_workspace(state, send_control, name, repo, board_id),
         ClientMsg::SetAgentChain {
             workspace_id,
             chain,
-        } => {
-            if let Err(e) = state.store.set_workspace_chain(&workspace_id, &chain) {
-                send_control(ServerMsg::Error {
-                    agent_id: None,
-                    message: e.to_string(),
-                });
-            }
-        }
+        } => handlers::boards::handle_set_agent_chain(state, send_control, workspace_id, chain),
         ClientMsg::SpawnAgent {
             name,
             command,
@@ -1713,224 +1549,23 @@ fn handle_client_msg_scoped(
             board_id,
             account_id,
             initial_input,
-        } => {
-            let level = protocol::normalize_permission(permission.as_deref());
-            match spawn_agent(
-                state,
-                &name,
-                &command,
-                &cwd,
-                workspace_id.as_deref(),
-                level,
-                board_id.as_deref(),
-                account_id.as_deref(),
-                initial_input.as_deref(),
-                None,
-                None,
-            ) {
-                Ok((id, board, ready)) => {
-                    // Quick request: type the task into the fresh PTY once the
-                    // CLI has had a moment to boot (CLIs redraw their TUI on
-                    // stdin, so arriving text just queues as the first line).
-                    // The copy in the fallback state is NOT cleared on write —
-                    // fallback only fires when the original died within seconds
-                    // of launch, so its copy of the task never completed and
-                    // re-running it on the replacement is the correct retry
-                    // semantics.
-                    if let Some(text) = initial_input {
-                        let gate_state = state.clone();
-                        let target = id.clone();
-                        tokio::spawn(async move {
-                            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-                            let mut data = text.into_bytes();
-                            data.push(b'\r');
-                            let _ = gated_write(&gate_state, &target, &data);
-                        });
-                    }
-                    // spawn_agent registers nothing beyond what the spawn
-                    // helper already did — release the exit watcher.
-                    let _ = ready.send(());
-                    let wt = state
-                        .agents
-                        .worktree(&id)
-                        .map(|p| p.to_string_lossy().to_string());
-                    send_control(ServerMsg::Spawned {
-                        agent_id: id.clone(),
-                        name,
-                        command,
-                        permission: level.to_string(),
-                        workspace_id,
-                        board_id: board,
-                        fallback_from: None,
-                        worktree: wt,
-                        session: state.store.agent_session(&id).ok().flatten(),
-                    });
-                }
-                Err(e) => send_control(ServerMsg::Error {
-                    agent_id: None,
-                    message: e.to_string(),
-                }),
-            }
-        }
+        } => handlers::agents::handle_spawn_agent(
+            state,
+            send_control,
+            name,
+            command,
+            cwd,
+            workspace_id,
+            permission,
+            board_id,
+            account_id,
+            initial_input,
+        ),
         ClientMsg::ResumeAgent { agent_id } => {
-            let row = state
-                .store
-                .agents_snapshot()
-                .ok()
-                .and_then(|rows| rows.into_iter().find(|row| row.0 == agent_id));
-            let Some(row) = row else {
-                send_control(ServerMsg::Error {
-                    agent_id: Some(agent_id),
-                    message: "agent session not found".into(),
-                });
-                return;
-            };
-            if row.4 != "exited" {
-                send_control(ServerMsg::Error {
-                    agent_id: Some(agent_id),
-                    message: "only an exited agent can be resumed".into(),
-                });
-                return;
-            }
-            let session = state.store.agent_session(&agent_id).ok().flatten();
-            let Some(resume_command) =
-                canvasd::cli_session::resume_session_command(&row.2, session.as_ref())
-            else {
-                send_control(ServerMsg::Error {
-                    agent_id: Some(agent_id),
-                    message: "conversation resume is not supported for this command".into(),
-                });
-                return;
-            };
-            if let Err(error) = state.store.agent_resume_started(&agent_id) {
-                send_control(ServerMsg::Error {
-                    agent_id: Some(agent_id),
-                    message: error.to_string(),
-                });
-                return;
-            }
-            match spawn_agent_inner(
-                state,
-                Some(&row.0),
-                &row.1,
-                &resume_command,
-                ".",
-                row.5.as_deref(),
-                &row.6,
-                row.7.as_deref(),
-                row.8.as_deref(),
-                None,
-                Some(vec![resume_command.clone()]),
-                None,
-            ) {
-                Ok((id, board, ready)) => {
-                    let _ = ready.send(());
-                    let worktree = state
-                        .agents
-                        .worktree(&id)
-                        .map(|p| p.to_string_lossy().to_string());
-                    send_control(ServerMsg::Spawned {
-                        agent_id: id,
-                        name: row.1,
-                        command: row.2,
-                        permission: row.6,
-                        workspace_id: row.5,
-                        board_id: board.or(row.7),
-                        fallback_from: None,
-                        worktree,
-                        session,
-                    });
-                }
-                Err(error) => send_control(ServerMsg::Error {
-                    agent_id: Some(agent_id.clone()),
-                    message: {
-                        let _ = state.store.agent_resume_failed(&agent_id);
-                        error.to_string()
-                    },
-                }),
-            }
+            handlers::agents::handle_resume_agent(state, send_control, agent_id)
         }
         ClientMsg::FreshAgentSession { agent_id } => {
-            let row = state
-                .store
-                .agents_snapshot()
-                .ok()
-                .and_then(|rows| rows.into_iter().find(|row| row.0 == agent_id));
-            let Some(row) = row else {
-                send_control(ServerMsg::Error {
-                    agent_id: Some(agent_id),
-                    message: "agent session not found".into(),
-                });
-                return;
-            };
-            if row.4 != "exited" {
-                send_control(ServerMsg::Error {
-                    agent_id: Some(agent_id),
-                    message: "only an exited agent can start a fresh session".into(),
-                });
-                return;
-            }
-            // Known providers receive a fresh provider session descriptor.
-            // Plain shells and custom commands have no conversation adapter,
-            // but can still start a new process using their stored command.
-            let prepared = canvasd::cli_session::prepare_session(&row.2);
-            let launch_command = prepared
-                .as_ref()
-                .map(|session| session.launch_command.clone())
-                .unwrap_or_else(|| row.2.clone());
-            if let Err(error) = state.store.agent_resume_started(&agent_id) {
-                send_control(ServerMsg::Error {
-                    agent_id: Some(agent_id),
-                    message: error.to_string(),
-                });
-                return;
-            }
-            match spawn_agent_inner(
-                state,
-                Some(&row.0),
-                &row.1,
-                &launch_command,
-                ".",
-                row.5.as_deref(),
-                &row.6,
-                row.7.as_deref(),
-                row.8.as_deref(),
-                None,
-                Some(vec![launch_command.clone()]),
-                None,
-            ) {
-                Ok((id, board, ready)) => {
-                    let session = prepared.map(|prepared| prepared.descriptor);
-                    if let Some(descriptor) = session.as_ref() {
-                        if let Err(error) = state.store.set_agent_session(&id, descriptor) {
-                            warn!(%error, "failed to persist fresh provider session descriptor");
-                        }
-                    }
-                    let _ = ready.send(());
-                    let worktree = state
-                        .agents
-                        .worktree(&id)
-                        .map(|p| p.to_string_lossy().to_string());
-                    send_control(ServerMsg::Spawned {
-                        agent_id: id,
-                        name: row.1,
-                        command: row.2,
-                        permission: row.6,
-                        workspace_id: row.5,
-                        board_id: board.or(row.7),
-                        fallback_from: None,
-                        worktree,
-                        session,
-                    });
-                }
-                Err(error) => {
-                    let _ = state.store.agent_resume_failed(&agent_id);
-                    send_control(ServerMsg::Error {
-                        agent_id: Some(agent_id),
-                        message: error.to_string(),
-                    });
-                }
-            }
+            handlers::agents::handle_fresh_agent_session(state, send_control, agent_id)
         }
         ClientMsg::Delegate {
             from,
@@ -1944,264 +1579,58 @@ fn handle_client_msg_scoped(
             board_id,
             initial_input,
             request_id,
-        } => {
-            // A delegation IS a spawn + a persisted edge. The edge returns
-            // when the child's PTY prints `CANVAS_RESULT: <summary>`.
-            let parent_level = state.store.agent_permission(&from).ok().flatten();
-            let requested = protocol::normalize_permission(permission.as_deref());
-            let level = protocol::clamp_to_parent(requested, parent_level.as_deref());
-            // The child lands on the requested board, else its parent's
-            // (orchestrator nodes aren't agents — they carry theirs over).
-            let parent_board = board_id.or(state.store.agent_board(&from).ok().flatten());
-            match spawn_agent(
-                state,
-                &name,
-                &command,
-                &cwd,
-                workspace_id.as_deref(),
-                level,
-                parent_board.as_deref(),
-                account_id.as_deref(),
-                initial_input.as_deref(),
-                None,
-                None,
-            ) {
-                Ok((id, board, ready)) => {
-                    let edge_id = format!("edge-{}", &id[..8.min(id.len())]);
-                    if let Err(e) = state.store.delegation_created(&edge_id, &from, &id, &task) {
-                        warn!(error = %e, "failed to persist delegation");
-                    }
-                    state
-                        .pending_results
-                        .lock()
-                        .unwrap()
-                        .insert(id.clone(), edge_id.clone());
-                    // The delegation ticket is the registration the exit
-                    // watcher needs — release it only now that the ticket
-                    // is in place.
-                    let _ = ready.send(());
-                    if let Some(text) = initial_input {
-                        // Type the brief once the CLI has booted (same delay
-                        // as spawn_agent). The fallback-state copy is NOT
-                        // cleared on write — the original dying within
-                        // seconds of launch means its copy of the brief never
-                        // completed, so re-running it on the replacement is
-                        // correct.
-                        let gate_state = state.clone();
-                        let target = id.clone();
-                        tokio::spawn(async move {
-                            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-                            let mut data = text.into_bytes();
-                            data.push(b'\r');
-                            let _ = gated_write(&gate_state, &target, &data);
-                        });
-                    }
-                    let wt = state
-                        .agents
-                        .worktree(&id)
-                        .map(|p| p.to_string_lossy().to_string());
-                    send_control(ServerMsg::Spawned {
-                        agent_id: id.clone(),
-                        name,
-                        command,
-                        permission: level.to_string(),
-                        workspace_id: workspace_id.clone(),
-                        board_id: board,
-                        fallback_from: None,
-                        worktree: wt,
-                        session: state.store.agent_session(&id).ok().flatten(),
-                    });
-                    send_control(ServerMsg::Delegation {
-                        request_id,
-                        edge_id,
-                        from,
-                        to: id,
-                        task,
-                    });
-                }
-                Err(e) => {
-                    if let Some(request_id) = request_id {
-                        send_control(ServerMsg::DelegationRejected {
-                            request_id,
-                            from,
-                            name,
-                            message: e.to_string(),
-                        });
-                    } else {
-                        send_control(ServerMsg::Error {
-                            agent_id: None,
-                            message: e.to_string(),
-                        });
-                    }
-                }
-            }
-        }
+        } => handlers::agents::handle_delegate(
+            state,
+            send_control,
+            from,
+            name,
+            command,
+            task,
+            cwd,
+            workspace_id,
+            permission,
+            account_id,
+            board_id,
+            initial_input,
+            request_id,
+        ),
         ClientMsg::PtyInput { agent_id, data } => {
-            match base64::engine::general_purpose::STANDARD.decode(&data) {
-                Ok(bytes) => {
-                    gated_write(state, &agent_id, &bytes);
-                }
-                Err(e) => send_control(ServerMsg::Error {
-                    agent_id: Some(agent_id),
-                    message: format!("bad base64: {e}"),
-                }),
-            }
+            handlers::agents::handle_pty_input(state, send_control, agent_id, data)
         }
         ClientMsg::ApproveInput { agent_id } => {
-            let result = write_approved_input(&state.pending_inputs, &agent_id, |bytes| {
-                state
-                    .agents
-                    .write(&agent_id, bytes)
-                    .map_err(|error| error.to_string())
-            });
-            match result {
-                Ok(()) => send_control(ServerMsg::ApprovalResolved {
-                    agent_id,
-                    approved: true,
-                }),
-                Err(message) => {
-                    let pending = message.is_some();
-                    send_control(ServerMsg::ApprovalFailed {
-                        agent_id,
-                        pending,
-                        message: message
-                            .unwrap_or_else(|| "approval expired or already resolved".to_string()),
-                    });
-                }
-            }
+            handlers::agents::handle_approve_input(state, send_control, agent_id)
         }
         ClientMsg::DenyInput { agent_id } => {
-            if state
-                .pending_inputs
-                .lock()
-                .unwrap()
-                .remove(&agent_id)
-                .is_some()
-            {
-                send_control(ServerMsg::ApprovalResolved {
-                    agent_id,
-                    approved: false,
-                });
-            } else {
-                send_control(ServerMsg::ApprovalFailed {
-                    agent_id,
-                    pending: false,
-                    message: "approval expired or already resolved".to_string(),
-                });
-            }
+            handlers::agents::handle_deny_input(state, send_control, agent_id)
         }
         ClientMsg::PtyResize {
             agent_id,
             cols,
             rows,
             request_id,
-        } => match state.agents.resize(&agent_id, cols, rows) {
-            Ok(()) => {
-                if let Some(request_id) = request_id {
-                    send_control(ServerMsg::PtyResized {
-                        agent_id,
-                        request_id,
-                    });
-                }
-            }
-            Err(e) => send_control(ServerMsg::Error {
-                agent_id: Some(agent_id),
-                message: e.to_string(),
-            }),
-        },
+        } => handlers::agents::handle_pty_resize(
+            state,
+            send_control,
+            agent_id,
+            cols,
+            rows,
+            request_id,
+        ),
         ClientMsg::ConfirmDestructive { agent_id, action } => {
-            // The ONLY path to destructive actions — never prompt text.
-            match action.as_str() {
-                "kill" => {
-                    // A deliberate kill is operator intent — never retry.
-                    // Disarm BEFORE signaling the PTY: the exit watcher fires
-                    // as soon as the process closes and would claim the retry
-                    // while the kill was still returning.
-                    state.pending_fallbacks.lock().unwrap().remove(&agent_id);
-                    match state.agents.kill(&agent_id) {
-                        Ok(()) => {
-                            let _ = state.store.agent_status(&agent_id, "exited");
-                            send_control(ServerMsg::Status {
-                                agent_id,
-                                status: AgentStatus::Exited,
-                                source: canvasd::protocol::StatusSource::Process,
-                            });
-                        }
-                        Err(e) => send_control(ServerMsg::Error {
-                            agent_id: Some(agent_id),
-                            message: e.to_string(),
-                        }),
-                    }
-                }
-                "forget" => {
-                    // Remove an (exited) agent from the db so the next
-                    // snapshot stops resurrecting it — "clear done".
-                    // Forget is operator intent too — a live agent cleared
-                    // within seconds of launch must not respawn as a fallback.
-                    // Disarm BEFORE the kill so the exit watcher can't claim
-                    // the retry in between.
-                    state.pending_fallbacks.lock().unwrap().remove(&agent_id);
-                    // no-op if the agent is already gone
-                    let _ = state.agents.kill(&agent_id);
-                    match state.store.remove_agent(&agent_id) {
-                        Ok(()) => send_control(ServerMsg::Status {
-                            agent_id,
-                            status: AgentStatus::Exited,
-                            source: canvasd::protocol::StatusSource::Process,
-                        }),
-                        Err(e) => send_control(ServerMsg::Error {
-                            agent_id: Some(agent_id),
-                            message: e.to_string(),
-                        }),
-                    }
-                }
-                other => send_control(ServerMsg::Error {
-                    agent_id: Some(agent_id),
-                    message: format!("unknown destructive action: {other}"),
-                }),
-            }
+            handlers::agents::handle_confirm_destructive(state, send_control, agent_id, action)
         }
         ClientMsg::KillAgent { agent_id } => {
-            // Direct kill requests are refused: require ConfirmDestructive.
-            send_control(ServerMsg::Error {
-                agent_id: Some(agent_id),
-                message: "kill requires confirm_destructive".into(),
-            });
+            handlers::agents::handle_kill_agent(state, send_control, agent_id)
         }
         ClientMsg::MoveNode { agent_id, x, y } => {
-            if let Err(e) = state.store.save_node_position(&agent_id, x, y) {
-                warn!(error = %e, "failed to save node position");
-            }
+            handlers::agents::handle_move_node(state, send_control, agent_id, x, y)
         }
         ClientMsg::CreateAccount { cli, label, env } => {
-            let account_id = format!("acct-{}", &uuid_like()[..8]);
-            let dir = format!(".canvas/accounts/{account_id}");
-            if let Err(e) = std::fs::create_dir_all(state.repo_root.join(&dir)) {
-                warn!(error = %e, "failed to create account dir");
-            }
-            match state
-                .store
-                .account_created(&account_id, &cli, &label, &dir, env.as_deref())
-            {
-                Ok(()) => send_control(ServerMsg::AccountCreated {
-                    account_id,
-                    cli,
-                    label,
-                    env,
-                }),
-                Err(e) => send_control(ServerMsg::Error {
-                    agent_id: None,
-                    message: e.to_string(),
-                }),
-            }
+            handlers::agents::handle_create_account(state, send_control, cli, label, env)
         }
-        ClientMsg::DeleteAccount { account_id } => match state.store.account_deleted(&account_id) {
-            Ok(()) => send_control(ServerMsg::AccountDeleted { account_id }),
-            Err(e) => send_control(ServerMsg::Error {
-                agent_id: None,
-                message: e.to_string(),
-            }),
-        },
+        ClientMsg::DeleteAccount { account_id } => {
+            handlers::agents::handle_delete_account(state, send_control, account_id)
+        }
         ClientMsg::CreateAutomation {
             name,
             prompt,
@@ -2211,69 +1640,23 @@ fn handle_client_msg_scoped(
             idle_secs,
             on_approval,
             interval_secs,
-        } => {
-            let level = protocol::normalize_permission(permission.as_deref());
-            let policy = match on_approval.as_deref() {
-                Some("deny") => "deny",
-                _ => "hold",
-            };
-            let idle = idle_secs.unwrap_or(300).clamp(10, 86_400);
-            // 60s floor on schedules — anything faster is a spawn loop.
-            let interval = interval_secs.map(|v| v.clamp(60, 86_400));
-            let id = uuid_like();
-            match state.store.automation_created(
-                &id,
-                &name,
-                &prompt,
-                &command,
-                workspace_id.as_deref(),
-                level,
-                idle,
-                policy,
-                interval,
-            ) {
-                Ok(()) => send_control(ServerMsg::AutomationSaved {
-                    automation: protocol::SnapshotAutomation {
-                        id,
-                        name,
-                        prompt,
-                        command,
-                        workspace_id,
-                        permission: level.to_string(),
-                        idle_secs: idle,
-                        on_approval: policy.to_string(),
-                        last_run_at: None,
-                        interval_secs: interval,
-                        next_run_at: None,
-                    },
-                }),
-                Err(e) => send_control(ServerMsg::Error {
-                    agent_id: None,
-                    message: e.to_string(),
-                }),
-            }
-        }
+        } => handlers::automations::handle_create_automation(
+            state,
+            send_control,
+            name,
+            prompt,
+            command,
+            workspace_id,
+            permission,
+            idle_secs,
+            on_approval,
+            interval_secs,
+        ),
         ClientMsg::RunAutomation { automation_id } => {
-            match state.store.automation_row(&automation_id) {
-                Ok(Some(row)) => run_automation_row(state, row),
-                Ok(None) => send_control(ServerMsg::Error {
-                    agent_id: None,
-                    message: "no such automation".into(),
-                }),
-                Err(e) => send_control(ServerMsg::Error {
-                    agent_id: None,
-                    message: e.to_string(),
-                }),
-            }
+            handlers::automations::handle_run_automation(state, send_control, automation_id)
         }
         ClientMsg::DeleteAutomation { automation_id } => {
-            match state.store.automation_deleted(&automation_id) {
-                Ok(()) => send_control(ServerMsg::AutomationDeleted { automation_id }),
-                Err(e) => send_control(ServerMsg::Error {
-                    agent_id: None,
-                    message: e.to_string(),
-                }),
-            }
+            handlers::automations::handle_delete_automation(state, send_control, automation_id)
         }
         ClientMsg::CreateLoop {
             board_id,
@@ -2283,167 +1666,43 @@ fn handle_client_msg_scoped(
             interval_secs,
             pattern,
             max_runs,
-        } => {
-            let trigger = match trigger.as_str() {
-                "idle" | "match" => trigger.as_str(),
-                _ => "interval",
-            };
-            let interval = interval_secs.map(|v| v.clamp(30, 86_400));
-            let max_runs = max_runs.map(|v| v.clamp(1, 1_000));
-            let loop_id = format!("loop-{}", uuid_like());
-            match state.store.loop_insert(
-                &loop_id,
-                &board_id,
-                &target,
-                &instruction,
-                trigger,
-                interval,
-                pattern.as_deref(),
-                max_runs,
-            ) {
-                Ok(()) => send_control(ServerMsg::LoopSaved {
-                    l: protocol::SnapshotLoop {
-                        loop_id,
-                        board_id,
-                        target,
-                        instruction,
-                        trigger: trigger.to_string(),
-                        interval_secs: interval,
-                        pattern,
-                        max_runs,
-                        run_count: 0,
-                        enabled: true,
-                        last_fired_at: None,
-                    },
-                }),
-                Err(e) => send_control(ServerMsg::Error {
-                    agent_id: None,
-                    message: e.to_string(),
-                }),
-            }
-        }
+        } => handlers::automations::handle_create_loop(
+            state,
+            send_control,
+            board_id,
+            target,
+            instruction,
+            trigger,
+            interval_secs,
+            pattern,
+            max_runs,
+        ),
         ClientMsg::RunLoop { loop_id } => {
-            let row = state
-                .store
-                .loops_snapshot()
-                .unwrap_or_default()
-                .into_iter()
-                .find(|r| r.0 == loop_id);
-            match row {
-                Some(row) => {
-                    fire_loop(state, &row, true);
-                    if let Some(l) = state
-                        .store
-                        .loops_snapshot()
-                        .unwrap_or_default()
-                        .into_iter()
-                        .find(|r| r.0 == loop_id)
-                        .map(loop_to_snapshot)
-                    {
-                        send_control(ServerMsg::LoopSaved { l });
-                    }
-                }
-                None => send_control(ServerMsg::Error {
-                    agent_id: None,
-                    message: format!("loop not found: {loop_id}"),
-                }),
-            }
+            handlers::automations::handle_run_loop(state, send_control, loop_id)
         }
-        ClientMsg::DeleteLoop { loop_id } => match state.store.loop_deleted(&loop_id) {
-            Ok(()) => send_control(ServerMsg::LoopDeleted { loop_id }),
-            Err(e) => send_control(ServerMsg::Error {
-                agent_id: None,
-                message: e.to_string(),
-            }),
-        },
+        ClientMsg::DeleteLoop { loop_id } => {
+            handlers::automations::handle_delete_loop(state, send_control, loop_id)
+        }
         ClientMsg::SetLoopEnabled { loop_id, enabled } => {
-            match state.store.loop_set_enabled(&loop_id, enabled) {
-                Ok(true) => {
-                    let row = state
-                        .store
-                        .loops_snapshot()
-                        .unwrap_or_default()
-                        .into_iter()
-                        .find(|r| r.0 == loop_id);
-                    if let Some(l) = row.map(loop_to_snapshot) {
-                        send_control(ServerMsg::LoopSaved { l });
-                    }
-                }
-                Ok(false) => send_control(ServerMsg::Error {
-                    agent_id: None,
-                    message: "loop missing or prompt-attempt limit reached".into(),
-                }),
-                Err(e) => send_control(ServerMsg::Error {
-                    agent_id: None,
-                    message: e.to_string(),
-                }),
-            }
+            handlers::automations::handle_set_loop_enabled(state, send_control, loop_id, enabled)
         }
         ClientMsg::PauseAgent { agent_id } => {
-            match state.agents.suspend_many(std::slice::from_ref(&agent_id)) {
-                Ok(affected) => send_control(ServerMsg::AgentControlResult {
-                    agent_id: Some(agent_id),
-                    action: "paused".into(),
-                    affected,
-                }),
-                Err(message) => send_control(ServerMsg::Error {
-                    agent_id: Some(agent_id),
-                    message,
-                }),
-            }
+            handlers::agents::handle_pause_agent(state, send_control, agent_id)
         }
         ClientMsg::ContinueAgent { agent_id } => {
-            match state.agents.resume_many(std::slice::from_ref(&agent_id)) {
-                Ok(affected) => send_control(ServerMsg::AgentControlResult {
-                    agent_id: Some(agent_id),
-                    action: "resumed".into(),
-                    affected,
-                }),
-                Err(message) => send_control(ServerMsg::Error {
-                    agent_id: Some(agent_id),
-                    message,
-                }),
-            }
+            handlers::agents::handle_continue_agent(state, send_control, agent_id)
         }
         ClientMsg::PauseAll { board_id } => {
-            let board = board_id.unwrap_or_else(|| "main".to_string());
-            match state.agents.suspend_many(&loop_targets(state, &board, "*")) {
-                Ok(n) => send_control(ServerMsg::AgentProcessesPaused { count: n }),
-                Err(message) => send_control(ServerMsg::Error {
-                    agent_id: None,
-                    message,
-                }),
-            }
+            handlers::agents::handle_pause_all(state, send_control, board_id)
         }
         ClientMsg::ResumeAll { board_id } => {
-            let board = board_id.unwrap_or_else(|| "main".to_string());
-            match state.agents.resume_many(&loop_targets(state, &board, "*")) {
-                Ok(n) => send_control(ServerMsg::AgentProcessesResumed { count: n }),
-                Err(message) => send_control(ServerMsg::Error {
-                    agent_id: None,
-                    message,
-                }),
-            }
+            handlers::agents::handle_resume_all(state, send_control, board_id)
         }
-        ClientMsg::RespawnAgent { agent_id } => match respawn_agent(state, &agent_id) {
-            Ok(()) => {}
-            Err(e) => send_control(ServerMsg::Error {
-                agent_id: Some(agent_id),
-                message: e.to_string(),
-            }),
-        },
+        ClientMsg::RespawnAgent { agent_id } => {
+            handlers::agents::handle_respawn_agent(state, send_control, agent_id)
+        }
         ClientMsg::Transcript { agent_id } => {
-            // Dead agents keep no live PTY — replay their on-disk
-            // transcript through the normal output channel.
-            match state.agents.scrollback(&agent_id) {
-                Some(buf) if !buf.is_empty() => {
-                    let _ = state.events.send(Event::PtyOutput(agent_id, buf));
-                }
-                _ => send_control(ServerMsg::Error {
-                    agent_id: Some(agent_id),
-                    message: "no transcript for agent".into(),
-                }),
-            }
+            handlers::agents::handle_transcript(state, send_control, agent_id)
         }
         ClientMsg::NoteUpsert {
             note_id,
@@ -2452,392 +1711,63 @@ fn handle_client_msg_scoped(
             text,
             pos,
             due,
-        } => {
-            let id = note_id.unwrap_or_else(|| format!("note-{}", uuid_like()));
-            let board = board_id.unwrap_or_else(|| "main".to_string());
-            let p = match pos {
-                Some(p) => p,
-                None => state.store.note_next_pos(&board, &col).unwrap_or(0),
-            };
-            match state
-                .store
-                .note_upsert(&id, &board, &col, &text, p, due.as_deref())
-            {
-                Ok(()) => send_control(ServerMsg::NoteUpserted {
-                    note: protocol::SnapshotNote {
-                        note_id: id,
-                        board_id: board,
-                        col,
-                        text,
-                        pos: p,
-                        due,
-                    },
-                }),
-                Err(e) => send_control(ServerMsg::Error {
-                    agent_id: None,
-                    message: e.to_string(),
-                }),
-            }
-        }
+        } => handlers::knowledge::handle_note_upsert(
+            state,
+            send_control,
+            note_id,
+            board_id,
+            col,
+            text,
+            pos,
+            due,
+        ),
         ClientMsg::VaultList { dir, request_id } => {
-            // Listing IS the mount gesture for an operator — the user
-            // pointed the Vault panel at this directory, so its canonical
-            // root is auto-whitelisted (persisted) before the sandbox
-            // check. Observers never widen the sandbox: for them an
-            // ungranted root just fails the sandbox check below.
-            if scope != TokenScope::Observer {
-                if let Some(canon) =
-                    canvasd::sandbox::canon_through_missing(std::path::Path::new(&dir))
-                {
-                    if !root_allowed(state, &canon) {
-                        persist_allowed_root(state, &canon);
-                    }
-                }
-            }
-            let result = vault_sandbox_dir(state, &dir).and_then(|root| {
-                let mut entries = vault_list_entries(&root)
-                    .map_err(|e| format!("Could not list vault {dir}: {e}"))?;
-                entries.truncate(2000);
-                Ok(entries)
-            });
-            match (request_id, result) {
-                (Some(request_id), result) => {
-                    let (entries, error) = match result {
-                        Ok(entries) => (Some(entries), None),
-                        Err(error) => (None, Some(error)),
-                    };
-                    send_control(ServerMsg::VaultListResult {
-                        request_id,
-                        dir,
-                        entries,
-                        error,
-                    });
-                }
-                (None, Ok(entries)) => send_control(ServerMsg::VaultListing { dir, entries }),
-                (None, Err(e)) => send_control(ServerMsg::Error {
-                    agent_id: None,
-                    message: e,
-                }),
-            }
+            handlers::vault::handle_vault_list(state, send_control, scope, dir, request_id)
         }
         ClientMsg::VaultDelete {
             dir,
             path,
             request_id,
-        } => {
-            let file = vault_sandbox_resolve(state, &dir, &path);
-            let root = vault_sandbox_dir(state, &dir);
-            let result = match (file, root) {
-                (Ok(file), Ok(root)) if path.ends_with(".md") && file.is_file() => {
-                    // Obsidian-style trash: move to <vault>/.trash/ instead of
-                    // unlinking, so a delete is always recoverable.
-                    let trash = root.join(".trash");
-                    // A `.trash` symlink would move notes outside the
-                    // vault — refuse the delete rather than follow it.
-                    if std::fs::symlink_metadata(&trash)
-                        .map(|m| m.file_type().is_symlink())
-                        .unwrap_or(false)
-                    {
-                        Err("vault delete refused: .trash is a symlink".into())
-                    } else {
-                        canvasd::vault::move_note_to_trash(&file, &trash)
-                            .map(|_| ())
-                            .map_err(|e| format!("vault delete failed: {e}"))
-                    }
-                }
-                (Err(e), _) | (Ok(_), Err(e)) => Err(e),
-                _ => Err(format!("vault delete refused: {path}")),
-            };
-            finish_vault_mutation(send_control, request_id, "delete", path, None, result);
-            if let Some(mut entries) = vault_sandbox_dir(state, &dir)
-                .ok()
-                .and_then(|root| vault_list_entries(&root).ok())
-            {
-                entries.truncate(2000);
-                send_control(ServerMsg::VaultListing { dir, entries });
-            }
-        }
+        } => handlers::vault::handle_vault_delete(state, send_control, dir, path, request_id),
         ClientMsg::VaultGraph { dir } => {
-            let root = match vault_sandbox_dir(state, &dir) {
-                Ok(r) => r,
-                Err(e) => {
-                    send_control(ServerMsg::Error {
-                        agent_id: None,
-                        message: e,
-                    });
-                    return;
-                }
-            };
-            let nodes = vault_list_entries(&root).unwrap_or_default();
-            let resolve = |name: &str| -> Option<String> {
-                let n = name.trim();
-                nodes
-                    .iter()
-                    .find(|e| {
-                        e.as_str() == n
-                            || **e == format!("{n}.md")
-                            || e.ends_with(&format!("/{n}.md"))
-                            || e.trim_end_matches(".md") == n
-                    })
-                    .cloned()
-            };
-            let mut edges: Vec<(String, String)> = Vec::new();
-            for e in &nodes {
-                if let Ok(text) = std::fs::read_to_string(root.join(e)) {
-                    for name in vault_links(&text) {
-                        if let Some(t) = resolve(&name) {
-                            if t != *e {
-                                edges.push((e.clone(), t));
-                            }
-                        }
-                    }
-                }
-            }
-            edges.sort();
-            edges.dedup();
-            send_control(ServerMsg::VaultGraph { dir, nodes, edges });
+            handlers::vault::handle_vault_graph(state, send_control, dir)
         }
         ClientMsg::VaultRename {
             dir,
             path,
             new_path,
             request_id,
-        } => {
-            let from = vault_sandbox_resolve(state, &dir, &path);
-            let to = vault_sandbox_resolve(state, &dir, &new_path);
-            let result = match (from, to) {
-                (Ok(from), Ok(to))
-                    if path.ends_with(".md") && new_path.ends_with(".md") && from.is_file() =>
-                {
-                    std::fs::create_dir_all(
-                        to.parent().unwrap_or_else(|| std::path::Path::new(".")),
-                    )
-                    .and_then(|_| canvasd::vault::rename_note_noreplace(&from, &to))
-                    .map_err(|error| {
-                        if error.kind() == std::io::ErrorKind::AlreadyExists {
-                            format!("vault rename refused: {new_path} already exists")
-                        } else {
-                            format!("vault rename failed: {error}")
-                        }
-                    })
-                }
-                (Err(e), _) | (_, Err(e)) => Err(e),
-                _ => Err(format!("vault rename refused: {path}")),
-            };
-            let renamed = result.is_ok();
-            finish_vault_mutation(
-                send_control,
-                request_id,
-                "rename",
-                path.clone(),
-                Some(new_path.clone()),
-                result,
-            );
-            if renamed {
-                if let Ok(file) = vault_sandbox_resolve(state, &dir, &new_path) {
-                    if let Ok(text) = std::fs::read_to_string(file) {
-                        send_control(ServerMsg::VaultFile {
-                            dir: Some(dir.clone()),
-                            path: new_path.clone(),
-                            text,
-                        });
-                    }
-                }
-            }
-            if let Some(mut entries) = vault_sandbox_dir(state, &dir)
-                .ok()
-                .and_then(|root| vault_list_entries(&root).ok())
-            {
-                entries.truncate(2000);
-                send_control(ServerMsg::VaultListing { dir, entries });
-            }
+        } => handlers::vault::handle_vault_rename(
+            state,
+            send_control,
+            dir,
+            path,
+            new_path,
+            request_id,
+        ),
+        ClientMsg::RepoTree { dir } => handlers::vault::handle_repo_tree(state, send_control, dir),
+        ClientMsg::RepoRead { dir, path } => {
+            handlers::vault::handle_repo_read(state, send_control, dir, path)
         }
-        ClientMsg::RepoTree { dir } => match vault_sandbox_dir(state, &dir) {
-            Ok(root) => {
-                let mut entries = repo_tree_entries(&root);
-                entries.truncate(4000);
-                send_control(ServerMsg::RepoListing { dir, entries });
-            }
-            Err(e) => send_control(ServerMsg::Error {
-                agent_id: None,
-                message: e,
-            }),
-        },
-        ClientMsg::RepoRead { dir, path } => match vault_sandbox_resolve(state, &dir, &path) {
-            Ok(file) => match canvasd::repo::read_viewable_text(&file, &path) {
-                Ok(text) => send_control(ServerMsg::RepoFile { dir, path, text }),
-                Err(message) => send_control(ServerMsg::Error {
-                    agent_id: None,
-                    message,
-                }),
-            },
-            Err(e) => send_control(ServerMsg::Error {
-                agent_id: None,
-                message: e,
-            }),
-        },
         ClientMsg::RepoWrite {
             dir,
             path,
             text,
             base_text,
-        } => {
-            let result = (|| -> Result<(), String> {
-                // Size first, exactly as before: a payload over the editor
-                // limit is refused before any path resolution error.
-                if text.len() > 256 * 1024 || text.as_bytes().contains(&0) {
-                    return Err("file exceeds the 256 KiB text editor limit".into());
-                }
-                let repo_dir = registered_repo_dir(&state.repo_root, &state.store, &dir)?;
-                let file = vault_sandbox_resolve(state, &repo_dir.to_string_lossy(), &path)?;
-                canvasd::repo::write_text_if_base_matches(&file, &path, &text, &base_text)
-            })();
-            match result {
-                Ok(()) => send_control(ServerMsg::RepoFile { dir, path, text }),
-                Err(message) => send_control(ServerMsg::Error {
-                    agent_id: None,
-                    message,
-                }),
-            }
-        }
+        } => handlers::vault::handle_repo_write(state, send_control, dir, path, text, base_text),
         ClientMsg::VaultRead {
             dir,
             path,
             request_id,
-        } => {
-            let result = vault_sandbox_resolve(state, &dir, &path).and_then(|file| {
-                if path.ends_with(".md") && file.is_file() {
-                    std::fs::read_to_string(file).map_err(|_| format!("vault read failed: {path}"))
-                } else {
-                    Err(format!("vault read failed: {path}"))
-                }
-            });
-            if let Some(request_id) = request_id {
-                let (text, error) = match result {
-                    Ok(text) => (Some(text), None),
-                    Err(error) => (None, Some(error)),
-                };
-                send_control(ServerMsg::VaultReadResult {
-                    request_id,
-                    dir,
-                    path,
-                    text,
-                    error,
-                });
-            } else {
-                match result {
-                    Ok(text) => send_control(ServerMsg::VaultFile {
-                        dir: Some(dir),
-                        path,
-                        text,
-                    }),
-                    Err(message) => send_control(ServerMsg::Error {
-                        agent_id: None,
-                        message,
-                    }),
-                }
-            }
+        } => handlers::vault::handle_vault_read(state, send_control, dir, path, request_id),
+        ClientMsg::VaultPeek { dir, path } => {
+            handlers::vault::handle_vault_peek(state, send_control, dir, path)
         }
-        ClientMsg::VaultPeek { dir, path } => match vault_sandbox_resolve(state, &dir, &path) {
-            Ok(file) if path.ends_with(".md") && file.is_file() => {
-                match std::fs::read_to_string(&file) {
-                    Ok(text) => send_control(ServerMsg::VaultPeeked {
-                        dir: Some(dir.clone()),
-                        path,
-                        text,
-                    }),
-                    _ => send_control(ServerMsg::Error {
-                        agent_id: None,
-                        message: format!("vault peek failed: {path}"),
-                    }),
-                }
-            }
-            Err(e) => send_control(ServerMsg::Error {
-                agent_id: None,
-                message: e,
-            }),
-            _ => send_control(ServerMsg::Error {
-                agent_id: None,
-                message: format!("vault peek failed: {path}"),
-            }),
-        },
         ClientMsg::VaultAsset { dir, path } => {
-            let file = vault_sandbox_resolve(state, &dir, &path);
-            let ext = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
-            let mime = match ext.as_str() {
-                "png" => "image/png",
-                "jpg" | "jpeg" => "image/jpeg",
-                "gif" => "image/gif",
-                "webp" => "image/webp",
-                "svg" => "image/svg+xml",
-                "ico" => "image/x-icon",
-                _ => "",
-            };
-            match file {
-                Ok(file) if !mime.is_empty() && file.is_file() => match std::fs::read(&file) {
-                    Ok(bytes) if bytes.len() <= 8 * 1024 * 1024 => {
-                        let data = base64::engine::general_purpose::STANDARD.encode(bytes);
-                        send_control(ServerMsg::VaultAssetData {
-                            dir: Some(dir.clone()),
-                            path,
-                            mime: mime.to_string(),
-                            data,
-                        });
-                    }
-                    _ => send_control(ServerMsg::Error {
-                        agent_id: None,
-                        message: format!("vault asset failed: {path}"),
-                    }),
-                },
-                Err(e) => send_control(ServerMsg::Error {
-                    agent_id: None,
-                    message: e,
-                }),
-                _ => send_control(ServerMsg::Error {
-                    agent_id: None,
-                    message: format!("vault asset failed: {path}"),
-                }),
-            }
+            handlers::vault::handle_vault_asset(state, send_control, dir, path)
         }
         ClientMsg::VaultAppend { dir, path, text } => {
-            let file = vault_sandbox_resolve(state, &dir, &path);
-            if !path.ends_with(".md") {
-                send_control(ServerMsg::Error {
-                    agent_id: None,
-                    message: format!("vault append refused: {path}"),
-                });
-            } else if let Err(e) = file {
-                send_control(ServerMsg::Error {
-                    agent_id: None,
-                    message: e,
-                });
-            } else {
-                let file = file.unwrap();
-                let result = (|| {
-                    if let Some(parent) = file.parent() {
-                        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-                    }
-                    use std::io::Write;
-                    let mut f = std::fs::OpenOptions::new()
-                        .create(true)
-                        .append(true)
-                        .open(&file)
-                        .map_err(|e| e.to_string())?;
-                    writeln!(f, "{text}").map_err(|e| e.to_string())?;
-                    std::fs::read_to_string(&file).map_err(|e| e.to_string())
-                })();
-                match result {
-                    Ok(text) => send_control(ServerMsg::VaultFile {
-                        dir: Some(dir.clone()),
-                        path,
-                        text,
-                    }),
-                    Err(e) => send_control(ServerMsg::Error {
-                        agent_id: None,
-                        message: format!("vault append failed: {e}"),
-                    }),
-                }
-            }
+            handlers::vault::handle_vault_append(state, send_control, dir, path, text)
         }
         ClientMsg::VaultWrite {
             dir,
@@ -2847,353 +1777,39 @@ fn handle_client_msg_scoped(
             create_only,
             recreate_missing,
             request_id,
-        } => {
-            let result = (|| -> Result<(), String> {
-                if !path.ends_with(".md") {
-                    return Err(format!("vault write refused: {path}"));
-                }
-                let file = vault_sandbox_resolve(state, &dir, &path)?;
-                if create_only {
-                    canvasd::vault::create_text_if_absent(&file, &text)
-                } else if recreate_missing {
-                    canvasd::vault::write_snapshot_text(&file, &text, base_text.as_deref())
-                } else {
-                    canvasd::vault::write_text_if_unchanged(&file, &text, base_text.as_deref())
-                }
-            })();
-
-            match result {
-                Ok(()) => {
-                    send_control(ServerMsg::VaultFile {
-                        dir: Some(dir.clone()),
-                        path: path.clone(),
-                        text,
-                    });
-                    if let Some(request_id) = request_id {
-                        send_control(ServerMsg::VaultWriteResult {
-                            request_id,
-                            path: path.clone(),
-                            success: true,
-                            error: None,
-                        });
-                    }
-                }
-                Err(error) => {
-                    if let Some(request_id) = request_id {
-                        send_control(ServerMsg::VaultWriteResult {
-                            request_id,
-                            path: path.clone(),
-                            success: false,
-                            error: Some(error),
-                        });
-                    } else {
-                        send_control(ServerMsg::Error {
-                            agent_id: None,
-                            message: error,
-                        });
-                    }
-                }
-            }
-        }
+        } => handlers::vault::handle_vault_write(
+            state,
+            send_control,
+            dir,
+            path,
+            text,
+            base_text,
+            create_only,
+            recreate_missing,
+            request_id,
+        ),
         ClientMsg::VaultWriteAsset {
             dir,
             path,
             data,
             request_id,
-        } => {
-            // Older browser clients do not understand vault_asset_failed.
-            // Preserve their established error event when they omit the new
-            // correlation id; current clients use the typed result below.
-            let send_asset_failed = |request_id: Option<String>, message: String| {
-                if request_id.is_none() {
-                    send_control(ServerMsg::Error {
-                        agent_id: None,
-                        message: message.clone(),
-                    });
-                }
-                send_control(ServerMsg::VaultAssetFailed {
-                    request_id,
-                    message,
-                });
-            };
-            if dir.is_empty() {
-                send_asset_failed(
-                    request_id,
-                    "vault write-asset refused: no vault dir".to_string(),
-                );
-            } else if path.is_empty() || path.ends_with('/') {
-                send_asset_failed(request_id, format!("vault write-asset refused: {path}"));
-            } else {
-                // Assets obey the exact same sandbox as every other vault
-                // operation: the destination is resolved through the canonical,
-                // allowed vault root before any directory is created or byte is
-                // written. In particular `root.join(path)` must never see the
-                // client-supplied path directly — an absolute path would replace
-                // the root, and an intermediate symlink could point outside it.
-                let file = vault_sandbox_resolve(state, &dir, &path);
-                let root = vault_sandbox_dir(state, &dir);
-                match (file, root) {
-                    (Err(e), _) => send_asset_failed(request_id, e),
-                    (_, Err(e)) => send_asset_failed(request_id, e),
-                    (Ok(file), Ok(root)) if file == root => {
-                        // Unlike markdown writes, assets have no extension gate.
-                        // `.` (or a link back to the vault root) resolves to the
-                        // root directory itself; treating that as a file would make
-                        // the dedupe parent the vault's PARENT and invent names like
-                        // `vault-2` outside the sandbox.
-                        send_asset_failed(request_id, format!("vault write-asset refused: {path}"));
-                    }
-                    (Ok(file), Ok(root)) => {
-                        match base64::engine::general_purpose::STANDARD.decode(&data) {
-                            Ok(bytes) if bytes.len() <= 8 * 1024 * 1024 => {
-                                // Never clobber: foo.png → foo-2.png. symlink_metadata
-                                // (not exists()) so a dangling symlink also counts as
-                                // taken — writing through it would escape the vault.
-                                let result = (|| -> Result<String, String> {
-                                    // Never clobber: foo.png → foo-2.png. Open with
-                                    // create_new (O_EXCL) per candidate — atomic, so
-                                    // concurrent drops can't race a check-then-write
-                                    // into an overwrite, and a dangling symlink fails
-                                    // EEXIST instead of being written through.
-                                    if let Some(parent) = file.parent() {
-                                        std::fs::create_dir_all(parent)
-                                            .map_err(|e| e.to_string())?;
-                                    }
-                                    let stem = file
-                                        .file_stem()
-                                        .unwrap_or_default()
-                                        .to_string_lossy()
-                                        .to_string();
-                                    let ext = file
-                                        .extension()
-                                        .map(|e| format!(".{}", e.to_string_lossy()))
-                                        .unwrap_or_default();
-                                    let parent =
-                                        file.parent().map(|p| p.to_path_buf()).unwrap_or_default();
-                                    let mut saved_path = None;
-                                    for cand in std::iter::once(file.clone()).chain(
-                                        (2..100).map(|i| parent.join(format!("{stem}-{i}{ext}"))),
-                                    ) {
-                                        match std::fs::OpenOptions::new()
-                                            .write(true)
-                                            .create_new(true)
-                                            .open(&cand)
-                                        {
-                                            Ok(f) => {
-                                                // Reserve the name atomically, write the
-                                                // bytes to a sibling tmp file, then rename
-                                                // over the reservation — a failed write
-                                                // never leaves a truncated final file.
-                                                drop(f);
-                                                let tmp =
-                                                    cand.parent().unwrap_or(&root).join(format!(
-                                                        ".{}.tmp-{}",
-                                                        cand.file_name()
-                                                            .unwrap_or_default()
-                                                            .to_string_lossy(),
-                                                        std::process::id(),
-                                                    ));
-                                                // create_new on the tmp too — a vault file that
-                                                // happens to share the tmp name must never be
-                                                // truncated; cleanup only removes files we made.
-                                                let outcome = match std::fs::OpenOptions::new()
-                                                    .write(true)
-                                                    .create_new(true)
-                                                    .open(&tmp)
-                                                {
-                                                    Ok(mut f) => {
-                                                        let r = std::io::Write::write_all(
-                                                            &mut f, &bytes,
-                                                        );
-                                                        drop(f);
-                                                        r.and_then(|()| {
-                                                            std::fs::rename(&tmp, &cand)
-                                                        })
-                                                        .inspect_err(|_| {
-                                                            let _ = std::fs::remove_file(&tmp);
-                                                        })
-                                                    }
-                                                    Err(e) => Err(e), // preexisting tmp — never touch it
-                                                };
-                                                if let Err(e) = outcome {
-                                                    let _ = std::fs::remove_file(&cand); // our empty reservation
-                                                    return Err(e.to_string());
-                                                }
-                                                saved_path = Some(
-                                                    cand.strip_prefix(&root)
-                                                        .unwrap_or(&cand)
-                                                        .to_string_lossy()
-                                                        .replace('\\', "/"),
-                                                );
-                                                break;
-                                            }
-                                            Err(e)
-                                                if e.kind()
-                                                    == std::io::ErrorKind::AlreadyExists =>
-                                            {
-                                                continue
-                                            }
-                                            Err(e) => return Err(e.to_string()),
-                                        }
-                                    }
-                                    saved_path.ok_or_else(|| format!("no free name for {path}"))
-                                })();
-                                match result {
-                                    Ok(saved_path) => {
-                                        if let Ok(mut entries) = vault_list_entries(&root) {
-                                            entries.truncate(2000);
-                                            send_control(ServerMsg::VaultListing { dir, entries });
-                                        }
-                                        send_control(ServerMsg::VaultAssetSaved {
-                                            request_id,
-                                            path: saved_path,
-                                        });
-                                    }
-                                    Err(e) => send_asset_failed(
-                                        request_id,
-                                        format!("vault write-asset failed: {e}"),
-                                    ),
-                                }
-                            }
-                            _ => send_asset_failed(
-                                request_id,
-                                format!("vault write-asset refused: {path}"),
-                            ),
-                        }
-                    }
-                }
-            }
-        }
+        } => handlers::vault::handle_vault_write_asset(
+            state,
+            send_control,
+            dir,
+            path,
+            data,
+            request_id,
+        ),
         ClientMsg::VaultSearch { dir, query } => {
-            let root = match vault_sandbox_dir(state, &dir) {
-                Ok(r) => r,
-                Err(e) => {
-                    send_control(ServerMsg::Error {
-                        agent_id: None,
-                        message: e,
-                    });
-                    return;
-                }
-            };
-            let needle = query.to_lowercase();
-            let mut hits = Vec::new();
-            let mut scanned = 0usize;
-            if needle.len() >= 2 {
-                let mut stack = vec![root.clone()];
-                while let Some(d) = stack.pop() {
-                    if hits.len() >= 60 || scanned >= 500 {
-                        break;
-                    }
-                    if let Ok(rd) = std::fs::read_dir(&d) {
-                        for e in rd.flatten() {
-                            if hits.len() >= 60 {
-                                break;
-                            }
-                            let p = e.path();
-                            let name = e.file_name().to_string_lossy().to_string();
-                            if name.starts_with('.')
-                                || matches!(
-                                    name.as_str(),
-                                    "node_modules" | "target" | "dist" | "build"
-                                )
-                            {
-                                continue;
-                            }
-                            if e.file_type().map(|t| t.is_symlink()).unwrap_or(true) {
-                                continue;
-                            }
-                            if p.is_dir() {
-                                stack.push(p);
-                                continue;
-                            }
-                            if !name.ends_with(".md") {
-                                continue;
-                            }
-                            scanned += 1;
-                            let Ok(text) = std::fs::read_to_string(&p) else {
-                                continue;
-                            };
-                            let Ok(rel) = p.strip_prefix(&root) else {
-                                continue;
-                            };
-                            let rel = canvasd::paths::wire_rel_path(rel);
-                            for (i, line) in text.lines().enumerate() {
-                                if line.to_lowercase().contains(&needle) {
-                                    hits.push(protocol::VaultHit {
-                                        path: rel.clone(),
-                                        line: (i + 1) as u32,
-                                        text: line.trim().chars().take(160).collect(),
-                                    });
-                                    if hits.len() >= 60 {
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            send_control(ServerMsg::VaultHits { dir, query, hits });
+            handlers::vault::handle_vault_search(state, send_control, dir, query)
         }
-        ClientMsg::VaultDiscover => {
-            send_control(ServerMsg::VaultDiscovered {
-                vaults: canvasd::vault::discover(),
-            });
+        ClientMsg::VaultDiscover => handlers::vault::handle_vault_discover(state, send_control),
+        ClientMsg::VaultRegister { dir } => {
+            handlers::vault::handle_vault_register(state, send_control, dir)
         }
-        ClientMsg::VaultRegister { dir } => match canvasd::vault::register(&dir) {
-            Ok(vaults) => send_control(ServerMsg::VaultDiscovered { vaults }),
-            Err(e) => send_control(ServerMsg::Error {
-                agent_id: None,
-                message: format!("vault register failed: {e}"),
-            }),
-        },
         ClientMsg::GitPush { agent_id } => {
-            // Resolve under the agent's own workspace repo — an agent in an
-            // external workspace pushes its branch there, not under CANVAS_REPO.
-            let repo = state
-                .store
-                .agent_repo(&agent_id)
-                .ok()
-                .flatten()
-                .map(PathBuf::from)
-                .unwrap_or_else(|| state.repo_root.clone());
-            let wt = state
-                .store
-                .agent_worktree(&agent_id)
-                .ok()
-                .flatten()
-                .map(|w| repo.join(&w))
-                .filter(|p| p.is_dir());
-            match wt {
-                Some(dir) => {
-                    let out = std::process::Command::new("git")
-                        .args(["-C"])
-                        .arg(&dir)
-                        .args(["push", "-u", "origin", "HEAD"])
-                        .output();
-                    match out {
-                        Ok(o) if o.status.success() => send_control(ServerMsg::GitPushed {
-                            agent_id,
-                            output: String::from_utf8_lossy(&o.stderr).trim().to_string(),
-                        }),
-                        Ok(o) => send_control(ServerMsg::Error {
-                            agent_id: Some(agent_id),
-                            message: format!(
-                                "git push: {}",
-                                String::from_utf8_lossy(&o.stderr).trim()
-                            ),
-                        }),
-                        Err(e) => send_control(ServerMsg::Error {
-                            agent_id: Some(agent_id),
-                            message: e.to_string(),
-                        }),
-                    }
-                }
-                None => send_control(ServerMsg::Error {
-                    agent_id: Some(agent_id),
-                    message: "no worktree for agent".into(),
-                }),
-            }
+            handlers::agents::handle_git_push(state, send_control, agent_id)
         }
         ClientMsg::ArtifactCreate {
             board_id,
@@ -3202,427 +1818,57 @@ fn handle_client_msg_scoped(
             title,
             path,
             text,
-        } => {
-            let id = format!("art-{}", uuid_like());
-            let board = board_id
-                .or_else(|| {
-                    agent_id
-                        .as_deref()
-                        .and_then(|a| state.store.agent_board(a).ok().flatten())
-                })
-                .unwrap_or_else(|| "main".to_string());
-            let agent_name = agent_id
-                .as_deref()
-                .and_then(|a| state.store.agent_name(a).ok().flatten());
-            match state.store.artifact_created(
-                &id,
-                &board,
-                agent_id.as_deref(),
-                &kind,
-                &title,
-                path.as_deref(),
-                text.as_deref(),
-            ) {
-                Ok(()) => send_control(ServerMsg::ArtifactCreated {
-                    artifact: protocol::SnapshotArtifact {
-                        artifact_id: id,
-                        board_id: board,
-                        agent_id,
-                        agent_name,
-                        kind,
-                        title,
-                        path,
-                        text,
-                        created_at: String::new(),
-                    },
-                }),
-                Err(e) => send_control(ServerMsg::Error {
-                    agent_id: None,
-                    message: e.to_string(),
-                }),
-            }
-        }
+        } => handlers::knowledge::handle_artifact_create(
+            state,
+            send_control,
+            board_id,
+            agent_id,
+            kind,
+            title,
+            path,
+            text,
+        ),
         ClientMsg::ArtifactDelete { artifact_id } => {
-            match state.store.artifact_deleted(&artifact_id) {
-                Ok(()) => send_control(ServerMsg::ArtifactDeleted { artifact_id }),
-                Err(e) => send_control(ServerMsg::Error {
-                    agent_id: None,
-                    message: e.to_string(),
-                }),
-            }
+            handlers::knowledge::handle_artifact_delete(state, send_control, artifact_id)
         }
-        ClientMsg::NoteDelete { note_id } => match state.store.note_deleted(&note_id) {
-            Ok(()) => send_control(ServerMsg::NoteDeleted { note_id }),
-            Err(e) => send_control(ServerMsg::Error {
-                agent_id: None,
-                message: e.to_string(),
-            }),
-        },
+        ClientMsg::NoteDelete { note_id } => {
+            handlers::knowledge::handle_note_delete(state, send_control, note_id)
+        }
         ClientMsg::Digest { board_id } => {
-            let board_id = board_id.as_deref().unwrap_or("main");
-            let rows = state.store.agents_snapshot().unwrap_or_default();
-            let mut md = format!("# Session digest — {board_id}\n\n");
-            for (id, name, command, _wt, status, _ws, _perm, agent_board, acct) in &rows {
-                if agent_board.as_deref().unwrap_or("main") != board_id {
-                    continue;
-                }
-                md.push_str(&format!("## {name} (`{command}`) — {status}"));
-                if let Some(l) = acct {
-                    md.push_str(&format!(" · @{l}"));
-                }
-                md.push('\n');
-                let tail = state
-                    .agents
-                    .scrollback(id)
-                    .map(|b| String::from_utf8_lossy(&b).to_string())
-                    .unwrap_or_default();
-                let cli = state.agents.cli_kind(id);
-                let lines: Vec<String> = tail
-                    .lines()
-                    .filter_map(|l| canvasd::agent::last_visible_line_for(cli, l))
-                    .filter(|l| !l.is_empty())
-                    .collect();
-                for l in lines.iter().rev().take(6).rev() {
-                    md.push_str(&format!("    {l}\n"));
-                }
-                md.push('\n');
-            }
-            send_control(ServerMsg::SessionDigest {
-                board_id: board_id.to_string(),
-                text: md,
-            });
+            handlers::knowledge::handle_digest(state, send_control, board_id)
         }
         ClientMsg::StudioDoc { board_id } => {
-            let board = board_id.unwrap_or_else(|| "main".to_string());
-            let mut md = String::from(
-                "# Studio — repo dossier
-
-",
-            );
-            // Repo structure (depth 2, skipping dependency dirs).
-            let repo = &state.repo_root;
-            md.push_str(&format!(
-                "## Tree — {}
-
-```
-",
-                repo.display()
-            ));
-            fn walk(d: &std::path::Path, depth: usize, prefix: &str, out: &mut String) {
-                if depth > 2 {
-                    return;
-                }
-                let mut entries: Vec<_> = std::fs::read_dir(d)
-                    .map(|rd| rd.flatten().collect())
-                    .unwrap_or_default();
-                entries.sort_by_key(|e| e.file_name());
-                for e in entries {
-                    let name = e.file_name().to_string_lossy().to_string();
-                    if name.starts_with('.')
-                        || matches!(name.as_str(), "node_modules" | "target" | "dist" | "build")
-                    {
-                        continue;
-                    }
-                    out.push_str(&format!(
-                        "{prefix}{name}{}
-",
-                        if e.path().is_dir() { "/" } else { "" }
-                    ));
-                    if e.path().is_dir() {
-                        walk(&e.path(), depth + 1, &format!("{prefix}  "), out);
-                    }
-                }
-            }
-            walk(repo, 0, "", &mut md);
-            md.push_str(
-                "```
-
-",
-            );
-            // README first section.
-            if let Ok(readme) = std::fs::read_to_string(repo.join("README.md")) {
-                let head: String = readme.lines().take(40).collect::<Vec<_>>().join(
-                    "
-",
-                );
-                md.push_str(&format!(
-                    "## README (head)
-
-{head}
-
-"
-                ));
-            }
-            // Agents on this board.
-            let agents = state.store.agents_snapshot().unwrap_or_default();
-            md.push_str(
-                "## Agents
-
-",
-            );
-            for (_id, name, command, _wt, status, _ws, _perm, bd, acct) in &agents {
-                if bd.as_deref().unwrap_or("main") != board {
-                    continue;
-                }
-                md.push_str(&format!(
-                    "- **{name}** (`{command}`) — {status}{}
-",
-                    acct.as_ref()
-                        .map(|l| format!(" · @{l}"))
-                        .unwrap_or_default()
-                ));
-            }
-            // Notes + artifacts index.
-            let notes = state.store.all_notes().unwrap_or_default();
-            let board_notes: Vec<_> = notes.iter().filter(|n| n.1 == board).collect();
-            if !board_notes.is_empty() {
-                md.push_str(
-                    "
-## Notes
-
-",
-                );
-                for (_id, _b, col, text, _pos, due) in &board_notes {
-                    md.push_str(&format!(
-                        "- [{col}] {text}{}
-",
-                        due.as_ref()
-                            .map(|d| format!(" (due {d})"))
-                            .unwrap_or_default()
-                    ));
-                }
-            }
-            let arts = state.store.artifacts_snapshot().unwrap_or_default();
-            if !arts.is_empty() {
-                md.push_str(
-                    "
-## Artifacts
-
-",
-                );
-                for (id, bd, agent, kind, title, _p, _t, at) in &arts {
-                    if bd != &board {
-                        continue;
-                    }
-                    md.push_str(&format!(
-                        "- `{kind}` **{title}** — {} ({at}, `{id}`)
-",
-                        agent.as_deref().unwrap_or("-")
-                    ));
-                }
-            }
-            send_control(ServerMsg::StudioDocMd { text: md });
+            handlers::knowledge::handle_studio_doc(state, send_control, board_id)
         }
         ClientMsg::MemoryRead { node_id } => {
-            let path = memory_path(state, &node_id);
-            let text = std::fs::read_to_string(&path).unwrap_or_default();
-            send_control(ServerMsg::Memory { node_id, text });
+            handlers::knowledge::handle_memory_read(state, send_control, node_id)
         }
         ClientMsg::MemoryWrite {
             node_id,
             text,
             request_id,
         } => {
-            let path = memory_path(state, &node_id);
-            if let Some(p) = path.parent() {
-                let _ = std::fs::create_dir_all(p);
-            }
-            match std::fs::write(&path, &text) {
-                Ok(()) => {
-                    send_control(ServerMsg::Memory {
-                        node_id: node_id.clone(),
-                        text,
-                    });
-                    if let Some(request_id) = request_id {
-                        send_control(ServerMsg::MemoryWriteResult {
-                            request_id,
-                            node_id,
-                            success: true,
-                            error: None,
-                        });
-                    }
-                }
-                Err(e) => {
-                    let message = e.to_string();
-                    if let Some(request_id) = request_id {
-                        send_control(ServerMsg::MemoryWriteResult {
-                            request_id,
-                            node_id,
-                            success: false,
-                            error: Some(message),
-                        });
-                    } else {
-                        send_control(ServerMsg::Error {
-                            agent_id: None,
-                            message,
-                        });
-                    }
-                }
-            }
+            handlers::knowledge::handle_memory_write(state, send_control, node_id, text, request_id)
         }
         ClientMsg::MemoryCardsRead { scope_id } => {
-            let valid_scope = scope_id == "main"
-                || scope_id == "all"
-                || state
-                    .store
-                    .workspace_repo(&scope_id)
-                    .ok()
-                    .flatten()
-                    .is_some();
-            if !valid_scope {
-                send_control(ServerMsg::Error {
-                    agent_id: None,
-                    message: "unknown memory scope".into(),
-                });
-                return;
-            }
-            match state.store.memory_cards_snapshot(&scope_id) {
-                Ok(rows) => {
-                    let cards = rows
-                        .into_iter()
-                        .map(|(card_id, scope_id, category, title, content, targets)| {
-                            Ok(canvasd::protocol::SnapshotMemoryCard {
-                                card_id,
-                                scope_id,
-                                category,
-                                title,
-                                content,
-                                targets: serde_json::from_str(&targets)
-                                    .map_err(|e| e.to_string())?,
-                            })
-                        })
-                        .collect::<Result<Vec<_>, String>>();
-                    match cards {
-                        Ok(cards) => send_control(ServerMsg::MemoryCards { scope_id, cards }),
-                        Err(message) => send_control(ServerMsg::Error {
-                            agent_id: None,
-                            message,
-                        }),
-                    }
-                }
-                Err(e) => send_control(ServerMsg::Error {
-                    agent_id: None,
-                    message: e.to_string(),
-                }),
-            }
+            handlers::knowledge::handle_memory_cards_read(state, send_control, scope_id)
         }
         ClientMsg::MemoryCardsWrite {
             scope_id,
             cards,
             request_id,
-        } => {
-            let result = (|| -> Result<Vec<canvasd::protocol::SnapshotMemoryCard>, String> {
-                let valid_scope = scope_id == "main"
-                    || scope_id == "all"
-                    || state
-                        .store
-                        .workspace_repo(&scope_id)
-                        .ok()
-                        .flatten()
-                        .is_some();
-                if !valid_scope {
-                    return Err("unknown memory scope".into());
-                }
-                let mut rows = Vec::with_capacity(cards.len());
-                for card in cards {
-                    canvasd::protocol::validate_memory_card(&card, &scope_id)?;
-                    let targets =
-                        serde_json::to_string(&card.targets).map_err(|e| e.to_string())?;
-                    rows.push((
-                        card.card_id,
-                        card.category,
-                        card.title,
-                        card.content,
-                        targets,
-                    ));
-                }
-                state
-                    .store
-                    .memory_cards_replace(&scope_id, &rows)
-                    .map_err(|e| e.to_string())?;
-                state
-                    .store
-                    .memory_cards_snapshot(&scope_id)
-                    .map_err(|e| e.to_string())?
-                    .into_iter()
-                    .map(|(card_id, scope_id, category, title, content, targets)| {
-                        Ok(canvasd::protocol::SnapshotMemoryCard {
-                            card_id,
-                            scope_id,
-                            category,
-                            title,
-                            content,
-                            targets: serde_json::from_str(&targets).map_err(|e| e.to_string())?,
-                        })
-                    })
-                    .collect()
-            })();
-            match result {
-                Ok(cards) => {
-                    send_control(ServerMsg::MemoryCards {
-                        scope_id: scope_id.clone(),
-                        cards,
-                    });
-                    if let Some(request_id) = request_id {
-                        send_control(ServerMsg::MemoryCardsWriteResult {
-                            request_id,
-                            scope_id,
-                            success: true,
-                            error: None,
-                        });
-                    }
-                }
-                Err(error) => {
-                    if let Some(request_id) = request_id {
-                        send_control(ServerMsg::MemoryCardsWriteResult {
-                            request_id,
-                            scope_id,
-                            success: false,
-                            error: Some(error),
-                        });
-                    } else {
-                        send_control(ServerMsg::Error {
-                            agent_id: None,
-                            message: error,
-                        });
-                    }
-                }
-            }
-        }
+        } => handlers::knowledge::handle_memory_cards_write(
+            state,
+            send_control,
+            scope_id,
+            cards,
+            request_id,
+        ),
         ClientMsg::DeleteWorkspace { workspace_id } => {
-            match state.store.workspace_deleted(&workspace_id) {
-                Ok(true) => send_control(ServerMsg::WorkspaceDeleted { workspace_id }),
-                Ok(false) => send_control(ServerMsg::Error {
-                    agent_id: None,
-                    message: "workspace has live agents".into(),
-                }),
-                Err(e) => send_control(ServerMsg::Error {
-                    agent_id: None,
-                    message: e.to_string(),
-                }),
-            }
+            handlers::boards::handle_delete_workspace(state, send_control, workspace_id)
         }
         ClientMsg::DiffDetail { agent_id } => {
-            // Live agents come from the manager; exited agents fall back
-            // to their persisted worktree path so a done node's diff is
-            // still readable.
-            let wt = state.agents.worktree(&agent_id).or_else(|| {
-                state
-                    .store
-                    .agent_worktree_abs(&agent_id, &state.repo_root)
-                    .ok()
-                    .flatten()
-            });
-            match wt {
-                Some(wt) => send_control(ServerMsg::DiffDetail {
-                    agent_id,
-                    diff: dirty_diff(&wt),
-                }),
-                None => send_control(ServerMsg::Error {
-                    agent_id: Some(agent_id),
-                    message: "no such agent".into(),
-                }),
-            }
+            handlers::agents::handle_diff_detail(state, send_control, agent_id)
         }
     }
 }
@@ -4532,7 +2778,7 @@ async fn main() -> Result<()> {
 
 #[cfg(test)]
 mod repo_write_authorization_tests {
-    use super::registered_repo_dir;
+    use crate::handlers::vault::registered_repo_dir;
     use crate::store::Store;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -4578,7 +2824,7 @@ mod repo_write_authorization_tests {
 
 #[cfg(test)]
 mod wire_path_tests {
-    use super::{repo_tree_entries, vault_list_entries};
+    use crate::handlers::vault::{repo_tree_entries, vault_list_entries};
 
     fn temp_vault(tag: &str) -> std::path::PathBuf {
         let root = std::env::temp_dir().join(format!(
