@@ -1,0 +1,763 @@
+use crate::*;
+use tracing::warn;
+
+pub(crate) fn handle_set_permission(
+    state: &Arc<AppState>,
+    send_control: &impl Fn(ServerMsg),
+    agent_id: String,
+    permission: String,
+) {
+    let level = protocol::normalize_permission(Some(&permission));
+    state.agents.set_permission(&agent_id, level);
+    if let Err(e) = state.store.set_agent_permission(&agent_id, level) {
+        warn!(%e, "persist permission");
+    }
+    send_control(ServerMsg::PermissionChanged {
+        agent_id,
+        permission: level.to_string(),
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn handle_spawn_agent(
+    state: &Arc<AppState>,
+    send_control: &impl Fn(ServerMsg),
+    name: String,
+    command: String,
+    cwd: String,
+    workspace_id: Option<String>,
+    permission: Option<String>,
+    board_id: Option<String>,
+    account_id: Option<String>,
+    initial_input: Option<String>,
+) {
+    let level = protocol::normalize_permission(permission.as_deref());
+    match spawn_agent(
+        state,
+        &name,
+        &command,
+        &cwd,
+        workspace_id.as_deref(),
+        level,
+        board_id.as_deref(),
+        account_id.as_deref(),
+        initial_input.as_deref(),
+        None,
+        None,
+    ) {
+        Ok((id, board, ready)) => {
+            // Quick request: type the task into the fresh PTY once the
+            // CLI has had a moment to boot (CLIs redraw their TUI on
+            // stdin, so arriving text just queues as the first line).
+            // The copy in the fallback state is NOT cleared on write —
+            // fallback only fires when the original died within seconds
+            // of launch, so its copy of the task never completed and
+            // re-running it on the replacement is the correct retry
+            // semantics.
+            if let Some(text) = initial_input {
+                let gate_state = state.clone();
+                let target = id.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                    let mut data = text.into_bytes();
+                    data.push(b'\r');
+                    let _ = gated_write(&gate_state, &target, &data);
+                });
+            }
+            // spawn_agent registers nothing beyond what the spawn
+            // helper already did — release the exit watcher.
+            let _ = ready.send(());
+            let wt = state
+                .agents
+                .worktree(&id)
+                .map(|p| p.to_string_lossy().to_string());
+            send_control(ServerMsg::Spawned {
+                agent_id: id.clone(),
+                name,
+                command,
+                permission: level.to_string(),
+                workspace_id,
+                board_id: board,
+                fallback_from: None,
+                worktree: wt,
+                session: state.store.agent_session(&id).ok().flatten(),
+            });
+        }
+        Err(e) => send_control(ServerMsg::Error {
+            agent_id: None,
+            message: e.to_string(),
+        }),
+    }
+}
+
+pub(crate) fn handle_resume_agent(
+    state: &Arc<AppState>,
+    send_control: &impl Fn(ServerMsg),
+    agent_id: String,
+) {
+    let row = state
+        .store
+        .agents_snapshot()
+        .ok()
+        .and_then(|rows| rows.into_iter().find(|row| row.0 == agent_id));
+    let Some(row) = row else {
+        send_control(ServerMsg::Error {
+            agent_id: Some(agent_id),
+            message: "agent session not found".into(),
+        });
+        return;
+    };
+    if row.4 != "exited" {
+        send_control(ServerMsg::Error {
+            agent_id: Some(agent_id),
+            message: "only an exited agent can be resumed".into(),
+        });
+        return;
+    }
+    let session = state.store.agent_session(&agent_id).ok().flatten();
+    let Some(resume_command) =
+        canvasd::cli_session::resume_session_command(&row.2, session.as_ref())
+    else {
+        send_control(ServerMsg::Error {
+            agent_id: Some(agent_id),
+            message: "conversation resume is not supported for this command".into(),
+        });
+        return;
+    };
+    if let Err(error) = state.store.agent_resume_started(&agent_id) {
+        send_control(ServerMsg::Error {
+            agent_id: Some(agent_id),
+            message: error.to_string(),
+        });
+        return;
+    }
+    match spawn_agent_inner(
+        state,
+        Some(&row.0),
+        &row.1,
+        &resume_command,
+        ".",
+        row.5.as_deref(),
+        &row.6,
+        row.7.as_deref(),
+        row.8.as_deref(),
+        None,
+        Some(vec![resume_command.clone()]),
+        None,
+    ) {
+        Ok((id, board, ready)) => {
+            let _ = ready.send(());
+            let worktree = state
+                .agents
+                .worktree(&id)
+                .map(|p| p.to_string_lossy().to_string());
+            send_control(ServerMsg::Spawned {
+                agent_id: id,
+                name: row.1,
+                command: row.2,
+                permission: row.6,
+                workspace_id: row.5,
+                board_id: board.or(row.7),
+                fallback_from: None,
+                worktree,
+                session,
+            });
+        }
+        Err(error) => send_control(ServerMsg::Error {
+            agent_id: Some(agent_id.clone()),
+            message: {
+                let _ = state.store.agent_resume_failed(&agent_id);
+                error.to_string()
+            },
+        }),
+    }
+}
+
+pub(crate) fn handle_fresh_agent_session(
+    state: &Arc<AppState>,
+    send_control: &impl Fn(ServerMsg),
+    agent_id: String,
+) {
+    let row = state
+        .store
+        .agents_snapshot()
+        .ok()
+        .and_then(|rows| rows.into_iter().find(|row| row.0 == agent_id));
+    let Some(row) = row else {
+        send_control(ServerMsg::Error {
+            agent_id: Some(agent_id),
+            message: "agent session not found".into(),
+        });
+        return;
+    };
+    if row.4 != "exited" {
+        send_control(ServerMsg::Error {
+            agent_id: Some(agent_id),
+            message: "only an exited agent can start a fresh session".into(),
+        });
+        return;
+    }
+    // Known providers receive a fresh provider session descriptor.
+    // Plain shells and custom commands have no conversation adapter,
+    // but can still start a new process using their stored command.
+    let prepared = canvasd::cli_session::prepare_session(&row.2);
+    let launch_command = prepared
+        .as_ref()
+        .map(|session| session.launch_command.clone())
+        .unwrap_or_else(|| row.2.clone());
+    if let Err(error) = state.store.agent_resume_started(&agent_id) {
+        send_control(ServerMsg::Error {
+            agent_id: Some(agent_id),
+            message: error.to_string(),
+        });
+        return;
+    }
+    match spawn_agent_inner(
+        state,
+        Some(&row.0),
+        &row.1,
+        &launch_command,
+        ".",
+        row.5.as_deref(),
+        &row.6,
+        row.7.as_deref(),
+        row.8.as_deref(),
+        None,
+        Some(vec![launch_command.clone()]),
+        None,
+    ) {
+        Ok((id, board, ready)) => {
+            let session = prepared.map(|prepared| prepared.descriptor);
+            if let Some(descriptor) = session.as_ref() {
+                if let Err(error) = state.store.set_agent_session(&id, descriptor) {
+                    warn!(%error, "failed to persist fresh provider session descriptor");
+                }
+            }
+            let _ = ready.send(());
+            let worktree = state
+                .agents
+                .worktree(&id)
+                .map(|p| p.to_string_lossy().to_string());
+            send_control(ServerMsg::Spawned {
+                agent_id: id,
+                name: row.1,
+                command: row.2,
+                permission: row.6,
+                workspace_id: row.5,
+                board_id: board.or(row.7),
+                fallback_from: None,
+                worktree,
+                session,
+            });
+        }
+        Err(error) => {
+            let _ = state.store.agent_resume_failed(&agent_id);
+            send_control(ServerMsg::Error {
+                agent_id: Some(agent_id),
+                message: error.to_string(),
+            });
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn handle_delegate(
+    state: &Arc<AppState>,
+    send_control: &impl Fn(ServerMsg),
+    from: String,
+    name: String,
+    command: String,
+    task: String,
+    cwd: String,
+    workspace_id: Option<String>,
+    permission: Option<String>,
+    account_id: Option<String>,
+    board_id: Option<String>,
+    initial_input: Option<String>,
+    request_id: Option<String>,
+) {
+    // A delegation IS a spawn + a persisted edge. The edge returns
+    // when the child's PTY prints `CANVAS_RESULT: <summary>`.
+    let parent_level = state.store.agent_permission(&from).ok().flatten();
+    let requested = protocol::normalize_permission(permission.as_deref());
+    let level = protocol::clamp_to_parent(requested, parent_level.as_deref());
+    // The child lands on the requested board, else its parent's
+    // (orchestrator nodes aren't agents — they carry theirs over).
+    let parent_board = board_id.or(state.store.agent_board(&from).ok().flatten());
+    match spawn_agent(
+        state,
+        &name,
+        &command,
+        &cwd,
+        workspace_id.as_deref(),
+        level,
+        parent_board.as_deref(),
+        account_id.as_deref(),
+        initial_input.as_deref(),
+        None,
+        None,
+    ) {
+        Ok((id, board, ready)) => {
+            let edge_id = format!("edge-{}", &id[..8.min(id.len())]);
+            if let Err(e) = state.store.delegation_created(&edge_id, &from, &id, &task) {
+                warn!(error = %e, "failed to persist delegation");
+            }
+            state
+                .pending_results
+                .lock()
+                .unwrap()
+                .insert(id.clone(), edge_id.clone());
+            // The delegation ticket is the registration the exit
+            // watcher needs — release it only now that the ticket
+            // is in place.
+            let _ = ready.send(());
+            if let Some(text) = initial_input {
+                // Type the brief once the CLI has booted (same delay
+                // as spawn_agent). The fallback-state copy is NOT
+                // cleared on write — the original dying within
+                // seconds of launch means its copy of the brief never
+                // completed, so re-running it on the replacement is
+                // correct.
+                let gate_state = state.clone();
+                let target = id.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                    let mut data = text.into_bytes();
+                    data.push(b'\r');
+                    let _ = gated_write(&gate_state, &target, &data);
+                });
+            }
+            let wt = state
+                .agents
+                .worktree(&id)
+                .map(|p| p.to_string_lossy().to_string());
+            send_control(ServerMsg::Spawned {
+                agent_id: id.clone(),
+                name,
+                command,
+                permission: level.to_string(),
+                workspace_id: workspace_id.clone(),
+                board_id: board,
+                fallback_from: None,
+                worktree: wt,
+                session: state.store.agent_session(&id).ok().flatten(),
+            });
+            send_control(ServerMsg::Delegation {
+                request_id,
+                edge_id,
+                from,
+                to: id,
+                task,
+            });
+        }
+        Err(e) => {
+            if let Some(request_id) = request_id {
+                send_control(ServerMsg::DelegationRejected {
+                    request_id,
+                    from,
+                    name,
+                    message: e.to_string(),
+                });
+            } else {
+                send_control(ServerMsg::Error {
+                    agent_id: None,
+                    message: e.to_string(),
+                });
+            }
+        }
+    }
+}
+
+pub(crate) fn handle_pty_input(
+    state: &Arc<AppState>,
+    send_control: &impl Fn(ServerMsg),
+    agent_id: String,
+    data: String,
+) {
+    match base64::engine::general_purpose::STANDARD.decode(&data) {
+        Ok(bytes) => {
+            gated_write(state, &agent_id, &bytes);
+        }
+        Err(e) => send_control(ServerMsg::Error {
+            agent_id: Some(agent_id),
+            message: format!("bad base64: {e}"),
+        }),
+    }
+}
+
+pub(crate) fn handle_approve_input(
+    state: &Arc<AppState>,
+    send_control: &impl Fn(ServerMsg),
+    agent_id: String,
+) {
+    let result = write_approved_input(&state.pending_inputs, &agent_id, |bytes| {
+        state
+            .agents
+            .write(&agent_id, bytes)
+            .map_err(|error| error.to_string())
+    });
+    match result {
+        Ok(()) => send_control(ServerMsg::ApprovalResolved {
+            agent_id,
+            approved: true,
+        }),
+        Err(message) => {
+            let pending = message.is_some();
+            send_control(ServerMsg::ApprovalFailed {
+                agent_id,
+                pending,
+                message: message
+                    .unwrap_or_else(|| "approval expired or already resolved".to_string()),
+            });
+        }
+    }
+}
+
+pub(crate) fn handle_deny_input(
+    state: &Arc<AppState>,
+    send_control: &impl Fn(ServerMsg),
+    agent_id: String,
+) {
+    if state
+        .pending_inputs
+        .lock()
+        .unwrap()
+        .remove(&agent_id)
+        .is_some()
+    {
+        send_control(ServerMsg::ApprovalResolved {
+            agent_id,
+            approved: false,
+        });
+    } else {
+        send_control(ServerMsg::ApprovalFailed {
+            agent_id,
+            pending: false,
+            message: "approval expired or already resolved".to_string(),
+        });
+    }
+}
+
+pub(crate) fn handle_pty_resize(
+    state: &Arc<AppState>,
+    send_control: &impl Fn(ServerMsg),
+    agent_id: String,
+    cols: u16,
+    rows: u16,
+    request_id: Option<String>,
+) {
+    match state.agents.resize(&agent_id, cols, rows) {
+        Ok(()) => {
+            if let Some(request_id) = request_id {
+                send_control(ServerMsg::PtyResized {
+                    agent_id,
+                    request_id,
+                });
+            }
+        }
+        Err(e) => send_control(ServerMsg::Error {
+            agent_id: Some(agent_id),
+            message: e.to_string(),
+        }),
+    }
+}
+
+pub(crate) fn handle_confirm_destructive(
+    state: &Arc<AppState>,
+    send_control: &impl Fn(ServerMsg),
+    agent_id: String,
+    action: String,
+) {
+    // The ONLY path to destructive actions — never prompt text.
+    match action.as_str() {
+        "kill" => {
+            // A deliberate kill is operator intent — never retry.
+            // Disarm BEFORE signaling the PTY: the exit watcher fires
+            // as soon as the process closes and would claim the retry
+            // while the kill was still returning.
+            state.pending_fallbacks.lock().unwrap().remove(&agent_id);
+            match state.agents.kill(&agent_id) {
+                Ok(()) => {
+                    let _ = state.store.agent_status(&agent_id, "exited");
+                    send_control(ServerMsg::Status {
+                        agent_id,
+                        status: AgentStatus::Exited,
+                        source: canvasd::protocol::StatusSource::Process,
+                    });
+                }
+                Err(e) => send_control(ServerMsg::Error {
+                    agent_id: Some(agent_id),
+                    message: e.to_string(),
+                }),
+            }
+        }
+        "forget" => {
+            // Remove an (exited) agent from the db so the next
+            // snapshot stops resurrecting it — "clear done".
+            // Forget is operator intent too — a live agent cleared
+            // within seconds of launch must not respawn as a fallback.
+            // Disarm BEFORE the kill so the exit watcher can't claim
+            // the retry in between.
+            state.pending_fallbacks.lock().unwrap().remove(&agent_id);
+            // no-op if the agent is already gone
+            let _ = state.agents.kill(&agent_id);
+            match state.store.remove_agent(&agent_id) {
+                Ok(()) => send_control(ServerMsg::Status {
+                    agent_id,
+                    status: AgentStatus::Exited,
+                    source: canvasd::protocol::StatusSource::Process,
+                }),
+                Err(e) => send_control(ServerMsg::Error {
+                    agent_id: Some(agent_id),
+                    message: e.to_string(),
+                }),
+            }
+        }
+        other => send_control(ServerMsg::Error {
+            agent_id: Some(agent_id),
+            message: format!("unknown destructive action: {other}"),
+        }),
+    }
+}
+
+pub(crate) fn handle_kill_agent(
+    _state: &Arc<AppState>,
+    send_control: &impl Fn(ServerMsg),
+    agent_id: String,
+) {
+    // Direct kill requests are refused: require ConfirmDestructive.
+    send_control(ServerMsg::Error {
+        agent_id: Some(agent_id),
+        message: "kill requires confirm_destructive".into(),
+    });
+}
+
+pub(crate) fn handle_move_node(
+    state: &Arc<AppState>,
+    _send_control: &impl Fn(ServerMsg),
+    agent_id: String,
+    x: f64,
+    y: f64,
+) {
+    if let Err(e) = state.store.save_node_position(&agent_id, x, y) {
+        warn!(error = %e, "failed to save node position");
+    }
+}
+
+pub(crate) fn handle_create_account(
+    state: &Arc<AppState>,
+    send_control: &impl Fn(ServerMsg),
+    cli: String,
+    label: String,
+    env: Option<String>,
+) {
+    let account_id = format!("acct-{}", &uuid_like()[..8]);
+    let dir = format!(".canvas/accounts/{account_id}");
+    if let Err(e) = std::fs::create_dir_all(state.repo_root.join(&dir)) {
+        warn!(error = %e, "failed to create account dir");
+    }
+    match state
+        .store
+        .account_created(&account_id, &cli, &label, &dir, env.as_deref())
+    {
+        Ok(()) => send_control(ServerMsg::AccountCreated {
+            account_id,
+            cli,
+            label,
+            env,
+        }),
+        Err(e) => send_control(ServerMsg::Error {
+            agent_id: None,
+            message: e.to_string(),
+        }),
+    }
+}
+
+pub(crate) fn handle_delete_account(
+    state: &Arc<AppState>,
+    send_control: &impl Fn(ServerMsg),
+    account_id: String,
+) {
+    match state.store.account_deleted(&account_id) {
+        Ok(()) => send_control(ServerMsg::AccountDeleted { account_id }),
+        Err(e) => send_control(ServerMsg::Error {
+            agent_id: None,
+            message: e.to_string(),
+        }),
+    }
+}
+
+pub(crate) fn handle_pause_agent(
+    state: &Arc<AppState>,
+    send_control: &impl Fn(ServerMsg),
+    agent_id: String,
+) {
+    match state.agents.suspend_many(std::slice::from_ref(&agent_id)) {
+        Ok(affected) => send_control(ServerMsg::AgentControlResult {
+            agent_id: Some(agent_id),
+            action: "paused".into(),
+            affected,
+        }),
+        Err(message) => send_control(ServerMsg::Error {
+            agent_id: Some(agent_id),
+            message,
+        }),
+    }
+}
+
+pub(crate) fn handle_continue_agent(
+    state: &Arc<AppState>,
+    send_control: &impl Fn(ServerMsg),
+    agent_id: String,
+) {
+    match state.agents.resume_many(std::slice::from_ref(&agent_id)) {
+        Ok(affected) => send_control(ServerMsg::AgentControlResult {
+            agent_id: Some(agent_id),
+            action: "resumed".into(),
+            affected,
+        }),
+        Err(message) => send_control(ServerMsg::Error {
+            agent_id: Some(agent_id),
+            message,
+        }),
+    }
+}
+
+pub(crate) fn handle_pause_all(
+    state: &Arc<AppState>,
+    send_control: &impl Fn(ServerMsg),
+    board_id: Option<String>,
+) {
+    let board = board_id.unwrap_or_else(|| "main".to_string());
+    match state.agents.suspend_many(&loop_targets(state, &board, "*")) {
+        Ok(n) => send_control(ServerMsg::AgentProcessesPaused { count: n }),
+        Err(message) => send_control(ServerMsg::Error {
+            agent_id: None,
+            message,
+        }),
+    }
+}
+
+pub(crate) fn handle_resume_all(
+    state: &Arc<AppState>,
+    send_control: &impl Fn(ServerMsg),
+    board_id: Option<String>,
+) {
+    let board = board_id.unwrap_or_else(|| "main".to_string());
+    match state.agents.resume_many(&loop_targets(state, &board, "*")) {
+        Ok(n) => send_control(ServerMsg::AgentProcessesResumed { count: n }),
+        Err(message) => send_control(ServerMsg::Error {
+            agent_id: None,
+            message,
+        }),
+    }
+}
+
+pub(crate) fn handle_respawn_agent(
+    state: &Arc<AppState>,
+    send_control: &impl Fn(ServerMsg),
+    agent_id: String,
+) {
+    match respawn_agent(state, &agent_id) {
+        Ok(()) => {}
+        Err(e) => send_control(ServerMsg::Error {
+            agent_id: Some(agent_id),
+            message: e.to_string(),
+        }),
+    }
+}
+
+pub(crate) fn handle_transcript(
+    state: &Arc<AppState>,
+    send_control: &impl Fn(ServerMsg),
+    agent_id: String,
+) {
+    // Dead agents keep no live PTY — replay their on-disk
+    // transcript through the normal output channel.
+    match state.agents.scrollback(&agent_id) {
+        Some(buf) if !buf.is_empty() => {
+            let _ = state.events.send(Event::PtyOutput(agent_id, buf));
+        }
+        _ => send_control(ServerMsg::Error {
+            agent_id: Some(agent_id),
+            message: "no transcript for agent".into(),
+        }),
+    }
+}
+
+pub(crate) fn handle_git_push(
+    state: &Arc<AppState>,
+    send_control: &impl Fn(ServerMsg),
+    agent_id: String,
+) {
+    // Resolve under the agent's own workspace repo — an agent in an
+    // external workspace pushes its branch there, not under CANVAS_REPO.
+    let repo = state
+        .store
+        .agent_repo(&agent_id)
+        .ok()
+        .flatten()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| state.repo_root.clone());
+    let wt = state
+        .store
+        .agent_worktree(&agent_id)
+        .ok()
+        .flatten()
+        .map(|w| repo.join(&w))
+        .filter(|p| p.is_dir());
+    match wt {
+        Some(dir) => {
+            let out = std::process::Command::new("git")
+                .args(["-C"])
+                .arg(&dir)
+                .args(["push", "-u", "origin", "HEAD"])
+                .output();
+            match out {
+                Ok(o) if o.status.success() => send_control(ServerMsg::GitPushed {
+                    agent_id,
+                    output: String::from_utf8_lossy(&o.stderr).trim().to_string(),
+                }),
+                Ok(o) => send_control(ServerMsg::Error {
+                    agent_id: Some(agent_id),
+                    message: format!("git push: {}", String::from_utf8_lossy(&o.stderr).trim()),
+                }),
+                Err(e) => send_control(ServerMsg::Error {
+                    agent_id: Some(agent_id),
+                    message: e.to_string(),
+                }),
+            }
+        }
+        None => send_control(ServerMsg::Error {
+            agent_id: Some(agent_id),
+            message: "no worktree for agent".into(),
+        }),
+    }
+}
+
+pub(crate) fn handle_diff_detail(
+    state: &Arc<AppState>,
+    send_control: &impl Fn(ServerMsg),
+    agent_id: String,
+) {
+    // Live agents come from the manager; exited agents fall back
+    // to their persisted worktree path so a done node's diff is
+    // still readable.
+    let wt = state.agents.worktree(&agent_id).or_else(|| {
+        state
+            .store
+            .agent_worktree_abs(&agent_id, &state.repo_root)
+            .ok()
+            .flatten()
+    });
+    match wt {
+        Some(wt) => send_control(ServerMsg::DiffDetail {
+            agent_id,
+            diff: dirty_diff(&wt),
+        }),
+        None => send_control(ServerMsg::Error {
+            agent_id: Some(agent_id),
+            message: "no such agent".into(),
+        }),
+    }
+}
