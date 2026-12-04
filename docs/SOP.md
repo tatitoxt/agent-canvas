@@ -25,7 +25,7 @@ make dev
 CANVASD_TOKEN=<per-launch token>
 ```
 
-Open `http://localhost:5173/?token=<token>`.
+Open `http://localhost:5173/#token=<token>`.
 
 Pieces individually:
 
@@ -45,8 +45,10 @@ cd web && npm ci && npm run dev
 
 ## canvasctl (inside an agent terminal)
 
-Every spawned PTY gets `CANVAS_PORT`, `CANVAS_TOKEN`,
-`CANVAS_AGENT_ID` — `canvasctl` authenticates with those:
+Every spawned PTY gets `CANVAS_AGENT_ID` plus a control-plane credential
+path. Shim-backed Unix shells use `CANVAS_STATE_FILE` (rewritten with the
+live token on daemon reattach); direct fallback shells use `CANVAS_TOKEN` —
+`canvasctl` handles both:
 
 ```sh
 canvasctl agents                                                  # id  status  cmd  name
@@ -111,7 +113,7 @@ The Tauri shell mirrors the daemon's protocol types — a drifted
 ## Common failure modes
 
 **Web client stuck "offline" / 401.** The token is generated per launch —
-an old `?token=` in the URL or a bookmark is stale. Copy the fresh
+an old `#token=`/`?token=` in the URL or a bookmark is stale. Copy the fresh
 `CANVASD_TOKEN=` line and reload.
 
 **Port in use.** `canvasd` binds `127.0.0.1:4242` (or `CANVASD_PORT`).

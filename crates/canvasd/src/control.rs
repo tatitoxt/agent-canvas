@@ -606,7 +606,9 @@ struct ControlSocketState {
 
 #[derive(Deserialize)]
 struct WsQuery {
-    token: String,
+    /// Legacy upgrade-time credential; preferred clients authenticate with
+    /// the first control frame so the token does not appear in URLs.
+    token: Option<String>,
 }
 
 /// Axum router exposing the native orchestration control socket at `/ws`.
@@ -631,14 +633,36 @@ async fn ws_handler(
     Query(q): Query<WsQuery>,
     State(state): State<ControlSocketState>,
 ) -> impl IntoResponse {
-    let Some(identity) = state.auth.identity(&q.token) else {
-        return (StatusCode::UNAUTHORIZED, "invalid session token").into_response();
+    let identity = match q.token {
+        Some(token) => {
+            let Some(identity) = state.auth.identity(&token) else {
+                return (StatusCode::UNAUTHORIZED, "invalid session token").into_response();
+            };
+            Some(identity)
+        }
+        None => None,
     };
     ws.max_message_size(8 * 1024 * 1024)
         // Keep frame == message cap: some browsers (Firefox) send ws payloads
         // as a single frame, so a smaller frame cap rejects valid uploads.
         .max_frame_size(8 * 1024 * 1024)
         .on_upgrade(move |socket| handle_socket(socket, state, identity))
+}
+
+/// Read the first-frame bootstrap credential. Board state is replayed only
+/// after this succeeds, so an unauthenticated socket never observes the canvas.
+async fn read_bootstrap_token(socket: &mut WebSocket) -> Option<String> {
+    let msg = match tokio::time::timeout(Duration::from_secs(10), socket.recv()).await {
+        Ok(Some(Ok(msg))) => msg,
+        _ => return None,
+    };
+    match msg {
+        Message::Text(text) => match serde_json::from_str::<ClientMsg>(&text) {
+            Ok(ClientMsg::Authenticate { token }) => Some(token),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 fn snapshot_for(state: &ControlSocketState) -> Result<ServerMsg> {
@@ -655,8 +679,30 @@ fn snapshot_for(state: &ControlSocketState) -> Result<ServerMsg> {
 async fn handle_socket(
     mut socket: WebSocket,
     state: ControlSocketState,
-    identity: ControlIdentity,
+    preauthenticated: Option<ControlIdentity>,
 ) {
+    let identity = match preauthenticated {
+        Some(identity) => identity,
+        None => {
+            let Some(token) = read_bootstrap_token(&mut socket).await else {
+                let close = CloseFrame {
+                    code: close_code::POLICY,
+                    reason: "first control frame must authenticate".into(),
+                };
+                let _ = socket.send(Message::Close(Some(close))).await;
+                return;
+            };
+            let Some(identity) = state.auth.identity(&token) else {
+                let close = CloseFrame {
+                    code: close_code::POLICY,
+                    reason: "invalid session token".into(),
+                };
+                let _ = socket.send(Message::Close(Some(close))).await;
+                return;
+            };
+            identity
+        }
+    };
     let mut control_rx = state.orchestrator.subscribe_control();
     let mut pty_rx = state.orchestrator.subscribe_pty();
 
@@ -1104,6 +1150,9 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
     };
 
     match msg {
+        ClientMsg::Authenticate { .. } => {
+            orchestrator.emit_error(None, "socket is already authenticated");
+        }
         ClientMsg::SpawnAgent {
             name,
             command,

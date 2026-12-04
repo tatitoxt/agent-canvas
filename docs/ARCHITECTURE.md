@@ -52,9 +52,10 @@ Spawns each agent with `portable-pty`:
   back. Carriage returns are honored like a real screen (only the last
   non-empty `\r`-segment per line counts) so a prompt that overwrites itself
   can't fake a result.
-- **Env for `canvasctl`.** Each PTY gets `CANVAS_PORT`, `CANVAS_TOKEN` and
-  `CANVAS_AGENT_ID` so the `canvasctl` helper inside the terminal can call
-  back into the daemon.
+- **Credentials for `canvasctl`.** Shim-backed Unix PTYs get
+  `CANVAS_STATE_FILE` and `CANVAS_AGENT_ID`; the runtime file carries the
+  live port/token and is rewritten on daemon reattach. Direct PTYs (Windows
+  and fallback launches) also get `CANVAS_TOKEN` in the environment.
 - **Supervised input gate.** In the `supervised` permission mode, operator
   input typed in the terminal is stashed and only written after
   `approve_input` — the daemon holds one pending payload per agent.
@@ -75,19 +76,20 @@ the workspace repo when set, else `CANVAS_REPO`. This is what lets
 
 axum on `127.0.0.1:4242` (or `CANVAS_PORT`):
 
-- `GET /ws?token=…` — the websocket. On connect it immediately sends a
-  `snapshot` (boards, agents, delegations, workspaces, accounts, notes,
-  artifacts, automations, loops, node layout, pending approvals) then
-  streams `Event`s: control
+- `GET /ws` — the websocket. The client sends `authenticate` as its first
+  control frame; only then does the daemon send a `snapshot` (boards,
+  agents, delegations, workspaces, accounts, notes, artifacts, automations,
+  loops, node layout, pending approvals) and stream `Event`s: control
   messages as JSON text frames, PTY bytes as binary frames
-  (`encode_pty_frame`).
+  (`encode_pty_frame`). Legacy `?token=` upgrade auth remains for one
+  release.
 - `GET /health` — `{status, version}`.
 - `GET /api/github/{*rest}` — proxies the GitHub REST API through `gh api`
   when `gh` is installed (carrying auth), unauthenticated `curl` otherwise.
   Lets the frontend read branches/PRs without embedding a token.
 
-Auth is a per-launch random token compared in constant time; `?token=` on
-the websocket, `Authorization: Bearer` on `/api/*`.
+Auth is a per-launch random token compared in constant time; first-frame
+`authenticate` on the websocket, `Authorization: Bearer` on `/api/*`.
 
 ## The web client (`web/`)
 

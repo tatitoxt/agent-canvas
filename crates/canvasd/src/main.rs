@@ -1,8 +1,9 @@
 //! canvasd — local daemon for the agent canvas.
 //!
 //! Binds to 127.0.0.1 by default (`CANVASD_HOST` overrides). Every
-//! connection requires the per-launch session token (`?token=` on /ws,
-//! `Authorization: Bearer` on /api/*). Bound to a non-loopback address the
+//! connection requires the per-launch session token (first-frame
+//! `authenticate` on /ws, `Authorization: Bearer` on /api/*). Bound to a
+//! non-loopback address the
 //! daemon runs "exposed": share links require a token, CORS is
 //! deny-by-default — see docs/EXPOSING.md.
 
@@ -78,10 +79,14 @@ struct AppState {
     /// True when bound to a non-loopback address: share links require
     /// auth and CORS is deny-by-default (see `cors_layer`).
     exposed: bool,
-    /// Live WebSocket clients — capped so an exposed daemon cannot be
-    /// exhausted by connection floods.
+    /// Live authenticated WebSocket clients — capped so an exposed daemon
+    /// cannot be exhausted by connection floods.
     ws_clients: Arc<std::sync::atomic::AtomicUsize>,
     max_ws_clients: usize,
+    /// Upgraded sockets that have not yet sent their first-frame credential.
+    /// They are capped separately because the preferred auth path necessarily
+    /// accepts the upgrade before the credential is known.
+    preauth_ws_clients: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 /// Default cap on concurrent /ws clients (`CANVASD_MAX_WS_CLIENTS`).
@@ -96,15 +101,30 @@ impl Drop for WsClientGuard {
     }
 }
 
-fn try_acquire_ws_slot(state: &AppState) -> Option<WsClientGuard> {
+fn try_acquire_slot(
+    counter: &Arc<std::sync::atomic::AtomicUsize>,
+    max: usize,
+) -> Option<WsClientGuard> {
     use std::sync::atomic::Ordering;
-    state
-        .ws_clients
+    counter
         .try_update(Ordering::Acquire, Ordering::Relaxed, |n| {
-            (n < state.max_ws_clients).then_some(n + 1)
+            (n < max).then_some(n + 1)
         })
         .ok()
-        .map(|_| WsClientGuard(state.ws_clients.clone()))
+        .map(|_| WsClientGuard(counter.clone()))
+}
+
+fn try_acquire_ws_slot(state: &AppState) -> Option<WsClientGuard> {
+    try_acquire_slot(&state.ws_clients, state.max_ws_clients)
+}
+
+/// Bootstrap must complete promptly: enough slack for a few devices opening
+/// the board together, small enough that unauthenticated sockets cannot pin
+/// meaningful daemon resources.
+const MAX_PREAUTH_WS_CLIENTS: usize = 8;
+
+fn try_acquire_preauth_ws_slot(state: &AppState) -> Option<WsClientGuard> {
+    try_acquire_slot(&state.preauth_ws_clients, MAX_PREAUTH_WS_CLIENTS)
 }
 
 /// CORS policy: permissive on loopback so any local dev origin (vite,
@@ -270,7 +290,9 @@ enum Event {
 
 #[derive(Debug, Deserialize)]
 struct WsQuery {
-    token: String,
+    /// Legacy upgrade-time credential. New clients omit it and send an
+    /// `authenticate` control frame instead so the token stays out of URLs.
+    token: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1052,38 +1074,109 @@ async fn ws_handler(
     Query(q): Query<WsQuery>,
     State(state): State<Arc<AppState>>,
 ) -> impl IntoResponse {
-    let Some(scope) = resolve_scope(&state, &q.token) else {
-        return (StatusCode::UNAUTHORIZED, "invalid session token").into_response();
-    };
-    // The cap bounds non-operator clients only: a flood of observer
-    // sockets must never lock the operator out of their own board.
-    let slot = if scope == TokenScope::Operator {
-        None
-    } else {
-        let Some(slot) = try_acquire_ws_slot(&state) else {
-            return (
-                StatusCode::SERVICE_UNAVAILABLE,
-                "too many websocket clients",
-            )
-                .into_response();
-        };
-        Some(slot)
+    // Preferred clients authenticate with an `authenticate` control frame
+    // after the upgrade. `?token=` remains accepted for one release so older
+    // canvasctl/tests/native shells do not break, but it is no longer the
+    // documented bootstrap path.
+    let mut preauth_slot = None;
+    let preauthenticated = match q.token {
+        Some(token) => {
+            let Some(scope) = resolve_scope(&state, &token) else {
+                return (StatusCode::UNAUTHORIZED, "invalid session token").into_response();
+            };
+            // The cap bounds non-operator clients only: a flood of observer
+            // sockets must never lock the operator out of their own board.
+            let slot = if scope == TokenScope::Operator {
+                None
+            } else {
+                let Some(slot) = try_acquire_ws_slot(&state) else {
+                    return (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "too many websocket clients",
+                    )
+                        .into_response();
+                };
+                Some(slot)
+            };
+            Some((scope, token, slot))
+        }
+        None => {
+            let Some(slot) = try_acquire_preauth_ws_slot(&state) else {
+                return (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "too many unauthenticated websocket clients",
+                )
+                    .into_response();
+            };
+            preauth_slot = Some(slot);
+            None
+        }
     };
     ws.max_message_size(8 * 1024 * 1024)
         // Keep frame == message cap: some browsers (Firefox) send ws payloads
         // as a single frame, so a smaller frame cap rejects valid uploads.
         .max_frame_size(8 * 1024 * 1024)
-        .on_upgrade(move |socket| handle_socket(socket, state, scope, q.token, slot))
+        .on_upgrade(move |socket| handle_socket(socket, state, preauthenticated, preauth_slot))
+}
+
+/// Read the first-frame bootstrap credential. Anything else — binary PTY
+/// input, a board mutation, a malformed frame — closes before any board state
+/// or live event crosses the socket.
+async fn read_bootstrap_token(socket: &mut WebSocket) -> Option<String> {
+    let msg = match tokio::time::timeout(Duration::from_secs(10), socket.recv()).await {
+        Ok(Some(Ok(msg))) => msg,
+        _ => return None,
+    };
+    let token = match msg {
+        Message::Text(text) => match serde_json::from_str::<ClientMsg>(&text) {
+            Ok(ClientMsg::Authenticate { token }) => token,
+            _ => {
+                close_rate_limited_socket(socket, "first control frame must authenticate").await;
+                return None;
+            }
+        },
+        Message::Close(_) => return None,
+        _ => {
+            close_rate_limited_socket(socket, "first control frame must authenticate").await;
+            return None;
+        }
+    };
+    Some(token)
 }
 
 async fn handle_socket(
     mut socket: WebSocket,
     state: Arc<AppState>,
-    mut scope: TokenScope,
-    token: String,
-    // Held for the life of the socket: the concurrency slot frees on drop.
-    _slot: Option<WsClientGuard>,
+    preauthenticated: Option<(TokenScope, String, Option<WsClientGuard>)>,
+    preauth_slot: Option<WsClientGuard>,
 ) {
+    let (mut scope, token, _slot) = match preauthenticated {
+        Some(authenticated) => authenticated,
+        None => {
+            // Hold the unauthenticated slot until the credential resolves;
+            // it must not become a third counted socket for the life of an
+            // observer connection, nor count against operators after auth.
+            let _preauth_slot = preauth_slot;
+            let Some(token) = read_bootstrap_token(&mut socket).await else {
+                return;
+            };
+            let Some(scope) = resolve_scope(&state, &token) else {
+                close_rate_limited_socket(&mut socket, "invalid session token").await;
+                return;
+            };
+            drop(_preauth_slot);
+            let slot = if scope == TokenScope::Operator {
+                None
+            } else {
+                let Some(slot) = try_acquire_ws_slot(&state) else {
+                    close_rate_limited_socket(&mut socket, "too many websocket clients").await;
+                    return;
+                };
+                Some(slot)
+            };
+            (scope, token, slot)
+        }
+    };
     let mut rx = state.events.subscribe();
     let mut rejected_input_notices = std::collections::HashMap::new();
     info!("websocket client connected");
@@ -1509,6 +1602,12 @@ fn handle_client_msg_scoped(
     }
 
     match msg {
+        ClientMsg::Authenticate { .. } => {
+            send_control(ServerMsg::Error {
+                agent_id: None,
+                message: "socket is already authenticated".into(),
+            });
+        }
         ClientMsg::CreateBoard { name } => {
             handlers::boards::handle_create_board(state, send_control, name)
         }
@@ -2369,6 +2468,7 @@ async fn main() -> Result<()> {
         allowed_roots: std::sync::Arc::new(std::sync::Mutex::new(allowed_roots)),
         exposed,
         ws_clients: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        preauth_ws_clients: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         max_ws_clients,
     });
 
@@ -2407,7 +2507,7 @@ async fn main() -> Result<()> {
                 .collect::<Vec<_>>(),
         ));
     // One binary serves UI+ws: CANVASD_WEB_DIR points at a built `web/dist`
-    // so a phone on the LAN just opens http://<host>:<port>/?token=….
+    // so a phone on the LAN just opens http://<host>:<port>/#token=….
     if let Ok(dir) = std::env::var("CANVASD_WEB_DIR") {
         // Joined as a path, not formatted — a literal "/" separator is a
         // Unix assumption (and a trailing separator would double it).
@@ -2451,15 +2551,20 @@ async fn main() -> Result<()> {
                 continue;
             }
             // Fresh operator credentials for canvasctl inside the
-            // reattached shell — its env still carries the dead launch
-            // token (and possibly a different port).
+            // reattached shell. New shim-backed shells never receive
+            // CANVAS_TOKEN in their environment; shells launched by older
+            // versions may still carry the dead launch token there, so
+            // canvasctl always prefers this rewritten runtime file.
             let sdir =
                 canvasd::shim_proto::shim_dir(&state.repo_root.join(".canvas").join("transcripts"));
-            let _ = canvasd::shim_proto::write_runtime_file(
+            let sdir = std::fs::canonicalize(&sdir).unwrap_or(sdir);
+            if let Err(error) = canvasd::shim_proto::write_runtime_file(
                 &canvasd::shim_proto::runtime_path(&sdir, &id),
                 addr.port(),
                 &token,
-            );
+            ) {
+                warn!(agent_id = %id, %error, "could not refresh reattached canvasctl credential");
+            }
             info!(agent_id = %id, "re-attached to supervised agent shell");
             let ev = state.events.clone();
             tokio::spawn(async move {
@@ -2924,6 +3029,7 @@ mod vault_write_asset_sandbox_tests {
             ])),
             exposed: false,
             ws_clients: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            preauth_ws_clients: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             max_ws_clients: DEFAULT_MAX_WS_CLIENTS,
         })
     }
@@ -3195,6 +3301,7 @@ mod scope_tests {
             ])),
             exposed: false,
             ws_clients: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            preauth_ws_clients: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             max_ws_clients: DEFAULT_MAX_WS_CLIENTS,
         })
     }
@@ -3341,6 +3448,7 @@ mod exposure_tests {
             ])),
             exposed,
             ws_clients: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            preauth_ws_clients: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             max_ws_clients: DEFAULT_MAX_WS_CLIENTS,
         })
     }

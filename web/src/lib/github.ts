@@ -6,13 +6,10 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { isTauri } from "../daemon/tauriClient";
+import { bootstrapToken } from "./bootstrapToken";
 
 function token(): string {
-  return (
-    (import.meta.env.VITE_CANVAS_TOKEN as string | undefined) ??
-    new URLSearchParams(location.search).get("token") ??
-    ""
-  );
+  return bootstrapToken();
 }
 
 /** Fetch a GitHub REST path (e.g. "repos/o/r/pulls?state=open") and parse

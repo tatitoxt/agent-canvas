@@ -58,10 +58,17 @@ async fn connect() -> Result<Ws> {
             std::env::var("CANVAS_TOKEN").context("CANVAS_TOKEN not set")?,
         )
     };
-    let url = format!("ws://127.0.0.1:{port}/ws?token={token}");
-    let (ws, _) = connect_async(url)
+    let url = format!("ws://127.0.0.1:{port}/ws");
+    let (mut ws, _) = connect_async(url)
         .await
         .context("cannot reach the canvas control socket")?;
+    ws.send(Message::Text(
+        serde_json::json!({"cmd": "authenticate", "token": token})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .context("cannot authenticate the canvas control socket")?;
     Ok(ws)
 }
 

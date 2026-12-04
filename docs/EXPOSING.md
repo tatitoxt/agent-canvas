@@ -1,8 +1,8 @@
 # Exposing canvasd beyond localhost
 
 canvasd is a local-first daemon. By default it binds `127.0.0.1` and every
-endpoint already requires the per-launch token (`?token=` on `/ws`,
-`Authorization: Bearer` on `/api/*`). Setting `CANVASD_HOST` to a
+endpoint already requires the per-launch token (first-frame `authenticate`
+on `/ws`, `Authorization: Bearer` on `/api/*`). Setting `CANVASD_HOST` to a
 non-loopback address — `0.0.0.0`, a LAN IP, a public IP — puts the daemon
 in **exposed mode**, which tightens the defaults that are only safe on a
 private socket.
@@ -13,7 +13,7 @@ private socket.
 |---|---|---|
 | `GET /share/{id}` | Token-free: the unguessable 16-hex id is the capability | `401` unless a credential is presented: `?key=` (the per-share access key embedded in the publish link), `?token=`, or `Authorization: Bearer` (any scope) |
 | CORS | Permissive (vite dev, LAN hostnames) | Deny-by-default; only origins in `CANVASD_CORS_ORIGINS` are allowed |
-| `/ws` clients | Rate-limited per message/byte | Same, plus a cap on concurrent non-operator sockets (`CANVASD_MAX_WS_CLIENTS`, default 32) and a dead-peer ping watchdog |
+| `/ws` clients | Rate-limited per message/byte | Same, plus a cap on concurrent non-operator sockets (`CANVASD_MAX_WS_CLIENTS`, default 32), a small cap on unauthenticated bootstrap sockets, and a dead-peer ping watchdog |
 
 Exposed mode logs a startup warning so a stray `CANVASD_HOST` does not go
 unnoticed.
@@ -31,8 +31,8 @@ unnoticed.
 ## Behind a reverse proxy (Caddy) with TLS
 
 Never put canvasd directly on a public interface without TLS — the token
-travels as a query param/header that plaintext HTTP exposes. Put it behind
-a terminator:
+travels as a websocket frame/header that plaintext HTTP exposes. Put it
+behind a terminator:
 
 ```
 # Caddyfile
@@ -64,10 +64,13 @@ for the socket.
 
 - **The launch token.** `CANVASD_TOKEN` is a bootstrap operator
   credential: full PTY control, never expires, dies with the daemon.
-  It lives in the UI URL (`?token=…`) — do not put it in bookmarks,
-  public tickets, or proxy access logs you share. Mint scoped TTL
-  tokens (`POST /api/tokens`, `observer` for read-only viewers) for
-  anything shared.
+  The web UI accepts it as `http://host:port/#token=…`; the fragment is
+  not sent in HTTP requests, unlike the legacy `?token=…` form. Do not put
+  either form in bookmarks, public tickets, or proxy access logs you share.
+  The websocket itself no longer carries the token in its URL: the client
+  sends `authenticate` as the first control frame (`?token=` on `/ws` is
+  only a one-release compatibility path). Mint scoped TTL tokens
+  (`POST /api/tokens`, `observer` for read-only viewers) for anything shared.
 - **`/api/export`** already requires a token; never proxy-exempt it.
 - **The repo filesystem.** `repo_read`, vault mounts, and worktrees are
   authorized against the board repo and registered workspaces — do not
@@ -88,3 +91,17 @@ for the socket.
    (otherwise leave empty).
 6. Restrict the bind/firewall to the networks that should reach it —
    `0.0.0.0` is a statement about intent, not just a default.
+
+## Agent-shell credential residual risk
+
+New shim-backed Unix shells do not receive `CANVAS_TOKEN` in their
+environment. `canvasctl` reads `<repo>/.canvas/shims/<agent>.runtime.json`
+instead, and canvasd rewrites that file with the fresh port/token whenever it
+reattaches after restart. This closes the stale-dead-token path, but the
+runtime file is still a live operator credential readable by the same local
+user (mode `0600`, inside a `0700` directory). Treat agent commands as
+same-user code: a malicious process in the PTY can read that file while the
+daemon is running. Windows/direct-PTY fallback shells still need
+`CANVAS_TOKEN` in their environment, and shells launched by older versions
+may retain a dead value there; the runtime file takes precedence in current
+`canvasctl`.

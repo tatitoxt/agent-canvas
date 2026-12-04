@@ -30,8 +30,8 @@ Wire protocol is versioned: JSON control frames (`cmd`/`type`) plus binary PTY f
 
 ## Security model
 
-- Daemon binds `127.0.0.1` only and requires a per-launch token (`CANVASD_TOKEN`, printed at startup; `?token=` on WS, `Bearer` on HTTP). That token is the operator bootstrap credential — it never expires and cannot be revoked, so don't share it. For anything else (a read-only view, a second device, a temporary guest) mint a scoped token instead: `POST /api/tokens` with `{"scope": "observer", "ttl_secs": 3600}` returns a revocable token; `observer` scope is read-only everywhere, `operator` is full access, and `POST /api/tokens/revoke` kills a minted token immediately.
-- `cwd` is sanitized against path traversal; agent env is an allowlist (`TERM`, `PATH`, `HOME`, `CANVAS_AGENT_ID`).
+- Daemon binds `127.0.0.1` only and requires a per-launch token (`CANVASD_TOKEN`, printed at startup; first-frame `authenticate` on WS, `Bearer` on HTTP). That token is the operator bootstrap credential — it never expires and cannot be revoked, so don't share it. For anything else (a read-only view, a second device, a temporary guest) mint a scoped token instead: `POST /api/tokens` with `{"scope": "observer", "ttl_secs": 3600}` returns a revocable token; `observer` scope is read-only everywhere, `operator` is full access, and `POST /api/tokens/revoke` kills a minted token immediately.
+- `cwd` is sanitized against path traversal; agent env is an allowlist (`TERM`, `PATH`, `HOME`, `CANVAS_AGENT_ID`). Shim-backed shells keep the control token out of env and read a `0600` runtime credential file instead.
 - Destructive actions ride a dedicated `confirm_destructive` control message — never inferred from prompt text.
 - Permission levels are normalized server-side; unknown values clamp to `supervised`.
 
@@ -40,7 +40,7 @@ Wire protocol is versioned: JSON control frames (`cmd`/`type`) plus binary PTY f
 ```sh
 cd web && npm install
 cargo run -p canvasd        # daemon on 127.0.0.1:4242, prints CANVASD_TOKEN
-cd web && npm run dev       # web on :5173 — open ?token=<token>
+cd web && npm run dev       # web on :5173 — open #token=<token>
 ```
 
 `cargo test -p canvasd` covers path sanitization and ANSI stripping; `npm run build` typechecks strict and bundles.

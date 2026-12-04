@@ -154,6 +154,10 @@ impl Daemon {
     fn ws_url(&self, token: &str) -> String {
         format!("ws://127.0.0.1:{}/ws?token={}", self.port, token)
     }
+
+    fn bare_ws_url(&self) -> String {
+        format!("ws://127.0.0.1:{}/ws", self.port)
+    }
 }
 
 impl Drop for Daemon {
@@ -226,6 +230,55 @@ async fn rejects_bad_token() {
     let d = Daemon::start();
     let r = tokio_tungstenite::connect_async(d.ws_url("nope")).await;
     assert!(r.is_err(), "a wrong session token must not upgrade to WS");
+}
+
+#[tokio::test]
+async fn first_frame_auth_replaces_url_token_bootstrap() {
+    let d = Daemon::start();
+    let (mut ws, _) = tokio_tungstenite::connect_async(d.bare_ws_url())
+        .await
+        .expect("unauthenticated websocket upgrade should succeed");
+
+    assert!(
+        next_ctrl(&mut ws, Duration::from_millis(300))
+            .await
+            .is_none(),
+        "board state must not cross the socket before authentication"
+    );
+    ws.send(Message::Text(
+        json!({"cmd": "authenticate", "token": d.token})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let seen = collect_until(&mut ws, Duration::from_secs(5), |m| m["type"] == "snapshot").await;
+    assert!(
+        seen.iter().any(|m| m["type"] == "snapshot"),
+        "authenticated socket did not receive a snapshot: {seen:?}"
+    );
+}
+
+#[tokio::test]
+async fn wrong_first_frame_token_gets_no_board_state() {
+    let d = Daemon::start();
+    let (mut ws, _) = tokio_tungstenite::connect_async(d.bare_ws_url())
+        .await
+        .expect("unauthenticated websocket upgrade should succeed");
+    ws.send(Message::Text(
+        json!({"cmd": "authenticate", "token": "wrong"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+
+    assert!(
+        next_ctrl(&mut ws, Duration::from_millis(500))
+            .await
+            .is_none(),
+        "invalid first-frame token must not receive a snapshot"
+    );
 }
 
 #[tokio::test]

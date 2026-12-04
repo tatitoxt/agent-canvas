@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { CanvasClient, type ServerMsg, type SessionDescriptor, type SnapshotMemoryCard } from "../daemon/client";
 import { isTauri, TauriCanvasClient } from "../daemon/tauriClient";
+import { bootstrapToken } from "../lib/bootstrapToken";
 import type { AgentStatus, StatusSource } from "../board/types";
 import { PANEL_META } from "../components/panelMeta";
 import { replayedPtyBytes } from "../board/ptyAccounting";
@@ -1501,9 +1502,7 @@ function stripExitedReplay(agentId: string, bytes: Uint8Array): Uint8Array | nul
   return bytes.subarray(consumed);
 }
 
-const TOKEN = (import.meta.env.VITE_CANVAS_TOKEN as string | undefined) ??
-  new URLSearchParams(location.search).get("token") ??
-  "";
+const TOKEN = bootstrapToken();
 
 const vaultSliceDeps = {
   getClient: () => client,
