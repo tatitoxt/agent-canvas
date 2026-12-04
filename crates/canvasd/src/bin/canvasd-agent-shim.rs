@@ -23,8 +23,22 @@ mod imp {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
+    struct Out {
+        clients: HashMap<u64, UnixStream>,
+        /// Output produced before the first client attaches. A fresh agent
+        /// prints its banner/invite within milliseconds of spawn — long
+        /// before the daemon finishes connecting — and a broadcast to zero
+        /// clients would drop those bytes from the live stream for good
+        /// (the transcript file has them, but attached terminals never
+        /// re-read it). The first connection flushes this backlog before
+        /// joining the broadcast set, so no byte is lost or duplicated.
+        /// Reattaches after a daemon restart do NOT re-buffer: the daemon
+        /// replays that scrollback from the transcript file instead.
+        backlog: Option<Vec<u8>>,
+    }
+
     struct Shared {
-        clients: Mutex<HashMap<u64, UnixStream>>,
+        out: Mutex<Out>,
         /// STDIN frames land here instead of being written inline: a paste
         /// that fills a stopped/paused child's PTY input buffer would
         /// otherwise block the connection reader, which is also the only
@@ -39,8 +53,25 @@ mod imp {
 
     impl Shared {
         fn broadcast(&self, tag: u8, payload: &[u8]) {
-            let mut clients = self.clients.lock().unwrap();
-            clients.retain(|_, s| write_frame(s, tag, payload).is_ok());
+            let mut out = self.out.lock().unwrap();
+            if tag == TAG_OUTPUT {
+                if let Some(backlog) = &mut out.backlog {
+                    // Same 64KB ceiling as the daemon's scrollback: drop
+                    // the oldest bytes if nobody ever attaches.
+                    backlog.extend_from_slice(payload);
+                    let excess = backlog.len().saturating_sub(65_536);
+                    if excess > 0 {
+                        backlog.drain(..excess);
+                    }
+                    return;
+                }
+            }
+            out.clients
+                .retain(|_, s| write_frame(s, tag, payload).is_ok());
+        }
+
+        fn clients_empty(&self) -> bool {
+            self.out.lock().unwrap().clients.is_empty()
         }
 
         /// SIGSTOP/SIGCONT the PTY foreground work: same targeting as the
@@ -157,7 +188,10 @@ mod imp {
         listener.set_nonblocking(true)?;
 
         let shared = Arc::new(Shared {
-            clients: Mutex::new(HashMap::new()),
+            out: Mutex::new(Out {
+                clients: HashMap::new(),
+                backlog: Some(Vec::new()),
+            }),
             stdin_tx,
             master: Mutex::new(pair.master),
             child: Mutex::new(child),
@@ -208,7 +242,7 @@ mod imp {
         });
 
         // Serve clients until the child is gone and nobody is attached.
-        while !(shared.exited.load(Ordering::SeqCst) && shared.clients.lock().unwrap().is_empty()) {
+        while !(shared.exited.load(Ordering::SeqCst) && shared.clients_empty()) {
             match listener.accept() {
                 Ok((stream, _)) => {
                     let conn_id = shared.next_conn.fetch_add(1, Ordering::SeqCst);
@@ -224,10 +258,27 @@ mod imp {
                     if write_frame(&mut peer, TAG_READY, ready.as_bytes()).is_err() {
                         continue;
                     }
-                    if shared.exited.load(Ordering::SeqCst) {
-                        let _ = write_frame(&mut peer, TAG_EXIT, b"{}");
+                    {
+                        // Backlog flush and broadcast join must be one
+                        // critical section: output arriving mid-flush has
+                        // to land behind the client join, never in a
+                        // backlog nobody will read again.
+                        let mut out = shared.out.lock().unwrap();
+                        if let Some(backlog) = &out.backlog {
+                            if !backlog.is_empty()
+                                && write_frame(&mut peer, TAG_OUTPUT, backlog).is_err()
+                            {
+                                // Keep the backlog intact: the daemon's next
+                                // connect attempt must still see it.
+                                continue;
+                            }
+                        }
+                        out.backlog = None;
+                        if shared.exited.load(Ordering::SeqCst) {
+                            let _ = write_frame(&mut peer, TAG_EXIT, b"{}");
+                        }
+                        out.clients.insert(conn_id, peer);
                     }
-                    shared.clients.lock().unwrap().insert(conn_id, peer);
                     let s = shared.clone();
                     std::thread::spawn(move || {
                         let mut stream = stream;
@@ -268,7 +319,7 @@ mod imp {
                                 Ok(None) | Err(_) => break,
                             }
                         }
-                        s.clients.lock().unwrap().remove(&conn_id);
+                        s.out.lock().unwrap().clients.remove(&conn_id);
                     });
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
