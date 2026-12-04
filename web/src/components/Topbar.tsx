@@ -470,29 +470,27 @@ export const Topbar = memo(function Topbar({
       >
         <div style={{ position: "relative" }}>
           <button
-            className="glass-pill"
+            className="glass-pill cv-topbar-tip-btn"
             style={{
-              ...pill,
               ...iconBtn(menu === "panels"),
-              width: "auto",
-              padding: "0 10px",
-              display: "flex",
-              gap: 7,
+              width: 34,
+              height: 34,
               background: "transparent",
               border: "none",
-              fontSize: "var(--cv-text-xxs)",
               color: menu === "panels" ? "var(--cv-accent)" : "var(--cv-ink-dim)",
             }}
-            title="Panels on the canvas — which terminals are open"
+            aria-label="Panels"
             onClick={() => setMenu((m) => (m === "panels" ? null : "panels"))}
           >
             <Icon name="windows" size={15} color={menu === "panels" ? "var(--cv-accent)" : "var(--cv-ink-dim)"} />
-            <span>Panels</span>
             {panelItems.length > 0 && (
               <span
                 style={{
+                  position: "absolute",
+                  top: 1,
+                  right: 1,
                   minWidth: 13,
-                  height: 17,
+                  height: 13,
                   borderRadius: 999,
                   background: "var(--cv-glass-hi)",
                   color: "var(--cv-ink)",
@@ -506,6 +504,7 @@ export const Topbar = memo(function Topbar({
                 {panelItems.length}
               </span>
             )}
+            <span className="cv-topbar-tip" aria-hidden="true">Panels — windows on the canvas</span>
           </button>
           {drop("panels", (
             <>
@@ -560,21 +559,21 @@ export const Topbar = memo(function Topbar({
           ))}
         </div>
         <button
-          className="glass-pill cv-topbar-summary"
+          className="glass-pill cv-topbar-summary cv-topbar-tip-btn"
           style={{
             ...pill,
             height: 34,
-            padding: "0 11px",
+            padding: "0 10px",
             border: "none",
             background: "transparent",
             color: nav === "usage" ? "var(--cv-accent)" : "var(--cv-ink-dim)",
             gap: 7,
+            position: "relative",
           }}
-          title="Mission Map — agents, terminals, models and accounts"
+          aria-label={`Mission Map — ${liveAgents.length} live`}
           onClick={() => onNav("usage")}
         >
           <Icon name="mission-map" size={16} color={nav === "usage" ? "var(--cv-accent)" : "var(--cv-ink-dim)"} />
-          <span>Mission Map</span>
           <span style={{
             display: "inline-flex",
             alignItems: "center",
@@ -588,8 +587,9 @@ export const Topbar = memo(function Topbar({
             fontVariantNumeric: "tabular-nums",
           }}>
             <span style={{ width: 6, height: 6, borderRadius: 999, background: liveAgents.length ? "var(--cv-working)" : "var(--cv-ink-faint)" }} />
-            {liveAgents.length} live
+            {liveAgents.length}
           </span>
+          <span className="cv-topbar-tip" aria-hidden="true">Mission Map — agents, terminals, models and accounts</span>
         </button>
         <button
           className="glass-pill"
@@ -600,22 +600,22 @@ export const Topbar = memo(function Topbar({
           <Icon name="search" size={16} color="var(--cv-ink-dim)" />
         </button>
         <button
-          className="glass-pill cv-topbar-labeled-control"
-          style={{ ...iconBtn(nav === "automations"), width: "auto", padding: "0 10px", display: "flex", gap: 7, background: "transparent", border: "none" }}
-          title="Automations"
+          className="glass-pill cv-topbar-tip-btn"
+          style={{ ...iconBtn(nav === "automations"), width: 34, height: 34, background: "transparent", border: "none" }}
+          aria-label="Automations"
           onClick={() => onNav("automations")}
         >
           <Icon name="automations" size={16} color={nav === "automations" ? "var(--cv-accent)" : "var(--cv-ink-dim)"} />
-          <span className="cv-topbar-control-label">Automations</span>
+          <span className="cv-topbar-tip" aria-hidden="true">Automations</span>
         </button>
         <button
-          className="glass-pill cv-topbar-labeled-control"
-          style={{ ...iconBtn(nav === "inbox"), width: "auto", padding: "0 10px", display: "flex", gap: 7, background: "transparent", border: "none" }}
-          title="Notifications — approvals and agents that need you"
+          className="glass-pill cv-topbar-tip-btn"
+          style={{ ...iconBtn(nav === "inbox"), width: 34, height: 34, background: "transparent", border: "none" }}
+          aria-label="Inbox"
           onClick={() => onNav("inbox")}
         >
           <Icon name="bell" size={16} color={nav === "inbox" ? "var(--cv-accent)" : "var(--cv-ink-dim)"} />
-          <span className="cv-topbar-control-label">Inbox</span>
+          <span className="cv-topbar-tip" aria-hidden="true">Inbox — approvals and agents that need you</span>
           {notifCount > 0 && (
             <span
               style={{

@@ -905,17 +905,41 @@ button.cv-card-close:hover,
 .cv-fuse button:hover {
   background: var(--cv-glass-hi) !important;
 }
-.cv-topbar-labeled-control {
-  white-space: nowrap;
-  font-size: var(--cv-text-xxs);
-  color: var(--cv-ink-dim);
+/* Topbar icon buttons are icon-only at rest; the name floats in as an
+   overlay tooltip below the button on hover/focus — same pattern as the
+   bottom dock, mirrored to open downward. Layout never shifts. */
+.cv-topbar-tip-btn {
+  position: relative;
 }
-.cv-topbar-labeled-control:hover,
-.cv-topbar-labeled-control:focus-visible {
+.cv-topbar-tip {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 50%;
+  z-index: 50;
+  width: max-content;
+  max-width: 190px;
+  padding: 5px 8px;
+  border: 1px solid var(--cv-glass-edge);
+  border-radius: 7px;
+  background: var(--cv-base-raised, var(--cv-base));
   color: var(--cv-ink);
+  font: 500 var(--cv-text-xxs)/1.2 var(--cv-font-sans, sans-serif);
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transform: translate(-50%, -2px);
+  transition: opacity var(--cv-motion-fast) var(--cv-ease-out), transform var(--cv-motion-fast) var(--cv-ease-out), visibility var(--cv-motion-fast);
 }
-.cv-topbar-control-label {
-  line-height: 1;
+.cv-topbar-tip-btn:hover .cv-topbar-tip,
+.cv-topbar-tip-btn:focus-visible .cv-topbar-tip,
+.cv-topbar-tip-btn:focus-within .cv-topbar-tip {
+  opacity: 1;
+  visibility: visible;
+  transform: translate(-50%, 0);
+}
+@media (hover: none) {
+  .cv-topbar-tip { display: none; }
 }
 .cv-bottom-dock-actions > button {
   display: inline-flex !important;
@@ -1196,15 +1220,6 @@ button.cv-card-close:hover,
     transition: none;
   }
 }
-@media (max-width: 1050px) {
-  .cv-topbar-control-label { display: none; }
-  .cv-topbar-labeled-control {
-    width: 34px !important;
-    padding: 0 !important;
-    justify-content: center;
-  }
-}
-
 /* The "Open on canvas" jump button is meaningless inside the board card
    itself — the card IS on the canvas. It only belongs in the overlay. */
 .react-flow__node-panel .cv-canvas-jump {

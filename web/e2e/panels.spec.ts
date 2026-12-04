@@ -853,11 +853,20 @@ test("topbar labels Panels and opens Mission Map from its live summary", async (
   const panel = page.locator(".react-flow__node-panel").filter({ hasText: "Mission Map" }).first();
   await expect(panel).toBeVisible();
   await expect(panel.getByText(/terminals · .*active/)).toBeVisible();
-  await expect(page.locator("button[title='Automations']")).toContainText("Automations");
-  await expect(page.locator("button[title^='Notifications']")).toContainText("Inbox");
+  // Labels are icon-only at rest at any viewport; the name floats in as an
+  // overlay tooltip on hover without shifting layout.
+  const automationsBtn = page.locator(".cv-topbar-fuse").getByRole("button", { name: "Automations", exact: true });
+  await expect(automationsBtn).toHaveCSS("width", "34px");
+  await expect(automationsBtn.locator(".cv-topbar-tip")).toBeHidden();
+  await automationsBtn.hover();
+  await expect(automationsBtn.locator(".cv-topbar-tip")).toBeVisible();
+  await expect(automationsBtn.locator(".cv-topbar-tip")).toHaveText("Automations");
+  const inboxBtn = page.locator(".cv-topbar-fuse").getByRole("button", { name: "Inbox", exact: true });
+  await inboxBtn.hover();
+  await expect(inboxBtn.locator(".cv-topbar-tip")).toBeVisible();
+  await expect(inboxBtn.locator(".cv-topbar-tip")).toContainText("Inbox");
   await page.setViewportSize({ width: 1024, height: 768 });
-  await expect(page.locator(".cv-topbar-control-label").first()).toBeHidden();
-  await expect(page.locator("button[title='Automations']")).toHaveCSS("width", "34px");
+  await expect(automationsBtn).toHaveCSS("width", "34px");
 });
 
 test("Tools Add shape creates each supported shape from its live menu", async ({ page }) => {

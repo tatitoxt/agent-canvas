@@ -78,14 +78,14 @@ export function SpawnBar() {
         <div
           className="cv-menu cv-menu-scroll"
           style={{
-            width: 300,
+            width: 316,
             maxHeight: "62vh",
             overflowY: "auto",
-            padding: 10,
+            padding: 12,
             marginBottom: 10,
             display: "flex",
             flexDirection: "column",
-            gap: 6,
+            gap: 8,
           }}
         >
           {!connected ? (
@@ -108,8 +108,8 @@ export function SpawnBar() {
                 style={{
                   display: "grid",
                   gridTemplateColumns: "1fr 1fr",
-                  gap: 4,
-                  maxHeight: 168,
+                  gap: 6,
+                  maxHeight: 186,
                   overflowY: "auto",
                   paddingRight: 2,
                 }}
@@ -125,10 +125,10 @@ export function SpawnBar() {
                       style={{
                         display: "flex",
                         alignItems: "center",
-                        gap: 7,
-                        height: 26,
-                        padding: "0 8px",
-                        borderRadius: 8,
+                        gap: 8,
+                        height: 32,
+                        padding: "0 10px",
+                        borderRadius: 999,
                         border: `1px solid ${on ? "var(--cv-accent)" : "var(--cv-glass-edge)"}`,
                         background: on ? "color-mix(in srgb, var(--cv-accent) 16%, transparent)" : "var(--cv-glass-hi)",
                         color: on ? "var(--cv-ink)" : "var(--cv-ink-dim)",
@@ -137,14 +137,17 @@ export function SpawnBar() {
                         cursor: "pointer",
                         textAlign: "left",
                         fontFamily: "inherit",
+                        minWidth: 0,
                       }}
                     >
-                      {c.cmd === "custom" ? (
-                        <span style={{ width: 13, textAlign: "center", fontSize: "var(--cv-text-xs)" }}>+</span>
-                      ) : (
-                        <CliMark cli={c.cmd} color={color} size={13} />
-                      )}
-                      <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      <span style={{ width: 14, height: 14, display: "grid", placeItems: "center", flex: "none" }}>
+                        {c.cmd === "custom" ? (
+                          <span style={{ fontSize: "var(--cv-text-xs)", lineHeight: 1 }}>+</span>
+                        ) : (
+                          <CliMark cli={c.cmd} color={color} size={13} />
+                        )}
+                      </span>
+                      <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                         {c.label}
                       </span>
                     </button>
@@ -152,14 +155,14 @@ export function SpawnBar() {
                 })}
               </div>
               {boardWs.length > 0 && (
-                <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                  <span style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)", flex: 1 }} title="inside a workspace the agent gets its own git worktree of that repo">
+                <div style={{ display: "flex", alignItems: "center", gap: 8, height: 30 }}>
+                  <span style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)", width: 64, flex: "none" }} title="inside a workspace the agent gets its own git worktree of that repo">
                     workspace
                   </span>
                   <select
                     value={wsId}
                     onChange={(e) => setWsId(e.target.value)}
-                    style={{ ...inputStyle, width: 150, cursor: "pointer" }}
+                    style={{ ...inputStyle, flex: 1, cursor: "pointer", borderRadius: 999 }}
                     title="spawn inside this workspace — own git worktree"
                   >
                     <option value="">none — plain shell</option>
@@ -171,65 +174,74 @@ export function SpawnBar() {
               )}
               {choice === "custom" && (
                 <input
-                  style={inputStyle}
+                  style={{ ...inputStyle, borderRadius: 999, height: 32 }}
                   placeholder="command"
                   value={command}
                   onChange={(e) => setCommand(e.target.value)}
                   autoFocus
                 />
               )}
-              <div style={{ display: "flex", alignItems: "center", gap: 4 }} title="permission level — what the agent may do without asking">
-                {PERMISSION_LEVELS.map((l) => (
-                  <button
-                    key={l.id}
-                    onClick={() => setPermission(l.id)}
-                    title={`${l.label} — ${l.hint}`}
-                    style={{
-                      flex: 1,
-                      height: 22,
-                      borderRadius: 7,
-                      border: `1px solid ${permission === l.id ? "var(--cv-perm)" : "var(--cv-glass-edge)"}`,
-                      background: permission === l.id ? "color-mix(in srgb, var(--cv-perm) 16%, transparent)" : "transparent",
-                      color: permission === l.id ? "var(--cv-perm)" : "var(--cv-ink-dim)",
-                      fontSize: "var(--cv-text-xxs)",
-                      fontWeight: 600,
-                      cursor: "pointer",
-                      fontFamily: "inherit",
-                    }}
-                  >
-                    {l.id === "auto_accept" ? "edits" : l.id}
-                  </button>
-                ))}
-              </div>
-              <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
-                <span style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)", flex: 1 }} title="parallel workers — each runs in its own git worktree">
-                  workers · own worktree each
+              <div style={{ display: "flex", alignItems: "center", gap: 6, height: 30 }} title="permission level — what the agent may do without asking">
+                <span style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)", width: 64, flex: "none" }}>
+                  permission
                 </span>
-                {[1, 2, 3, 4].map((n) => (
-                  <button
-                    key={n}
-                    title={`spawn ${n} worker${n > 1 ? "s" : ""} on the same task`}
-                    onClick={() => setCount(n)}
-                    style={{
-                      width: 22,
-                      height: 20,
-                      borderRadius: 6,
-                      border: `1px solid ${count === n ? "var(--cv-accent)" : "var(--cv-glass-edge)"}`,
-                      background: count === n ? "color-mix(in srgb, var(--cv-accent) 18%, transparent)" : "var(--cv-glass-hi)",
-                      color: count === n ? "var(--cv-accent)" : "var(--cv-ink-dim)",
-                      fontSize: "var(--cv-text-xxs)",
-                      fontWeight: 600,
-                      cursor: "pointer",
-                    }}
-                  >
-                    {n}
-                  </button>
-                ))}
+                <div style={{ display: "flex", alignItems: "center", gap: 4, flex: 1 }}>
+                  {PERMISSION_LEVELS.map((l) => (
+                    <button
+                      key={l.id}
+                      onClick={() => setPermission(l.id)}
+                      title={`${l.label} — ${l.hint}`}
+                      style={{
+                        flex: 1,
+                        height: 26,
+                        borderRadius: 999,
+                        border: `1px solid ${permission === l.id ? "var(--cv-perm)" : "var(--cv-glass-edge)"}`,
+                        background: permission === l.id ? "color-mix(in srgb, var(--cv-perm) 16%, transparent)" : "transparent",
+                        color: permission === l.id ? "var(--cv-perm)" : "var(--cv-ink-dim)",
+                        fontSize: "var(--cv-text-xxs)",
+                        fontWeight: 600,
+                        cursor: "pointer",
+                        fontFamily: "inherit",
+                        padding: 0,
+                      }}
+                    >
+                      {l.id === "auto_accept" ? "edits" : l.id}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: 8, height: 30 }}>
+                <span style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)", width: 64, flex: "none" }} title="parallel workers — each runs in its own git worktree">
+                  workers
+                </span>
+                <div style={{ display: "flex", alignItems: "center", gap: 4, flex: 1 }}>
+                  {[1, 2, 3, 4].map((n) => (
+                    <button
+                      key={n}
+                      title={`spawn ${n} worker${n > 1 ? "s" : ""} on the same task — own worktree each`}
+                      onClick={() => setCount(n)}
+                      style={{
+                        flex: 1,
+                        height: 26,
+                        borderRadius: 999,
+                        border: `1px solid ${count === n ? "var(--cv-accent)" : "var(--cv-glass-edge)"}`,
+                        background: count === n ? "color-mix(in srgb, var(--cv-accent) 18%, transparent)" : "var(--cv-glass-hi)",
+                        color: count === n ? "var(--cv-accent)" : "var(--cv-ink-dim)",
+                        fontSize: "var(--cv-text-xxs)",
+                        fontWeight: 600,
+                        cursor: "pointer",
+                        padding: 0,
+                      }}
+                    >
+                      {n}
+                    </button>
+                  ))}
+                </div>
               </div>
               <button
                 style={{
-                  height: 32,
-                  borderRadius: 10,
+                  height: 34,
+                  borderRadius: 999,
                   border: "none",
                   marginTop: 2,
                   background: "var(--cv-accent)",
