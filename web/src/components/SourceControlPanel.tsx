@@ -60,7 +60,7 @@ export function SourceControlPanel() {
         ...panelRoot,
         display: "flex",
         flexDirection: "column",
-        padding: "12px 8px",
+        padding: "12px 10px",
       }}
     >
       <div
@@ -78,7 +78,7 @@ export function SourceControlPanel() {
           {dirty > 0 ? ` · ${dirty} changed` : ""}
         </span>
       </div>
-      <div style={{ flex: 1, overflowY: "auto", padding: "0 4px" }}>
+      <div style={{ flex: 1, overflowY: "auto" }}>
         {trees.length === 0 && (
           <EmptyState compact icon="worktrees" title="No worktrees in flight">
             Spawn an agent in a workspace and its branch shows up here — dirty files, push and all.
@@ -105,19 +105,10 @@ export function SourceControlPanel() {
                   {a.branch ?? "—"}
                 </span>
                 <button
+                  className="cv-mini-btn"
                   title={`push ${a.branch ?? a.name}`}
                   onClick={() => useBoard.getState().gitPush(a.id)}
-                  style={{
-                    border: "1px solid var(--cv-glass-edge)",
-                    background: "var(--cv-glass-hi)",
-                    color: "var(--cv-ink)",
-                    borderRadius: 7,
-                    fontSize: "var(--cv-text-xxs)",
-                    fontWeight: 600,
-                    padding: "3px 9px",
-                    cursor: "pointer",
-                    flex: "none",
-                  }}
+                  style={{ flex: "none" }}
                 >
                   push
                 </button>

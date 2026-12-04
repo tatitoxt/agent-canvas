@@ -23,3 +23,19 @@ export const actionBtn: React.CSSProperties = {
   padding: "4px 10px",
   cursor: "pointer",
 };
+
+/** Shared quiet icon-only button inside panel toolbars and list rows —
+ * fixed square hit area so rows of them line up. */
+export const iconBtn: React.CSSProperties = {
+  display: "grid",
+  placeItems: "center",
+  width: 24,
+  height: 24,
+  flex: "none",
+  border: "none",
+  background: "transparent",
+  color: "var(--cv-ink-dim)",
+  cursor: "pointer",
+  padding: 0,
+  borderRadius: 7,
+};

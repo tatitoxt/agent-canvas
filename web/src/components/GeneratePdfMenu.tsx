@@ -32,8 +32,8 @@ export function GeneratePdfMenu({ onPick, onAsk }: {
           onMouseEnter={(e) => (e.currentTarget.style.background = "var(--cv-glass-hi)")}
           onMouseLeave={(e) => (e.currentTarget.style.background = "transparent")}
         >
-          <Icon name={r.icon} size={15} color="var(--cv-ink-dim)" />
-          <div>
+          <span style={{ flex: "none", width: 20, display: "grid", placeItems: "center" }}><Icon name={r.icon} size={14} color="var(--cv-ink-dim)" /></span>
+          <div style={{ flex: 1, minWidth: 0 }}>
             <div>{r.label}</div>
             <div style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)" }}>{r.hint}</div>
           </div>

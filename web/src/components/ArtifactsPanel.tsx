@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { panelRoot } from "./panelChrome";
+import { panelRoot, iconBtn } from "./panelChrome";
 import { useBoard } from "../store/board";
 import { useNodeId, useReactFlow } from "@xyflow/react";
 import { cleanPinSpot } from "./PinBtn";
@@ -264,7 +264,7 @@ export function ArtifactsPanel() {
             padding: "6px 10px",
           }}
         >
-          <Icon name="bot" size={13} color="var(--cv-ink-faint)" />
+          <Icon name="search" size={13} color="var(--cv-ink-faint)" />
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
@@ -290,7 +290,7 @@ export function ArtifactsPanel() {
 
       <div
         style={{
-          padding: "8px 16px",
+          padding: "8px 12px",
           display: "flex",
           justifyContent: "flex-end",
           alignItems: "center",
@@ -555,7 +555,7 @@ export function ArtifactsPanel() {
               </button>
               <button
                 title={vaultDir ? "save to your Obsidian vault (Canvas/Artifacts/<title>.md)" : "open a vault first — Library → Obsidian"}
-                style={{ border: "none", background: "none", cursor: "pointer", display: "grid", placeItems: "center", padding: 0, opacity: vaultDir ? 1 : 0.45 }}
+                style={{ ...iconBtn, opacity: vaultDir ? 1 : 0.45 }}
                 onClick={() => {
                   if (!vaultDir) { notify("open a vault first — Library → Obsidian"); return; }
                   const safe = a.title.replace(/[\\/:*?"<>|]/g, "-").slice(0, 60) || "artifact";
@@ -568,14 +568,7 @@ export function ArtifactsPanel() {
               {a.text && (
                 <button
                   title={shared[a.artifact_id] ? `link copied — ${shared[a.artifact_id]}` : "publish — get a link anyone can open while the app runs"}
-                  style={{
-                    border: "none",
-                    background: "none",
-                    cursor: "pointer",
-                    color: shared[a.artifact_id] ? "#7ba389" : "var(--cv-ink-dim)",
-                    display: "grid",
-                    placeItems: "center",
-                  }}
+                  style={{ ...iconBtn, color: shared[a.artifact_id] ? "#7ba389" : "var(--cv-ink-dim)" }}
                   onClick={async () => {
                     try {
                       const url = await shareArtifactPdf(a.title.replace(/^PDF — /, ""), a.text ?? "");
@@ -590,21 +583,21 @@ export function ArtifactsPanel() {
                     }
                   }}
                 >
-                  <Icon name="link" size={13} />
+                  <Icon name="link" size={12} />
                 </button>
               )}
               {a.kind === "pdf" && a.text && (
                 <button
                   title="download PDF again"
-                  style={{ border: "none", background: "none", cursor: "pointer", color: "var(--cv-accent)", display: "grid", placeItems: "center" }}
+                  style={{ ...iconBtn, color: "var(--cv-accent)" }}
                   onClick={() => downloadPdf(a.title.replace(/^PDF — /, ""), a.text ?? "")}
                 >
-                  <Icon name="download" size={14} />
+                  <Icon name="download" size={12} />
                 </button>
               )}
               <button
                 title="delete artifact"
-                style={{ border: "none", background: "none", cursor: "pointer", color: "var(--cv-ink-dim)", fontSize: "var(--cv-text-sm)" }}
+                style={{ ...iconBtn, fontSize: "var(--cv-text-sm)" }}
                 onClick={() => artifactDelete(a.artifact_id)}
               >
                 ×

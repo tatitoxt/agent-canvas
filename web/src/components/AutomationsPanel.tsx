@@ -115,7 +115,7 @@ export function AutomationsPanel() {
         <button
           className="cv-mini-btn"
           title="automation guardrails — global policy for automated runs"
-          style={{ padding: "3px 9px", color: guardOpen ? "var(--cv-accent)" : "var(--cv-ink-dim)" }}
+          style={{ color: guardOpen ? "var(--cv-accent)" : "var(--cv-ink-dim)" }}
           onClick={() => setGuardOpen((g) => !g)}
         >
           ⚙
@@ -123,7 +123,7 @@ export function AutomationsPanel() {
         <button
           className="cv-mini-btn cv-canvas-jump"
           title="Show this live Automations window on the canvas"
-          style={{ padding: "3px 8px", color: "var(--cv-ink-dim)" }}
+          style={{ color: "var(--cv-ink-dim)" }}
           onClick={() => {
             if (!onBoard) useBoard.getState().openPanelNode("automations");
             useBoard.getState().requestFocus("panel-automations");
@@ -134,7 +134,7 @@ export function AutomationsPanel() {
         </button>
         <button
           className="cv-mini-btn"
-          style={{ padding: "3px 11px", color: "var(--cv-accent)" }}
+          style={{ color: "var(--cv-accent)" }}
           onClick={() => setCreating((c) => !c)}
         >
           {creating ? "cancel" : "+ new"}
@@ -163,7 +163,7 @@ export function AutomationsPanel() {
           </div>
         )}
         {creating && (
-          <div style={{ padding: "4px 8px 10px" }}>
+          <div style={{ padding: "4px 12px 10px" }}>
             <input style={input} placeholder="name — e.g. nightly audit" value={name} onChange={(e) => setName(e.target.value)} />
             <textarea
               style={{ ...input, minHeight: 56, resize: "vertical" }}
@@ -211,7 +211,7 @@ export function AutomationsPanel() {
             />
             <button
               className="cv-mini-btn"
-              style={{ padding: "5px 14px", color: "var(--cv-done)" }}
+              style={{ color: "var(--cv-done)" }}
               onClick={save}
             >
               save automation
@@ -278,21 +278,21 @@ export function AutomationsPanel() {
               <button
                 className="cv-mini-btn"
                 title={guardrailOverrides[a.id] ? "this run uses its own settings, not the global guardrails" : "follows the global guardrails — click to let this run keep its own settings"}
-                style={{ padding: "2px 10px", color: guardrailOverrides[a.id] ? "var(--cv-accent)" : "var(--cv-ink-faint)" }}
+                style={{ color: guardrailOverrides[a.id] ? "var(--cv-accent)" : "var(--cv-ink-faint)" }}
                 onClick={() => setGuardrailOverride(a.id, !guardrailOverrides[a.id])}
               >
                 {guardrailOverrides[a.id] ? "override: on" : "override"}
               </button>
               <button
                 className="cv-mini-btn"
-                style={{ padding: "2px 12px", color: "var(--cv-done)" }}
+                style={{ color: "var(--cv-done)" }}
                 onClick={() => runAutomation(a.id)}
               >
                 run
               </button>
               <button
                 className="cv-mini-btn"
-                style={{ padding: "2px 12px", color: "var(--cv-blocked)" }}
+                style={{ color: "var(--cv-blocked)" }}
                 onClick={() => deleteAutomation(a.id)}
               >
                 delete
