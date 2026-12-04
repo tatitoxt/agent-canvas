@@ -485,6 +485,7 @@ export const TerminalPanel = memo(function TerminalPanel({ agentId, name, index 
               fontSize: "var(--cv-text-xxs)",
               cursor: "pointer",
               color: "var(--cv-ink-dim)",
+              padding: "0 3px",
             }}
           >
             ⧉
@@ -507,7 +508,9 @@ export const TerminalPanel = memo(function TerminalPanel({ agentId, name, index 
                 cursor: "pointer",
                 color: "var(--cv-ink-dim)",
                 fontFamily: "var(--cv-font-mono)",
-                padding: "0 2px",
+                padding: "0 3px",
+                minWidth: 18,
+                textAlign: "center",
               }}
             >
               {label}
@@ -523,6 +526,7 @@ export const TerminalPanel = memo(function TerminalPanel({ agentId, name, index 
               cursor: "pointer",
               color: listening ? "var(--cv-blocked)" : "var(--cv-ink-dim)",
               animation: listening ? "pulse-dot 1.2s ease-in-out infinite" : "none",
+              padding: "0 3px",
             }}
           >
             {listening ? "◉" : "🎙"}

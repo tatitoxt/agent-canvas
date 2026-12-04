@@ -108,7 +108,7 @@ export function LoopsPanel() {
       >
         <button
           className="cv-mini-btn"
-          style={{ padding: "3px 11px", color: "var(--cv-accent)" }}
+          style={{ color: "var(--cv-accent)" }}
           onClick={() => setCreating((c) => !c)}
         >
           {creating ? "cancel" : "+ new"}
@@ -140,7 +140,7 @@ export function LoopsPanel() {
                 <button
                   key={t.name}
                   className="cv-mini-btn"
-                  style={{ padding: "3px 9px", color: "var(--cv-ink-dim)" }}
+                  style={{ color: "var(--cv-ink-dim)" }}
                   onClick={() => apply(t)}
                 >
                   {t.name}
@@ -148,7 +148,7 @@ export function LoopsPanel() {
               ))}
               <button
                 className="cv-mini-btn"
-                style={{ padding: "3px 9px", color: "var(--cv-accent)" }}
+                style={{ color: "var(--cv-accent)" }}
                 onClick={() => { setInstruction(""); setTrigger("interval"); setCreating(true); }}
               >
                 Start from scratch
@@ -157,7 +157,7 @@ export function LoopsPanel() {
           </>
         )}
         {creating && (
-          <div style={{ padding: "4px 8px 10px" }}>
+          <div style={{ padding: "4px 12px 10px" }}>
             <textarea
               style={{ ...input, minHeight: 56, resize: "vertical" }}
               placeholder="the instruction the agent receives"
@@ -209,7 +209,7 @@ export function LoopsPanel() {
             />
             <button
               className="cv-mini-btn"
-              style={{ padding: "5px 14px", color: "var(--cv-done)" }}
+              style={{ color: "var(--cv-done)" }}
               onClick={save}
             >
               start loop
@@ -246,7 +246,7 @@ export function LoopsPanel() {
             <div style={{ display: "flex", gap: 6, marginTop: 6 }}>
               <button
                 className="cv-mini-btn"
-                style={{ padding: "2px 12px", color: l.enabled ? "var(--cv-waiting)" : "var(--cv-done)" }}
+                style={{ color: l.enabled ? "var(--cv-waiting)" : "var(--cv-done)" }}
                 disabled={!l.enabled && l.max_runs != null && (l.run_count ?? 0) >= l.max_runs}
                 onClick={() => setLoopEnabled(l.loop_id, !l.enabled)}
               >
@@ -255,7 +255,7 @@ export function LoopsPanel() {
               <button
                 className="cv-mini-btn"
                 title="run it once right now"
-                style={{ padding: "2px 12px", color: "var(--cv-accent)" }}
+                style={{ color: "var(--cv-accent)" }}
                 disabled={l.max_runs != null && (l.run_count ?? 0) >= l.max_runs}
                 onClick={() => runLoop(l.loop_id)}
               >
@@ -263,7 +263,7 @@ export function LoopsPanel() {
               </button>
               <button
                 className="cv-mini-btn"
-                style={{ padding: "2px 12px", color: "var(--cv-blocked)" }}
+                style={{ color: "var(--cv-blocked)" }}
                 onClick={() => deleteLoop(l.loop_id)}
               >
                 delete

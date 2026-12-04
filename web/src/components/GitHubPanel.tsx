@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { panelRoot } from "./panelChrome";
+import { panelRoot, iconBtn } from "./panelChrome";
 import { useBoard } from "../store/board";
 import { Icon } from "./icons";
 import { EmptyState } from "./EmptyState";
@@ -166,19 +166,19 @@ export function GitHubPanel({ kind }: { kind: "prs" | "issues" | "actions" }) {
       data-panel={kind}
       style={{ ...panelRoot, padding: "12px 10px" }}
     >
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", padding: "0 12px 8px", flexShrink: 0 }}>
-        <span style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)", paddingLeft: 8 }}>{slug ?? "no repo"}</span>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: 2, padding: "0 12px 8px", flexShrink: 0 }}>
+        <span style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)" }}>{slug ?? "no repo"}</span>
         <button
           title="Open on github.com — this repo in your browser"
           onClick={() => window.open(slug ? `https://github.com/${slug}` : "https://github.com", "_blank")}
-          style={{ border: "none", background: "none", color: "var(--cv-ink-dim)", cursor: "pointer", padding: "0 0 0 8px", display: "flex", alignItems: "center" }}
+          style={iconBtn}
         >
           <Icon name="openin" size={12} />
         </button>
         <button
           title="refresh"
           onClick={() => setTick((t) => t + 1)}
-          style={{ border: "none", background: "none", color: "var(--cv-ink-dim)", cursor: "pointer", fontSize: "var(--cv-text-xs)", padding: "0 0 0 8px" }}
+          style={{ ...iconBtn, fontSize: "var(--cv-text-xs)" }}
         >
           ↻
         </button>
@@ -205,9 +205,9 @@ export function GitHubPanel({ kind }: { kind: "prs" | "issues" | "actions" }) {
             className="glass"
             style={{
               display: "block",
-              width: "calc(100% - 8px)",
-              margin: "0 4px 6px",
-              padding: "8px 10px",
+              width: "100%",
+              margin: "0 0 6px",
+              padding: "8px 12px",
               textAlign: "left",
               cursor: "pointer",
               border: "none",
@@ -223,7 +223,7 @@ export function GitHubPanel({ kind }: { kind: "prs" | "issues" | "actions" }) {
               {it.ci && (
                 <span
                   title={`CI: ${it.ci}`}
-                  style={{ width: 7, height: 7, borderRadius: "50%", background: CI_COLOR[it.ci], flexShrink: 0 }}
+                  style={{ width: 6, height: 6, borderRadius: "50%", background: CI_COLOR[it.ci], flexShrink: 0 }}
                 />
               )}
               <span>{kind === "actions" ? it.stateLabel : it.user}</span>

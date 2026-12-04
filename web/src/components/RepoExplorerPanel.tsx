@@ -305,13 +305,13 @@ export function RepoExplorerPanel() {
             setNavigationNotice("");
             setDir(e.target.value);
           }}
-          style={{ margin: 6, fontSize: "var(--cv-text-xxs)", background: "transparent", color: "var(--cv-ink)", border: "1px solid var(--cv-glass-edge)", borderRadius: 6, padding: "3px 6px" }}
+          style={{ margin: "6px 6px 8px", fontSize: "var(--cv-text-xxs)", background: "transparent", color: "var(--cv-ink)", border: "1px solid var(--cv-glass-edge)", borderRadius: 7, padding: "4px 8px", boxSizing: "border-box", width: "calc(100% - 12px)" }}
         >
           {repos.map((r) => (
             <option key={r} value={r}>{r}</option>
           ))}
         </select>
-        <div style={{ position: "relative", margin: "0 6px 7px" }}>
+        <div style={{ position: "relative", margin: "0 6px 8px" }}>
           <input
             type="search"
             aria-label="Filter repository files"
@@ -348,10 +348,10 @@ export function RepoExplorerPanel() {
                 color: "var(--cv-ink)",
                 fontSize: "var(--cv-text-xxs)",
                 fontFamily: "monospace",
-                padding: "2px 4px",
-                paddingLeft: 4 + depth(p) * 10,
+                padding: "3px 6px",
+                paddingLeft: 6 + depth(p) * 10,
                 cursor: "pointer",
-                borderRadius: 4,
+                borderRadius: 6,
                 whiteSpace: "nowrap",
                 overflow: "hidden",
                 textOverflow: "ellipsis",

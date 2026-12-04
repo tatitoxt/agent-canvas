@@ -243,7 +243,7 @@ function PinnedNote({ id, data, selected, boardId, canvasId }: MdNodeProps & { b
 }
 
 const toolButton: React.CSSProperties = {
-  border: "1px solid var(--cv-glass-edge)", borderRadius: 6, padding: "3px 7px",
+  border: "1px solid var(--cv-glass-edge)", borderRadius: 999, padding: "3px 10px",
   background: "var(--cv-glass-hi)", color: "var(--cv-text-main)", fontSize: "var(--cv-text-xxs)",
   cursor: "pointer", whiteSpace: "nowrap",
 };

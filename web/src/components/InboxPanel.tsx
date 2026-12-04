@@ -83,7 +83,7 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
   return (
     <div
       data-panel="inbox"
-      style={{ ...panelRoot, padding: "12px 8px" }}
+      style={{ ...panelRoot, padding: "12px 10px" }}
     >
       <div style={{ flex: 1, overflowY: "auto", display: empty ? "flex" : undefined, flexDirection: empty ? "column" : undefined }}>
         {empty && (
@@ -192,7 +192,7 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
                   <button
                     className="cv-mini-btn"
                     title="center the canvas on this agent's card"
-                    style={{ padding: "2px 8px", color: "var(--cv-ink-dim)" }}
+                    style={{ color: "var(--cv-ink-dim)" }}
                     onClick={() => useBoard.getState().requestFocus(h.id)}
                   >
                     ⌖
@@ -200,7 +200,7 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
                   <button
                     className="cv-mini-btn"
                     disabled={h.pending || batchAction !== null}
-                    style={{ padding: "2px 11px", color: "var(--cv-done)" }}
+                    style={{ color: "var(--cv-done)" }}
                     onClick={() => useBoard.getState().approveInput(h.id)}
                   >
                     {h.pending ? "sending…" : "allow"}
@@ -208,7 +208,7 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
                   <button
                     className="cv-mini-btn"
                     disabled={h.pending || batchAction !== null}
-                    style={{ padding: "2px 11px", color: "var(--cv-blocked)" }}
+                    style={{ color: "var(--cv-blocked)" }}
                     onClick={() => useBoard.getState().denyInput(h.id)}
                   >
                     {h.pending ? "sending…" : "deny"}
@@ -216,7 +216,7 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
                   <button
                     className="cv-mini-btn"
                     disabled={h.pending || batchAction !== null}
-                    style={{ padding: "2px 11px", color: "var(--cv-waiting)" }}
+                    style={{ color: "var(--cv-waiting)" }}
                     title="Allow this one and stop asking — agent moves to auto"
                     onClick={() => useBoard.getState().approveAlways(h.id)}
                   >
@@ -241,7 +241,7 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
                 <button
                   className="cv-mini-btn"
                   title="center the canvas on this agent's card"
-                  style={{ padding: "2px 8px", color: "var(--cv-ink-dim)", flexShrink: 0 }}
+                  style={{ color: "var(--cv-ink-dim)", flexShrink: 0 }}
                   onClick={() => useBoard.getState().requestFocus(a.id)}
                 >
                   ⌖
@@ -251,7 +251,7 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
                     key={k}
                     className="cv-mini-btn"
                     title={`type ${k === "↵" ? "enter" : k === "esc" ? "escape" : `'${k}'`} into ${a.name}'s terminal`}
-                    style={{ padding: "2px 8px", color: "var(--cv-ink-dim)", fontFamily: "var(--cv-font-mono)", flexShrink: 0 }}
+                    style={{ minWidth: 26, color: "var(--cv-ink-dim)", fontFamily: "var(--cv-font-mono)", flexShrink: 0 }}
                     onClick={(ev) => {
                       ev.stopPropagation();
                       const seq = k === "↵" ? "\r" : k === "esc" ? "\x1b" : k;

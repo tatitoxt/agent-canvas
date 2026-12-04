@@ -187,7 +187,7 @@ function MemoryCardsPanel({ scope }: { scope: string }) {
                 <button className="cv-mini-btn" disabled={!selected.length} onClick={() => confirmPush(card)}>confirm push</button>
               </div>
             </div>}
-            <div style={{ display: "flex", gap: 5, justifyContent: "flex-end" }}>
+            <div style={{ display: "flex", gap: 6, justifyContent: "flex-end" }}>
               <button
                 className="cv-mini-btn"
                 onClick={() => {
@@ -198,7 +198,7 @@ function MemoryCardsPanel({ scope }: { scope: string }) {
                 title="Place a snapshot of this memory on the canvas"
               >Place on board</button>
               <button className="cv-mini-btn" onClick={() => edit(card)}>edit</button>
-              <button className="cv-mini-btn" disabled={!selected.length} title={!selected.length ? "Select a live console while editing this card" : undefined} onClick={() => push(card)}>Push</button>
+              <button className="cv-mini-btn" disabled={!selected.length} title={!selected.length ? "Select a live console while editing this card" : undefined} onClick={() => push(card)}>push</button>
               <button className="cv-mini-btn" onClick={() => void remove(card.card_id)}>delete</button>
             </div>
           </article>;
@@ -209,7 +209,7 @@ function MemoryCardsPanel({ scope }: { scope: string }) {
 }
 
 const selectStyle: React.CSSProperties = { background: "var(--cv-glass-hi)", border: "1px solid var(--cv-glass-edge)", borderRadius: 999, padding: "6px 10px", fontSize: "var(--cv-text-xs)", color: "var(--cv-ink)", outline: "none" };
-const inputStyle: React.CSSProperties = { ...selectStyle, borderRadius: 10, minWidth: 0, flex: 1 };
+const inputStyle: React.CSSProperties = { ...selectStyle, minWidth: 0, flex: 1 };
 const textareaStyle: React.CSSProperties = { margin: 0, padding: "9px 11px", borderRadius: 12, border: "1px solid var(--cv-glass-edge)", background: "var(--cv-glass-hi)", color: "var(--cv-ink)", fontSize: "var(--cv-text-xs)", fontFamily: "var(--cv-font-mono)", lineHeight: 1.45, resize: "vertical", outline: "none" };
 const hintStyle: React.CSSProperties = { fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)" };
 const targetLabelStyle: React.CSSProperties = { display: "inline-flex", alignItems: "center", gap: 4, background: "var(--cv-glass-hi)", border: "1px solid var(--cv-glass-edge)", borderRadius: 999, padding: "3px 8px", color: "var(--cv-ink-dim)", fontSize: "var(--cv-text-xxs)" };

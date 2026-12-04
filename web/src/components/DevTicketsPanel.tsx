@@ -72,7 +72,7 @@ export function DevTicketsPanel() {
         ...panelRoot,
         display: "flex",
         flexDirection: "column",
-        padding: "12px 8px",
+        padding: "12px 10px",
       }}
     >
       <div
@@ -89,7 +89,7 @@ export function DevTicketsPanel() {
           {all.length} total
         </span>
       </div>
-      <div style={{ flex: 1, overflowY: "auto", padding: "0 4px" }}>
+      <div style={{ flex: 1, overflowY: "auto" }}>
         {all.length === 0 && (
           <EmptyState compact icon="ticket" title="No tickets yet" hint="drag a wire off an agent card">
             Delegate a task and it lands here — status, result and changed files.
