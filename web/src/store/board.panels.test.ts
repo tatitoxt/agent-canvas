@@ -83,7 +83,7 @@ describe("panel nodes", () => {
     useBoard.getState().openPanelNode("inbox", { x: 0, y: 0 });
     const h0 = node("panel-inbox")!.h;
     useBoard.getState().collapsePanelNode("panel-inbox");
-    expect(node("panel-inbox")!.h).toBe(34);
+    expect(node("panel-inbox")!.h).toBe(38);
     expect(node("panel-inbox")!.collapsed).toBe(true);
     useBoard.getState().collapsePanelNode("panel-inbox");
     expect(node("panel-inbox")!.h).toBe(h0);

@@ -1279,6 +1279,16 @@ impl AgentManager {
         let ready: serde_json::Value = serde_json::from_slice(&ready)?;
         let child_pid = ready["child_pid"].as_u64().map(|p| p as u32);
         let pgid = ready["pgid"].as_u64().map(|p| p as u32);
+        // A shim can outlive its child briefly because the daemon still has
+        // the old control socket open. Re-attaching to that zombie supervisor
+        // would register a dead PTY and swallow the caller's respawn request.
+        // New shims say so explicitly; for older shims, probe the pid after
+        // the watchdog has had a chance to reap it.
+        let shim_says_exited = ready["exited"].as_bool().unwrap_or(false);
+        let child_alive = child_pid.map(|pid| unsafe { libc::kill(pid as i32, 0) } == 0);
+        if shim_says_exited || child_alive == Some(false) {
+            return Ok(None);
+        }
         // A shell paused (SIGSTOP) when the daemon died comes back
         // suspended=false; without SIGCONT its foreground work would stay
         // frozen while Resume All thinks nothing is paused. killpg covers
@@ -3423,6 +3433,82 @@ mod tests {
         );
 
         manager.kill(id).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exited_shim_is_not_reattached_for_respawn() {
+        let dir = git_temp_root();
+        let transcripts = dir.join("transcripts");
+        std::fs::create_dir_all(&transcripts).unwrap();
+        let id = "agent-shim-exit0";
+        let worktree = dir.join(".canvas-worktrees").join(id);
+        std::fs::create_dir_all(&worktree).unwrap();
+
+        let manager = AgentManager::new();
+        manager.set_transcript_dir(transcripts.clone());
+        manager.set_shim_exe(shim_test_exe());
+        let (out_tx, _out_rx) = mpsc::channel(1024);
+        let (exit_tx, mut exit_rx) = mpsc::unbounded_channel();
+        manager
+            .spawn_with_id(
+                id,
+                "sup",
+                "/bin/sh -c 'sleep 1; exit 0'",
+                ".",
+                &dir,
+                "supervised",
+                out_tx,
+                exit_tx,
+                &[],
+            )
+            .unwrap();
+        let exit_deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let exited = loop {
+            match exit_rx.try_recv() {
+                Ok(agent) => break Some(agent),
+                Err(_) if std::time::Instant::now() < exit_deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                Err(_) => break None,
+            }
+        };
+        assert_eq!(
+            exited.as_deref(),
+            Some(id),
+            "short-lived shim child never reported exit"
+        );
+
+        // Keep the dead supervisor alive on a second client, the same way the
+        // stale control socket in the exited agent entry does until respawn
+        // replaces that entry. The READY frame proves the shim accepted it.
+        let sock = crate::shim_proto::sock_path(&crate::shim_proto::shim_dir(&transcripts), id);
+        let mut held_client = std::os::unix::net::UnixStream::connect(&sock).unwrap();
+        assert!(matches!(
+            crate::shim_proto::read_frame(&mut held_client),
+            Ok(Some((crate::shim_proto::TAG_READY, _)))
+        ));
+        manager.agents.lock().unwrap().remove(id);
+
+        let (out_tx2, _out_rx2) = mpsc::channel(1024);
+        let (exit_tx2, _exit_rx2) = mpsc::unbounded_channel();
+        let attached = manager
+            .attach_shim(
+                id,
+                "sup",
+                "/bin/sh -c 'sleep 1; exit 0'",
+                &worktree,
+                "supervised",
+                out_tx2,
+                exit_tx2,
+                true,
+                None,
+                1,
+            )
+            .unwrap();
+        assert!(attached.is_none(), "respawn reattached to a dead shim");
+        drop(held_client);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

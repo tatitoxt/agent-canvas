@@ -571,8 +571,9 @@ body,
 
 /* Card chrome — Deska titlebar controls: uniform 24px hit areas, radius 7,
    16px phosphor glyphs in foreground ink at 72%. They stay fully hidden until
-   the card is active/selected (Fausto's model), then fade in with Deska's fast
-   120ms ease-out timing. Close is the only destructive red hover. */
+   the card is active/selected (Fausto's model). Appearance is instant: even a
+   120ms fade leaves keyboard activation racing an opacity transition. They may
+   still fade out when the card deactivates. Close is the only destructive red hover. */
 .agent-card .card-chrome,
 .cv-card-chrome {
   display: inline-flex;
@@ -586,6 +587,7 @@ body,
 .react-flow__node.selected .cv-card-chrome {
   opacity: 1 !important;
   pointer-events: auto;
+  transition: none;
 }
 /* Keep the visually hidden titlebar buttons keyboard reachable: opacity
    hides them visually, while pointer-events only governs mouse hit testing. */
@@ -596,6 +598,7 @@ body,
 .cv-card-chrome:has(button:focus-visible) {
   opacity: 1 !important;
   pointer-events: auto;
+  transition: none;
 }
 .agent-card .card-chrome button,
 .cv-card-chrome button,

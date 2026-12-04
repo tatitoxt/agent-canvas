@@ -1770,6 +1770,11 @@ export const useBoard = create<BoardState>((set, get) => ({
         }
       });
     } else if (!accepted) {
+      // The close event can lag the socket's real state. A resize attempted in
+      // that gap is rejected by the transport even though the store still says
+      // connected; keep the board-level copy so the replacement client replays
+      // it instead of losing the geometry with the dead socket.
+      set({ offlinePtyResizes: { ...get().offlinePtyResizes, [agentId]: size } });
       return;
     } else if (isTauri()) {
       // In Tauri the successful command response confirms Rust applied it.
