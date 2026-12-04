@@ -900,6 +900,27 @@ fn spawn_writer(sink: PtySink) -> (std::sync::mpsc::Sender<PendingPtyWrite>, Arc
     (writer_tx, writer_pending_bytes)
 }
 
+/// Attaching after a replacement shim has already started is not a safe
+/// direct-PTY fallback: the supervisor may have launched the same command,
+/// so falling back would create an unmanaged duplicate.
+#[cfg(unix)]
+#[derive(Debug)]
+struct ShimStartedButNotAttached(String);
+
+#[cfg(unix)]
+impl std::fmt::Display for ShimStartedButNotAttached {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "agent shim started but could not be attached: {}",
+            self.0
+        )
+    }
+}
+
+#[cfg(unix)]
+impl std::error::Error for ShimStartedButNotAttached {}
+
 /// Create-or-assert the shim dir is ours alone: the socket, the spawn
 /// spec and the runtime credential file all live there — a pre-planted
 /// foreign-owned dir would turn every one
@@ -1097,6 +1118,23 @@ impl AgentManager {
         let Some(exe) = self.shim_exe() else {
             return Ok(None);
         };
+        // Older supervisors silently ignore --instance and therefore cannot
+        // be told apart from the zombie they replace. Never start one for a
+        // new agent; fall back to a direct PTY before a command can become
+        // unmanaged. Existing old supervisors can still be reattached with no
+        // expected instance when the daemon restarts.
+        let compatible = std::process::Command::new(&exe)
+            .arg("--version")
+            .output()
+            .map(|out| {
+                out.status.success()
+                    && String::from_utf8_lossy(&out.stdout).trim() == SHIM_PROTOCOL_VERSION
+            })
+            .unwrap_or(false);
+        if !compatible {
+            tracing::warn!(shim = %exe.display(), "agent shim does not support instance handshakes — direct PTY fallback");
+            return Ok(None);
+        }
         let dir = shim_dir(&self.transcript_dir.lock().unwrap());
         // 0700: the dir holds the control socket, spawn spec and runtime
         // credential file. Other local accounts must not reach them.
@@ -1164,8 +1202,11 @@ impl AgentManager {
             .open(log_path(&dir, id))?;
         let log_err = log.try_clone()?;
         let mut cmd = std::process::Command::new(exe);
+        let instance = uuid_like();
         cmd.arg("--id")
             .arg(id)
+            .arg("--instance")
+            .arg(&instance)
             .arg("--sock")
             .arg(&sock)
             .arg("--spec")
@@ -1196,7 +1237,7 @@ impl AgentManager {
             }
         };
 
-        match self.attach_shim(
+        let attach_result = self.attach_shim(
             id,
             name,
             command,
@@ -1206,17 +1247,27 @@ impl AgentManager {
             exit_tx,
             replay_disk,
             Some(pre_birth_tail),
+            Some(&instance),
             75,
-        ) {
-            Ok(result) => Ok(result),
-            Err(error) => {
-                // A wedged shim: kill it so a later spawn doesn't connect
-                // to a half-alive socket, then degrade to the direct PTY.
-                let _ = shim_process.kill();
-                let _ = std::fs::remove_file(&sock);
-                let _ = std::fs::remove_file(&spec_file);
-                Err(error)
+        );
+        // The shim prepares its transcript, socket, PTY and IO endpoints
+        // before spawning the command. Therefore a supervisor that already
+        // exited without answering READY never created an unmanaged child,
+        // and the direct-PTY fallback is safe.
+        let shim_exited_before_startup = matches!(shim_process.try_wait(), Ok(Some(_)));
+        match attach_result {
+            Ok(Some((agent_id, _))) => Ok(Some(agent_id)),
+            result if shim_exited_before_startup => {
+                if let Err(error) = result {
+                    tracing::warn!(agent_id = %id, %error, "agent shim exited before startup — direct PTY fallback");
+                }
+                Ok(None)
             }
+            Ok(None) => Err(ShimStartedButNotAttached(format!(
+                "replacement shim for {id} did not become attachable"
+            ))
+            .into()),
+            Err(error) => Err(ShimStartedButNotAttached(error.to_string()).into()),
         }
     }
 
@@ -1242,43 +1293,78 @@ impl AgentManager {
         // reattach probe, which may find no shim at all and must not pay
         // for a discarded history read.
         seed_tail: Option<Vec<u8>>,
+        // Launch passes a per-spawn instance token so a retry never mistakes
+        // the zombie supervisor being replaced for the replacement shim.
+        expected_instance: Option<&str>,
         // Connect attempts (~40ms apart): a just-spawned shim needs time
         // to bind; a reattach probe of a stale socket gives up fast.
         retries: u32,
-    ) -> Result<Option<AgentId>> {
+    ) -> Result<Option<(AgentId, PathBuf)>> {
         use crate::shim_proto::*;
         use std::os::unix::net::UnixStream;
-        let dir = shim_dir(&self.transcript_dir.lock().unwrap());
-        // Same ownership check as launch: on reattach, a foreign-owned dir
-        // means the socket (and the READY pid we'd later kill) is forged.
-        if dir.exists() {
-            secure_shim_dir(&dir)?;
+        let transcript_dir = self.transcript_dir.lock().unwrap().clone();
+        let dirs = shim_search_dirs(&transcript_dir);
+        let mut socks = Vec::new();
+        for (index, dir) in dirs.iter().enumerate() {
+            // Same ownership check as launch: on reattach, a foreign-owned dir
+            // means the socket (and the READY pid we'd later kill) is forged.
+            // A bad legacy fallback must not mask a valid primary dir.
+            if dir.exists() {
+                if let Err(error) = secure_shim_dir(dir) {
+                    if index == 0 {
+                        return Err(error);
+                    }
+                    continue;
+                }
+            }
+            socks.push(sock_path(dir, id));
         }
-        let sock = sock_path(&dir, id);
         // The socket file only exists after the shim binds, and a just-
         // spawned shim needs a moment: connect-retry handles both cases.
-        let mut stream = None;
-        for _ in 0..retries {
-            match UnixStream::connect(&sock) {
-                Ok(s) => {
-                    stream = Some(s);
-                    break;
+        let mut connected = None;
+        'attempts: for _ in 0..retries {
+            for sock in &socks {
+                let Ok(mut candidate) = UnixStream::connect(sock) else {
+                    continue;
+                };
+                candidate.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
+                // A zombie can disappear between connect and READY. Treat that
+                // like a not-yet-bound replacement socket instead of abandoning
+                // the launch while the healthy replacement is still starting.
+                let ready = match read_frame(&mut candidate) {
+                    Ok(Some((TAG_READY, payload))) => payload,
+                    _ => continue,
+                };
+                let Ok(ready_json) = serde_json::from_slice::<serde_json::Value>(&ready) else {
+                    continue;
+                };
+                if expected_instance
+                    .is_some_and(|expected| ready_json["instance"].as_str() != Some(expected))
+                {
+                    continue;
                 }
-                Err(_) => std::thread::sleep(std::time::Duration::from_millis(40)),
+                candidate.set_read_timeout(None)?;
+                connected = Some((candidate, ready_json, sock.clone()));
+                break 'attempts;
             }
+            std::thread::sleep(std::time::Duration::from_millis(40));
         }
-        let Some(mut stream) = stream else {
+        let Some((stream, ready, connected_sock)) = connected else {
             return Ok(None);
         };
-        stream.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
-        let ready = match read_frame(&mut stream)? {
-            Some((TAG_READY, payload)) => payload,
-            _ => anyhow::bail!("agent shim did not send READY"),
-        };
-        stream.set_read_timeout(None)?;
-        let ready: serde_json::Value = serde_json::from_slice(&ready)?;
         let child_pid = ready["child_pid"].as_u64().map(|p| p as u32);
         let pgid = ready["pgid"].as_u64().map(|p| p as u32);
+        // A shim can outlive its child briefly because the daemon still has
+        // the old control socket open. Re-attaching to that zombie supervisor
+        // would register a dead PTY and swallow the caller's respawn request.
+        // A just-launched instance is different: registering it lets its
+        // already-queued exit frame drive chain fallback instead of losing
+        // the agent entirely when the CLI dies before the first attach.
+        let shim_says_exited = ready["exited"].as_bool().unwrap_or(false);
+        let child_alive = child_pid.map(|pid| unsafe { libc::kill(pid as i32, 0) } == 0);
+        if expected_instance.is_none() && (shim_says_exited || child_alive == Some(false)) {
+            return Ok(None);
+        }
         // A shell paused (SIGSTOP) when the daemon died comes back
         // suspended=false; without SIGCONT its foreground work would stay
         // frozen while Resume All thinks nothing is paused. killpg covers
@@ -1332,7 +1418,11 @@ impl AgentManager {
         };
         self.agents.lock().unwrap().insert(id.to_string(), agent);
         info!(agent_id = %id, name, command, "agent attached via shim");
-        Ok(Some(id.to_string()))
+        let shim_root = connected_sock
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| shim_dir(&transcript_dir));
+        Ok(Some((id.to_string(), shim_root)))
     }
 
     /// Re-attach to a still-running supervised shell after a daemon
@@ -1350,16 +1440,16 @@ impl AgentManager {
         permission: &str,
         out_tx: mpsc::Sender<(AgentId, Vec<u8>)>,
         exit_tx: mpsc::UnboundedSender<AgentId>,
-    ) -> bool {
+    ) -> Option<PathBuf> {
         if !self.shim_enabled() || self.agents.lock().unwrap().contains_key(id) {
-            return false;
+            return None;
         }
-        matches!(
-            self.attach_shim(
-                id, name, command, worktree, permission, out_tx, exit_tx, true, None, 5,
-            ),
-            Ok(Some(_))
-        )
+        match self.attach_shim(
+            id, name, command, worktree, permission, out_tx, exit_tx, true, None, None, 5,
+        ) {
+            Ok(Some((_, shim_root))) => Some(shim_root),
+            _ => None,
+        }
     }
 
     /// Spawn `command` in a PTY inside a fresh worktree of `repo_root`.
@@ -1422,15 +1512,18 @@ impl AgentManager {
         #[cfg(unix)]
         {
             let wt = repo_root.join(".canvas-worktrees").join(&id);
-            if self.reattach_detached(
-                &id,
-                name,
-                command,
-                &wt,
-                permission,
-                out_tx.clone(),
-                exit_tx.clone(),
-            ) {
+            if self
+                .reattach_detached(
+                    &id,
+                    name,
+                    command,
+                    &wt,
+                    permission,
+                    out_tx.clone(),
+                    exit_tx.clone(),
+                )
+                .is_some()
+            {
                 return Ok(id);
             }
         }
@@ -1556,6 +1649,9 @@ impl AgentManager {
                 Ok(Some(agent_id)) => return Ok(agent_id),
                 Ok(None) => {}
                 Err(error) => {
+                    if error.downcast_ref::<ShimStartedButNotAttached>().is_some() {
+                        return Err(error);
+                    }
                     tracing::warn!(agent_id = %id, %error, "agent shim launch failed — direct PTY fallback")
                 }
             }
@@ -3378,6 +3474,107 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn incompatible_shim_falls_back_before_spawning_unmanaged_agent() {
+        let dir = git_temp_root();
+        let transcripts = dir.join("transcripts");
+        std::fs::create_dir_all(&transcripts).unwrap();
+        let id = "agent-shim-old00";
+        std::fs::create_dir_all(dir.join(".canvas-worktrees").join(id)).unwrap();
+
+        let manager = AgentManager::new();
+        manager.set_transcript_dir(transcripts.clone());
+        // An old supervisor exits nonzero for --version after missing its
+        // required launch flags. /bin/false exercises the same rejection path
+        // without depending on a stale binary.
+        manager.set_shim_exe("/bin/false");
+        let (out_tx, mut out_rx) = mpsc::channel(1024);
+        let (exit_tx, _exit_rx) = mpsc::unbounded_channel();
+        manager
+            .spawn_with_id(
+                id,
+                "sup",
+                "cat",
+                ".",
+                &dir,
+                "supervised",
+                out_tx,
+                exit_tx,
+                &[],
+            )
+            .unwrap();
+        assert!(
+            matches!(
+                manager.agents.lock().unwrap().get(id).unwrap().transport,
+                Transport::Direct { .. }
+            ),
+            "incompatible shim did not fall back to a managed direct PTY"
+        );
+        manager.write(id, b"echo managed-fallback\n").unwrap();
+        assert!(drain_until(
+            &mut out_rx,
+            "managed-fallback",
+            std::time::Duration::from_secs(5)
+        )
+        .contains("managed-fallback"));
+        manager.kill(id).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn shim_exiting_before_startup_falls_back_to_managed_direct_pty() {
+        let dir = git_temp_root();
+        let transcripts = dir.join("transcripts");
+        std::fs::create_dir_all(&transcripts).unwrap();
+        let id = "agent-shim-start0";
+        std::fs::create_dir_all(dir.join(".canvas-worktrees").join(id)).unwrap();
+        let fake_shim = dir.join("startup-failing-shim");
+        std::fs::write(
+            &fake_shim,
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo canvasd-agent-shim 2; exit 0; fi\nexit 1\n",
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&fake_shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let manager = AgentManager::new();
+        manager.set_transcript_dir(transcripts.clone());
+        manager.set_shim_exe(&fake_shim);
+        let (out_tx, mut out_rx) = mpsc::channel(1024);
+        let (exit_tx, _exit_rx) = mpsc::unbounded_channel();
+        manager
+            .spawn_with_id(
+                id,
+                "sup",
+                "cat",
+                ".",
+                &dir,
+                "supervised",
+                out_tx,
+                exit_tx,
+                &[],
+            )
+            .unwrap();
+        assert!(
+            matches!(
+                manager.agents.lock().unwrap().get(id).unwrap().transport,
+                Transport::Direct { .. }
+            ),
+            "startup failure did not fall back to a managed direct PTY"
+        );
+        manager.write(id, b"echo startup-fallback\n").unwrap();
+        assert!(drain_until(
+            &mut out_rx,
+            "startup-fallback",
+            std::time::Duration::from_secs(5)
+        )
+        .contains("startup-fallback"));
+        manager.kill(id).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn shim_shell_scrubs_canvas_token_env() {
         let dir = git_temp_root();
         let transcripts = dir.join("transcripts");
@@ -3423,6 +3620,110 @@ mod tests {
         );
 
         manager.kill(id).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exited_shim_is_not_reattached_for_respawn() {
+        let dir = git_temp_root();
+        let transcripts = dir.join("transcripts");
+        std::fs::create_dir_all(&transcripts).unwrap();
+        let id = "agent-shim-exit0";
+        let worktree = dir.join(".canvas-worktrees").join(id);
+        std::fs::create_dir_all(&worktree).unwrap();
+
+        let manager = AgentManager::new();
+        manager.set_transcript_dir(transcripts.clone());
+        manager.set_shim_exe(shim_test_exe());
+        let (out_tx, _out_rx) = mpsc::channel(1024);
+        let (exit_tx, mut exit_rx) = mpsc::unbounded_channel();
+        manager
+            .spawn_with_id(
+                id,
+                "sup",
+                "/bin/sh -c 'sleep 1; exit 0'",
+                ".",
+                &dir,
+                "supervised",
+                out_tx,
+                exit_tx,
+                &[],
+            )
+            .unwrap();
+        let exit_deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let exited = loop {
+            match exit_rx.try_recv() {
+                Ok(agent) => break Some(agent),
+                Err(_) if std::time::Instant::now() < exit_deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                Err(_) => break None,
+            }
+        };
+        assert_eq!(
+            exited.as_deref(),
+            Some(id),
+            "short-lived shim child never reported exit"
+        );
+
+        // Keep the dead supervisor alive on a second client, the same way the
+        // stale control socket in the exited agent entry does until respawn
+        // replaces that entry. The READY frame proves the shim accepted it.
+        let sock = crate::shim_proto::sock_path(&crate::shim_proto::shim_dir(&transcripts), id);
+        let mut held_client = std::os::unix::net::UnixStream::connect(&sock).unwrap();
+        assert!(matches!(
+            crate::shim_proto::read_frame(&mut held_client),
+            Ok(Some((crate::shim_proto::TAG_READY, _)))
+        ));
+        manager.agents.lock().unwrap().remove(id);
+
+        let (out_tx2, _out_rx2) = mpsc::channel(1024);
+        let (exit_tx2, _exit_rx2) = mpsc::unbounded_channel();
+        let attached = manager
+            .attach_shim(
+                id,
+                "sup",
+                "/bin/sh -c 'sleep 1; exit 0'",
+                &worktree,
+                "supervised",
+                out_tx2,
+                exit_tx2,
+                true,
+                None,
+                None,
+                1,
+            )
+            .unwrap();
+        assert!(attached.is_none(), "respawn reattached to a dead shim");
+
+        // The replacement launch must attach to its own shim even while the
+        // zombie socket still answers. Falling back to a direct PTY here
+        // would duplicate the command once the replacement supervisor starts.
+        let (out_tx3, _out_rx3) = mpsc::channel(1024);
+        let (exit_tx3, _exit_rx3) = mpsc::unbounded_channel();
+        manager
+            .spawn_with_id(
+                id,
+                "sup",
+                "/bin/sh -c 'sleep 30'",
+                ".",
+                &dir,
+                "supervised",
+                out_tx3,
+                exit_tx3,
+                &[],
+            )
+            .unwrap();
+        assert!(
+            matches!(
+                manager.agents.lock().unwrap().get(id).unwrap().transport,
+                Transport::Shim { .. }
+            ),
+            "replacement fell back to a direct PTY while its shim was live"
+        );
+        manager.kill(id).unwrap();
+        drop(held_client);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

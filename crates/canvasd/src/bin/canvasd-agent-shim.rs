@@ -123,54 +123,25 @@ mod imp {
     }
 
     pub fn run() -> Result<()> {
+        let args: Vec<String> = std::env::args().collect();
+        if args.iter().any(|arg| arg == "--version") {
+            println!("{SHIM_PROTOCOL_VERSION}");
+            return Ok(());
+        }
+
         // Survive the daemon: own session so the shim (and its PTY) is
         // re-parented to init rather than killed with canvasd's group.
         unsafe { libc::setsid() };
 
-        let args: Vec<String> = std::env::args().collect();
         let sock = PathBuf::from(arg_value(&args, "--sock")?);
         let spec_path = PathBuf::from(arg_value(&args, "--spec")?);
         let transcript_path = PathBuf::from(arg_value(&args, "--transcript")?);
+        let instance = arg_value(&args, "--instance").unwrap_or_default();
 
         let spec: SpawnSpec =
             serde_json::from_slice(&std::fs::read(&spec_path)?).context("invalid spawn spec")?;
         // Consume the spec: a reconnecting daemon must never replay it.
         let _ = std::fs::remove_file(&spec_path);
-
-        let pair = native_pty_system().openpty(PtySize {
-            rows: spec.rows,
-            cols: spec.cols,
-            pixel_width: 0,
-            pixel_height: 0,
-        })?;
-        let mut cmd = CommandBuilder::new(&spec.program);
-        for a in &spec.args {
-            cmd.arg(a);
-        }
-        cmd.cwd(&spec.cwd);
-        for (k, v) in &spec.env {
-            cmd.env(k, v);
-        }
-        let child = pair.slave.spawn_command(cmd)?;
-        drop(pair.slave);
-
-        let pgid = pair.master.process_group_leader().map(|p| p as u32);
-        let child_pid = child.process_id();
-        let mut reader = pair.master.try_clone_reader()?;
-        let mut writer = pair.master.take_writer()?;
-        let (stdin_tx, stdin_rx) = std::sync::mpsc::channel::<Vec<u8>>();
-        // The single writer thread: the only place a PTY write may block.
-        std::thread::spawn(move || {
-            while let Ok(data) = stdin_rx.recv() {
-                if writer
-                    .write_all(&data)
-                    .and_then(|_| writer.flush())
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        });
 
         if let Some(parent) = transcript_path.parent() {
             let _ = std::fs::create_dir_all(parent);
@@ -186,6 +157,45 @@ mod imp {
         let _ = std::fs::remove_file(&sock);
         let listener = UnixListener::bind(&sock)?;
         listener.set_nonblocking(true)?;
+        use std::os::unix::fs::MetadataExt;
+        let bound_sock_inode = std::fs::metadata(&sock).ok().map(|m| m.ino());
+
+        let pair = native_pty_system().openpty(PtySize {
+            rows: spec.rows,
+            cols: spec.cols,
+            pixel_width: 0,
+            pixel_height: 0,
+        })?;
+        let mut cmd = CommandBuilder::new(&spec.program);
+        for a in &spec.args {
+            cmd.arg(a);
+        }
+        cmd.cwd(&spec.cwd);
+        for (k, v) in &spec.env {
+            cmd.env(k, v);
+        }
+        let mut reader = pair.master.try_clone_reader()?;
+        let mut writer = pair.master.take_writer()?;
+        // Every fallible resource above is prepared before the child exists:
+        // a failed shim exits without leaving an unmanaged command behind.
+        let child = pair.slave.spawn_command(cmd)?;
+        drop(pair.slave);
+
+        let pgid = pair.master.process_group_leader().map(|p| p as u32);
+        let child_pid = child.process_id();
+        let (stdin_tx, stdin_rx) = std::sync::mpsc::channel::<Vec<u8>>();
+        // The single writer thread: the only place a PTY write may block.
+        std::thread::spawn(move || {
+            while let Ok(data) = stdin_rx.recv() {
+                if writer
+                    .write_all(&data)
+                    .and_then(|_| writer.flush())
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
 
         let shared = Arc::new(Shared {
             out: Mutex::new(Out {
@@ -242,13 +252,27 @@ mod imp {
         });
 
         // Serve clients until the child is gone and nobody is attached.
-        while !(shared.exited.load(Ordering::SeqCst) && shared.clients_empty()) {
+        // Keep a short pre-attach grace period: a CLI can die before the
+        // daemon's first connect, and its backlog plus exit frame are the
+        // only reliable way to drive chain fallback.
+        let mut dead_without_client_ticks = 0u32;
+        loop {
+            if shared.exited.load(Ordering::SeqCst) && shared.clients_empty() {
+                dead_without_client_ticks += 1;
+                if dead_without_client_ticks > 400 {
+                    break;
+                }
+            } else {
+                dead_without_client_ticks = 0;
+            }
             match listener.accept() {
                 Ok((stream, _)) => {
                     let conn_id = shared.next_conn.fetch_add(1, Ordering::SeqCst);
                     let ready = serde_json::json!({
                         "child_pid": child_pid,
                         "pgid": pgid,
+                        "exited": shared.exited.load(Ordering::SeqCst),
+                        "instance": instance,
                     })
                     .to_string();
                     let mut peer = match stream.try_clone() {
@@ -329,7 +353,12 @@ mod imp {
             }
         }
 
-        let _ = std::fs::remove_file(&sock);
+        // A replacement shim may already own this path. Only unlink the
+        // socket inode this process bound; otherwise the exiting zombie would
+        // make the healthy replacement unreachable after a daemon restart.
+        if std::fs::metadata(&sock).ok().map(|m| m.ino()) == bound_sock_inode {
+            let _ = std::fs::remove_file(&sock);
+        }
         Ok(())
     }
 }

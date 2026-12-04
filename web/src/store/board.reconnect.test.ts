@@ -463,6 +463,26 @@ describe("offline PTY resize survives client replacement", () => {
     expect(resizes).toEqual([{ cmd: "pty_resize", agent_id: "agent-x", cols: 90, rows: 25, request_id: expect.any(String) }]);
   });
 
+  it("requeues a resize rejected by a socket that closed before its close event", async () => {
+    vi.stubGlobal("WebSocket", MockWS);
+    MockWS.instances[MockWS.instances.length - 1]?.close();
+    useBoard.setState({ connected: false, offlinePtyResizes: {}, ptySize: {}, agents: {} });
+    useBoard.getState().connect("test-token");
+    const socket = MockWS.instances[MockWS.instances.length - 1];
+    socket.open();
+    await flush();
+    expect(useBoard.getState().connected).toBe(true);
+
+    // Simulate the browser ordering gap: the transport is already CLOSED,
+    // but the close event has not reached the store yet.
+    socket.readyState = MockWS.CLOSED;
+    useBoard.getState().resizePty("agent-x", 90, 25);
+
+    expect(useBoard.getState().offlinePtyResizes).toEqual({
+      "agent-x": { cols: 90, rows: 25 },
+    });
+  });
+
   it("does not append exited PTY scrollback replay to its retained transcript", async () => {
     vi.stubGlobal("WebSocket", MockWS);
     MockWS.instances[MockWS.instances.length - 1]?.close();

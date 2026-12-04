@@ -15,6 +15,10 @@ import type { BoardState } from "./board";
 type SliceSet = (partial: Partial<BoardState> | ((state: BoardState) => Partial<BoardState>)) => void;
 type SliceGet = () => BoardState;
 
+// Collapsed cards still need the full 24px chrome row: 6px padding on both
+// sides plus the header border. Anything shorter clips the expand control.
+const COLLAPSED_CARD_HEIGHT = 38;
+
 const daemon = {
   get client() {
     return getDaemonClient();
@@ -145,7 +149,7 @@ export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState,
           if (get().canvasId !== canvasId || get().activeBoard !== board) return;
           const current = get().panelNodes[board]?.[id];
           if (!current || current.collapsed) return;
-          const collapsed = { ...current, collapsed: true, expandH: current.h, h: 34 };
+          const collapsed = { ...current, collapsed: true, expandH: current.h, h: COLLAPSED_CARD_HEIGHT };
           const next = { ...get().panelNodes, [board]: { ...get().panelNodes[board], [id]: collapsed } };
           persistCanvasValue("cv-panelnodes", canvasId, next);
           set({ panelNodes: next });
@@ -158,7 +162,7 @@ export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState,
     // Collapse to the title bar, remembering the expanded height to restore.
     const m = n.collapsed
       ? { ...n, collapsed: false, h: n.expandH ?? n.h }
-      : { ...n, collapsed: true, expandH: n.h, h: 34 };
+      : { ...n, collapsed: true, expandH: n.h, h: COLLAPSED_CARD_HEIGHT };
     const next = { ...get().panelNodes, [board]: { ...get().panelNodes[board], [id]: m } };
     persistCanvasValue("cv-panelnodes", get().canvasId, next);
     set({ panelNodes: next });
@@ -263,7 +267,7 @@ export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState,
     if (!n) return;
     const m = n.collapsed
       ? { ...n, collapsed: false, h: n.expandH ?? n.h }
-      : { ...n, collapsed: true, expandH: n.h, h: 34 };
+      : { ...n, collapsed: true, expandH: n.h, h: COLLAPSED_CARD_HEIGHT };
     const next = { ...get().termNodes, [board]: { ...get().termNodes[board], [id]: m } };
     persistCanvasValue("cv-termnodes", get().canvasId, next);
     set({ termNodes: next });

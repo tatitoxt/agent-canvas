@@ -66,12 +66,20 @@ export function CardChromeButton({
   return (
     <button
       type="button"
-      className={`nodrag cv-chrome-btn ${danger ? "cv-card-close" : ""} ${className}`.trim()}
+      className={`nodrag nokey cv-chrome-btn ${danger ? "cv-card-close" : ""} ${className}`.trim()}
       title={title}
       aria-label={ariaLabel ?? title}
       data-danger={danger ? "true" : undefined}
       onPointerDown={(e) => e.stopPropagation()}
-      onKeyDown={(e) => e.stopPropagation()}
+      onKeyDown={(e) => {
+        e.stopPropagation();
+        if (e.key !== "Enter" && e.key !== " ") return;
+        // Canvas nodes also use Enter/Space for selection. Make activation
+        // explicit here instead of depending on the browser's delayed click
+        // synthesis surviving that parent keyboard handling.
+        e.preventDefault();
+        e.currentTarget.click();
+      }}
       onClick={(e) => {
         e.stopPropagation();
         onClick(e);

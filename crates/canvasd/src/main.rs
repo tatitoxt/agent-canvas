@@ -2539,7 +2539,7 @@ async fn main() -> Result<()> {
         for (id, name, command, worktree, _status, _ws, permission, _board, _acct) in rows {
             let (out_tx, mut out_rx) = mpsc::channel::<(String, Vec<u8>)>(256);
             let (exit_tx, mut exit_rx) = mpsc::unbounded_channel::<String>();
-            if !state.agents.reattach_detached(
+            let Some(shim_root) = state.agents.reattach_detached(
                 &id,
                 &name,
                 &command,
@@ -2547,17 +2547,15 @@ async fn main() -> Result<()> {
                 &permission,
                 out_tx,
                 exit_tx,
-            ) {
+            ) else {
                 continue;
-            }
+            };
             // Fresh operator credentials for canvasctl inside the
             // reattached shell. New shim-backed shells never receive
             // CANVAS_TOKEN in their environment; shells launched by older
             // versions may still carry the dead launch token there, so
             // canvasctl always prefers this rewritten runtime file.
-            let sdir =
-                canvasd::shim_proto::shim_dir(&state.repo_root.join(".canvas").join("transcripts"));
-            let sdir = std::fs::canonicalize(&sdir).unwrap_or(sdir);
+            let sdir = std::fs::canonicalize(&shim_root).unwrap_or(shim_root);
             if let Err(error) = canvasd::shim_proto::write_runtime_file(
                 &canvasd::shim_proto::runtime_path(&sdir, &id),
                 addr.port(),
