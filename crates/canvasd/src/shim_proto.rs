@@ -52,11 +52,6 @@ fn shim_temp_root() -> PathBuf {
     PathBuf::from("/tmp")
 }
 
-#[cfg(not(unix))]
-fn shim_temp_root() -> PathBuf {
-    std::env::temp_dir()
-}
-
 /// Canonicalize the deepest existing ancestor, then reappend the missing
 /// tail. Unlike canonicalizing `.canvas` only after it appears, this is stable
 /// across restarts and collapses spellings such as `crates/../.canvas`.
@@ -88,6 +83,7 @@ fn normalize_repo_state(path: &Path) -> PathBuf {
     }
 }
 
+#[cfg(unix)]
 fn valid_shim_key(key: &str) -> bool {
     key.len() == 32 && key.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
@@ -254,7 +250,7 @@ pub fn write_frame(w: &mut impl Write, tag: u8, payload: &[u8]) -> std::io::Resu
     w.flush()
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
