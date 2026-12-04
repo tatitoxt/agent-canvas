@@ -1268,7 +1268,16 @@ impl AgentManager {
         let exited = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let last_output_at = Arc::new(Mutex::new(std::time::Instant::now()));
         let transcript = self.transcript_path(id);
-        let tail = Arc::new(Mutex::new(restored_tail(&transcript)));
+        // A fresh shim replays its pre-attach output through the backlog
+        // flush on this very connection — seeding the tail from the
+        // transcript would count those bytes twice. The restore only
+        // applies when the shim outlived a daemon restart (replay_disk):
+        // output produced in that down window is in no backlog.
+        let tail = Arc::new(Mutex::new(if replay_disk {
+            restored_tail(&transcript)
+        } else {
+            Vec::new()
+        }));
         spawn_shim_reader(
             stream,
             id.to_string(),
