@@ -4,8 +4,6 @@ import {
   ReactFlow,
   ViewportPortal,
   ReactFlowProvider,
-  getNodesBounds,
-  getViewportForBounds,
   useReactFlow,
   type FinalConnectionState,
   type Node,
@@ -29,6 +27,10 @@ import { ViewportTracker } from "./components/ViewportTracker";
 import { PencilOverlay } from "./components/PencilOverlay";
 import { RegionShotOverlay } from "./components/RegionShotOverlay";
 import { useCanvasShortcuts } from "./lib/useCanvasShortcuts";
+import { useCanvasShot } from "./lib/useCanvasShot";
+import { useCanvasFileDrop } from "./lib/useCanvasFileDrop";
+import { useNavPanels } from "./lib/useNavPanels";
+import { useVaultAwareDelete } from "./lib/useVaultAwareDelete";
 import { useBaseNodes } from "./board/useBaseNodes";
 import { useRfNodeSync } from "./board/useRfNodeSync";
 import { useNodeDragDrop } from "./board/useNodeDragDrop";
@@ -40,7 +42,7 @@ import { TermNode } from "./board/TermNode";
 import { useBoard } from "./store/board";
 import { minimapNodeColor } from "./board/minimap";
 import { countRender } from "./lib/renderProbe";
-import { hasDirtyWindowVaultDrafts, saveVaultDraftsBeforeUnmount, saveWindowVaultDrafts, vaultPinDraft, type ReleaseVaultDrafts } from "./board/vaultDraftRegistry";
+import { hasDirtyWindowVaultDrafts, saveWindowVaultDrafts } from "./board/vaultDraftRegistry";
 import type { BoardNodeData } from "./board/types";
 
 /** On-demand overlays: each ships in its own chunk and loads the first time
@@ -103,56 +105,7 @@ function Board() {
   const [strokes, setStrokes] = useState<Array<Array<{ x: number; y: number }>>>([]);
   const [drawing, setDrawing] = useState<Array<{ x: number; y: number }> | null>(null);
 
-  const composeShot = useCallback(
-    async (dataUrl: string, viewport: { x: number; y: number; zoom: number }, name: string) => {
-      const img = new Image();
-      img.src = dataUrl;
-      await img.decode();
-      const cv = document.createElement("canvas");
-      cv.width = img.width; cv.height = img.height;
-      const ctx = cv.getContext("2d");
-      if (!ctx) return;
-      ctx.drawImage(img, 0, 0);
-      ctx.strokeStyle = pencilColor;
-      ctx.lineWidth = 3;
-      ctx.lineJoin = ctx.lineCap = "round";
-      for (const st of strokes) {
-        if (st.length < 2) continue;
-        ctx.beginPath();
-        const first = screenToFlowPosition({ x: st[0].x, y: st[0].y });
-        ctx.moveTo(first.x * viewport.zoom + viewport.x, first.y * viewport.zoom + viewport.y);
-        for (const p of st.slice(1)) {
-          const flow = screenToFlowPosition({ x: p.x, y: p.y });
-          ctx.lineTo(flow.x * viewport.zoom + viewport.x, flow.y * viewport.zoom + viewport.y);
-        }
-        ctx.stroke();
-      }
-      const a = document.createElement("a");
-      a.download = name;
-      a.href = cv.toDataURL("image/png");
-      a.click();
-    }, [strokes, pencilColor, screenToFlowPosition]);
-  const shotCanvas = useCallback(async () => {
-    const ns = getNodes();
-    const bounds = getNodesBounds(ns);
-    const w = Math.min(2400, Math.max(800, Math.ceil(bounds.width) + 240));
-    const h = Math.min(2400, Math.max(600, Math.ceil(bounds.height) + 240));
-    const vp = getViewportForBounds(bounds, w, h, 0.2, 2, 0.12);
-    const el = document.querySelector<HTMLElement>(".react-flow__viewport");
-    if (!el) return;
-    const { toPng } = await import("html-to-image");
-    const dataUrl = await toPng(el, {
-      backgroundColor: "#0e0e10",
-      width: w,
-      height: h,
-      style: {
-        width: `${w}px`,
-        height: `${h}px`,
-        transform: `translate(${vp.x}px, ${vp.y}px) scale(${vp.zoom})`,
-      },
-    });
-    void composeShot(dataUrl, vp, `canvas-${new Date().toISOString().replace(/[:.]/g, "-")}.png`);
-  }, [getNodes, composeShot]);
+  const { shotCanvas, shotRegion } = useCanvasShot({ strokes, pencilColor });
   const viewCmdN = useBoard((s) => s.viewCmdN);
   useEffect(() => {
     if (viewCmdN > 0) {
@@ -210,53 +163,7 @@ function Board() {
   // Tool panels live on the canvas as nodes (Deska "Add to board"):
   // clicking a rail/topbar icon opens or focuses its card; re-clicking
   // closes it. Non-panel keys (canvas) behave as before.
-  const navToggle = useCallback((k: string) => {
-    // The zustand writes must NOT live inside a setNav updater: React runs
-    // state updaters during Board's render (and twice in StrictMode), so a
-    // store write there notifies subscribers — BottomDock among them — in
-    // the middle of the render pass ("Cannot update a component while
-    // rendering a different component"). navToggle is memoized for render
-    // cost but keyed on `nav`, so event handlers still see the current value.
-    if (nav === k) {
-      useBoard.getState().closePanelNode(`panel-${k}`);
-      setNav("canvas");
-      return;
-    }
-    if (PANEL_DEFS[k]) {
-      // openPanelNode focuses the card only when it already exists — a new
-      // card keeps the placement we give it (inbox docks right, Deska-style).
-      const b = useBoard.getState();
-      if (!b.panelNodes[b.activeBoard]?.[`panel-${k}`]) {
-        const def = PANEL_DEFS[k];
-        const sx = k === "inbox" ? window.innerWidth - def.w - 24 : window.innerWidth * 0.42;
-        const p = screenToFlowPosition({ x: sx, y: window.innerHeight * 0.1 });
-        b.openPanelNode(k, p, { w: def.w, h: def.h });
-      } else {
-        b.requestFocus(`panel-${k}`);
-      }
-    }
-    setNav(k);
-  }, [nav, screenToFlowPosition]);
-  const openFiles = useCallback(() => {
-    const board = useBoard.getState();
-    const id = "panel-files";
-    if (board.panelNodes[board.activeBoard]?.[id]) {
-      board.requestFocus(id);
-    } else {
-      const def = PANEL_DEFS.files;
-      const x = Math.max(16, (window.innerWidth - def.w) / 2);
-      const y = Math.max(96, Math.min(160, window.innerHeight * 0.18));
-      board.openPanelNode("files", screenToFlowPosition({ x, y }), { w: def.w, h: def.h });
-    }
-    // Files is an open/focus action, never the rail's close-on-second-click toggle.
-  }, [screenToFlowPosition]);
-  const addPanelToBoard = useCallback((key: string) => {
-    if (!PANEL_DEFS[key]) return;
-    const def = PANEL_DEFS[key];
-    const p = screenToFlowPosition({ x: Math.max(24, window.innerWidth * 0.38), y: Math.max(72, window.innerHeight * 0.22) });
-    useBoard.getState().openPanelNode(key, p, { w: def.w, h: def.h });
-    setNav("canvas");
-  }, [screenToFlowPosition]);
+  const { navToggle, openFiles, addPanelToBoard } = useNavPanels(nav, setNav);
   const [palette, setPalette] = useState(false);
   const edgeDetail = useBoard((s) => s.edgeDetail);
   const setEdgeDetail = useBoard((s) => s.setEdgeDetail);
@@ -270,7 +177,7 @@ function Board() {
     catch { return { w: 148, h: 96 }; }
   });
   const [sel, setSel] = useState<Array<{ id: string; x: number; y: number; w: number; h: number }>>([]);
-  const approvedDeletes = useRef(new WeakMap<object, { board: string; canvasId: string | null; vaultDir: string; release: ReleaseVaultDrafts }>());
+  const { onBeforeDelete, onNodesDelete } = useVaultAwareDelete();
   const selRef = useRef(sel);
   selRef.current = sel;
   // React Flow can publish selection after internal node updates. Preserve the
@@ -295,35 +202,6 @@ function Board() {
   // Region shot: marquee-select part of the canvas → PNG of just that area.
   const [marquee, setMarquee] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
   const [shotMode, setShotMode] = useState(false);
-  const shotRegion = useCallback(async (r: { x1: number; y1: number; x2: number; y2: number }) => {
-    const ns = getNodes();
-    const vp = document.querySelector<HTMLElement>(".react-flow__viewport");
-    if (!vp) return;
-    // Intersect each node's rendered box with the marquee to capture it.
-    const picked = ns.filter((n) => {
-      const el = document.querySelector(`[data-id="${n.id}"]`);
-      if (!el) return false;
-      const b = el.getBoundingClientRect();
-      return b.left < r.x2 && b.right > r.x1 && b.top < r.y2 && b.bottom > r.y1;
-    });
-    if (picked.length === 0) {
-      useBoard.getState().notify("region shot — no nodes in the selected area");
-      return;
-    }
-    const bounds = getNodesBounds(picked);
-    const w = Math.min(2400, Math.max(400, Math.ceil(bounds.width) + 160));
-    const h = Math.min(2400, Math.max(300, Math.ceil(bounds.height) + 160));
-    const v = getViewportForBounds(bounds, w, h, 0.2, 2, 0.12);
-    const { toPng } = await import("html-to-image");
-    const dataUrl = await toPng(vp, {
-      backgroundColor: "#0e0e10",
-      width: w,
-      height: h,
-      style: { width: `${w}px`, height: `${h}px`, transform: `translate(${v.x}px, ${v.y}px) scale(${v.zoom})` },
-    });
-    void composeShot(dataUrl, v, `canvas-region-${Date.now()}.png`);
-    useBoard.getState().notify(`region shot — ${picked.length} node(s)`);
-  }, [getNodes, composeShot]);
   // Connect on load when a token is present — no manual "connect" click.
   useEffect(() => {
     useBoard.getState().connect("");
@@ -461,60 +339,7 @@ function Board() {
   // OS drag & drop — a file dropped on the canvas becomes a markdown card:
   // .md keeps its text, images embed as data URLs, anything else is a
   // name + size stub. Written into the vault and pinned at the drop point.
-  const onCanvasDrop = useCallback(async (e: React.DragEvent) => {
-    if (!e.dataTransfer?.files?.length) return;
-    e.preventDefault();
-    const { vaultDir: dir, canvasId, activeBoard } = useBoard.getState();
-    if (!dir) {
-      useBoard.getState().notify("drop needs a mounted vault — open the Obsidian panel first");
-      return;
-    }
-    const dropDestination = () => {
-      const state = useBoard.getState();
-      if (state.vaultDir === dir && state.canvasId === canvasId && state.activeBoard === activeBoard) return state;
-      state.notify("Drop stopped: the vault, canvas, or board changed.");
-      return null;
-    };
-    const pt = screenToFlowPosition({ x: e.clientX, y: e.clientY });
-    const fmtSize = (b: number) =>
-      b < 1024 ? `${b} B` : b < 1024 * 1024 ? `${(b / 1024).toFixed(1)} KB` : `${(b / 1024 / 1024).toFixed(1)} MB`;
-    const read = (f: File, as: "text" | "data") =>
-      new Promise<string>((res, rej) => {
-        const r = new FileReader();
-        r.onload = () => res(r.result as string);
-        r.onerror = () => rej(r.error);
-        if (as === "text") r.readAsText(f); else r.readAsDataURL(f);
-      });
-    const files = Array.from(e.dataTransfer.files);
-    const createdPaths = new Set<string>();
-    for (const [fi, f] of files.entries()) {
-      const safe = f.name.replace(/[\\:*?"<>|\[\]]/g, "-").replace(/\.md$/i, "");
-      let body: string;
-      try {
-        if (f.name.toLowerCase().endsWith(".md") || f.type === "text/markdown") {
-          body = await read(f, "text");
-        } else if (f.type.startsWith("image/") && f.size <= 3 * 1024 * 1024) {
-          body = `# ${f.name}\n\n![${safe}](${await read(f, "data")})\n`;
-        } else {
-          body = `# ${f.name}\n\nDropped file — ${fmtSize(f.size)}${f.type ? `, ${f.type}` : ""}.\n`;
-        }
-      } catch {
-        body = `# ${f.name}\n\nDropped file — contents could not be read.\n`;
-      }
-      const destination = dropDestination();
-      if (!destination) return;
-      let path = `${safe}.md`;
-      const existing = new Set([...createdPaths, ...destination.vaultEntries.map((e) => e.toLowerCase())]);
-      for (let n = 2; existing.has(path.toLowerCase()); n++) path = `${safe}-${n}.md`;
-      const confirmed = await destination.vaultWrite(path, body, undefined, true, dir);
-      const current = dropDestination();
-      if (!current) return;
-      if (confirmed) {
-        createdPaths.add(path.toLowerCase());
-        current.mdNodeAdd(path, undefined, { x: pt.x + fi * 28, y: pt.y + fi * 28 });
-      }
-    }
-  }, [screenToFlowPosition]);
+  const onCanvasDrop = useCanvasFileDrop();
 
   // Drag a source handle onto empty canvas → delegate dialog. Dropping on
   // a node is reserved (incomplete connections are simply discarded).
@@ -727,66 +552,8 @@ function Board() {
         selectionKeyCode={null}
         multiSelectionKeyCode="Shift"
         deleteKeyCode={["Backspace", "Delete"]}
-        onBeforeDelete={async ({ nodes, edges }) => {
-          const { activeBoard: board, canvasId, vaultDir, panelNodes } = useBoard.getState();
-          const panels = panelNodes[board] ?? {};
-          const vaultIds = nodes.filter((node) => panels[node.id]?.panel === "vault").map((node) => node.id);
-          const release = await saveVaultDraftsBeforeUnmount(vaultIds);
-          if (!release) return false;
-          const isCurrent = () => {
-            const state = useBoard.getState();
-            return state.activeBoard === board && state.canvasId === canvasId;
-          };
-          if (!isCurrent()) {
-            release();
-            return false;
-          }
-          const pins = nodes.filter((node) => node.type === "md");
-          const kept = new Set<string>();
-          const sameVault = () => isCurrent() && useBoard.getState().vaultDir === vaultDir;
-          for (const pin of pins) {
-            if (!sameVault()) break;
-            if (!(await useBoard.getState().prepareMdNodeRemoval(pin.id))) kept.add(pin.id);
-          }
-          if (!isCurrent()) {
-            release();
-            return false;
-          }
-          for (const pin of pins) {
-            if (!sameVault() || vaultPinDraft(canvasId, board, pin.id)?.isDirty()) {
-              if (!kept.has(pin.id)) useBoard.getState().notify("Pin left on the board. Save or cancel its Vault draft before removing it.");
-              kept.add(pin.id);
-            }
-          }
-          const approved = kept.size ? nodes.filter((node) => !kept.has(node.id)) : nodes;
-          if (approved.length) approvedDeletes.current.set(approved, { board, canvasId, vaultDir, release });
-          else release();
-          if (!kept.size) return { nodes, edges };
-          const removed = new Set(approved.map((node) => node.id));
-          return {
-            nodes: approved,
-            edges: edges.filter(({ source, target }) => removed.has(source) || removed.has(target) || (!kept.has(source) && !kept.has(target))),
-          };
-        }}
-        onNodesDelete={(deleted) => {
-          const st = useBoard.getState();
-          const approval = approvedDeletes.current.get(deleted);
-          approvedDeletes.current.delete(deleted);
-          if (!approval) return;
-          try {
-            if (st.activeBoard !== approval.board || st.canvasId !== approval.canvasId) return;
-            for (const n of deleted) {
-              if (n.type === "shape") st.deleteShape(n.id);
-              else if (n.type === "md") {
-                if (st.vaultDir === approval.vaultDir) st.mdNodeRemove(n.id);
-              }
-              else if (n.type === "web") st.webNodeRemove(n.id);
-              else if (n.type === "panel") st.closePanelNode(n.id, true);
-            }
-          } finally {
-            approval.release();
-          }
-        }}
+        onBeforeDelete={onBeforeDelete}
+        onNodesDelete={onNodesDelete}
         onSelectionChange={onSelectionChange}
         proOptions={{ hideAttribution: true }}
       >
