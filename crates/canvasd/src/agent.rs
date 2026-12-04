@@ -2093,7 +2093,11 @@ fn first_number(s: &str) -> Option<u64> {
 
 /// Parse a line containing only one integer, allowing thousands separators.
 fn standalone_number(s: &str) -> Option<u64> {
-    let clean = s.trim().replace(',', "");
+    let clean: String = s
+        .trim()
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != ',')
+        .collect();
     (!clean.is_empty() && clean.chars().all(|c| c.is_ascii_digit()))
         .then(|| clean.parse().ok())
         .flatten()
@@ -2527,6 +2531,8 @@ mod tests {
         assert_eq!(u.output_tokens, 12345);
         assert_eq!(u.input_tokens, 0);
         let u = usage_for(CliKind::Codex, "tokens used\n12,345").unwrap();
+        assert_eq!(u.output_tokens, 12345);
+        let u = usage_for(CliKind::Codex, "tokens used\n12\u{202f}345").unwrap();
         assert_eq!(u.output_tokens, 12345);
         assert!(usage_for(CliKind::Codex, "tokens used\nThe script writes 500 rows").is_none());
         let u = usage_for(
