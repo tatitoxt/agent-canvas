@@ -138,41 +138,6 @@ mod imp {
         // Consume the spec: a reconnecting daemon must never replay it.
         let _ = std::fs::remove_file(&spec_path);
 
-        let pair = native_pty_system().openpty(PtySize {
-            rows: spec.rows,
-            cols: spec.cols,
-            pixel_width: 0,
-            pixel_height: 0,
-        })?;
-        let mut cmd = CommandBuilder::new(&spec.program);
-        for a in &spec.args {
-            cmd.arg(a);
-        }
-        cmd.cwd(&spec.cwd);
-        for (k, v) in &spec.env {
-            cmd.env(k, v);
-        }
-        let child = pair.slave.spawn_command(cmd)?;
-        drop(pair.slave);
-
-        let pgid = pair.master.process_group_leader().map(|p| p as u32);
-        let child_pid = child.process_id();
-        let mut reader = pair.master.try_clone_reader()?;
-        let mut writer = pair.master.take_writer()?;
-        let (stdin_tx, stdin_rx) = std::sync::mpsc::channel::<Vec<u8>>();
-        // The single writer thread: the only place a PTY write may block.
-        std::thread::spawn(move || {
-            while let Ok(data) = stdin_rx.recv() {
-                if writer
-                    .write_all(&data)
-                    .and_then(|_| writer.flush())
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        });
-
         if let Some(parent) = transcript_path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
@@ -189,6 +154,43 @@ mod imp {
         listener.set_nonblocking(true)?;
         use std::os::unix::fs::MetadataExt;
         let bound_sock_inode = std::fs::metadata(&sock).ok().map(|m| m.ino());
+
+        let pair = native_pty_system().openpty(PtySize {
+            rows: spec.rows,
+            cols: spec.cols,
+            pixel_width: 0,
+            pixel_height: 0,
+        })?;
+        let mut cmd = CommandBuilder::new(&spec.program);
+        for a in &spec.args {
+            cmd.arg(a);
+        }
+        cmd.cwd(&spec.cwd);
+        for (k, v) in &spec.env {
+            cmd.env(k, v);
+        }
+        let mut reader = pair.master.try_clone_reader()?;
+        let mut writer = pair.master.take_writer()?;
+        // Every fallible resource above is prepared before the child exists:
+        // a failed shim exits without leaving an unmanaged command behind.
+        let child = pair.slave.spawn_command(cmd)?;
+        drop(pair.slave);
+
+        let pgid = pair.master.process_group_leader().map(|p| p as u32);
+        let child_pid = child.process_id();
+        let (stdin_tx, stdin_rx) = std::sync::mpsc::channel::<Vec<u8>>();
+        // The single writer thread: the only place a PTY write may block.
+        std::thread::spawn(move || {
+            while let Ok(data) = stdin_rx.recv() {
+                if writer
+                    .write_all(&data)
+                    .and_then(|_| writer.flush())
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
 
         let shared = Arc::new(Shared {
             out: Mutex::new(Out {

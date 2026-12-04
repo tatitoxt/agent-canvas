@@ -41,13 +41,60 @@ pub struct SpawnSpec {
     pub rows: u16,
 }
 
-/// Directory holding one socket + spec + log per shim, sibling of the
-/// transcript directory (`<repo>/.canvas/shims`).
+/// Instance-capable shim protocol. `2` is the first version whose READY
+/// frame carries the per-spawn `instance` token; older supervisors predate it.
+pub const SHIM_PROTOCOL_VERSION: &str = "canvasd-agent-shim 2";
+
+fn stable_fnv1a(text: &str) -> u64 {
+    let mut hash = 0xcbf29ce484222325u64;
+    for byte in text.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+#[cfg(unix)]
+fn shim_owner_key() -> u32 {
+    unsafe { libc::geteuid() as u32 }
+}
+
+#[cfg(not(unix))]
+fn shim_owner_key() -> u32 {
+    0
+}
+
+#[cfg(unix)]
+fn shim_temp_root() -> PathBuf {
+    // Not std::env::temp_dir: macOS expands that to a long per-user
+    // /var/folders path and would recreate the socket-length problem.
+    PathBuf::from("/tmp")
+}
+
+#[cfg(not(unix))]
+fn shim_temp_root() -> PathBuf {
+    std::env::temp_dir()
+}
+
+/// Directory holding one socket + spec + log per shim. Unix socket paths are
+/// limited to roughly 100 bytes, so deep checkouts cannot use a repo-relative
+/// directory. This root stays short while remaining stable for a given
+/// transcript directory (required for daemon restart reattach) and distinct
+/// between concurrent test checkouts.
 pub fn shim_dir(transcript_dir: &Path) -> PathBuf {
-    transcript_dir
-        .parent()
-        .unwrap_or(transcript_dir)
-        .join("shims")
+    let repo_state = transcript_dir.parent().unwrap_or(transcript_dir);
+    // Keep the spelling stable even before `.canvas` exists; canonicalizing
+    // it later would otherwise move the shim directory across daemon restarts
+    // on platforms where components such as /tmp are symlinks.
+    let absolute = if repo_state.is_absolute() {
+        repo_state.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join(repo_state)
+    };
+    let hash = stable_fnv1a(&absolute.to_string_lossy());
+    shim_temp_root().join(format!("canvasd-shims-{}-{hash:016x}", shim_owner_key()))
 }
 
 pub fn sock_path(shim_dir: &Path, agent_id: &str) -> PathBuf {
@@ -114,4 +161,29 @@ pub fn write_frame(w: &mut impl Write, tag: u8, payload: &[u8]) -> std::io::Resu
     frame.extend_from_slice(payload);
     w.write_all(&frame)?;
     w.flush()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shim_socket_path_stays_short_for_deep_checkouts() {
+        let deep = PathBuf::from(format!(
+            "/{}deep-checkout/.canvas/transcripts",
+            "nested/".repeat(24)
+        ));
+        let dir = shim_dir(&deep);
+        let agent_id = "0123456789abcdef0123456789abcdef";
+        let sock = sock_path(&dir, agent_id);
+        assert!(
+            sock.as_os_str().len() < 96,
+            "socket path is too close to the Unix limit: {sock:?}"
+        );
+        assert_eq!(
+            dir,
+            shim_dir(&deep),
+            "shim root must survive daemon restarts"
+        );
+    }
 }
