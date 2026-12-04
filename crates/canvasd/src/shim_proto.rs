@@ -121,7 +121,10 @@ fn repo_shim_key(repo_state: &Path) -> Option<String> {
             return None;
         }
         let key = uuid::Uuid::new_v4().simple().to_string();
-        let temp_path = repo_state.join(format!(".shim-key-{key}.tmp"));
+        // The temporary filename must be independent randomness: state dirs
+        // are commonly listable even though the eventual key file is 0600.
+        let temp_name = uuid::Uuid::new_v4().simple().to_string();
+        let temp_path = repo_state.join(format!(".shim-key-{temp_name}.tmp"));
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create_new(true).mode(0o600);
         let written = options.open(&temp_path).and_then(|mut file| {
