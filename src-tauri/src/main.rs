@@ -2678,7 +2678,6 @@ fn chrome_bookmarks() -> Vec<ChromeBookmark> {
 // GitHub proxy fallback and its tests live in `canvasd::github`, so the
 // desktop command and daemon route cannot drift.
 
-
 #[cfg(test)]
 type ProcResult = canvasd::github::ProcResult;
 #[cfg(test)]
@@ -2951,14 +2950,8 @@ fn share_create(
         .values()
         .map(|(_, _, bytes)| bytes.len())
         .fold(0usize, usize::saturating_add);
-    let prepared = canvasd::share::prepare(
-        &title,
-        &mime,
-        &b64,
-        shares.len(),
-        stored_bytes,
-    )
-    .map_err(|error| error.message().to_string())?;
+    let prepared = canvasd::share::prepare(&title, &mime, &b64, shares.len(), stored_bytes)
+        .map_err(|error| error.message().to_string())?;
     let id = prepared.id;
     shares.insert(id.clone(), (prepared.title, prepared.mime, prepared.body));
     Ok(ShareCreated {
