@@ -99,17 +99,26 @@ fn repo_shim_key(repo_state: &Path) -> Option<String> {
     if std::fs::create_dir_all(repo_state).is_err() {
         return None;
     }
-    let key_path = repo_state.join("shim-key");
+    let mut key_path = repo_state.join("shim-key");
+    if std::fs::read_to_string(&key_path)
+        .ok()
+        .is_some_and(|existing| !valid_shim_key(existing.trim()))
+    {
+        // Never delete or replace a key in place: two daemons repairing an
+        // interrupted legacy write concurrently could otherwise split shells
+        // across different roots. A stable recovery name gives the same
+        // compare-and-create race below a single winner.
+        key_path = repo_state.join("shim-key-recovered");
+    }
     for _ in 0..20 {
         if let Ok(existing) = std::fs::read_to_string(&key_path) {
             let existing = existing.trim();
             if valid_shim_key(existing) {
                 return Some(existing.to_string());
             }
-            // Only an interrupted legacy write can leave an invalid key; the
-            // atomic link below cannot. Retiring it lets this checkout recover
-            // instead of permanently losing shim-backed shells.
-            let _ = std::fs::remove_file(&key_path);
+            // Atomic creation cannot leave a partial final key; corruption or
+            // a foreign file is safer as a direct-PTY fallback than replacement.
+            return None;
         }
         let key = uuid::Uuid::new_v4().simple().to_string();
         let temp_path = repo_state.join(format!(".shim-key-{key}.tmp"));
@@ -302,7 +311,7 @@ mod tests {
     }
 
     #[test]
-    fn interrupted_shim_key_is_replaced_atomically() {
+    fn interrupted_shim_key_is_recovered_atomically() {
         let (_temp, repo) = deep_checkout();
         let key_path = repo.join(".canvas").join("shim-key");
         std::fs::write(&key_path, "interrupted").unwrap();
@@ -312,8 +321,10 @@ mod tests {
             dir.to_string_lossy().starts_with("/tmp/canvasd-shims-"),
             "invalid key left the deep checkout without a short shim root: {dir:?}"
         );
-        let key = std::fs::read_to_string(&key_path).unwrap();
-        assert!(valid_shim_key(key.trim()));
+        assert_eq!(std::fs::read_to_string(&key_path).unwrap(), "interrupted");
+        let recovered =
+            std::fs::read_to_string(repo.join(".canvas").join("shim-key-recovered")).unwrap();
+        assert!(valid_shim_key(recovered.trim()));
         if dir.exists() {
             std::fs::remove_dir_all(&dir).unwrap();
         }
