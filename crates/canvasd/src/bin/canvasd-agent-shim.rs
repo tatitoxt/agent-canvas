@@ -245,7 +245,19 @@ mod imp {
         });
 
         // Serve clients until the child is gone and nobody is attached.
-        while !(shared.exited.load(Ordering::SeqCst) && shared.clients_empty()) {
+        // Keep a short pre-attach grace period: a CLI can die before the
+        // daemon's first connect, and its backlog plus exit frame are the
+        // only reliable way to drive chain fallback.
+        let mut dead_without_client_ticks = 0u32;
+        loop {
+            if shared.exited.load(Ordering::SeqCst) && shared.clients_empty() {
+                dead_without_client_ticks += 1;
+                if dead_without_client_ticks > 400 {
+                    break;
+                }
+            } else {
+                dead_without_client_ticks = 0;
+            }
             match listener.accept() {
                 Ok((stream, _)) => {
                     let conn_id = shared.next_conn.fetch_add(1, Ordering::SeqCst);

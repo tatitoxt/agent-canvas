@@ -1324,11 +1324,12 @@ impl AgentManager {
         // A shim can outlive its child briefly because the daemon still has
         // the old control socket open. Re-attaching to that zombie supervisor
         // would register a dead PTY and swallow the caller's respawn request.
-        // New shims say so explicitly; for older shims, probe the pid after
-        // the watchdog has had a chance to reap it.
+        // A just-launched instance is different: registering it lets its
+        // already-queued exit frame drive chain fallback instead of losing
+        // the agent entirely when the CLI dies before the first attach.
         let shim_says_exited = ready["exited"].as_bool().unwrap_or(false);
         let child_alive = child_pid.map(|pid| unsafe { libc::kill(pid as i32, 0) } == 0);
-        if shim_says_exited || child_alive == Some(false) {
+        if expected_instance.is_none() && (shim_says_exited || child_alive == Some(false)) {
             return Ok(None);
         }
         // A shell paused (SIGSTOP) when the daemon died comes back
