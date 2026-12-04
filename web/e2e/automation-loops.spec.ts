@@ -20,7 +20,7 @@ async function openLoops(page: import("@playwright/test").Page) {
 
 test("automation guardrails update and saved automation can be removed", async ({ page }) => {
   await boot(page);
-  await page.locator("button[title='Automations']").click();
+  await page.locator(".cv-topbar-fuse").getByRole("button", { name: "Automations", exact: true }).click();
   const panel = page.locator('.react-flow__node-panel [data-panel="automations"]').first();
   await expect(panel).toBeVisible();
 

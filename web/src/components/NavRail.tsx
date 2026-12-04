@@ -265,7 +265,7 @@ function ExtrasBubble({ side, onSelect }: { side: "left" | "right"; onSelect: (k
             ["explorer", "Code Editor", "open this repo in the canvas explorer"],
             ["vault", "Obsidian vault", "open vault panel"],
             ["thread", "Discord bridge", "chat relay — soon"],
-            ["automations", "GitHub Actions", "recent workflow runs"],
+            ["github", "GitHub Actions", "recent workflow runs"],
           ].map(([icon, label, hint]) => (
             <button
               key={label}
@@ -317,8 +317,8 @@ export const NavRail = memo(function NavRail({ active, onSelect }: { active: str
     { img: "/obsidian.svg", label: "Obsidian", hint: "your real vault — 'obsidian <note>' in Dex writes to it", onClick: () => onSelect("vault"), key: "vault", color: "#8B5CF6" },
     ...(repoUrl ? [
       { icon: "github", label: "Pull requests", hint: "live list from the repo's GitHub", onClick: () => onSelect("prs"), key: "prs", fact: ghCounts.prs != null ? `${ghCounts.prs} open` : undefined },
-      { icon: "github", label: "Issues", hint: "live list from the repo's GitHub", onClick: () => onSelect("issues"), key: "issues", fact: ghCounts.issues != null ? `${ghCounts.issues} open` : undefined },
-      { icon: "automations", label: "GitHub Actions", hint: "recent workflow runs from the repo's GitHub", onClick: () => onSelect("actions"), key: "actions" },
+      { icon: "issue-open", label: "Issues", hint: "live list from the repo's GitHub", onClick: () => onSelect("issues"), key: "issues", fact: ghCounts.issues != null ? `${ghCounts.issues} open` : undefined },
+      { icon: "github", label: "GitHub Actions", hint: "recent workflow runs from the repo's GitHub", onClick: () => onSelect("actions"), key: "actions" },
     ] as const : []),
     { icon: "ticket", label: "Dex Tickets", hint: "delegations, status, results and changed files", onClick: () => onSelect("tickets"), key: "tickets" },
     { icon: "notes", label: "Notes", hint: "notes and tasks on the board", onClick: () => onSelect("notes"), key: "notes", fact: noteCount ? `${noteCount}` : undefined },

@@ -26,7 +26,7 @@ const PANEL_ITEMS = [
   { key: "accounts", icon: "accounts", label: "Accounts" },
   { key: "usage", icon: "mission-map", label: "Mission Map", hint: "agents, terminals, models and accounts" },
   { key: "settings", icon: "settings", label: "Settings" },
-  { key: "issues", icon: "issue", label: "Issues", hint: "issues from the connected repo" },
+  { key: "issues", icon: "issue-open", label: "Issues", hint: "issues from the connected repo" },
 ] as const;
 
 const rowBtn: React.CSSProperties = {
