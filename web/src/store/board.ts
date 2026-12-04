@@ -6,12 +6,21 @@ import { PANEL_META } from "../components/panelMeta";
 import { replayedPtyBytes } from "../board/ptyAccounting";
 import { ptyBufferCursor, ptyBufferWindow, recordPtyBuffer, resetPtyBufferWindow, seedPtyBufferWindow } from "../board/ptyBufferMeta";
 import { resetScreen } from "../board/ptyScreen";
-import { acquireVaultDraftEditors, hasDirtyVaultPins, isVaultDraftRegistered, saveVaultDraftEditors, saveVaultDraftsBeforeUnmount, vaultDraftEditors, vaultDraftSavers, vaultPinDraft } from "../board/vaultDraftRegistry";
-import { normalizeVaultRoot } from "../board/vaultIdentity";
+import { hasDirtyVaultPins, saveVaultDraftEditors, saveVaultDraftsBeforeUnmount, vaultDraftSavers } from "../board/vaultDraftRegistry";
 import { initialNodes } from "../board/mockData";
 import { planGatherLayout, type GatherRect } from "./gatherLayout";
 import { DELEGATION_REQUEST_TTL_MS, rememberDelegationRequest, takeDelegationRequest, takeLegacyDelegationRequest } from "./delegationRequests";
 import { describeAgentCommands, resolveAgentCommand } from "../agentChoices";
+import {
+  createVaultSlice,
+  failPendingVaultReads,
+  invalidateVaultReads,
+  pendingVaultListingState,
+  pendingVaultReadState,
+  vaultPinRead,
+  vaultSessionNow,
+} from "./board-vault";
+export { vaultPinMutationKey } from "./board-vault";
 
 const DEX_MAX_PARALLEL_AGENTS = 8;
 
@@ -1017,7 +1026,7 @@ export const PERMISSION_LEVELS = [
   { id: "full", label: "Full access", hint: "no prompts" },
 ] as const;
 
-type BoardState = {
+export type BoardState = {
   connected: boolean;
   /** Whether the connected daemon can freeze/resume PTY child processes. */
   processSuspendSupported: boolean;
@@ -1428,28 +1437,6 @@ type BoardState = {
 
 let client: DaemonTransport | null = null;
 let pendingCanvasClient: DaemonTransport | null = null;
-let vaultNoteSession = 0;
-let vaultNavigationIntent = 0;
-let pendingVaultListing: {
-  id: string;
-  dir: string;
-  finish: (entries: string[] | null, error?: string | null) => void;
-} | null = null;
-let pendingVaultRead: {
-  id: string;
-  dir: string;
-  path: string;
-  result: Promise<boolean>;
-  finish: (text: string | null, error?: string | null) => void;
-} | null = null;
-const pendingPinReads = new Map<string, {
-  canvasId: string | null;
-  board: string;
-  pin: string;
-  dir: string;
-  path: string;
-  finish: (text: string | null, error?: string | null) => void;
-}>();
 let pendingActivity: Record<string, string> = {};
 let activityFlush: ReturnType<typeof setTimeout> | null = null;
 
@@ -1517,91 +1504,14 @@ const TOKEN = (import.meta.env.VITE_CANVAS_TOKEN as string | undefined) ??
   new URLSearchParams(location.search).get("token") ??
   "";
 
-export function vaultPinMutationKey(dir: string, path: string): string {
-  return JSON.stringify([normalizeVaultRoot(dir), path]);
-}
-
-async function mutateVaultNote(
-  path: string,
-  newPath: string | null,
-  action: (connection: NonNullable<typeof client>, dir: string) => Promise<void>,
-  isIntended = () => true,
-): Promise<boolean> {
-  const { canvasId, activeBoard: board, vaultDir: dir, vaultPinMutations } = useBoard.getState();
-  const connection = client;
-  if (!connection || !dir) return false;
-  const root = normalizeVaultRoot(dir);
-  const key = vaultPinMutationKey(dir, path);
-  if (vaultPinMutations.has(key)) return false;
-  const matches = (note: string, boundVault: string | undefined) =>
-    note === path && !!boundVault && normalizeVaultRoot(boundVault) === root;
-  const isCurrent = () => {
-    const state = useBoard.getState();
-    return client === connection && state.canvasId === canvasId && state.activeBoard === board &&
-      state.vaultDir === dir && isIntended();
-  };
-  const dirtyPins = () => {
-    const { mdNodes, mdNodeVaults } = useBoard.getState();
-    return Object.entries(mdNodes[board] ?? {}).flatMap(([id, note]) => {
-      const boundVault = mdNodeVaults[board]?.[id];
-      if (!matches(note, boundVault)) return [];
-      const pin = vaultPinDraft(canvasId, board, id);
-      return pin?.isDirty() ? [{ id, pin, boundVault }] : [];
-    });
-  };
-  const blocked = () => {
-    useBoard.getState().notify("Note left unchanged. Save or cancel its pinned Vault draft before moving it.");
-    return false;
-  };
-  const pins = dirtyPins();
-  if (newPath === null && pins.length) return blocked();
-  useBoard.setState({ vaultPinMutations: new Set([...vaultPinMutations, key]) });
-  try {
-    for (const { id, pin, boundVault } of pins) {
-      const ownsPin = () => {
-        const state = useBoard.getState();
-        return isCurrent() && state.mdNodes[board]?.[id] === path &&
-          state.mdNodeVaults[board]?.[id] === boundVault && vaultPinDraft(canvasId, board, id) === pin;
-      };
-      if (!ownsPin() || !(await pin.save(ownsPin).catch(() => false))) return blocked();
-    }
-    if (!isCurrent() || dirtyPins().length) return blocked();
-    await action(connection, dir);
-
-    const state = useBoard.getState();
-    if (state.canvasId !== canvasId) return true;
-    const mdNodes = { ...state.mdNodes };
-    const mdNodeVaults = { ...state.mdNodeVaults };
-    let changed = false;
-    for (const [boardId, notes] of Object.entries(state.mdNodes)) {
-      for (const [id, note] of Object.entries(notes)) {
-        if (!matches(note, state.mdNodeVaults[boardId]?.[id])) continue;
-        changed = true;
-        if (mdNodes[boardId] === notes) mdNodes[boardId] = { ...notes };
-        if (newPath !== null) {
-          mdNodes[boardId][id] = newPath;
-        } else {
-          delete mdNodes[boardId][id];
-          const bindings = state.mdNodeVaults[boardId];
-          if (mdNodeVaults[boardId] === bindings) mdNodeVaults[boardId] = { ...bindings };
-          delete mdNodeVaults[boardId][id];
-        }
-      }
-    }
-    if (changed) {
-      persistCanvasValue("cv-mdnodes", canvasId, mdNodes);
-      if (newPath === null) persistCanvasValue("cv-mdnode-vaults", canvasId, mdNodeVaults);
-      useBoard.setState({ mdNodes, mdNodeVaults });
-    }
-    return true;
-  } finally {
-    const pending = new Set(useBoard.getState().vaultPinMutations);
-    pending.delete(key);
-    useBoard.setState({ vaultPinMutations: pending });
-  }
-}
+const vaultSliceDeps = {
+  getClient: () => client,
+  getPendingCanvasClient: () => pendingCanvasClient,
+  persistCanvasValue,
+};
 
 export const useBoard = create<BoardState>((set, get) => ({
+  ...createVaultSlice(set, get, vaultSliceDeps),
   connected: false,
   processSuspendSupported: !/^win/i.test(navigator.platform),
   approvalAckSupported: false,
@@ -1626,18 +1536,9 @@ export const useBoard = create<BoardState>((set, get) => ({
   notice: null,
   notices: [],
   terminalErrors: {},
-  vaultDir: "",
-  vaultEntries: [],
-  vaultListing: null,
   repoEntriesByDir: {},
   repoFiles: {},
   repoFileVersions: {},
-  vaultFileTarget: null,
-  vaultFile: null,
-  vaultFileRequestPath: null,
-  vaultReadFailure: null,
-  vaultHits: [],
-  vaultKnown: [],
   studioDoc: null,
   theme: localStorage.getItem("cv-theme") ?? "obsidian",
   setTheme: (t) => {
@@ -2204,8 +2105,8 @@ export const useBoard = create<BoardState>((set, get) => ({
                 .filter(([, node]) => node.panel === "vault").map(([id]) => id);
               const editors = [...vaultDraftSavers.values()].filter((editor) => ids.includes(editor.panelId));
               if (editors.some((editor) => editor.draft() !== null)) {
-                const session = vaultNoteSession;
-                const isCurrent = () => pendingCanvasClient === connection && vaultNoteSession === session &&
+                const session = vaultSessionNow();
+                const isCurrent = () => pendingCanvasClient === connection && vaultSessionNow() === session &&
                   get().canvasId === previousCanvasId && get().activeBoard === activeBoard;
                 // The replacement connection can acknowledge Vault writes, but
                 // its board events must follow the snapshot, not mutate the old canvas.
@@ -2250,8 +2151,7 @@ export const useBoard = create<BoardState>((set, get) => ({
               }
             }
             if (changingCanvas) {
-              vaultNoteSession++;
-              pendingVaultRead?.finish(null);
+              invalidateVaultReads();
             }
             const agents = Object.fromEntries(
               msg.agents.map((a) => [
@@ -2441,9 +2341,10 @@ export const useBoard = create<BoardState>((set, get) => ({
             set({ studioDoc: msg.text });
             break;
           case "vault_listing":
-            if (pendingVaultListing) {
-              if (pendingVaultListing.dir === msg.dir && connection instanceof CanvasClient && !connection.supportsVaultListResult) {
-                pendingVaultListing.finish(msg.entries);
+            const listing = pendingVaultListingState();
+            if (listing) {
+              if (listing.dir === msg.dir && connection instanceof CanvasClient && !connection.supportsVaultListResult) {
+                listing.finish(msg.entries);
               }
             } else if (msg.dir === get().vaultDir) {
               set((state) => ({
@@ -2453,8 +2354,9 @@ export const useBoard = create<BoardState>((set, get) => ({
             }
             break;
           case "vault_list_result":
-            if (pendingVaultListing?.id === msg.request_id && pendingVaultListing.dir === msg.dir) {
-              pendingVaultListing.finish(msg.entries, msg.error);
+            const listResult = pendingVaultListingState();
+            if (listResult?.id === msg.request_id && listResult.dir === msg.dir) {
+              listResult.finish(msg.entries, msg.error);
             }
             break;
           case "repo_listing":
@@ -2487,10 +2389,11 @@ export const useBoard = create<BoardState>((set, get) => ({
             set((s) => ({ mdContents: { ...s.mdContents, [msg.path]: msg.text } }));
             break;
           case "vault_read_result": {
-            if (pendingVaultRead?.id === msg.request_id && pendingVaultRead.dir === msg.dir && pendingVaultRead.path === msg.path) {
-              pendingVaultRead.finish(msg.text, msg.error);
+            const read = pendingVaultReadState();
+            if (read?.id === msg.request_id && read.dir === msg.dir && read.path === msg.path) {
+              read.finish(msg.text, msg.error);
             }
-            const pinRead = pendingPinReads.get(msg.request_id);
+            const pinRead = vaultPinRead(msg.request_id);
             if (pinRead?.dir === msg.dir && pinRead.path === msg.path) pinRead.finish(msg.text, msg.error);
             break;
           }
@@ -2620,9 +2523,7 @@ export const useBoard = create<BoardState>((set, get) => ({
         client = null;
         pendingCanvasClient = null;
         deferredCanvasEvents = null;
-        pendingVaultListing?.finish(null, "Connection closed before the vault was listed.");
-        pendingVaultRead?.finish(null, "Connection closed before the note was read.");
-        for (const read of pendingPinReads.values()) read.finish(null, "Connection closed before the note was read.");
+        failPendingVaultReads();
         set({ connected: false, snapshotPending: false });
         // Auto-reconnect: a daemon restart or a page sleep shouldn't
         // strand the board in offline mode until a manual click.
@@ -2712,13 +2613,13 @@ export const useBoard = create<BoardState>((set, get) => ({
     }
     const vaultPanelIds = Object.entries(get().panelNodes[currentBoard] ?? {}).filter(([, node]) => node.panel === "vault").map(([id]) => id);
     if (vaultPanelIds.length > 0 && !draftsSaved) {
-      const session = vaultNoteSession;
+      const session = vaultSessionNow();
       const editors = new Set([...vaultDraftSavers.values()].filter((editor) => vaultPanelIds.includes(editor.panelId)));
       return saveVaultDraftEditors([...editors]).then((release) => {
         if (!release) return false;
         try {
           const current = get();
-          if (vaultNoteSession !== session || current.canvasId !== canvasId || current.activeBoard !== currentBoard) return false;
+          if (vaultSessionNow() !== session || current.canvasId !== canvasId || current.activeBoard !== currentBoard) return false;
           const panels = current.panelNodes[currentBoard];
           if ([...vaultDraftSavers.values()].some((editor) =>
             panels?.[editor.panelId]?.panel === "vault" && !editors.has(editor) && editor.draft() !== null,
@@ -2732,8 +2633,7 @@ export const useBoard = create<BoardState>((set, get) => ({
         }
       });
     }
-    vaultNoteSession++;
-    pendingVaultRead?.finish(null);
+    invalidateVaultReads();
     set({ activeBoard: boardId });
     try {
       const u = new URL(location.href);
@@ -2907,63 +2807,6 @@ export const useBoard = create<BoardState>((set, get) => ({
     delete terminalErrors[agentId];
     return { terminalErrors };
   }),
-  vaultList: async (dir) => {
-    const { vaultDir, canvasId, activeBoard } = get();
-    const changingRoot = dir !== vaultDir;
-    if (changingRoot && hasDirtyVaultPins(canvasId, activeBoard)) {
-      get().notify("Vault left open. Save or cancel the pinned Vault note's draft before switching vaults.");
-      return false;
-    }
-    pendingVaultListing?.finish(null);
-    const id = globalThis.crypto?.randomUUID?.() ?? `vault-list-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-    return new Promise<boolean>((resolve) => {
-      const finish = (entries: string[] | null, error?: string | null) => {
-        if (pendingVaultListing?.id !== id) return;
-        pendingVaultListing = null;
-        window.clearTimeout(timeout);
-        const current = get();
-        if (current.vaultDir !== vaultDir) {
-          resolve(false);
-          return;
-        }
-        if (changingRoot && entries !== null && (
-          hasDirtyVaultPins(current.canvasId, current.activeBoard) ||
-          [...vaultDraftSavers.values()].some((editor) => editor.vaultDir === vaultDir && editor.draft() !== null)
-        )) {
-          entries = null;
-          error = "Vault left open. Save or cancel the current drafts before switching vaults.";
-        }
-        if (entries === null) {
-          if (error) set({
-            vaultListing: { dir, status: "unavailable", error },
-            ...(!changingRoot ? { vaultEntries: [], vaultHits: [] } : {}),
-          });
-          resolve(false);
-          return;
-        }
-        if (changingRoot) {
-          vaultNoteSession++;
-          pendingVaultRead?.finish(null);
-          for (const read of pendingPinReads.values()) read.finish(null);
-        }
-        try { localStorage.setItem("cv-vault-dir", dir); } catch { /* noop */ }
-        set({
-          vaultDir: dir,
-          vaultEntries: entries,
-          vaultListing: { dir, status: "ready" },
-          ...(changingRoot ? {
-            vaultHits: [], vaultGraph: null, vaultFile: null, vaultFileRequestPath: null,
-            vaultReadFailure: null, mdContents: {}, vaultAssets: {},
-          } : {}),
-        });
-        resolve(true);
-      };
-      const timeout = window.setTimeout(() => finish(null, "Timed out waiting for the vault listing."), 10_000);
-      pendingVaultListing = { id, dir, finish };
-      set({ vaultListing: { dir, status: "loading" } });
-      if (!client?.vaultList(dir, id)) finish(null, "Canvas is offline; the vault could not be listed.");
-    });
-  },
   explorerDir: null,
   explorerRequestSequence: 0,
   explorerRequest: null,
@@ -2991,172 +2834,6 @@ export const useBoard = create<BoardState>((set, get) => ({
   repoWrite: (dir, path, text, baseText) => {
     set({ notice: null });
     client?.repoWrite(dir, path, text, baseText);
-  },
-  vaultRead: (path, force = true, onRead) => {
-    if (force) vaultNavigationIntent++;
-    const dir = get().vaultDir;
-    const failure = get().vaultReadFailure;
-    if (!onRead && pendingVaultRead?.dir === dir && pendingVaultRead.path === path) return pendingVaultRead.result;
-    if (!force && (pendingVaultRead || (failure?.dir === dir && failure.path === path))) return Promise.resolve(false);
-    pendingVaultRead?.finish(null);
-    const id = globalThis.crypto?.randomUUID?.() ?? `vault-read-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-    let resolve!: (ok: boolean) => void;
-    const result = new Promise<boolean>((done) => { resolve = done; });
-    const finish = (text: string | null, error?: string | null) => {
-      if (pendingVaultRead?.id !== id) return;
-      pendingVaultRead = null;
-      window.clearTimeout(timeout);
-      try {
-        if (get().vaultDir !== dir) return;
-        if (text !== null) {
-          onRead?.(text);
-          if (get().vaultFile?.path !== path) vaultNoteSession++;
-          set((state) => ({
-            vaultFile: { path, text },
-            vaultFileRequestPath: null,
-            vaultReadFailure: null,
-            mdContents: { ...state.mdContents, [path]: text },
-          }));
-        } else {
-          set({ vaultFileRequestPath: null, vaultReadFailure: error ? { dir, path, message: error } : null });
-          if (error) get().notify(`Could not read ${path}: ${error}`);
-        }
-      } finally {
-        resolve(text !== null && get().vaultDir === dir);
-      }
-    };
-    const timeout = window.setTimeout(() => finish(null, "Timed out reading the note."), 10_000);
-    pendingVaultRead = { id, dir, path, result, finish };
-    set({ vaultFileRequestPath: path, vaultReadFailure: null });
-    if (!client?.vaultRead(dir, path, id)) finish(null, "Canvas is offline; note could not be read.");
-    return result;
-  },
-  vaultReloadNote: async (path, copy) => {
-    const { vaultDir: dir, vaultFile } = get();
-    if (vaultFile?.path !== path) return false;
-    const session = vaultNoteSession;
-    const editors = vaultDraftEditors(dir, path);
-    if (!editors.length) return false;
-    const release = acquireVaultDraftEditors(editors);
-    try {
-      const drafts = editors.map((editor) => editor.draft()).filter((draft): draft is string => draft !== null);
-      if (drafts.length) await copy(drafts);
-      if (vaultNoteSession !== session || get().vaultDir !== dir || get().vaultFile?.path !== path) return false;
-      if (!editors.some(isVaultDraftRegistered) || (pendingVaultRead && pendingVaultRead.path !== path)) return false;
-      return await get().vaultRead(path, true, (text) => {
-        if (vaultNoteSession !== session) return;
-        for (const editor of editors) if (isVaultDraftRegistered(editor)) editor.reload(text);
-      });
-    } finally {
-      release();
-    }
-  },
-  vaultOpenNote: async (path, force = true) => {
-    vaultNavigationIntent++;
-    const state = get();
-    const { canvasId, activeBoard, vaultDir: dir } = state;
-    const currentPath = state.vaultFile?.path;
-    const session = vaultNoteSession;
-    const isCurrent = () => vaultNoteSession === session && get().canvasId === canvasId && get().activeBoard === activeBoard &&
-      get().vaultDir === dir && get().vaultFile?.path === currentPath;
-    const release = await saveVaultDraftEditors(vaultDraftEditors(dir, currentPath), isCurrent);
-    if (!release) return false;
-    try {
-      if (!isCurrent()) return false;
-      return await get().vaultRead(path, force);
-    } finally {
-      release();
-    }
-  },
-  vaultPeek: (path) => client?.vaultPeek(get().vaultDir, path),
-  vaultAsset: (path) => client?.vaultAsset(get().vaultDir, path),
-  vaultAppend: (path, text) => client?.vaultAppend(get().vaultDir, path, text) ?? false,
-  vaultWrite: async (path, text, baseText, createOnly, dir = get().vaultDir, recreateMissing) => {
-    const transport = client ?? pendingCanvasClient;
-    if (!transport) {
-      get().notify("Vault connection is offline; note was not sent.");
-      return false;
-    }
-    try {
-      const confirmed = await transport.vaultWrite(dir, path, text, baseText, createOnly, recreateMissing);
-      if (!confirmed) {
-        get().notify(`Vault write sent for ${path}, but this daemon could not confirm it reached disk.`);
-      }
-      return confirmed;
-    } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error);
-      get().notify(`Vault save failed: ${detail}`);
-      return false;
-    }
-  },
-  vaultCreateAndOpen: async (path, text) => {
-    const created = await get().vaultWrite(path, text, undefined, true);
-    if (created) await get().vaultRead(path);
-    return created;
-  },
-  vaultWriteAsset: async (path, data, dir) => {
-    const d = dir ?? get().vaultDir;
-    if (!d) throw new Error("Open a vault before adding attachments.");
-    if (!client) throw new Error("Canvas daemon is not connected; attachment was not sent.");
-    return client.vaultWriteAsset(d, path, data);
-  },
-  vaultDelete: async (path) => {
-    if (!client || !get().vaultDir) {
-      get().notify("Vault is not connected; delete was not sent.");
-      return false;
-    }
-    try {
-      return await mutateVaultNote(path, null, (connection, dir) => connection.vaultDelete(dir, path));
-    } catch (error) {
-      get().notify(`Vault delete failed: ${error instanceof Error ? error.message : String(error)}`);
-      return false;
-    }
-  },
-  vaultRename: async (path, newPath) => {
-    const { canvasId, activeBoard, vaultDir: dir } = get();
-    if (!client || !dir) {
-      get().notify("Vault is not connected; rename was not sent.");
-      return false;
-    }
-    const session = vaultNoteSession;
-    const intent = vaultNavigationIntent;
-    try {
-      if (!await mutateVaultNote(path, newPath, (connection) => connection.vaultRename(dir, path, newPath),
-        () => vaultNavigationIntent === intent && vaultNoteSession === session)) return false;
-      const current = get();
-      if (vaultNavigationIntent === intent && vaultNoteSession === session &&
-          current.canvasId === canvasId && current.activeBoard === activeBoard && current.vaultDir === dir &&
-          current.vaultFile?.path === path && current.vaultFileRequestPath == null) {
-        await current.vaultRead(newPath);
-      }
-      return true;
-    } catch (error) {
-      get().notify(`Vault rename failed: ${error instanceof Error ? error.message : String(error)}`);
-      return false;
-    }
-  },
-  vaultGraphReq: () => client?.vaultGraph(get().vaultDir),
-  vaultGraph: null,
-  vaultSearch: (query) => client?.vaultSearch(get().vaultDir, query),
-  vaultDiscover: () => client?.vaultDiscover(),
-  vaultRegister: (dir) => client?.vaultRegister(dir),
-  openObsidian: async (path) => {
-    const vaultDir = get().vaultDir;
-    if (!client || !vaultDir) {
-      get().notify("Open a vault before launching Obsidian.");
-      return;
-    }
-    try {
-      await client.openObsidian(vaultDir, path);
-      get().notify("Opened the note in Obsidian.");
-    } catch (error) {
-      get().notify(error instanceof Error ? error.message : String(error));
-    }
-  },
-  closeVaultFile: () => {
-    vaultNoteSession++;
-    pendingVaultRead?.finish(null);
-    set({ vaultFile: null, vaultFileRequestPath: null, vaultReadFailure: null });
   },
   studioDocNow: (boardId) => client?.studioDoc(boardId ?? get().activeBoard),
   closeStudioDoc: () => set({ studioDoc: null }),
@@ -3186,19 +2863,6 @@ export const useBoard = create<BoardState>((set, get) => ({
     set({ webNodeSizes: sizes });
   },
 
-  mdNodes: {},
-  mdNodeVaults: {},
-  vaultPinMutations: new Set(),
-  mdNodeSizes: {},
-  mdHeadings: (() => {
-    try { return JSON.parse(localStorage.getItem("cv-mdheadings") ?? "{}"); } catch { return {}; }
-  })(),
-  resizeMdNode: (id, w, h, persist = true, boardId = get().activeBoard, pos) => {
-    const next = { ...get().mdNodeSizes, [`${boardId}:${id}`]: { w: Math.max(260, w), h: Math.max(180, h) } };
-    if (persist) persistCanvasValue("cv-mdnodesizes", get().canvasId, next);
-    set({ mdNodeSizes: next, ...(pos ? { positions: { ...get().positions, [id]: pos } } : {}) });
-    if (persist && pos) client?.moveNode(id, pos.x, pos.y);
-  },
   panelNodes: {},
   openPanelNode: (panel, pos, size) => {
     const board = get().activeBoard;
@@ -3567,123 +3231,9 @@ export const useBoard = create<BoardState>((set, get) => ({
     get().setActiveBoard(boardId);
     get().requestFocus(id);
   },
-  mdContents: {},
-  vaultAssets: {},
   anchors: (() => {
     try { return JSON.parse(localStorage.getItem("cv-anchors") ?? "{}"); } catch { return {}; }
   })(),
-  mdNodeAdd: (path, anchor, at, heading) => {
-    const board = get().activeBoard;
-    const vaultDir = get().vaultDir || undefined;
-    const existing = Object.entries(get().mdNodes[board] ?? {}).find(([id, notePath]) => {
-      const boundVault = get().mdNodeVaults[board]?.[id];
-      return notePath === path && Boolean(vaultDir && boundVault) && normalizeVaultRoot(boundVault ?? "") === normalizeVaultRoot(vaultDir ?? "");
-    })?.[0];
-    if (existing) {
-      get().requestFocus(existing);
-      return;
-    }
-    const id = `md-${Math.random().toString(16).slice(2, 10)}`;
-    const next = { ...get().mdNodes, [board]: { ...(get().mdNodes[board] ?? {}), [id]: path } };
-    persistCanvasValue("cv-mdnodes", get().canvasId, next);
-    const vaults = { ...get().mdNodeVaults, [board]: { ...(get().mdNodeVaults[board] ?? {}), ...(vaultDir ? { [id]: vaultDir } : {}) } };
-    persistCanvasValue("cv-mdnode-vaults", get().canvasId, vaults);
-    const contents = { ...get().mdContents };
-    delete contents[path];
-    set({ mdNodeVaults: vaults, mdContents: contents });
-    if (anchor) {
-      const a = { ...get().anchors, [board]: { ...(get().anchors[board] ?? {}), [id]: anchor } };
-      persistCanvasValue("cv-anchors", get().canvasId, a);
-      set({ anchors: a });
-    }
-    if (heading) {
-      const hs = { ...get().mdHeadings, [board]: { ...(get().mdHeadings[board] ?? {}), [id]: heading } };
-      localStorage.setItem("cv-mdheadings", JSON.stringify(hs));
-      set({ mdHeadings: hs });
-    }
-    // Echo the position locally the same instant — web nodes already do this;
-    // waiting for the daemon's layout replay left pinned notes at the fallback
-    // spot until a reload.
-    const px = at?.x ?? 300 + Math.random() * 200;
-    const py = at?.y ?? 140 + Math.random() * 160;
-    set({ mdNodes: next, positions: { ...get().positions, [id]: { x: px, y: py } } });
-    client?.moveNode(id, px, py);
-    client?.vaultRead(get().vaultDir, path);
-    // Pinning a note is an explicit user action — the card must surface
-    // above the board instead of landing underneath existing agent cards,
-    // same as panel/term cards already do.
-    get().bringCardToFront(id);
-  },
-  prepareMdNodeRemoval: (id) => {
-    const { canvasId, activeBoard: board, vaultDir, mdNodes, mdNodeVaults } = get();
-    const pin = vaultPinDraft(canvasId, board, id);
-    if (!pin?.isDirty()) return true;
-    const isCurrent = () => {
-      const state = get();
-      return state.canvasId === canvasId && state.activeBoard === board && state.vaultDir === vaultDir &&
-        state.mdNodes[board]?.[id] === mdNodes[board]?.[id] &&
-        state.mdNodeVaults[board]?.[id] === mdNodeVaults[board]?.[id] && vaultPinDraft(canvasId, board, id) === pin;
-    };
-    return pin.save(isCurrent).catch(() => false).then((saved) => {
-      if (saved && isCurrent() && !pin.isDirty()) return true;
-      get().notify("Pin left on the board. Save or cancel its Vault draft before removing it.");
-      return false;
-    });
-  },
-  mdNodeRemove: (id) => {
-    const { activeBoard: board, canvasId, vaultDir } = get();
-    const remove = (approved: boolean) => {
-      if (!approved || get().activeBoard !== board || get().canvasId !== canvasId || get().vaultDir !== vaultDir) return;
-      for (const read of pendingPinReads.values()) {
-        if (read.canvasId === canvasId && read.board === board && read.pin === id) read.finish(null);
-      }
-      const m = { ...(get().mdNodes[board] ?? {}) };
-      delete m[id];
-      const next = { ...get().mdNodes, [board]: m };
-      persistCanvasValue("cv-mdnodes", canvasId, next);
-      const vaults = { ...(get().mdNodeVaults[board] ?? {}) };
-      delete vaults[id];
-      const nextVaults = { ...get().mdNodeVaults, [board]: vaults };
-      persistCanvasValue("cv-mdnode-vaults", canvasId, nextVaults);
-      set({ mdNodes: next, mdNodeVaults: nextVaults });
-    };
-    const approved = get().prepareMdNodeRemoval(id);
-    if (typeof approved === "boolean") remove(approved);
-    else void approved.then(remove);
-  },
-  mdNodeBindVault: async (id) => {
-    const { activeBoard: board, canvasId, vaultDir: dir, mdNodes, mdNodeVaults } = get();
-    const path = mdNodes[board]?.[id];
-    if (!dir || !path) return false;
-    const binding = mdNodeVaults[board]?.[id];
-    if ([...pendingPinReads.values()].some((read) => read.canvasId === canvasId && read.board === board && read.pin === id)) return false;
-
-    const requestId = globalThis.crypto?.randomUUID?.() ?? `pin-read-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-    return new Promise<boolean>((resolve) => {
-      const finish = (text: string | null, error?: string | null) => {
-        if (!pendingPinReads.delete(requestId)) return;
-        window.clearTimeout(timeout);
-        const current = get();
-        if (current.canvasId !== canvasId || current.activeBoard !== board || current.vaultDir !== dir ||
-          current.mdNodes[board]?.[id] !== path || current.mdNodeVaults[board]?.[id] !== binding) {
-          resolve(false);
-          return;
-        }
-        if (text === null) {
-          if (error) current.notify(`Could not bind ${path} to ${dir}: ${error}`);
-          resolve(false);
-          return;
-        }
-        const nextVaults = { ...current.mdNodeVaults, [board]: { ...(current.mdNodeVaults[board] ?? {}), [id]: dir } };
-        persistCanvasValue("cv-mdnode-vaults", canvasId, nextVaults);
-        set({ mdNodeVaults: nextVaults, mdContents: { ...current.mdContents, [path]: text } });
-        resolve(true);
-      };
-      const timeout = window.setTimeout(() => finish(null, "Timed out reading the note."), 10_000);
-      pendingPinReads.set(requestId, { canvasId, board, pin: id, dir, path, finish });
-      if (!client?.vaultRead(dir, path, requestId)) finish(null, "Canvas is offline; note could not be read.");
-    });
-  },
   artifactCreate: async (kind, title, path, text) => {
     if (!client || !get().connected) return false;
     return await client.artifactCreate(get().activeBoard ?? undefined, kind, title, path, text);
