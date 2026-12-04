@@ -76,13 +76,18 @@ fn shim_temp_root() -> PathBuf {
     std::env::temp_dir()
 }
 
-/// Directory holding one socket + spec + log per shim. Unix socket paths are
-/// limited to roughly 100 bytes, so deep checkouts cannot use a repo-relative
-/// directory. This root stays short while remaining stable for a given
-/// transcript directory (required for daemon restart reattach) and distinct
-/// between concurrent test checkouts.
+/// Directory holding one socket + spec + log per shim. Normal checkouts keep
+/// the original repo-relative path so an upgrade still finds live supervisors;
+/// deep checkouts use a short stable root because Unix socket paths are
+/// limited to roughly 100 bytes.
 pub fn shim_dir(transcript_dir: &Path) -> PathBuf {
     let repo_state = transcript_dir.parent().unwrap_or(transcript_dir);
+    let legacy = repo_state.join("shims");
+    // Reserve 48 bytes for even a UUID-shaped agent id plus `.sock`. A longer
+    // base would put some agents over the platform limit while others fit.
+    if legacy.as_os_str().len() <= 56 {
+        return legacy;
+    }
     // Keep the spelling stable even before `.canvas` exists; canonicalizing
     // it later would otherwise move the shim directory across daemon restarts
     // on platforms where components such as /tmp are symlinks.
@@ -184,6 +189,10 @@ mod tests {
             dir,
             shim_dir(&deep),
             "shim root must survive daemon restarts"
+        );
+        assert!(
+            shim_dir(std::path::Path::new("/tmp/canvas/.canvas/transcripts")).ends_with("shims"),
+            "short checkouts must keep the legacy repo-relative shim root"
         );
     }
 }
