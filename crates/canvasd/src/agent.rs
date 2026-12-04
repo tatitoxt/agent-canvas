@@ -1985,8 +1985,8 @@ pub fn usage_for(cli: CliKind, tail: &str) -> Option<AgentUsage> {
                     }
                 }
                 let trimmed = lower.trim();
-                if trimmed.starts_with("tokens used") {
-                    if let Some(n) = first_number(&trimmed[11..]) {
+                if let Some(rest) = trimmed.strip_prefix("tokens used") {
+                    if let Some(n) = first_number(rest) {
                         usage.output_tokens = usage.output_tokens.max(n);
                         found = true;
                     } else {
