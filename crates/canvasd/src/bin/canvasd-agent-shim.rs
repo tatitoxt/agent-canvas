@@ -66,7 +66,8 @@ mod imp {
                     return;
                 }
             }
-            out.clients.retain(|_, s| write_frame(s, tag, payload).is_ok());
+            out.clients
+                .retain(|_, s| write_frame(s, tag, payload).is_ok());
         }
 
         fn clients_empty(&self) -> bool {
@@ -264,7 +265,9 @@ mod imp {
                         // backlog nobody will read again.
                         let mut out = shared.out.lock().unwrap();
                         if let Some(backlog) = &out.backlog {
-                            if !backlog.is_empty() && write_frame(&mut peer, TAG_OUTPUT, backlog).is_err() {
+                            if !backlog.is_empty()
+                                && write_frame(&mut peer, TAG_OUTPUT, backlog).is_err()
+                            {
                                 // Keep the backlog intact: the daemon's next
                                 // connect attempt must still see it.
                                 continue;
