@@ -1964,39 +1964,63 @@ pub fn usage_for(cli: CliKind, tail: &str) -> Option<AgentUsage> {
         return Some(usage);
     }
     // Line-oriented fallbacks for CLIs that print human-readable counts.
+    let mut codex_tokens_next_line = false;
     for line in tail.lines().map(strip_ansi) {
         let lower = line.to_lowercase();
         match cli {
             CliKind::Codex => {
-                // codex prints "tokens used: 12,345" in its status/history.
-                if let Some(rest) = lower.split("tokens used").nth(1) {
-                    if let Some(n) = first_number(rest) {
+                // codex exec prints "tokens used" followed by the count on
+                // the next line; its exit summary uses key=value pairs.
+                if lower.contains("token usage:") {
+                    for (key, dst) in [
+                        ("input=", &mut usage.input_tokens),
+                        ("output=", &mut usage.output_tokens),
+                    ] {
+                        if let Some(pos) = lower.find(key) {
+                            if let Some(n) = first_number(&lower[pos + key.len()..]) {
+                                *dst = (*dst).max(n);
+                                found = true;
+                            }
+                        }
+                    }
+                }
+                if lower.contains("tokens used") {
+                    if let Some(n) = first_number(&lower[lower.find("tokens used").unwrap() + 11..])
+                    {
+                        usage.output_tokens = usage.output_tokens.max(n);
+                        found = true;
+                    } else {
+                        codex_tokens_next_line = true;
+                    }
+                } else if codex_tokens_next_line {
+                    if let Some(n) = first_number(&lower) {
                         usage.output_tokens = usage.output_tokens.max(n);
                         found = true;
                     }
+                    codex_tokens_next_line = false;
                 }
             }
             CliKind::Gemini => {
-                // gemini stats expose input/output token counts on lines.
-                let mut read_key = |key: &str, is_input: bool| {
+                // Gemini /stats prints model rows with both long and short
+                // labels, sometimes one count per line.
+                for key in ["input tokens", "prompt tokens", "input"] {
                     if let Some(pos) = lower.find(key) {
                         if let Some(n) = first_number(&lower[pos + key.len()..]) {
-                            if is_input {
-                                usage.input_tokens = usage.input_tokens.max(n);
-                            } else {
-                                usage.output_tokens = usage.output_tokens.max(n);
-                            }
+                            usage.input_tokens = usage.input_tokens.max(n);
                             found = true;
+                            break;
                         }
                     }
-                };
-                for key in ["input tokens", "prompt tokens"] {
-                    read_key(key, true);
                 }
-                for key in ["output tokens", "response tokens"] {
-                    read_key(key, false);
+                for key in ["output tokens", "response tokens", "output"] {
+                    if let Some(pos) = lower.find(key) {
+                        if let Some(n) = first_number(&lower[pos + key.len()..]) {
+                            usage.output_tokens = usage.output_tokens.max(n);
+                            found = true;
+                            break;
+                        }
+                    }
                 }
-                let _ = &mut read_key;
             }
             CliKind::Aider => {
                 // aider prints "Tokens: 1.2k sent, 345 received" per turn.
@@ -2493,10 +2517,26 @@ mod tests {
         let u = usage_for(CliKind::Codex, "working...\ntokens used: 12,345\nmore").unwrap();
         assert_eq!(u.output_tokens, 12345);
         assert_eq!(u.input_tokens, 0);
+        let u = usage_for(CliKind::Codex, "tokens used\n12,345").unwrap();
+        assert_eq!(u.output_tokens, 12345);
+        let u = usage_for(
+            CliKind::Codex,
+            "Token usage: total=999 input=321 output=678",
+        )
+        .unwrap();
+        assert_eq!(u.input_tokens, 321);
+        assert_eq!(u.output_tokens, 678);
         // Gemini stats lines.
         let u = usage_for(CliKind::Gemini, "Input Tokens 1,204\nOutput Tokens 87").unwrap();
         assert_eq!(u.input_tokens, 1204);
         assert_eq!(u.output_tokens, 87);
+        let u = usage_for(
+            CliKind::Gemini,
+            "Model: gemini-pro\n  Input: 2,048\n  Output: 96",
+        )
+        .unwrap();
+        assert_eq!(u.input_tokens, 2048);
+        assert_eq!(u.output_tokens, 96);
         // Aider per-turn line with k suffixes.
         let u = usage_for(CliKind::Aider, "Tokens: 1.2k sent, 345 received.").unwrap();
         assert_eq!(u.input_tokens, 1200);
