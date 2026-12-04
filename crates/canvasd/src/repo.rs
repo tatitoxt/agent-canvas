@@ -141,6 +141,15 @@ pub fn write_text_if_base_matches(
     if !file.is_file() {
         return Err(format!("write refused: file does not exist: {path}"));
     }
+    // Keep the save path bounded too: a file can grow after the editor's
+    // initial read, and must not be loaded unboundedly just to compare the
+    // optimistic-concurrency base text.
+    let too_big = std::fs::metadata(file)
+        .map(|metadata| metadata.len() > 256 * 1024)
+        .unwrap_or(false);
+    if too_big {
+        return Err(format!("file too large to view (256 KiB cap): {path}"));
+    }
     let current =
         std::fs::read_to_string(file).map_err(|_| format!("file is not UTF-8 text: {path}"))?;
     if current != base_text {
