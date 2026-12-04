@@ -1984,16 +1984,16 @@ pub fn usage_for(cli: CliKind, tail: &str) -> Option<AgentUsage> {
                         }
                     }
                 }
-                if lower.contains("tokens used") {
-                    if let Some(n) = first_number(&lower[lower.find("tokens used").unwrap() + 11..])
-                    {
+                let trimmed = lower.trim();
+                if trimmed.starts_with("tokens used") {
+                    if let Some(n) = first_number(&trimmed[11..]) {
                         usage.output_tokens = usage.output_tokens.max(n);
                         found = true;
                     } else {
                         codex_tokens_next_line = true;
                     }
                 } else if codex_tokens_next_line {
-                    if let Some(n) = first_number(&lower) {
+                    if let Some(n) = standalone_number(trimmed) {
                         usage.output_tokens = usage.output_tokens.max(n);
                         found = true;
                     }
@@ -2003,9 +2003,10 @@ pub fn usage_for(cli: CliKind, tail: &str) -> Option<AgentUsage> {
             CliKind::Gemini => {
                 // Gemini /stats prints model rows with both long and short
                 // labels, sometimes one count per line.
+                let trimmed = lower.trim_start();
                 for key in ["input tokens", "prompt tokens", "input"] {
-                    if let Some(pos) = lower.find(key) {
-                        if let Some(n) = first_number(&lower[pos + key.len()..]) {
+                    if let Some(rest) = trimmed.strip_prefix(key) {
+                        if let Some(n) = first_number(rest) {
                             usage.input_tokens = usage.input_tokens.max(n);
                             found = true;
                             break;
@@ -2013,8 +2014,8 @@ pub fn usage_for(cli: CliKind, tail: &str) -> Option<AgentUsage> {
                     }
                 }
                 for key in ["output tokens", "response tokens", "output"] {
-                    if let Some(pos) = lower.find(key) {
-                        if let Some(n) = first_number(&lower[pos + key.len()..]) {
+                    if let Some(rest) = trimmed.strip_prefix(key) {
+                        if let Some(n) = first_number(rest) {
                             usage.output_tokens = usage.output_tokens.max(n);
                             found = true;
                             break;
@@ -2088,6 +2089,14 @@ fn first_number(s: &str) -> Option<u64> {
     } else {
         v as u64
     })
+}
+
+/// Parse a line containing only one integer, allowing thousands separators.
+fn standalone_number(s: &str) -> Option<u64> {
+    let clean = s.trim().replace(',', "");
+    (!clean.is_empty() && clean.chars().all(|c| c.is_ascii_digit()))
+        .then(|| clean.parse().ok())
+        .flatten()
 }
 
 /// Last integer embedded in a string (scanning backwards).
@@ -2519,6 +2528,7 @@ mod tests {
         assert_eq!(u.input_tokens, 0);
         let u = usage_for(CliKind::Codex, "tokens used\n12,345").unwrap();
         assert_eq!(u.output_tokens, 12345);
+        assert!(usage_for(CliKind::Codex, "tokens used\nThe script writes 500 rows").is_none());
         let u = usage_for(
             CliKind::Codex,
             "Token usage: total=999 input=321 output=678",
@@ -2537,6 +2547,7 @@ mod tests {
         .unwrap();
         assert_eq!(u.input_tokens, 2048);
         assert_eq!(u.output_tokens, 96);
+        assert!(usage_for(CliKind::Gemini, "The script writes 500 output rows").is_none());
         // Aider per-turn line with k suffixes.
         let u = usage_for(CliKind::Aider, "Tokens: 1.2k sent, 345 received.").unwrap();
         assert_eq!(u.input_tokens, 1200);
