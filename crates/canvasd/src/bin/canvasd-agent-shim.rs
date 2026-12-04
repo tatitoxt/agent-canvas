@@ -131,6 +131,7 @@ mod imp {
         let sock = PathBuf::from(arg_value(&args, "--sock")?);
         let spec_path = PathBuf::from(arg_value(&args, "--spec")?);
         let transcript_path = PathBuf::from(arg_value(&args, "--transcript")?);
+        let instance = arg_value(&args, "--instance").unwrap_or_default();
 
         let spec: SpawnSpec =
             serde_json::from_slice(&std::fs::read(&spec_path)?).context("invalid spawn spec")?;
@@ -186,6 +187,8 @@ mod imp {
         let _ = std::fs::remove_file(&sock);
         let listener = UnixListener::bind(&sock)?;
         listener.set_nonblocking(true)?;
+        use std::os::unix::fs::MetadataExt;
+        let bound_sock_inode = std::fs::metadata(&sock).ok().map(|m| m.ino());
 
         let shared = Arc::new(Shared {
             out: Mutex::new(Out {
@@ -250,6 +253,7 @@ mod imp {
                         "child_pid": child_pid,
                         "pgid": pgid,
                         "exited": shared.exited.load(Ordering::SeqCst),
+                        "instance": instance,
                     })
                     .to_string();
                     let mut peer = match stream.try_clone() {
@@ -330,7 +334,12 @@ mod imp {
             }
         }
 
-        let _ = std::fs::remove_file(&sock);
+        // A replacement shim may already own this path. Only unlink the
+        // socket inode this process bound; otherwise the exiting zombie would
+        // make the healthy replacement unreachable after a daemon restart.
+        if std::fs::metadata(&sock).ok().map(|m| m.ino()) == bound_sock_inode {
+            let _ = std::fs::remove_file(&sock);
+        }
         Ok(())
     }
 }

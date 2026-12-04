@@ -900,6 +900,27 @@ fn spawn_writer(sink: PtySink) -> (std::sync::mpsc::Sender<PendingPtyWrite>, Arc
     (writer_tx, writer_pending_bytes)
 }
 
+/// Attaching after a replacement shim has already started is not a safe
+/// direct-PTY fallback: the supervisor may have launched the same command,
+/// so falling back would create an unmanaged duplicate.
+#[cfg(unix)]
+#[derive(Debug)]
+struct ShimStartedButNotAttached(String);
+
+#[cfg(unix)]
+impl std::fmt::Display for ShimStartedButNotAttached {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "agent shim started but could not be attached: {}",
+            self.0
+        )
+    }
+}
+
+#[cfg(unix)]
+impl std::error::Error for ShimStartedButNotAttached {}
+
 /// Create-or-assert the shim dir is ours alone: the socket, the spawn
 /// spec and the runtime credential file all live there — a pre-planted
 /// foreign-owned dir would turn every one
@@ -1164,8 +1185,11 @@ impl AgentManager {
             .open(log_path(&dir, id))?;
         let log_err = log.try_clone()?;
         let mut cmd = std::process::Command::new(exe);
+        let instance = uuid_like();
         cmd.arg("--id")
             .arg(id)
+            .arg("--instance")
+            .arg(&instance)
             .arg("--sock")
             .arg(&sock)
             .arg("--spec")
@@ -1187,7 +1211,7 @@ impl AgentManager {
         // after birth arrives through the shim's own backlog flush, so
         // seeding from this snapshot neither loses nor duplicates a byte.
         let pre_birth_tail = restored_tail(&transcript);
-        let mut shim_process = match cmd.spawn() {
+        let _shim_process = match cmd.spawn() {
             Ok(child) => child,
             Err(error) => {
                 let _ = std::fs::remove_file(&spec_file);
@@ -1206,17 +1230,15 @@ impl AgentManager {
             exit_tx,
             replay_disk,
             Some(pre_birth_tail),
+            Some(&instance),
             75,
         ) {
-            Ok(result) => Ok(result),
-            Err(error) => {
-                // A wedged shim: kill it so a later spawn doesn't connect
-                // to a half-alive socket, then degrade to the direct PTY.
-                let _ = shim_process.kill();
-                let _ = std::fs::remove_file(&sock);
-                let _ = std::fs::remove_file(&spec_file);
-                Err(error)
-            }
+            Ok(Some(agent_id)) => Ok(Some(agent_id)),
+            Ok(None) => Err(ShimStartedButNotAttached(format!(
+                "replacement shim for {id} did not become attachable"
+            ))
+            .into()),
+            Err(error) => Err(ShimStartedButNotAttached(error.to_string()).into()),
         }
     }
 
@@ -1242,6 +1264,9 @@ impl AgentManager {
         // reattach probe, which may find no shim at all and must not pay
         // for a discarded history read.
         seed_tail: Option<Vec<u8>>,
+        // Launch passes a per-spawn instance token so a retry never mistakes
+        // the zombie supervisor being replaced for the replacement shim.
+        expected_instance: Option<&str>,
         // Connect attempts (~40ms apart): a just-spawned shim needs time
         // to bind; a reattach probe of a stale socket gives up fast.
         retries: u32,
@@ -1257,26 +1282,43 @@ impl AgentManager {
         let sock = sock_path(&dir, id);
         // The socket file only exists after the shim binds, and a just-
         // spawned shim needs a moment: connect-retry handles both cases.
-        let mut stream = None;
+        let mut connected = None;
         for _ in 0..retries {
-            match UnixStream::connect(&sock) {
-                Ok(s) => {
-                    stream = Some(s);
-                    break;
+            let Ok(mut candidate) = UnixStream::connect(&sock) else {
+                std::thread::sleep(std::time::Duration::from_millis(40));
+                continue;
+            };
+            candidate.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
+            // A zombie can disappear between connect and READY. Treat that
+            // like a not-yet-bound replacement socket instead of abandoning
+            // the launch while the healthy replacement is still starting.
+            let ready = match read_frame(&mut candidate) {
+                Ok(Some((TAG_READY, payload))) => payload,
+                _ => {
+                    drop(candidate);
+                    std::thread::sleep(std::time::Duration::from_millis(40));
+                    continue;
                 }
-                Err(_) => std::thread::sleep(std::time::Duration::from_millis(40)),
+            };
+            let Ok(ready_json) = serde_json::from_slice::<serde_json::Value>(&ready) else {
+                drop(candidate);
+                std::thread::sleep(std::time::Duration::from_millis(40));
+                continue;
+            };
+            if expected_instance
+                .is_some_and(|expected| ready_json["instance"].as_str() != Some(expected))
+            {
+                drop(candidate);
+                std::thread::sleep(std::time::Duration::from_millis(40));
+                continue;
             }
+            candidate.set_read_timeout(None)?;
+            connected = Some((candidate, ready_json));
+            break;
         }
-        let Some(mut stream) = stream else {
+        let Some((stream, ready)) = connected else {
             return Ok(None);
         };
-        stream.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
-        let ready = match read_frame(&mut stream)? {
-            Some((TAG_READY, payload)) => payload,
-            _ => anyhow::bail!("agent shim did not send READY"),
-        };
-        stream.set_read_timeout(None)?;
-        let ready: serde_json::Value = serde_json::from_slice(&ready)?;
         let child_pid = ready["child_pid"].as_u64().map(|p| p as u32);
         let pgid = ready["pgid"].as_u64().map(|p| p as u32);
         // A shim can outlive its child briefly because the daemon still has
@@ -1366,7 +1408,7 @@ impl AgentManager {
         }
         matches!(
             self.attach_shim(
-                id, name, command, worktree, permission, out_tx, exit_tx, true, None, 5,
+                id, name, command, worktree, permission, out_tx, exit_tx, true, None, None, 5,
             ),
             Ok(Some(_))
         )
@@ -1566,6 +1608,9 @@ impl AgentManager {
                 Ok(Some(agent_id)) => return Ok(agent_id),
                 Ok(None) => {}
                 Err(error) => {
+                    if error.downcast_ref::<ShimStartedButNotAttached>().is_some() {
+                        return Err(error);
+                    }
                     tracing::warn!(agent_id = %id, %error, "agent shim launch failed — direct PTY fallback")
                 }
             }
@@ -3504,10 +3549,38 @@ mod tests {
                 exit_tx2,
                 true,
                 None,
+                None,
                 1,
             )
             .unwrap();
         assert!(attached.is_none(), "respawn reattached to a dead shim");
+
+        // The replacement launch must attach to its own shim even while the
+        // zombie socket still answers. Falling back to a direct PTY here
+        // would duplicate the command once the replacement supervisor starts.
+        let (out_tx3, _out_rx3) = mpsc::channel(1024);
+        let (exit_tx3, _exit_rx3) = mpsc::unbounded_channel();
+        manager
+            .spawn_with_id(
+                id,
+                "sup",
+                "/bin/sh -c 'sleep 30'",
+                ".",
+                &dir,
+                "supervised",
+                out_tx3,
+                exit_tx3,
+                &[],
+            )
+            .unwrap();
+        assert!(
+            matches!(
+                manager.agents.lock().unwrap().get(id).unwrap().transport,
+                Transport::Shim { .. }
+            ),
+            "replacement fell back to a direct PTY while its shim was live"
+        );
+        manager.kill(id).unwrap();
         drop(held_client);
         std::fs::remove_dir_all(&dir).unwrap();
     }
