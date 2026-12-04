@@ -816,7 +816,7 @@ fn ingest_output(
     tail: &Arc<Mutex<Vec<u8>>>,
     last_output_at: &Arc<Mutex<std::time::Instant>>,
     transcript_path: Option<&Path>,
-    out_tx: &mpsc::UnboundedSender<(AgentId, Vec<u8>)>,
+    out_tx: &mpsc::Sender<(AgentId, Vec<u8>)>,
 ) -> bool {
     *last_output_at.lock().unwrap() = std::time::Instant::now();
     {
@@ -832,7 +832,13 @@ fn ingest_output(
     if let Some(path) = transcript_path {
         append_transcript(path, buf);
     }
-    out_tx.send((id.to_string(), buf.to_vec())).is_ok()
+    // Bounded backpressure: the channel caps buffered PTY bytes, so a
+    // runaway agent cannot OOM the daemon. The reader thread blocks here
+    // until the async forwarder drains — kernel PTY buffers fill and the
+    // child's own writes block, which is the correct end-to-end pause.
+    // `blocking_send` is safe: ingest only runs on dedicated std reader
+    // threads, never inside the tokio runtime.
+    out_tx.blocking_send((id.to_string(), buf.to_vec())).is_ok()
 }
 
 fn restored_tail(transcript_path: &Path) -> Vec<u8> {
@@ -929,7 +935,7 @@ fn spawn_shim_reader(
     tail: Arc<Mutex<Vec<u8>>>,
     last_output_at: Arc<Mutex<std::time::Instant>>,
     exited: Arc<std::sync::atomic::AtomicBool>,
-    out_tx: mpsc::UnboundedSender<(AgentId, Vec<u8>)>,
+    out_tx: mpsc::Sender<(AgentId, Vec<u8>)>,
     exit_tx: mpsc::UnboundedSender<AgentId>,
 ) {
     std::thread::spawn(move || {
@@ -1078,7 +1084,7 @@ impl AgentManager {
         worktree: &Path,
         permission: &str,
         env: &[(String, String)],
-        out_tx: mpsc::UnboundedSender<(AgentId, Vec<u8>)>,
+        out_tx: mpsc::Sender<(AgentId, Vec<u8>)>,
         exit_tx: mpsc::UnboundedSender<AgentId>,
         replay_disk: bool,
     ) -> Result<Option<AgentId>> {
@@ -1201,7 +1207,7 @@ impl AgentManager {
         command: &str,
         worktree: &Path,
         permission: &str,
-        out_tx: mpsc::UnboundedSender<(AgentId, Vec<u8>)>,
+        out_tx: mpsc::Sender<(AgentId, Vec<u8>)>,
         exit_tx: mpsc::UnboundedSender<AgentId>,
         replay_disk: bool,
         // Connect attempts (~40ms apart): a just-spawned shim needs time
@@ -1306,7 +1312,7 @@ impl AgentManager {
         command: &str,
         worktree: &Path,
         permission: &str,
-        out_tx: mpsc::UnboundedSender<(AgentId, Vec<u8>)>,
+        out_tx: mpsc::Sender<(AgentId, Vec<u8>)>,
         exit_tx: mpsc::UnboundedSender<AgentId>,
     ) -> bool {
         if !self.shim_enabled() || self.agents.lock().unwrap().contains_key(id) {
@@ -1329,7 +1335,7 @@ impl AgentManager {
         cwd: &str,
         repo_root: &Path,
         permission: &str,
-        out_tx: mpsc::UnboundedSender<(AgentId, Vec<u8>)>,
+        out_tx: mpsc::Sender<(AgentId, Vec<u8>)>,
         exit_tx: mpsc::UnboundedSender<AgentId>,
         pty_env: &[(String, String)],
     ) -> Result<AgentId> {
@@ -1350,7 +1356,7 @@ impl AgentManager {
         cwd: &str,
         repo_root: &Path,
         permission: &str,
-        out_tx: mpsc::UnboundedSender<(AgentId, Vec<u8>)>,
+        out_tx: mpsc::Sender<(AgentId, Vec<u8>)>,
         exit_tx: mpsc::UnboundedSender<AgentId>,
         pty_env: &[(String, String)],
     ) -> Result<AgentId> {
@@ -1422,7 +1428,7 @@ impl AgentManager {
         spawn_dir: &Path,
         worktree: PathBuf,
         permission: &str,
-        out_tx: mpsc::UnboundedSender<(AgentId, Vec<u8>)>,
+        out_tx: mpsc::Sender<(AgentId, Vec<u8>)>,
         exit_tx: mpsc::UnboundedSender<AgentId>,
         pty_env: &[(String, String)],
         replay_disk: bool,
@@ -2480,7 +2486,7 @@ mod tests {
 
         let manager = AgentManager::new();
         manager.set_transcript_dir(transcripts.clone());
-        let (out_tx, _out_rx) = mpsc::unbounded_channel();
+        let (out_tx, _out_rx) = mpsc::channel(1024);
         let (exit_tx, _exit_rx) = mpsc::unbounded_channel();
         manager
             .spawn_with_id(
@@ -2505,7 +2511,7 @@ mod tests {
             .map(|b| b.starts_with(b"old session output"))
             .unwrap_or(false));
         // A live id cannot be respawned a second time.
-        let (out_tx, _out_rx) = mpsc::unbounded_channel();
+        let (out_tx, _out_rx) = mpsc::channel(1024);
         let (exit_tx, _exit_rx) = mpsc::unbounded_channel();
         assert!(manager
             .spawn_with_id(
@@ -2594,10 +2600,10 @@ mod tests {
         repo: &Path,
     ) -> (
         AgentId,
-        mpsc::UnboundedReceiver<(AgentId, Vec<u8>)>,
+        mpsc::Receiver<(AgentId, Vec<u8>)>,
         mpsc::UnboundedReceiver<AgentId>,
     ) {
-        let (out_tx, out_rx) = mpsc::unbounded_channel();
+        let (out_tx, out_rx) = mpsc::channel(1024);
         let (exit_tx, exit_rx) = mpsc::unbounded_channel();
         let id = mgr
             .spawn("Terminal", "cat", ".", repo, "full", out_tx, exit_tx, &[])
@@ -2618,7 +2624,7 @@ mod tests {
             pid_file.display()
         );
         let mgr = AgentManager::new();
-        let (out_tx, out_rx) = mpsc::unbounded_channel();
+        let (out_tx, out_rx) = mpsc::channel(1024);
         let (exit_tx, exit_rx) = mpsc::unbounded_channel();
         let id = mgr
             .spawn(
@@ -2678,7 +2684,7 @@ mod tests {
             pid_file.display()
         );
         let mgr = AgentManager::new();
-        let (out_tx, out_rx) = mpsc::unbounded_channel();
+        let (out_tx, out_rx) = mpsc::channel(1024);
         let (exit_tx, exit_rx) = mpsc::unbounded_channel();
         mgr.spawn(
             "Drop-tree",
@@ -2743,7 +2749,7 @@ mod tests {
             script.display()
         );
         let mgr = AgentManager::new();
-        let (out_tx, out_rx) = mpsc::unbounded_channel();
+        let (out_tx, out_rx) = mpsc::channel(1024);
         let (exit_tx, exit_rx) = mpsc::unbounded_channel();
         let id = mgr
             .spawn_with_id(
@@ -2964,7 +2970,7 @@ mod tests {
     /// Collect PTY output until `needle` appears or the deadline passes.
     #[cfg(unix)]
     fn drain_until(
-        rx: &mut mpsc::UnboundedReceiver<(AgentId, Vec<u8>)>,
+        rx: &mut mpsc::Receiver<(AgentId, Vec<u8>)>,
         needle: &str,
         timeout: std::time::Duration,
     ) -> String {
@@ -2997,7 +3003,7 @@ mod tests {
         let manager = AgentManager::new();
         manager.set_transcript_dir(transcripts.clone());
         manager.set_shim_exe(shim_test_exe());
-        let (out_tx, mut out_rx) = mpsc::unbounded_channel();
+        let (out_tx, mut out_rx) = mpsc::channel(1024);
         let (exit_tx, _exit_rx) = mpsc::unbounded_channel();
         manager
             .spawn_with_id(
@@ -3038,7 +3044,7 @@ mod tests {
         let manager2 = AgentManager::new();
         manager2.set_transcript_dir(transcripts.clone());
         manager2.set_shim_exe(shim_test_exe());
-        let (out_tx2, mut out_rx2) = mpsc::unbounded_channel();
+        let (out_tx2, mut out_rx2) = mpsc::channel(1024);
         let (exit_tx2, mut exit_rx2) = mpsc::unbounded_channel();
         manager2
             .spawn_with_id(
@@ -3091,7 +3097,7 @@ mod tests {
         let manager = AgentManager::new();
         manager.set_transcript_dir(transcripts.clone());
         manager.set_shim_exe(shim_test_exe());
-        let (out_tx, _out_rx) = mpsc::unbounded_channel();
+        let (out_tx, _out_rx) = mpsc::channel(1024);
         let (exit_tx, _exit_rx) = mpsc::unbounded_channel();
         manager
             .spawn_with_id(

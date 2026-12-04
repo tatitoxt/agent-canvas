@@ -896,7 +896,7 @@ fn spawn_agent_inner(
     chain_override: Option<Vec<String>>,
     automation: Option<(u64, bool)>,
 ) -> Result<(String, Option<String>, RegistrationGate)> {
-    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<(String, Vec<u8>)>();
+    let (out_tx, mut out_rx) = mpsc::channel::<(String, Vec<u8>)>(256);
     let (exit_tx, mut exit_rx) = mpsc::unbounded_channel::<String>();
     // The exit watcher waits on this gate before processing any exit —
     // the PTY reader can report a death before spawn even returns, and
@@ -4511,7 +4511,7 @@ async fn main() -> Result<()> {
     #[cfg(unix)]
     if let Ok(rows) = state.store.agents_snapshot() {
         for (id, name, command, worktree, _status, _ws, permission, _board, _acct) in rows {
-            let (out_tx, mut out_rx) = mpsc::unbounded_channel::<(String, Vec<u8>)>();
+            let (out_tx, mut out_rx) = mpsc::channel::<(String, Vec<u8>)>(256);
             let (exit_tx, mut exit_rx) = mpsc::unbounded_channel::<String>();
             if !state.agents.reattach_detached(
                 &id,

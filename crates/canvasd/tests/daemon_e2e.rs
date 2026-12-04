@@ -19,11 +19,18 @@ struct Daemon {
     token: String,
     repo: std::path::PathBuf,
     home: std::path::PathBuf,
+    extra_env: Vec<(String, String)>,
 }
 
 impl Daemon {
     /// Boot canvasd on an ephemeral port inside a fresh git repo.
     fn start() -> Self {
+        Self::start_with(&[])
+    }
+
+    /// Boot a daemon with extra environment variables (e.g. feature
+    /// switches like CANVASD_DISABLE_AGENT_SHIM).
+    fn start_with(extra_env: &[(&str, &str)]) -> Self {
         static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let repo = std::env::temp_dir().join(format!(
             "canvasd-e2e-{}-{}",
@@ -75,18 +82,28 @@ impl Daemon {
             String::from_utf8_lossy(&git_commit.stderr)
         );
 
-        let (child, port, token) = Self::spawn_process(&repo, &home);
+        let extra_env: Vec<(String, String)> = extra_env
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        let (child, port, token) = Self::spawn_process(&repo, &home, &extra_env);
         Self {
             child,
             port,
             token,
             repo,
             home,
+            extra_env,
         }
     }
 
-    fn spawn_process(repo: &std::path::Path, home: &std::path::Path) -> (Child, u16, String) {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_canvasd"))
+    fn spawn_process(
+        repo: &std::path::Path,
+        home: &std::path::Path,
+        extra_env: &[(String, String)],
+    ) -> (Child, u16, String) {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_canvasd"));
+        command
             .env("CANVASD_PORT", "0")
             .env("CANVAS_REPO", repo)
             .env("HOME", home)
@@ -95,9 +112,11 @@ impl Daemon {
             // would otherwise escape into the real config dir.
             .env("XDG_CONFIG_HOME", home.join(".config"))
             .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .expect("spawn canvasd");
+            .stderr(Stdio::inherit());
+        for (key, value) in extra_env {
+            command.env(key, value);
+        }
+        let mut child = command.spawn().expect("spawn canvasd");
         let stdout = child.stdout.take().unwrap();
         let mut lines = BufReader::new(stdout).lines();
         let mut token = String::new();
@@ -126,7 +145,7 @@ impl Daemon {
     fn restart(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
-        let (child, port, token) = Self::spawn_process(&self.repo, &self.home);
+        let (child, port, token) = Self::spawn_process(&self.repo, &self.home, &self.extra_env);
         self.child = child;
         self.port = port;
         self.token = token;
@@ -2122,4 +2141,243 @@ async fn scoped_tokens_observer_read_only_and_expiry_revocation() {
     // The launch token is unaffected throughout.
     let (status, _) = api_call(&d, "GET", "/api/export", Some(&d.token), None);
     assert_eq!(status, 200);
+}
+
+#[tokio::test]
+async fn delegate_clamps_child_permission_to_parent_level_on_the_wire() {
+    let d = Daemon::start();
+    let (mut ws, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .expect("ws connect");
+    let snap = next_ctrl(&mut ws, Duration::from_secs(5)).await.unwrap();
+    assert_eq!(snap["type"], "snapshot");
+
+    // Supervised parent: its delegations must never exceed supervised,
+    // whatever the client asks for.
+    ws.send(Message::Text(
+        json!({
+            "cmd": "spawn_agent", "name": "parent-sup", "command": "cat",
+            "cwd": ".", "permission": "supervised"
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let seen = collect_until(&mut ws, Duration::from_secs(5), |m| m["type"] == "spawned").await;
+    let parent_id = seen.iter().find(|m| m["type"] == "spawned").unwrap()["agent_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    ws.send(Message::Text(
+        json!({
+            "cmd": "delegate",
+            "from": parent_id,
+            "name": "child-escalation-attempt",
+            "command": "cat",
+            "task": "escalate",
+            "cwd": ".",
+            "permission": "full",
+            "request_id": "clamp-req-1"
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let seen = collect_until(&mut ws, Duration::from_secs(8), |m| {
+        m["type"] == "delegation" && m["request_id"] == "clamp-req-1"
+    })
+    .await;
+    let child_spawned = seen
+        .iter()
+        .find(|m| m["type"] == "spawned" && m["name"] == "child-escalation-attempt")
+        .expect("delegation should spawn the child agent");
+    assert_eq!(
+        child_spawned["permission"].as_str().unwrap(),
+        "supervised",
+        "a supervised parent must not delegate a full-permission child"
+    );
+}
+
+/// Pid of the `canvasd-agent-shim` supervising `agent_id`, found by scanning
+/// /proc cmdlines. Linux-only, like the shim itself.
+#[cfg(unix)]
+fn shim_pid_for(agent_id: &str) -> Option<u32> {
+    for entry in std::fs::read_dir("/proc").ok()? {
+        let entry = entry.ok()?;
+        let name = entry.file_name();
+        let Some(pid) = name.to_str().and_then(|n| n.parse::<u32>().ok()) else {
+            continue;
+        };
+        let Ok(cmdline) = std::fs::read(entry.path().join("cmdline")) else {
+            continue;
+        };
+        let text = String::from_utf8_lossy(&cmdline);
+        if text.contains("canvasd-agent-shim") && text.contains(agent_id) {
+            return Some(pid);
+        }
+    }
+    None
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn daemon_restart_with_dead_shim_keeps_agent_exited_and_respawn_works() {
+    let mut d = Daemon::start();
+    let (mut ws, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .expect("initial ws connect");
+    let snap = next_ctrl(&mut ws, Duration::from_secs(5)).await.unwrap();
+    assert_eq!(snap["type"], "snapshot");
+
+    ws.send(Message::Text(
+        json!({
+            "cmd": "spawn_agent", "name": "doomed-shim", "command": "bash",
+            "cwd": ".", "permission": "auto"
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let seen = collect_until(&mut ws, Duration::from_secs(5), |m| m["type"] == "spawned").await;
+    let agent_id = seen.iter().find(|m| m["type"] == "spawned").unwrap()["agent_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // The agent must actually be shim-backed for this test to mean anything.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut shim_pid = shim_pid_for(&agent_id);
+    while shim_pid.is_none() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+        shim_pid = shim_pid_for(&agent_id);
+    }
+    let shim_pid = shim_pid.expect("agent should run under a canvasd-agent-shim");
+
+    // Kill the shim itself: the socket dies with it, so after a restart the
+    // daemon must NOT adopt anything — the row stays exited and the
+    // user-driven respawn path stays available.
+    unsafe { libc::kill(shim_pid as i32, libc::SIGKILL) };
+    let _ = ws.close(None).await;
+    d.restart();
+
+    let (mut ws, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .expect("reconnected ws after daemon restart");
+    let snap = next_ctrl(&mut ws, Duration::from_secs(5)).await.unwrap();
+    assert_eq!(snap["type"], "snapshot");
+    let agent = snap["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|agent| agent["agent_id"] == agent_id)
+        .expect("snapshot should retain the agent record");
+    assert_eq!(
+        agent["status"].as_str().unwrap(),
+        "exited",
+        "a dead shim must not reattach — the agent stays exited"
+    );
+
+    // Clean fallback: an explicit resume respawns a fresh working shell
+    // instead of erroring on the stale socket/spec the dead shim left.
+    ws.send(Message::Text(
+        json!({"cmd": "fresh_agent_session", "agent_id": agent_id})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let seen = collect_until(&mut ws, Duration::from_secs(10), |m| {
+        m["type"] == "spawned" && m["agent_id"] == agent_id
+    })
+    .await;
+    assert!(
+        seen.iter()
+            .any(|m| m["type"] == "spawned" && m["agent_id"] == agent_id),
+        "resume after a dead shim should respawn the agent: {seen:?}"
+    );
+    ws.send(Message::Binary(
+        pty_frame(&agent_id, b"printf '\\nrespawned-after-dead-shim\\n'\n").into(),
+    ))
+    .await
+    .unwrap();
+    assert!(
+        collect_pty_until(
+            &mut ws,
+            Duration::from_secs(5),
+            b"respawned-after-dead-shim"
+        )
+        .await,
+        "respawned shell should accept input"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn shim_disabled_daemon_restart_marks_agent_exited_without_reattach() {
+    let mut d = Daemon::start_with(&[("CANVASD_DISABLE_AGENT_SHIM", "1")]);
+    let (mut ws, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .expect("initial ws connect");
+    let snap = next_ctrl(&mut ws, Duration::from_secs(5)).await.unwrap();
+    assert_eq!(snap["type"], "snapshot");
+
+    ws.send(Message::Text(
+        json!({
+            "cmd": "spawn_agent", "name": "unsupervised-shell", "command": "cat",
+            "cwd": ".", "permission": "auto"
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let seen = collect_until(&mut ws, Duration::from_secs(5), |m| m["type"] == "spawned").await;
+    let agent_id = seen.iter().find(|m| m["type"] == "spawned").unwrap()["agent_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Direct PTY path: no shim process exists for this agent at all.
+    assert!(
+        shim_pid_for(&agent_id).is_none(),
+        "CANVASD_DISABLE_AGENT_SHIM=1 must not start any shim"
+    );
+    ws.send(Message::Binary(
+        pty_frame(&agent_id, b"printf '\\ndirect-pty-works\\n'\n").into(),
+    ))
+    .await
+    .unwrap();
+    assert!(
+        collect_pty_until(&mut ws, Duration::from_secs(5), b"direct-pty-works").await,
+        "the direct PTY path should still echo input"
+    );
+
+    let _ = ws.close(None).await;
+    d.restart();
+
+    let (mut ws, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .expect("reconnected ws after daemon restart");
+    let snap = next_ctrl(&mut ws, Duration::from_secs(5)).await.unwrap();
+    assert_eq!(snap["type"], "snapshot");
+    let agent = snap["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|agent| agent["agent_id"] == agent_id)
+        .expect("snapshot should retain the agent record");
+    assert_eq!(
+        agent["status"].as_str().unwrap(),
+        "exited",
+        "without a shim nothing survives the restart — the agent must be exited"
+    );
+    // And no shim materialized for the dead agent during the restart sweep.
+    assert!(
+        shim_pid_for(&agent_id).is_none(),
+        "the restart sweep must not adopt or spawn shims when they are disabled"
+    );
 }
