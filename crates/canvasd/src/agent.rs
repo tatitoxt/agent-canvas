@@ -1228,7 +1228,7 @@ impl AgentManager {
         // after birth arrives through the shim's own backlog flush, so
         // seeding from this snapshot neither loses nor duplicates a byte.
         let pre_birth_tail = restored_tail(&transcript);
-        let _shim_process = match cmd.spawn() {
+        let mut shim_process = match cmd.spawn() {
             Ok(child) => child,
             Err(error) => {
                 let _ = std::fs::remove_file(&spec_file);
@@ -1237,7 +1237,7 @@ impl AgentManager {
             }
         };
 
-        match self.attach_shim(
+        let attach_result = self.attach_shim(
             id,
             name,
             command,
@@ -1249,8 +1249,20 @@ impl AgentManager {
             Some(pre_birth_tail),
             Some(&instance),
             75,
-        ) {
+        );
+        // The shim prepares its transcript, socket, PTY and IO endpoints
+        // before spawning the command. Therefore a supervisor that already
+        // exited without answering READY never created an unmanaged child,
+        // and the direct-PTY fallback is safe.
+        let shim_exited_before_startup = matches!(shim_process.try_wait(), Ok(Some(_)));
+        match attach_result {
             Ok(Some(agent_id)) => Ok(Some(agent_id)),
+            result if shim_exited_before_startup => {
+                if let Err(error) = result {
+                    tracing::warn!(agent_id = %id, %error, "agent shim exited before startup — direct PTY fallback");
+                }
+                Ok(None)
+            }
             Ok(None) => Err(ShimStartedButNotAttached(format!(
                 "replacement shim for {id} did not become attachable"
             ))
@@ -3493,6 +3505,59 @@ mod tests {
             std::time::Duration::from_secs(5)
         )
         .contains("managed-fallback"));
+        manager.kill(id).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn shim_exiting_before_startup_falls_back_to_managed_direct_pty() {
+        let dir = git_temp_root();
+        let transcripts = dir.join("transcripts");
+        std::fs::create_dir_all(&transcripts).unwrap();
+        let id = "agent-shim-start0";
+        std::fs::create_dir_all(dir.join(".canvas-worktrees").join(id)).unwrap();
+        let fake_shim = dir.join("startup-failing-shim");
+        std::fs::write(
+            &fake_shim,
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo canvasd-agent-shim 2; exit 0; fi\nexit 1\n",
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&fake_shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let manager = AgentManager::new();
+        manager.set_transcript_dir(transcripts.clone());
+        manager.set_shim_exe(&fake_shim);
+        let (out_tx, mut out_rx) = mpsc::channel(1024);
+        let (exit_tx, _exit_rx) = mpsc::unbounded_channel();
+        manager
+            .spawn_with_id(
+                id,
+                "sup",
+                "cat",
+                ".",
+                &dir,
+                "supervised",
+                out_tx,
+                exit_tx,
+                &[],
+            )
+            .unwrap();
+        assert!(
+            matches!(
+                manager.agents.lock().unwrap().get(id).unwrap().transport,
+                Transport::Direct { .. }
+            ),
+            "startup failure did not fall back to a managed direct PTY"
+        );
+        manager.write(id, b"echo startup-fallback\n").unwrap();
+        assert!(drain_until(
+            &mut out_rx,
+            "startup-fallback",
+            std::time::Duration::from_secs(5)
+        )
+        .contains("startup-fallback"));
         manager.kill(id).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
     }
