@@ -20,6 +20,15 @@ export const PanelNode = memo(function PanelNode({ id, selected }: NodeProps) {
     <div
       className="glass-panel"
       data-panel={n.panel}
+      onPointerDownCapture={(e) => {
+        // Mouse selection must not move keyboard focus out of the panel (or
+        // onto React Flow's node wrapper asynchronously); keyboard focus is
+        // for the interactive control the user actually chose. Chromium
+        // applies that focus as a pointer-down default, so cancel it in the
+        // capture phase while leaving the event free to propagate to XYDrag.
+        const t = e.target as HTMLElement;
+        if (!t.closest('button, a, input, select, textarea, [contenteditable="true"], [role="button"], [role="link"], [role="textbox"], [role="menuitem"], [role="tab"], [role="checkbox"]')) e.preventDefault();
+      }}
       onClickCapture={(e) => {
         // Panel content sits inside `nodrag`, so React Flow never selects
         // the card when the click lands in a dead area (empty states,
