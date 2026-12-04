@@ -1256,7 +1256,7 @@ impl AgentManager {
         // and the direct-PTY fallback is safe.
         let shim_exited_before_startup = matches!(shim_process.try_wait(), Ok(Some(_)));
         match attach_result {
-            Ok(Some(agent_id)) => Ok(Some(agent_id)),
+            Ok(Some((agent_id, _))) => Ok(Some(agent_id)),
             result if shim_exited_before_startup => {
                 if let Err(error) = result {
                     tracing::warn!(agent_id = %id, %error, "agent shim exited before startup — direct PTY fallback");
@@ -1299,53 +1299,57 @@ impl AgentManager {
         // Connect attempts (~40ms apart): a just-spawned shim needs time
         // to bind; a reattach probe of a stale socket gives up fast.
         retries: u32,
-    ) -> Result<Option<AgentId>> {
+    ) -> Result<Option<(AgentId, PathBuf)>> {
         use crate::shim_proto::*;
         use std::os::unix::net::UnixStream;
-        let dir = shim_dir(&self.transcript_dir.lock().unwrap());
-        // Same ownership check as launch: on reattach, a foreign-owned dir
-        // means the socket (and the READY pid we'd later kill) is forged.
-        if dir.exists() {
-            secure_shim_dir(&dir)?;
+        let transcript_dir = self.transcript_dir.lock().unwrap().clone();
+        let dirs = shim_search_dirs(&transcript_dir);
+        let mut socks = Vec::new();
+        for (index, dir) in dirs.iter().enumerate() {
+            // Same ownership check as launch: on reattach, a foreign-owned dir
+            // means the socket (and the READY pid we'd later kill) is forged.
+            // A bad legacy fallback must not mask a valid primary dir.
+            if dir.exists() {
+                if let Err(error) = secure_shim_dir(dir) {
+                    if index == 0 {
+                        return Err(error);
+                    }
+                    continue;
+                }
+            }
+            socks.push(sock_path(dir, id));
         }
-        let sock = sock_path(&dir, id);
         // The socket file only exists after the shim binds, and a just-
         // spawned shim needs a moment: connect-retry handles both cases.
         let mut connected = None;
-        for _ in 0..retries {
-            let Ok(mut candidate) = UnixStream::connect(&sock) else {
-                std::thread::sleep(std::time::Duration::from_millis(40));
-                continue;
-            };
-            candidate.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
-            // A zombie can disappear between connect and READY. Treat that
-            // like a not-yet-bound replacement socket instead of abandoning
-            // the launch while the healthy replacement is still starting.
-            let ready = match read_frame(&mut candidate) {
-                Ok(Some((TAG_READY, payload))) => payload,
-                _ => {
-                    drop(candidate);
-                    std::thread::sleep(std::time::Duration::from_millis(40));
+        'attempts: for _ in 0..retries {
+            for sock in &socks {
+                let Ok(mut candidate) = UnixStream::connect(sock) else {
+                    continue;
+                };
+                candidate.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
+                // A zombie can disappear between connect and READY. Treat that
+                // like a not-yet-bound replacement socket instead of abandoning
+                // the launch while the healthy replacement is still starting.
+                let ready = match read_frame(&mut candidate) {
+                    Ok(Some((TAG_READY, payload))) => payload,
+                    _ => continue,
+                };
+                let Ok(ready_json) = serde_json::from_slice::<serde_json::Value>(&ready) else {
+                    continue;
+                };
+                if expected_instance
+                    .is_some_and(|expected| ready_json["instance"].as_str() != Some(expected))
+                {
                     continue;
                 }
-            };
-            let Ok(ready_json) = serde_json::from_slice::<serde_json::Value>(&ready) else {
-                drop(candidate);
-                std::thread::sleep(std::time::Duration::from_millis(40));
-                continue;
-            };
-            if expected_instance
-                .is_some_and(|expected| ready_json["instance"].as_str() != Some(expected))
-            {
-                drop(candidate);
-                std::thread::sleep(std::time::Duration::from_millis(40));
-                continue;
+                candidate.set_read_timeout(None)?;
+                connected = Some((candidate, ready_json, sock.clone()));
+                break 'attempts;
             }
-            candidate.set_read_timeout(None)?;
-            connected = Some((candidate, ready_json));
-            break;
+            std::thread::sleep(std::time::Duration::from_millis(40));
         }
-        let Some((stream, ready)) = connected else {
+        let Some((stream, ready, connected_sock)) = connected else {
             return Ok(None);
         };
         let child_pid = ready["child_pid"].as_u64().map(|p| p as u32);
@@ -1414,7 +1418,11 @@ impl AgentManager {
         };
         self.agents.lock().unwrap().insert(id.to_string(), agent);
         info!(agent_id = %id, name, command, "agent attached via shim");
-        Ok(Some(id.to_string()))
+        let shim_root = connected_sock
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| shim_dir(&transcript_dir));
+        Ok(Some((id.to_string(), shim_root)))
     }
 
     /// Re-attach to a still-running supervised shell after a daemon
@@ -1432,16 +1440,16 @@ impl AgentManager {
         permission: &str,
         out_tx: mpsc::Sender<(AgentId, Vec<u8>)>,
         exit_tx: mpsc::UnboundedSender<AgentId>,
-    ) -> bool {
+    ) -> Option<PathBuf> {
         if !self.shim_enabled() || self.agents.lock().unwrap().contains_key(id) {
-            return false;
+            return None;
         }
-        matches!(
-            self.attach_shim(
-                id, name, command, worktree, permission, out_tx, exit_tx, true, None, None, 5,
-            ),
-            Ok(Some(_))
-        )
+        match self.attach_shim(
+            id, name, command, worktree, permission, out_tx, exit_tx, true, None, None, 5,
+        ) {
+            Ok(Some((_, shim_root))) => Some(shim_root),
+            _ => None,
+        }
     }
 
     /// Spawn `command` in a PTY inside a fresh worktree of `repo_root`.
@@ -1504,15 +1512,18 @@ impl AgentManager {
         #[cfg(unix)]
         {
             let wt = repo_root.join(".canvas-worktrees").join(&id);
-            if self.reattach_detached(
-                &id,
-                name,
-                command,
-                &wt,
-                permission,
-                out_tx.clone(),
-                exit_tx.clone(),
-            ) {
+            if self
+                .reattach_detached(
+                    &id,
+                    name,
+                    command,
+                    &wt,
+                    permission,
+                    out_tx.clone(),
+                    exit_tx.clone(),
+                )
+                .is_some()
+            {
                 return Ok(id);
             }
         }

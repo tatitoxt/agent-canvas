@@ -45,25 +45,6 @@ pub struct SpawnSpec {
 /// frame carries the per-spawn `instance` token; older supervisors predate it.
 pub const SHIM_PROTOCOL_VERSION: &str = "canvasd-agent-shim 2";
 
-fn stable_fnv1a(text: &str) -> u64 {
-    let mut hash = 0xcbf29ce484222325u64;
-    for byte in text.as_bytes() {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x100000001b3);
-    }
-    hash
-}
-
-#[cfg(unix)]
-fn shim_owner_key() -> u32 {
-    unsafe { libc::geteuid() as u32 }
-}
-
-#[cfg(not(unix))]
-fn shim_owner_key() -> u32 {
-    0
-}
-
 #[cfg(unix)]
 fn shim_temp_root() -> PathBuf {
     // Not std::env::temp_dir: macOS expands that to a long per-user
@@ -76,30 +57,118 @@ fn shim_temp_root() -> PathBuf {
     std::env::temp_dir()
 }
 
+/// Canonicalize the deepest existing ancestor, then reappend the missing
+/// tail. Unlike canonicalizing `.canvas` only after it appears, this is stable
+/// across restarts and collapses spellings such as `crates/../.canvas`.
+fn normalize_repo_state(path: &Path) -> PathBuf {
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join(path)
+    };
+    let mut missing = Vec::new();
+    let mut cursor = absolute.clone();
+    loop {
+        if let Ok(canonical) = std::fs::canonicalize(&cursor) {
+            let mut normalized = canonical;
+            for component in missing.iter().rev() {
+                normalized.push(component);
+            }
+            return normalized;
+        }
+        let Some(name) = cursor.file_name().map(|name| name.to_os_string()) else {
+            return absolute;
+        };
+        missing.push(name);
+        if !cursor.pop() {
+            return absolute;
+        }
+    }
+}
+
+fn valid_shim_key(key: &str) -> bool {
+    key.len() == 32 && key.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+/// Secret that makes a deep checkout's short shim root unguessable before it
+/// is created. It lives in the repo's private state rather than in `/tmp`, so
+/// another local account cannot learn it and win a precreation race after tmp
+/// cleaning. The key is not a runtime credential; the 0700 shim directory is
+/// still what protects sockets and spec files.
+#[cfg(unix)]
+fn repo_shim_key(repo_state: &Path) -> Option<String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    if std::fs::create_dir_all(repo_state).is_err() {
+        return None;
+    }
+    let key_path = repo_state.join("shim-key");
+    for _ in 0..20 {
+        if let Ok(existing) = std::fs::read_to_string(&key_path) {
+            let existing = existing.trim();
+            if valid_shim_key(existing) {
+                return Some(existing.to_string());
+            }
+        }
+        let key = uuid::Uuid::new_v4().simple().to_string();
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true).mode(0o600);
+        match options.open(&key_path) {
+            Ok(mut file) => {
+                if file.write_all(key.as_bytes()).is_ok() {
+                    return Some(key);
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(_) => return None,
+        }
+        // A concurrent daemon may have won create_new but not finished its
+        // small write yet. Re-read on the next iteration.
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    None
+}
+
+pub fn legacy_shim_dir(transcript_dir: &Path) -> PathBuf {
+    let repo_state = transcript_dir.parent().unwrap_or(transcript_dir);
+    normalize_repo_state(repo_state).join("shims")
+}
+
 /// Directory holding one socket + spec + log per shim. Normal checkouts keep
 /// the original repo-relative path so an upgrade still finds live supervisors;
 /// deep checkouts use a short stable root because Unix socket paths are
 /// limited to roughly 100 bytes.
 pub fn shim_dir(transcript_dir: &Path) -> PathBuf {
     let repo_state = transcript_dir.parent().unwrap_or(transcript_dir);
-    let legacy = repo_state.join("shims");
+    let normalized = normalize_repo_state(repo_state);
+    let legacy = normalized.join("shims");
     // Reserve 48 bytes for even a UUID-shaped agent id plus `.sock`. A longer
     // base would put some agents over the platform limit while others fit.
     if legacy.as_os_str().len() <= 56 {
         return legacy;
     }
-    // Keep the spelling stable even before `.canvas` exists; canonicalizing
-    // it later would otherwise move the shim directory across daemon restarts
-    // on platforms where components such as /tmp are symlinks.
-    let absolute = if repo_state.is_absolute() {
-        repo_state.to_path_buf()
+    #[cfg(unix)]
+    if let Some(key) = repo_shim_key(&normalized) {
+        return shim_temp_root().join(format!("canvasd-shims-{key}"));
+    }
+    // Without a persistent key there is no safe stable short root. Use the
+    // overlong legacy path instead: startup atomically fails before the child
+    // exists and the caller falls back to a managed direct PTY.
+    legacy
+}
+
+/// Directories to probe, primary first. The legacy repo-relative dir remains
+/// searchable even when new launches use the short root: a checkout whose base
+/// was already long may still have live sockets that fit for short agent ids.
+pub fn shim_search_dirs(transcript_dir: &Path) -> Vec<PathBuf> {
+    let primary = shim_dir(transcript_dir);
+    let legacy = legacy_shim_dir(transcript_dir);
+    if legacy == primary {
+        vec![primary]
     } else {
-        std::env::current_dir()
-            .unwrap_or_else(|_| PathBuf::from("."))
-            .join(repo_state)
-    };
-    let hash = stable_fnv1a(&absolute.to_string_lossy());
-    shim_temp_root().join(format!("canvasd-shims-{}-{hash:016x}", shim_owner_key()))
+        vec![primary, legacy]
+    }
 }
 
 pub fn sock_path(shim_dir: &Path, agent_id: &str) -> PathBuf {
@@ -172,13 +241,21 @@ pub fn write_frame(w: &mut impl Write, tag: u8, payload: &[u8]) -> std::io::Resu
 mod tests {
     use super::*;
 
+    fn deep_checkout() -> (tempfile::TempDir, PathBuf) {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp
+            .path()
+            .join("a-very-deeply-nested-checkout-component".repeat(5));
+        std::fs::create_dir_all(repo.join("crates")).unwrap();
+        std::fs::create_dir_all(repo.join(".canvas").join("transcripts")).unwrap();
+        (temp, repo)
+    }
+
     #[test]
-    fn shim_socket_path_stays_short_for_deep_checkouts() {
-        let deep = PathBuf::from(format!(
-            "/{}deep-checkout/.canvas/transcripts",
-            "nested/".repeat(24)
-        ));
-        let dir = shim_dir(&deep);
+    fn shim_socket_path_stays_short_and_private_for_deep_checkouts() {
+        let (_temp, repo) = deep_checkout();
+        let transcripts = repo.join(".canvas").join("transcripts");
+        let dir = shim_dir(&transcripts);
         let agent_id = "0123456789abcdef0123456789abcdef";
         let sock = sock_path(&dir, agent_id);
         assert!(
@@ -187,9 +264,50 @@ mod tests {
         );
         assert_eq!(
             dir,
-            shim_dir(&deep),
+            shim_dir(&transcripts),
             "shim root must survive daemon restarts"
         );
+
+        use std::os::unix::fs::PermissionsExt;
+        let key_mode = std::fs::metadata(repo.join(".canvas").join("shim-key"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(
+            key_mode, 0o600,
+            "shim root key must not leak to local accounts"
+        );
+        assert_ne!(
+            dir,
+            legacy_shim_dir(&transcripts),
+            "deep checkout should not use its overlong repo-relative root"
+        );
+        if dir.exists() {
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn shim_root_ignores_dotdot_spelling_and_searches_legacy() {
+        let (_temp, repo) = deep_checkout();
+        let direct = repo.join(".canvas").join("transcripts");
+        let indirect = repo
+            .join("crates")
+            .join("..")
+            .join(".canvas")
+            .join("transcripts");
+        assert_eq!(shim_dir(&direct), shim_dir(&indirect));
+        let search = shim_search_dirs(&direct);
+        assert_eq!(search.len(), 2);
+        assert_eq!(search[1], legacy_shim_dir(&direct));
+        if search[0].exists() {
+            std::fs::remove_dir_all(&search[0]).unwrap();
+        }
+    }
+
+    #[test]
+    fn short_checkouts_keep_legacy_repo_relative_root() {
         assert!(
             shim_dir(std::path::Path::new("/tmp/canvas/.canvas/transcripts")).ends_with("shims"),
             "short checkouts must keep the legacy repo-relative shim root"
