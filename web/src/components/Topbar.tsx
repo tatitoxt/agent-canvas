@@ -21,8 +21,8 @@ const pill: React.CSSProperties = {
 const iconBtn = (active: boolean): React.CSSProperties => ({
   display: "grid",
   placeItems: "center",
-  width: 38,
-  height: 38,
+  width: 34,
+  height: 34,
   borderRadius: 999,
   color: active ? "var(--cv-accent)" : "var(--cv-ink)",
   cursor: "pointer",
@@ -473,8 +473,6 @@ export const Topbar = memo(function Topbar({
             className="glass-pill cv-topbar-tip-btn"
             style={{
               ...iconBtn(menu === "panels"),
-              width: 34,
-              height: 34,
               background: "transparent",
               border: "none",
               color: menu === "panels" ? "var(--cv-accent)" : "var(--cv-ink-dim)",
@@ -601,7 +599,7 @@ export const Topbar = memo(function Topbar({
         </button>
         <button
           className="glass-pill cv-topbar-tip-btn"
-          style={{ ...iconBtn(nav === "automations"), width: 34, height: 34, background: "transparent", border: "none" }}
+          style={{ ...iconBtn(nav === "automations"), background: "transparent", border: "none" }}
           aria-label="Automations"
           onClick={() => onNav("automations")}
         >
@@ -610,7 +608,7 @@ export const Topbar = memo(function Topbar({
         </button>
         <button
           className="glass-pill cv-topbar-tip-btn"
-          style={{ ...iconBtn(nav === "inbox"), width: 34, height: 34, background: "transparent", border: "none" }}
+          style={{ ...iconBtn(nav === "inbox"), background: "transparent", border: "none" }}
           aria-label="Inbox"
           onClick={() => onNav("inbox")}
         >
