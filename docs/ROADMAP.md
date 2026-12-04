@@ -100,9 +100,11 @@ files that implement it; "next" items are staged, not committed.
   status/reply parsers for each supported CLI (`claude`, `codex`,
   `gemini`, `aider`, … — the Dex keyword list in `board.ts`) beyond
   output-line extraction.
-- Per-CLI token/cost metering: `SnapshotAgent.output_bytes` already
-  counts PTY bytes; real token/cost metering per CLI in
-  `UsagePanel`/Juice is still pending.
+- Per-CLI token/cost metering: landed for what CLIs honestly emit —
+  `SnapshotAgent.usage`/`usage` events carry token counts parsed from the
+  PTY (JSON `usage` markers, codex `tokens used`, gemini stats, aider
+  per-turn lines); CLIs that expose nothing show no chip rather than
+  fabricated numbers. `output_bytes` stays replay accounting.
 
 **Stage 2 — durable sessions — done**
 - Landed: DB + transcripts survive restarts; exited agents restore

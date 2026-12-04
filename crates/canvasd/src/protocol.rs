@@ -516,6 +516,11 @@ pub enum ServerMsg {
         agent_id: String,
         line: String,
     },
+    /// Native token counts emitted by the CLI, if the PTY exposed them.
+    Usage {
+        agent_id: String,
+        usage: crate::agent::AgentUsage,
+    },
     /// Files with uncommitted changes in the agent's worktree — the
     /// node's diff badge; what the delegation actually produced.
     Diff {
@@ -1059,8 +1064,11 @@ pub struct SnapshotAgent {
     pub board_id: Option<String>,
     /// Label of the named account this agent signs in as, if any.
     pub account_label: Option<String>,
-    /// Bytes of PTY output captured to disk (usage metering).
+    /// Bytes of PTY output captured to disk (replay accounting only).
     pub output_bytes: u64,
+    /// Native usage emitted by the CLI, when parseable from its PTY output.
+    #[serde(default)]
+    pub usage: Option<crate::agent::AgentUsage>,
     /// Uncommitted-change count / paths / branch of the worktree —
     /// replayed in the snapshot so a fresh client isn't stuck on
     /// "clean" until the diff ticker next fires.

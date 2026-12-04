@@ -3536,6 +3536,7 @@ fn main() {
                 let mut last: HashMap<String, &'static str> = HashMap::new();
                 let mut last_diff: HashMap<String, (Vec<String>, String)> = HashMap::new();
                 let mut last_line: HashMap<String, String> = HashMap::new();
+                let mut last_usage: HashMap<String, canvasd::agent::AgentUsage> = HashMap::new();
                 // Edge detection for 'match' loops — fire once per
                 // appearance of the pattern, not every tick.
                 let mut match_seen: HashMap<String, bool> = HashMap::new();
@@ -3597,7 +3598,29 @@ fn main() {
                         if let Some(line) = line {
                             if last_line.get(&id) != Some(&line) {
                                 last_line.insert(id.clone(), line.clone());
-                                emit_control(&handle, &ServerMsg::Activity { agent_id: id, line });
+                                emit_control(
+                                    &handle,
+                                    &ServerMsg::Activity {
+                                        agent_id: id.clone(),
+                                        line,
+                                    },
+                                );
+                            }
+                        }
+                        if let Some(tail) = state.agents.tail_text(&id) {
+                            if let Some(usage) =
+                                canvasd::agent::usage_for(state.agents.cli_kind(&id), &tail)
+                            {
+                                if last_usage.get(&id) != Some(&usage) {
+                                    last_usage.insert(id.clone(), usage);
+                                    emit_control(
+                                        &handle,
+                                        &ServerMsg::Usage {
+                                            agent_id: id,
+                                            usage,
+                                        },
+                                    );
+                                }
                             }
                         }
                     }

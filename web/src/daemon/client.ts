@@ -23,6 +23,7 @@ export type SnapshotAgent = {
   account_label?: string | null;
   /** PTY output bytes captured to disk. */
   output_bytes?: number;
+  usage?: AgentUsage | null;
   /** Diff state replayed so fresh clients aren't stuck on "clean". */
   files?: number;
   paths?: string[];
@@ -70,6 +71,8 @@ export type SnapshotAccount = {
   env?: string | null;
 };
 
+export type AgentUsage = { input_tokens: number; output_tokens: number };
+
 export type ServerMsg =
   | { type: "notice"; message: string }
   | { type: "spawned"; agent_id: string; name: string; command?: string; permission?: string; workspace_id?: string | null; board_id?: string | null; fallback_from?: string | null; worktree?: string | null; session?: SessionDescriptor | null }
@@ -86,6 +89,7 @@ export type ServerMsg =
   | { type: "diff_detail"; agent_id: string; diff: string }
   | { type: "status"; agent_id: string; status: string; source?: "process" | "canvas" | "heuristic" | "hook" | "stored" }
   | { type: "activity"; agent_id: string; line: string }
+  | { type: "usage"; agent_id: string; usage: AgentUsage }
   | { type: "diff"; agent_id: string; files: number; paths?: string[]; branch?: string }
   | { type: "error"; agent_id: string | null; message: string }
   | { type: "agent_control_result"; agent_id: string | null; action: string; affected: number }

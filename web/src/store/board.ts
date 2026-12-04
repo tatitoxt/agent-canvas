@@ -178,6 +178,7 @@ export type LiveAgent = {
   /** Exited agent whose worktree+command survived — one-click respawn. */
   resumable?: boolean;
   output_bytes?: number;
+  usage?: { input_tokens: number; output_tokens: number } | null;
   /** Client-side first-seen time — drives the elapsed chip on live agents. */
   seenAt?: number;
 };
@@ -1885,6 +1886,11 @@ export const useBoard = create<BoardState>((set, get) => ({
               }
             }
             break;
+          case "usage":
+            if (agents[msg.agent_id]) {
+              set({ agents: { ...get().agents, [msg.agent_id]: { ...get().agents[msg.agent_id], usage: msg.usage } } });
+            }
+            break;
           case "needs_attention":
             set({
               attention: { ...get().attention, [msg.agent_id]: msg.reason },
@@ -2174,6 +2180,7 @@ export const useBoard = create<BoardState>((set, get) => ({
                   worktree: a.worktree || undefined,
                   session: a.session ?? null,
                   output_bytes: a.output_bytes,
+                  usage: a.usage,
                   restored: true,
                   resumable: a.resumable ?? false,
                   files: a.files ?? 0,

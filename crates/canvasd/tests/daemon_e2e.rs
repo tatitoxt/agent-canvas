@@ -2381,3 +2381,99 @@ async fn shim_disabled_daemon_restart_marks_agent_exited_without_reattach() {
         "the restart sweep must not adopt or spawn shims when they are disabled"
     );
 }
+
+/// Focused usage-metering e2e: an agent whose command basename is `aider`
+/// (a shim script exec'ing a shell) prints aider's per-turn usage line;
+/// the daemon must parse it off the PTY and broadcast a `usage` event with
+/// exactly the numbers the CLI emitted.
+#[tokio::test]
+async fn aider_usage_line_surfaces_as_usage_event() {
+    let d = Daemon::start();
+    // Fake `aider` binary: a shell script whose basename drives CliKind.
+    let bin = d.repo.join("fakebin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let aider = bin.join("aider");
+    std::fs::write(&aider, "#!/bin/sh\nexec sh\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&aider, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    let (mut ws, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .expect("ws connect");
+    let snap = next_ctrl(&mut ws, Duration::from_secs(5)).await.unwrap();
+    assert_eq!(snap["type"], "snapshot");
+
+    ws.send(Message::Text(
+        json!({
+            "cmd": "spawn_agent", "name": "metered", "command": aider.to_str().unwrap(),
+            "cwd": ".", "permission": "auto"
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let seen = collect_until(&mut ws, Duration::from_secs(5), |m| m["type"] == "spawned").await;
+    let agent_id = seen.iter().find(|m| m["type"] == "spawned").unwrap()["agent_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    ws.send(Message::Binary(
+        pty_frame(&agent_id, b"printf 'Tokens: 1.2k sent, 345 received.\\n'\n").into(),
+    ))
+    .await
+    .unwrap();
+    let seen = collect_until(&mut ws, Duration::from_secs(12), |m| {
+        m["type"] == "usage" && m["agent_id"] == agent_id
+    })
+    .await;
+    let usage = seen
+        .iter()
+        .find(|m| m["type"] == "usage" && m["agent_id"] == agent_id)
+        .unwrap_or_else(|| panic!("expected a usage event; saw {seen:?}"));
+    assert_eq!(usage["usage"]["input_tokens"].as_u64(), Some(1200));
+    assert_eq!(usage["usage"]["output_tokens"].as_u64(), Some(345));
+
+    // A bash agent prints the same text — nothing must be metered for it,
+    // because shells don't emit usage and metering never guesses.
+    ws.send(Message::Text(
+        json!({
+            "cmd": "spawn_agent", "name": "plain", "command": "bash",
+            "cwd": ".", "permission": "auto"
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let seen = collect_until(&mut ws, Duration::from_secs(5), |m| {
+        m["type"] == "spawned" && m["agent_id"] != agent_id
+    })
+    .await;
+    let bash_id = seen
+        .iter()
+        .find(|m| m["type"] == "spawned" && m["agent_id"] != agent_id)
+        .unwrap()["agent_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    ws.send(Message::Binary(
+        pty_frame(&bash_id, b"printf 'Tokens: 9.9k sent, 999 received.\\n'\n").into(),
+    ))
+    .await
+    .unwrap();
+    let seen = collect_until(&mut ws, Duration::from_secs(6), |m| {
+        m["type"] == "usage" && m["agent_id"] == bash_id
+    })
+    .await;
+    assert!(
+        !seen
+            .iter()
+            .any(|m| m["type"] == "usage" && m["agent_id"] == bash_id),
+        "bash must never meter: {seen:?}"
+    );
+}
