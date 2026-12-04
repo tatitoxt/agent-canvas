@@ -2160,6 +2160,10 @@ test("panel chrome minimizes, restores, and closes with accessible controls", as
   // keyboard flow operates the now-visible controls.
   await panel.click({ position: { x: 60, y: 14 } });
   await expect(panel).toHaveClass(/selected/);
+  // Selection reveals the chrome in the same task, but Chromium needs the
+  // resulting style/layout frame before a freshly revealed button is reliably
+  // focusable. Real users cannot beat that frame; fast automation can.
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => resolve(null))));
   const minimize = panel.getByRole("button", { name: "Minimize panel" });
   await expect(minimize).toBeVisible();
   await minimize.press("Enter");

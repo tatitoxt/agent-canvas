@@ -196,6 +196,11 @@ export function useBaseNodes() {
       ([id, n]) => ({
         id,
         type: "panel" as const,
+        // Panels are containers of interactive controls rather than single
+        // keyboard-operable objects. A focusable React Flow wrapper otherwise
+        // claims focus on mouse selection and races the titlebar control the
+        // user is trying to activate.
+        focusable: false,
         deletable: true,
         position: { x: n.x, y: n.y },
         style: { width: n.w, height: n.h },
