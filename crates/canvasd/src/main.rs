@@ -137,19 +137,9 @@ fn allowed_roots_list_path(repo_root: &std::path::Path) -> PathBuf {
         .unwrap_or_else(|| repo_root.join(".canvas").join("allowed-roots.local"))
 }
 
-#[cfg(not(windows))]
-const SANDBOX_HINT: &str = " — open the vault from the Vault panel to grant access, or add its path to ~/.config/canvas/allowed-roots (one per line)";
-#[cfg(windows)]
-const SANDBOX_HINT: &str = " — open the vault from the Vault panel to grant access, or add its path to %APPDATA%\\canvas\\allowed-roots (one per line)";
-
 /// Is `canon_root` inside an allowed root?
 fn root_allowed(state: &AppState, canon_root: &std::path::Path) -> bool {
-    state
-        .allowed_roots
-        .lock()
-        .unwrap()
-        .iter()
-        .any(|ar| canon_root.starts_with(ar))
+    canvasd::sandbox::root_allowed(&state.allowed_roots, canon_root)
 }
 
 /// Persist a newly mounted vault root: append to the user config file
@@ -195,146 +185,24 @@ fn persist_allowed_root(state: &AppState, canon_root: &std::path::Path) {
 }
 
 /// Deska-style sandbox: every vault path is validated in the daemon,
-/// never trusted from the client.
-///
-/// - `path` must be relative — an absolute path would make `root.join`
-///   REPLACE the root, escaping the vault entirely.
-/// - no `..` components — no traversal above the root.
-/// - the canonicalized root must sit inside an allowed root
-///   (`.canvas/allowed-roots`, one per line, plus the board repo itself).
-/// - the target, canonicalized through its deepest existing ancestor,
-///   must stay inside the canonical root — kills symlink escapes, which
-///   the naive `!path.contains("..")` check never saw.
+/// never trusted from the client. Implementation lives in
+/// `canvasd::sandbox` — one copy shared with the Tauri shell.
 fn vault_sandbox_resolve(state: &AppState, dir: &str, path: &str) -> Result<PathBuf, String> {
-    let rel = std::path::Path::new(path);
-    if rel.is_absolute() {
-        return Err("access denied: absolute paths are not allowed".into());
-    }
-    // Reject roots/prefixes component-wise too, not just `..`: on Windows
-    // `\foo` carries a RootDir without being `is_absolute` (no drive
-    // prefix), and `C:` is a drive-relative Prefix — both would bend the
-    // probe away from the vault root before the final containment check
-    // caught them. Same rule sanitize_relpath already applies to cwd.
-    if rel.components().any(|c| {
-        matches!(
-            c,
-            std::path::Component::Prefix(_)
-                | std::path::Component::RootDir
-                | std::path::Component::ParentDir
-        )
-    }) {
-        return Err("access denied: path escapes the vault".into());
-    }
-    let canon_root = canon_through_missing(std::path::Path::new(dir))
-        .ok_or_else(|| format!("access denied: vault root not found: {dir}"))?;
-    if !root_allowed(state, &canon_root) {
-        return Err(format!(
-            "access denied: path is outside allowed directories{SANDBOX_HINT}"
-        ));
-    }
-    // Walk the components that exist: any symlink in the chain must
-    // resolve inside the vault. `symlink_metadata` (lstat) sees dangling
-    // links that `exists()` misses — a dangling symlink is never a
-    // legitimate write target, because the write would follow it and
-    // create the file wherever it points.
-    let mut probe = canon_root.clone();
-    for comp in rel.components() {
-        probe.push(comp.as_os_str());
-        if let Ok(meta) = std::fs::symlink_metadata(&probe) {
-            if meta.file_type().is_symlink() {
-                match std::fs::canonicalize(&probe) {
-                    Ok(canon) if canon.starts_with(&canon_root) => {
-                        probe = canon;
-                    }
-                    // Dangling or escaping link — refuse outright.
-                    _ => return Err("access denied: path is outside allowed directories".into()),
-                }
-            }
-        }
-    }
-    if !probe.starts_with(&canon_root) {
-        return Err("access denied: path is outside allowed directories".into());
-    }
-    Ok(probe)
-}
-
-/// Canonicalize a path that may not fully exist yet: canonicalize the
-/// deepest existing ancestor and re-append the missing tail. New vault
-/// folders inside an allowed root therefore initialize fine, while a
-/// missing ancestor outside every root still fails the caller's
-/// allowed-roots check.
-fn canon_through_missing(path: &std::path::Path) -> Option<PathBuf> {
-    let mut probe = path.to_path_buf();
-    let mut tail: Vec<std::ffi::OsString> = Vec::new();
-    loop {
-        if std::fs::symlink_metadata(&probe).is_ok() {
-            break;
-        }
-        match (probe.file_name(), probe.parent()) {
-            (Some(name), Some(parent)) => {
-                tail.push(name.to_os_string());
-                probe = parent.to_path_buf();
-            }
-            _ => return None,
-        }
-    }
-    let mut resolved = std::fs::canonicalize(&probe).ok()?;
-    for comp in tail.iter().rev() {
-        resolved.push(comp);
-    }
-    Some(resolved)
+    canvasd::sandbox::resolve(&state.allowed_roots, dir, path)
 }
 
 fn vault_sandbox_dir(state: &AppState, dir: &str) -> Result<PathBuf, String> {
-    let canon_root = canon_through_missing(std::path::Path::new(dir))
-        .ok_or_else(|| format!("access denied: vault root not found: {dir}"))?;
-    if root_allowed(state, &canon_root) {
-        Ok(canon_root)
-    } else {
-        Err(format!(
-            "access denied: path is outside allowed directories{SANDBOX_HINT}"
-        ))
-    }
+    canvasd::sandbox::dir(&state.allowed_roots, dir)
 }
 
-/// Resolve a repository directory for Code Editor writes. Vault roots are
-/// intentionally broader than writable repository roots, so write access is
-/// limited to the board repo and repos explicitly registered as workspaces.
+/// Resolve a repository directory for Code Editor writes — shared
+/// implementation in `canvasd::repo`.
 fn registered_repo_dir(
     repo_root: &std::path::Path,
     store: &store::Store,
     dir: &str,
 ) -> Result<PathBuf, String> {
-    // Tilde expansion is portable: HOME is typically unset on Windows,
-    // where the profile folder is the home — see paths::expand_tilde.
-    let requested = canvasd::paths::expand_tilde(dir);
-    let mut roots = vec![repo_root.to_path_buf()];
-    let workspaces = store.workspaces_snapshot().map_err(|e| e.to_string())?;
-    roots.extend(
-        workspaces
-            .into_iter()
-            .map(|(_, _, repo, _)| canvasd::paths::expand_tilde(&repo)),
-    );
-
-    for root in roots {
-        let Ok(root) = std::fs::canonicalize(root) else {
-            continue;
-        };
-        let candidate = if requested.is_absolute() {
-            requested.clone()
-        } else {
-            root.join(&requested)
-        };
-        let Ok(candidate) = std::fs::canonicalize(candidate) else {
-            continue;
-        };
-        if candidate.starts_with(&root) && candidate.is_dir() {
-            return Ok(candidate);
-        }
-    }
-    Err(format!(
-        "access denied: repository is not registered or not found: {dir}"
-    ))
+    canvasd::repo::registered_dir(repo_root, store, dir)
 }
 
 /// Write PTY input honoring the supervised-input gate: `supervised`
@@ -447,32 +315,7 @@ async fn github_proxy(
         Some(q) => format!("{rest}?{q}"),
         None => rest.clone(),
     };
-    async fn run(cmd: &str, args: Vec<String>) -> Option<std::process::Output> {
-        tokio::process::Command::new(cmd)
-            .args(&args)
-            .output()
-            .await
-            .ok()
-    }
-    let out = run("gh", vec!["api".into(), path.clone()]).await;
-    let body = match out {
-        Some(o) if o.status.success() => o.stdout,
-        _ => run(
-            "curl",
-            vec![
-                "-sf".into(),
-                "-H".into(),
-                "Accept: application/vnd.github+json".into(),
-                format!("https://api.github.com/{path}"),
-            ],
-        )
-        .await
-        .filter(|o| o.status.success())
-        .map(|o| o.stdout)
-        .unwrap_or_else(|| {
-            br#"{"message":"github unavailable - install gh or retry later"}"#.to_vec()
-        }),
-    };
+    let body = canvasd::github::fetch_body(&path).await;
     (
         [(header::CONTENT_TYPE, "application/json")],
         axum::body::Body::from(body),
@@ -494,28 +337,40 @@ async fn share_create(
     State(state): State<Arc<AppState>>,
     Json(input): Json<ShareIn>,
 ) -> axum::response::Response {
-    let body = match canvasd::share::decode_body(&input.b64) {
-        Ok(b) => b,
-        Err(canvasd::share::DecodeError::TooLarge) => {
-            return (StatusCode::PAYLOAD_TOO_LARGE, "share too large").into_response()
-        }
-        Err(canvasd::share::DecodeError::BadBase64) => {
-            return (StatusCode::BAD_REQUEST, "bad base64").into_response()
-        }
-    };
-    let id = canvasd::share::new_share_id();
-    let title = canvasd::share::normalize_title(&input.title);
-    let mime = canvasd::share::normalize_mime(&input.mime);
     let access_key = generate_token();
     let mut shares = state.shares.lock().unwrap();
     let stored_bytes = shares
         .values()
         .map(|(_, _, bytes, _)| bytes.len())
         .fold(0usize, usize::saturating_add);
-    if !canvasd::share::can_store_share(shares.len(), stored_bytes, body.len()) {
-        return (StatusCode::TOO_MANY_REQUESTS, "share storage limit reached").into_response();
-    }
-    shares.insert(id.clone(), (title, mime, body, access_key.clone()));
+    let prepared = match canvasd::share::prepare(
+        &input.title,
+        &input.mime,
+        &input.b64,
+        shares.len(),
+        stored_bytes,
+    ) {
+        Ok(prepared) => prepared,
+        Err(canvasd::share::CreateError::TooLarge) => {
+            return (StatusCode::PAYLOAD_TOO_LARGE, "share too large").into_response()
+        }
+        Err(canvasd::share::CreateError::BadBase64) => {
+            return (StatusCode::BAD_REQUEST, "bad base64").into_response()
+        }
+        Err(canvasd::share::CreateError::StoreFull) => {
+            return (StatusCode::TOO_MANY_REQUESTS, "share storage limit reached").into_response()
+        }
+    };
+    let id = prepared.id;
+    shares.insert(
+        id.clone(),
+        (
+            prepared.title,
+            prepared.mime,
+            prepared.body,
+            access_key.clone(),
+        ),
+    );
     // Exposed daemons gate share fetches, so the returned link carries a
     // per-share access key — the URL the UI copies must actually open,
     // without handing recipients a daemon token. Loopback links stay bare.
@@ -613,141 +468,16 @@ async fn share_get(
     }
 }
 
-/// Image attachments Obsidian shows in the file explorer — listed beside
-/// the notes so `![[img.png]]` embeds can resolve them.
-fn is_vault_image(name: &str) -> bool {
-    matches!(
-        name.rsplit('.')
-            .next()
-            .unwrap_or("")
-            .to_ascii_lowercase()
-            .as_str(),
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "ico"
-    )
-}
-
-/// Recursively list `.md` files under a vault root. Skips dotfiles,
-/// node_modules/target/dist/build, never follows symlinks, caps the
-/// traversal at 5000 pending+found paths.
+/// Recursively list `.md` files under a vault root — shared
+/// implementation in `canvasd::repo`.
 fn vault_list_entries(root: &PathBuf) -> std::io::Result<Vec<String>> {
-    let mut entries = Vec::new();
-    let mut stack = vec![root.clone()];
-    while let Some(d) = stack.pop() {
-        let listing = match std::fs::read_dir(&d) {
-            Err(error) if &d == root => return Err(error),
-            listing => listing,
-        };
-        if let Ok(rd) = listing {
-            for e in rd.flatten() {
-                let p = e.path();
-                let name = e.file_name().to_string_lossy().to_string();
-                if name.starts_with('.')
-                    || matches!(name.as_str(), "node_modules" | "target" | "dist" | "build")
-                {
-                    continue;
-                }
-                // Never follow symlinks — a vault must not escape
-                // itself through a linked dir.
-                if e.file_type().map(|t| t.is_symlink()).unwrap_or(true) {
-                    continue;
-                }
-                if p.is_dir() && stack.len() + entries.len() < 5000 {
-                    stack.push(p);
-                } else if name.ends_with(".md") || is_vault_image(&name) {
-                    if let Ok(rel) = p.strip_prefix(root) {
-                        // Wire format is forward-slash on every platform —
-                        // the client splits/matches on `/` (Obsidian style).
-                        entries.push(canvasd::paths::wire_rel_path(rel));
-                    }
-                }
-            }
-        }
-    }
-    entries.sort();
-    Ok(entries)
+    canvasd::repo::vault_list_entries(root)
 }
 
-/// Recursively list ALL files under a repo root for the explorer panel.
-/// Same discipline as the vault walker: no dotfiles, no heavy build
-/// dirs, never follow symlinks, capped.
+/// Recursively list ALL files under a repo root for the explorer panel —
+/// shared implementation in `canvasd::repo`.
 fn repo_tree_entries(root: &PathBuf) -> Vec<String> {
-    let mut entries = Vec::new();
-    let mut stack = vec![root.clone()];
-    while let Some(d) = stack.pop() {
-        if let Ok(rd) = std::fs::read_dir(&d) {
-            for e in rd.flatten() {
-                let p = e.path();
-                let name = e.file_name().to_string_lossy().to_string();
-                if name.starts_with('.')
-                    || matches!(name.as_str(), "node_modules" | "target" | "dist" | "build")
-                {
-                    continue;
-                }
-                if e.file_type().map(|t| t.is_symlink()).unwrap_or(true) {
-                    continue;
-                }
-                if p.is_dir() && stack.len() + entries.len() < 6000 {
-                    stack.push(p);
-                } else if p.is_file() {
-                    if let Ok(rel) = p.strip_prefix(root) {
-                        entries.push(canvasd::paths::wire_rel_path(rel));
-                    }
-                }
-            }
-        }
-    }
-    entries.sort();
-    entries
-}
-
-fn atomic_replace_repo_file(path: &std::path::Path, text: &str) -> Result<(), String> {
-    use std::io::Write;
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
-    let parent = path
-        .parent()
-        .ok_or_else(|| "write failed: missing parent directory".to_string())?;
-    let name = path
-        .file_name()
-        .ok_or_else(|| "write failed: missing file name".to_string())?
-        .to_string_lossy();
-    let permissions = std::fs::metadata(path)
-        .map_err(|e| format!("write failed: {e}"))?
-        .permissions();
-    for _ in 0..8 {
-        let temp = parent.join(format!(
-            ".{name}.canvas-save-{}-{}",
-            std::process::id(),
-            NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
-        ));
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            use std::os::unix::fs::PermissionsExt;
-            options.mode(permissions.mode());
-        }
-        match options.open(&temp) {
-            Ok(mut file) => {
-                let result = (|| {
-                    file.write_all(text.as_bytes())
-                        .map_err(|e| format!("write failed: {e}"))?;
-                    file.sync_all().map_err(|e| format!("write failed: {e}"))?;
-                    std::fs::set_permissions(&temp, permissions)
-                        .map_err(|e| format!("write failed: {e}"))?;
-                    std::fs::rename(&temp, path).map_err(|e| format!("write failed: {e}"))
-                })();
-                if result.is_err() {
-                    let _ = std::fs::remove_file(&temp);
-                }
-                return result;
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(format!("write failed: {error}")),
-        }
-    }
-    Err("write failed: could not allocate temporary file".into())
+    canvasd::repo::tree_entries(root)
 }
 
 /// Extract link targets from markdown text: `[[name|alias]]` → `name`,
@@ -1937,7 +1667,9 @@ fn handle_client_msg_scoped(
             // Registering a workspace is an explicit operator gesture —
             // its repo joins the sandbox so the explorer and vault ops
             // can browse it.
-            if let Some(canon) = canon_through_missing(std::path::Path::new(&repo)) {
+            if let Some(canon) =
+                canvasd::sandbox::canon_through_missing(std::path::Path::new(&repo))
+            {
                 if !root_allowed(state, &canon) {
                     persist_allowed_root(state, &canon);
                 }
@@ -2754,7 +2486,9 @@ fn handle_client_msg_scoped(
             // check. Observers never widen the sandbox: for them an
             // ungranted root just fails the sandbox check below.
             if scope != TokenScope::Observer {
-                if let Some(canon) = canon_through_missing(std::path::Path::new(&dir)) {
+                if let Some(canon) =
+                    canvasd::sandbox::canon_through_missing(std::path::Path::new(&dir))
+                {
                     if !root_allowed(state, &canon) {
                         persist_allowed_root(state, &canon);
                     }
@@ -2929,66 +2663,19 @@ fn handle_client_msg_scoped(
                 message: e,
             }),
         },
-        ClientMsg::RepoRead { dir, path } => {
-            match vault_sandbox_resolve(state, &dir, &path) {
-                Ok(file) if file.is_file() => {
-                    // 256 KiB cap — the viewer is for code, not binaries
-                    // or minified bundles. Size-check BEFORE reading: an
-                    // oversized file must never enter daemon memory.
-                    let too_big = std::fs::metadata(&file)
-                        .map(|md| md.len() > 256 * 1024)
-                        .unwrap_or(false);
-                    if too_big {
-                        send_control(ServerMsg::Error {
-                            agent_id: None,
-                            message: format!("file too large to view (256 KiB cap): {path}"),
-                        });
-                        return;
-                    }
-                    // A NUL in the first chunk means binary: refuse.
-                    match std::fs::read(&file) {
-                        Ok(bytes) => {
-                            if bytes.len() > 256 * 1024 {
-                                send_control(ServerMsg::Error {
-                                    agent_id: None,
-                                    message: format!(
-                                        "file too large to view ({} KiB cap): {path}",
-                                        256
-                                    ),
-                                });
-                            } else if bytes[..bytes.len().min(8192)].contains(&0) {
-                                send_control(ServerMsg::Error {
-                                    agent_id: None,
-                                    message: format!("binary file — not viewable: {path}"),
-                                });
-                            } else {
-                                match String::from_utf8(bytes) {
-                                    Ok(text) => {
-                                        send_control(ServerMsg::RepoFile { dir, path, text })
-                                    }
-                                    Err(_) => send_control(ServerMsg::Error {
-                                        agent_id: None,
-                                        message: format!("file is not UTF-8 text: {path}"),
-                                    }),
-                                }
-                            }
-                        }
-                        _ => send_control(ServerMsg::Error {
-                            agent_id: None,
-                            message: format!("read failed: {path}"),
-                        }),
-                    }
-                }
-                Err(e) => send_control(ServerMsg::Error {
+        ClientMsg::RepoRead { dir, path } => match vault_sandbox_resolve(state, &dir, &path) {
+            Ok(file) => match canvasd::repo::read_viewable_text(&file, &path) {
+                Ok(text) => send_control(ServerMsg::RepoFile { dir, path, text }),
+                Err(message) => send_control(ServerMsg::Error {
                     agent_id: None,
-                    message: e,
+                    message,
                 }),
-                _ => send_control(ServerMsg::Error {
-                    agent_id: None,
-                    message: format!("read failed: {path}"),
-                }),
-            }
-        }
+            },
+            Err(e) => send_control(ServerMsg::Error {
+                agent_id: None,
+                message: e,
+            }),
+        },
         ClientMsg::RepoWrite {
             dir,
             path,
@@ -2996,22 +2683,14 @@ fn handle_client_msg_scoped(
             base_text,
         } => {
             let result = (|| -> Result<(), String> {
+                // Size first, exactly as before: a payload over the editor
+                // limit is refused before any path resolution error.
                 if text.len() > 256 * 1024 || text.as_bytes().contains(&0) {
                     return Err("file exceeds the 256 KiB text editor limit".into());
                 }
                 let repo_dir = registered_repo_dir(&state.repo_root, &state.store, &dir)?;
                 let file = vault_sandbox_resolve(state, &repo_dir.to_string_lossy(), &path)?;
-                if !file.is_file() {
-                    return Err(format!("write refused: file does not exist: {path}"));
-                }
-                let current = std::fs::read_to_string(&file)
-                    .map_err(|_| format!("file is not UTF-8 text: {path}"))?;
-                if current != base_text {
-                    return Err(format!(
-                        "file changed on disk; reload before saving: {path}"
-                    ));
-                }
-                atomic_replace_repo_file(&file, &text)
+                canvasd::repo::write_text_if_base_matches(&file, &path, &text, &base_text)
             })();
             match result {
                 Ok(()) => send_control(ServerMsg::RepoFile { dir, path, text }),
@@ -4400,7 +4079,8 @@ async fn main() -> Result<()> {
     // backfill them into the sandbox at boot.
     if let Ok(rows) = store.workspaces_snapshot() {
         for (_, _, repo, _) in &rows {
-            if let Some(canon) = canon_through_missing(std::path::Path::new(repo)) {
+            if let Some(canon) = canvasd::sandbox::canon_through_missing(std::path::Path::new(repo))
+            {
                 let already = allowed_roots.iter().any(|ar| canon.starts_with(ar));
                 if !already {
                     allowed_roots.push(canon);
