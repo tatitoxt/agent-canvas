@@ -1,23 +1,19 @@
 import { create } from "zustand";
-import { CanvasClient, type ServerMsg, type SessionDescriptor, type SnapshotMemoryCard } from "../daemon/client";
-import { isTauri, TauriCanvasClient } from "../daemon/tauriClient";
+import { createConnectionSlice, getDaemonClient, getPendingCanvasClient, TOKEN } from "./board-connect";
+import { createDexSlice } from "./board-dex";
+import type { SessionDescriptor, SnapshotMemoryCard } from "../daemon/client";
+import { isTauri } from "../daemon/tauriClient";
 import type { AgentStatus, StatusSource } from "../board/types";
 import { PANEL_META } from "../components/panelMeta";
-import { replayedPtyBytes } from "../board/ptyAccounting";
-import { ptyBufferCursor, ptyBufferWindow, recordPtyBuffer, resetPtyBufferWindow, seedPtyBufferWindow } from "../board/ptyBufferMeta";
-import { resetScreen } from "../board/ptyScreen";
+import { ptyBufferCursor, ptyBufferWindow, recordPtyBuffer } from "../board/ptyBufferMeta";
 import { hasDirtyVaultPins, saveVaultDraftEditors, saveVaultDraftsBeforeUnmount, vaultDraftSavers } from "../board/vaultDraftRegistry";
 import { initialNodes } from "../board/mockData";
 import { planGatherLayout, type GatherRect } from "./gatherLayout";
-import { DELEGATION_REQUEST_TTL_MS, rememberDelegationRequest, takeDelegationRequest, takeLegacyDelegationRequest } from "./delegationRequests";
-import { describeAgentCommands, resolveAgentCommand } from "../agentChoices";
+import { DELEGATION_REQUEST_TTL_MS, rememberDelegationRequest, takeDelegationRequest } from "./delegationRequests";
+import { describeAgentCommands } from "../agentChoices";
 import {
   createVaultSlice,
-  failPendingVaultReads,
   invalidateVaultReads,
-  pendingVaultListingState,
-  pendingVaultReadState,
-  vaultPinRead,
   vaultSessionNow,
 } from "./board-vault";
 export { vaultPinMutationKey } from "./board-vault";
@@ -220,8 +216,6 @@ export type LiveEdge = {
 };
 
 import type { AutomationDef, LoopDef } from "../daemon/client";
-
-type DaemonTransport = CanvasClient | TauriCanvasClient;
 
 const ANSI_RX =
   /\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*(?:\x07|\x1b\\)|\x1b[()][0-9A-B]|\x1b[=>N_O]/g;
@@ -1436,11 +1430,6 @@ export type BoardState = {
   commandAgents: (orchId: string, text: string) => void;
 };
 
-let client: DaemonTransport | null = null;
-let pendingCanvasClient: DaemonTransport | null = null;
-let pendingActivity: Record<string, string> = {};
-let activityFlush: ReturnType<typeof setTimeout> | null = null;
-
 // PTY bytes are high-frequency input events, not UI state. Interactive
 // terminals receive every chunk synchronously through ptyListeners; the
 // zustand mirror used by previews/search/replays is flushed a few times per
@@ -1501,17 +1490,61 @@ function stripExitedReplay(agentId: string, bytes: Uint8Array): Uint8Array | nul
   return bytes.subarray(consumed);
 }
 
-const TOKEN = (import.meta.env.VITE_CANVAS_TOKEN as string | undefined) ??
-  new URLSearchParams(location.search).get("token") ??
-  "";
+const daemon = {
+  get client() {
+    return getDaemonClient();
+  },
+};
+
+const connectionSliceDeps = {
+  clearPendingAgentName,
+  pendingAccts,
+  pendingPtyChunks,
+  ptySkipBytes,
+  getAgentSpawnPositions,
+  DEFAULT_AGENT_CARD_SIZE,
+  sysNotify,
+  persistCanvasValue,
+  loadCanvasValue,
+  loadThreadLogForCanvas,
+  loadOrchestratorsForCanvas,
+  loadLedgerForCanvas,
+  normalizeSavedShapes,
+  logLine,
+  threadKeyForCanvas,
+  DISMISSED_RETURNS_KEY,
+};
+
+const dexSliceDeps = {
+  activeReplyWatches,
+  reserveAgentName,
+  clearPendingAgentName,
+  threadKeyForCanvas,
+  logLine,
+  dexReplyPatch,
+  persistCanvasValue,
+  describeDexHelp,
+  DEX_PANEL_ALIASES,
+  DEX_MAX_PARALLEL_AGENTS,
+  dexSuggestions,
+  dexRecovery,
+  unrecognizedDexCommand,
+  resolveAgent,
+  orderedAgents,
+  describeAgentMatch,
+  watchReply,
+  ANSI_RX,
+};
 
 const vaultSliceDeps = {
-  getClient: () => client,
-  getPendingCanvasClient: () => pendingCanvasClient,
+  getClient: getDaemonClient,
+  getPendingCanvasClient,
   persistCanvasValue,
 };
 
 export const useBoard = create<BoardState>((set, get) => ({
+  ...createConnectionSlice(set, get, connectionSliceDeps),
+  ...createDexSlice(set, get, dexSliceDeps),
   ...createVaultSlice(set, get, vaultSliceDeps),
   connected: false,
   processSuspendSupported: !/^win/i.test(navigator.platform),
@@ -1553,7 +1586,7 @@ export const useBoard = create<BoardState>((set, get) => ({
     const next = { ...get().webNodeSizes, [`${boardId}:${id}`]: { w: Math.max(320, w), h: Math.max(220, h) } };
     if (persist) persistCanvasValue("cv-webnodesizes", get().canvasId, next);
     set({ webNodeSizes: next, ...(pos ? { positions: { ...get().positions, [id]: pos } } : {}) });
-    if (persist && pos) client?.moveNode(id, pos.x, pos.y);
+    if (persist && pos) daemon.client?.moveNode(id, pos.x, pos.y);
   },
   orchSizes: (() => {
     try { return JSON.parse(localStorage.getItem("cv-orchsizes") ?? "{}"); } catch { return {}; }
@@ -1562,7 +1595,7 @@ export const useBoard = create<BoardState>((set, get) => ({
     const next = { ...get().orchSizes, [`${boardId}:${id}`]: { w: Math.max(292, w), h: Math.max(190, h) } };
     if (persist) localStorage.setItem("cv-orchsizes", JSON.stringify(next));
     set({ orchSizes: next, ...(pos ? { positions: { ...get().positions, [id]: pos } } : {}) });
-    if (persist && pos) client?.moveNode(id, pos.x, pos.y);
+    if (persist && pos) daemon.client?.moveNode(id, pos.x, pos.y);
   },
   notes: {},
   artifacts: {},
@@ -1579,14 +1612,14 @@ export const useBoard = create<BoardState>((set, get) => ({
     const next = { ...get().agentSizes, [id]: { w, h } };
     if (persist) persistCanvasValue("cv-agentsizes", get().canvasId, next);
     set({ agentSizes: next, ...(pos ? { positions: { ...get().positions, [id]: pos } } : {}) });
-    if (persist && pos) client?.moveNode(id, pos.x, pos.y);
+    if (persist && pos) daemon.client?.moveNode(id, pos.x, pos.y);
   },
   workspaceSizes: {},
   resizeWorkspace: (id, w, h, pos) => {
     const next = { ...get().workspaceSizes, [id]: { w: Math.max(520, w), h: Math.max(320, h) } };
     persistCanvasValue("cv-workspacesizes", get().canvasId, next);
     set({ workspaceSizes: next, ...(pos ? { positions: { ...get().positions, [id]: pos } } : {}) });
-    if (pos) client?.moveNode(id, pos.x, pos.y);
+    if (pos) daemon.client?.moveNode(id, pos.x, pos.y);
   },
   approvals: {},
   approvalRequests: {},
@@ -1608,1008 +1641,6 @@ export const useBoard = create<BoardState>((set, get) => ({
   pendingPtyResize: {},
   sessionUse: {},
   acctLedger: blankLedger(),
-
-  connect: (token: string) => {
-    const t = token || TOKEN;
-    // A client whose socket already closed is dead weight — drop it so a
-    // manual "connect" click (or the auto-reconnect timer) can retry.
-    if (client && client.isClosed()) client = null;
-    if (client || pendingCanvasClient || (!t && !isTauri())) return;
-    let deferredCanvasEvents: Array<() => void> | null = null;
-    let canvasSwitchVetoed = false;
-    set({ snapshotPending: true });
-    const handlers = {
-      onControl: (msg: ServerMsg, draftsSaved = false) => {
-        if (canvasSwitchVetoed || (client !== connection && pendingCanvasClient !== connection)) return;
-        if (deferredCanvasEvents) {
-          deferredCanvasEvents.push(() => handlers.onControl(msg));
-          return;
-        }
-        const { agents, edges } = get();
-        switch (msg.type) {
-          case "notice":
-            get().notify(msg.message);
-            break;
-          case "spawned": {
-            // Chain fallback replacements arrive with "(fallback: cli)" in
-            // the name — surface the substitution so a silent CLI swap never
-            // goes unnoticed.
-            if (msg.fallback_from) {
-              const actual = (msg.command ?? "").split(/\s+/)[0];
-              get().notify(`fallback: ${msg.fallback_from} failed at launch — spawned as ${actual}`);
-            }
-            // Free any Dex spawn-name reservation once the daemon confirms
-            // the terminal exists. The TTL remains the fallback for launches
-            // rejected before a `spawned` event arrives.
-            clearPendingAgentName(msg.name);
-            set({
-              agents: {
-                ...agents,
-                [msg.agent_id]: {
-                  id: msg.agent_id,
-                  name: msg.name,
-                  command: msg.command,
-                  permission: msg.permission ?? "supervised",
-                  status: "working",
-                  statusSource: "heuristic",
-                  workspace_id: msg.workspace_id ?? null,
-                  board_id: msg.board_id ?? "main",
-                  seenAt: Date.now(),
-                  account_label: pendingAccts.get(msg.name) ?? null,
-                  worktree: msg.worktree ?? undefined,
-                  session: msg.session ?? null,
-                },
-              },
-            });
-            // A spawn that was asked for a canvas terminal card (right-click
-            // "New terminal") pops out at the remembered spot.
-            const pendingTerminal = get().pendingTermPositions[msg.name];
-            if (pendingTerminal) {
-              const pendingTermPositions = { ...get().pendingTermPositions };
-              delete pendingTermPositions[msg.name];
-              set({ pendingTermPositions });
-              if (pendingTerminal.expiresAt > Date.now()) {
-                get().openTermNode(msg.agent_id, pendingTerminal);
-              }
-            }
-            const pSpawn = get().pendingSpawnPos;
-            if (pSpawn) {
-              set({ pendingSpawnPos: null });
-              get().moveNode(msg.agent_id, pSpawn.x, pSpawn.y);
-            }
-            const namedSpawn = get().pendingSpawnPositions[msg.name];
-            if (namedSpawn) {
-              const pendingSpawnPositions = { ...get().pendingSpawnPositions };
-              delete pendingSpawnPositions[msg.name];
-              set({ pendingSpawnPositions });
-              get().moveNode(msg.agent_id, namedSpawn.x, namedSpawn.y);
-            }
-            // An unclaimed loose spawn still needs a STABLE birth position.
-            // The canvas fallback grid is viewport-relative and re-evaluated
-            // on every board recompute, so a card left implicit teleports
-            // into the current view as soon as any store write lands mid-pan
-            // (PTY output flushes several times a second) — dragging the
-            // card back into the viewport halo and waking its suspended
-            // terminal/preview. Freeze the in-view birth position once, here,
-            // so every spawn path (dock, thread, quick spawn) stays put.
-            if (!pSpawn && !namedSpawn && !msg.workspace_id && !get().positions[msg.agent_id]) {
-              const st = get();
-              const spawnBoard = msg.board_id ?? "main";
-              const occupied = [
-                ...Object.values(st.agents)
-                  .filter((a) => a.id !== msg.agent_id && (a.board_id ?? "main") === spawnBoard && !a.workspace_id && st.positions[a.id])
-                  .map((a) => ({ ...st.positions[a.id], w: st.agentSizes[a.id]?.w ?? DEFAULT_AGENT_CARD_SIZE.w, h: st.agentSizes[a.id]?.h ?? DEFAULT_AGENT_CARD_SIZE.h })),
-                ...Object.values(st.panelNodes[spawnBoard] ?? {}).map((n) => ({ x: n.x, y: n.y, w: n.w ?? 320, h: n.h ?? 420 })),
-                ...Object.values(st.termNodes[spawnBoard] ?? {}).map((n) => ({ x: n.x, y: n.y, w: n.w ?? 560, h: n.h ?? 320 })),
-              ];
-              const [spot] = getAgentSpawnPositions(1, st.viewportRect, occupied);
-              if (spot) get().moveNode(msg.agent_id, spot.x, spot.y, false);
-            }
-            break;
-          }
-          case "workspace_created":
-            set({
-              workspaces: {
-                ...get().workspaces,
-                [msg.workspace_id]: {
-                  id: msg.workspace_id,
-                  name: msg.name,
-                  repo: msg.repo,
-                  board_id: msg.board_id ?? "main",
-                },
-              },
-            });
-            break;
-          case "workspace_deleted": {
-            const { [msg.workspace_id]: _gone, ...rest } = get().workspaces;
-            // Agents of the dead workspace are detached but stay on the board.
-            const agents = { ...get().agents };
-            for (const a of Object.values(agents)) {
-              if (a.workspace_id === msg.workspace_id) {
-                agents[a.id] = { ...a, workspace_id: null };
-              }
-            }
-            set({ workspaces: rest, agents });
-            break;
-          }
-          case "board_created": {
-            set({
-              boards: { ...get().boards, [msg.board_id]: msg.name },
-            });
-            // duplicateBoard queued a client-side copy: clone the source
-            // board's shapes/notes/panels/web cards into the new board.
-            const dup = get().pendingBoardCopy;
-            if (dup) {
-              set({ pendingBoardCopy: null });
-              const src = dup.src;
-              const dst = msg.board_id;
-              const clone = <T,>(all: Record<string, Record<string, T>>, key: string) => {
-                const next = { ...all, [dst]: { ...(all[dst] ?? {}), ...(all[src] ?? {}) } };
-              persistCanvasValue(key, get().canvasId, next);
-                return next;
-              };
-              const shapes = clone(get().shapes, "cv-shapes");
-              const mdNodes = clone(get().mdNodes, "cv-mdnodes");
-              const mdNodeVaults = clone(get().mdNodeVaults, "cv-mdnode-vaults");
-              const mdNodeSizes = { ...get().mdNodeSizes };
-              for (const id of Object.keys(mdNodes[dst] ?? {})) {
-                const size = mdNodeSizes[`${src}:${id}`] ?? mdNodeSizes[id];
-                if (size) mdNodeSizes[`${dst}:${id}`] = { ...size };
-              }
-              persistCanvasValue("cv-mdnodesizes", get().canvasId, mdNodeSizes);
-              const panelNodes = clone(get().panelNodes, "cv-panelnodes");
-              const webNodes = clone(get().webNodes, "cv-webnodes");
-              // positions is a flat id → {x,y} map: copy the entries for the
-              // cards we just cloned so they land in the same spots.
-              const positions = { ...get().positions };
-              for (const id of [
-                ...Object.keys(shapes[dst] ?? {}),
-                ...Object.keys(mdNodes[dst] ?? {}),
-                ...Object.keys(panelNodes[dst] ?? {}),
-                ...Object.keys(webNodes[dst] ?? {}),
-              ]) {
-                if (positions[id]) positions[id] = { ...positions[id] };
-              }
-              set({ shapes, mdNodes, mdNodeVaults, mdNodeSizes, panelNodes, webNodes, positions });
-              get().setActiveBoard(dst);
-              get().notify(`board duplicated — cards copied (agents stay on ${get().boards[src] ?? src})`);
-            }
-            break;
-          }
-          case "node_renamed": {
-            const a = get().agents[msg.node_id];
-            const w = get().workspaces[msg.node_id];
-            if (a) {
-              set({ agents: { ...get().agents, [msg.node_id]: { ...a, name: msg.name } } });
-            } else if (w) {
-              set({ workspaces: { ...get().workspaces, [msg.node_id]: { ...w, name: msg.name } } });
-            }
-            break;
-          }
-          case "board_renamed":
-            set({ boards: { ...get().boards, [msg.board_id]: msg.name } });
-            break;
-          case "board_deleted": {
-            const boards = { ...get().boards };
-            delete boards[msg.board_id];
-            const patch: Partial<BoardState> = { boards };
-            if (get().activeBoard === msg.board_id) patch.activeBoard = "main";
-            set(patch);
-            break;
-          }
-          case "diff_detail":
-            set({ diffTexts: { ...get().diffTexts, [msg.agent_id]: msg.diff } });
-            break;
-          case "board_moved": {
-            const a = get().agents[msg.node_id];
-            const w = get().workspaces[msg.node_id];
-            if (a) {
-              set({
-                agents: {
-                  ...get().agents,
-                  [msg.node_id]: { ...a, board_id: msg.board_id },
-                },
-              });
-            } else if (w) {
-              set({
-                workspaces: {
-                  ...get().workspaces,
-                  [msg.node_id]: { ...w, board_id: msg.board_id },
-                },
-              });
-            }
-            break;
-          }
-          case "pty_resized": {
-            // Daemon ACK for a resize we sent with a request_id — clear the
-            // pending entry so it isn't replayed on the next reconnect.
-            const pending = get().pendingPtyResize;
-            const entry = pending[msg.agent_id];
-            if (entry && entry.requestId === msg.request_id) {
-              const pendingPtyResize = { ...pending };
-              delete pendingPtyResize[msg.agent_id];
-              set({ pendingPtyResize });
-            }
-            break;
-          }
-          case "status":
-            if (agents[msg.agent_id]) {
-              if (msg.status === "exited") {
-                const pendingPtyResize = { ...get().pendingPtyResize };
-                delete pendingPtyResize[msg.agent_id];
-                set({ pendingPtyResize });
-              }
-              set({
-                agents: {
-                  ...agents,
-                  [msg.agent_id]: {
-                    ...agents[msg.agent_id],
-                    status: msg.status === "paused" ? agents[msg.agent_id].status : msg.status as LiveAgent["status"],
-                    statusSource: msg.source ?? (msg.status === "paused" || msg.status === "exited" ? "process" : msg.status === "blocked" || msg.status === "done" ? "canvas" : "heuristic"),
-                    paused: msg.status === "paused" ? true : msg.status === "exited" ? false : agents[msg.agent_id].paused,
-                  },
-                },
-              });
-            }
-            break;
-          case "activity":
-            if (agents[msg.agent_id]) {
-              // Coalesce bursts — a busy agent can emit a line every few ms;
-              // one store write per 400ms keeps the board fluid.
-              pendingActivity[msg.agent_id] = msg.line;
-              if (!activityFlush) {
-                activityFlush = setTimeout(() => {
-                  activityFlush = null;
-                  const batch = pendingActivity;
-                  pendingActivity = {};
-                  const curLines = get().activityLines;
-                  let linesChanged = false;
-                  const activityLines = { ...curLines };
-                  let attentionChanged = false;
-                  const attention = { ...get().attention };
-                  for (const [aid, line] of Object.entries(batch)) {
-                    if (!get().agents[aid]) continue;
-                    if (activityLines[aid] !== line) {
-                      activityLines[aid] = line;
-                      linesChanged = true;
-                    }
-                    if (attention[aid]) {
-                      delete attention[aid];
-                      attentionChanged = true;
-                    }
-                  }
-                  const patch: Partial<BoardState> = {};
-                  if (linesChanged) patch.activityLines = activityLines;
-                  if (attentionChanged) patch.attention = attention;
-                  if (Object.keys(patch).length > 0) set(patch);
-                }, 400);
-              }
-            }
-            break;
-          case "usage":
-            if (agents[msg.agent_id]) {
-              set({ agents: { ...get().agents, [msg.agent_id]: { ...get().agents[msg.agent_id], usage: msg.usage } } });
-            }
-            break;
-          case "needs_attention":
-            set({
-              attention: { ...get().attention, [msg.agent_id]: msg.reason },
-            });
-            break;
-          case "automation_saved":
-            set({
-              automations: {
-                ...get().automations,
-                [msg.automation.id]: msg.automation,
-              },
-            });
-            break;
-          case "automation_ran": {
-            const automation = get().automations[msg.automation_id];
-            if (automation) {
-              set({ automations: {
-                ...get().automations,
-                [msg.automation_id]: { ...automation, last_run_at: msg.last_run_at, next_run_at: msg.next_run_at },
-              } });
-            }
-            break;
-          }
-          case "automation_deleted": {
-            const next = { ...get().automations };
-            delete next[msg.automation_id];
-            set({ automations: next });
-            break;
-          }
-          case "loop_saved":
-            set({
-              loops: { ...get().loops, [msg.l.loop_id]: msg.l },
-            });
-            break;
-          case "loop_deleted": {
-            const next = { ...get().loops };
-            delete next[msg.loop_id];
-            set({ loops: next });
-            break;
-          }
-          case "diff":
-            if (agents[msg.agent_id]) {
-              set({
-                agents: {
-                  ...agents,
-                  [msg.agent_id]: {
-                    ...agents[msg.agent_id],
-                    files: msg.files,
-                    paths: msg.paths ?? agents[msg.agent_id].paths,
-                    branch: msg.branch ?? agents[msg.agent_id].branch,
-                  },
-                },
-              });
-            }
-            break;
-          case "needs_approval": {
-            set({ approvals: { ...get().approvals, [msg.agent_id]: msg.line } });
-            const name = get().agents[msg.agent_id]?.name ?? msg.agent_id;
-            sysNotify(`${name} needs approval`, msg.line, msg.agent_id);
-            break;
-          }
-          case "approval_resolved": {
-            const line = get().approvals[msg.agent_id];
-            const approvals = { ...get().approvals };
-            delete approvals[msg.agent_id];
-            const approvalRequests = { ...get().approvalRequests };
-            delete approvalRequests[msg.agent_id];
-            set({ approvals, approvalRequests });
-            const name = get().agents[msg.agent_id]?.name ?? msg.agent_id;
-            set((s) => ({ threadLog: logLine(s.threadLog, "thread", `${msg.approved ? "approved" : "denied"} pending input for ${name}${line ? `: ${line}` : ""}`, msg.agent_id, threadKeyForCanvas(s.canvasId)) }));
-            break;
-          }
-          case "approval_failed": {
-            const approvalRequests = { ...get().approvalRequests };
-            delete approvalRequests[msg.agent_id];
-            const approvals = { ...get().approvals };
-            if (!msg.pending) delete approvals[msg.agent_id];
-            set({ approvalRequests, approvals });
-            const name = get().agents[msg.agent_id]?.name ?? msg.agent_id;
-            set((s) => ({ threadLog: logLine(s.threadLog, "thread", `${msg.pending ? "approval failed; retry available" : "approval expired or already resolved"} for ${name}: ${msg.message}`, msg.agent_id, threadKeyForCanvas(s.canvasId)) }));
-            get().notify(msg.message);
-            break;
-          }
-          case "permission_changed": {
-            const a = get().agents;
-            if (a[msg.agent_id]) {
-              set({ agents: { ...a, [msg.agent_id]: { ...a[msg.agent_id], permission: msg.permission } } });
-            }
-            break;
-          }
-          case "delegation_removed": {
-            set((st) => {
-              const edges = { ...st.edges };
-              delete edges[msg.edge_id];
-              return { edges, edgeDetail: st.edgeDetail === msg.edge_id ? null : st.edgeDetail };
-            });
-            break;
-          }
-          case "delegation": {
-            const childName = get().agents[msg.to]?.name ?? msg.to;
-            // Only use the name-based compatibility path for daemons that
-            // omit request_id. A stale or unknown correlated ID must not
-            // consume a different in-flight request with the same name.
-            const pending = msg.request_id
-              ? takeDelegationRequest(msg.request_id)
-              : takeLegacyDelegationRequest(msg.from, childName);
-            const matchedRequestId = msg.request_id ?? (
-              pending && "requestId" in pending && typeof pending.requestId === "string"
-                ? pending.requestId
-                : undefined
-            );
-            if (matchedRequestId) clearPendingAgentName(childName, matchedRequestId);
-            if (pending?.position) get().moveNode(msg.to, pending.position.x, pending.position.y);
-            if (pending?.purpose === "handoff") {
-              const parentName = get().agents[msg.from]?.name ?? msg.from;
-              get().notify(`handoff: ${parentName} → ${childName}`);
-            }
-            set({
-              edges: {
-                ...edges,
-                [msg.edge_id]: {
-                  id: msg.edge_id,
-                  from: msg.from,
-                  to: msg.to,
-                  task: msg.task,
-                  // Live delegation events do not carry the persisted edge
-                  // timestamp. Stamp receipt so a new task wins over a
-                  // restored edge for the same agent until the next snapshot.
-                  created_at: new Date().toISOString(),
-                  state: "delegated",
-                },
-              },
-            });
-            // The daemon emits `spawned` before `delegation`; announce the
-            // worker here, when its task and orchestrator edge are present.
-            if (get().orchestrators[msg.from]) {
-              const name = get().agents[msg.to]?.name ?? msg.to;
-              set((s) => ({ threadLog: logLine(
-                s.threadLog,
-                "thread",
-                `parallel worker ${name} started for: ${msg.task.slice(0, 160)}; waiting for CANVAS_RESULT`,
-                msg.to,
-                threadKeyForCanvas(s.canvasId),
-              ) }));
-            }
-            break;
-          }
-          case "delegation_rejected": {
-            const pending = takeDelegationRequest(msg.request_id);
-            const name = pending?.name ?? msg.name;
-            clearPendingAgentName(name, msg.request_id);
-            const from = pending?.from ?? msg.from;
-            const orchestrator = get().orchestrators[from];
-            if (orchestrator) {
-              set((s) => ({ threadLog: logLine(s.threadLog, "thread", `parallel worker ${name} failed to start: ${msg.message}`, undefined, threadKeyForCanvas(s.canvasId)) }));
-            }
-            get().notify(`could not start ${name}: ${msg.message}`);
-            break;
-          }
-          case "result": {
-            const edge = edges[msg.edge_id];
-            if (edge) {
-              const to = get().agents[edge.to]?.name ?? edge.to;
-              sysNotify(`${to} returned`, msg.summary ?? "delegation done", edge.to);
-              const orchestrator = get().orchestrators[edge.from];
-              if (orchestrator) {
-                set((s) => ({ threadLog: logLine(
-                  s.threadLog,
-                  "thread",
-                  `parallel worker ${to} returned: ${msg.summary || "completed"}${msg.files ? ` (${msg.files} changed file${msg.files === 1 ? "" : "s"})` : ""}`,
-                  edge.to,
-                  threadKeyForCanvas(s.canvasId),
-                ) }));
-              }
-              set({
-                edges: {
-                  ...edges,
-                  [msg.edge_id]: {
-                    ...edge,
-                    result: msg.summary,
-                    files: msg.files,
-                    state: "returned",
-                  },
-                },
-              });
-            }
-            break;
-          }
-          case "delegation_failed": {
-            const edge = edges[msg.edge_id];
-            if (edge) {
-              const orchestrator = get().orchestrators[edge.from];
-              if (orchestrator) {
-                const name = get().agents[edge.to]?.name ?? edge.to;
-                set((s) => ({ threadLog: logLine(
-                  s.threadLog,
-                  "thread",
-                  `parallel worker ${name} failed before returning a result`,
-                  edge.to,
-                  threadKeyForCanvas(s.canvasId),
-                ) }));
-              }
-              set({
-                edges: {
-                  ...edges,
-                  [msg.edge_id]: { ...edge, state: "failed" },
-                },
-              });
-            }
-            break;
-          }
-          case "snapshot": {
-            const snapshotCanvasId = msg.canvas_id ?? null;
-            const { canvasId: previousCanvasId, activeBoard, panelNodes } = get();
-            const changingCanvas = snapshotCanvasId !== previousCanvasId;
-            if (changingCanvas && !draftsSaved) {
-              const ids = Object.entries(panelNodes[activeBoard] ?? {})
-                .filter(([, node]) => node.panel === "vault").map(([id]) => id);
-              const editors = [...vaultDraftSavers.values()].filter((editor) => ids.includes(editor.panelId));
-              if (editors.some((editor) => editor.draft() !== null)) {
-                const session = vaultSessionNow();
-                const isCurrent = () => pendingCanvasClient === connection && vaultSessionNow() === session &&
-                  get().canvasId === previousCanvasId && get().activeBoard === activeBoard;
-                // The replacement connection can acknowledge Vault writes, but
-                // its board events must follow the snapshot, not mutate the old canvas.
-                deferredCanvasEvents = [];
-                pendingCanvasClient = connection;
-                client = null;
-                set({ connected: false });
-                const veto = () => {
-                  canvasSwitchVetoed = true;
-                  get().notify("Canvas switch canceled; the Vault draft is still open. Copy it before reloading, or reconnect to the original canvas.");
-                  if (connection instanceof CanvasClient) connection.close();
-                  else {
-                    connection.dispose();
-                    handlers.onClose();
-                  }
-                };
-                void saveVaultDraftEditors(editors, isCurrent).then((release) => {
-                  const events = deferredCanvasEvents;
-                  deferredCanvasEvents = null;
-                  try {
-                    if (pendingCanvasClient !== connection) return;
-                    if (!release || !isCurrent()) {
-                      veto();
-                      return;
-                    }
-                    pendingCanvasClient = null;
-                    client = connection;
-                    handlers.onControl(msg, true);
-                    for (const dispatch of events ?? []) dispatch();
-                    if (client === connection) {
-                      set({ connected: true });
-                      if (get().vaultDir) get().vaultList(get().vaultDir);
-                    }
-                  } finally {
-                    release?.();
-                  }
-                }, () => {
-                  deferredCanvasEvents = null;
-                  if (pendingCanvasClient === connection) veto();
-                });
-                return;
-              }
-            }
-            if (changingCanvas) {
-              invalidateVaultReads();
-            }
-            const agents = Object.fromEntries(
-              msg.agents.map((a) => [
-                a.agent_id,
-                {
-                  id: a.agent_id,
-                  name: a.name,
-                  command: a.command,
-                  permission: a.permission ?? "supervised",
-                  status: a.status as LiveAgent["status"],
-                  statusSource: a.status_source ?? (
-                    a.status === "paused" || a.status === "exited" ? "process" :
-                    a.status === "blocked" || a.status === "done" ? "canvas" :
-                    ["idle", "working", "waiting"].includes(a.status) ? "heuristic" : "stored"
-                  ),
-                  paused: a.paused ?? a.status === "paused",
-                  workspace_id: a.workspace_id ?? null,
-                  board_id: a.board_id ?? "main",
-                  account_label: a.account_label ?? null,
-                  worktree: a.worktree || undefined,
-                  session: a.session ?? null,
-                  output_bytes: a.output_bytes,
-                  usage: a.usage,
-                  restored: true,
-                  resumable: a.resumable ?? false,
-                  files: a.files ?? 0,
-                  paths: a.paths ?? [],
-                  branch: a.branch ?? undefined,
-                },
-              ]),
-            );
-            const pendingPtyResize = Object.fromEntries(
-              Object.entries(get().pendingPtyResize).filter(([agentId]) => agents[agentId]),
-            );
-            const accounts = Object.fromEntries(
-              (msg.accounts ?? []).map((a) => [a.account_id, a]),
-            );
-            const artifacts = Object.fromEntries(
-              (msg.artifacts ?? []).map((a) => [a.artifact_id, a]),
-            );
-            const notes = Object.fromEntries(
-              (msg.notes ?? []).map((n) => [n.note_id, n]),
-            );
-            const workspaces = Object.fromEntries(
-              (msg.workspaces ?? []).map((w) => [
-                w.workspace_id,
-                { id: w.workspace_id, name: w.name, repo: w.repo, board_id: w.board_id ?? "main", agent_chain: w.agent_chain ?? null },
-              ]),
-            );
-            const positions = Object.fromEntries(
-              Object.entries(msg.layout).map(([id, [x, y]]) => [id, { x, y }]),
-            );
-            const edges = Object.fromEntries(
-              (msg.delegations ?? []).map((d) => [
-                d.edge_id,
-                {
-                  id: d.edge_id,
-                  from: d.from,
-                  to: d.to,
-                  task: d.task,
-                  result: d.result ?? undefined,
-                  files: d.files,
-                  state: d.state as LiveEdge["state"],
-                  created_at: d.created_at,
-                  resolved_at: d.resolved_at,
-                },
-              ]),
-            );
-            const automations = Object.fromEntries(
-              (msg.automations ?? []).map((a) => [a.id, a]),
-            );
-            const loops = Object.fromEntries(
-              (msg.loops ?? []).map((l) => [l.loop_id, l]),
-            );
-            const boards = Object.fromEntries(
-              (msg.boards ?? []).map((b) => [b.board_id, b.name]),
-            );
-            // Drop canvas terminal cards whose agent no longer exists
-            // (killed server-side) — a card would show a dead shell.
-            const scopedTermNodes = loadCanvasValue("cv-termnodes", snapshotCanvasId, previousCanvasId, get().termNodes);
-            const termNodes = { ...scopedTermNodes };
-            let tnTouched = false;
-            for (const [boardId, m] of Object.entries(termNodes)) {
-              for (const id of Object.keys(m)) {
-                if (id.startsWith("term-") && !agents[id.slice(5)]) {
-                  const c = { ...m };
-                  delete c[id];
-                  termNodes[boardId] = c;
-                  tnTouched = true;
-                }
-              }
-            }
-            if (tnTouched) persistCanvasValue("cv-termnodes", snapshotCanvasId, termNodes);
-            // A reconnect replays each live PTY's rolling tail. Clear that
-            // session's old xterm and preview first so the replay rebuilds
-            // them once instead of appending duplicate history. Exited-agent
-            // transcripts are requested separately when their view mounts.
-            const ptyBuffers = { ...get().ptyBuffers };
-            ptySkipBytes.clear();
-            for (const a of msg.agents) {
-              ptySkipBytes.set(a.agent_id, replayedPtyBytes(a.output_bytes));
-              pendingPtyChunks.delete(a.agent_id);
-              if (a.status === "exited") continue;
-              delete ptyBuffers[a.agent_id];
-              resetPtyBufferWindow(a.agent_id);
-              const replayBytes = replayedPtyBytes(a.output_bytes);
-              seedPtyBufferWindow(a.agent_id, Math.max(0, (a.output_bytes ?? 0) - replayBytes));
-              resetScreen(a.agent_id);
-              get().ptyListeners[a.agent_id]?.forEach((cb) => cb(null));
-            }
-            set({
-              snapshotPending: false,
-              agents,
-              pendingPtyResize,
-              ptyBuffers,
-              positions,
-              edges,
-              dismissedReturns: loadCanvasValue(DISMISSED_RETURNS_KEY, snapshotCanvasId, previousCanvasId, get().dismissedReturns),
-              workspaces,
-              approvals: msg.approvals ?? {},
-              approvalRequests: {},
-              approvalAckSupported: msg.features?.includes("approval_ack") ?? false,
-              repoUrl: msg.repo_url ?? null,
-              canvasId: snapshotCanvasId,
-              threadLog: loadThreadLogForCanvas(snapshotCanvasId, previousCanvasId, get().threadLog),
-              orchestrators: loadOrchestratorsForCanvas(snapshotCanvasId, previousCanvasId, get().orchestrators),
-              webNodes: loadCanvasValue("cv-webnodes", snapshotCanvasId, previousCanvasId, get().webNodes),
-              webNodeSizes: loadCanvasValue("cv-webnodesizes", snapshotCanvasId, previousCanvasId, get().webNodeSizes),
-              agentSizes: loadCanvasValue("cv-agentsizes", snapshotCanvasId, previousCanvasId, get().agentSizes),
-              workspaceSizes: loadCanvasValue("cv-workspacesizes", snapshotCanvasId, previousCanvasId, get().workspaceSizes),
-              mdNodes: loadCanvasValue("cv-mdnodes", snapshotCanvasId, previousCanvasId, get().mdNodes),
-              mdNodeVaults: loadCanvasValue("cv-mdnode-vaults", snapshotCanvasId, previousCanvasId, get().mdNodeVaults),
-              mdNodeSizes: loadCanvasValue("cv-mdnodesizes", snapshotCanvasId, previousCanvasId, get().mdNodeSizes),
-              panelNodes: loadCanvasValue("cv-panelnodes", snapshotCanvasId, previousCanvasId, get().panelNodes),
-              termNodes,
-              cardZ: loadCanvasValue("cv-cardz", snapshotCanvasId, previousCanvasId, get().cardZ),
-              presets: loadCanvasValue("cv-presets", snapshotCanvasId, previousCanvasId, get().presets),
-              shapes: normalizeSavedShapes(loadCanvasValue("cv-shapes", snapshotCanvasId, previousCanvasId, get().shapes)),
-              anchors: loadCanvasValue("cv-anchors", snapshotCanvasId, previousCanvasId, get().anchors),
-              acctLedger: loadLedgerForCanvas(snapshotCanvasId, previousCanvasId, get().acctLedger),
-              processSuspendSupported: msg.features
-                ? msg.features.includes("process_suspend")
-                : !/^win/i.test(navigator.platform),
-              cliIdentities: msg.cli_identities ?? {},
-              automations,
-              loops,
-              boards: { main: "Main", ...boards },
-              accounts,
-              notes,
-              artifacts,
-              ...(tnTouched ? { termNodes } : {}),
-            });
-            // Flush resizes queued while the socket was down — but only into
-            // PTYs the daemon still has alive; entries for dead or exited
-            // agents die with the queue. The socket is open by definition
-            // (this snapshot arrived over it), so resize() sends immediately.
-            const queuedResizes = get().offlinePtyResizes;
-            if (Object.keys(queuedResizes).length > 0) {
-              const liveAgents = new Set(
-                msg.agents.filter((a) => a.status !== "exited").map((a) => a.agent_id),
-              );
-              const latestSizes = get().ptySize;
-              for (const [agentId, queuedSize] of Object.entries(queuedResizes)) {
-                if (!liveAgents.has(agentId)) continue;
-                // The socket can open before this snapshot arrives. A user
-                // may resize during that gap, sending a newer size directly
-                // while the old offline size is still queued. Replay the
-                // latest local dimensions so that stale queue entry cannot
-                // overwrite the resize made after reconnect.
-                const size = latestSizes[agentId] ?? queuedSize;
-                client?.resize(agentId, size.cols, size.rows);
-              }
-              set({ offlinePtyResizes: {} });
-            }
-            // Deep link: ?board=<id> opens straight into that board once
-            // the snapshot has landed (name or id both accepted).
-            const want = new URLSearchParams(location.search).get("board");
-            if (want) {
-              const all = { main: "Main", ...boards };
-              const hit =
-                Object.keys(all).find((id) => id === want) ??
-                Object.entries(all).find(([, n]) => n.toLowerCase() === want.toLowerCase())?.[0];
-              if (hit && hit !== get().activeBoard) get().setActiveBoard(hit, changingCanvas);
-            }
-            break;
-          }
-          case "studio_doc_md":
-            set({ studioDoc: msg.text });
-            break;
-          case "vault_listing":
-            const listing = pendingVaultListingState();
-            if (listing) {
-              if (listing.dir === msg.dir && connection instanceof CanvasClient && !connection.supportsVaultListResult) {
-                listing.finish(msg.entries);
-              }
-            } else if (msg.dir === get().vaultDir) {
-              set((state) => ({
-                vaultEntries: msg.entries,
-                ...(!state.vaultListing || state.vaultListing.dir === msg.dir ? { vaultListing: { dir: msg.dir, status: "ready" } } : {}),
-              }));
-            }
-            break;
-          case "vault_list_result":
-            const listResult = pendingVaultListingState();
-            if (listResult?.id === msg.request_id && listResult.dir === msg.dir) {
-              listResult.finish(msg.entries, msg.error);
-            }
-            break;
-          case "repo_listing":
-            // Both panels may browse at once. Keep each response under its
-            // own directory instead of letting the last request win globally.
-            set((s) => ({
-              repoEntriesByDir: { ...s.repoEntriesByDir, [msg.dir]: msg.entries },
-            }));
-            break;
-          case "repo_file":
-            set((s) => {
-              const key = `${msg.dir}\u0000${msg.path}`;
-              return {
-                repoFiles: { ...s.repoFiles, [key]: { dir: msg.dir, path: msg.path, text: msg.text } },
-                repoFileVersions: { ...s.repoFileVersions, [key]: (s.repoFileVersions[key] ?? 0) + 1 },
-              };
-            });
-            break;
-          case "vault_hits":
-            if (msg.dir === get().vaultDir) set({ vaultHits: msg.hits });
-            break;
-          case "vault_graph":
-            if (msg.dir === get().vaultDir) set({ vaultGraph: { nodes: msg.nodes, edges: msg.edges } });
-            break;
-          case "vault_discovered":
-            set({ vaultKnown: msg.vaults });
-            break;
-          case "vault_file":
-            if (msg.dir && msg.dir !== get().vaultDir) break;
-            set((s) => ({ mdContents: { ...s.mdContents, [msg.path]: msg.text } }));
-            break;
-          case "vault_read_result": {
-            const read = pendingVaultReadState();
-            if (read?.id === msg.request_id && read.dir === msg.dir && read.path === msg.path) {
-              read.finish(msg.text, msg.error);
-            }
-            const pinRead = vaultPinRead(msg.request_id);
-            if (pinRead?.dir === msg.dir && pinRead.path === msg.path) pinRead.finish(msg.text, msg.error);
-            break;
-          }
-          case "vault_peeked":
-            if (msg.dir && msg.dir !== get().vaultDir) break;
-            set({ mdContents: { ...get().mdContents, [msg.path]: msg.text } });
-            break;
-          case "vault_asset_data":
-            if (msg.dir && msg.dir !== get().vaultDir) break;
-            set({ vaultAssets: { ...get().vaultAssets, [msg.path]: `data:${msg.mime};base64,${msg.data}` } });
-            break;
-          case "git_pushed": {
-            get().notify(`pushed — ${msg.output || "done"}`);
-            break;
-          }
-          case "artifact_created": {
-            set((st) => ({ artifacts: { ...st.artifacts, [msg.artifact.artifact_id]: msg.artifact } }));
-            break;
-          }
-          case "artifact_deleted": {
-            const artifacts = { ...get().artifacts };
-            delete artifacts[msg.artifact_id];
-            set({ artifacts });
-            break;
-          }
-          case "note_upserted": {
-            set((st) => ({ notes: { ...st.notes, [msg.note.note_id]: msg.note } }));
-            break;
-          }
-          case "note_deleted": {
-            const notes = { ...get().notes };
-            delete notes[msg.note_id];
-            set({ notes });
-            break;
-          }
-          case "session_digest":
-            set({ digest: msg.text, digestBoardId: msg.board_id });
-            break;
-          case "agent_processes_paused":
-            get().notify(`paused ${msg.count} agents`);
-            break;
-          case "agent_processes_resumed":
-            get().notify(`resumed ${msg.count} agents`);
-            break;
-          case "memory": {
-            set((st) => ({ memories: { ...st.memories, [msg.node_id]: msg.text } }));
-            break;
-          }
-          case "memory_cards": {
-            set((st) => ({ memoryCards: { ...st.memoryCards, [msg.scope_id]: msg.cards } }));
-            break;
-          }
-          case "account_created": {
-            set((s) => ({
-              accounts: { ...s.accounts, [msg.account_id]: { account_id: msg.account_id, cli: msg.cli, label: msg.label, env: msg.env ?? null } },
-            }));
-            break;
-          }
-          case "account_deleted": {
-            set((s) => {
-              const accounts = { ...s.accounts };
-              delete accounts[msg.account_id];
-              return { accounts };
-            });
-            break;
-          }
-          case "error": {
-            if (msg.agent_id) {
-              set((st) => ({ terminalErrors: { ...st.terminalErrors, [msg.agent_id!]: msg.message } }));
-            }
-            if (msg.agent_id && /no pending input to (?:approve|deny)/i.test(msg.message)) {
-              const agentId = msg.agent_id;
-              const approvals = { ...get().approvals };
-              delete approvals[agentId];
-              set({ approvals });
-              const name = get().agents[agentId]?.name ?? agentId;
-              set((s) => ({ threadLog: logLine(s.threadLog, "thread", `approval expired or already resolved for ${name}`, agentId, threadKeyForCanvas(s.canvasId)) }));
-            }
-            get().notify(msg.message.startsWith("vault write-asset failed:") ? msg.message : `error — ${msg.message}`);
-            console.error("[canvasd]", msg.message);
-            break;
-          }
-          case "agent_control_result": {
-            if (msg.agent_id && (msg.action === "paused" || msg.action === "resumed")) {
-              const current = get().agents[msg.agent_id];
-              if (current && msg.affected > 0) {
-                set({ agents: { ...get().agents, [msg.agent_id]: { ...current, paused: msg.action === "paused" } } });
-              }
-            }
-            if (msg.affected === 0) {
-              get().notify(`no running agents were ${msg.action}`);
-            } else if (msg.agent_id) {
-              const name = get().agents[msg.agent_id]?.name ?? msg.agent_id;
-              get().notify(`${msg.action} ${name}`);
-            } else {
-              get().notify(`${msg.action} ${msg.affected} agents`);
-            }
-            break;
-          }
-          default:
-            break;
-        }
-      },
-      onPty: (agentId: string, bytes: Uint8Array) => {
-        if (canvasSwitchVetoed || (client !== connection && pendingCanvasClient !== connection)) return;
-        if (deferredCanvasEvents) deferredCanvasEvents.push(() => handlers.onPty(agentId, bytes));
-        else get().receivePty(agentId, bytes);
-      },
-      // Transport-level failures (a rejected Tauri invoke — e.g. a spawn
-      // that died before its PTY existed) never arrive as control messages;
-      // without this the click appears to do nothing.
-      onError: (message: string) => {
-        const detail = message.length > 240 ? `${message.slice(0, 240)}…` : message;
-        get().notify(`error — ${detail}`);
-      },
-      onSpawnError: (name: string) => {
-        // Terminal placements are correlated by their unique spawn name, so
-        // a failed request cannot consume a concurrent terminal's position.
-        const pendingTermPositions = { ...get().pendingTermPositions };
-        if (pendingTermPositions[name]) {
-          delete pendingTermPositions[name];
-          set({ pendingTermPositions });
-        }
-      },
-      onClose: () => {
-        if (client !== connection && pendingCanvasClient !== connection) return;
-        client = null;
-        pendingCanvasClient = null;
-        deferredCanvasEvents = null;
-        failPendingVaultReads();
-        set({ connected: false, snapshotPending: false });
-        // Auto-reconnect: a daemon restart or a page sleep shouldn't
-        // strand the board in offline mode until a manual click.
-        if (!canvasSwitchVetoed) setTimeout(() => {
-          if (!client && !isTauri()) get().connect(t);
-        }, 2_500);
-      },
-    };
-    // Inside Tauri there is no socket and no token — the app itself is the peer.
-    const connection = (client = isTauri() ? new TauriCanvasClient(handlers) : new CanvasClient(t, handlers));
-    void connection.whenOpen().then(() => {
-      if (client !== connection) return;
-      set({ connected: true });
-      // Only replay a resize that the transport rejected while offline. A
-      // resize accepted on this socket is already authoritative at the
-      // daemon; replaying this tab's old geometry could overwrite a newer
-      // resize from another tab sharing the same PTY.
-      const state = get();
-      const pending = state.pendingPtyResize;
-      for (const [agentId, size] of Object.entries(pending)) {
-        const requestId = crypto.randomUUID();
-        if (!state.agents[agentId] || state.agents[agentId].status === "exited") {
-          const rest = { ...get().pendingPtyResize };
-          delete rest[agentId];
-          set({ pendingPtyResize: rest });
-          continue;
-        }
-        const accepted = connection.resize(agentId, size.cols, size.rows, requestId);
-        if (accepted instanceof Promise) {
-          void accepted.then((ok) => {
-            const latest = get().pendingPtyResize[agentId];
-            if (ok && latest?.requestId === requestId) {
-              const rest = { ...get().pendingPtyResize };
-              delete rest[agentId];
-              set({ pendingPtyResize: rest });
-            }
-          });
-        } else if (accepted && isTauri()) {
-          // The native invoke resolves only after Rust applied the resize.
-          // WebSocket `send()` only queues bytes locally; keep that request
-          // pending until the daemon's matching `pty_resized` control frame.
-          const latest = get().pendingPtyResize[agentId];
-          if (latest?.requestId === requestId) {
-            const rest = { ...get().pendingPtyResize };
-            delete rest[agentId];
-            set({ pendingPtyResize: rest });
-          }
-        }
-      }
-      // Re-mount the saved vault after (re)connect — a vaultList() sent
-      // before the socket opens would be silently dropped.
-      const dir = get().vaultDir || (() => {
-        try { return localStorage.getItem("cv-vault-dir") ?? ""; } catch { return ""; }
-      })();
-      if (dir) {
-        get().vaultList(dir);
-      } else {
-        // First run on Tauri: auto-mount the user's real vault
-        // (~/Documents/Orkelya-Memory when it exists).
-        void client?.defaultVaultDir?.().then((d) => {
-          if (d && !get().vaultDir) get().vaultList(d);
-        });
-      }
-      // Offer the vaults the real Obsidian install already registered.
-      client?.vaultDiscover();
-    }).catch((error) => {
-      if (client !== connection) return;
-      if (connection instanceof TauriCanvasClient) connection.dispose();
-      client = null;
-      set({ connected: false });
-      handlers.onError(error instanceof Error ? error.message : String(error));
-      // Listener registration or socket setup can fail before the transport
-      // reaches its open state. Drop this client so the normal connect path
-      // can recover without requiring an app reload.
-      setTimeout(() => {
-        if (!client) get().connect(t);
-      }, 2_500);
-    });
-  },
 
   setActiveBoard: (boardId, draftsSaved = false) => {
     const { activeBoard: currentBoard, canvasId } = get();
@@ -2651,43 +1682,43 @@ export const useBoard = create<BoardState>((set, get) => ({
   },
 
   createBoard: (name) => {
-    if (!client) { get().notify("daemon offline"); return false; }
-    return client.createBoard(name);
+    if (!daemon.client) { get().notify("daemon offline"); return false; }
+    return daemon.client.createBoard(name);
   },
 
   pendingBoardCopy: null,
   duplicateBoard: () => {
-    if (!client) { get().notify("daemon offline"); return; }
+    if (!daemon.client) { get().notify("daemon offline"); return; }
     const src = get().activeBoard;
     set({ pendingBoardCopy: { src } });
-    client.createBoard(`${get().boards[src] ?? src} copy`);
+    daemon.client.createBoard(`${get().boards[src] ?? src} copy`);
   },
 
   moveToBoard: (nodeId, boardId) => {
-    if (!client) { get().notify("daemon offline"); return; }
-    client.moveToBoard(nodeId, boardId);
+    if (!daemon.client) { get().notify("daemon offline"); return; }
+    daemon.client.moveToBoard(nodeId, boardId);
   },
 
   renameNode: (nodeId, name) => {
-    if (!client) { get().notify("daemon offline"); return; }
-    client.renameNode(nodeId, name);
+    if (!daemon.client) { get().notify("daemon offline"); return; }
+    daemon.client.renameNode(nodeId, name);
   },
   renameBoard: (boardId, name) => {
-    if (!client) { get().notify("daemon offline"); return; }
-    client.renameBoard(boardId, name);
+    if (!daemon.client) { get().notify("daemon offline"); return; }
+    daemon.client.renameBoard(boardId, name);
   },
-  deleteBoard: (boardId) => client?.deleteBoard(boardId),
-  deleteEdge: (edgeId) => client?.deleteDelegation(edgeId),
-  deleteWorkspace: (workspaceId) => client?.deleteWorkspace(workspaceId),
+  deleteBoard: (boardId) => daemon.client?.deleteBoard(boardId),
+  deleteEdge: (edgeId) => daemon.client?.deleteDelegation(edgeId),
+  deleteWorkspace: (workspaceId) => daemon.client?.deleteWorkspace(workspaceId),
   diffTexts: {},
-  requestDiff: (agentId) => client?.diffDetail(agentId),
+  requestDiff: (agentId) => daemon.client?.diffDetail(agentId),
 
   spawn: (name, command, workspaceId, permission, accountId, initialInput) => {
-    if (!client) {
+    if (!daemon.client) {
       get().notify("daemon offline — can't spawn; reconnect and try again");
       return false;
     }
-    if (!client.spawnAgent(name, command, ".", workspaceId, permission, get().activeBoard, accountId, initialInput)) return false;
+    if (!daemon.client.spawnAgent(name, command, ".", workspaceId, permission, get().activeBoard, accountId, initialInput)) return false;
     const acct = accountId ? get().accounts[accountId] : null;
     if (acct) pendingAccts.set(name, acct.label);
     else pendingAccts.delete(name);
@@ -2695,17 +1726,17 @@ export const useBoard = create<BoardState>((set, get) => ({
   },
 
   resumeAgent: (agentId) => {
-    if (!client) { get().notify("daemon offline — can't resume this conversation"); return; }
-    client.resumeAgent(agentId);
+    if (!daemon.client) { get().notify("daemon offline — can't resume this conversation"); return; }
+    daemon.client.resumeAgent(agentId);
   },
   freshAgentSession: (agentId) => {
-    if (!client) { get().notify("daemon offline — can't start a fresh conversation"); return; }
-    client.freshAgentSession(agentId);
+    if (!daemon.client) { get().notify("daemon offline — can't start a fresh conversation"); return; }
+    daemon.client.freshAgentSession(agentId);
   },
 
 
-  createAccount: (cli, label, env) => client?.createAccount(cli, label, env),
-  deleteAccount: (accountId) => client?.deleteAccount(accountId),
+  createAccount: (cli, label, env) => daemon.client?.createAccount(cli, label, env),
+  deleteAccount: (accountId) => daemon.client?.deleteAccount(accountId),
 
   receivePty: (agentId, bytes) => {
     const agent = get().agents[agentId];
@@ -2786,19 +1817,19 @@ export const useBoard = create<BoardState>((set, get) => ({
     saveLedger(l, true, canvasStorageKey(ACCT_LEDGER_KEY, get().canvasId));
     set({ acctLedger: l });
   },
-  memoryRead: (nodeId) => client?.memoryRead(nodeId),
+  memoryRead: (nodeId) => daemon.client?.memoryRead(nodeId),
   digestNow: () => {
     const boardId = get().activeBoard;
     set({ digestBoardId: boardId });
-    client?.digest(boardId);
+    daemon.client?.digest(boardId);
   },
   closeDigest: () => set({ digest: null, digestBoardId: null }),
   noteUpsert: (noteId, col, text, pos, due) =>
-    client?.noteUpsert(noteId, get().activeBoard ?? undefined, col, text, pos, due) ?? false,
-  noteDelete: (noteId) => client?.noteDelete(noteId),
+    daemon.client?.noteUpsert(noteId, get().activeBoard ?? undefined, col, text, pos, due) ?? false,
+  noteDelete: (noteId) => daemon.client?.noteDelete(noteId),
   gitPush: (agentId) => {
-    if (!client) { get().notify("daemon offline"); return; }
-    client.gitPush(agentId);
+    if (!daemon.client) { get().notify("daemon offline"); return; }
+    daemon.client.gitPush(agentId);
   },
   notify: (text) =>
     set((s) => ({
@@ -2833,16 +1864,16 @@ export const useBoard = create<BoardState>((set, get) => ({
     state.explorerRequest?.id === id ? { explorerRequest: null } : {},
   ),
   repoTree: (dir) => {
-    client?.repoTree(dir);
+    daemon.client?.repoTree(dir);
   },
   repoRead: (dir, path) => {
-    client?.repoRead(dir, path);
+    daemon.client?.repoRead(dir, path);
   },
   repoWrite: (dir, path, text, baseText) => {
     set({ notice: null });
-    client?.repoWrite(dir, path, text, baseText);
+    daemon.client?.repoWrite(dir, path, text, baseText);
   },
-  studioDocNow: (boardId) => client?.studioDoc(boardId ?? get().activeBoard),
+  studioDocNow: (boardId) => daemon.client?.studioDoc(boardId ?? get().activeBoard),
   closeStudioDoc: () => set({ studioDoc: null }),
   webNodeAdd: (url) => {
     const board = get().activeBoard;
@@ -2852,7 +1883,7 @@ export const useBoard = create<BoardState>((set, get) => ({
     }));
     const next = get().webNodes;
     persistCanvasValue("cv-webnodes", get().canvasId, next);
-    client?.moveNode(id, 300 + Math.random() * 200, 140 + Math.random() * 160);
+    daemon.client?.moveNode(id, 300 + Math.random() * 200, 140 + Math.random() * 160);
     get().requestFocus(id);
   },
   webNodeRemove: (id) => {
@@ -3016,7 +2047,7 @@ export const useBoard = create<BoardState>((set, get) => ({
     const ws = get().workspaces[workspaceId];
     if (!ws) return;
     set({ workspaces: { ...get().workspaces, [workspaceId]: { ...ws, agent_chain: chain } } });
-    client?.setAgentChain(workspaceId, chain);
+    daemon.client?.setAgentChain(workspaceId, chain);
   },
   openTermNode: (agentId, pos) => {
     const board = get().activeBoard;
@@ -3242,17 +2273,17 @@ export const useBoard = create<BoardState>((set, get) => ({
     try { return JSON.parse(localStorage.getItem("cv-anchors") ?? "{}"); } catch { return {}; }
   })(),
   artifactCreate: async (kind, title, path, text) => {
-    if (!client || !get().connected) return false;
-    return await client.artifactCreate(get().activeBoard ?? undefined, kind, title, path, text);
+    if (!daemon.client || !get().connected) return false;
+    return await daemon.client.artifactCreate(get().activeBoard ?? undefined, kind, title, path, text);
   },
-  artifactDelete: (artifactId) => client?.artifactDelete(artifactId),
+  artifactDelete: (artifactId) => daemon.client?.artifactDelete(artifactId),
   memoryWrite: async (nodeId, text) => {
-    if (!client) {
+    if (!daemon.client) {
       get().notify("error — Canvas is offline; project memory was not saved.");
       return false;
     }
     try {
-      await client.memoryWrite(nodeId, text);
+      await daemon.client.memoryWrite(nodeId, text);
       set((st) => ({ memories: { ...st.memories, [nodeId]: text } }));
       return true;
     } catch (error) {
@@ -3261,14 +2292,14 @@ export const useBoard = create<BoardState>((set, get) => ({
       return false;
     }
   },
-  memoryCardsRead: (scopeId) => client?.memoryCardsRead(scopeId),
+  memoryCardsRead: (scopeId) => daemon.client?.memoryCardsRead(scopeId),
   memoryCardsWrite: async (scopeId, cards) => {
-    if (!client) {
+    if (!daemon.client) {
       get().notify("error — Canvas is offline; memory cards were not saved.");
       return false;
     }
     try {
-      await client.memoryCardsWrite(scopeId, cards);
+      await daemon.client.memoryCardsWrite(scopeId, cards);
       return true;
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
@@ -3277,7 +2308,7 @@ export const useBoard = create<BoardState>((set, get) => ({
     }
   },
 
-  createWorkspace: (name, repo) => client?.createWorkspace(name, repo, get().activeBoard),
+  createWorkspace: (name, repo) => daemon.client?.createWorkspace(name, repo, get().activeBoard),
 
   delegate: (from, name, command, task, permission, position, boardId, requestId, initialInput, purpose, workspaceId) => {
     const correlationId = requestId ?? `delegate-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
@@ -3285,7 +2316,7 @@ export const useBoard = create<BoardState>((set, get) => ({
     const nameKey = name.toLowerCase();
     const reservation = pendingAgentNames.get(nameKey);
     if (reservation) pendingAgentNames.set(nameKey, { ...reservation, requestId: correlationId, expiresAt: Date.now() + DELEGATION_REQUEST_TTL_MS });
-    if (!client?.delegate(from, name, command, task, ".", workspaceId, permission, undefined, boardId, initialInput, correlationId)) {
+    if (!daemon.client?.delegate(from, name, command, task, ".", workspaceId, permission, undefined, boardId, initialInput, correlationId)) {
       takeDelegationRequest(correlationId);
       clearPendingAgentName(name, correlationId);
       return false;
@@ -3294,8 +2325,8 @@ export const useBoard = create<BoardState>((set, get) => ({
   },
 
   kill: (agentId) => {
-    if (!client) { get().notify("daemon offline"); return false; }
-    return client.confirmDestructive(agentId, "kill");
+    if (!daemon.client) { get().notify("daemon offline"); return false; }
+    return daemon.client.confirmDestructive(agentId, "kill");
   },
 
   handoff: (agentId, cli) => {
@@ -3340,8 +2371,8 @@ export const useBoard = create<BoardState>((set, get) => ({
       get().notify(`${a.name} is still running`);
       return;
     }
-    if (!client) { get().notify("daemon offline"); return; }
-    client.respawnAgent(agentId);
+    if (!daemon.client) { get().notify("daemon offline"); return; }
+    daemon.client.respawnAgent(agentId);
     get().notify(`respawning ${a.name} in its worktree`);
   },
 
@@ -3349,7 +2380,7 @@ export const useBoard = create<BoardState>((set, get) => ({
     if (get().approvalAckSupported) {
       if (!get().connected || get().approvalRequests[agentId]) return false;
       set((s) => ({ approvalRequests: { ...s.approvalRequests, [agentId]: "approve" } }));
-      if (!(await client?.approveInput(agentId))) {
+      if (!(await daemon.client?.approveInput(agentId))) {
         set((s) => {
           if (s.approvalRequests[agentId] !== "approve") return {};
           const { [agentId]: _drop, ...approvalRequests } = s.approvalRequests;
@@ -3359,7 +2390,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       }
       return true;
     }
-    if (!(await client?.approveInput(agentId))) return false;
+    if (!(await daemon.client?.approveInput(agentId))) return false;
     const next = { ...get().approvals };
     delete next[agentId];
     set({ approvals: next });
@@ -3370,7 +2401,7 @@ export const useBoard = create<BoardState>((set, get) => ({
     if (get().approvalAckSupported) {
       if (!get().connected || get().approvalRequests[agentId]) return false;
       set((s) => ({ approvalRequests: { ...s.approvalRequests, [agentId]: "deny" } }));
-      if (!(await client?.denyInput(agentId))) {
+      if (!(await daemon.client?.denyInput(agentId))) {
         set((s) => {
           if (s.approvalRequests[agentId] !== "deny") return {};
           const { [agentId]: _drop, ...approvalRequests } = s.approvalRequests;
@@ -3380,7 +2411,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       }
       return true;
     }
-    if (!(await client?.denyInput(agentId))) return false;
+    if (!(await daemon.client?.denyInput(agentId))) return false;
     const next = { ...get().approvals };
     delete next[agentId];
     set({ approvals: next });
@@ -3393,7 +2424,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       get().notify("approval failed — reconnect and try again");
       return false;
     }
-    const permissionSent = await (client?.setPermission(agentId, "auto") ?? false);
+    const permissionSent = await (daemon.client?.setPermission(agentId, "auto") ?? false);
     if (!permissionSent) {
       get().notify("command approved, but auto permission could not be set");
       return false;
@@ -3406,7 +2437,7 @@ export const useBoard = create<BoardState>((set, get) => ({
     return true;
   },
 
-  setPermission: (agentId, permission) => client?.setPermission(agentId, permission),
+  setPermission: (agentId, permission) => daemon.client?.setPermission(agentId, permission),
 
   dismissAlert: (agentId) => {
     const next = { ...get().attention };
@@ -3434,7 +2465,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       // deliberate manual move belongs in Cmd+Z card-move history.
       ...(recordHistory ? { moveHistory: [...s.moveHistory.slice(-49), { id: agentId, prev: s.positions[agentId] }] } : {}),
     }));
-    client?.moveNode(agentId, x, y);
+    daemon.client?.moveNode(agentId, x, y);
   },
 
   bumpFont: (delta) => {
@@ -3450,7 +2481,7 @@ export const useBoard = create<BoardState>((set, get) => ({
     const next = { ...positions };
     if (last.prev) next[last.id] = last.prev;
     else delete next[last.id];
-    if (last.prev) client?.moveNode(last.id, last.prev.x, last.prev.y);
+    if (last.prev) daemon.client?.moveNode(last.id, last.prev.x, last.prev.y);
     set({ positions: next, moveHistory: moveHistory.slice(0, -1) });
     return true;
   },
@@ -3470,7 +2501,7 @@ export const useBoard = create<BoardState>((set, get) => ({
       if (a.status === "exited" && (a.board_id ?? "main") === board) {
         // Forget daemon-side too — otherwise the next snapshot resurrects
         // every dead agent the client just forgot.
-        client?.confirmDestructive(id, "forget");
+        daemon.client?.confirmDestructive(id, "forget");
         delete next[id];
         n++;
       }
@@ -3495,9 +2526,9 @@ export const useBoard = create<BoardState>((set, get) => ({
     return n;
   },
 
-  createAutomation: (a) => client?.createAutomation(a),
-  runAutomation: (automationId) => client?.runAutomation(automationId),
-  deleteAutomation: (automationId) => client?.deleteAutomation(automationId),
+  createAutomation: (a) => daemon.client?.createAutomation(a),
+  runAutomation: (automationId) => daemon.client?.runAutomation(automationId),
+  deleteAutomation: (automationId) => daemon.client?.deleteAutomation(automationId),
   setGuardrails: (patch) => {
     const g = { ...get().guardrails, ...patch };
     saveGuardrails(g, get().guardrailOverrides);
@@ -3510,14 +2541,14 @@ export const useBoard = create<BoardState>((set, get) => ({
     saveGuardrails(get().guardrails, o);
     set({ guardrailOverrides: o });
   },
-  createLoop: (l) => client?.createLoop(l),
-  deleteLoop: (loopId) => client?.deleteLoop(loopId),
-  setLoopEnabled: (loopId, enabled) => client?.setLoopEnabled(loopId, enabled),
-  runLoop: (loopId) => client?.runLoop(loopId),
-  pauseAll: (boardId) => client?.pauseAll(boardId),
-  resumeAll: (boardId) => client?.resumeAll(boardId),
-  pauseAgent: (agentId) => client?.pauseAgent(agentId),
-  continueAgent: (agentId) => client?.continueAgent(agentId),
+  createLoop: (l) => daemon.client?.createLoop(l),
+  deleteLoop: (loopId) => daemon.client?.deleteLoop(loopId),
+  setLoopEnabled: (loopId, enabled) => daemon.client?.setLoopEnabled(loopId, enabled),
+  runLoop: (loopId) => daemon.client?.runLoop(loopId),
+  pauseAll: (boardId) => daemon.client?.pauseAll(boardId),
+  resumeAll: (boardId) => daemon.client?.resumeAll(boardId),
+  pauseAgent: (agentId) => daemon.client?.pauseAgent(agentId),
+  continueAgent: (agentId) => daemon.client?.continueAgent(agentId),
 
   presets: {},
 
@@ -3548,7 +2579,7 @@ export const useBoard = create<BoardState>((set, get) => ({
         const r = preset.agents.find((m) => m.name === a.name);
         if (!r) continue;
         set((s) => ({ positions: { ...s.positions, [a.id]: { x: r.x, y: r.y } } }));
-        client?.moveNode(a.id, r.x, r.y);
+        daemon.client?.moveNode(a.id, r.x, r.y);
       }
     };
     const live = Object.values(get().agents).filter((a) => a.board_id === activeBoard);
@@ -3719,210 +2750,6 @@ export const useBoard = create<BoardState>((set, get) => ({
   // It also understands "spawn two codex / three reviewers": every spawn
   // is a delegation edge from the orchestrator, so the new agent lands
   // already wired (the cable IS the delegation).
-  commandAgents: (orchId, text) => {
-    const cur = get().orchestrators[orchId];
-    if (!cur || !text.trim()) return;
-    const threadKey = threadKeyForCanvas(get().canvasId);
-    const post = (r: string, aid?: string) =>
-      set((s) => dexReplyPatch(s, threadKey, r, aid));
-    const input = text.trim();
-    const parallel = input.match(/^parallel\s+(\d+)\s+([\w-]+)\s+(.+)$/i);
-    if (/^parallel\b/i.test(input) && !parallel) {
-      post("usage: parallel <count> <cli> <task>");
-      return;
-    }
-    const WORDN: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6 };
-    const m = input.match(/^(?:spawn|deploy)\s+(?:(?:(\d+)|(one|two|three|four|five|six))\s+)?([\w-]+?)(?:\s+task\s+(.+))?(?:\s+(?:agents?|consoles?|terminals?))?$/i);
-    if (m) {
-      const n = m[1] ? parseInt(m[1], 10) : m[2] ? WORDN[m[2].toLowerCase()] : 1;
-      if (m[1] && n < 1) {
-        post("spawn count must be at least 1");
-        return;
-      }
-      const rawCommand = m[3].toLowerCase();
-      const cli = resolveAgentCommand(rawCommand);
-      if (!cli) {
-        post(`unsupported CLI \"${rawCommand}\" — supported: ${describeAgentCommands()}`);
-        return;
-      }
-      if (!get().connected) {
-        post("daemon is offline — no agents spawned; reconnect and try again");
-        return;
-      }
-      const role = cli;
-      const count = Math.min(n, 8);
-      const existingNames = new Set(Object.values(get().agents).map((agent) => agent.name.toLowerCase()));
-      let sent = 0;
-      for (let i = 0; i < count; i++) {
-        const baseName = n > 1 || existingNames.has(role) ? `${role}-${i + 1}` : role;
-        const nm = reserveAgentName(baseName, existingNames);
-        existingNames.add(nm.toLowerCase());
-        const task = m[4]?.trim()
-          ? `You are ${role} ${i + 1} on the team. Complete this task:\n\n${m[4].trim()}`
-          : `You are ${role} ${i + 1} on the team — await the next message.`;
-        if (get().delegate(orchId, nm, cli, task, undefined, undefined, cur.board)) sent++;
-        else clearPendingAgentName(nm);
-      }
-      if (!sent) post("daemon connection is offline — no agents spawned; reconnect and try again");
-      else {
-        const cap = n > count ? ` (requested ${n}; capped at ${count})` : "";
-        post(`spawn requests sent for ${sent === count ? count : `${sent}/${count}`} ${cli} agent${sent === 1 ? "" : "s"}${cap}; waiting for daemon confirmation`);
-      }
-      return;
-    }
-    if (parallel) {
-      const requested = Number(parallel[1]);
-      if (!Number.isSafeInteger(requested) || requested < 1) {
-        post("parallel count must be a positive whole number");
-        return;
-      }
-      const rawCommand = parallel[2].toLowerCase();
-      const cli = resolveAgentCommand(rawCommand);
-      if (!cli) {
-        post(`unsupported CLI \"${rawCommand}\" — supported: ${describeAgentCommands()}`);
-        return;
-      }
-      if (!get().connected) {
-        post("daemon is offline — no agents spawned; reconnect and try again");
-        return;
-      }
-      const role = cli;
-      const count = Math.min(requested, 8);
-      const task = parallel[3].trim();
-      const existingNames = new Set(Object.values(get().agents).map((agent) => agent.name.toLowerCase()));
-      let sent = 0;
-      for (let i = 0; i < count; i++) {
-        const baseName = `${role}-${i + 1}`;
-        const nm = reserveAgentName(baseName, existingNames);
-        existingNames.add(nm.toLowerCase());
-        const instruction = `You are ${role} ${i + 1} of ${count}, working in parallel. Complete this task independently. When finished, print exactly one final line in this format so the orchestrator can collect your result: CANVAS_RESULT: <concise findings or outcome>. Do not print that marker before the work is complete.\n\nTask:\n${task}`;
-        if (get().delegate(orchId, nm, cli, instruction, undefined, undefined, cur.board)) sent++;
-        else clearPendingAgentName(nm);
-      }
-      if (!sent) post("daemon connection is offline — no agents spawned; reconnect and try again");
-      else {
-        const cap = requested > count ? ` (requested ${requested}; capped at ${count})` : "";
-        post(`parallel task sent to ${sent === count ? count : `${sent}/${count}`} ${cli} agent${sent === 1 ? "" : "s"}${cap}; waiting for daemon confirmation`);
-      }
-      return;
-    }
-    if (!get().connected) {
-      post("daemon is offline — message not sent; reconnect and try again");
-      return;
-    }
-    const payload = new TextEncoder().encode(`${input}\r`);
-    // Broadcast to wired consoles + every agent this orchestrator spawned.
-    const targets = new Set(cur.wired);
-    for (const e of Object.values(get().edges))
-      if (e.from === orchId) targets.add(e.to);
-    const liveTargets = [...targets].filter((aid) => {
-      const agent = get().agents[aid];
-      return agent && agent.status !== "exited";
-    });
-    if (!liveTargets.length) {
-      post("no live agents are connected to this orchestrator; wire or spawn an agent first");
-      return;
-    }
-    const snaps = new Map<string, { before: Uint8Array | undefined; beforeEnd: number }>();
-    const failedTargets: string[] = [];
-    for (const aid of liveTargets) {
-      const before = get().ptyBuffers[aid];
-      const agent = get().agents[aid];
-      const beforeEnd = Math.max(
-        ptyBufferWindow(before)?.end ?? 0,
-        ptyBufferCursor(aid) ?? 0,
-        agent?.output_bytes ?? 0,
-      );
-      if (get().sendInput(aid, payload)) {
-        // A newer Dex command supersedes the previous reply collection for
-        // this agent, just like direct @agent messages do.
-        activeReplyWatches.get(aid)?.();
-        snaps.set(aid, { before, beforeEnd });
-      } else failedTargets.push(agent?.name ?? aid);
-    }
-    // Replies land in the Dex thread — the orchestrator has no log of its own.
-    for (const [aid, snap] of snaps) {
-      const agent = get().agents[aid];
-      if (agent) watchReply(get, post, aid, agent.name, snap.before, input, snap.beforeEnd);
-    }
-    const failures = failedTargets.length ? `; not sent to: ${failedTargets.join(", ")}` : "";
-    if (!snaps.size) post(`message was not enqueued for any agent; failed: ${failedTargets.join(", ")}`);
-    else post(`input enqueued for ${snaps.size}/${liveTargets.length} connected agents${failures}; collecting replies`);
-  },
-
-  quickRequest: (text) => {
-    const t = text.trim().toLowerCase();
-    const { bumpFont, undoMove, requestView, clearDone } = get();
-    if (/^(?:hide|show) (?:chrome|panels|menus|ui)$/.test(t)) {
-      const hidden = t.startsWith("hide ");
-      set({ chromeHidden: hidden });
-      return hidden ? "chrome hidden — the eye button brings it back" : "chrome shown";
-    }
-    if (/^(?:bigger|larger|increase text|bigger text|bigger terminal text|mas grande|más grande)$/.test(t)) {
-      bumpFont(1);
-      return `terminal font ${get().termFont}px`;
-    }
-    if (/^(?:smaller|shrink|decrease text|smaller text|smaller terminal text|mas chica|más chica)$/.test(t)) {
-      bumpFont(-1);
-      return `terminal font ${get().termFont}px`;
-    }
-    if (/^undo (?:gather|grouping|tidy)$/.test(t)) {
-      get().undoGather();
-      return "gather undone";
-    }
-    if (/^(?:undo|deshacer|deshacer movimiento)$/.test(t)) {
-      if (get().lastGather) {
-        get().undoGather();
-        return "gather undone";
-      }
-      return undoMove() ? "undid last move" : "nothing to undo";
-    }
-    if (/^(?:fit|fit view|reset view|zoom to fit|overview|encuadrar|ajustar vista)$/.test(t)) {
-      requestView();
-      return "fitted view";
-    }
-    if (/^(?:close|cerrar) terminal(?:s|es)?(?: cards?)?$/.test(t)) {
-      const board = get().activeBoard;
-      const n = Object.keys(get().termNodes[board] ?? {}).length;
-      const tm = { ...get().termNodes, [board]: {} };
-      persistCanvasValue("cv-termnodes", get().canvasId, tm);
-      set({ termNodes: tm });
-      return n ? `closed ${n} terminal card${n === 1 ? "" : "s"}` : "no terminal cards open";
-    }
-    if (/^(?:close panels?|close all panels|close cards?|close all cards|cerrar panel(?:es)?|cerrar tarjetas?)$/.test(t)) {
-      return get().closeAllCards().then((closed) => closed ? "closed all panels" : "close canceled; cards were left open");
-    }
-    if (/^(?:tidy|gather|organize cards|ordenar|agrupar tarjetas)$/.test(t)) {
-      const n = get().gatherLoose();
-      return n === null ? "couldn't find room to gather the loose windows" : n ? `gathered ${n} loose window${n === 1 ? "" : "s"}` : "no loose windows to gather";
-    }
-    if (/^(?:clear|clean|clear done|clear finished|clear done agents|clear exited agents(?: on this board)?|limpiar|limpiar terminados)$/.test(t)) {
-      if (!get().connected) return "daemon offline — reconnect before clearing finished agents";
-      const n = clearDone();
-      return n ? `cleared ${n} finished agent${n === 1 ? "" : "s"}` : "nothing to clear";
-    }
-    if (/^(?:(?:new|spawn|open) )?terminal(?: card)?$/.test(t)) {
-      if (!get().connected) return "daemon is offline — terminal not spawned; reconnect and try again";
-      if (!get().spawnTerminalAt({ x: 240 + Math.random() * 560, y: 120 + Math.random() * 240 })) {
-        return "terminal spawn was not sent — daemon connection is unavailable";
-      }
-      return "terminal spawn request sent; waiting for daemon confirmation";
-    }
-    if (/^(?:(?:new|spawn|open) )?agent(?: spawner)?$/.test(t)) {
-      get().setSpawnOpen(true);
-      return "opening the agent spawner";
-    }
-    if (/^(?:help|commands|ayuda|comandos|\?)$/.test(t)) {
-      return describeDexHelp();
-    }
-    const pm = t.match(/^(?:open |show )?(.+)$/);
-    if (pm && Object.hasOwn(DEX_PANEL_ALIASES, pm[1])) {
-      get().openPanelNode(DEX_PANEL_ALIASES[pm[1]]);
-      return `opened ${pm[1]}`;
-    }
-    return unrecognizedDexCommand(t, get().boards);
-  },
-
   threadLog: [],
   navRequest: null,
   ghCounts: {},
@@ -4257,816 +3084,6 @@ export const useBoard = create<BoardState>((set, get) => ({
 
   /** Symvibe's THREAD — the built-in board commander. Deterministic
    * intent parsing; falls back to quickRequest for local commands. */
-  threadSend: (text) => {
-    const t = text.trim();
-    if (!t) return;
-    const threadKey = threadKeyForCanvas(get().canvasId);
-    set((s) => ({ threadLog: logLine(s.threadLog, "you", text, undefined, threadKey) }));
-    const reply = (r: string, aid?: string) =>
-      set((s) => dexReplyPatch(s, threadKey, r, aid));
-    const replyQuick = (input: string) => {
-      const result = get().quickRequest(input);
-      const post = (message: string) => reply(message.startsWith("try:") ? `can't parse that — ${message}` : message);
-      if (typeof result === "string") post(result);
-      else void result.then(post);
-    };
-    const low = t.toLowerCase();
-    // These commands enqueue daemon work; their completion arrives later.
-    const daemonOnline = () => {
-      if (get().connected) return true;
-      reply("daemon is offline — request not sent; reconnect and try again");
-      return false;
-    };
-    // "@<agent name> <message>" — type the message straight into that
-    // agent's PTY (command the board without touching terminals). Names
-    // have spaces ("Terminal 1"), so match the longest name prefix.
-    if (t.startsWith("@")) {
-      if (!get().connected) {
-        reply("terminal connection is offline; message not sent");
-        return;
-      }
-      const rest = t.slice(1);
-      const boardAgents = Object.values(get().agents).filter(
-        (a) => (a.board_id ?? "main") === get().activeBoard,
-      ).sort((a, b) => (a.seenAt ?? 0) - (b.seenAt ?? 0));
-      // Cards display "Terminal N" — N is the index in this same ordering —
-      // so "@Terminal 4 …" addresses the 4th agent, not a name match.
-      // "@all / @everyone / @* <msg>" — broadcast to every live agent and
-      // collect each reply into the thread.
-      const all = rest.match(/^(?:all|everyone|\*)\s+(.*)$/is);
-      if (all) {
-        const msg = all[1].trim();
-        const live = boardAgents.filter((a) => a.status !== "exited");
-        if (!msg) reply(`@all needs a message`);
-        else if (!live.length) reply("no live agents on this board");
-        else {
-          // Interactive PTYs submit with CR. LF is Ctrl+J in raw mode and
-          // can insert a newline without executing the requested message.
-          const payload = new TextEncoder().encode(msg + "\r");
-          const snaps = new Map<string, { before: Uint8Array | undefined; beforeEnd: number }>();
-          for (const a of live) {
-            const before = get().ptyBuffers[a.id];
-            const beforeEnd = Math.max(
-              ptyBufferWindow(before)?.end ?? 0,
-              ptyBufferCursor(a.id) ?? 0,
-              a.output_bytes ?? 0,
-            );
-            if (get().sendInput(a.id, payload)) {
-              activeReplyWatches.get(a.id)?.();
-              snaps.set(a.id, { before, beforeEnd });
-            }
-          }
-          const sent = live.filter((a) => snaps.has(a.id));
-          if (!sent.length) {
-            reply("terminal connection is offline; message not sent");
-            return;
-          }
-          reply(`input enqueued for ${sent.length === live.length ? "all" : `${sent.length}/${live.length}`} agents; collecting replies: ${msg.slice(0, 60)}`);
-          sent.forEach((a) => {
-            const name = `Terminal ${boardAgents.indexOf(a) + 1}`;
-            const snap = snaps.get(a.id);
-            if (!snap) return;
-            watchReply(get, reply, a.id, name, snap.before, msg, snap.beforeEnd);
-          });
-        }
-        return;
-      }
-      const terminalMention = (a: LiveAgent) => `@Terminal ${boardAgents.indexOf(a) + 1} <message>`;
-      const tm = rest.match(/^terminal\s+(\d+)\s+(.*)$/is);
-      let target: (typeof boardAgents)[number] | undefined;
-      let label = "";
-      let labelLen = 0;
-      if (tm) {
-        target = boardAgents[parseInt(tm[1], 10) - 1];
-        label = `Terminal ${tm[1]}`;
-        labelLen = tm[0].length - tm[2].length;
-      } else {
-        const matches = boardAgents
-          .filter((a) => rest.toLowerCase().startsWith(a.name.toLowerCase() + " "))
-          .sort((a, b) => b.name.length - a.name.length);
-        const hit = matches[0];
-        if (hit && matches[1]?.name.length === hit.name.length) {
-          const choices = matches
-            .filter((a) => a.name.length === hit.name.length && a.status !== "exited")
-            .slice(0, 3)
-            .map(terminalMention);
-          reply(dexRecovery("That name matches multiple agents.", choices.length ? choices : ["status"], true));
-          return;
-        }
-        if (hit) {
-          target = hit;
-          label = hit.name;
-          labelLen = hit.name.length;
-        }
-      }
-      if (!target) {
-        const active = boardAgents.filter((a) => a.status !== "exited");
-        const examples = active.flatMap((a) => {
-          const label = `Terminal ${boardAgents.indexOf(a) + 1}`;
-          const names = boardAgents.filter((other) => other.name.toLowerCase() === a.name.toLowerCase()).length === 1
-            ? [a.name, label] : [label];
-          return names.map((name) => ({ text: `@${name} <message>`, match: name }));
-        });
-        const suggestions = dexSuggestions(rest, examples, true);
-        const fallback = active.length === 1 ? terminalMention(active[0])
-          : active.length ? "@Terminal <number> <message>" : "status";
-        reply(dexRecovery("No agent matches that mention on this board.", suggestions.length ? suggestions : [fallback]));
-      } else if (target.status === "exited") {
-        reply(`${label || target.name} already exited`);
-      } else {
-        const msg = rest.slice(labelLen).trim();
-        if (!msg) reply(`@${label || target.name} needs a message`);
-        else {
-          const id = target.id;
-          const name = label || target.name;
-          const before = get().ptyBuffers[id];
-          const beforeEnd = Math.max(
-            ptyBufferWindow(before)?.end ?? 0,
-            ptyBufferCursor(id) ?? 0,
-            target.output_bytes ?? 0,
-          );
-          if (!get().sendInput(id, new TextEncoder().encode(msg + "\r"))) {
-            reply("terminal connection is offline; message not sent");
-            return;
-          }
-          activeReplyWatches.get(id)?.();
-          reply(`input enqueued for ${name}; collecting reply: ${msg.slice(0, 60)}`);
-          watchReply(get, reply, id, name, before, msg, beforeEnd);
-        }
-      }
-      return;
-    }
-    const WORDN: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6 };
-    const sm = low.match(/^(?:spawn|deploy)\s+(?:(?:(\d+)|(one|two|three|four|five|six))\s+)?([\w-]+?)(?:\s+(?:agents?|consoles?|terminals?))?$/);
-    if (sm) {
-      const rawCommand = sm[3];
-      const cli = resolveAgentCommand(rawCommand);
-      if (!cli) {
-        reply(`unsupported CLI \"${rawCommand}\" — supported: ${describeAgentCommands()}`);
-        return;
-      }
-      if (!daemonOnline()) return;
-      const n = sm[1] ? parseInt(sm[1], 10) : sm[2] ? WORDN[sm[2]] : 1;
-      if (sm[1] && n < 1) {
-        reply("spawn count must be at least 1");
-        return;
-      }
-      const count = Math.min(n, 8);
-      let sent = 0;
-      const existingNames = new Set(
-        Object.values(get().agents)
-          .filter((agent) => (agent.board_id ?? "main") === get().activeBoard)
-          .map((agent) => agent.name.toLowerCase()),
-      );
-      for (let i = 0; i < count; i++) {
-        const baseName = n > 1 ? `${cli}-${i + 1}` : cli;
-        const name = reserveAgentName(baseName, existingNames);
-        existingNames.add(name.toLowerCase());
-        if (get().spawn(name, cli)) sent++;
-        else clearPendingAgentName(name);
-      }
-      if (!sent) reply("daemon connection is offline — no agents spawned; reconnect and try again");
-      else reply(`spawn requests sent for ${sent === count ? count : `${sent}/${count}`} × ${cli}; waiting for daemon confirmation`);
-      return;
-    }
-    if (/^close (?:all )?(?:panels|cards|tools)$/.test(low)) {
-      void get().closeAllCards().then((closed) => {
-        reply(closed ? "closed all cards" : "close canceled; cards were left open");
-      });
-      return;
-    }
-    const km = low.match(/^(?:kill|stop|close)\s+(.+)$/);
-    if (km && !/^all\b/.test(km[1])) {
-      const q = km[1].trim();
-      const boardAgents = Object.values(get().agents).filter(
-        (a) => (a.board_id ?? "main") === get().activeBoard,
-      ).sort((a, b) => (a.seenAt ?? 0) - (b.seenAt ?? 0));
-      const hit = resolveAgent(boardAgents, q);
-      if (!hit) {
-        const detail = describeAgentMatch(boardAgents, q);
-        reply(low.startsWith("close ") && detail.startsWith("no agent matches ")
-          ? unrecognizedDexCommand(low, get().boards)
-          : detail);
-      }
-      else {
-        if (!daemonOnline()) return;
-        if (!get().kill(hit.agent.id)) {
-          reply("daemon connection is offline — kill request not sent; reconnect and try again");
-          return;
-        }
-        reply(`kill requested for ${hit.label}; confirm it in the board if prompted`);
-      }
-      return;
-    }
-    const am = low.match(/^(approve|allow|deny|reject)(?:\s+(.*))?$/);
-    if (am) {
-      const deny = am[1] === "deny" || am[1] === "reject";
-      const q = am[2]?.trim() ?? "";
-      const boardAgents = Object.values(get().agents).filter(
-        (a) => (a.board_id ?? "main") === get().activeBoard,
-      );
-      const liveAgents = orderedAgents(boardAgents.filter((a) => a.status !== "exited"));
-      const boardAgentIds = new Set(liveAgents.map((a) => a.id));
-      const pending = Object.keys(get().approvals).filter((id) => boardAgentIds.has(id));
-      if (!pending.length) {
-        reply("nothing waiting for approval on this board");
-        return;
-      }
-      // No arg → the single pending approval (error if ambiguous).
-      const hit = q
-        ? resolveAgent(/^terminal\s+\d+$/.test(q) ? boardAgents : liveAgents, q)
-        : pending.length === 1
-          ? { agent: get().agents[pending[0]], label: get().agents[pending[0]]?.name ?? "?" }
-          : undefined;
-      if (!hit?.agent) {
-        reply(q ? describeAgentMatch(liveAgents, q) : `${pending.length} approvals pending — name one`);
-        return;
-      }
-      if (hit.agent.status === "exited") {
-        reply(`${hit.label} already exited`);
-        return;
-      }
-      if (!get().approvals[hit.agent.id]) {
-        reply(`${hit.label} has nothing pending`);
-        return;
-      }
-      if (get().approvalRequests[hit.agent.id]) {
-        reply(`an approval decision is already awaiting daemon confirmation for ${hit.label}`);
-        return;
-      }
-      const line = get().approvals[hit.agent.id];
-      if (!daemonOnline()) return;
-      void (deny ? get().denyInput(hit.agent.id) : get().approveInput(hit.agent.id)).then((sent) => {
-        if (!sent) {
-          reply(`daemon connection is offline — ${deny ? "denial" : "approval"} request not sent; try again`);
-          return;
-        }
-        reply(`${deny ? "denial" : "approval"} request sent for ${hit.label}: ${line}`);
-      });
-      return;
-    }
-    if (/^kill all$/.test(low)) {
-      if (!daemonOnline()) return;
-      const board = get().activeBoard;
-      const ids = Object.values(get().agents)
-        .filter((a) => (a.board_id ?? "main") === board && a.status !== "exited")
-        .map((a) => a.id);
-      if (!ids.length) {
-        reply("no live agents on this board to kill");
-        return;
-      }
-      let sent = 0;
-      for (const id of ids) if (get().kill(id)) sent++;
-      if (!sent) reply("kill requests were not sent — reconnect and try again");
-      else reply(`kill requests sent for ${sent === ids.length ? sent : `${sent}/${ids.length}`} agent${sent === 1 ? "" : "s"}; confirm each in the board if prompted`);
-      return;
-    }
-    const individualPauseResume = low.match(/^(pause|resume)\s+(?!all$)(.+)$/);
-    if (individualPauseResume) {
-      const action = individualPauseResume[1];
-      const rawQuery = individualPauseResume[2].trim();
-      const resumeConversation = action === "resume" && /^session\s+/i.test(rawQuery);
-      const q = resumeConversation
-        ? rawQuery.replace(/^session\s+/i, "").trim()
-        : rawQuery;
-      if (!q) {
-        reply("usage: resume session <agent>");
-        return;
-      }
-      const boardAgents = Object.values(get().agents).filter(
-        (a) => (a.board_id ?? "main") === get().activeBoard,
-      );
-      const hit = resolveAgent(boardAgents, q);
-      if (!hit) {
-        reply(describeAgentMatch(boardAgents, q));
-      } else if (hit.agent.status === "exited" && resumeConversation) {
-        if (!daemonOnline()) return;
-        get().resumeAgent(hit.agent.id);
-        reply(`conversation resume request sent for ${hit.label}; check daemon notifications for the result`);
-      } else if (resumeConversation) {
-        reply(`${hit.label} is still running; use resume ${hit.label} to continue a paused process`);
-      } else if (hit.agent.status === "exited") {
-        reply(`${hit.label} already exited`);
-      } else {
-        if (!daemonOnline()) return;
-        const request = action === "pause"
-          ? get().pauseAgent(hit.agent.id)
-          : get().continueAgent(hit.agent.id);
-        void Promise.resolve(request).then((sent) => {
-          if (!sent) {
-            reply(`${action} request failed for ${hit.label}; check the daemon notification for the reason`);
-            return;
-          }
-          reply(`${action} request sent to ${hit.label}; watch daemon notifications for the result`);
-        });
-      }
-      return;
-    }
-    if (/^pause(?:\s+all)?$/.test(low)) {
-      if (!daemonOnline()) return;
-      void Promise.resolve(get().pauseAll(get().activeBoard)).then((sent) => {
-        reply(sent
-          ? "pause request sent to live agents on this board; watch daemon notifications for the result"
-          : "pause request failed; check the daemon notification for the reason");
-      });
-      return;
-    }
-    if (/^resume(?:\s+all)?$/.test(low)) {
-      if (!daemonOnline()) return;
-      const boardId = get().activeBoard;
-      const live = Object.values(get().agents).filter(
-        (a) => (a.board_id ?? "main") === boardId && a.status !== "exited",
-      );
-      const exited = Object.values(get().agents).filter(
-        (a) => (a.board_id ?? "main") === boardId && a.status === "exited",
-      );
-      if (!live.length) {
-        reply(exited.length
-          ? `no live agents to resume; ${exited.length} exited conversation${exited.length === 1 ? "" : "s"} available — use resume session <agent>`
-          : "no agents on this board to resume");
-        return;
-      }
-      void Promise.resolve(get().resumeAll(get().activeBoard)).then((sent) => {
-        reply(sent
-          ? `resume request sent to live agents on this board${exited.length ? `; ${exited.length} exited conversation${exited.length === 1 ? "" : "s"} not included — use resume session <agent>` : ""}; watch daemon notifications for the result`
-          : "resume request failed; check the daemon notification for the reason");
-      });
-      return;
-    }
-    const pm = low.match(/^(?:apply|use|load) preset\s+(.+)$/);
-    if (pm) {
-      const presets = get().presets[get().activeBoard] ?? {};
-      const hit = Object.keys(presets).find((k) => k.toLowerCase() === pm[1].trim());
-      if (hit) {
-        const result = get().applyPreset(hit);
-        if (result.requested && result.sent < result.requested) {
-          reply(result.sent
-            ? `preset "${hit}" applied to existing agents; ${result.sent}/${result.requested} missing-agent spawn requests sent`
-            : `preset "${hit}" applied to existing agents, but no missing-agent spawn requests were sent — reconnect and try again`);
-        } else {
-          reply(`applied preset "${hit}"${result.requested ? `; ${result.sent} spawn requests sent, waiting for daemon confirmation` : ""}`);
-        }
-      } else {
-        reply(`no preset "${pm[1].trim()}" on this board`);
-      }
-      return;
-    }
-    const sp = t.match(/^save preset\s+(.+)$/i);
-    if (sp) {
-      get().savePreset(sp[1].trim());
-      reply(`saved preset "${sp[1].trim()}"`);
-      return;
-    }
-    if (/^show (?:chrome|panels|menus|ui)$/.test(low)) {
-      replyQuick(low);
-      return;
-    }
-    const PANELS = ["inbox", "automations", "loops", "presets", "history", "accounts", "memory", "notes", "artifacts", "vault", "skills", "settings", "canvas", "usage"];
-    const om = low.match(/^(?:open|show|go to)\s+([\w\s]+?)$/);
-    if (om) {
-      const panelName = om[1].trim();
-      const hit = PANELS.find((p) => panelName === p) ??
-        (panelName === "juice" ? "usage" : undefined);
-      if (hit) {
-        get().requestNav(hit);
-        reply(`opened ${hit}`);
-        return;
-      }
-      // `go to <agent>` is also a natural focus command. Resolve it before
-      // returning the panel router's unknown-command reply so agents named
-      // `Terminal N` work here. A registered panel alias keeps precedence.
-      if (low.startsWith("go to ")) {
-        if (Object.hasOwn(DEX_PANEL_ALIASES, panelName)) {
-          const panelAlias = DEX_PANEL_ALIASES[panelName];
-          get().openPanelNode(panelAlias);
-          reply(`opened ${panelName}`);
-          return;
-        }
-        const boardAgents = Object.values(get().agents).filter(
-          (a) => (a.board_id ?? "main") === get().activeBoard,
-        );
-        const agent = resolveAgent(boardAgents, panelName);
-        if (agent) {
-          get().requestFocus(agent.agent.id);
-          reply(`focusing ${agent.label}`);
-          return;
-        }
-        const ambiguity = describeAgentMatch(boardAgents, panelName);
-        if (!ambiguity.startsWith("no agent matches ")) {
-          reply(ambiguity);
-          return;
-        }
-        reply(unrecognizedDexCommand(`open ${panelName}`, get().boards));
-        return;
-      }
-      replyQuick(`open ${panelName}`);
-      return;
-    }
-    const pdfm = t.match(/^(?:pdf|export\s+pdf)\s+(.+)$/i);
-    if (pdfm) {
-      const q = pdfm[1].replace(/[?.\s]+$/, "").trim();
-      void import("../lib/boardDocs").then(({ buildDoc, buildAskDoc }) =>
-        import("../lib/pdf").then(({ downloadPdf }) => {
-          const kinds = ["overview", "onboarding", "architecture"] as const;
-          const k = kinds.find((x) => q.toLowerCase().includes(x));
-          const { title, md } = k ? buildDoc(k) : buildAskDoc(q);
-          downloadPdf(title, md);
-          get().artifactCreate("pdf", `PDF — ${title}`, undefined, md);
-          reply(`exported "PDF — ${title}" → Downloads + Artifacts`);
-        }),
-      );
-      return;
-    }
-    // Parse from the original input so task/file case is preserved. Resolve
-    // the CLI separately, case-insensitively, through resolveAgentCommand.
-    const parm = t.match(/^parallel\s+(\d+)\s+([\w-]+)\s+(.+)$/i);
-    if (parm) {
-      const rawCommand = parm[2];
-      const cmd = resolveAgentCommand(rawCommand);
-      if (!cmd) {
-        reply(`unsupported CLI \"${rawCommand}\" — supported: ${describeAgentCommands()}`);
-        return;
-      }
-      const requested = parseInt(parm[1], 10);
-      if (requested < 1) {
-        reply("parallel worker count must be at least 1");
-        return;
-      }
-      if (!daemonOnline()) return;
-      const n = Math.min(requested, DEX_MAX_PARALLEL_AGENTS);
-      const task = parm[3];
-      let sent = 0;
-      const existingNames = new Set(
-        Object.values(get().agents)
-          .filter((agent) => (agent.board_id ?? "main") === get().activeBoard)
-          .map((agent) => agent.name.toLowerCase()),
-      );
-      for (let i = 0; i < n; i++) {
-        const name = reserveAgentName(`${cmd}-p${i + 1}`, existingNames);
-        existingNames.add(name.toLowerCase());
-        if (get().spawn(
-          name,
-          cmd,
-          undefined,
-          undefined,
-          undefined,
-          `You are worker ${i + 1} of ${n} on a parallel task — each worker has its own worktree, work independently.\n\n${task}`,
-        )) sent++;
-        else clearPendingAgentName(name);
-      }
-      if (!sent) reply("daemon connection is offline — no parallel workers spawned; reconnect and try again");
-      else {
-        const capped = requested > DEX_MAX_PARALLEL_AGENTS
-          ? ` (requested ${requested}; limit ${DEX_MAX_PARALLEL_AGENTS})`
-          : "";
-        reply(`spawn requests sent for ${sent === n ? n : `${sent}/${n}`} of ${requested} requested ${cmd} workers${capped} on "${task.slice(0, 60)}" — waiting for daemon confirmation`);
-      }
-      return;
-    }
-    const hoff = low.match(/^handoff\s+(.+?)(?:\s+to\s+(\w+))?\s*$/);
-    if (hoff) {
-      const q = hoff[1].replace(/[?.\s]+$/, "").trim();
-      const boardAgents = Object.values(get().agents).filter(
-        (a) => (a.board_id ?? "main") === get().activeBoard,
-      ).sort((a, b) => (a.seenAt ?? 0) - (b.seenAt ?? 0));
-      const hit = resolveAgent(boardAgents, q);
-      if (!hit) {
-        reply(describeAgentMatch(boardAgents, q));
-      } else {
-        if (!daemonOnline()) return;
-        if (!get().handoff(hit.agent.id, hoff[2])) {
-          reply("handoff request was not sent — daemon connection is unavailable; reconnect and try again");
-          return;
-        }
-        reply(`handoff request sent for ${hit.label} → ${hit.agent.name.replace(/-next(-\d+)?$/, "")}-next (${hoff[2] ?? hit.agent.command ?? "same cli"}); waiting for daemon confirmation`);
-      }
-      return;
-    }
-    const pm2 = low.match(/^(?:permission|perm)\s+(.+?)\s+(supervised|auto[-_ ]?accept|auto|full)$/);
-    if (pm2) {
-      const q = pm2[1].replace(/[?.\s]+$/, "").trim();
-      const lvl = pm2[2].replace(/[- ]/g, "_");
-      const boardAgents = Object.values(get().agents).filter(
-        (a) => (a.board_id ?? "main") === get().activeBoard,
-      ).sort((a, b) => (a.seenAt ?? 0) - (b.seenAt ?? 0));
-      const hit = resolveAgent(boardAgents, q);
-      if (!hit) {
-        reply(describeAgentMatch(boardAgents, q));
-      } else {
-        if (!daemonOnline()) return;
-        void Promise.resolve(get().setPermission(hit.agent.id, lvl)).then((sent) => {
-          if (!sent) {
-            reply(`permission change was not sent to ${hit.label} — reconnect and try again`);
-            return;
-          }
-          reply(`permission change requested for ${hit.label} → ${lvl}; waiting for daemon confirmation`);
-        });
-      }
-      return;
-    }
-    const shm = low.match(/^(?:share|publish)\s+(.+)$/);
-    if (shm) {
-      const q = shm[1].replace(/[?.\s]+$/, "").trim();
-      const candidates = Object.values(get().artifacts).filter(
-        (a) => a.board_id === get().activeBoard && a.title.toLowerCase().includes(q),
-      );
-      const exact = candidates.filter((a) => a.title.toLowerCase() === q);
-      const matches = exact.length ? exact : candidates;
-      if (matches.length > 1) {
-        reply(`"${q}" matches multiple artifacts on this board: ${matches.map((a) => a.title).join(", ")} — name one more specifically`);
-        return;
-      }
-      const hit = matches[0];
-      if (!hit?.text) {
-        reply(`no artifact "${q}" with contents on this board`);
-        return;
-      }
-      void import("../lib/share").then(async ({ shareArtifactPdf }) => {
-        try {
-          const url = await shareArtifactPdf(hit.title.replace(/^PDF — /, ""), hit.text ?? "");
-          void navigator.clipboard.writeText(url).catch(() => {});
-          reply(`published "${hit.title}" → ${url} (copied — live while the app runs)`);
-        } catch (error) {
-          const detail = error instanceof Error ? error.message : String(error);
-          reply(detail.includes("share storage limit")
-            ? "publish capacity reached (128 links / 64 MiB); restarting releases capacity but invalidates existing links"
-            : `publish failed: ${detail}`);
-        }
-      });
-      return;
-    }
-    const ob = low.match(/^obsidian\s+(.+)$/);
-    if (ob) {
-      const text = t.replace(/^obsidian\s+/i, "").trim();
-      const dir = get().vaultDir;
-      if (!dir) {
-        reply("no vault connected — open Explorer/Obsidian and pick your vault dir first");
-        return;
-      }
-      if (!daemonOnline()) return;
-      const stamp = new Date().toISOString().slice(0, 16).replace("T", " ");
-      if (/^(?:summary|recap|status|digest)$/.test(text.toLowerCase())) {
-        const { activeBoard, agents: allAgents, boards, notes: allNotes } = get();
-        const boardAgents = Object.values(allAgents).filter(
-          (a) => (a.board_id ?? "main") === activeBoard,
-        );
-        const boardNotes = Object.values(allNotes ?? {}).filter(
-          (n) => n.board_id === activeBoard,
-        );
-        const boardName = boards[activeBoard] ?? activeBoard;
-        const lines = [
-          `## ${stamp} — ${boardName} recap`,
-          ...boardAgents.map((a) => {
-            const status = a.statusSource === "heuristic"
-              ? `${a.status} (inferred from terminal)`
-              : a.statusSource === "stored"
-                ? `${a.status} (restored; verify)`
-                : a.status;
-            return `- ${a.name} · ${a.command ?? "?"} · ${status}`;
-          }),
-          ...(boardNotes.length
-            ? ["", "### open notes", ...boardNotes.map(
-                (n) => `- [${n.col}] ${n.text}`,
-              )]
-            : []),
-        ];
-        if (!get().vaultAppend("canvas-dex.md", lines.join("\n"))) {
-          reply("Obsidian recap was not sent — daemon connection is unavailable");
-          return;
-        }
-        reply(
-          `Obsidian recap write requested for ${boardName} in canvas-dex.md; waiting for daemon confirmation`,
-        );
-        return;
-      }
-      if (!get().vaultAppend("canvas-dex.md", `- ${stamp} — ${text}`)) {
-        reply("Obsidian write was not sent — daemon connection is unavailable");
-        return;
-      }
-      reply("Obsidian write requested for canvas-dex.md; waiting for daemon confirmation");
-      return;
-    }
-    const nm = low.match(/^(?:note|todo|task)(?=\s|[:=-])\s*[:=-]?\s*(.*)$/);
-    if (nm?.[1]) {
-      const text = t.replace(/^(?:note|todo|task)\s*[:=-]?\s*/i, "").trim();
-      if (!daemonOnline()) return;
-      if (!get().noteUpsert(null, "todo", text)) {
-        reply("note request was not sent — daemon connection is unavailable");
-        return;
-      }
-      reply(`note request sent: ${text.slice(0, 80)}; waiting for daemon confirmation`);
-      return;
-    }
-    const nb = t.match(/^new\s+(?:board|space)\s+(.+)$/i);
-    if (nb) {
-      const name = nb[1].replace(/[?.\s]+$/, "").trim();
-      if (!daemonOnline()) return;
-      if (!get().createBoard(name)) {
-        reply("board creation was not sent — daemon connection is unavailable");
-        return;
-      }
-      reply(`board creation requested for "${name}"; waiting for daemon confirmation`);
-      return;
-    }
-    const rm = low.match(/^run\s+(?:automation\s+)?(.+)$/);
-    if (rm) {
-      const q = rm[1].replace(/[?.\s]+$/, "").trim();
-      const candidates = Object.values(get().automations);
-      const exact = candidates.filter((a) => a.name.toLowerCase() === q);
-      const matches = exact.length ? exact : candidates.filter((a) => a.name.toLowerCase().includes(q));
-      if (matches.length === 1) {
-        if (!daemonOnline()) return;
-        void Promise.resolve(get().runAutomation(matches[0].id)).then((sent) => {
-          if (!sent) {
-            reply(`automation run was not sent for "${matches[0].name}" — reconnect and try again`);
-            return;
-          }
-          reply(`automation run requested for "${matches[0].name}"; waiting for daemon confirmation`);
-        });
-      } else if (matches.length > 1) {
-        reply(`"${q}" matches multiple automations: ${matches.map((a) => a.name).join(", ")} — name one more specifically`);
-      } else {
-        reply(`no automation "${q}"`);
-      }
-      return;
-    }
-    if (low === "new task") {
-      get().focusSpawn();
-      reply("spawn chooser is on the Orchestrator card");
-      return;
-    }
-    const bm = low === "switch to" ? null : low.match(/^(?:board|space|switch(?:\s+to)?)\s+(.+)$/);
-    if (bm) {
-      const q = bm[1].replace(/[?.\s]+$/, "").replace(/^(?:board|space)\s+/, "").trim();
-      const hit = Object.entries(get().boards).find(
-        ([id, name]) =>
-          name.toLowerCase() === q || id === q || name.toLowerCase().startsWith(q),
-      );
-      if (hit) {
-        const switched = get().setActiveBoard(hit[0]);
-        const report = (ok: boolean) => reply(ok ? `switched to ${hit[1]}` : "switch canceled; board was left open");
-        if (typeof switched === "boolean") report(switched);
-        else void switched.then(report);
-      } else {
-        reply(`no board "${q}" — boards: ${Object.values(get().boards).join(", ")}`);
-      }
-      return;
-    }
-    if (/^(?:fit|fit view|reset view|zoom to fit|zoom out|overview|whole board|encuadrar|ajustar vista)\??$/.test(low)) {
-      get().requestView();
-      reply("fitted the whole board");
-      return;
-    }
-    const statusQuestion = low.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
-    if (/^(?:status|how are we|report|board state|what(?:'s| is) happening|what(?:'s| is) running|what agents are running|list agents|agent status|what needs attention|who needs me|what needs my attention|que esta pasando|que esta corriendo|que agentes estan corriendo|quien necesita mi atencion|que necesita mi atencion|estado de agentes)\??$/.test(statusQuestion)) {
-      const boardId = get().activeBoard;
-      const runningQuery = /^(?:what(?:'s| is) running|what agents are running|que esta corriendo|que agentes estan corriendo)\??$/.test(statusQuestion);
-      const boardAgents = Object.values(get().agents).filter((a) => (a.board_id ?? "main") === boardId);
-      const as = runningQuery ? boardAgents.filter((a) => a.status !== "exited") : boardAgents;
-      if (!as.length) {
-        reply(runningQuery ? "no live agents on this board" : "no agents on this board — 'spawn <cli>' to start");
-        return;
-      }
-      const stateOf = (a: LiveAgent) => {
-        // Process termination and pause are authoritative and must not be
-        // hidden by an old attention flag. Other live states may be inferred
-        // from PTY silence, so mark that uncertainty in Dex's summary.
-        const status = a.status === "exited"
-          ? "exited"
-          : a.paused
-            ? "paused"
-            : get().attention[a.id]
-              ? "needs attention"
-              : a.status;
-        return a.statusSource === "heuristic" ? `${status} (inferred from terminal)` :
-          a.statusSource === "stored" ? `${status} (restored; verify)` : status;
-      };
-      const by = new Map<string, number>();
-      for (const a of as) {
-        const status = stateOf(a);
-        by.set(status, (by.get(status) ?? 0) + 1);
-      }
-      const pending = Object.keys(get().approvals).filter((id) => as.some((a) => a.id === id));
-      const names = pending.map((id) => get().agents[id]?.name ?? id).slice(0, 3);
-      const boardName = get().boards[boardId] ?? boardId;
-      const summary = [...by].map(([k, v]) => `${v} ${k}`).join(", ");
-      reply(`${boardName}: ${as.length} ${runningQuery ? "live agent" : "agent"}${as.length === 1 ? "" : "s"} — ${summary}` +
-        (pending.length ? `; ${pending.length} approval${pending.length === 1 ? "" : "s"} needed${names.length ? ` (${names.join(", ")}${pending.length > names.length ? ", …" : ""})` : ""}` : ""));
-      return;
-    }
-    const fm = low.match(/^(?:focus|find|go to|show)\s+(?:agent|terminal)?\s*(.+)$/);
-    if (fm) {
-      const q = fm[1].trim();
-      const boardAgents = Object.values(get().agents).filter((a) => (a.board_id ?? "main") === get().activeBoard);
-      const hit = resolveAgent(boardAgents, q);
-      if (hit) {
-        get().requestFocus(hit.agent.id);
-        reply(`focusing ${hit.label}`);
-      } else {
-        reply(describeAgentMatch(boardAgents, q));
-      }
-      return;
-    }
-    const ck =
-      low.match(/^(?:check|peek|inspect|last(?:\s+line)?)\s+(?:on\s+|of\s+)?(.+)$/) ??
-      low.match(/^what(?:'s| is)\s+(.+?)\s+doing\s*\??$/);
-    if (ck) {
-      const q = ck[1].replace(/[?.\s]+$/, "").trim();
-      const boardAgents = Object.values(get().agents).filter(
-        (a) => (a.board_id ?? "main") === get().activeBoard,
-      ).sort((a, b) => (a.seenAt ?? 0) - (b.seenAt ?? 0));
-      const ctm = q.match(/^terminal\s+(\d+)$/);
-      const target = resolveAgent(boardAgents, q)?.agent;
-      if (!target) {
-        reply(describeAgentMatch(boardAgents, q));
-      } else {
-        const label = ctm ? `Terminal ${ctm[1]}` : target.name;
-        const buf = get().ptyBuffers[target.id];
-        const line = buf
-          ? new TextDecoder()
-              .decode(buf)
-              .replace(ANSI_RX, "")
-              .replace(/\r/g, "\n")
-              .split("\n")
-              .map((l) => l.trim())
-              .filter(
-                (l) => l && !l.endsWith("$") && !l.endsWith("%") && !l.endsWith("#"),
-              )
-              .pop()
-          : "";
-        reply(line ? `${label}: ${line.slice(0, 160)}` : `${label}: no output yet`);
-      }
-      return;
-    }
-    if (/^(?:help|commands|what can you do)\s*\??$/.test(low)) {
-      reply(describeDexHelp());
-      return;
-    }
-    if (/^(?:clear|wipe) thread$/.test(low)) {
-      const storageKey = threadKeyForCanvas(get().canvasId);
-      if (storageKey) localStorage.removeItem(storageKey);
-      set({ threadLog: [{ role: "thread", text: "thread cleared" }] });
-      if (storageKey) {
-        try {
-          localStorage.setItem(storageKey, JSON.stringify(get().threadLog));
-        } catch {
-          /* storage full — keep the confirmation in memory */
-        }
-      }
-      return;
-    }
-    if (/^gather(?: all| (?:loose )?(?:cards|windows))?$/.test(low)) {
-      const n = get().gatherLoose();
-      reply(n === null ? "couldn't find room to gather the loose windows" : n ? `gathered ${n} loose window${n === 1 ? "" : "s"} into a group` : "no loose windows to gather");
-      return;
-    }
-    if (/^hide (?:chrome|panels|menus|ui)$/.test(low)) {
-      set({ chromeHidden: true });
-      reply("chrome hidden — the eye button brings it back");
-      return;
-    }
-    if (/^show (?:chrome|panels|menus|ui)$/.test(low)) {
-      set({ chromeHidden: false });
-      reply("chrome shown");
-      return;
-    }
-    const st = t.match(/^(?:spawn|deploy)\s+([\w-]+)\s+(?:to|with task|task)\s+(.+)$/i);
-    if (st) {
-      const cli = resolveAgentCommand(st[1]);
-      if (!cli) {
-        reply(`unsupported CLI \"${st[1]}\" — supported: ${describeAgentCommands()}`);
-        return;
-      }
-      if (!daemonOnline()) return;
-      const existingNames = new Set(
-        Object.values(get().agents)
-          .filter((agent) => (agent.board_id ?? "main") === get().activeBoard)
-          .map((agent) => agent.name.toLowerCase()),
-      );
-      const name = reserveAgentName(cli, existingNames);
-      if (!get().spawn(name, cli, undefined, undefined, undefined, st[2])) {
-        clearPendingAgentName(name);
-        reply("agent spawn was not sent — daemon connection is unavailable");
-        return;
-      }
-      reply(`spawn request sent for ${cli} with task: "${st[2].slice(0, 60)}"; waiting for daemon confirmation`);
-      return;
-    }
-    if (/^(?:dossier|summary|summarize|summarise|digest|recap)(?:\s+(?:of\s+)?(?:this\s+)?(?:board|project|repo))?[?.!]*$/.test(low)) {
-      if (!daemonOnline()) return;
-      const boardId = get().activeBoard;
-      const sent = get().studioDocNow(boardId);
-      if (!sent) {
-        reply("board dossier request was not sent — daemon connection is unavailable");
-        return;
-      }
-      const boardName = get().boards[boardId] ?? boardId;
-      reply(`board dossier requested for ${boardName}; it will open in Studio when ready`);
-      return;
-    }
-    replyQuick(t);
-  },
-
   ptyBuffer: (agentId) => {
     flushPendingPtyState(get, (patch) => set(patch));
     return get().ptyBuffers[agentId];
@@ -5088,14 +3105,14 @@ export const useBoard = create<BoardState>((set, get) => ({
       return { ptyListeners: set_.size ? { ...rest, [agentId]: set_ } : rest };
     }),
 
-  sendInput: (agentId, bytes) => client?.ptyInput(agentId, bytes) ?? false,
+  sendInput: (agentId, bytes) => daemon.client?.ptyInput(agentId, bytes) ?? false,
   resizePty: (agentId, cols, rows) => {
     const state = get();
     const size = { cols, rows };
     const ptySize = { ...state.ptySize, [agentId]: size };
     const requestId = crypto.randomUUID();
     const pendingPtyResize = { ...state.pendingPtyResize, [agentId]: { ...size, requestId } };
-    const current = client;
+    const current = daemon.client;
     if (!current || !state.connected) {
       // Keep only the latest geometry while disconnected; don't send into a
       // closing socket/client queue because the board-level copy owns replay.
@@ -5134,7 +3151,7 @@ export const useBoard = create<BoardState>((set, get) => ({
     }
   },
 
-  requestTranscript: (agentId) => client?.transcript(agentId),
+  requestTranscript: (agentId) => daemon.client?.transcript(agentId),
 }));
 
 // Dev-only handle for console debugging — never shipped to Tauri prod usage.
