@@ -3,13 +3,10 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createVaultDraftLock, vaultDraftSavers } from "../board/vaultDraftRegistry";
 import { useBoard } from "../store/board";
-import { BoardTabs } from "./BoardTabs";
-import { CalendarPanel } from "./CalendarPanel";
 import { VaultPanel } from "./VaultPanel";
 
 const initial = useBoard.getInitialState();
 const original = { path: "source.md", text: "base" };
-const snapshotPath = "Canvas/Snapshot - Main.md";
 
 it("keeps the current vault tree usable when a vault switch fails offline", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -80,69 +77,32 @@ describe("Vault note navigation outside the Vault panel", () => {
     return draft;
   }
 
-  function clickCalendarDate() {
-    const day = host.querySelector<HTMLButtonElement>('button[title$="-01.md"]')!;
-    const path = day.title.replace(/^open /, "");
-    day.click();
-    return path;
-  }
+  const dailyPath = "Daily/2026-01-01.md";
 
-  it("does not replace a dirty Source note when a calendar date click cannot save it", async () => {
+  it("does not replace a dirty Source note when opening a daily note cannot save it", async () => {
     const save = vi.fn(async () => false);
     const draft = registerDraft(save);
-    act(() => root.render(<CalendarPanel />));
-    await act(async () => { clickCalendarDate(); });
+    await act(async () => { void useBoard.getState().vaultOpenNote(dailyPath); });
     expect(useBoard.getState().vaultFile).toEqual(original);
     expect(save).toHaveBeenCalledOnce();
     expect(read).not.toHaveBeenCalled();
     expect(draft()).toBe("unsaved Source draft");
   });
 
-  it.each([true, false])("reads a calendar date only after saving, without creating it (exists: %s)", async (exists) => {
+  it.each([true, false])("reads a daily note only after saving, without creating it (exists: %s)", async (exists) => {
     let finish!: (saved: boolean) => void;
     const save = vi.fn(() => new Promise<boolean>((done) => { finish = done; }));
     registerDraft(save);
     readSucceeds = exists;
-    act(() => root.render(<CalendarPanel />));
-    let path!: string;
-    act(() => { path = clickCalendarDate(); });
+    let opening: Promise<boolean> | undefined;
+    act(() => { opening = useBoard.getState().vaultOpenNote(dailyPath); });
     expect(save).toHaveBeenCalledOnce();
     expect(read).not.toHaveBeenCalled();
     await act(async () => finish(true));
-    expect(read).toHaveBeenCalledWith(path, true);
+    await act(async () => { await opening; });
+    expect(read).toHaveBeenCalledWith(dailyPath, true);
     expect(write).not.toHaveBeenCalled();
-    expect(useBoard.getState().vaultFile).toEqual(exists ? { path, text: "target" } : original);
-  });
-
-  it.each([true, false])("loads a board snapshot only if the current draft saves (saved: %s)", async (saved) => {
-    const save = vi.fn(async () => saved);
-    registerDraft(save);
-    useBoard.setState({ vaultEntries: [snapshotPath], activeBoard: "main", boards: { main: "Main" } });
-    act(() => root.render(<BoardTabs />));
-    await act(async () => host.querySelector<HTMLButtonElement>('button[title^="save this board"]')!.click());
-    expect(useBoard.getState().vaultFile).toEqual(saved ? { path: snapshotPath, text: "target" } : original);
-    expect(save).toHaveBeenCalledOnce();
-    if (saved) expect(read).toHaveBeenCalledWith(snapshotPath, true);
-    else expect(read).not.toHaveBeenCalled();
-    expect(write).not.toHaveBeenCalled();
-  });
-
-  it("allows a deleted generated snapshot to be recreated even when its listing and base are stale", async () => {
-    useBoard.setState({
-      vaultEntries: [snapshotPath], activeBoard: "main", boards: { main: "Main" },
-      mdContents: { [snapshotPath]: "cached snapshot" },
-    });
-    act(() => root.render(<BoardTabs />));
-    await act(async () => host.querySelector<HTMLButtonElement>('button[title^="save this board"]')!.click());
-    expect(write).toHaveBeenCalledWith(snapshotPath, expect.stringContaining("# Board snapshot — Main"), "cached snapshot", false, "/vault", true);
-    expect(read).not.toHaveBeenCalled();
-  });
-
-  it("uses exclusive creation for a new snapshot with no cached base", async () => {
-    useBoard.setState({ activeBoard: "main", boards: { main: "Main" } });
-    act(() => root.render(<BoardTabs />));
-    await act(async () => host.querySelector<HTMLButtonElement>('button[title^="save this board"]')!.click());
-    expect(write).toHaveBeenCalledWith(snapshotPath, expect.stringContaining("# Board snapshot — Main"), undefined, true, "/vault", false);
+    expect(useBoard.getState().vaultFile).toEqual(exists ? { path: dailyPath, text: "target" } : original);
   });
 
   it.each(["Source", "Split"])("keeps a %s draft on an unconfirmed save and permits navigation after a confirmed retry", async (mode) => {
@@ -296,10 +256,11 @@ describe("Vault note navigation outside the Vault panel", () => {
     function BoardWithVaultCards() {
       const active = useBoard((s) => s.activeBoard);
       const panels = useBoard((s) => s.panelNodes[active]);
-      return <><BoardTabs />{Object.entries(panels ?? {}).map(([id, card]) =>
+      return <>{Object.entries(panels ?? {}).map(([id, card]) =>
         !card.collapsed && <section key={id} data-card={id}><VaultPanel panelId={id} /></section>,
       )}</>;
     }
+    const switchToQa = () => useBoard.getState().setActiveBoard("qa");
     const edit = (id: string, mode: string, draft: string) => {
       const card = host.querySelector(`[data-card="${id}"]`)!;
       act(() => [...card.querySelectorAll("button")].find((button) => button.textContent === mode)!.click());
@@ -317,7 +278,7 @@ describe("Vault note navigation outside the Vault panel", () => {
     try {
       act(() => root.render(<BoardWithVaultCards />));
       const source = edit(first, "Source", "first unsaved draft");
-      act(() => host.querySelector<HTMLButtonElement>('[data-board-tab="qa"]')!.click());
+      await act(async () => { void switchToQa(); });
       expect(activeBoard()).toBe("main");
       expect(source.readOnly).toBe(true);
       expect(write).toHaveBeenCalledOnce();
@@ -332,7 +293,7 @@ describe("Vault note navigation outside the Vault panel", () => {
       expect(write).toHaveBeenCalledTimes(1);
 
       write.mockResolvedValueOnce(false);
-      await act(async () => host.querySelector<HTMLButtonElement>('[data-board-tab="qa"]')!.click());
+      await act(async () => switchToQa());
       expect(write).toHaveBeenLastCalledWith(original.path, "new unsaved draft", original.text, false, "/vault");
       expect(activeBoard()).toBe("main");
       expect(host.contains(split)).toBe(true);

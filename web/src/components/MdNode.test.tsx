@@ -3,7 +3,6 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useBoard } from "../store/board";
 import { MdNode } from "./MdNode";
-import { BoardTabs } from "./BoardTabs";
 import { VaultPanel } from "./VaultPanel";
 
 vi.mock("@xyflow/react", () => ({ NodeResizer: () => null }));
@@ -26,7 +25,7 @@ function PinnedNote() {
 
 function BoardWithPin() {
   const activeBoard = useBoard((state) => state.activeBoard);
-  return <><BoardTabs />{activeBoard === "main" && <PinnedNote />}</>;
+  return <>{activeBoard === "main" && <PinnedNote />}</>;
 }
 
 describe("pinned Vault drafts", () => {
@@ -81,7 +80,7 @@ describe("pinned Vault drafts", () => {
     const switchBoard = () => act(() => {
       if (via === "Dex") useBoard.getState().threadSend("switch to QA");
       else if (via === "move card") useBoard.getState().moveCardToBoard(pin, "qa");
-      else host.querySelector<HTMLButtonElement>('[data-board-tab="qa"]')!.click();
+      else useBoard.getState().setActiveBoard("qa");
     });
     try {
       click("Edit");

@@ -30,7 +30,7 @@ Wire protocol is versioned: JSON control frames (`cmd`/`type`) plus binary PTY f
 
 ## Security model
 
-- Daemon binds `127.0.0.1` only and requires a per-launch token (`CANVASD_TOKEN`, printed at startup; `?token=` on WS, `Bearer` on HTTP).
+- Daemon binds `127.0.0.1` only and requires a per-launch token (`CANVASD_TOKEN`, printed at startup; `?token=` on WS, `Bearer` on HTTP). That token is the operator bootstrap credential — it never expires and cannot be revoked, so don't share it. For anything else (a read-only view, a second device, a temporary guest) mint a scoped token instead: `POST /api/tokens` with `{"scope": "observer", "ttl_secs": 3600}` returns a revocable token; `observer` scope is read-only everywhere, `operator` is full access, and `POST /api/tokens/revoke` kills a minted token immediately.
 - `cwd` is sanitized against path traversal; agent env is an allowlist (`TERM`, `PATH`, `HOME`, `CANVAS_AGENT_ID`).
 - Destructive actions ride a dedicated `confirm_destructive` control message — never inferred from prompt text.
 - Permission levels are normalized server-side; unknown values clamp to `supervised`.
