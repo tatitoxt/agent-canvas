@@ -367,17 +367,19 @@ export function createVaultSlice(set: VaultSet, get: VaultGet, deps: VaultSliceD
       return client.vaultWriteAsset(d, path, data);
     },
     vaultDelete: async (path) => {
-      if (!deps.getClient() || !get().vaultDir) {
+      const connection = deps.getClient();
+      if (!connection || !get().vaultDir) {
         get().notify("Vault is not connected; delete was not sent.");
         return false;
       }
       try {
         return await mutateVaultNote(
           { get, set, persist: deps.persistCanvasValue, notify: (text) => get().notify(text) },
-          deps.getClient(),
+          connection,
           path,
           null,
-          (connection, dir) => connection.vaultDelete(dir, path),
+          (conn, dir) => conn.vaultDelete(dir, path),
+          () => deps.getClient() === connection,
         );
       } catch (error) {
         get().notify(`Vault delete failed: ${error instanceof Error ? error.message : String(error)}`);
@@ -386,7 +388,8 @@ export function createVaultSlice(set: VaultSet, get: VaultGet, deps: VaultSliceD
     },
     vaultRename: async (path, newPath) => {
       const { canvasId, activeBoard, vaultDir: dir } = get();
-      if (!deps.getClient() || !dir) {
+      const connection = deps.getClient();
+      if (!connection || !dir) {
         get().notify("Vault is not connected; rename was not sent.");
         return false;
       }
@@ -395,11 +398,11 @@ export function createVaultSlice(set: VaultSet, get: VaultGet, deps: VaultSliceD
       try {
         if (!await mutateVaultNote(
           { get, set, persist: deps.persistCanvasValue, notify: (text) => get().notify(text) },
-          deps.getClient(),
+          connection,
           path,
           newPath,
-          (connection) => connection.vaultRename(dir, path, newPath),
-          () => vaultNavigationIntent === intent && vaultNoteSession === session,
+          (conn) => conn.vaultRename(dir, path, newPath),
+          () => deps.getClient() === connection && vaultNavigationIntent === intent && vaultNoteSession === session,
         )) return false;
         const current = get();
         if (vaultNavigationIntent === intent && vaultNoteSession === session &&
