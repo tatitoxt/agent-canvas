@@ -716,10 +716,10 @@ impl Orchestrator {
     /// Re-launch an exited agent in place: same id, same worktree, same
     /// command — the durable-session answer to a daemon/app restart, and
     /// the generic counterpart to provider-aware resume: it restarts ANY
-    /// command, not just the CLIs `cli_session` knows. True PTY reattach
-    /// is impossible once the owning process died (the master fd is
-    /// gone); respawn is the honest version of "the session came back":
-    /// same node, same files, same transcript, fresh shell.
+    /// command, not just the CLIs `cli_session` knows. Respawn is the
+    /// fallback for when the detached shim is gone too — a reattached
+    /// shell never reaches this path: same node, same files, same
+    /// transcript, fresh shell.
     pub fn respawn(&self, agent_id: &str) -> Result<(), String> {
         let (id, name, command, _wt, status, workspace_id, permission, board_id, account_id) = self
             .store

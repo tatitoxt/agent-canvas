@@ -1259,9 +1259,9 @@ fn spawn_agent_inner(
 /// Re-launch an exited agent in place: same id, same worktree, same
 /// command — the durable-session answer to a daemon restart, and the
 /// generic counterpart to provider-aware resume: it restarts ANY
-/// command, not just the CLIs `cli_session` knows. True PTY reattach
-/// is impossible once the owning process died (the master fd is
-/// gone); respawn is the honest version of "the session came back".
+/// command, not just the CLIs `cli_session` knows. Respawn is the
+/// fallback for when the detached shim is gone too — a reattached
+/// shell never reaches this path.
 fn respawn_agent(state: &Arc<AppState>, agent_id: &str) -> Result<()> {
     let (id, name, command, _wt, status, workspace_id, permission, board_id, account_id) = state
         .store

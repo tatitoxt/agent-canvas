@@ -6,13 +6,33 @@ files that implement it; "next" items are staged, not committed.
 ## Now
 
 **Daemon & transport**
-- `canvasd`: axum daemon on `127.0.0.1:4242`, per-launch token auth —
+- `canvasd`: axum daemon on `127.0.0.1:4242`, scoped token auth —
   `crates/canvasd/src/main.rs`.
+- Scoped tokens: the per-launch token is a bootstrap `operator`
+  credential; `POST /api/tokens` mints revocable `operator`/`observer`
+  tokens with optional TTLs (observer = read-only, enforced on WS and
+  HTTP), `POST /api/tokens/revoke` kills them — `main.rs` (`token_mint`,
+  `token_revoke`, `resolve_scope`), `store.rs` (`tokens` table).
+- Exposed-mode hardening (`CANVASD_HOST` non-loopback): share links
+  require a credential, CORS is deny-by-default
+  (`CANVASD_CORS_ORIGINS`), non-operator `/ws` sockets are capped
+  (`CANVASD_MAX_WS_CLIENTS`) — `main.rs`, `docs/EXPOSING.md`.
 - WebSocket protocol: JSON control frames (`ClientMsg`/`ServerMsg`) +
   binary PTY frames (`u8 len | agent_id | payload`) —
   `crates/canvasd/src/protocol.rs`, `docs/PROTOCOL.md`.
 - Real PTY per agent via `portable-pty`, rolling scrollback, ANSI-aware
   `CANVAS_RESULT:` tail scanner — `crates/canvasd/src/agent.rs`.
+- Detached PTY supervisor: agent shells run under
+  `canvasd-agent-shim`, a per-agent process that owns the PTY and
+  serves framed IO on a unix socket — a daemon restart re-attaches to
+  the live shim instead of losing the session —
+  `crates/canvasd/src/bin/canvasd-agent-shim.rs`,
+  `crates/canvasd/src/shim_proto.rs`, `agent.rs` (`reattach_detached`),
+  `main.rs` (restart re-attach on boot).
+- Per-CLI output parsing (partial): `CliKind` derives the interactive
+  CLI from the spawn command and `last_visible_line_for` parses
+  full-screen TUIs (Claude, Codex, Gemini) differently from plain
+  shells — `agent.rs`.
 - Per-agent git worktrees under `.canvas-worktrees/<id>` on branch
   `agent/<name>-<id>` — `agent.rs` (`spawn`), `main.rs` (`create agent`).
 
@@ -75,30 +95,34 @@ files that implement it; "next" items are staged, not committed.
 ## Next
 
 **Stage 1 — per-CLI awareness**
-- Parse CLI-specific replies: each supported CLI (`claude`, `codex`,
-  `gemini`, `aider`, … — the Dex keyword list in `board.ts`) gets a real
-  status/reply parser instead of the generic tail scan. Extends
-  `canvas_result_line`/`last_visible_line` in `agent.rs`.
-- Per-CLI usage metering: `SnapshotAgent.output_bytes` already counts PTY
-  bytes; next is real token/cost metering per CLI in `UsagePanel`/Juice.
+- Partially landed: `CliKind` + `last_visible_line_for` already parse
+  TUI output per CLI (`agent.rs`). Still pending: deeper per-CLI
+  status/reply parsers for each supported CLI (`claude`, `codex`,
+  `gemini`, `aider`, … — the Dex keyword list in `board.ts`) beyond
+  output-line extraction.
+- Per-CLI token/cost metering: `SnapshotAgent.output_bytes` already
+  counts PTY bytes; real token/cost metering per CLI in
+  `UsagePanel`/Juice is still pending.
 
-**Stage 2 — durable sessions**
-- Today: DB + transcripts survive restarts; live PTYs do not
-  (`mark_all_exited` on boot — `main.rs`). Exited agents restore
-  `resumable` when their worktree is intact and get one-click
-  `respawn_agent` — same id, worktree, command and scrollback (true
-  PTY reattach is impossible once the owning process died). Next:
-  keep agent shells alive under a detached supervisor so a daemon
-  restart can re-attach rather than respawn.
+**Stage 2 — durable sessions — done**
+- Landed: DB + transcripts survive restarts; exited agents restore
+  `resumable` with one-click `respawn_agent` — same id, worktree,
+  command and scrollback (`main.rs`); and live shells now run under
+  detached `canvasd-agent-shim` supervisors, so a daemon restart
+  re-attaches to the still-running shell rather than respawning it
+  (`agent.rs` `reattach_detached`, boot-time re-attach in `main.rs`).
 
 **Stage 3 — machines & bridges**
 - The Topbar machine menu already stubs `Cloud box` and `Phone`
   (`Topbar.tsx`, `drop("machine")`) — a remote runner that speaks the
-  same protocol, paired devices.
+  same protocol, paired devices. Blocked on cloud infrastructure: there
+  is no remote runner host yet, so this stage cannot start until one
+  exists.
 - Extras bubble already lists `VS Code`, `Discord`, `GitHub Actions`
   marked "soon" (`NavRail.tsx`, `ExtrasBubble`) — external app bridges
   land there.
 
 **Stage 4 — automation marketplace**
-- Automations + loops already persist and schedule (`store.rs`); next is
-  a shareable marketplace layer — import/export definitions, discovery.
+- Premature today. Automations + loops already persist and schedule
+  (`store.rs`), but a shareable marketplace layer — import/export
+  definitions, discovery — only makes sense once Stages 1–3 settle.
