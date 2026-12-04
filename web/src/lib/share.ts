@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { isTauri } from "../daemon/tauriClient";
 import { buildPdf, mdToLines } from "./pdf";
+import { bootstrapToken } from "./bootstrapToken";
 
 /** daemon REST base: same origin — canvasd serves the web build itself
  * (LAN/phone) and vite dev proxies /api, so the origin always reaches the
@@ -27,7 +28,7 @@ function toB64(bytes: Uint8Array): string {
 }
 
 function token(): string {
-  return new URLSearchParams(location.search).get("token") ?? "";
+  return bootstrapToken();
 }
 
 /** Publish an artifact's content as a PDF — returns a link anyone on this

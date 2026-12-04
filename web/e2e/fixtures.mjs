@@ -43,7 +43,8 @@ async function forgetAllAgents() {
   const { port, token } = JSON.parse(readFileSync(STATE, "utf8"));
   let ws;
   try {
-    ws = new WebSocket(`ws://127.0.0.1:${port}/ws?token=${token}`);
+    ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
+    ws.once("open", () => ws.send(JSON.stringify({ cmd: "authenticate", token })));
     const agents = await waitForSnapshot(ws);
     if (agents.length === 0) return;
     const pending = new Set(agents.map((agent) => agent.agent_id));
@@ -80,7 +81,8 @@ async function forgetAllAgents() {
     // actually empty instead of checking once.
     const deadline = Date.now() + 8_000;
     for (;;) {
-      ws = new WebSocket(`ws://127.0.0.1:${port}/ws?token=${token}`);
+      ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
+      ws.once("open", () => ws.send(JSON.stringify({ cmd: "authenticate", token })));
       const remaining = await waitForSnapshot(ws);
       try { ws.close(); } catch { /* gone */ }
       ws = undefined;

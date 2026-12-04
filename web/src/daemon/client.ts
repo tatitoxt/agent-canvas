@@ -251,7 +251,7 @@ export class CanvasClient {
     // there too; ?daemon=host:port overrides for remote/custom setups.
     const daemon =
       new URLSearchParams(location.search).get("daemon") ?? location.host;
-    this.ws = new WebSocket(`ws://${daemon}/ws?token=${token}`);
+    this.ws = new WebSocket(`ws://${daemon}/ws`);
     this.ws.binaryType = "arraybuffer";
     this.ws.onmessage = (ev) => {
       if (typeof ev.data === "string") {
@@ -335,6 +335,7 @@ export class CanvasClient {
     this.ws.onopen = () => {
       this.offlineTerminalNoticeShown = false;
       this.offlineControlNoticeShown = false;
+      this.ws.send(JSON.stringify({ cmd: "authenticate", token }));
       for (const [agentId, size] of this.pendingPtyResizes) {
         this.ws.send(JSON.stringify({ cmd: "pty_resize", agent_id: agentId, ...size }));
       }

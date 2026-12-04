@@ -8,6 +8,13 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum ClientMsg {
+    /// First control frame on an otherwise unauthenticated WebSocket. The
+    /// daemon accepts the legacy `?token=` upgrade parameter for one release,
+    /// but clients should authenticate in-band so the credential never enters
+    /// the URL.
+    Authenticate {
+        token: String,
+    },
     SpawnAgent {
         name: String,
         /// Command to run inside the PTY, e.g. "claude" or "bash".

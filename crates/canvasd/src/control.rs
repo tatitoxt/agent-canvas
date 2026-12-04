@@ -38,6 +38,7 @@ const WS_CONTROL_BURST_BYTES: f64 = 8.0 * 1024.0 * 1024.0;
 const WS_CONTROL_BYTES_PER_SECOND: f64 = 2.0 * 1024.0 * 1024.0;
 const WS_PTY_BURST_BYTES: f64 = 8.0 * 1024.0 * 1024.0;
 const WS_PTY_BYTES_PER_SECOND: f64 = 1024.0 * 1024.0;
+const MAX_PREAUTH_WS_CLIENTS: usize = 8;
 
 struct TokenBucket {
     tokens: f64,
@@ -602,11 +603,36 @@ fn snapshot_features() -> Vec<String> {
 struct ControlSocketState {
     orchestrator: Orchestrator,
     auth: ControlAuth,
+    preauth_ws_clients: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+/// RAII slot for one unauthenticated upgrade while it waits for the first
+/// control frame. The count releases when the socket authenticates or closes.
+struct PreauthWsClientGuard(Arc<std::sync::atomic::AtomicUsize>);
+
+impl Drop for PreauthWsClientGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+fn try_acquire_preauth_ws_slot(
+    counter: &Arc<std::sync::atomic::AtomicUsize>,
+) -> Option<PreauthWsClientGuard> {
+    use std::sync::atomic::Ordering;
+    counter
+        .try_update(Ordering::Acquire, Ordering::Relaxed, |n| {
+            (n < MAX_PREAUTH_WS_CLIENTS).then_some(n + 1)
+        })
+        .ok()
+        .map(|_| PreauthWsClientGuard(counter.clone()))
 }
 
 #[derive(Deserialize)]
 struct WsQuery {
-    token: String,
+    /// Legacy upgrade-time credential; preferred clients authenticate with
+    /// the first control frame so the token does not appear in URLs.
+    token: Option<String>,
 }
 
 /// Axum router exposing the native orchestration control socket at `/ws`.
@@ -623,7 +649,11 @@ pub fn router(orchestrator: Orchestrator, token: String) -> Router {
 pub fn router_with_auth(orchestrator: Orchestrator, auth: ControlAuth) -> Router {
     Router::new()
         .route("/ws", get(ws_handler))
-        .with_state(ControlSocketState { orchestrator, auth })
+        .with_state(ControlSocketState {
+            orchestrator,
+            auth,
+            preauth_ws_clients: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        })
 }
 
 async fn ws_handler(
@@ -631,14 +661,47 @@ async fn ws_handler(
     Query(q): Query<WsQuery>,
     State(state): State<ControlSocketState>,
 ) -> impl IntoResponse {
-    let Some(identity) = state.auth.identity(&q.token) else {
-        return (StatusCode::UNAUTHORIZED, "invalid session token").into_response();
+    let mut preauth_slot = None;
+    let identity = match q.token {
+        Some(token) => {
+            let Some(identity) = state.auth.identity(&token) else {
+                return (StatusCode::UNAUTHORIZED, "invalid session token").into_response();
+            };
+            Some(identity)
+        }
+        None => {
+            let Some(slot) = try_acquire_preauth_ws_slot(&state.preauth_ws_clients) else {
+                return (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "too many unauthenticated websocket clients",
+                )
+                    .into_response();
+            };
+            preauth_slot = Some(slot);
+            None
+        }
     };
     ws.max_message_size(8 * 1024 * 1024)
         // Keep frame == message cap: some browsers (Firefox) send ws payloads
         // as a single frame, so a smaller frame cap rejects valid uploads.
         .max_frame_size(8 * 1024 * 1024)
-        .on_upgrade(move |socket| handle_socket(socket, state, identity))
+        .on_upgrade(move |socket| handle_socket(socket, state, identity, preauth_slot))
+}
+
+/// Read the first-frame bootstrap credential. Board state is replayed only
+/// after this succeeds, so an unauthenticated socket never observes the canvas.
+async fn read_bootstrap_token(socket: &mut WebSocket) -> Option<String> {
+    let msg = match tokio::time::timeout(Duration::from_secs(10), socket.recv()).await {
+        Ok(Some(Ok(msg))) => msg,
+        _ => return None,
+    };
+    match msg {
+        Message::Text(text) => match serde_json::from_str::<ClientMsg>(&text) {
+            Ok(ClientMsg::Authenticate { token }) => Some(token),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 fn snapshot_for(state: &ControlSocketState) -> Result<ServerMsg> {
@@ -655,8 +718,32 @@ fn snapshot_for(state: &ControlSocketState) -> Result<ServerMsg> {
 async fn handle_socket(
     mut socket: WebSocket,
     state: ControlSocketState,
-    identity: ControlIdentity,
+    preauthenticated: Option<ControlIdentity>,
+    preauth_slot: Option<PreauthWsClientGuard>,
 ) {
+    let identity = match preauthenticated {
+        Some(identity) => identity,
+        None => {
+            let _preauth_slot = preauth_slot;
+            let Some(token) = read_bootstrap_token(&mut socket).await else {
+                let close = CloseFrame {
+                    code: close_code::POLICY,
+                    reason: "first control frame must authenticate".into(),
+                };
+                let _ = socket.send(Message::Close(Some(close))).await;
+                return;
+            };
+            let Some(identity) = state.auth.identity(&token) else {
+                let close = CloseFrame {
+                    code: close_code::POLICY,
+                    reason: "invalid session token".into(),
+                };
+                let _ = socket.send(Message::Close(Some(close))).await;
+                return;
+            };
+            identity
+        }
+    };
     let mut control_rx = state.orchestrator.subscribe_control();
     let mut pty_rx = state.orchestrator.subscribe_pty();
 
@@ -1104,6 +1191,9 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
     };
 
     match msg {
+        ClientMsg::Authenticate { .. } => {
+            orchestrator.emit_error(None, "socket is already authenticated");
+        }
         ClientMsg::SpawnAgent {
             name,
             command,
@@ -1592,6 +1682,18 @@ mod tests {
     }
 
     #[test]
+    fn preauth_websocket_slots_cap_and_release() {
+        let counter = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut slots = Vec::new();
+        for _ in 0..MAX_PREAUTH_WS_CLIENTS {
+            slots.push(try_acquire_preauth_ws_slot(&counter).unwrap());
+        }
+        assert!(try_acquire_preauth_ws_slot(&counter).is_none());
+        drop(slots.pop());
+        assert!(try_acquire_preauth_ws_slot(&counter).is_some());
+    }
+
+    #[test]
     fn websocket_control_input_is_limited_per_bucket_and_refills() {
         let now = Instant::now();
         let mut limiter = WsIngressLimiter::at(now);
@@ -1688,6 +1790,7 @@ mod tests {
         let state = ControlSocketState {
             orchestrator: orchestrator.clone(),
             auth,
+            preauth_ws_clients: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         };
         let mut rx = orchestrator.subscribe_control();
         for msg in [
@@ -1725,6 +1828,7 @@ mod tests {
         let state = ControlSocketState {
             orchestrator: orchestrator.clone(),
             auth: ControlAuth::new("operator-token".to_string()),
+            preauth_ws_clients: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         };
         let mut rx = orchestrator.subscribe_control();
 

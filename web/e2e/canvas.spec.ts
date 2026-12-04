@@ -7,7 +7,7 @@ const stack = () => JSON.parse(readFileSync(resolve(import.meta.dirname, ".e2e-s
 async function boot(page: import("@playwright/test").Page) {
   const { port, token, vault } = stack();
   await page.addInitScript((v) => localStorage.setItem("cv-vault-dir", v), vault);
-  await page.goto(`http://127.0.0.1:${port}/?token=${token}`);
+  await page.goto(`http://127.0.0.1:${port}/#token=${token}`);
   await expect(page.locator(".react-flow")).toBeVisible({ timeout: 15_000 });
   return { port, token, vault };
 }

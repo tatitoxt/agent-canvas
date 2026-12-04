@@ -2,11 +2,12 @@
 import WebSocket from "ws";
 
 const token = process.argv[2];
-const ws = new WebSocket(`ws://127.0.0.1:4277/ws?token=${token}`);
+const ws = new WebSocket("ws://127.0.0.1:4277/ws");
 let agentId = null;
 let saw = "";
 
 ws.on("open", () => {
+  ws.send(JSON.stringify({ cmd: "authenticate", token }));
   ws.send(JSON.stringify({ cmd: "spawn_agent", name: "t1", command: "bash", cwd: "." }));
 });
 

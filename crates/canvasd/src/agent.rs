@@ -901,8 +901,8 @@ fn spawn_writer(sink: PtySink) -> (std::sync::mpsc::Sender<PendingPtyWrite>, Arc
 }
 
 /// Create-or-assert the shim dir is ours alone: the socket, the spawn
-/// spec (which carries the launch token) and the runtime credential file
-/// all live there — a pre-planted foreign-owned dir would turn every one
+/// spec and the runtime credential file all live there — a pre-planted
+/// foreign-owned dir would turn every one
 /// of them into a leak or a hijack. Callers fall back to an unsupervised
 /// shell rather than trusting it.
 #[cfg(unix)]
@@ -1098,9 +1098,8 @@ impl AgentManager {
             return Ok(None);
         };
         let dir = shim_dir(&self.transcript_dir.lock().unwrap());
-        // 0700: the dir holds the control socket AND the spawn spec, which
-        // carries the operator launch token in `env`. Other local accounts
-        // must not reach either one.
+        // 0700: the dir holds the control socket, spawn spec and runtime
+        // credential file. Other local accounts must not reach them.
         secure_shim_dir(&dir)?;
         let sock = sock_path(&dir, id);
         let spec_file = spec_path(&dir, id);
@@ -1109,8 +1108,31 @@ impl AgentManager {
         // for the fresh port/token instead of trusting its stale env.
         // Absolute: the agent's cwd is its worktree, not the daemon's.
         let runtime = runtime_path(&std::fs::canonicalize(&dir).unwrap_or(dir.clone()), id);
-        let mut env = env.to_vec();
-        env.push((
+        let port = env
+            .iter()
+            .find(|(k, _)| k == "CANVAS_PORT")
+            .and_then(|(_, v)| v.parse::<u16>().ok());
+        let token = env.iter().find(|(k, _)| k == "CANVAS_TOKEN");
+        if let (Some(port), Some((_, token))) = (port, token) {
+            if let Err(error) = write_runtime_file(&runtime, port, token) {
+                // The shim env no longer carries CANVAS_TOKEN, so launching
+                // without this file would silently break canvasctl. Degrade
+                // to the direct PTY path, where the inherited env still works.
+                tracing::warn!(agent_id = %id, %error, "could not write canvasctl runtime credential");
+                return Ok(None);
+            }
+        }
+        // Shim-backed shells authenticate through the runtime file alone.
+        // Keeping CANVAS_TOKEN out of their environment also keeps it out of
+        // the on-disk spawn spec, `/proc/<pid>/environ`, child processes and
+        // crash dumps. The direct-PTY fallback still receives the inherited
+        // env because it has no runtime-file bootstrap.
+        let mut shim_env: Vec<(String, String)> = env
+            .iter()
+            .filter(|(key, _)| key != "CANVAS_TOKEN" && key != "CANVAS_STATE_FILE")
+            .cloned()
+            .collect();
+        shim_env.push((
             "CANVAS_STATE_FILE".into(),
             runtime.to_string_lossy().to_string(),
         ));
@@ -1118,18 +1140,10 @@ impl AgentManager {
             program: "/bin/bash".into(),
             args: vec!["-lc".into(), unix_shell_script(command)],
             cwd: spawn_dir.to_path_buf(),
-            env: env.clone(),
+            env: shim_env,
             cols: 80,
             rows: 24,
         };
-        let port = env
-            .iter()
-            .find(|(k, _)| k == "CANVAS_PORT")
-            .and_then(|(_, v)| v.parse::<u16>().ok());
-        let token = env.iter().find(|(k, _)| k == "CANVAS_TOKEN");
-        if let (Some(port), Some((_, token))) = (port, token) {
-            let _ = write_runtime_file(&runtime, port, token);
-        }
         {
             use std::os::unix::fs::OpenOptionsExt;
             let mut f = std::fs::OpenOptions::new()
@@ -3359,6 +3373,56 @@ mod tests {
 
         manager2.kill(id).unwrap();
         let _ = exit_rx2.try_recv();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn shim_shell_scrubs_canvas_token_env() {
+        let dir = git_temp_root();
+        let transcripts = dir.join("transcripts");
+        std::fs::create_dir_all(&transcripts).unwrap();
+        let id = "agent-shim-env00";
+        std::fs::create_dir_all(dir.join(".canvas-worktrees").join(id)).unwrap();
+
+        let manager = AgentManager::new();
+        manager.set_transcript_dir(transcripts.clone());
+        manager.set_shim_exe(shim_test_exe());
+        manager.set_env("CANVAS_PORT", "43210");
+        manager.set_env("CANVAS_TOKEN", "launch-secret");
+        let (out_tx, mut out_rx) = mpsc::channel(1024);
+        let (exit_tx, _exit_rx) = mpsc::unbounded_channel();
+        manager
+            .spawn_with_id(
+                id,
+                "sup",
+                "bash",
+                ".",
+                &dir,
+                "supervised",
+                out_tx,
+                exit_tx,
+                &[],
+            )
+            .unwrap();
+        manager
+            .write(id, b"env | grep '^CANVAS_' | sort\n")
+            .unwrap();
+        let output = drain_until(
+            &mut out_rx,
+            "CANVAS_STATE_FILE",
+            std::time::Duration::from_secs(10),
+        );
+        assert!(
+            output.contains("CANVAS_STATE_FILE"),
+            "shim shell did not report its runtime file: {output:?}"
+        );
+        assert!(
+            !output.contains("CANVAS_TOKEN=launch-secret"),
+            "shim shell inherited the launch token: {output:?}"
+        );
+
+        manager.kill(id).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

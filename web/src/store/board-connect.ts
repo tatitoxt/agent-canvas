@@ -1,4 +1,5 @@
 import { CanvasClient, type ServerMsg } from "../daemon/client";
+import { bootstrapToken } from "../lib/bootstrapToken";
 import { isTauri, TauriCanvasClient } from "../daemon/tauriClient";
 import { replayedPtyBytes } from "../board/ptyAccounting";
 import { resetPtyBufferWindow, seedPtyBufferWindow } from "../board/ptyBufferMeta";
@@ -17,9 +18,7 @@ import type { BoardState, LiveAgent, LiveEdge } from "./board";
 
 type DaemonTransport = CanvasClient | TauriCanvasClient;
 
-export const TOKEN = (import.meta.env.VITE_CANVAS_TOKEN as string | undefined) ??
-  new URLSearchParams(location.search).get("token") ??
-  "";
+export const TOKEN = bootstrapToken();
 
 let client: DaemonTransport | null = null;
 let pendingCanvasClient: DaemonTransport | null = null;

@@ -1,7 +1,7 @@
 # Wire Protocol
 
 One websocket carries everything between a client and canvasd
-(`GET /ws?token=…` on `127.0.0.1:4242` by default):
+(`GET /ws` on `127.0.0.1:4242` by default):
 
 - **JSON text frames** — control messages. Client → daemon: `ClientMsg`
   (tagged `cmd`, snake_case). Daemon → client: `ServerMsg` (tagged `type`,
@@ -10,8 +10,12 @@ One websocket carries everything between a client and canvasd
   `u8 agent_id_len | agent_id | payload` (`encode_pty_frame` /
   `decode_pty_frame`). Client writes PTY input as base64 JSON instead.
 
-On connect the daemon immediately sends `snapshot` with the full board
-state, then streams live events. Auth: `?token=` on `/ws`,
+The first client frame must be `{"cmd":"authenticate","token":"…"}`.
+Only after that credential validates does the daemon send `snapshot` with the
+full board state and stream live events; no board data crosses an
+unauthenticated socket. `?token=` on `/ws` is still accepted for one release
+as a legacy upgrade path, but clients must not send it: URLs leak into proxy
+logs, browser history and diagnostics. REST auth remains
 `Authorization: Bearer` on `/api/*`.
 
 ### Token scopes
@@ -34,7 +38,8 @@ The per-launch token printed at startup (`CANVASD_TOKEN=…`) is a bootstrap
 revoked, and dies with its daemon — a restart mints a fresh one. Additional
 tokens live in the `tokens` table of `.canvas/board.db` with
 `scope`/`created_at`/`expires_at`/`revoked`; expired or revoked tokens are
-rejected on `/ws` connect (`401`) and on REST (`401`), and live `/ws`
+rejected when presented on `/ws` (legacy query auth answers `401`; first-frame
+auth closes the socket) and on REST (`401`), and live `/ws`
 sockets are re-validated every few seconds so a dead credential cannot
 keep a connection alive. Mint and revoke via `POST /api/tokens` and
 `POST /api/tokens/revoke` (operator-only; `ttl_secs` ≤ 315360000).
@@ -42,6 +47,12 @@ keep a connection alive. Mint and revoke via `POST /api/tokens` and
 `gh` credentials.
 
 ## Client → daemon (`ClientMsg`)
+
+### Bootstrap
+
+| cmd            | Fields  | Effect |
+|----------------|---------|--------|
+| `authenticate` | `token` | First control frame on `/ws`; authenticates the socket with an operator or scoped token. Sending it again after authentication is an error. |
 
 ### Agents & terminals
 
@@ -202,7 +213,7 @@ that limitation in mind until native lifecycle hooks are available.
 | Route                     | Auth                    | Purpose |
 |---------------------------|-------------------------|---------|
 | `GET /health`             | —                       | `{status, version}`. |
-| `GET /ws?token=…`         | token                   | The channel above. |
+| `GET /ws`                 | first-frame `authenticate` | The channel above. Legacy `GET /ws?token=…` is accepted for one release. |
 | `GET /api/github/{*rest}?…` | `Authorization: Bearer` | Proxies `api.github.com` via `gh api` when `gh` is installed (authenticated), `curl` otherwise. |
 | `POST /api/share`         | `Authorization: Bearer` | Publish base64 artifact bytes (decoded cap 8 MB) → `{id, url}`. Lives only while the daemon runs. |
 | `GET /share/{id}`         | — (loopback) / `?key=` or token (exposed) | On loopback the unguessable 16-hex id is the capability. When the daemon binds a non-loopback address (`CANVASD_HOST`), a credential is required: the per-share `?key=` embedded in the publish link, `?token=`, or `Authorization: Bearer` (any scope) — see [EXPOSING.md](EXPOSING.md). |
@@ -223,9 +234,13 @@ ARCHITECTURE.md.
 
 ## `canvasctl`
 
-In-PTY helper (`crates/canvasd/src/bin/canvasctl.rs`). Every agent PTY
-gets `CANVAS_PORT`, `CANVAS_TOKEN`, `CANVAS_AGENT_ID`, so a process inside
-a terminal can drive its own canvas:
+In-PTY helper (`crates/canvasd/src/bin/canvasctl.rs`). Shim-backed Unix
+agent PTYs get `CANVAS_STATE_FILE` (plus `CANVAS_PORT` and
+`CANVAS_AGENT_ID`); the runtime file is rewritten by each daemon boot with
+the live port/token and is the credential source canvasctl trusts. Direct
+PTYs — Windows and the Unix fallback path — still receive `CANVAS_TOKEN` in
+the environment. In every case a process inside a terminal can drive its own
+canvas:
 
 | Command      | Effect |
 |--------------|--------|

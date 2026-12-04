@@ -7,6 +7,7 @@ class MockWebSocket {
   static readonly CLOSING = 2;
   static readonly CLOSED = 3;
   static instance: MockWebSocket;
+  static url = "";
   readyState = MockWebSocket.CONNECTING;
   send = vi.fn();
   addEventListener = vi.fn();
@@ -15,7 +16,8 @@ class MockWebSocket {
   onopen: (() => void) | null = null;
   onclose: (() => void) | null = null;
 
-  constructor(_url: string) {
+  constructor(url: string) {
+    MockWebSocket.url = url;
     MockWebSocket.instance = this;
   }
 }
@@ -50,8 +52,14 @@ describe("CanvasClient PTY transport errors", () => {
 
     MockWebSocket.instance.readyState = MockWebSocket.OPEN;
     MockWebSocket.instance.onopen?.();
-    expect(MockWebSocket.instance.send).toHaveBeenCalledTimes(1);
+    expect(MockWebSocket.url.endsWith("/ws")).toBe(true);
+    expect(MockWebSocket.url).not.toContain("token=");
+    expect(MockWebSocket.instance.send).toHaveBeenCalledTimes(2);
     expect(JSON.parse(MockWebSocket.instance.send.mock.calls[0][0] as string)).toEqual({
+      cmd: "authenticate",
+      token: "test-token",
+    });
+    expect(JSON.parse(MockWebSocket.instance.send.mock.calls[1][0] as string)).toEqual({
       cmd: "pty_resize",
       agent_id: "agent-a",
       cols: 120,
@@ -65,12 +73,16 @@ describe("CanvasClient PTY transport errors", () => {
       "Terminal connection is offline. Typed input was not sent; the latest resize will apply after reconnection.",
       "Terminal connection is offline. Typed input was not sent; the latest resize will apply after reconnection.",
     ]);
-    expect(MockWebSocket.instance.send).toHaveBeenCalledTimes(1);
+    expect(MockWebSocket.instance.send).toHaveBeenCalledTimes(2);
 
     MockWebSocket.instance.readyState = MockWebSocket.OPEN;
     MockWebSocket.instance.onopen?.();
-    expect(MockWebSocket.instance.send).toHaveBeenCalledTimes(2);
-    expect(JSON.parse(MockWebSocket.instance.send.mock.calls[1][0] as string)).toEqual({
+    expect(MockWebSocket.instance.send).toHaveBeenCalledTimes(4);
+    expect(JSON.parse(MockWebSocket.instance.send.mock.calls[2][0] as string)).toEqual({
+      cmd: "authenticate",
+      token: "test-token",
+    });
+    expect(JSON.parse(MockWebSocket.instance.send.mock.calls[3][0] as string)).toEqual({
       cmd: "pty_resize",
       agent_id: "agent-a",
       cols: 132,
@@ -91,7 +103,7 @@ describe("CanvasClient PTY transport errors", () => {
     MockWebSocket.instance.readyState = MockWebSocket.OPEN;
     MockWebSocket.instance.onopen?.();
     client.deleteBoard("board-a");
-    expect(MockWebSocket.instance.send).toHaveBeenCalledTimes(1);
+    expect(MockWebSocket.instance.send).toHaveBeenCalledTimes(2);
 
     MockWebSocket.instance.readyState = MockWebSocket.CLOSED;
     client.deleteBoard("board-b");

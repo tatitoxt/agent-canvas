@@ -62,10 +62,10 @@ pub fn log_path(shim_dir: &Path, agent_id: &str) -> PathBuf {
     shim_dir.join(format!("{agent_id}.log"))
 }
 
-/// Fresh port/token for canvasctl, rewritten by the daemon on every boot:
-/// a reattached shell's env still carries the launch-time token, which a
-/// restarted daemon no longer accepts — the file is how it learns the new
-/// one. `CANVAS_STATE_FILE` points here.
+/// Fresh port/token for canvasctl, rewritten by the daemon on every boot.
+/// New shim-backed shells do not carry `CANVAS_TOKEN` in their environment;
+/// shells launched by older versions may still carry a dead launch-time value.
+/// `CANVAS_STATE_FILE` points here and is the authoritative credential source.
 pub fn runtime_path(shim_dir: &Path, agent_id: &str) -> PathBuf {
     shim_dir.join(format!("{agent_id}.runtime.json"))
 }

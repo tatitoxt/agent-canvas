@@ -10,7 +10,8 @@ const stack = () => JSON.parse(readFileSync(resolve(import.meta.dirname, ".e2e-s
 function snapshotOf(): Promise<any> {
   const { port, token } = stack();
   return new Promise((res) => {
-    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?token=${token}`);
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
+    ws.onopen = () => ws.send(JSON.stringify({ cmd: "authenticate", token }));
     const timer = setTimeout(() => { try { ws.close(); } catch {} res(null); }, 6_000);
     ws.onmessage = (ev) => {
       if (typeof ev.data !== "string") return;
@@ -29,7 +30,7 @@ function snapshotOf(): Promise<any> {
 
 async function boot(page: import("@playwright/test").Page) {
   const { port, token } = stack();
-  await page.goto(`http://127.0.0.1:${port}/?token=${token}`);
+  await page.goto(`http://127.0.0.1:${port}/#token=${token}`);
   await expect(page.locator(".react-flow")).toBeVisible({ timeout: 15_000 });
 }
 
