@@ -123,11 +123,16 @@ mod imp {
     }
 
     pub fn run() -> Result<()> {
+        let args: Vec<String> = std::env::args().collect();
+        if args.iter().any(|arg| arg == "--version") {
+            println!("{SHIM_PROTOCOL_VERSION}");
+            return Ok(());
+        }
+
         // Survive the daemon: own session so the shim (and its PTY) is
         // re-parented to init rather than killed with canvasd's group.
         unsafe { libc::setsid() };
 
-        let args: Vec<String> = std::env::args().collect();
         let sock = PathBuf::from(arg_value(&args, "--sock")?);
         let spec_path = PathBuf::from(arg_value(&args, "--spec")?);
         let transcript_path = PathBuf::from(arg_value(&args, "--transcript")?);

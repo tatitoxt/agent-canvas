@@ -1118,6 +1118,23 @@ impl AgentManager {
         let Some(exe) = self.shim_exe() else {
             return Ok(None);
         };
+        // Older supervisors silently ignore --instance and therefore cannot
+        // be told apart from the zombie they replace. Never start one for a
+        // new agent; fall back to a direct PTY before a command can become
+        // unmanaged. Existing old supervisors can still be reattached with no
+        // expected instance when the daemon restarts.
+        let compatible = std::process::Command::new(&exe)
+            .arg("--version")
+            .output()
+            .map(|out| {
+                out.status.success()
+                    && String::from_utf8_lossy(&out.stdout).trim() == SHIM_PROTOCOL_VERSION
+            })
+            .unwrap_or(false);
+        if !compatible {
+            tracing::warn!(shim = %exe.display(), "agent shim does not support instance handshakes — direct PTY fallback");
+            return Ok(None);
+        }
         let dir = shim_dir(&self.transcript_dir.lock().unwrap());
         // 0700: the dir holds the control socket, spawn spec and runtime
         // credential file. Other local accounts must not reach them.
@@ -3429,6 +3446,54 @@ mod tests {
 
         manager2.kill(id).unwrap();
         let _ = exit_rx2.try_recv();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn incompatible_shim_falls_back_before_spawning_unmanaged_agent() {
+        let dir = git_temp_root();
+        let transcripts = dir.join("transcripts");
+        std::fs::create_dir_all(&transcripts).unwrap();
+        let id = "agent-shim-old00";
+        std::fs::create_dir_all(dir.join(".canvas-worktrees").join(id)).unwrap();
+
+        let manager = AgentManager::new();
+        manager.set_transcript_dir(transcripts.clone());
+        // An old supervisor exits nonzero for --version after missing its
+        // required launch flags. /bin/false exercises the same rejection path
+        // without depending on a stale binary.
+        manager.set_shim_exe("/bin/false");
+        let (out_tx, mut out_rx) = mpsc::channel(1024);
+        let (exit_tx, _exit_rx) = mpsc::unbounded_channel();
+        manager
+            .spawn_with_id(
+                id,
+                "sup",
+                "cat",
+                ".",
+                &dir,
+                "supervised",
+                out_tx,
+                exit_tx,
+                &[],
+            )
+            .unwrap();
+        assert!(
+            matches!(
+                manager.agents.lock().unwrap().get(id).unwrap().transport,
+                Transport::Direct { .. }
+            ),
+            "incompatible shim did not fall back to a managed direct PTY"
+        );
+        manager.write(id, b"echo managed-fallback\n").unwrap();
+        assert!(drain_until(
+            &mut out_rx,
+            "managed-fallback",
+            std::time::Duration::from_secs(5)
+        )
+        .contains("managed-fallback"));
+        manager.kill(id).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
