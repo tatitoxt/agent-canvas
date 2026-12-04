@@ -3598,14 +3598,28 @@ fn main() {
                         if let Some(line) = line {
                             if last_line.get(&id) != Some(&line) {
                                 last_line.insert(id.clone(), line.clone());
-                                emit_control(&handle, &ServerMsg::Activity { agent_id: id.clone(), line });
+                                emit_control(
+                                    &handle,
+                                    &ServerMsg::Activity {
+                                        agent_id: id.clone(),
+                                        line,
+                                    },
+                                );
                             }
                         }
                         if let Some(tail) = state.agents.tail_text(&id) {
-                            if let Some(usage) = canvasd::agent::usage_for(state.agents.cli_kind(&id), &tail) {
+                            if let Some(usage) =
+                                canvasd::agent::usage_for(state.agents.cli_kind(&id), &tail)
+                            {
                                 if last_usage.get(&id) != Some(&usage) {
                                     last_usage.insert(id.clone(), usage);
-                                    emit_control(&handle, &ServerMsg::Usage { agent_id: id, usage });
+                                    emit_control(
+                                        &handle,
+                                        &ServerMsg::Usage {
+                                            agent_id: id,
+                                            usage,
+                                        },
+                                    );
                                 }
                             }
                         }
