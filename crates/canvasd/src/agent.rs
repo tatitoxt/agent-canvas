@@ -1191,7 +1191,7 @@ impl AgentManager {
             out_tx,
             exit_tx,
             replay_disk,
-            pre_birth_tail,
+            Some(pre_birth_tail),
             75,
         ) {
             Ok(result) => Ok(result),
@@ -1221,12 +1221,13 @@ impl AgentManager {
         out_tx: mpsc::Sender<(AgentId, Vec<u8>)>,
         exit_tx: mpsc::UnboundedSender<AgentId>,
         replay_disk: bool,
-        // Transcript bytes the in-memory tail starts with. Every byte the
-        // shim streams afterwards — backlog flush first, then live output —
-        // appends exactly once, so the seed must NOT overlap them: the
-        // launch path captures it before the shim is born, the reattach
-        // path reads it off the stable transcript.
-        seed_tail: Vec<u8>,
+        // Transcript bytes the in-memory tail starts with, when the
+        // caller can snapshot them earlier than the connect (the launch
+        // path captures them before the shim is even born). `None` reads
+        // the transcript after the READY handshake instead — right for a
+        // reattach probe, which may find no shim at all and must not pay
+        // for a discarded history read.
+        seed_tail: Option<Vec<u8>>,
         // Connect attempts (~40ms apart): a just-spawned shim needs time
         // to bind; a reattach probe of a stale socket gives up fast.
         retries: u32,
@@ -1279,6 +1280,11 @@ impl AgentManager {
         let sink = PtySink::Sock(control.clone());
         let exited = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let last_output_at = Arc::new(Mutex::new(std::time::Instant::now()));
+        // Every byte the shim streams after this point — backlog flush
+        // first, then live output — appends to the tail exactly once, so
+        // the seed must not overlap the stream: launch passes the
+        // pre-birth snapshot, reattach reads the transcript now.
+        let seed_tail = seed_tail.unwrap_or_else(|| restored_tail(&self.transcript_path(id)));
         let tail = Arc::new(Mutex::new(seed_tail));
         spawn_shim_reader(
             stream,
@@ -1336,16 +1342,7 @@ impl AgentManager {
         }
         matches!(
             self.attach_shim(
-                id,
-                name,
-                command,
-                worktree,
-                permission,
-                out_tx,
-                exit_tx,
-                true,
-                restored_tail(&self.transcript_path(id)),
-                5,
+                id, name, command, worktree, permission, out_tx, exit_tx, true, None, 5,
             ),
             Ok(Some(_))
         )
