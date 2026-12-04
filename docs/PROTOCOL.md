@@ -123,6 +123,7 @@ Live events:
 | `spawned`             | `agent_id`, `name`, `command`, `permission`, `workspace_id?`, `board_id?` |
 | `status`              | `agent_id`, `status` — `idle` \| `working` \| `waiting` \| `blocked` \| `done` \| `exited`; `source` — `process` \| `canvas` \| `heuristic` \| `hook` \| `stored` |
 | `activity`            | `agent_id`, `line` — latest non-empty PTY line, ANSI-stripped (the node's live one-liner) |
+| `usage`               | `agent_id`, `usage` (`input_tokens`, `output_tokens`) — token counts the CLI itself emitted; absent for CLIs that expose nothing parseable |
 | `diff`                | `agent_id`, `files`, `paths[]`, `branch` — uncommitted worktree state (the node's diff badge) |
 | `needs_approval`      | `agent_id`, `line` — a supervised agent's PTY input matched a destructive pattern and is held |
 | `needs_attention`     | `agent_id`, `reason` — an automation guardrail fired (idle past `idle_secs`, or gated input its policy denied) |
@@ -143,6 +144,27 @@ Live events:
 | `studio_doc_md`       | `text` — `studio_doc` answer                           |
 | `vault_listing` / `vault_file` | `dir`, `entries[]` / `path`, `text` — vault answers |
 | `error`               | `agent_id?`, `message` — also the reply for `pause_all`/`resume_all` ("paused N agents") |
+
+## Per-CLI usage metering
+
+`usage` events and `SnapshotAgent.usage` report only what the CLI itself
+printed on its PTY — never estimates from byte counts or timing. Per CLI:
+
+| CLI      | What is parsed                                                        | Honesty notes |
+|----------|----------------------------------------------------------------------|---------------|
+| any      | JSON lines with a `usage`/`stats` object carrying `input_tokens`/`prompt_tokens`/`output_tokens`/`completion_tokens` (e.g. `claude --output-format json`, `--output-format stream-json` transcripts) | exact, machine-readable |
+| `codex`  | `tokens used: N` status/history lines                                 | cumulative count as printed |
+| `gemini` | `input tokens`/`output tokens` stats lines (what `/stats` prints)     | only present after the CLI prints stats |
+| `aider`  | `Tokens: X sent, Y received` per-turn lines                           | per-turn maxima, not session totals |
+| `claude` | nothing beyond the JSON markers above — the interactive TUI does not print reliable counts | chip hidden |
+| `opencode` | nothing parseable on the PTY stream                                | chip hidden |
+| shells/unknown | nothing                                                        | chip hidden |
+
+When a CLI exposes nothing parseable, no `usage` event fires and the card
+shows no token chip. Costs are not estimated: pricing depends on the model
+and account the daemon cannot see, so inventing a dollar figure would be
+fictional. `output_bytes` remains what it always was — replay accounting,
+not usage.
 
 `working`, `waiting`, and `idle` currently use PTY activity and prompt-shape
 heuristics. Idle-triggered loops observe the inferred `working → idle`

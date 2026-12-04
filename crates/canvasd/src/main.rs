@@ -20,7 +20,7 @@ use axum::{
 use base64::Engine;
 use canvasd::agent::{
     canvas_result_line_for, dirty_diff, dirty_file_count, dirty_files, last_visible_line_for,
-    sensitive_line, worktree_branch, AgentManager, CliKind,
+    sensitive_line, usage_for, worktree_branch, AgentManager, CliKind,
 };
 use canvasd::chain::{command_cli, substitute_cli};
 use canvasd::control::{
@@ -2514,6 +2514,8 @@ async fn main() -> Result<()> {
                 std::collections::HashMap::new();
             let mut last_line: std::collections::HashMap<String, String> =
                 std::collections::HashMap::new();
+            let mut last_usage: std::collections::HashMap<String, canvasd::agent::AgentUsage> =
+                std::collections::HashMap::new();
             let mut last_diff: std::collections::HashMap<String, (Vec<String>, String)> =
                 std::collections::HashMap::new();
             let mut tick = tokio::time::interval(std::time::Duration::from_secs(1));
@@ -2572,8 +2574,21 @@ async fn main() -> Result<()> {
                     if let Some(line) = line {
                         if last_line.get(&id) != Some(&line) {
                             last_line.insert(id.clone(), line.clone());
-                            let _ =
-                                ev.send(Event::Control(ServerMsg::Activity { agent_id: id, line }));
+                            let _ = ev.send(Event::Control(ServerMsg::Activity {
+                                agent_id: id.clone(),
+                                line,
+                            }));
+                        }
+                    }
+                    if let Some(tail) = agents.tail_text(&id) {
+                        if let Some(usage) = usage_for(agents.cli_kind(&id), &tail) {
+                            if last_usage.get(&id) != Some(&usage) {
+                                last_usage.insert(id.clone(), usage);
+                                let _ = ev.send(Event::Control(ServerMsg::Usage {
+                                    agent_id: id,
+                                    usage,
+                                }));
+                            }
                         }
                     }
                 }

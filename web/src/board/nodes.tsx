@@ -781,6 +781,7 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
         <RespawnButton agentId={data.id} />
         <span style={{ marginLeft: "auto", fontFamily: "var(--cv-font-mono)", display: "inline-flex", alignItems: "center", gap: 4 }}>
           <FooterElapsed agentId={data.id} />
+          <FooterUsage agentId={data.id} />
           <FooterSize agentId={data.id} />
         </span>
       </div>
@@ -837,6 +838,15 @@ function FooterElapsed({ agentId }: { agentId?: string }) {
   const m = Math.max(0, Math.floor((now - seenAt) / 60000));
   const label = m < 60 ? `${m}m` : `${Math.floor(m / 60)}h${String(m % 60).padStart(2, "0")}`;
   return <span title="running for">{label}&nbsp;&nbsp;</span>;
+}
+
+function FooterUsage({ agentId }: { agentId?: string }) {
+  const usage = useBoard((s) => (agentId ? s.agents[agentId]?.usage : undefined));
+  if (!usage) return null;
+  const total = usage.input_tokens + usage.output_tokens;
+  if (!total) return null;
+  const label = total >= 1000 ? `${(total / 1000).toFixed(total >= 10000 ? 0 : 1)}k tok` : `${total} tok`;
+  return <span title={`native CLI usage: ${usage.input_tokens.toLocaleString()} in / ${usage.output_tokens.toLocaleString()} out`} style={{ border: "1px solid var(--cv-glass-edge)", borderRadius: 999, padding: "1px 6px", whiteSpace: "nowrap" }}>{label}</span>;
 }
 
 function FooterSize({ agentId }: { agentId?: string }) {

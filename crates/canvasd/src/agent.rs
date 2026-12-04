@@ -128,6 +128,7 @@ pub enum CliKind {
     Codex,
     Gemini,
     Aider,
+    Opencode,
     Bash,
     Unknown,
 }
@@ -168,6 +169,7 @@ impl CliKind {
             "codex" => CliKind::Codex,
             "gemini" => CliKind::Gemini,
             "aider" => CliKind::Aider,
+            "opencode" | "opencode-ai" => CliKind::Opencode,
             "bash" | "sh" | "zsh" | "fish" | "dash" | "ksh" | "pwsh" | "powershell" | "cmd" => {
                 CliKind::Bash
             }
@@ -178,7 +180,10 @@ impl CliKind {
     /// Full-screen TUIs redraw spinners, box chrome and input echoes into
     /// the PTY stream; line-oriented programs (aider, shells) do not.
     fn is_fullscreen_tui(self) -> bool {
-        matches!(self, CliKind::Claude | CliKind::Codex | CliKind::Gemini)
+        matches!(
+            self,
+            CliKind::Claude | CliKind::Codex | CliKind::Gemini | CliKind::Opencode
+        )
     }
 }
 
@@ -1912,6 +1917,175 @@ pub fn last_visible_line(tail: &str) -> Option<String> {
     last_visible_line_for(CliKind::Unknown, tail)
 }
 
+/// Usage emitted by a CLI itself. PTY byte counts are deliberately excluded:
+/// they measure terminal rendering, not model tokens.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct AgentUsage {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+}
+
+impl AgentUsage {
+    pub fn total(self) -> u64 {
+        self.input_tokens.saturating_add(self.output_tokens)
+    }
+}
+
+/// Parse only documented, machine-readable/native usage markers already in
+/// the PTY transcript. Missing markers mean unknown usage, never an estimate.
+pub fn usage_for(cli: CliKind, tail: &str) -> Option<AgentUsage> {
+    let mut usage = AgentUsage::default();
+    let mut found = false;
+    for line in tail.lines().map(strip_ansi) {
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(line.trim()) else {
+            continue;
+        };
+        let candidate = value.get("usage").or_else(|| value.get("stats"));
+        if let Some(u) = candidate {
+            let input = u
+                .get("input_tokens")
+                .or_else(|| u.get("prompt_tokens"))
+                .and_then(|v| v.as_u64());
+            let output = u
+                .get("output_tokens")
+                .or_else(|| u.get("completion_tokens"))
+                .and_then(|v| v.as_u64());
+            if let Some(n) = input {
+                usage.input_tokens = usage.input_tokens.max(n);
+                found = true;
+            }
+            if let Some(n) = output {
+                usage.output_tokens = usage.output_tokens.max(n);
+                found = true;
+            }
+        }
+    }
+    if found {
+        return Some(usage);
+    }
+    // Line-oriented fallbacks for CLIs that print human-readable counts.
+    for line in tail.lines().map(strip_ansi) {
+        let lower = line.to_lowercase();
+        match cli {
+            CliKind::Codex => {
+                // codex prints "tokens used: 12,345" in its status/history.
+                if let Some(rest) = lower.split("tokens used").nth(1) {
+                    if let Some(n) = first_number(rest) {
+                        usage.output_tokens = usage.output_tokens.max(n);
+                        found = true;
+                    }
+                }
+            }
+            CliKind::Gemini => {
+                // gemini stats expose input/output token counts on lines.
+                let mut read_key = |key: &str, is_input: bool| {
+                    if let Some(pos) = lower.find(key) {
+                        if let Some(n) = first_number(&lower[pos + key.len()..]) {
+                            if is_input {
+                                usage.input_tokens = usage.input_tokens.max(n);
+                            } else {
+                                usage.output_tokens = usage.output_tokens.max(n);
+                            }
+                            found = true;
+                        }
+                    }
+                };
+                for key in ["input tokens", "prompt tokens"] {
+                    read_key(key, true);
+                }
+                for key in ["output tokens", "response tokens"] {
+                    read_key(key, false);
+                }
+                let _ = &mut read_key;
+            }
+            CliKind::Aider => {
+                // aider prints "Tokens: 1.2k sent, 345 received" per turn.
+                if let Some(rest) = lower.split("tokens:").nth(1) {
+                    if let Some(n) = first_number(rest) {
+                        usage.input_tokens = usage.input_tokens.max(n);
+                        found = true;
+                    }
+                    if lower.contains("received") {
+                        if let Some(rpos) = lower.find("received") {
+                            if let Some(n) = last_number(&lower[..rpos]) {
+                                usage.output_tokens = usage.output_tokens.max(n);
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if found {
+        Some(usage)
+    } else {
+        None
+    }
+}
+
+/// First integer in a string, tolerating thousands separators and a
+/// trailing "k" suffix (aider prints "1.2k").
+fn first_number(s: &str) -> Option<u64> {
+    let mut digits = String::new();
+    let mut frac_digits = 0usize;
+    let mut frac_seen = false;
+    let mut started = false;
+    let mut k_suffix = false;
+    for c in s.trim_start_matches([':', '=']).chars() {
+        match c {
+            '0'..='9' => {
+                started = true;
+                digits.push(c);
+                if frac_seen {
+                    frac_digits += 1;
+                }
+            }
+            ',' if started && !frac_seen => {}
+            '.' if started && !frac_seen => frac_seen = true,
+            'k' | 'K' if started => {
+                k_suffix = true;
+                break;
+            }
+            _ if !started => continue,
+            _ => break,
+        }
+    }
+    if !started {
+        return None;
+    }
+    if frac_seen && frac_digits > 0 {
+        let split = digits.len().saturating_sub(frac_digits);
+        digits.insert(split, '.');
+    }
+    let v: f64 = digits.parse().ok()?;
+    Some(if k_suffix {
+        (v * 1000.0) as u64
+    } else {
+        v as u64
+    })
+}
+
+/// Last integer embedded in a string (scanning backwards).
+fn last_number(s: &str) -> Option<u64> {
+    let chars: Vec<char> = s.chars().collect();
+    let mut i = chars.len();
+    while i > 0 {
+        i -= 1;
+        if chars[i].is_ascii_digit() {
+            let mut start = i;
+            while start > 0 && (chars[start - 1].is_ascii_digit() || chars[start - 1] == ',') {
+                start -= 1;
+            }
+            let digits: String = chars[start..=i].iter().filter(|c| **c != ',').collect();
+            if let Ok(n) = digits.parse() {
+                return Some(n);
+            }
+        }
+    }
+    None
+}
+
 /// [`last_visible_line`] aware of the CLI producing the output: spinner
 /// frames, box chrome and input echoes are skipped, response bullets
 /// stripped — the preview shows real content instead of redraw noise.
@@ -2311,6 +2485,34 @@ mod tests {
         // Unknown commands keep the generic parser.
         assert_eq!(CliKind::from_command("python3 agent.py"), CliKind::Unknown);
         assert_eq!(CliKind::from_command(""), CliKind::Unknown);
+    }
+
+    #[test]
+    fn usage_for_parses_only_cli_emitted_counts() {
+        // Codex status line.
+        let u = usage_for(CliKind::Codex, "working...\ntokens used: 12,345\nmore").unwrap();
+        assert_eq!(u.output_tokens, 12345);
+        assert_eq!(u.input_tokens, 0);
+        // Gemini stats lines.
+        let u = usage_for(CliKind::Gemini, "Input Tokens 1,204\nOutput Tokens 87").unwrap();
+        assert_eq!(u.input_tokens, 1204);
+        assert_eq!(u.output_tokens, 87);
+        // Aider per-turn line with k suffixes.
+        let u = usage_for(CliKind::Aider, "Tokens: 1.2k sent, 345 received.").unwrap();
+        assert_eq!(u.input_tokens, 1200);
+        assert_eq!(u.output_tokens, 345);
+        // JSON usage markers win regardless of CLI.
+        let json = r#"{"type":"result","usage":{"input_tokens":500,"output_tokens":42}}"#;
+        let u = usage_for(CliKind::Claude, json).unwrap();
+        assert_eq!(u.input_tokens, 500);
+        assert_eq!(u.output_tokens, 42);
+        // ANSI-wrapped output still parses.
+        let u = usage_for(CliKind::Codex, "\u{1b}[32mtokens used: 9,001\u{1b}[0m").unwrap();
+        assert_eq!(u.output_tokens, 9001);
+        // CLIs that emit nothing parseable degrade to None, never a guess.
+        assert!(usage_for(CliKind::Claude, "some ordinary output\n").is_none());
+        assert!(usage_for(CliKind::Opencode, "hello\n").is_none());
+        assert!(usage_for(CliKind::Bash, "").is_none());
     }
 
     #[test]
