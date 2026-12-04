@@ -7,21 +7,15 @@ import {
   getNodesBounds,
   getViewportForBounds,
   useReactFlow,
-  useViewport,
-  applyNodeChanges,
-  useNodesState,
   type FinalConnectionState,
   type Node,
-  type NodeChange,
   type NodeMouseHandler,
-  type OnNodeDrag,
 } from "@xyflow/react";
 import { AgentNode, OrchestratorNode, WebNode, WorkspaceNode } from "./board/nodes";
 import { ShapeNode } from "./components/ShapeNode";
-import { edgePoint, obstacleRects, segmentHitsRect, type Rect } from "./components/anchorGeom";
 import { MdNode } from "./components/MdNode";
 import { DelegationEdge } from "./board/edges";
-import { initialEdges, initialNodes } from "./board/mockData";
+import { initialEdges } from "./board/mockData";
 import { NavRail, RightRail, BottomDock } from "./components/NavRail";
 import { Icon } from "./components/icons";
 import { CanvasEmptyState } from "./components/CanvasEmptyState";
@@ -30,12 +24,20 @@ import { PanelNode } from "./board/PanelNode";
 import { PANEL_DEFS } from "./components/panelRegistry";
 import { PanelActionsCtx } from "./components/panelCtx";
 import { NoticePill } from "./components/NoticePill";
+import { AnchorCables } from "./components/AnchorCables";
+import { ViewportTracker } from "./components/ViewportTracker";
+import { PencilOverlay } from "./components/PencilOverlay";
+import { RegionShotOverlay } from "./components/RegionShotOverlay";
+import { useCanvasShortcuts } from "./lib/useCanvasShortcuts";
+import { useBaseNodes } from "./board/useBaseNodes";
+import { useRfNodeSync } from "./board/useRfNodeSync";
+import { useNodeDragDrop } from "./board/useNodeDragDrop";
 
 import { Topbar } from "./components/Topbar";
 import { isTauri } from "./daemon/tauriClient";
 import { registerLiveAgentCloseGuard } from "./daemon/liveAgentCloseGuard";
 import { TermNode } from "./board/TermNode";
-import { AGENT_CARD_GAP, DEFAULT_AGENT_CARD_SIZE, getAgentSpawnPositions, orderedAgents, useBoard } from "./store/board";
+import { useBoard } from "./store/board";
 import { minimapNodeColor } from "./board/minimap";
 import { countRender } from "./lib/renderProbe";
 import { hasDirtyWindowVaultDrafts, saveVaultDraftsBeforeUnmount, saveWindowVaultDrafts, vaultPinDraft, type ReleaseVaultDrafts } from "./board/vaultDraftRegistry";
@@ -74,137 +76,17 @@ const nodeTypes = {
 };
 const edgeTypes = { delegation: DelegationEdge };
 
-/** Keeps the zoom % readout fresh — Deska's bottom-right zoom %. */
-
-/** Dashed cables tying pinned cards / obsidian notes to the panel they
- * were pinned from — border to border, only drawn when the straight line
- * crosses no other node or panel (Deska anchor notes, collision-aware). */
-function AnchorCables({ nav }: { nav: string }) {
-  const { flowToScreenPosition } = useReactFlow();
-  useViewport();
-  const anchors = useBoard((s) => s.anchors);
-  const shapes = useBoard((s) => s.shapes);
-  const positions = useBoard((s) => s.positions);
-  const activeBoard = useBoard((s) => s.activeBoard);
-  const lines: { x1: number; y1: number; x2: number; y2: number }[] = [];
-  for (const [id, key] of Object.entries(anchors[activeBoard] ?? {})) {
-    // Two anchor kinds: a panel key (draw only while that panel is open) or
-    // `agent:<id>` — a note pinned next to an agent card, always drawn.
-    let target: Rect | null = null;
-    let skipSel = "";
-    if (key.startsWith("agent:")) {
-      const agentId = key.slice(6);
-      const p = positions[agentId];
-      if (!p) continue;
-      const tl = flowToScreenPosition({ x: p.x, y: p.y });
-      const br = flowToScreenPosition({ x: p.x + 340, y: p.y + 260 });
-      target = { x: tl.x, y: tl.y, w: br.x - tl.x, h: br.y - tl.y };
-      skipSel = `[data-id="${agentId}"]`;
-    } else {
-      if (key !== nav) continue;
-      const el = document.querySelector(`[data-panel="${key}"]`);
-      if (!el) continue;
-      const r = el.getBoundingClientRect();
-      target = { x: r.left, y: r.top, w: r.width, h: r.height };
-      skipSel = `[data-panel="${key}"]`;
-    }
-    const sh = (shapes[activeBoard] ?? {})[id];
-    let card: Rect | null = null;
-    if (sh) {
-      const tl = flowToScreenPosition({ x: sh.x, y: sh.y });
-      const br = flowToScreenPosition({ x: sh.x + sh.w, y: sh.y + sh.h });
-      card = { x: tl.x, y: tl.y, w: br.x - tl.x, h: br.y - tl.y };
-    } else if (positions[id]) {
-      const tl = flowToScreenPosition({ x: positions[id].x, y: positions[id].y });
-      const br = flowToScreenPosition({ x: positions[id].x + 340, y: positions[id].y + 260 });
-      card = { x: tl.x, y: tl.y, w: br.x - tl.x, h: br.y - tl.y };
-    }
-    if (!card) continue;
-    const targetC = { x: target.x + target.w / 2, y: target.y + target.h / 2 };
-    const cardC = { x: card.x + card.w / 2, y: card.y + card.h / 2 };
-    const a = edgePoint(card, targetC);
-    const b = edgePoint(target, cardC);
-    // Draw only through free space — never across another node or panel.
-    const obstacles = obstacleRects([`[data-id="${id}"]`, skipSel]);
-    if (obstacles.some((o) => segmentHitsRect(a, b, o))) continue;
-    lines.push({ x1: a.x, y1: a.y, x2: b.x, y2: b.y });
-  }
-  if (!lines.length) return null;
-  return (
-    <svg style={{ position: "absolute", inset: 0, width: "100%", height: "100%", pointerEvents: "none", zIndex: 18 }}>
-      {lines.map((l, i) => (
-        <line key={i} x1={l.x1} y1={l.y1} x2={l.x2} y2={l.y2}
-          stroke="var(--cv-accent)" strokeWidth={1.5} strokeDasharray="6 5" opacity={0.8} strokeLinecap="round" />
-      ))}
-    </svg>
-  );
-}
-
-function ViewportTracker() {
-  const { zoom, x: vpX, y: vpY } = useViewport();
-  const [winSize, setWinSize] = useState(() => ({ w: window.innerWidth, h: window.innerHeight }));
-  useEffect(() => {
-    const onResize = () => setWinSize({ w: window.innerWidth, h: window.innerHeight });
-    window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
-  }, []);
-  useEffect(() => {
-    // Spawn layout must use the actual canvas viewport. The window also
-    // contains the fixed topbar/rails; treating those as canvas space placed
-    // fresh cards underneath chrome and made them hard to select.
-    const canvas = document.querySelector<HTMLElement>(".react-flow");
-    const canvasBounds = canvas?.getBoundingClientRect() ?? { left: 0, top: 0, right: winSize.w, bottom: winSize.h };
-    // React Flow intentionally spans behind the chrome. Reserve the topbar
-    // strip so the first candidate row starts where cards can receive clicks.
-    const topbarBottom = document.querySelector<HTMLElement>(".cv-topbar-fuse")?.getBoundingClientRect().bottom;
-    const bounds = {
-      left: canvasBounds.left,
-      top: Math.max(canvasBounds.top, (topbarBottom ?? canvasBounds.top) + 24),
-      right: canvasBounds.right,
-      bottom: canvasBounds.bottom,
-    };
-    const viewportRect = {
-      left: (bounds.left - vpX) / zoom,
-      top: (bounds.top - vpY) / zoom,
-      right: (bounds.right - vpX) / zoom,
-      bottom: (bounds.bottom - vpY) / zoom,
-    };
-    useBoard.setState({ viewportRect });
-  }, [vpX, vpY, zoom, winSize]);
-  useEffect(() => {
-    useBoard.setState({ zoomPct: Math.round(zoom * 100) });
-  }, [zoom]);
-  return null;
-}
-
 function Board() {
   countRender("Board");
   const agents = useBoard((s) => s.agents);
   const liveEdges = useBoard((s) => s.edges);
   const workspaces = useBoard((s) => s.workspaces);
-  const workspaceSizes = useBoard((s) => s.workspaceSizes);
-  const agentSizes = useBoard((s) => s.agentSizes);
-  const resizingAgents = useBoard((s) => s.resizingAgents);
-  const positions = useBoard((s) => s.positions);
-  const gatherMotion = useBoard((s) => s.gatherMotion);
-  const moveNode = useBoard((s) => s.moveNode);
   const connected = useBoard((s) => s.connected);
   const activeBoard = useBoard((s) => s.activeBoard);
-  const approvals = useBoard((s) => s.approvals);
-  const attention = useBoard((s) => s.attention);
-  const webNodes = useBoard((s) => s.webNodes);
-  const webNodeSizes = useBoard((s) => s.webNodeSizes);
-  const orchSizes = useBoard((s) => s.orchSizes);
   const orchestrators = useBoard((s) => s.orchestrators);
   const shapes = useBoard((s) => s.shapes);
   const memoryCards = useBoard((s) => s.memoryCards);
-  const moveShape = useBoard((s) => s.moveShape);
-  const mdNodes = useBoard((s) => s.mdNodes);
-  const mdNodeVaults = useBoard((s) => s.mdNodeVaults);
-  const mdNodeSizes = useBoard((s) => s.mdNodeSizes);
-  const panelNodes = useBoard((s) => s.panelNodes);
   const termNodes = useBoard((s) => s.termNodes);
-  const cardZ = useBoard((s) => s.cardZ);
   const wiringFrom = useBoard((s) => s.wiringFrom);
   const digestOpen = useBoard((s) => s.digest != null);
   const studioOpen = useBoard((s) => s.studioDoc != null);
@@ -218,13 +100,6 @@ function Board() {
   // baked into the PNG when a shot exports.
   const [pencil, setPencil] = useState(false);
   const [pencilColor, setPencilColor] = useState("#e8b25a");
-  const pencilColors = [
-    { name: "Gold", value: "#e8b25a" },
-    { name: "Coral", value: "#ff7048" },
-    { name: "Mint", value: "#58d6bd" },
-    { name: "Blue", value: "#6ea8ff" },
-    { name: "White", value: "#f4f1eb" },
-  ];
   const [strokes, setStrokes] = useState<Array<Array<{ x: number; y: number }>>>([]);
   const [drawing, setDrawing] = useState<Array<{ x: number; y: number }> | null>(null);
 
@@ -417,9 +292,6 @@ function Board() {
       }) ? previous : next,
     );
   }, []);
-  /** Deska "drop to place" ghost — dashed rect at the drop position
-   * while a card is being dragged. */
-  const [dragGhost, setDragGhost] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
   // Region shot: marquee-select part of the canvas → PNG of just that area.
   const [marquee, setMarquee] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
   const [shotMode, setShotMode] = useState(false);
@@ -501,318 +373,20 @@ function Board() {
     window.addEventListener("beforeunload", onBeforeUnload);
     return () => window.removeEventListener("beforeunload", onBeforeUnload);
   }, []);
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      const inCodeEditor = !!target?.closest?.(".cm-editor");
-      if (inCodeEditor && (e.metaKey || e.ctrlKey) && (
-        e.key.toLowerCase() === "f" || (e.shiftKey && e.key.toLowerCase() === "k")
-      )) return;
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
-        e.preventDefault();
-        setPalette((p) => !p);
-      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f") {
-        e.preventDefault();
-        setSearch((s) => !s);
-      } else if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === "s") {
-        e.preventDefault();
-        void shotCanvas();
-      } else if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === "a") {
-        e.preventDefault();
-        setShotMode((m) => !m);
-      } else if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === "p") {
-        e.preventDefault();
-        setPencil((m) => !m);
-      } else if (e.key === "Escape" && pencil) {
-        setDrawing(null);
-        setPencil(false);
-      } else if (e.key === "Escape" && shotMode) {
-        setShotMode(false);
-      } else if ((e.metaKey || e.ctrlKey) && e.key === "`") {
-        // Pop the selected agent's terminal out as a canvas card, or put an
-        // existing card back into the drawer — one keystroke both ways.
-        e.preventDefault();
-        const st = useBoard.getState();
-        const boardId = st.activeBoard ?? "main";
-        const selIds = selRef.current.map((s) => s.id);
-        const agentId =
-          selIds.find((id) => st.agents[id]) ??
-          selIds.find((id) => id.startsWith("term-"))?.slice(5);
-        if (agentId) {
-          const termId = `term-${agentId}`;
-          if (st.termNodes[boardId]?.[termId]) {
-            st.closeTermNode(termId);
-            const a = st.agents[agentId];
-            openTerm({ id: agentId, name: a?.name ?? "terminal" });
-          } else {
-            st.openTermNode(agentId);
-          }
-        }
-      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "d") {
-        // Duplicate the selected agent — same CLI, offset +60/+60.
-        e.preventDefault();
-        const st = useBoard.getState();
-        const agentId = selRef.current.map((s) => s.id).find((id) => st.agents[id]);
-        if (agentId) {
-          const a = st.agents[agentId];
-          const p = st.positions[agentId];
-          if (p) st.setPendingSpawnPos({ x: p.x + 60, y: p.y + 60 });
-          st.spawn(a.name, a.command ?? "bash", a.workspace_id ?? undefined, a.permission);
-        }
-      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") {
-        const t = e.target as HTMLElement;
-        if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
-        e.preventDefault();
-        const st = useBoard.getState();
-        // Gather is one atomic layout operation even though it moves many
-        // cards. Cmd+Z should reverse the grouping first, not minesweep the
-        // user's older one-card move history.
-        if (st.lastGather) st.undoGather();
-        else st.undoMove();
-      } else if ((e.metaKey || e.ctrlKey) && /^[1-9]$/.test(e.key)) {
-        e.preventDefault();
-        const st = useBoard.getState();
-        const id = Object.keys(st.boards)[Number(e.key) - 1];
-        if (id) st.setActiveBoard(id);
-      } else if (!e.metaKey && !e.ctrlKey && !e.altKey) {
-        const t = e.target as HTMLElement;
-        if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
-        if (e.key === "f") {
-          e.preventDefault();
-          fitView({ padding: 0.2, duration: 300 });
-        } else if (e.key === "?") {
-          e.preventDefault();
-          setPalette(true);
-        } else if (e.key === "1") {
-          e.preventDefault();
-          zoomTo(1, { duration: 300 });
-        } else if (e.key === "t") {
-          e.preventDefault();
-          useBoard.getState().gatherLoose();
-        } else if (e.key === "Backspace" || e.key === "Delete") {
-          // Close selected tool/terminal cards. Agents are excluded — they
-          // need the explicit kill confirm, never a bare Delete.
-          const b = useBoard.getState();
-          for (const s of selRef.current) {
-            if (s.id.startsWith("panel-")) {
-              if (b.panelNodes[b.activeBoard]?.[s.id]?.panel === "vault") continue;
-              b.closePanelNode(s.id);
-            }
-            else if (s.id.startsWith("term-")) b.closeTermNode(s.id);
-          }
-        }
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [pencil, shotMode]);
+  useCanvasShortcuts({
+    pencil,
+    shotMode,
+    setPalette,
+    setSearch,
+    setShotMode,
+    setPencil,
+    setDrawing,
+    shotCanvas,
+    selRef,
+    openTerm,
+  });
 
-  const motionClassFor = (id: string) => gatherMotion?.ids.includes(id) ? " cv-gather-motion" : "";
-  const baseNodes = useMemo<Node<BoardNodeData>[]>(() => {
-    countRender("baseNodesCompute");
-    const fallbackWorkspaceAgents = Object.values(agents).filter((a) => (a.board_id ?? "main") === activeBoard && a.workspace_id && !positions[a.id]);
-    const wsFallbackCount = new Map<string, number>();
-    for (const a of fallbackWorkspaceAgents) wsFallbackCount.set(a.workspace_id!, (wsFallbackCount.get(a.workspace_id!) ?? 0) + 1);
-    const wsNodes: Node<BoardNodeData>[] = Object.values(workspaces)
-      .filter((w) => (w.board_id ?? "main") === activeBoard)
-      .map((w) => ({
-      id: w.id,
-      type: "workspace" as const,
-      deletable: false,
-      position: positions[w.id] ?? { x: 60, y: 60 },
-      style: {
-        width: workspaceSizes[w.id]?.w ?? 900,
-        height: Math.max(workspaceSizes[w.id]?.h ?? 540, 100 + (wsFallbackCount.get(w.id) ?? 0) * (DEFAULT_AGENT_CARD_SIZE.h + AGENT_CARD_GAP)),
-      },
-      className: "cv-workspace-node",
-      data: { kind: "workspace" as const, name: w.name, repo: w.repo },
-    }));
-    // Nodes taking part in an in-flight delegation glow orange — the
-    // "talking to the orchestrator" cue.
-    const inFlight = new Set(
-      Object.values(liveEdges)
-        .filter((e) => e.state === "delegated")
-        .flatMap((e) => [e.from, e.to]),
-    );
-    // Delegation edges survive reconnects and carry the original assignment,
-    // so agent cards can show the task even before the first PTY activity line.
-    const delegatedTaskByAgent = new Map<string, { task: string; createdAt: string }>();
-    for (const edge of Object.values(liveEdges)) {
-      if (!edge.task.trim()) continue;
-      const current = delegatedTaskByAgent.get(edge.to);
-      const createdAt = edge.created_at ?? "";
-      if (!current || createdAt >= current.createdAt) {
-        delegatedTaskByAgent.set(edge.to, { task: edge.task, createdAt });
-      }
-    }
-    const boardAgents = orderedAgents(
-      Object.values(agents).filter((a) => (a.board_id ?? "main") === activeBoard),
-    );
-    const looseAgents = boardAgents.filter((a) => !a.workspace_id);
-    const explicitLoose = looseAgents.filter((a) => positions[a.id]);
-    const missingLoose = looseAgents.filter((a) => !positions[a.id]);
-    const looseFallbacks = getAgentSpawnPositions(
-      missingLoose.length,
-      useBoard.getState().viewportRect,
-      explicitLoose.map((a) => ({ ...positions[a.id], w: agentSizes[a.id]?.w ?? DEFAULT_AGENT_CARD_SIZE.w, h: agentSizes[a.id]?.h ?? DEFAULT_AGENT_CARD_SIZE.h })),
-    );
-    const looseFallbackById = new Map(missingLoose.map((a, index) => [a.id, looseFallbacks[index]]));
-    const workspaceFallbackById = new Map<string, { x: number; y: number }>();
-    const workspaceOffsets = new Map<string, number>();
-    for (const a of boardAgents) {
-      if (!a.workspace_id || positions[a.id]) continue;
-      const offset = workspaceOffsets.get(a.workspace_id) ?? 0;
-      workspaceFallbackById.set(a.id, { x: 24, y: 64 + offset * (DEFAULT_AGENT_CARD_SIZE.h + AGENT_CARD_GAP) });
-      workspaceOffsets.set(a.workspace_id, offset + 1);
-    }
-    let i = 0;
-    const live = boardAgents
-      .map((a) => {
-      const ws = a.workspace_id ? workspaces[a.workspace_id] : undefined;
-      const position = positions[a.id] ??
-        (ws
-          ? (workspaceFallbackById.get(a.id) ?? { x: 24, y: 64 })
-          : (positions[a.id] ?? looseFallbackById.get(a.id) ?? { x: 24, y: 64 }));
-      i += 1;
-      const csz = agentSizes[a.id];
-      return {
-        id: a.id,
-        type: "agent" as const,
-      deletable: false,
-        position,
-        ...(csz ? { style: { width: csz.w, ...(csz.h ? { height: csz.h } : {}) } } : {}),
-        ...(ws ? { parentId: ws.id, extent: "parent" as const } : {}),
-        className: motionClassFor(a.id).trim() || undefined,
-        data: {
-          kind: "agent" as const,
-          id: a.id,
-          name: a.name,
-          termNo: i,
-          cli: (a.command ?? "bash").split(/\s+/)[0].toLowerCase(),
-          permission: a.permission,
-          task: delegatedTaskByAgent.get(a.id)?.task,
-          accountLabel: a.account_label ?? undefined,
-          delegating: inFlight.has(a.id),
-          files: a.files,
-          paths: a.paths,
-          status: a.status === "exited"
-            ? ("done" as const)
-            : a.paused
-              ? ("paused" as const)
-            : attention[a.id]
-              ? ("blocked" as const)
-              : a.status,
-          statusSource: a.status === "exited" || a.paused
-            ? "process"
-            : attention[a.id] || a.status === "blocked" || a.status === "done"
-              ? "canvas"
-              : a.statusSource,
-          pendingApproval: approvals[a.id],
-          branch: a.branch,
-          restored: a.restored,
-        },
-      };
-    });
-    // Mock board only renders in offline/demo mode — with a daemon the
-    // canvas shows reality, not fixtures.
-    const webNs: Node<BoardNodeData>[] = Object.entries(webNodes[activeBoard] ?? {}).map(
-      ([id, url]) => ({
-        id,
-        type: "web" as const,
-        deletable: true,
-        position: positions[id] ?? { x: 600, y: 120 },
-        style: { width: webNodeSizes[`${activeBoard}:${id}`]?.w ?? 520, height: webNodeSizes[`${activeBoard}:${id}`]?.h ?? 340 },
-        zIndex: cardZ[id] ?? 0,
-        className: motionClassFor(id).trim() || undefined,
-        data: { kind: "web" as const, url },
-      }),
-    );
-    // Orchestrator cards live in the store (client-side, per board).
-    const orchNs: Node<BoardNodeData>[] = Object.entries(orchestrators)
-      .filter(([, o]) => o.board === activeBoard)
-      .map(([id, o]) => ({
-        id,
-        type: "orchestrator" as const,
-      deletable: false,
-        position: positions[id] ?? { x: 420, y: 80 },
-        style: { width: orchSizes[`${activeBoard}:${id}`]?.w ?? 292, height: orchSizes[`${activeBoard}:${id}`]?.h ?? 190 },
-        className: motionClassFor(id).trim() || undefined,
-        data: {
-          kind: "orchestrator" as const,
-          id,
-          name: o.name,
-          delegations:
-            o.wired.length +
-            Object.values(liveEdges).filter((e) => e.from === id).length,
-        },
-      }));
-    const shapeNs: Node<BoardNodeData>[] = Object.values(shapes[activeBoard] ?? {}).map((s) => ({
-      id: s.id,
-      type: "shape" as const,
-      deletable: true,
-      position: { x: s.x, y: s.y },
-      style: { width: s.w, height: s.h },
-      zIndex: cardZ[s.id] ?? 0,
-      data: { kind: "shape" as const, shape: s },
-    }));
-    const mdNs: Node<BoardNodeData>[] = Object.entries(mdNodes[activeBoard] ?? {}).map(
-      ([id, path]) => ({
-        id,
-        type: "md" as const,
-        deletable: true,
-        position: positions[id] ?? { x: 640, y: 160 },
-        style: { width: (mdNodeSizes[`${activeBoard}:${id}`] ?? mdNodeSizes[id])?.w ?? 340, height: (mdNodeSizes[`${activeBoard}:${id}`] ?? mdNodeSizes[id])?.h ?? 260 },
-        zIndex: cardZ[id] ?? 0,
-        className: motionClassFor(id).trim() || undefined,
-        data: { kind: "md" as const, id, path, vaultDir: mdNodeVaults[activeBoard]?.[id] },
-      }),
-    );
-    const panelNs: Node<BoardNodeData>[] = Object.entries(panelNodes[activeBoard] ?? {}).map(
-      ([id, n]) => ({
-        id,
-        type: "panel" as const,
-        deletable: true,
-        position: { x: n.x, y: n.y },
-        style: { width: n.w, height: n.h },
-        draggable: !n.locked,
-        zIndex: cardZ[id] ?? 0,
-        className: motionClassFor(id).trim() || undefined,
-        data: { kind: "panel" as const, id },
-      }),
-    );
-    const termNs: Node<BoardNodeData>[] = Object.entries(termNodes[activeBoard] ?? {}).map(
-      ([id, n]) => ({
-        id,
-        type: "term" as const,
-        position: { x: n.x, y: n.y },
-        style: { width: n.w, height: n.h },
-        draggable: !n.locked,
-        zIndex: cardZ[id] ?? 0,
-        className: motionClassFor(id).trim() || undefined,
-        data: { kind: "term" as const, id },
-      }),
-    );
-    // Demo mock only when the daemon was never connected AND there's no
-    // persisted state — a transient disconnect keeps the real board.
-    const useMock = !connected && Object.keys(agents).length === 0;
-    // The demo fixture orchestrator is a resizable canvas window like any
-    // other — without this the resize writes sizes nothing reads and the
-    // card snaps back on release.
-    const demoNs = initialNodes.map((n) =>
-      n.type === "orchestrator"
-        ? {
-            ...n,
-            // A left/top-edge resize moves the origin too — positions holds
-            // it, the fixture's static x/y would snap the dragged edge back.
-            position: positions[n.id] ?? n.position,
-            style: { width: orchSizes[`${activeBoard}:${n.id}`]?.w ?? 292, height: orchSizes[`${activeBoard}:${n.id}`]?.h ?? 190 },
-          }
-        : n,
-    );
-    return useMock
-      ? [...demoNs, ...shapeNs, ...mdNs, ...webNs, ...live, ...orchNs, ...panelNs, ...termNs]
-      : [...wsNodes, ...shapeNs, ...mdNs, ...webNs, ...live, ...orchNs, ...panelNs, ...termNs];
-  }, [agents, positions, connected, workspaces, workspaceSizes, approvals, attention, activeBoard, webNodes, webNodeSizes, orchSizes, orchestrators, liveEdges, shapes, mdNodes, mdNodeVaults, mdNodeSizes, panelNodes, termNodes, cardZ, agentSizes, gatherMotion]);
+  const baseNodes = useBaseNodes();
 
   // First-run canvas: connected to the daemon and not a single card on this
   // board — no agents, workspaces, panels, notes or shapes. Offline/demo never
@@ -820,105 +394,8 @@ function Board() {
   // whatever the board already had.
   const boardEmpty = connected === true && baseNodes.length === 0;
 
-  // Controlled React Flow needs change application for selection and drag to
-  // stick. rfNodes is the rendered array: baseNodes is re-derived from the
-  // store, then merged over rfNodes so each node's `selected`/`dragging` flags
-  // (and in-flight drag position) survive every store re-render.
-  const [rfNodes, setRfNodes] = useNodesState<Node<BoardNodeData>>(baseNodes);
-  // Node identity cache: baseNodes rebuilds every node object on each store
-  // write (activity flushes every 400ms while agents output), which made
-  // React Flow re-render the whole canvas. Reuse the previous object when
-  // the node's defining inputs are unchanged so unchanged cards don't
-  // re-render. React Flow also adds runtime fields (`measured`, selection and
-  // drag flags); strip those before comparing input signatures.
-  const nodeInputSig = (n: Node<BoardNodeData>) => {
-    const { selected: _selected, dragging: _dragging, measured: _measured, ...input } = n;
-    return JSON.stringify(input);
-  };
-  const nodeSigCache = useRef(new Map<string, { sig: string; node: Node<BoardNodeData> }>());
-  useEffect(() => {
-    setRfNodes((prev) => {
-      const byId = new Map(prev.map((n) => [n.id, n]));
-      const out = baseNodes.map((b) => {
-        const sig = nodeInputSig(b);
-        const cached = nodeSigCache.current.get(b.id);
-        let base = b;
-        if (cached?.sig === sig) base = cached.node;
-        else nodeSigCache.current.set(b.id, { sig, node: b });
-        const p = byId.get(b.id);
-        if (!p) return base;
-        if (p.dragging && activeDrags.current.has(b.id)) {
-          return { ...base, selected: p.selected, dragging: true, position: p.position };
-        }
-        // Reuse the previous node only while its geometry still matches the
-        // store-derived node. A maximize/restore can update the store before
-        // React Flow has flushed its measured position and size; blindly
-        // reusing that stale object leaves restored cards at viewport size.
-        const hasControlledCardGeometry = /^(panel|term)-/.test(b.id) || (b.type === "agent" && !resizingAgents[b.id]);
-        const geometryMatches = !hasControlledCardGeometry || (
-          p.position.x === base.position.x &&
-          p.position.y === base.position.y &&
-          p.style?.width === base.style?.width &&
-          p.style?.height === base.style?.height
-        );
-        // A sig match alone is not enough: React can run this functional
-        // update twice before the first result commits (StrictMode/batched
-        // store writes), with `p` still being the previous render's node.
-        // Verify the previous node's own inputs too, otherwise class-only
-        // updates (gather motion cleanup) can be swallowed indefinitely.
-        if (cached?.sig === sig && geometryMatches && nodeInputSig(p) === sig) {
-          countRender("nodeSyncReused");
-          return p;
-        }
-        countRender("nodeSyncRebuilt");
-        return { ...base, selected: p.selected, dragging: p.dragging };
-      });
-      const alive = new Set(baseNodes.map((n) => n.id));
-      for (const k of nodeSigCache.current.keys()) {
-        if (!alive.has(k)) nodeSigCache.current.delete(k);
-      }
-      return out;
-    });
-  }, [baseNodes, resizingAgents, setRfNodes]);
-  // Drag lifecycle we track ourselves: React Flow's `dragging` flag can
-  // get stuck when the window loses focus mid-drag (alt-tab, mouse
-  // released outside the window) — the mouseup never reaches it and the
-  // flag never clears, after which the store→RF sync above would ignore
-  // every store position for that node forever (dock, gather, undo and
-  // spawn placement silently no-op on it). The sync trusts in-flight
-  // positions only for ids in this set; a blur rescue commits whatever
-  // position the card is at and clears both the set and the flags.
-  const activeDrags = useRef(new Set<string>());
-  useEffect(() => {
-    const rescue = () => {
-      if (!activeDrags.current.size) return;
-      const ids = new Set(activeDrags.current);
-      activeDrags.current.clear();
-      // Store writes stay OUT of the setRfNodes updater — updaters execute
-      // during Board's render pass, and a zustand write there mid-render is
-      // exactly the pattern React warns about. Positions are read
-      // imperatively instead; only the flag cleanup stays in the updater,
-      // and it is pure.
-      const st = useBoard.getState();
-      for (const n of getNodes()) {
-        if (!ids.has(n.id)) continue;
-        const { x, y } = n.position;
-        if (n.id.startsWith("shape-")) st.moveShape(n.id, x, y);
-        else if (n.id.startsWith("panel-")) st.movePanelNode(n.id, x, y);
-        else if (n.id.startsWith("term-")) st.moveTermNode(n.id, x, y);
-        else st.moveNode(n.id, x, y);
-      }
-      setRfNodes((ns) => ns.map((n) => (ids.has(n.id) ? { ...n, dragging: false } : n)));
-    };
-    window.addEventListener("blur", rescue);
-    return () => window.removeEventListener("blur", rescue);
-  }, [setRfNodes, getNodes]);
-
-  const onNodesChange = useCallback(
-    (changes: NodeChange<Node<BoardNodeData>>[]) =>
-      setRfNodes((ns) => applyNodeChanges(changes, ns)),
-    [setRfNodes],
-  );
+  const { rfNodes, onNodesChange, activeDrags } = useRfNodeSync(baseNodes);
+  const { dragGhost, onNodeDrag, onNodeDragStart, onNodeDragStop } = useNodeDragDrop(activeDrags);
 
   const onNodeClick: NodeMouseHandler = (e, node) => {
     // Shift+click is multi-select — don't change the visual stacking order.
@@ -981,45 +458,6 @@ function Board() {
     setMenu({ x: ev.clientX, y: ev.clientY, id });
   };
 
-  // Alignment snap (opt-in, invisible): when the snapAlign mode is on, a
-  // dropped card magnetically aligns to another visible card's edge/center
-  // within 4px — weak on purpose, so any placement further away lands
-  // exactly where the pointer lets go. No guide lines are ever drawn.
-  const SNAP = 4;
-  const snapFor = (node: { id: string; position: { x: number; y: number }; measured?: { width?: number; height?: number } }) => {
-    const w = node.measured?.width ?? 240;
-    const h = node.measured?.height ?? 120;
-    const selfX = [node.position.x, node.position.x + w / 2, node.position.x + w];
-    const selfY = [node.position.y, node.position.y + h / 2, node.position.y + h];
-    let dx = 0, dy = 0, bestX = SNAP + 1, bestY = SNAP + 1;
-    for (const o of getNodes()) {
-      if (o.id === node.id) continue;
-      const ow = o.measured?.width ?? 240;
-      const oh = o.measured?.height ?? 120;
-      for (const tx of [o.position.x, o.position.x + ow / 2, o.position.x + ow]) {
-        for (const sx of selfX) {
-          const d = Math.abs(tx - sx);
-          if (d <= SNAP && d < bestX) { bestX = d; dx = tx - sx; }
-        }
-      }
-      for (const ty of [o.position.y, o.position.y + oh / 2, o.position.y + oh]) {
-        for (const sy of selfY) {
-          const d = Math.abs(ty - sy);
-          if (d <= SNAP && d < bestY) { bestY = d; dy = ty - sy; }
-        }
-      }
-    }
-    return { dx: bestX <= SNAP ? dx : 0, dy: bestY <= SNAP ? dy : 0 };
-  };
-  const onNodeDrag: OnNodeDrag = (_, node) => {
-    setDragGhost({
-      x: node.position.x,
-      y: node.position.y,
-      w: node.measured?.width ?? 200,
-      h: node.measured?.height ?? 90,
-    });
-  };
-
   // OS drag & drop — a file dropped on the canvas becomes a markdown card:
   // .md keeps its text, images embed as data URLs, anything else is a
   // name + size stub. Written into the vault and pinned at the drop point.
@@ -1077,83 +515,6 @@ function Board() {
       }
     }
   }, [screenToFlowPosition]);
-
-
-  const onNodeDragStart: OnNodeDrag = (_, node, nodes) => {
-    // Multi-select drags move every selected card — track them all, or a
-    // blur rescue (and the sync effect's in-flight trust) covers only the
-    // primary card and the rest snap back mid-drag.
-    for (const n of nodes?.length ? nodes : [node]) activeDrags.current.add(n.id);
-  };
-
-  const onNodeDragStop: OnNodeDrag = (event, node, nodes) => {
-    const dragged = nodes?.length ? nodes : [node];
-    // A drag the blur rescue already committed must not write back when
-    // React Flow's zombie drag completes on the next mouseup — it would
-    // overwrite the rescued position with wherever the pointer happened
-    // to be.
-    const tracked = activeDrags.current.has(node.id);
-    for (const n of dragged) activeDrags.current.delete(n.id);
-    if (!tracked) {
-      setDragGhost(null);
-      return;
-    }
-    // Deska-style: dropping a card on a board tab moves it there.
-    setDragGhost(null);
-    const pt =
-      "changedTouches" in event && event.changedTouches.length
-        ? event.changedTouches[0]
-        : (event as MouseEvent);
-    // The dragged card itself is under the cursor at drop time — walk the
-    // stack past every .react-flow__node until something else is hit.
-    const target = document
-      .elementsFromPoint(pt.clientX, pt.clientY)
-      .filter((el) => !el.closest(".react-flow__node"))
-      .map((el) => el.closest("[data-board-tab]")?.getAttribute("data-board-tab"))
-      .find(Boolean);
-    if (target) {
-      // A group drop moves every dragged card to the tab — moving only
-      // the grabbed one splits the group across boards.
-      let movedAny = false;
-      // moveCardToBoard switches the active board as a side effect —
-      // capture it once or every local card after the first fails the
-      // check and stays behind.
-      const srcBoard = useBoard.getState().activeBoard;
-      for (const n of dragged) {
-        const a = agents[n.id] ?? workspaces[n.id];
-        if (a) {
-          if (target !== (a.board_id ?? "main")) {
-            useBoard.getState().moveToBoard(n.id, target);
-            movedAny = true;
-          }
-        } else if (/^(term|panel|shape|md|web|orch)-/.test(n.id)) {
-          if (target !== srcBoard) {
-            useBoard.getState().moveCardToBoard(n.id, target);
-            movedAny = true;
-          }
-        }
-      }
-      if (movedAny) return;
-    }
-    // Snap is opt-in (settings → alignment snap, default off): when off
-    // the drop lands exactly where the pointer lets go.
-    const s0 = useBoard.getState().snapAlign ? snapFor(node) : { dx: 0, dy: 0 };
-    // Every card in a multi-select drag lands with the same snap delta —
-    // writing back only the primary used to lose the others' positions.
-    for (const n of dragged) {
-      const x = n.position.x + s0.dx;
-      const y = n.position.y + s0.dy;
-      if (n.id.startsWith("shape-")) {
-        moveShape(n.id, x, y);
-      } else if (n.id.startsWith("panel-")) {
-        useBoard.getState().movePanelNode(n.id, x, y);
-      } else if (n.id.startsWith("term-")) {
-        useBoard.getState().moveTermNode(n.id, x, y);
-      } else if (agents[n.id] || workspaces[n.id] || n.id.startsWith("web-") || n.id.startsWith("orch-") || n.id.startsWith("md-")) {
-        moveNode(n.id, x, y);
-      }
-    }
-  };
 
   // Drag a source handle onto empty canvas → delegate dialog. Dropping on
   // a node is reserved (incomplete connections are simply discarded).
@@ -1300,160 +661,23 @@ function Board() {
         </button>
       )}
       {pencil && (
-        <div
-          data-testid="pencil-overlay"
-          /* The overlay must capture the pointer at all times — the old
-             `drawing ? auto : none` trick made it impossible to ever START a
-             stroke (mousedown always fell through to the canvas), so the mode
-             looked dead and felt like a trap. Modal draw surface: while the
-             pencil is on, the canvas below is intentionally not interactive. */
-          style={{ position: "absolute", inset: 0, zIndex: 29, cursor: "crosshair", pointerEvents: "auto" }}
-          onMouseDown={(e) => { if (e.button === 0) setDrawing([{ x: e.clientX, y: e.clientY }]); }}
-          onMouseMove={(e) => {
-            if (!drawing) return;
-            // Mouse released outside the window and re-entered — end the stroke.
-            if (e.buttons === 0) {
-              if (drawing.length > 1) setStrokes((st) => [...st, drawing]);
-              setDrawing(null);
-              return;
-            }
-            setDrawing([...drawing, { x: e.clientX, y: e.clientY }]);
-          }}
-          onMouseUp={() => { if (drawing && drawing.length > 1) setStrokes((st) => [...st, drawing]); setDrawing(null); }}
-          onMouseLeave={() => { if (drawing && drawing.length > 1) setStrokes((st) => [...st, drawing]); setDrawing(null); }}
-        >
-          <svg style={{ position: "absolute", inset: 0, width: "100%", height: "100%", pointerEvents: "none" }}>
-            {[...strokes, ...(drawing ? [drawing] : [])].map((st, i) => (
-              <polyline
-                key={i}
-                points={st.map((p) => `${p.x},${p.y}`).join(" ")}
-                fill="none"
-                stroke={pencilColor}
-                strokeWidth={3}
-                strokeLinejoin="round"
-                strokeLinecap="round"
-              />
-            ))}
-          </svg>
-          {/* Mode indicator + exits — without this there was no visible sign
-             the pencil was on or how to leave it. */}
-          <div
-            className="glass-pill"
-            onMouseDown={(e) => e.stopPropagation()}
-            onMouseUp={(e) => e.stopPropagation()}
-            style={{
-              position: "absolute",
-              top: 62,
-              left: "50%",
-              transform: "translateX(-50%)",
-              zIndex: 1,
-              display: "flex",
-              alignItems: "center",
-              gap: 9,
-              padding: "5px 6px 5px 13px",
-              cursor: "default",
-              pointerEvents: "auto",
-            }}
-          >
-            <Icon name="draw" size={13} color="var(--cv-accent)" />
-            <span style={{ fontSize: "var(--cv-text-xs)", fontWeight: 600, color: "var(--cv-ink)" }}>Pencil</span>
-            <span style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)", fontWeight: 500 }}>drag to mark up the canvas</span>
-            <span style={{ width: 1, height: 16, background: "var(--cv-glass-edge)" }} />
-            <div role="group" aria-label="Pencil color" style={{ display: "flex", alignItems: "center", gap: 5 }}>
-              {pencilColors.map((color) => (
-                <button
-                  key={color.value}
-                  type="button"
-                  aria-label={`${color.name} pencil color`}
-                  aria-pressed={pencilColor === color.value}
-                  title={`${color.name} pencil color`}
-                  onClick={(e) => { e.stopPropagation(); setPencilColor(color.value); }}
-                  style={{
-                    width: 17,
-                    height: 17,
-                    padding: 0,
-                    borderRadius: "50%",
-                    border: pencilColor === color.value ? "2px solid var(--cv-ink)" : "1px solid var(--cv-glass-edge)",
-                    background: color.value,
-                    boxShadow: pencilColor === color.value ? "0 0 0 2px var(--cv-accent)" : "none",
-                    cursor: "pointer",
-                  }}
-                />
-              ))}
-            </div>
-            <span style={{ width: 1, height: 16, background: "var(--cv-glass-edge)" }} />
-            <button
-              title="Clear every stroke"
-              style={{ border: "none", background: "transparent", fontSize: "var(--cv-text-xxs)", padding: "4px 9px", cursor: "pointer", color: strokes.length ? "var(--cv-ink-dim)" : "var(--cv-ink-faint)", borderRadius: 999, fontWeight: 500 }}
-              onClick={(e) => { e.stopPropagation(); setStrokes([]); }}
-              onMouseEnter={(e) => (e.currentTarget.style.background = "var(--cv-glass-hi)")}
-              onMouseLeave={(e) => (e.currentTarget.style.background = "transparent")}
-            >
-              clear
-            </button>
-            <button
-              title="Turn off pencil — same as Esc or the Pencil item in Tools"
-              aria-label="Turn off pencil"
-              style={{
-                border: "none",
-                background: "var(--cv-accent-dim)",
-                fontSize: "var(--cv-text-xxs)",
-                padding: "4px 10px",
-                cursor: "pointer",
-                color: "var(--cv-accent)",
-                borderRadius: 999,
-                fontWeight: 600,
-                display: "flex",
-                alignItems: "center",
-                gap: 6,
-              }}
-              onClick={(e) => { e.stopPropagation(); setDrawing(null); setPencil(false); }}
-            >
-              done
-              <kbd style={{ fontSize: "var(--cv-text-xxs)", fontFamily: "inherit", opacity: 0.75, border: "1px solid color-mix(in srgb, var(--cv-accent) 45%, transparent)", borderRadius: 4, padding: "0 4px" }}>esc</kbd>
-            </button>
-          </div>
-        </div>
+        <PencilOverlay
+          strokes={strokes}
+          setStrokes={setStrokes}
+          drawing={drawing}
+          setDrawing={setDrawing}
+          pencilColor={pencilColor}
+          setPencilColor={setPencilColor}
+          onDone={() => setPencil(false)}
+        />
       )}
       {shotMode && (
-        <div
-          data-testid="region-shot-overlay"
-          style={{
-            position: "absolute",
-            inset: 0,
-            zIndex: 30,
-            cursor: "crosshair",
-            background: "rgba(14,14,16,0.15)",
-          }}
-          onMouseDown={(e) => setMarquee({ x1: e.clientX, y1: e.clientY, x2: e.clientX, y2: e.clientY })}
-          onMouseMove={(e) => { if (marquee) setMarquee({ ...marquee, x2: e.clientX, y2: e.clientY }); }}
-          onMouseUp={(e) => {
-            if (marquee) {
-              const r = {
-                x1: Math.min(marquee.x1, e.clientX), x2: Math.max(marquee.x1, e.clientX),
-                y1: Math.min(marquee.y1, e.clientY), y2: Math.max(marquee.y1, e.clientY),
-              };
-              setMarquee(null);
-              setShotMode(false);
-              if (r.x2 - r.x1 > 20 && r.y2 - r.y1 > 20) void shotRegion(r);
-            } else setShotMode(false);
-          }}
-        >
-          {marquee && (
-            <div
-              style={{
-                position: "absolute",
-                left: Math.min(marquee.x1, marquee.x2),
-                top: Math.min(marquee.y1, marquee.y2),
-                width: Math.abs(marquee.x2 - marquee.x1),
-                height: Math.abs(marquee.y2 - marquee.y1),
-                border: "1.5px solid var(--cv-accent)",
-                background: "color-mix(in srgb, var(--cv-accent) 8%, transparent)",
-                borderRadius: 8,
-              }}
-            />
-          )}
-        </div>
+        <RegionShotOverlay
+          marquee={marquee}
+          setMarquee={setMarquee}
+          onCapture={(r) => void shotRegion(r)}
+          onExit={() => setShotMode(false)}
+        />
       )}
       {!chromeHidden && <SpawnBar />}
       <ReactFlow
