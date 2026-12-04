@@ -379,7 +379,7 @@ export const TerminalPanel = memo(function TerminalPanel({ agentId, name, index 
           </span>
         </span>
         <div
-          className={`flex items-center gap-2 transition-opacity ${confirmingKill || listening ? "opacity-100" : "opacity-0 group-hover:opacity-100"}`}
+          className={`flex min-w-0 flex-wrap items-center justify-end gap-2 transition-opacity ${confirmingKill || listening ? "opacity-100" : "opacity-0 group-hover:opacity-100"}`}
           onPointerDown={(e) => e.stopPropagation()}
         >
           <button
