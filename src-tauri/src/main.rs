@@ -410,157 +410,22 @@ fn vault_list_entries(root: &PathBuf) -> std::io::Result<Vec<String>> {
 /// be registered as workspaces; don't let a renderer-provided path grant
 /// itself access to arbitrary files on the host.
 fn repo_tree_entries(root: &PathBuf) -> Vec<String> {
-    let mut entries = Vec::new();
-    let mut stack = vec![root.clone()];
-    while let Some(dir) = stack.pop() {
-        let Ok(read_dir) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in read_dir.flatten() {
-            let path = entry.path();
-            let name = entry.file_name().to_string_lossy().to_string();
-            if name.starts_with('.')
-                || matches!(name.as_str(), "node_modules" | "target" | "dist" | "build")
-            {
-                continue;
-            }
-            if entry
-                .file_type()
-                .map(|kind| kind.is_symlink())
-                .unwrap_or(true)
-            {
-                continue;
-            }
-            if path.is_dir() && stack.len() + entries.len() < 6000 {
-                stack.push(path);
-            } else if path.is_file() {
-                if let Ok(relative) = path.strip_prefix(root) {
-                    entries.push(relative.to_string_lossy().to_string());
-                }
-            }
-        }
-    }
-    entries.sort();
-    entries
+    canvasd::repo::tree_entries(root)
 }
 
-fn read_repo_file(root: &PathBuf, path: &str) -> Result<String, String> {
-    let rel = std::path::Path::new(path);
-    if rel.is_absolute()
-        || rel.components().any(|c| {
-            matches!(
-                c,
-                std::path::Component::Prefix(_)
-                    | std::path::Component::RootDir
-                    | std::path::Component::ParentDir
-            )
-        })
-    {
-        return Err("access denied: path escapes the repository".into());
-    }
-    let canonical =
-        std::fs::canonicalize(root.join(rel)).map_err(|_| format!("read failed: {path}"))?;
-    let root = std::fs::canonicalize(root).map_err(|e| e.to_string())?;
-    if !canonical.starts_with(&root) || !canonical.is_file() {
-        return Err("access denied: path is outside the repository".into());
-    }
-    let metadata = std::fs::metadata(&canonical).map_err(|e| e.to_string())?;
-    if metadata.len() > 256 * 1024 {
-        return Err(format!("file too large to view (256 KiB cap): {path}"));
-    }
-    let bytes = std::fs::read(&canonical).map_err(|e| e.to_string())?;
-    if bytes.len() > 256 * 1024 || bytes[..bytes.len().min(8192)].contains(&0) {
-        return Err(format!("binary or oversized file — not viewable: {path}"));
-    }
-    String::from_utf8(bytes).map_err(|_| format!("file is not UTF-8 text: {path}"))
+fn read_repo_file(root: &Path, path: &str) -> Result<String, String> {
+    let file = canvasd::repo::resolve_within(root, path)?;
+    canvasd::repo::read_viewable_text(&file, path)
 }
 
-fn atomic_replace_file(path: &std::path::Path, text: &str) -> Result<(), String> {
-    use std::io::Write;
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
-    let parent = path
-        .parent()
-        .ok_or_else(|| "write failed: missing parent directory".to_string())?;
-    let name = path
-        .file_name()
-        .ok_or_else(|| "write failed: missing file name".to_string())?
-        .to_string_lossy();
-    let permissions = std::fs::metadata(path)
-        .map_err(|e| format!("write failed: {e}"))?
-        .permissions();
-    let mut last_error = None;
-    for _ in 0..8 {
-        let temp = parent.join(format!(
-            ".{name}.canvas-save-{}-{}",
-            std::process::id(),
-            NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
-        ));
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            use std::os::unix::fs::PermissionsExt;
-            options.mode(permissions.mode());
-        }
-        match options.open(&temp) {
-            Ok(mut file) => {
-                let result = (|| {
-                    file.write_all(text.as_bytes())
-                        .map_err(|e| format!("write failed: {e}"))?;
-                    file.sync_all().map_err(|e| format!("write failed: {e}"))?;
-                    std::fs::set_permissions(&temp, permissions)
-                        .map_err(|e| format!("write failed: {e}"))?;
-                    std::fs::rename(&temp, path).map_err(|e| format!("write failed: {e}"))
-                })();
-                if result.is_err() {
-                    let _ = std::fs::remove_file(&temp);
-                }
-                return result;
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                last_error = Some(error)
-            }
-            Err(error) => return Err(format!("write failed: {error}")),
-        }
-    }
-    Err(format!(
-        "write failed: {}",
-        last_error
-            .map(|e| e.to_string())
-            .unwrap_or_else(|| "could not allocate temporary file".into())
-    ))
-}
-
-fn write_repo_file(root: &PathBuf, path: &str, text: &str, base_text: &str) -> Result<(), String> {
-    if text.len() > 256 * 1024 || text.as_bytes().contains(&0) {
-        return Err("file exceeds the 256 KiB text editor limit".into());
-    }
-    let current = read_repo_file(root, path)?;
-    if current != base_text {
-        return Err(format!(
-            "file changed on disk; reload before saving: {path}"
-        ));
-    }
-    let rel = std::path::Path::new(path);
-    let canonical =
-        std::fs::canonicalize(root.join(rel)).map_err(|_| format!("write failed: {path}"))?;
-    let canonical_root = std::fs::canonicalize(root).map_err(|e| e.to_string())?;
-    if !canonical.starts_with(&canonical_root) || !canonical.is_file() {
-        return Err("access denied: path is outside the repository".into());
-    }
-    atomic_replace_file(&canonical, text)
+fn write_repo_file(root: &Path, path: &str, text: &str, base_text: &str) -> Result<(), String> {
+    let file = canvasd::repo::resolve_within(root, path)?;
+    canvasd::repo::write_text_if_base_matches(&file, path, text, base_text)
 }
 
 fn expand_home_path(path: &str) -> PathBuf {
     canvasd::paths::expand_tilde(path)
 }
-
-#[cfg(not(windows))]
-const SANDBOX_HINT: &str = " — open the vault from the Vault panel to grant access, or add its path to ~/.config/canvas/allowed-roots (one per line)";
-#[cfg(windows)]
-const SANDBOX_HINT: &str = " — open the vault from the Vault panel to grant access, or add its path to %APPDATA%\\canvas\\allowed-roots (one per line)";
 
 /// Canonicalize a path that may not fully exist yet: canonicalize the
 /// deepest existing ancestor and re-append the missing tail. New vault
@@ -568,33 +433,11 @@ const SANDBOX_HINT: &str = " — open the vault from the Vault panel to grant ac
 /// missing ancestor outside every root still fails the caller's
 /// allowed-roots check.
 fn canon_through_missing(path: &Path) -> Option<PathBuf> {
-    let mut probe = path.to_path_buf();
-    let mut tail: Vec<std::ffi::OsString> = Vec::new();
-    loop {
-        if std::fs::symlink_metadata(&probe).is_ok() {
-            break;
-        }
-        match (probe.file_name(), probe.parent()) {
-            (Some(name), Some(parent)) => {
-                tail.push(name.to_os_string());
-                probe = parent.to_path_buf();
-            }
-            _ => return None,
-        }
-    }
-    let mut resolved = std::fs::canonicalize(&probe).ok()?;
-    for comp in tail.iter().rev() {
-        resolved.push(comp);
-    }
-    Some(resolved)
+    canvasd::sandbox::canon_through_missing(path)
 }
 
 fn root_allowed(allowed_roots: &Mutex<Vec<PathBuf>>, canon_root: &Path) -> bool {
-    allowed_roots
-        .lock()
-        .unwrap()
-        .iter()
-        .any(|root| canon_root.starts_with(root))
+    canvasd::sandbox::root_allowed(allowed_roots, canon_root)
 }
 
 fn push_allowed_root(roots: &mut Vec<PathBuf>, canon_root: PathBuf) {
@@ -689,83 +532,17 @@ fn initial_allowed_roots(repo_root: &Path, store: &Store) -> Vec<PathBuf> {
     roots
 }
 
-/// Deska-style sandbox: every vault path is validated in the native shell,
-/// never trusted from the renderer.
-///
-/// - `path` must be relative — an absolute path would make `root.join`
-///   REPLACE the root, escaping the vault entirely.
-/// - no `..`/root/prefix components — no traversal above the root.
-/// - the canonicalized vault root must sit inside an allowed root.
-/// - the target, canonicalized through its deepest existing ancestor,
-///   must stay inside the canonical root — kills symlink escapes, which
-///   the naive `!path.contains("..")` checks never saw.
+/// Deska-style sandbox implementation shared with the daemon.
 fn vault_sandbox_resolve(
     allowed_roots: &Mutex<Vec<PathBuf>>,
     dir: &str,
     path: &str,
 ) -> Result<PathBuf, String> {
-    let rel = Path::new(path);
-    if rel.is_absolute() {
-        return Err("access denied: absolute paths are not allowed".into());
-    }
-    // Reject roots/prefixes component-wise too, not just `..`: on Windows
-    // `\foo` carries a RootDir without being `is_absolute` (no drive
-    // prefix), and `C:` is a drive-relative Prefix — both would bend the
-    // probe away from the vault root before the final containment check
-    // caught them.
-    if rel.components().any(|c| {
-        matches!(
-            c,
-            std::path::Component::Prefix(_)
-                | std::path::Component::RootDir
-                | std::path::Component::ParentDir
-        )
-    }) {
-        return Err("access denied: path escapes the vault".into());
-    }
-    let canon_root = canon_through_missing(Path::new(dir))
-        .ok_or_else(|| format!("access denied: vault root not found: {dir}"))?;
-    if !root_allowed(allowed_roots, &canon_root) {
-        return Err(format!(
-            "access denied: path is outside allowed directories{SANDBOX_HINT}"
-        ));
-    }
-    // Walk the components that exist: any symlink in the chain must resolve
-    // inside the vault. `symlink_metadata` (lstat) sees dangling links that
-    // `exists()` misses — a dangling symlink is never a legitimate write
-    // target, because the write would follow it and create the file wherever
-    // it points.
-    let mut probe = canon_root.clone();
-    for comp in rel.components() {
-        probe.push(comp.as_os_str());
-        if let Ok(meta) = std::fs::symlink_metadata(&probe) {
-            if meta.file_type().is_symlink() {
-                match std::fs::canonicalize(&probe) {
-                    Ok(canon) if canon.starts_with(&canon_root) => {
-                        probe = canon;
-                    }
-                    // Dangling or escaping link — refuse outright.
-                    _ => return Err("access denied: path is outside allowed directories".into()),
-                }
-            }
-        }
-    }
-    if !probe.starts_with(&canon_root) {
-        return Err("access denied: path is outside allowed directories".into());
-    }
-    Ok(probe)
+    canvasd::sandbox::resolve(allowed_roots, dir, path)
 }
 
 fn vault_sandbox_dir(allowed_roots: &Mutex<Vec<PathBuf>>, dir: &str) -> Result<PathBuf, String> {
-    let canon_root = canon_through_missing(Path::new(dir))
-        .ok_or_else(|| format!("access denied: vault root not found: {dir}"))?;
-    if root_allowed(allowed_roots, &canon_root) {
-        Ok(canon_root)
-    } else {
-        Err(format!(
-            "access denied: path is outside allowed directories{SANDBOX_HINT}"
-        ))
-    }
+    canvasd::sandbox::dir(allowed_roots, dir)
 }
 
 fn resolve_registered_repo_dir(dir: &str, roots: &[PathBuf]) -> Result<PathBuf, String> {
@@ -1602,6 +1379,7 @@ fn vault_rename(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 fn vault_write(
     app: AppHandle,
     state: State<'_, CanvasState>,
@@ -1643,104 +1421,9 @@ fn write_vault_asset_sandboxed(
     path: &str,
     data: &str,
 ) -> Result<(), String> {
-    if dir.is_empty() {
-        return Err("vault write-asset refused: no vault dir".into());
-    }
-    if path.is_empty() || path.ends_with('/') {
-        return Err(format!("vault write-asset refused: {path}"));
-    }
-    // Assets obey the exact same sandbox as every other vault operation: the
-    // destination is resolved through the canonical, allowed vault root before
-    // any directory is created or byte is written. In particular
-    // `root.join(path)` must never see the renderer-supplied path directly — an
-    // absolute path would replace the root, and an intermediate symlink could
-    // point outside it.
-    let file = vault_sandbox_resolve(allowed_roots, dir, path)?;
-    let root = vault_sandbox_dir(allowed_roots, dir)?;
-    if file == root {
-        // Unlike markdown writes, assets have no extension gate. `.` (or a
-        // link back to the vault root) resolves to the root directory itself;
-        // treating that as a file would make the dedupe parent the vault's
-        // PARENT and invent names like `vault-2` outside the sandbox.
-        return Err(format!("vault write-asset refused: {path}"));
-    }
-
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(data)
-        .map_err(|e| e.to_string())?;
-    if bytes.len() > 8 * 1024 * 1024 {
-        return Err("vault asset too large".into());
-    }
-
-    // Never clobber: foo.png → foo-2.png. Open with create_new (O_EXCL) per
-    // candidate — atomic, so concurrent drops can't race a check-then-write
-    // into an overwrite, and a dangling symlink fails EEXIST instead of being
-    // written through.
-    if let Some(parent) = file.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    let stem = file
-        .file_stem()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .to_string();
-    let ext = file
-        .extension()
-        .map(|e| format!(".{}", e.to_string_lossy()))
-        .unwrap_or_default();
-    let parent = file.parent().map(|p| p.to_path_buf()).unwrap_or_default();
-    let mut wrote = false;
-    for cand in std::iter::once(file.clone())
-        .chain((2..100).map(|i| parent.join(format!("{stem}-{i}{ext}"))))
-    {
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&cand)
-        {
-            Ok(f) => {
-                // Reserve the name atomically, write the bytes to a sibling tmp
-                // file, then rename over the reservation — a failed write never
-                // leaves a truncated final file.
-                drop(f);
-                let tmp = cand.parent().unwrap_or(&root).join(format!(
-                    ".{}.tmp-{}",
-                    cand.file_name().unwrap_or_default().to_string_lossy(),
-                    std::process::id(),
-                ));
-                // create_new on the tmp too — a vault file that happens to
-                // share the tmp name must never be truncated; cleanup only
-                // removes files we made.
-                let outcome = match std::fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(&tmp)
-                {
-                    Ok(mut f) => {
-                        let r = std::io::Write::write_all(&mut f, &bytes);
-                        drop(f);
-                        r.and_then(|()| std::fs::rename(&tmp, &cand))
-                            .inspect_err(|_| {
-                                let _ = std::fs::remove_file(&tmp);
-                            })
-                    }
-                    Err(e) => Err(e), // preexisting tmp — never touch it
-                };
-                if let Err(e) = outcome {
-                    let _ = std::fs::remove_file(&cand); // our empty reservation
-                    return Err(e.to_string());
-                }
-                wrote = true;
-                break;
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(e.to_string()),
-        }
-    }
-    if !wrote {
-        return Err(format!("no free name for {path}"));
-    }
-    Ok(())
+    canvasd::sandbox::write_asset_sandboxed(allowed_roots, dir, path, data)
+        .map(|_| ())
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -2992,58 +2675,17 @@ fn chrome_bookmarks() -> Vec<ChromeBookmark> {
     out
 }
 
-/// One shelled-out probe: `Some((success, stdout))` when the binary ran at
-/// all, `None` when it couldn't even spawn (not installed). The process
-/// output type is sealed, so tests inject this shape rather than fabricate
-/// a `std::process::Output`.
-type ProcResult = Option<(bool, Vec<u8>)>;
+// GitHub proxy fallback and its tests live in `canvasd::github`, so the
+// desktop command and daemon route cannot drift.
 
-/// Boxed process runner — injectable so the gh→curl fallback chain is
-/// unit-testable without touching the real PATH.
-type ProcRunner = dyn FnMut(
-        String,
-        Vec<String>,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ProcResult> + Send>>
-    + Send;
+#[cfg(test)]
+type ProcResult = canvasd::github::ProcResult;
+#[cfg(test)]
+type ProcRunner = canvasd::github::ProcRunner;
 
-fn system_proc_runner(
-    cmd: String,
-    args: Vec<String>,
-) -> std::pin::Pin<Box<dyn std::future::Future<Output = ProcResult> + Send>> {
-    Box::pin(async move {
-        tokio::process::Command::new(cmd)
-            .args(&args)
-            .output()
-            .await
-            .ok()
-            .map(|o| (o.status.success(), o.stdout))
-    })
-}
-
-/// GitHub REST response body for `path` (e.g. `repos/o/r/pulls?state=open`):
-/// `gh api` first — it carries the user's auth, so private repos work and
-/// the rate limit is the authenticated one — then unauthenticated curl,
-/// then the same unavailable-message JSON the daemon serves. Mirrors
-/// canvasd's `/api/github` exactly; `std::process::Output` can't be
-/// constructed in tests, so the probe results arrive as `(success, stdout)`.
+#[cfg(test)]
 async fn github_body(path: &str, run: &mut ProcRunner) -> Vec<u8> {
-    if let Some((true, stdout)) = run("gh".into(), vec!["api".into(), path.to_string()]).await {
-        return stdout;
-    }
-    match run(
-        "curl".into(),
-        vec![
-            "-sf".into(),
-            "-H".into(),
-            "Accept: application/vnd.github+json".into(),
-            format!("https://api.github.com/{path}"),
-        ],
-    )
-    .await
-    {
-        Some((true, stdout)) => stdout,
-        _ => br#"{"message":"github unavailable - install gh or retry later"}"#.to_vec(),
-    }
+    canvasd::github::body(path, run).await
 }
 
 /// GET /api/github's native answer — the panel's fetch goes through this
@@ -3051,7 +2693,7 @@ async fn github_body(path: &str, run: &mut ProcRunner) -> Vec<u8> {
 /// (it is always JSON), exactly like the daemon's proxy.
 #[tauri::command]
 async fn github_proxy(path: String) -> Result<String, String> {
-    let body = github_body(&path, &mut system_proc_runner).await;
+    let body = canvasd::github::fetch_body(&path).await;
     Ok(String::from_utf8_lossy(&body).to_string())
 }
 
@@ -3300,27 +2942,18 @@ fn share_create(
     mime: String,
     b64: String,
 ) -> Result<ShareCreated, String> {
-    let body = canvasd::share::decode_body(&b64).map_err(|e| e.message().to_string())?;
     let port = state
         .share_port
         .ok_or_else(|| "share server unavailable — restart the app".to_string())?;
-    let id = canvasd::share::new_share_id();
     let mut shares = state.shares.lock().unwrap();
     let stored_bytes = shares
         .values()
         .map(|(_, _, bytes)| bytes.len())
         .fold(0usize, usize::saturating_add);
-    if !canvasd::share::can_store_share(shares.len(), stored_bytes, body.len()) {
-        return Err("share storage limit reached".to_string());
-    }
-    shares.insert(
-        id.clone(),
-        (
-            canvasd::share::normalize_title(&title),
-            canvasd::share::normalize_mime(&mime),
-            body,
-        ),
-    );
+    let prepared = canvasd::share::prepare(&title, &mime, &b64, shares.len(), stored_bytes)
+        .map_err(|error| error.message().to_string())?;
+    let id = prepared.id;
+    shares.insert(id.clone(), (prepared.title, prepared.mime, prepared.body));
     Ok(ShareCreated {
         url: format!("http://127.0.0.1:{port}/share/{id}"),
         id,

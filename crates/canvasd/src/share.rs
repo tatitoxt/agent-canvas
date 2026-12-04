@@ -51,6 +51,70 @@ impl std::fmt::Display for DecodeError {
     }
 }
 
+/// A fully validated share ready to insert into the runtime's cache:
+/// decoded body, normalized metadata, fresh id. Produced by `prepare`,
+/// the shared creation core behind the daemon's `POST /api/share` and
+/// the Tauri `share_create` command.
+pub struct Prepared {
+    pub id: String,
+    pub title: String,
+    pub mime: String,
+    pub body: Vec<u8>,
+}
+
+/// Why share creation was rejected. `TooLarge`/`BadBase64` mirror
+/// `DecodeError`; `StoreFull` is the aggregate cache budget. The daemon
+/// maps these to distinct HTTP statuses, the Tauri command to distinct
+/// message strings — variants stay machine-readable for both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CreateError {
+    TooLarge,
+    BadBase64,
+    StoreFull,
+}
+
+impl CreateError {
+    pub fn message(self) -> &'static str {
+        match self {
+            CreateError::TooLarge => "share too large",
+            CreateError::BadBase64 => "bad base64",
+            CreateError::StoreFull => "share storage limit reached",
+        }
+    }
+}
+
+impl std::fmt::Display for CreateError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.message())
+    }
+}
+
+/// Validate and normalize a share creation request: decode the base64
+/// body, apply the per-share cap, check the aggregate cache budget,
+/// normalize metadata and mint the id. Callers insert the result into
+/// their own share map and build the runtime-specific URL.
+pub fn prepare(
+    title: &str,
+    mime: &str,
+    b64: &str,
+    existing_count: usize,
+    existing_bytes: usize,
+) -> Result<Prepared, CreateError> {
+    let body = decode_body(b64).map_err(|e| match e {
+        DecodeError::TooLarge => CreateError::TooLarge,
+        DecodeError::BadBase64 => CreateError::BadBase64,
+    })?;
+    if !can_store_share(existing_count, existing_bytes, body.len()) {
+        return Err(CreateError::StoreFull);
+    }
+    Ok(Prepared {
+        id: new_share_id(),
+        title: normalize_title(title),
+        mime: normalize_mime(mime),
+        body,
+    })
+}
+
 /// Decode the client's base64 body, rejecting anything over the cap.
 pub fn decode_body(b64: &str) -> Result<Vec<u8>, DecodeError> {
     match base64::engine::general_purpose::STANDARD.decode(b64) {
