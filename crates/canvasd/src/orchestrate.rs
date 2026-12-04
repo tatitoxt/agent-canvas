@@ -333,7 +333,7 @@ impl Orchestrator {
             .as_ref()
             .map(|prepared| prepared.launch_command.as_str())
             .unwrap_or(command);
-        let (out_tx, mut out_rx) = mpsc::unbounded_channel::<(String, Vec<u8>)>();
+        let (out_tx, mut out_rx) = mpsc::channel::<(String, Vec<u8>)>(256);
         let (exit_tx, exit_rx) = mpsc::unbounded_channel::<String>();
         // The exit watcher waits on this gate before processing any exit —
         // the PTY reader can report a death before spawn even returns, and
