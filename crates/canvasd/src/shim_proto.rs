@@ -110,21 +110,38 @@ fn repo_shim_key(repo_state: &Path) -> Option<String> {
             if valid_shim_key(existing) {
                 return Some(existing.to_string());
             }
+            // Only an interrupted legacy write can leave an invalid key; the
+            // atomic link below cannot. Retiring it lets this checkout recover
+            // instead of permanently losing shim-backed shells.
+            let _ = std::fs::remove_file(&key_path);
         }
         let key = uuid::Uuid::new_v4().simple().to_string();
+        let temp_path = repo_state.join(format!(".shim-key-{key}.tmp"));
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create_new(true).mode(0o600);
-        match options.open(&key_path) {
-            Ok(mut file) => {
-                if file.write_all(key.as_bytes()).is_ok() {
-                    return Some(key);
-                }
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(_) => return None,
+        let written = options.open(&temp_path).and_then(|mut file| {
+            file.write_all(key.as_bytes())?;
+            file.sync_all()
+        });
+        if written.is_err() {
+            let _ = std::fs::remove_file(&temp_path);
+            return None;
         }
-        // A concurrent daemon may have won create_new but not finished its
-        // small write yet. Re-read on the next iteration.
+        // Atomic creation: hard_link fails if another daemon already won, and
+        // readers never observe a partially written key at the final path.
+        match std::fs::hard_link(&temp_path, &key_path) {
+            Ok(()) => {
+                let _ = std::fs::remove_file(&temp_path);
+                return Some(key);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                let _ = std::fs::remove_file(&temp_path);
+            }
+            Err(_) => {
+                let _ = std::fs::remove_file(&temp_path);
+                return None;
+            }
+        }
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     None
@@ -283,6 +300,24 @@ mod tests {
             legacy_shim_dir(&transcripts),
             "deep checkout should not use its overlong repo-relative root"
         );
+        if dir.exists() {
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn interrupted_shim_key_is_replaced_atomically() {
+        let (_temp, repo) = deep_checkout();
+        let key_path = repo.join(".canvas").join("shim-key");
+        std::fs::write(&key_path, "interrupted").unwrap();
+        let transcripts = repo.join(".canvas").join("transcripts");
+        let dir = shim_dir(&transcripts);
+        assert!(
+            dir.to_string_lossy().starts_with("/tmp/canvasd-shims-"),
+            "invalid key left the deep checkout without a short shim root: {dir:?}"
+        );
+        let key = std::fs::read_to_string(&key_path).unwrap();
+        assert!(valid_shim_key(key.trim()));
         if dir.exists() {
             std::fs::remove_dir_all(&dir).unwrap();
         }
