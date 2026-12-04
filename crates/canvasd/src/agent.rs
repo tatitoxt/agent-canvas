@@ -1168,6 +1168,11 @@ impl AgentManager {
                 Ok(())
             });
         }
+        // Captured before the shim exists: the transcript here is exactly
+        // the previous session's history. Everything the child prints
+        // after birth arrives through the shim's own backlog flush, so
+        // seeding from this snapshot neither loses nor duplicates a byte.
+        let pre_birth_tail = restored_tail(&transcript);
         let mut shim_process = match cmd.spawn() {
             Ok(child) => child,
             Err(error) => {
@@ -1186,6 +1191,7 @@ impl AgentManager {
             out_tx,
             exit_tx,
             replay_disk,
+            pre_birth_tail,
             75,
         ) {
             Ok(result) => Ok(result),
@@ -1215,6 +1221,12 @@ impl AgentManager {
         out_tx: mpsc::Sender<(AgentId, Vec<u8>)>,
         exit_tx: mpsc::UnboundedSender<AgentId>,
         replay_disk: bool,
+        // Transcript bytes the in-memory tail starts with. Every byte the
+        // shim streams afterwards — backlog flush first, then live output —
+        // appends exactly once, so the seed must NOT overlap them: the
+        // launch path captures it before the shim is born, the reattach
+        // path reads it off the stable transcript.
+        seed_tail: Vec<u8>,
         // Connect attempts (~40ms apart): a just-spawned shim needs time
         // to bind; a reattach probe of a stale socket gives up fast.
         retries: u32,
@@ -1267,17 +1279,7 @@ impl AgentManager {
         let sink = PtySink::Sock(control.clone());
         let exited = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let last_output_at = Arc::new(Mutex::new(std::time::Instant::now()));
-        let transcript = self.transcript_path(id);
-        // A fresh shim replays its pre-attach output through the backlog
-        // flush on this very connection — seeding the tail from the
-        // transcript would count those bytes twice. The restore only
-        // applies when the shim outlived a daemon restart (replay_disk):
-        // output produced in that down window is in no backlog.
-        let tail = Arc::new(Mutex::new(if replay_disk {
-            restored_tail(&transcript)
-        } else {
-            Vec::new()
-        }));
+        let tail = Arc::new(Mutex::new(seed_tail));
         spawn_shim_reader(
             stream,
             id.to_string(),
@@ -1333,7 +1335,18 @@ impl AgentManager {
             return false;
         }
         matches!(
-            self.attach_shim(id, name, command, worktree, permission, out_tx, exit_tx, true, 5),
+            self.attach_shim(
+                id,
+                name,
+                command,
+                worktree,
+                permission,
+                out_tx,
+                exit_tx,
+                true,
+                restored_tail(&self.transcript_path(id)),
+                5,
+            ),
             Ok(Some(_))
         )
     }
