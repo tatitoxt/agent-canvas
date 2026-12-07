@@ -3294,6 +3294,15 @@ fn rebuild_pending_results(core: &Orchestrator) -> anyhow::Result<()> {
     for (edge, child) in core.store.unresolved_delegations()? {
         if live.get(&child).is_some_and(|status| *status != "exited") {
             core.pending_results.lock().unwrap().insert(child, edge);
+        } else {
+            let files = core
+                .store
+                .agent_worktree_abs(&child, &core.repo_root)
+                .ok()
+                .flatten()
+                .map(|worktree| dirty_file_count(&worktree))
+                .unwrap_or(0);
+            let _ = core.store.delegation_failed(&edge, files);
         }
     }
     Ok(())
@@ -3472,6 +3481,12 @@ mod native_restart_tests {
         assert_eq!(tickets.get(id).map(String::as_str), Some("live-ticket"));
         assert!(!tickets.contains_key("dead-worker"));
         drop(tickets);
+        assert!(core
+            .store
+            .delegations_snapshot()
+            .unwrap()
+            .iter()
+            .any(|edge| edge.0 == "dead-ticket" && edge.5 == "failed"));
         core.agents.kill(id).unwrap();
     }
 }
