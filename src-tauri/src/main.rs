@@ -62,6 +62,11 @@ impl WorkspaceLock {
 
     fn acquire(path: PathBuf) -> std::io::Result<Self> {
         use std::io::ErrorKind;
+        // A fresh Git project has no `.canvas` folder yet: the lock is the
+        // first write there, ahead of `Store::open`.
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
         let create = || {
             std::fs::OpenOptions::new()
                 .write(true)
@@ -3562,7 +3567,19 @@ fn local_data_location(state: State<'_, CanvasState>) -> String {
 
 #[cfg(test)]
 mod workspace_launch_tests {
-    use super::{backup_workspace_root, project_workspace_root, WorkspaceLaunchReport};
+    use super::{
+        backup_workspace_root, project_workspace_root, WorkspaceLaunchReport, WorkspaceLock,
+    };
+
+    #[test]
+    fn workspace_lock_creates_the_canvas_folder_for_fresh_projects() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(".canvas/.workspace-open");
+        let lock = WorkspaceLock::acquire(path.clone()).unwrap();
+        assert!(path.is_file());
+        drop(lock);
+        assert!(!path.exists());
+    }
 
     fn git(folder: &std::path::Path, args: &[&str]) {
         let result = canvasd::git::command()
