@@ -17,6 +17,8 @@ import { initialEdges } from "./board/mockData";
 import { NavRail, RightRail, BottomDock } from "./components/NavRail";
 import { Icon } from "./components/icons";
 import { CanvasEmptyState } from "./components/CanvasEmptyState";
+import { OnboardingHint } from "./components/OnboardingHint";
+import { OnboardingOverlay } from "./components/OnboardingOverlay";
 import { SpawnBar } from "./components/SpawnBar";
 import { PanelNode } from "./board/PanelNode";
 import { PANEL_DEFS } from "./components/panelRegistry";
@@ -281,6 +283,7 @@ function Board() {
   // qualifies (the mock board fills it), and a transient disconnect keeps
   // whatever the board already had.
   const boardEmpty = connected === true && baseNodes.length === 0;
+  const onboardingOpen = useBoard((s) => !s.onboardingWelcomeDismissed);
 
   const { rfNodes, onNodesChange, activeDrags } = useRfNodeSync(baseNodes);
   const { dragGhost, onNodeDrag, onNodeDragStart, onNodeDragStop } = useNodeDragDrop(activeDrags);
@@ -642,8 +645,10 @@ function Board() {
           </ViewportPortal>
         )}
       </ReactFlow>
-      {boardEmpty && !chromeHidden && <CanvasEmptyState />}
+      {boardEmpty && !chromeHidden && !onboardingOpen && <CanvasEmptyState />}
       {connected === false && null}
+      <OnboardingHint />
+      <OnboardingOverlay />
       {digestOpen && <Overlay><DigestPanel /></Overlay>}
       {studioOpen && <Overlay><StudioPanel /></Overlay>}
       <NoticePill />

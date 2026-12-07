@@ -94,7 +94,7 @@ test("spawn chooser opens and a Terminal agent lands on the canvas", async ({ pa
   await page.locator("button[title*='New task']").first().click();
   // CLI grid appears with the official choices (exact title — the rail has
   // its own 'Terminal — spawn a plain shell' quick button).
-  await expect(page.locator("text=Spawn an agent")).toBeVisible();
+  await expect(page.getByTestId("spawn-bar").getByText("Spawn an agent", { exact: true })).toBeVisible();
   await page.locator("button[title='Terminal']").click();
   await page.locator("button", { hasText: "+ spawn" }).last().click();
   // The agent card appears on the board.

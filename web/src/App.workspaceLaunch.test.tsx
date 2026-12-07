@@ -39,6 +39,9 @@ it("acknowledges the first native snapshot once the board is rendered", async ()
   });
 
   try {
+    // This workspace-launch test uses the empty canvas as its render probe;
+    // first-run onboarding intentionally covers that state on a fresh client.
+    act(() => useBoard.setState({ onboardingWelcomeDismissed: true }));
     await act(async () => root.render(<StrictMode><App /></StrictMode>));
     expect(desktop.invoke).toHaveBeenCalledWith("snapshot");
     expect(acknowledgements).toEqual([]);

@@ -236,6 +236,7 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
               const [spot] = getAgentSpawnPositions(1, st.viewportRect, occupied);
               if (spot) get().moveNode(msg.agent_id, spot.x, spot.y, false);
             }
+            get().queueOnboardingHint("spawn");
             break;
           }
           case "workspace_created":
@@ -365,10 +366,14 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
           }
           case "status":
             if (agents[msg.agent_id]) {
+              const previousStatus = agents[msg.agent_id].status;
               if (msg.status === "exited") {
                 const pendingPtyResize = { ...get().pendingPtyResize };
                 delete pendingPtyResize[msg.agent_id];
                 set({ pendingPtyResize });
+              }
+              if ((msg.status === "done" || msg.status === "exited") && previousStatus !== "done" && previousStatus !== "exited") {
+                get().queueOnboardingHint("complete");
               }
               set({
                 agents: {

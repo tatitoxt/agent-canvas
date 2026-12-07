@@ -2469,7 +2469,7 @@ test("double-click empty canvas opens the spawn chooser (spawn-at-click)", async
     .find((p) => !nodeBoxes.some((b) => b && p.x >= b.x && p.x <= b.x + b.width && p.y >= b.y && p.y <= b.y + b.height));
   expect(point, "find an unobstructed point on the canvas").toBeTruthy();
   await page.mouse.dblclick(point!.x, point!.y);
-  await expect(page.locator("text=Spawn an agent")).toBeVisible({ timeout: 8_000 });
+  await expect(page.getByTestId("spawn-bar").getByText("Spawn an agent", { exact: true })).toBeVisible({ timeout: 8_000 });
 });
 
 test("panel card drags to a new position", async ({ page }) => {
