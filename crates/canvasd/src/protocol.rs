@@ -790,6 +790,9 @@ pub enum ServerMsg {
         /// The board repo's git remote (https-normalized) — powers the
         /// GitHub shortcuts in the web UI; None when there is no origin.
         repo_url: Option<String>,
+        /// Whether this host has a usable Git executable for workspace actions.
+        #[serde(default)]
+        git_availability: crate::git::GitAvailability,
         /// Detected account/model per CLI, best-effort from the CLI's own
         /// config files — `unknown` fields are simply absent.
         cli_identities: std::collections::HashMap<String, CliIdentity>,

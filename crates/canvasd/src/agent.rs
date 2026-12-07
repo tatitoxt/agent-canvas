@@ -668,8 +668,8 @@ fn sanitize_relpath(cwd: &str) -> Result<PathBuf> {
 /// holds in scratch repos. Best effort: a missing git binary or a directory
 /// that is not a git repo at all falls through to the worktree error, which
 /// the caller surfaces to the operator.
-fn bootstrap_git(repo_root: &Path) -> std::process::Command {
-    let mut command = std::process::Command::new("git");
+fn bootstrap_git(repo_root: &Path) -> anyhow::Result<std::process::Command> {
+    let mut command = crate::git::command()?;
     // A terminal launch can inherit repository-local variables. Bootstrap
     // must only touch the checkout passed by the caller.
     command
@@ -680,13 +680,16 @@ fn bootstrap_git(repo_root: &Path) -> std::process::Command {
         .env_remove("GIT_INDEX_FILE")
         .env_remove("GIT_OBJECT_DIRECTORY")
         .env_remove("GIT_ALTERNATE_OBJECT_DIRECTORIES");
-    command
+    Ok(command)
+}
+
+fn bootstrap_output(repo_root: &Path, args: &[&str]) -> Option<std::process::Output> {
+    let mut command = bootstrap_git(repo_root).ok()?;
+    command.args(args).output().ok()
 }
 
 pub fn ensure_initial_commit(repo_root: &Path) {
-    let head_resolves = bootstrap_git(repo_root)
-        .args(["rev-parse", "--verify", "HEAD"])
-        .output()
+    let head_resolves = bootstrap_output(repo_root, &["rev-parse", "--verify", "HEAD"])
         .map(|o| o.status.success())
         .unwrap_or(false);
     if head_resolves {
@@ -694,9 +697,7 @@ pub fn ensure_initial_commit(repo_root: &Path) {
     }
     // Only bootstrap inside an existing git repository — never `git init`
     // a plain directory as a side effect of spawning a terminal.
-    let is_repo = bootstrap_git(repo_root)
-        .args(["rev-parse", "--is-inside-work-tree"])
-        .output()
+    let is_repo = bootstrap_output(repo_root, &["rev-parse", "--is-inside-work-tree"])
         .map(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == "true")
         .unwrap_or(false);
     if !is_repo {
@@ -706,8 +707,8 @@ pub fn ensure_initial_commit(repo_root: &Path) {
     // configured, and --no-gpg-sign keeps commit.gpgsign=true setups from
     // blocking on a key prompt. --only leaves staged operator files in the
     // index instead of folding them into Canvas's empty bootstrap commit.
-    let _ = bootstrap_git(repo_root)
-        .args([
+    let _ = bootstrap_git(repo_root).and_then(|mut command| {
+        command.args([
             "-c",
             "user.name=Canvas",
             "-c",
@@ -720,8 +721,9 @@ pub fn ensure_initial_commit(repo_root: &Path) {
             "--no-gpg-sign",
             "-m",
             "canvas: initial commit",
-        ])
-        .output();
+        ]);
+        Ok(command.output()?)
+    });
 }
 
 /// Create (or reuse) a git worktree for the agent under
@@ -756,7 +758,9 @@ fn ensure_worktree(repo_root: &Path, agent_id: &str, branch: &str) -> Result<Pat
                 dir.display()
             )
         })?;
-        let top = bootstrap_git(&canonical_dir)
+        let mut top_command = bootstrap_git(&canonical_dir)
+            .context("Git is not available for worktree inspection")?;
+        let top = top_command
             .args(["rev-parse", "--show-toplevel"])
             .output()
             .context("failed to inspect existing agent worktree")?;
@@ -767,7 +771,9 @@ fn ensure_worktree(repo_root: &Path, agent_id: &str, branch: &str) -> Result<Pat
                 dir.display()
             );
         }
-        let listed = bootstrap_git(repo_root)
+        let mut list_command =
+            bootstrap_git(repo_root).context("Git is not available for worktree inspection")?;
+        let listed = list_command
             .args(["worktree", "list", "--porcelain"])
             .output()
             .context("failed to list repository worktrees")?;
@@ -793,7 +799,9 @@ fn ensure_worktree(repo_root: &Path, agent_id: &str, branch: &str) -> Result<Pat
         return Ok(dir);
     }
     ensure_initial_commit(repo_root);
-    let status = bootstrap_git(repo_root)
+    let mut worktree_command =
+        bootstrap_git(repo_root).context("Git is not available for creating agent worktrees")?;
+    let status = worktree_command
         .args([
             "worktree",
             "add",

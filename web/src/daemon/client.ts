@@ -192,6 +192,7 @@ export type ServerMsg =
     notes?: SnapshotNote[];
     artifacts?: SnapshotArtifact[];
       repo_url?: string | null;
+      git_availability?: "available" | "missing" | "mac_developer_tools_missing";
       cli_identities?: Record<string, { account?: string | null; model?: string | null; source?: string | null }>;
     };
 

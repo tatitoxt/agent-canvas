@@ -336,7 +336,8 @@ pub fn loop_to_snapshot(
 /// snapshots; remotes may be proxies embedding the real host in the path, so
 /// prefer the innermost github.com/… segment when one is present.
 pub fn repo_url(repo_root: &Path) -> Option<String> {
-    std::process::Command::new("git")
+    crate::git::command()
+        .ok()?
         .args([
             "-C",
             &repo_root.to_string_lossy(),
@@ -589,6 +590,7 @@ pub fn snapshot_message(
             .map(loop_to_snapshot)
             .collect(),
         repo_url,
+        git_availability: crate::git::availability(),
         cli_identities: crate::detect::detect_cli_identities(crate::chain::KNOWN_CLIS),
     })
 }

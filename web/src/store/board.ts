@@ -602,6 +602,7 @@ export type BoardState = {
   workspaces: Record<string, LiveWorkspace>;
   /** The board repo's origin (https) — powers the GitHub shortcuts. */
   repoUrl: string | null;
+  gitAvailability: "available" | "missing" | "mac_developer_tools_missing";
   /** Opaque identity of the SQLite canvas backing this snapshot. */
   canvasId: string | null;
   /** Basename of the newest quarantined damaged board database, if present. */
@@ -1133,6 +1134,7 @@ export const useBoard = create<BoardState>((set, get) => ({
   dismissedReturns: {},
   workspaces: {},
   repoUrl: null,
+  gitAvailability: "missing",
   canvasId: null,
   recoveryBackupFile: null,
   dismissedRecoveryBackups: {},
