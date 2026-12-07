@@ -4,6 +4,10 @@ import { resolve } from "node:path";
 
 const stack = () => JSON.parse(readFileSync(resolve(import.meta.dirname, ".e2e-stack.json"), "utf8"));
 
+test.afterEach(async ({ page }) => {
+  await page.evaluate(() => localStorage.removeItem("cv-e2e-show-onboarding"));
+});
+
 async function bootFirstRun(page: import("@playwright/test").Page) {
   const { port, token } = stack();
   await page.goto(`http://127.0.0.1:${port}/#token=${token}`);
