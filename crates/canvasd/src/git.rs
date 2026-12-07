@@ -44,10 +44,17 @@ fn is_executable(path: &Path) -> bool {
     else {
         return false;
     };
+    let candidate = parent.join(name);
     #[cfg(unix)]
-    return crate::paths::binary_in_dir_for(crate::paths::Platform::Unix, parent, name, None);
+    {
+        use std::os::unix::fs::PermissionsExt;
+        return candidate
+            .metadata()
+            .map(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+            .unwrap_or(false);
+    }
     #[cfg(not(unix))]
-    return parent.join(name).is_file();
+    return candidate.is_file();
 }
 
 #[cfg(not(target_os = "macos"))]
