@@ -8,6 +8,6 @@
   "theme_color": "#0d0f12",
   "icons": [
     { "src": "/canvas-mark-64.png", "sizes": "64x64", "type": "image/png" },
-    { "src": "/canvas-mark.png", "sizes": "1024x1024", "type": "image/png" }
+    { "src": "/canvas-mark.png", "sizes": "512x512", "type": "image/png" }
   ]
 }
