@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::fs::{self, File};
-use std::io::{self, Read};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
 
 use crate::store::Store;
@@ -39,6 +39,8 @@ struct PackageFile {
     path: String,
     size: u64,
     sha256: String,
+    #[serde(default)]
+    truncated: bool,
 }
 
 fn private_staging(parent: &Path, prefix: &str) -> Result<tempfile::TempDir> {
@@ -60,6 +62,7 @@ fn describe_file(staging: &Path, path: String) -> Result<PackageFile> {
         path,
         size,
         sha256: format!("{:x}", digest.finalize()),
+        truncated: false,
     })
 }
 
@@ -127,8 +130,9 @@ fn export_locked(
             "board has conflicting transcript filenames"
         );
         anyhow::ensure!(entries.len() < MAX_FILES, "board exceeds backup file limit");
+        let captured = metadata.len().min(MAX_TRANSCRIPT_BYTES);
         anyhow::ensure!(
-            metadata.len() <= MAX_TRANSCRIPT_BYTES && total + metadata.len() <= MAX_PACKAGE_BYTES,
+            total + captured <= MAX_PACKAGE_BYTES,
             "transcript for {id} exceeds backup size limit"
         );
         let path = format!("transcripts/{id}.bin");
@@ -139,20 +143,29 @@ fn export_locked(
             use std::os::unix::fs::OpenOptionsExt;
             options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
         }
-        let file = options.open(&source)?;
+        let mut file = options.open(&source)?;
         anyhow::ensure!(
             file.metadata()?.is_file(),
             "transcript for {id} must be a regular file"
         );
-        let mut input = file.take(MAX_TRANSCRIPT_BYTES + 1);
+        let truncated = metadata.len() > captured;
+        if truncated {
+            // Terminal history is append-only operational context, not the
+            // board's source of truth. Keep the newest bounded tail so one
+            // long-running shell cannot make every board backup impossible.
+            file.seek(SeekFrom::End(-(captured as i64)))?;
+        }
+        let mut input = file.take(captured);
         let mut output = File::create(staging.path().join(&path))?;
         let copied = io::copy(&mut input, &mut output)?;
         anyhow::ensure!(
-            copied == metadata.len(),
+            copied == captured,
             "transcript for {id} changed during backup"
         );
         total += copied;
-        entries.push(describe_file(staging.path(), path)?);
+        let mut entry = describe_file(staging.path(), path)?;
+        entry.truncated = truncated;
+        entries.push(entry);
     }
     let count = entries.len() - 1;
     let manifest = PackageManifest {
@@ -337,6 +350,47 @@ mod tests {
             "portable backups must not carry bearer tokens"
         );
         assert!(restore(destination.path(), &package).is_err());
+    }
+
+    #[test]
+    fn oversized_terminal_history_exports_its_newest_bounded_tail() {
+        let original = tempfile::tempdir().unwrap();
+        let package = original.path().join("board.tar");
+        let store = Store::open(original.path()).unwrap();
+        store
+            .agent_spawned(
+                "long-output-agent",
+                "Agent",
+                "bash",
+                ".canvas-worktrees/agent",
+                None,
+                "supervised",
+                None,
+                None,
+            )
+            .unwrap();
+        let transcripts = original.path().join(".canvas/transcripts");
+        fs::create_dir(&transcripts).unwrap();
+        let mut history = vec![b'x'; crate::backup_package::MAX_TRANSCRIPT_BYTES as usize + 16];
+        let tail_start = history.len() - crate::backup_package::MAX_TRANSCRIPT_BYTES as usize;
+        history[tail_start..].copy_from_slice(&vec![
+            b'y';
+            crate::backup_package::MAX_TRANSCRIPT_BYTES
+                as usize
+        ]);
+        fs::write(transcripts.join("long-output-agent.bin"), &history).unwrap();
+        drop(store);
+
+        assert_eq!(export(original.path(), &package).unwrap(), 1);
+        let destination = tempfile::tempdir().unwrap();
+        assert_eq!(restore(destination.path(), &package).unwrap(), 1);
+        let restored = fs::read(
+            destination
+                .path()
+                .join(".canvas/transcripts/long-output-agent.bin"),
+        )
+        .unwrap();
+        assert_eq!(restored, history[tail_start..]);
     }
 
     #[test]
