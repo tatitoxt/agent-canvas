@@ -629,6 +629,54 @@ impl Store {
         Self::write_snapshot(&self.conn.lock().unwrap(), destination)
     }
 
+    /// Publish a completed temporary file without replacing a racing path.
+    /// Hard links are the atomic fast path; filesystems without them (notably
+    /// exFAT) fall back to an exclusive destination create plus copy.
+    fn publish_snapshot_file(temporary: &Path, destination: &Path) -> Result<()> {
+        match std::fs::hard_link(temporary, destination) {
+            Ok(()) => {
+                let _ = std::fs::remove_file(temporary);
+                return Ok(());
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                anyhow::bail!(
+                    "backup destination already exists: {}",
+                    destination.display()
+                );
+            }
+            Err(_) => {}
+        }
+
+        let mut create = std::fs::OpenOptions::new();
+        create.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            create.mode(0o600);
+        }
+        let result = (|| -> Result<()> {
+            let mut output = match create.open(destination) {
+                Ok(output) => output,
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    anyhow::bail!(
+                        "backup destination already exists: {}",
+                        destination.display()
+                    );
+                }
+                Err(error) => return Err(error.into()),
+            };
+            let mut input = std::fs::File::open(temporary)?;
+            std::io::copy(&mut input, &mut output)?;
+            output.sync_all()?;
+            let _ = std::fs::remove_file(temporary);
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = std::fs::remove_file(destination);
+        }
+        result
+    }
+
     fn write_snapshot(source: &Connection, destination: &Path) -> Result<()> {
         match destination.symlink_metadata() {
             Ok(_) => anyhow::bail!(
@@ -670,9 +718,7 @@ impl Store {
                 .write(true)
                 .open(&temporary)?
                 .sync_all()?;
-            std::fs::hard_link(&temporary, destination)?;
-            let _ = std::fs::remove_file(&temporary);
-            Ok(())
+            Self::publish_snapshot_file(&temporary, destination)
         })();
         if result.is_err() {
             let _ = std::fs::remove_file(&temporary);
@@ -906,9 +952,32 @@ impl Store {
             Self::preview_snapshot(&conn, std::fs::metadata(&staged_path)?.len())?;
 
             if existing {
-                let mut active =
-                    Connection::open_with_flags(&target, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-                active.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL;")?;
+                let active_state = (|| -> Result<(Connection, String)> {
+                    let active =
+                        Connection::open_with_flags(&target, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+                    active.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL;")?;
+                    let integrity = active
+                        .query_row("PRAGMA integrity_check", [], |row| row.get::<_, String>(0))?;
+                    Ok((active, integrity))
+                })();
+                let mut active = match active_state {
+                    Ok((active, integrity)) if integrity == "ok" => active,
+                    Ok((active, integrity)) => {
+                        tracing::warn!(%integrity, "active board failed its integrity check before restore");
+                        drop(active);
+                        let quarantined = quarantine_database(&target)
+                            .context("preserve the damaged active board before restore")?;
+                        Self::publish_snapshot_file(&staged_path, &target)?;
+                        return Ok(Some(quarantined));
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "active board could not be validated before restore");
+                        let quarantined = quarantine_database(&target)
+                            .context("preserve the damaged active board before restore")?;
+                        Self::publish_snapshot_file(&staged_path, &target)?;
+                        return Ok(Some(quarantined));
+                    }
+                };
                 let rollback = dir.join(format!("before-restore-{}.db", uuid::Uuid::new_v4()));
                 Self::write_snapshot(&active, &rollback)
                     .context("preserve the current board for rollback")?;
@@ -930,7 +999,7 @@ impl Store {
                     .write(true)
                     .open(&staged_path)?
                     .sync_all()?;
-                std::fs::hard_link(&staged_path, &target)?;
+                Self::publish_snapshot_file(&staged_path, &target)?;
                 Ok(None)
             }
         })();
@@ -2536,6 +2605,35 @@ mod database_restore_tests {
         let restored = Store::open(root.path()).unwrap();
         assert_eq!(restored.token_active_scope("operator-token").unwrap(), None);
         assert!(restored.token_info("operator-token").unwrap().unwrap().4);
+    }
+
+    #[test]
+    fn restore_replaces_a_damaged_active_board_without_needing_a_sqlite_rollback() {
+        let root = tempfile::tempdir().unwrap();
+        let snapshot = root.path().join("snapshot.db");
+        let store = Store::open(root.path()).unwrap();
+        store
+            .note_upsert("note", "main", "todo", "healthy snapshot", 0, None)
+            .unwrap();
+        store.backup_database(&snapshot).unwrap();
+        let damaged = store.database_path().to_path_buf();
+        drop(store);
+        std::fs::write(&damaged, b"damaged active board").unwrap();
+
+        let preserved = Store::restore_database_snapshot(root.path(), &snapshot)
+            .unwrap()
+            .expect("damaged active board should be preserved");
+        assert_eq!(std::fs::read(&preserved).unwrap(), b"damaged active board");
+        assert!(preserved
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("board.db.corrupt-"));
+        let restored = Store::open(root.path()).unwrap();
+        assert_eq!(
+            restored.notes_snapshot("main").unwrap()[0].3,
+            "healthy snapshot"
+        );
     }
 
     #[test]
