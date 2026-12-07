@@ -32,5 +32,5 @@ export const PANEL_META: Record<string, PanelMeta> = {
   sc: { title: "Source Control", icon: "git", w: 340, h: 440 },
   explorer: { title: "Code Editor", icon: "code", w: 700, h: 520, minW: 460, minH: 320 },
   files: { title: "Files", icon: "files", w: 420, h: 480, minW: 300, minH: 220 },
-  tickets: { title: "Dex Tickets", icon: "ticket", w: 380, h: 460 },
+  tickets: { title: "Clave Tickets", icon: "ticket", w: 380, h: 460 },
 };

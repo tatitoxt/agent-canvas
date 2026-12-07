@@ -14,7 +14,7 @@ const PANEL_ITEMS = [
   { key: "files", icon: "files", label: "Files", hint: "browse and preview workspace files" },
   { key: "explorer", icon: "explorer", label: "Explorer", hint: "browse repository files and preview code" },
   { key: "vault", icon: "vault", label: "Obsidian", hint: "browse and edit your live vault" },
-  { key: "tickets", icon: "ticket", label: "Dex Tickets", hint: "delegations and task outcomes" },
+  { key: "tickets", icon: "ticket", label: "Clave Tickets", hint: "delegations and task outcomes" },
   { key: "artifacts", icon: "artifacts", label: "Artifacts", hint: "saved notes and agent work" },
   { key: "thread", icon: "thread", label: "Thread", hint: "command the board in words" },
   { key: "automations", icon: "automations", label: "Automations" },

@@ -280,8 +280,8 @@ export function ArtifactsPanel() {
                 requestNav("thread");
               }
             }}
-            placeholder="Search artifacts (press Enter to ask Dex if none match)"
-            aria-label="Search artifacts or ask Dex when there are no matches"
+            placeholder="Search artifacts (press Enter to ask Clave if none match)"
+            aria-label="Search artifacts or ask Clave when there are no matches"
             style={{ flex: 1, minWidth: 0, border: "none", background: "transparent", outline: "none", color: "var(--cv-ink)", fontSize: "var(--cv-text-xs)" }}
           />
           <span style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)" }}>Filter as you type</span>
@@ -406,7 +406,7 @@ export function ArtifactsPanel() {
             <Icon name="bot" size={26} color="var(--cv-ink)" />
           </div>
           <div style={{ textAlign: "center" }}>
-            <div style={{ fontSize: "var(--cv-text-md)", fontWeight: 700, color: "var(--cv-ink)" }}>What you make with Dex shows up here</div>
+            <div style={{ fontSize: "var(--cv-text-md)", fontWeight: 700, color: "var(--cv-ink)" }}>What you make with Clave shows up here</div>
             <div style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)", marginTop: 5, lineHeight: 1.5 }}>
               Pages, designs, apps and documents your agents make, next to your notes. Ask for something to start.
             </div>

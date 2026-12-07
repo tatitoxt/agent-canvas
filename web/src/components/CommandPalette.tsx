@@ -71,7 +71,7 @@ export function CommandPalette({
       ["inbox", "open inbox"],
       ["prs", "open pull requests"],
       ["issues", "open issues"],
-      ["tickets", "open dex tickets"],
+      ["tickets", "open clave tickets"],
       ["notes", "open notes"],
       ["artifacts", "open artifacts"],
       ["loops", "open loops"],

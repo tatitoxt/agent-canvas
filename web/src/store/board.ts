@@ -91,7 +91,7 @@ function reserveAgentName(base: string, existing: Set<string>) {
 function describeDexHelp() {
   return [
     DEX_HELP,
-    `Panels: open <name> — ${Object.keys(DEX_PANEL_ALIASES).sort().join(", ")}`,
+    `Panels: open <name> — ${Object.keys(DEX_PANEL_ALIASES).filter((name) => !HIDDEN_PANEL_COMMAND_ALIASES.has(name)).sort().join(", ")}`,
     `CLIs: ${describeAgentCommands()}`,
   ].join("\n");
 }
@@ -109,7 +109,7 @@ const DEX_PANEL_ALIASES: Record<string, string> = {
   "pull requests": "prs", prs: "prs", pr: "prs",
   "github actions": "actions", "source control": "sc",
   issues: "issues", issue: "issues",
-  "dex tickets": "tickets", tickets: "tickets", ticket: "tickets", notes: "notes",
+  "clave tickets": "tickets", "dex tickets": "tickets", tickets: "tickets", ticket: "tickets", notes: "notes",
   "mission map": "usage",
   artifacts: "artifacts", artifact: "artifacts",
   obsidian: "vault", vault: "vault", "vault browser": "vault",
@@ -119,6 +119,8 @@ const DEX_PANEL_ALIASES: Record<string, string> = {
   skills: "skills", skill: "skills",
   tasks: "history", history: "history",
 };
+
+const HIDDEN_PANEL_COMMAND_ALIASES = new Set(["dex tickets"]);
 
 type DexExample = { text: string; match?: string };
 

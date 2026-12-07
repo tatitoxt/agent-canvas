@@ -314,13 +314,13 @@ export const NavRail = memo(function NavRail({ active, onSelect }: { active: str
   const tools: { icon?: string; img?: string; label: string; hint: string; onClick: () => void; key?: string; color?: string; fact?: string; badgeN?: number }[] = [
     { icon: "git", label: "Source Control", hint: `worktrees, push an agent's branch${gitAgents.length ? ` — ${gitAgents.length} live` : ""}`, onClick: () => onSelect("sc"), key: "sc", badgeN: gitAgents.length },
     { icon: "files", label: "Files", hint: "browse and preview workspace files", onClick: () => onSelect("files"), key: "files" },
-    { img: "/obsidian.svg", label: "Obsidian", hint: "your real vault — 'obsidian <note>' in Dex writes to it", onClick: () => onSelect("vault"), key: "vault", color: "#8B5CF6" },
+    { img: "/obsidian.svg", label: "Obsidian", hint: "your real vault — 'obsidian <note>' in Clave writes to it", onClick: () => onSelect("vault"), key: "vault", color: "#8B5CF6" },
     ...(repoUrl ? [
       { icon: "github", label: "Pull requests", hint: "live list from the repo's GitHub", onClick: () => onSelect("prs"), key: "prs", fact: ghCounts.prs != null ? `${ghCounts.prs} open` : undefined },
       { icon: "issue-open", label: "Issues", hint: "live list from the repo's GitHub", onClick: () => onSelect("issues"), key: "issues", fact: ghCounts.issues != null ? `${ghCounts.issues} open` : undefined },
       { icon: "github", label: "GitHub Actions", hint: "recent workflow runs from the repo's GitHub", onClick: () => onSelect("actions"), key: "actions" },
     ] as const : []),
-    { icon: "ticket", label: "Dex Tickets", hint: "delegations, status, results and changed files", onClick: () => onSelect("tickets"), key: "tickets" },
+    { icon: "ticket", label: "Clave Tickets", hint: "delegations, status, results and changed files", onClick: () => onSelect("tickets"), key: "tickets" },
     { icon: "notes", label: "Notes", hint: "notes and tasks on the board", onClick: () => onSelect("notes"), key: "notes", fact: noteCount ? `${noteCount}` : undefined },
     { icon: "artifacts", label: "Artifacts", hint: "shots, docs and files the agents produced", onClick: () => onSelect("artifacts"), key: "artifacts", fact: artifactCount ? `${artifactCount}` : undefined },
     { icon: "loops", label: "Loops", hint: "recurring instructions per agent", onClick: () => onSelect("loops"), key: "loops", fact: loopCount ? `${loopCount} active` : undefined },
@@ -741,7 +741,7 @@ export const BottomDock = memo(function BottomDock({ active, onSelect, onOpenFil
       <div className="cv-bottom-dock-dex-wrap" style={{ justifySelf: "center", pointerEvents: "auto" }}>
         <div
           className="glass cv-bottom-dock-dex"
-          title="Ask Dex — command the board in plain words"
+          title="Ask Clave — command the board in plain words"
           style={{
             display: "flex",
             alignItems: "center",
@@ -783,7 +783,7 @@ export const BottomDock = memo(function BottomDock({ active, onSelect, onOpenFil
                 else { setHistIdx(i); setDexText(dexHist[i]); }
               }
             }}
-            placeholder="Ask Dex…"
+            placeholder="Ask Clave…"
             style={{
               flex: 1,
               minWidth: 0,
@@ -806,7 +806,7 @@ export const BottomDock = memo(function BottomDock({ active, onSelect, onOpenFil
             </button>
           )}
           <button
-            title="Open the Dex thread"
+            title="Open the Clave thread"
             onClick={(e) => { e.stopPropagation(); onSelect("thread"); }}
             style={{ ...miniBtn(false), borderRadius: 999 }}
           >
