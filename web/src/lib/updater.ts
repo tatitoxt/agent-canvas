@@ -1,5 +1,21 @@
 import { create } from "zustand";
 import { isTauri } from "../daemon/tauriClient";
+import { hasDirtyWindowVaultDrafts, saveWindowVaultDrafts } from "../board/vaultDraftRegistry";
+
+/** The updater swaps or restarts the binary outside the window close
+ * guard, so Vault drafts must be flushed before both install (Windows
+ * exits mid-flow) and relaunch. Mirrors the close guard: returns the
+ * draft-lock release on success — the caller releases it only when the
+ * exit never happens, so a failed update leaves editing untouched. */
+async function flushVaultDrafts(): Promise<(() => void) | null | "unsaved"> {
+  if (!hasDirtyWindowVaultDrafts()) return null;
+  const release = await saveWindowVaultDrafts();
+  if (!release || hasDirtyWindowVaultDrafts()) {
+    release?.();
+    return "unsaved";
+  }
+  return release;
+}
 
 /** Desktop auto-updater state. The web client never runs this — every
  * check short-circuits outside the Tauri shell. The user stays in control:
@@ -65,6 +81,11 @@ export const useUpdater = create<UpdaterStore>((set, get) => ({
     const status = get().status;
     if (!isTauri() || status.kind !== "available" || !pending) return;
     const version = status.version;
+    const release = await flushVaultDrafts();
+    if (release === "unsaved") {
+      set({ status: { kind: "error", message: "Vault drafts could not be saved — save or cancel them before updating." } });
+      return;
+    }
     let received = 0;
     set({ status: { kind: "downloading", version, received: 0, total: null } });
     try {
@@ -82,16 +103,23 @@ export const useUpdater = create<UpdaterStore>((set, get) => ({
       });
       set({ status: { kind: "ready", version } });
     } catch (error) {
+      release?.();
       set({ status: { kind: "error", message: error instanceof Error ? error.message : String(error) } });
     }
   },
 
   restart: async () => {
     if (!isTauri()) return;
+    const release = await flushVaultDrafts();
+    if (release === "unsaved") {
+      set({ status: { kind: "error", message: "Vault drafts could not be saved — save or cancel them before restarting." } });
+      return;
+    }
     try {
       const { relaunch } = await import("@tauri-apps/plugin-process");
       await relaunch();
     } catch (error) {
+      release?.();
       set({ status: { kind: "error", message: error instanceof Error ? error.message : String(error) } });
     }
   },
