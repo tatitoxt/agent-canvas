@@ -3644,7 +3644,6 @@ mod database_snapshot_recovery_tests {
         assert_eq!(store.artifacts_snapshot().unwrap().len(), 3);
     }
 }
-||||||| c327ae5
 
 #[cfg(test)]
 mod coordinator_receipt_tests {
