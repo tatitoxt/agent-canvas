@@ -2,6 +2,91 @@ import { useEffect, useState } from "react";
 import { panelRoot } from "./panelChrome";
 import { useBoard } from "../store/board";
 import { isTauri } from "../daemon/tauriClient";
+import { useUpdater } from "../lib/updater";
+
+function formatBytes(n: number): string {
+  if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  if (n >= 1024) return `${Math.round(n / 1024)} KB`;
+  return `${n} B`;
+}
+
+/** Desktop app updates — check on demand, download with progress, restart
+ * to apply. Web client never renders this: the whole section is desktop-only. */
+function UpdateControls() {
+  const status = useUpdater((s) => s.status);
+  const notice = useUpdater((s) => s.notice);
+  const check = useUpdater((s) => s.check);
+  const install = useUpdater((s) => s.install);
+  const restart = useUpdater((s) => s.restart);
+
+  return (
+    <div style={{ padding: "0 12px 8px", display: "flex", flexDirection: "column", gap: 6 }}>
+      {status.kind === "available" && (
+        <>
+          <div style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)", lineHeight: 1.4 }}>
+            Version {status.version} is ready to download.
+            {status.notes ? <span style={{ display: "block", marginTop: 3, overflowWrap: "anywhere" }}>{status.notes.slice(0, 280)}</span> : null}
+          </div>
+          <button className="glass" style={rowBtn} onClick={() => void install()}>
+            Install update — v{status.version}
+          </button>
+        </>
+      )}
+      {status.kind === "downloading" && (
+        <div role="status" aria-label="Update download progress">
+          <div style={{ display: "flex", justifyContent: "space-between", fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)", marginBottom: 4 }}>
+            <span>downloading v{status.version}…</span>
+            <span>
+              {formatBytes(status.received)}
+              {status.total ? ` / ${formatBytes(status.total)}` : ""}
+            </span>
+          </div>
+          <div style={{ height: 6, borderRadius: 999, background: "var(--cv-glass-hi)", overflow: "hidden" }}>
+            <div
+              style={{
+                height: "100%",
+                borderRadius: 999,
+                background: "var(--cv-accent)",
+                width: status.total ? `${Math.min(100, Math.round((status.received / status.total) * 100))}%` : "35%",
+                transition: "width 200ms ease",
+              }}
+            />
+          </div>
+        </div>
+      )}
+      {status.kind === "ready" && (
+        <>
+          <div role="status" style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)", lineHeight: 1.4 }}>
+            Version {status.version} is installed. Restart Canvas to apply it — agents and terminals stop, board state is kept.
+          </div>
+          <button className="glass" style={rowBtn} onClick={() => void restart()}>
+            Restart to apply update
+          </button>
+        </>
+      )}
+      {(status.kind === "idle" || status.kind === "up-to-date" || status.kind === "error") && (
+        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <span style={{ flex: 1, fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)", lineHeight: 1.4 }}>
+            {status.kind === "up-to-date"
+              ? "Canvas is up to date."
+              : status.kind === "error"
+                ? `update check failed — ${status.message}`
+                : "check GitHub releases for a newer signed build"}
+          </span>
+          <button className="glass" style={{ ...rowBtn, flex: 0, padding: "7px 12px" }} onClick={() => void check()}>
+            check now
+          </button>
+        </div>
+      )}
+      {status.kind === "checking" && (
+        <div role="status" style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)" }}>checking for updates…</div>
+      )}
+      {notice && (
+        <div role="alert" style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-danger, #e5484d)", lineHeight: 1.4 }}>{notice}</div>
+      )}
+    </div>
+  );
+}
 
 const THEMES = [
   { key: "obsidian", label: "Obsidian", sw: "#0e0e10" },
@@ -450,6 +535,12 @@ export function SettingsPanel() {
           </button>
         )}
       </div>
+      {inDesktopApp && (
+        <>
+          <div style={label}>App updates</div>
+          <UpdateControls />
+        </>
+      )}
       <div style={label}>Canvas</div>
       <div style={{ padding: "0 12px 8px", display: "flex", gap: 8 }}>
         <button

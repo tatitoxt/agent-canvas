@@ -5,6 +5,7 @@ import { Icon } from "./icons";
 import { ToolsMenu, type ToolsMenuActions } from "./ToolsRail";
 import { PANEL_META } from "./panelMeta";
 import { countRender } from "../lib/renderProbe";
+import { useUpdater } from "../lib/updater";
 
 const pill: React.CSSProperties = {
   padding: "6px 11px",
@@ -48,6 +49,56 @@ const menuRow: React.CSSProperties = {
 const sectionLabel: React.CSSProperties = {
   padding: "8px 10px 3px",
 };
+
+/** Desktop update pill — only appears when there is something to act on:
+ * a newer signed build, an in-flight download, or a restart waiting. */
+function UpdatePill({ onNav }: { onNav: (key: string) => void }) {
+  const status = useUpdater((s) => s.status);
+  if (!isTauri()) return null;
+  if (status.kind !== "available" && status.kind !== "downloading" && status.kind !== "ready") return null;
+  const labelText =
+    status.kind === "available"
+      ? `update v${status.version}`
+      : status.kind === "downloading"
+        ? status.total
+          ? `${Math.min(100, Math.round((status.received / status.total) * 100))}%`
+          : "downloading…"
+        : "restart to update";
+  return (
+    <button
+      className="glass-pill"
+      style={{
+        ...iconBtn(false),
+        width: "auto",
+        padding: "0 11px",
+        background: "transparent",
+        border: "none",
+        fontSize: "var(--cv-text-xxs)",
+        fontWeight: 600,
+        color: "var(--cv-accent)",
+        gap: 5,
+      }}
+      title={
+        status.kind === "ready"
+          ? "Update installed — restart to apply"
+          : "Update available — open Settings to install"
+      }
+      onClick={() => onNav("settings")}
+    >
+      <span
+        style={{
+          width: 6,
+          height: 6,
+          borderRadius: 999,
+          background: "var(--cv-accent)",
+          flexShrink: 0,
+          animation: status.kind === "downloading" ? "pulse-dot 1.2s ease-in-out infinite" : "none",
+        }}
+      />
+      {labelText}
+    </button>
+  );
+}
 
 const miniInput: React.CSSProperties = {
   background: "var(--cv-glass-hi)",
@@ -692,6 +743,7 @@ export const Topbar = memo(function Topbar({
           </button>
         )}
         <ToolsMenu active={nav} onSelect={onNav} actions={tools} />
+        <UpdatePill onNav={onNav} />
         <button
           className="glass-pill"
           style={{ ...iconBtn(nav === "settings"), background: "transparent", border: "none" }}

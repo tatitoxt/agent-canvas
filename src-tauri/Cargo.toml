@@ -13,6 +13,7 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = [] }
 tauri-plugin-updater = "2"
 tauri-plugin-dialog = "2"
+tauri-plugin-process = "2"
 canvasd = { path = "../crates/canvasd" }
 # The embedded share/export server: already in the dependency graph through
 # canvasd, so this adds no new transitive crates — share-by-link needs a
