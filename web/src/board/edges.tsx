@@ -2,7 +2,8 @@ import {
   BaseEdge,
   EdgeLabelRenderer,
   getBezierPath,
-  useReactFlow,
+  useEdges,
+  useNodes,
   type Edge,
   type EdgeProps,
 } from "@xyflow/react";
@@ -21,7 +22,23 @@ const STATE_STYLE = {
 } as const;
 
 type Rect = { x: number; y: number; w: number; h: number };
-type PositionNode = { id: string; parentId?: string; position: Point; internals?: { positionAbsolute?: Point } };
+type PositionNode = {
+  id: string;
+  parentId?: string;
+  type?: string;
+  position: Point;
+  width?: unknown;
+  height?: unknown;
+  measured?: { width?: number; height?: number };
+  internals?: { positionAbsolute?: Point };
+};
+type LayoutEdge = {
+  id: string;
+  source: string;
+  target: string;
+  type?: string;
+  data?: DelegationEdgeData;
+};
 
 export function absoluteNodePosition(node: PositionNode, nodesById: Map<string, PositionNode>, seen = new Set<string>()): Point {
   const internal = node.internals?.positionAbsolute;
@@ -118,15 +135,53 @@ export function detourPath(
   });
   if (!cubicHit) {
     if (labelWidth > 0) {
-      const choices = [0.5, 0.38, 0.62].map((t) => {
+      const pointOnCubic = (t: number) => {
         const u = 1 - t;
         return {
           x: u ** 3 * sx + 3 * u ** 2 * t * mx + 3 * u * t ** 2 * mx + t ** 3 * tx,
           y: u ** 3 * sy + 3 * u ** 2 * t * sy + 3 * u * t ** 2 * ty + t ** 3 * ty,
-          t,
         };
-      });
-      const point = choices.find((p) => labelFits(p.x, p.y)) ?? choices[0];
+      };
+      const tangentAt = (t: number) => {
+        const u = 1 - t;
+        const dx = 3 * u ** 2 * (mx - sx) + 3 * t ** 2 * (tx - mx);
+        const dy = 6 * u * t * (ty - sy);
+        const length = Math.hypot(dx, dy) || 1;
+        return { x: dx / length, y: dy / length };
+      };
+      const overlaps = (x: number, y: number) => {
+        const label = { x: x - labelWidth / 2, y: y - 13, w: labelWidth, h: 26 };
+        return labelObstacles.filter((r) =>
+          label.x < r.x + r.w + 4 && label.x + label.w > r.x - 4 &&
+          label.y < r.y + r.h + 4 && label.y + label.h > r.y - 4,
+        ).length;
+      };
+      const makeChoices = (normalOffsets: number[], tangentShifts: number[]) =>
+        [0.5, 0.38, 0.62].flatMap((t) => {
+          const point = pointOnCubic(t);
+          const tangent = tangentAt(t);
+          const normal = { x: -tangent.y, y: tangent.x };
+          return normalOffsets.flatMap((offset) => tangentShifts.map((tangentShift) => ({
+            x: point.x + normal.x * offset + tangent.x * tangentShift,
+            y: point.y + normal.y * offset + tangent.y * tangentShift,
+            t,
+            offset,
+            tangentShift,
+            distance: Math.hypot(offset, tangentShift),
+          })));
+        });
+      const nearChoices = makeChoices([0, -18, 18, -34, 34, -52, 52, -76, 76, -104, 104], [0]);
+      const choices = nearChoices.some((p) => overlaps(p.x, p.y) === 0)
+        ? nearChoices
+        : [
+            ...nearChoices,
+            ...makeChoices([-136, 136, -168, 168, -208, 208], [0, -40, 40, -80, 80, -120, 120, -160, 160]),
+          ];
+      const point = choices.sort((a, b) =>
+        overlaps(a.x, a.y) - overlaps(b.x, b.y) ||
+        a.distance - b.distance ||
+        Math.abs(a.t - 0.5) - Math.abs(b.t - 0.5),
+      )[0];
       return { path: `M ${sx},${sy} C ${mx},${sy} ${mx},${ty} ${tx},${ty}`, lx: point.x, ly: point.y };
     }
     return { path: `M ${sx},${sy} C ${mx},${sy} ${mx},${ty} ${tx},${ty}`, lx: mx, ly: my };
@@ -170,6 +225,73 @@ export function detourPath(
   return { path, lx: (labelFrom.x + labelTo.x) / 2, ly: (labelFrom.y + labelTo.y) / 2 };
 }
 
+function delegationLabel(data?: DelegationEdgeData): string | undefined {
+  return data?.state === "returned"
+    ? `${data.result ?? ""}${data.files ? ` · ${data.files} file${data.files === 1 ? "" : "s"}` : ""}`
+    : data?.task;
+}
+
+function delegationLabelWidth(label?: string): number {
+  return Math.min(208, Math.max(96, (label?.length ?? 0) * 6.1 + 44));
+}
+
+function numericSize(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+function measuredNodes(nodes: PositionNode[]) {
+  const nodesById = new Map(nodes.map((n) => [n.id, n]));
+  return nodes
+    .filter((n) => n.type !== "workspace")
+    .map((n) => {
+      const p = absoluteNodePosition(n, nodesById);
+      const w = n.measured?.width ?? numericSize(n.width) ?? 380;
+      const h = n.measured?.height ?? numericSize(n.height) ?? 200;
+      return { id: n.id, x: p.x, y: p.y, w, h };
+    });
+}
+
+/** Compute label placement for the whole delegation layer in one deterministic
+ * pass. Edge components render independently; without this shared pass their
+ * labels can clear every card yet still land on top of another label. */
+export function layoutDelegationLabels(nodes: PositionNode[], edges: LayoutEdge[]): Map<string, Point> {
+  const measured = measuredNodes(nodes);
+  const nodeById = new Map(measured.map((n) => [n.id, n]));
+  const allNodeObstacles = measured.map((n) => ({ x: n.x - 8, y: n.y - 8, w: n.w + 16, h: n.h + 16 }));
+  const placements = new Map<string, Point>();
+  const placedLabels: Rect[] = [];
+
+  for (const edge of edges.filter((e) => e.type === "delegation").sort((a, b) => a.id.localeCompare(b.id))) {
+    const source = nodeById.get(edge.source);
+    const target = nodeById.get(edge.target);
+    const label = delegationLabel(edge.data);
+    if (!source || !target || !label) continue;
+    const sx = source.x + source.w;
+    const sy = source.y + source.h / 2;
+    const tx = target.x;
+    const ty = target.y + target.h / 2;
+    const nodeObstacles = allNodeObstacles.filter((_, i) => measured[i].id !== edge.source && measured[i].id !== edge.target);
+    const labelWidth = delegationLabelWidth(label);
+    const routed = detourPath(sx, sy, tx, ty, nodeObstacles, labelWidth, [...allNodeObstacles, ...placedLabels]);
+    placements.set(edge.id, { x: routed.lx, y: routed.ly });
+    placedLabels.push({ x: routed.lx - labelWidth / 2, y: routed.ly - 13, w: labelWidth, h: 26 });
+  }
+  return placements;
+}
+
+let labelLayoutCache: { key: string; value: Map<string, Point> } | null = null;
+
+function cachedLayoutDelegationLabels(nodes: PositionNode[], edges: LayoutEdge[]): Map<string, Point> {
+  const key = JSON.stringify([
+    nodes.map((n) => [n.id, n.parentId, n.type, n.position.x, n.position.y, n.width, n.height, n.measured?.width, n.measured?.height, n.internals?.positionAbsolute?.x, n.internals?.positionAbsolute?.y]),
+    edges.map((e) => [e.id, e.source, e.target, e.type, e.data?.state, e.data?.task, e.data?.result, e.data?.files]),
+  ]);
+  if (labelLayoutCache?.key === key) return labelLayoutCache.value;
+  const value = layoutDelegationLabels(nodes, edges);
+  labelLayoutCache = { key, value };
+  return value;
+}
+
 export function DelegationEdge({
   id,
   source,
@@ -186,31 +308,22 @@ export function DelegationEdge({
   countRender("DelegationEdge");
   // Orthogonal routing with node avoidance from main, enhanced with the
   // recent detour router so paths can clear multiple intervening nodes.
-  const { getNodes } = useReactFlow();
-  const nodes = getNodes();
-  const nodesById = new Map(nodes.map((n) => [n.id, n]));
-  const otherNodes = nodes.filter((n) => n.type !== "workspace");
+  const nodes = useNodes();
+  const edges = useEdges();
+  const measured = measuredNodes(nodes);
   // React Flow's edge anchors are absolute even for children nested in a
   // workspace. Build both path and label obstacles from the same measured,
   // absolute node geometry; store coordinates are board-relative and drift
   // from anchors for nested demo/live nodes.
-  const allNodeRects = otherNodes.map((n) => {
-    const p = absoluteNodePosition(n, nodesById);
-    const w = n.measured?.width ?? (n.width as number) ?? 380;
-    const h = n.measured?.height ?? (n.height as number) ?? 200;
-    return { id: n.id, x: p.x - 8, y: p.y - 8, w: w + 16, h: h + 16 };
-  });
+  const allNodeRects = measured.map((n) => ({ id: n.id, x: n.x - 8, y: n.y - 8, w: n.w + 16, h: n.h + 16 }));
   const nodeObstacles = allNodeRects
     .filter((n) => n.id !== source && n.id !== target)
     .map(({ x, y, w, h }) => ({ x, y, w, h }));
   // Labels must avoid endpoints too. Compute parent-relative workspace cards
   // in absolute flow coordinates so chips do not land on their own terminal.
   const labelObstacles = allNodeRects;
-  const label =
-    data?.state === "returned"
-      ? `${data.result ?? ""}${data.files ? ` · ${data.files} file${data.files === 1 ? "" : "s"}` : ""}`
-      : data?.task;
-  const labelWidth = Math.min(208, Math.max(96, (label?.length ?? 0) * 6.1 + 44));
+  const label = delegationLabel(data);
+  const labelWidth = delegationLabelWidth(label);
   const routed = detourPath(
     sourceX, sourceY, targetX, targetY,
     nodeObstacles, labelWidth,
@@ -225,8 +338,9 @@ export function DelegationEdge({
         targetPosition,
       });
   const path = nodeObstacles.length ? routed.path : bezierPath;
-  const labelX = routed.lx;
-  const labelY = routed.ly;
+  const layerPlacement = cachedLayoutDelegationLabels(nodes, edges as LayoutEdge[]).get(id);
+  const labelX = layerPlacement?.x ?? routed.lx;
+  const labelY = layerPlacement?.y ?? routed.ly;
   const style = STATE_STYLE[data?.state ?? "delegated"];
 
   return (

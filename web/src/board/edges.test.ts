@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { absoluteNodePosition, detourPath } from "./edges";
+import { absoluteNodePosition, detourPath, layoutDelegationLabels } from "./edges";
 
 type Point = { x: number; y: number };
 type Rect = { x: number; y: number; w: number; h: number };
@@ -124,5 +124,82 @@ describe("detourPath", () => {
     const result = detourPath(0, 100, 500, 100, [], 180, endpointCards);
     const label = { x: result.lx - 90, y: result.ly - 13, w: 180, h: 26 };
     expect(label.x < 464 && label.x + label.w > 316 && label.y < 164 && label.y + label.h > 56).toBe(false);
+  });
+
+  it("offsets labels perpendicular to a clear wire when the gap between cards is too narrow", () => {
+    const endpointCards = [
+      { x: 180, y: 60, w: 460, h: 100 },
+      { x: 700, y: 45, w: 460, h: 100 },
+    ];
+    const result = detourPath(640, 110, 700, 95, [], 180, endpointCards);
+    const label = { x: result.lx - 90, y: result.ly - 13, w: 180, h: 26 };
+    for (const card of endpointCards) {
+      const overlaps = label.x < card.x + card.w + 4 && label.x + label.w > card.x - 4 &&
+        label.y < card.y + card.h + 4 && label.y + label.h > card.y - 4;
+      expect(overlaps, "the label chip must use free space beside the wire").toBe(false);
+    }
+    expect(result.path).toContain("C");
+  });
+});
+
+describe("layoutDelegationLabels", () => {
+  const widthFor = (label: string) => Math.min(208, Math.max(96, label.length * 6.1 + 44));
+  const intersects = (a: Rect, b: Rect) =>
+    a.x < b.x + b.w + 4 && a.x + a.w > b.x - 4 &&
+    a.y < b.y + b.h + 4 && a.y + a.h > b.y - 4;
+
+  it("keeps sibling delegation labels from colliding with each other", () => {
+    const nodes = [
+      { id: "orch", type: "orchestrator", position: { x: 0, y: 0 }, measured: { width: 180, height: 220 } },
+      { id: "builder", type: "agent", position: { x: 320, y: 0 }, measured: { width: 460, height: 130 } },
+      { id: "tests", type: "agent", position: { x: 330, y: 170 }, measured: { width: 460, height: 130 } },
+    ];
+    const edges = [
+      { id: "e-orch-builder", source: "orch", target: "builder", type: "delegation", data: { state: "delegated" as const, task: "Implement POST /checkout" } },
+      { id: "e-orch-tests", source: "orch", target: "tests", type: "delegation", data: { state: "delegated" as const, task: "Write checkout tests" } },
+    ];
+    const placements = layoutDelegationLabels(nodes, edges);
+    const first = placements.get("e-orch-builder");
+    const second = placements.get("e-orch-tests");
+    expect(first).toBeTruthy();
+    expect(second).toBeTruthy();
+    const width = 208;
+    const overlap = Math.abs(first!.x - second!.x) < width && Math.abs(first!.y - second!.y) < 26;
+    expect(overlap, "shared fanout labels must occupy separate lanes").toBe(false);
+  });
+
+  it("keeps labels clear of every card in the crowded demo fanout", () => {
+    const nodes = [
+      { id: "orch", type: "orchestrator", position: { x: 30, y: 260 }, measured: { width: 292, height: 190 } },
+      { id: "a1", type: "agent", position: { x: 180, y: 60 }, measured: { width: 460, height: 124 } },
+      { id: "a2", type: "agent", position: { x: 390, y: 280 }, measured: { width: 460, height: 124 } },
+      { id: "a5", type: "agent", position: { x: 700, y: 45 }, measured: { width: 460, height: 124 } },
+      { id: "a3", type: "agent", position: { x: 430, y: 500 }, measured: { width: 460, height: 124 } },
+    ];
+    const edges = [
+      { id: "e-orch-a1", source: "orch", target: "a1", type: "delegation", data: { state: "delegated" as const, task: "Implement POST /checkout" } },
+      { id: "e-orch-a2", source: "orch", target: "a2", type: "delegation", data: { state: "delegated" as const, task: "Write checkout tests" } },
+      { id: "e-a3-orch", source: "a3", target: "orch", type: "delegation", data: { state: "returned" as const, result: "docs updated, 12 pages" } },
+      { id: "e-a1-a5", source: "a1", target: "a5", type: "delegation", data: { state: "delegated" as const, task: "review diff +142/-38" } },
+    ];
+    const placements = layoutDelegationLabels(nodes, edges);
+    const nodeRects = nodes.map((n) => ({
+      x: n.position.x - 8,
+      y: n.position.y - 8,
+      w: n.measured.width + 16,
+      h: n.measured.height + 16,
+    }));
+    const labelRects = edges.map((edge) => {
+      const text = edge.data.state === "returned" ? edge.data.result! : edge.data.task!;
+      const point = placements.get(edge.id)!;
+      const width = widthFor(text);
+      return { x: point.x - width / 2, y: point.y - 13, w: width, h: 26 };
+    });
+    for (const label of labelRects) {
+      for (const card of nodeRects) expect(intersects(label, card), "label must not cover a card").toBe(false);
+      for (const other of labelRects) {
+        if (label !== other) expect(intersects(label, other), "labels must not cover each other").toBe(false);
+      }
+    }
   });
 });
