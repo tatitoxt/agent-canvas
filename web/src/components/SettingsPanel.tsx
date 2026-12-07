@@ -14,6 +14,7 @@ function formatBytes(n: number): string {
  * to apply. Web client never renders this: the whole section is desktop-only. */
 function UpdateControls() {
   const status = useUpdater((s) => s.status);
+  const notice = useUpdater((s) => s.notice);
   const check = useUpdater((s) => s.check);
   const install = useUpdater((s) => s.install);
   const restart = useUpdater((s) => s.restart);
@@ -79,6 +80,9 @@ function UpdateControls() {
       )}
       {status.kind === "checking" && (
         <div role="status" style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)" }}>checking for updates…</div>
+      )}
+      {notice && (
+        <div role="alert" style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-danger, #e5484d)", lineHeight: 1.4 }}>{notice}</div>
       )}
     </div>
   );

@@ -32,6 +32,9 @@ export type UpdateStatus =
 
 type UpdaterStore = {
   status: UpdateStatus;
+  /** Transient, non-destructive message (e.g. a blocked draft save) —
+   * unlike an `error` status it never hides the actionable state. */
+  notice: string | null;
   check: () => Promise<void>;
   install: () => Promise<void>;
   restart: () => Promise<void>;
@@ -51,6 +54,7 @@ let pending: UpdateHandle | null = null;
 
 export const useUpdater = create<UpdaterStore>((set, get) => ({
   status: { kind: "idle" },
+  notice: null,
 
   check: async () => {
     if (!isTauri() || get().status.kind === "checking" || get().status.kind === "downloading") return;
@@ -83,9 +87,10 @@ export const useUpdater = create<UpdaterStore>((set, get) => ({
     const version = status.version;
     const release = await flushVaultDrafts();
     if (release === "unsaved") {
-      set({ status: { kind: "error", message: "Vault drafts could not be saved — save or cancel them before updating." } });
+      set({ notice: "Vault drafts could not be saved — save or cancel them before updating." });
       return;
     }
+    set({ notice: null });
     let received = 0;
     set({ status: { kind: "downloading", version, received: 0, total: null } });
     try {
@@ -102,6 +107,10 @@ export const useUpdater = create<UpdaterStore>((set, get) => ({
         }
       });
       set({ status: { kind: "ready", version } });
+      // The update only applies on restart — which may be much later.
+      // Release the draft locks so editors stay writable meanwhile;
+      // restart() flushes again before exiting.
+      release?.();
     } catch (error) {
       release?.();
       set({ status: { kind: "error", message: error instanceof Error ? error.message : String(error) } });
@@ -112,9 +121,10 @@ export const useUpdater = create<UpdaterStore>((set, get) => ({
     if (!isTauri()) return;
     const release = await flushVaultDrafts();
     if (release === "unsaved") {
-      set({ status: { kind: "error", message: "Vault drafts could not be saved — save or cancel them before restarting." } });
+      set({ notice: "Vault drafts could not be saved — save or cancel them, then restart again." });
       return;
     }
+    set({ notice: null });
     try {
       const { relaunch } = await import("@tauri-apps/plugin-process");
       await relaunch();
