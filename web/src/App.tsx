@@ -283,7 +283,7 @@ function Board() {
   // qualifies (the mock board fills it), and a transient disconnect keeps
   // whatever the board already had.
   const boardEmpty = connected === true && baseNodes.length === 0;
-  const onboardingOpen = useBoard((s) => !s.onboardingWelcomeDismissed);
+  const onboardingOpen = useBoard((s) => !s.onboardingWelcomeDismissed) || new URLSearchParams(location.search).has("e2e-onboarding");
 
   const { rfNodes, onNodesChange, activeDrags } = useRfNodeSync(baseNodes);
   const { dragGhost, onNodeDrag, onNodeDragStart, onNodeDragStop } = useNodeDragDrop(activeDrags);
