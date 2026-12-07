@@ -28,4 +28,5 @@ if (target.endsWith('apple-darwin')) {
   else run('lipo', ['-create', ...inputs, '-output', output]);
   chmodSync(output, 0o755);
 }
-run(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['--prefix', 'web', 'run', process.argv.includes('--dev') ? 'dev' : 'build']);
+const windows = process.platform === 'win32';
+run(windows ? 'npm.cmd' : 'npm', ['--prefix', 'web', 'run', process.argv.includes('--dev') ? 'dev' : 'build'], windows ? { shell: true } : {});
