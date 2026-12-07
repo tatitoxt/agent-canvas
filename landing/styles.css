@@ -147,7 +147,11 @@ nav {
   backdrop-filter: blur(20px);
   -webkit-backdrop-filter: blur(20px);
   overflow: hidden;
-  max-width: 920px;
+  max-width: 1040px;
+}
+.shot img {
+  width: 100%;
+  height: auto;
 }
 .shot .bar {
   display: flex; gap: 7px; align-items: center;

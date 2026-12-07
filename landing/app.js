@@ -5,13 +5,67 @@
    ============================================================ */
 const BRAND = "[[BRAND]]";
 
-/* URLs de descarga — apuntan al último release de GitHub.
-   Ajustar los nombres de los assets si cambian en el release. */
-const RELEASES = "https://github.com/tatitoxt/agent-canvas/releases/latest/download/";
-const DOWNLOAD_URLS = {
-  macos: RELEASES + "agent-canvas-macos-aarch64.dmg",
-  windows: RELEASES + "agent-canvas-windows-x64-setup.exe",
+/* Descarga dinámica desde GitHub Releases. Los nombres exactos de
+   los assets cambian con la versión, así que se resuelven por tipo
+   de archivo y plataforma; si no hay release disponible, el fallback
+   es la página de releases. */
+const RELEASE_PAGE = "https://github.com/tatitoxt/agent-canvas/releases/latest";
+const RELEASE_API = "https://api.github.com/repos/tatitoxt/agent-canvas/releases/latest";
+
+const ASSET_RULES = {
+  macos: [
+    { pattern: /(?:macos|darwin|apple|aarch64|arm64).*\.dmg$/i, score: 3 },
+    { pattern: /\.dmg$/i, score: 1 },
+  ],
+  windows: [
+    { pattern: /(?:windows|win|x64|x86_64|setup|nsis).*\.(?:exe|msi)$/i, score: 3 },
+    { pattern: /\.(?:exe|msi)$/i, score: 1 },
+  ],
 };
+
+const resolvedDownloads = { macos: null, windows: null };
+
+function bestAsset(assets, platform) {
+  let best = null;
+  let bestScore = 0;
+  for (const asset of assets) {
+    const name = asset.name || "";
+    for (const rule of ASSET_RULES[platform]) {
+      if (rule.pattern.test(name) && rule.score > bestScore) {
+        best = asset;
+        bestScore = rule.score;
+      }
+    }
+  }
+  return best;
+}
+
+const downloadResolution = (async () => {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 4500);
+  try {
+    const response = await fetch(RELEASE_API, {
+      headers: { Accept: "application/vnd.github+json" },
+      signal: controller.signal,
+    });
+    if (!response.ok) return;
+    const release = await response.json();
+    const assets = Array.isArray(release.assets) ? release.assets : [];
+    for (const platform of Object.keys(resolvedDownloads)) {
+      const asset = bestAsset(assets, platform);
+      if (asset?.browser_download_url) resolvedDownloads[platform] = asset.browser_download_url;
+    }
+  } catch {
+    // Offline, rate-limited o sin release publicado: queda el fallback.
+  } finally {
+    clearTimeout(timeout);
+  }
+})();
+
+async function downloadUrl(platform) {
+  await downloadResolution;
+  return resolvedDownloads[platform] || RELEASE_PAGE;
+}
 
 // Inject brand token everywhere.
 document.querySelectorAll("[data-brand]").forEach((el) => {
@@ -25,24 +79,26 @@ const veil = document.getElementById("dl-veil");
 if (veil) {
   const okBtn = document.getElementById("dl-ok");
   const cancelBtn = document.getElementById("dl-cancel");
-  let pendingUrl = null;
+  let pendingPlatform = null;
 
   document.querySelectorAll("[data-download]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      pendingUrl = DOWNLOAD_URLS[btn.dataset.download];
+      pendingPlatform = btn.dataset.download;
       veil.classList.add("open");
     });
   });
 
   function closeModal() {
     veil.classList.remove("open");
-    pendingUrl = null;
+    pendingPlatform = null;
   }
 
-  okBtn.addEventListener("click", () => {
-    if (pendingUrl) {
+  okBtn.addEventListener("click", async () => {
+    if (pendingPlatform) {
+      const url = await downloadUrl(pendingPlatform);
       const a = document.createElement("a");
-      a.href = pendingUrl;
+      a.href = url;
+      if (url === RELEASE_PAGE) a.target = "_blank";
       a.rel = "noopener";
       document.body.appendChild(a);
       a.click();
