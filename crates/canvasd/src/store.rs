@@ -1213,7 +1213,9 @@ impl Store {
             ("artifacts", 9),
             ("loops", 11),
             ("memory_cards", 13),
-            ("tokens", 17),
+            ("delegation_dispatches", 18),
+            ("coordinator_input_receipts", 20),
+            ("tokens", 21),
         ];
         for (table, introduced_in) in required_tables {
             if schema_version < introduced_in {
@@ -1231,6 +1233,11 @@ impl Store {
             }
         }
         if schema_version >= 17 {
+            let has_request_id: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('delegations') WHERE name='request_id' AND upper(type)='TEXT')",
+                [],
+                |row| row.get(0),
+            )?;
             let valid_tokens: bool = conn.query_row(
                 "SELECT COUNT(*)=5 AND SUM((name='token' AND upper(type)='TEXT' AND pk=1) OR
                     (name IN ('scope','created_at') AND upper(type)='TEXT' AND [notnull]=1) OR
@@ -1240,7 +1247,42 @@ impl Store {
                 [],
                 |row| row.get(0),
             )?;
-            anyhow::ensure!(valid_tokens, "database snapshot has invalid token columns");
+            anyhow::ensure!(
+                has_request_id || (schema_version == 17 && valid_tokens),
+                "database snapshot is missing delegation request IDs"
+            );
+            anyhow::ensure!(
+                schema_version < 21 || valid_tokens,
+                "database snapshot has invalid token columns"
+            );
+        }
+        if schema_version >= 19 {
+            let has_failure_reason: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('delegations') WHERE name = 'failure_reason')",
+                [],
+                |row| row.get(0),
+            )?;
+            anyhow::ensure!(
+                has_failure_reason,
+                "database snapshot schema {schema_version} is missing the delegation failure reason column"
+            );
+        }
+        if schema_version >= 20 {
+            let receipt_columns_valid: bool = conn.query_row(
+                "SELECT COUNT(*) = 4 AND SUM(upper(type) = 'TEXT' AND [notnull] = 1 AND (
+                    (name = 'request_id' AND pk = 1) OR
+                    (name IN ('agent_id', 'board_id', 'status') AND pk = 0)
+                 )) = 4 AND EXISTS (
+                    SELECT 1 FROM pragma_table_list('coordinator_input_receipts')
+                    WHERE schema = 'main' AND type = 'table' AND wr = 0
+                 ) FROM pragma_table_info('coordinator_input_receipts')",
+                [],
+                |row| row.get(0),
+            )?;
+            anyhow::ensure!(
+                receipt_columns_valid,
+                "database snapshot schema {schema_version} has invalid coordinator input receipt columns"
+            );
         }
         let mut table_counts = BTreeMap::new();
         for (table, query) in [
@@ -2884,6 +2926,54 @@ mod database_restore_tests {
             .unwrap();
         assert_eq!(preview.schema_version, super::CURRENT_SCHEMA_VERSION);
         assert_eq!(preview.canvas_id, store.canvas_id());
+    }
+
+    #[test]
+    fn snapshot_validation_restores_v19_and_rejects_malformed_v20_receipts() {
+        let root = tempfile::tempdir().unwrap();
+        let original = Store::open(root.path()).unwrap();
+        let snapshot = root.path().join("older.db");
+        original.backup_database(&snapshot).unwrap();
+        let conn = rusqlite::Connection::open(&snapshot).unwrap();
+        conn.execute_batch(
+            "DROP TABLE coordinator_input_receipts;
+             PRAGMA user_version = 19;",
+        )
+        .unwrap();
+        assert_eq!(
+            original
+                .inspect_database_snapshot(&snapshot)
+                .unwrap()
+                .schema_version,
+            19
+        );
+
+        let destination = tempfile::tempdir().unwrap();
+        Store::restore_database_snapshot(destination.path(), &snapshot).unwrap();
+        let upgraded = Store::open(destination.path()).unwrap();
+        assert_eq!(
+            upgraded
+                .inspect_database_snapshot(upgraded.database_path())
+                .unwrap()
+                .schema_version,
+            super::CURRENT_SCHEMA_VERSION
+        );
+
+        conn.execute_batch(
+            "CREATE TABLE coordinator_input_receipts (
+                request_id TEXT NOT NULL,
+                agent_id TEXT NOT NULL,
+                board_id TEXT NOT NULL,
+                status TEXT NOT NULL,
+                PRIMARY KEY(request_id, agent_id)
+             );
+             PRAGMA user_version = 20;",
+        )
+        .unwrap();
+        let error = original.inspect_database_snapshot(&snapshot).unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("invalid coordinator input receipt columns"));
     }
 }
 
