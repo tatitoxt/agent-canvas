@@ -78,6 +78,12 @@ nav {
   border: 1px solid var(--line);
   background: var(--glass-strong);
 }
+.brand-mark {
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  flex: 0 0 auto;
+}
 .nav-links { display: flex; gap: 4px; align-items: center; }
 .nav-links a {
   font-size: 13.5px;
