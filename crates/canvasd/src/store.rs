@@ -833,6 +833,12 @@ impl Store {
         let source_view = source.unchecked_transaction()?;
         let preview = Self::validate_restore_source(&source_view, size)?;
         Self::write_snapshot(&source_view, destination)?;
+        // Portable archives travel outside the operator's machine. Minted
+        // bearer tokens are runtime credentials, not board content, so the
+        // exported copy must not carry usable token strings at all.
+        let packaged = Connection::open_with_flags(destination, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        packaged.execute_batch("PRAGMA trusted_schema=OFF; DELETE FROM tokens;")?;
+        drop(packaged);
         Ok((preview.canvas_id, Self::snapshot_agent_ids(&source_view)?))
     }
 
@@ -887,7 +893,8 @@ impl Store {
                  UPDATE agents SET status = 'exited', exited_at = COALESCE(exited_at, datetime('now'))
                    WHERE status != 'exited';
                  UPDATE delegations SET state = 'failed', resolved_at = datetime('now')
-                   WHERE state = 'delegated';",
+                   WHERE state = 'delegated';
+                 UPDATE tokens SET revoked = 1;",
             )?;
             tx.commit()?;
             let journal_mode: String =
@@ -2511,6 +2518,24 @@ mod database_restore_tests {
             })
             .unwrap();
         assert_eq!(text, "After");
+    }
+
+    #[test]
+    fn restored_snapshots_never_reactivate_tokens() {
+        let root = tempfile::tempdir().unwrap();
+        let snapshot = root.path().join("snapshot.db");
+        let store = Store::open(root.path()).unwrap();
+        store
+            .token_insert("operator-token", "operator", None)
+            .unwrap();
+        store.backup_database(&snapshot).unwrap();
+        assert!(store.token_revoked("operator-token").unwrap());
+        drop(store);
+
+        Store::restore_database_snapshot(root.path(), &snapshot).unwrap();
+        let restored = Store::open(root.path()).unwrap();
+        assert_eq!(restored.token_active_scope("operator-token").unwrap(), None);
+        assert!(restored.token_info("operator-token").unwrap().unwrap().4);
     }
 
     #[test]

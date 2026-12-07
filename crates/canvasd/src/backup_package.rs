@@ -297,6 +297,9 @@ mod tests {
         store
             .note_upsert("note", "main", "todo", "from package", 0, None)
             .unwrap();
+        store
+            .token_insert("shared-operator-token", "operator", None)
+            .unwrap();
         let transcripts = original.path().join(".canvas/transcripts");
         let history = b"initial output\x00\r\n\x1b[0msecond line";
         fs::create_dir(&transcripts).unwrap();
@@ -324,6 +327,15 @@ mod tests {
             history
         );
         assert!(!restored_transcripts.join("removed-agent.bin").exists());
+        let token_count: i64 =
+            rusqlite::Connection::open(destination.path().join(".canvas/board.db"))
+                .unwrap()
+                .query_row("SELECT COUNT(*) FROM tokens", [], |row| row.get(0))
+                .unwrap();
+        assert_eq!(
+            token_count, 0,
+            "portable backups must not carry bearer tokens"
+        );
         assert!(restore(destination.path(), &package).is_err());
     }
 
