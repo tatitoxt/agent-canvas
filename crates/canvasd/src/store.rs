@@ -2593,13 +2593,16 @@ impl Store {
         Ok(())
     }
 
-    /// Disable a schedule restored from an untrusted workspace.
-    pub fn automation_paused(&self, id: &str) -> Result<()> {
-        self.conn.lock().unwrap().execute(
-            "UPDATE automations SET next_run_at = NULL WHERE id = ?1",
-            (id,),
+    /// Enable or pause a repeating automation schedule.
+    pub fn automation_set_enabled(&self, id: &str, enabled: bool) -> Result<bool> {
+        let changed = self.conn.lock().unwrap().execute(
+            "UPDATE automations SET next_run_at =
+                CASE WHEN ?2 = 0 OR interval_secs IS NULL THEN NULL
+                     ELSE datetime('now', '+' || interval_secs || ' seconds') END
+             WHERE id = ?1 AND interval_secs IS NOT NULL",
+            (id, if enabled { 1 } else { 0 }),
         )?;
-        Ok(())
+        Ok(changed > 0)
     }
 
     /// Disable a loop restored from an untrusted workspace.

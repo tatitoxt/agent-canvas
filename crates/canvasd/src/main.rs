@@ -25,7 +25,8 @@ use canvasd::agent::{
 };
 use canvasd::chain::{command_cli, substitute_cli};
 use canvasd::control::{
-    generate_token, loop_to_snapshot, token_eq, uuid_like, SharedWsIngressLimiter, TokenScope,
+    automation_to_snapshot, generate_token, loop_to_snapshot, token_eq, uuid_like,
+    SharedWsIngressLimiter, TokenScope,
 };
 use canvasd::protocol;
 use canvasd::store;
@@ -1786,6 +1787,15 @@ fn handle_client_msg_scoped(
         ClientMsg::DeleteAutomation { automation_id } => {
             handlers::automations::handle_delete_automation(state, send_control, automation_id)
         }
+        ClientMsg::SetAutomationEnabled {
+            automation_id,
+            enabled,
+        } => handlers::automations::handle_set_automation_enabled(
+            state,
+            send_control,
+            automation_id,
+            enabled,
+        ),
         ClientMsg::CreateLoop {
             board_id,
             target,

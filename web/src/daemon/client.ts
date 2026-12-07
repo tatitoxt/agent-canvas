@@ -885,6 +885,10 @@ export class CanvasClient {
     this.send({ cmd: "delete_automation", automation_id: automationId });
   }
 
+  setAutomationEnabled(automationId: string, enabled: boolean) {
+    this.send({ cmd: "set_automation_enabled", automation_id: automationId, enabled });
+  }
+
   createLoop(l: {
     board_id: string;
     target: string;

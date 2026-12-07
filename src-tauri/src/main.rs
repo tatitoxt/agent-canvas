@@ -2563,6 +2563,31 @@ fn run_automation_row(
 }
 
 #[tauri::command]
+fn set_automation_enabled(
+    app: AppHandle,
+    state: State<'_, CanvasState>,
+    automation_id: String,
+    enabled: bool,
+) -> Result<(), String> {
+    let changed = state
+        .store
+        .automation_set_enabled(&automation_id, enabled)
+        .map_err(|error| error.to_string())?;
+    if !changed {
+        return Err("automation missing or has no repeating schedule".into());
+    }
+    if let Ok(Some(row)) = state.store.automation_row(&automation_id) {
+        emit_control(
+            &app,
+            &ServerMsg::AutomationSaved {
+                automation: canvasd::control::automation_to_snapshot(row),
+            },
+        );
+    }
+    Ok(())
+}
+
+#[tauri::command]
 fn delete_automation(
     app: AppHandle,
     state: State<'_, CanvasState>,
@@ -4653,6 +4678,7 @@ fn main() {
             resume_all,
             continue_agent,
             run_automation,
+            set_automation_enabled,
             delete_automation,
             transcript,
             diff_detail,
