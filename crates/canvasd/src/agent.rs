@@ -668,10 +668,24 @@ fn sanitize_relpath(cwd: &str) -> Result<PathBuf> {
 /// holds in scratch repos. Best effort: a missing git binary or a directory
 /// that is not a git repo at all falls through to the worktree error, which
 /// the caller surfaces to the operator.
-pub fn ensure_initial_commit(repo_root: &Path) {
-    let head_resolves = std::process::Command::new("git")
-        .args(["rev-parse", "--verify", "HEAD"])
+fn bootstrap_git(repo_root: &Path) -> std::process::Command {
+    let mut command = std::process::Command::new("git");
+    // A terminal launch can inherit repository-local variables. Bootstrap
+    // must only touch the checkout passed by the caller.
+    command
         .current_dir(repo_root)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_COMMON_DIR")
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_OBJECT_DIRECTORY")
+        .env_remove("GIT_ALTERNATE_OBJECT_DIRECTORIES");
+    command
+}
+
+pub fn ensure_initial_commit(repo_root: &Path) {
+    let head_resolves = bootstrap_git(repo_root)
+        .args(["rev-parse", "--verify", "HEAD"])
         .output()
         .map(|o| o.status.success())
         .unwrap_or(false);
@@ -680,9 +694,8 @@ pub fn ensure_initial_commit(repo_root: &Path) {
     }
     // Only bootstrap inside an existing git repository — never `git init`
     // a plain directory as a side effect of spawning a terminal.
-    let is_repo = std::process::Command::new("git")
+    let is_repo = bootstrap_git(repo_root)
         .args(["rev-parse", "--is-inside-work-tree"])
-        .current_dir(repo_root)
         .output()
         .map(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == "true")
         .unwrap_or(false);
@@ -691,32 +704,96 @@ pub fn ensure_initial_commit(repo_root: &Path) {
     }
     // Inline identity: a fresh machine may have no user.name/user.email
     // configured, and --no-gpg-sign keeps commit.gpgsign=true setups from
-    // blocking on a key prompt. The commit is empty — no content authorship.
-    let _ = std::process::Command::new("git")
+    // blocking on a key prompt. --only leaves staged operator files in the
+    // index instead of folding them into Canvas's empty bootstrap commit.
+    let _ = bootstrap_git(repo_root)
         .args([
             "-c",
             "user.name=Canvas",
             "-c",
             "user.email=canvas@localhost",
+            "-c",
+            "core.hooksPath=.git/canvas-disabled-hooks",
             "commit",
+            "--only",
             "--allow-empty",
             "--no-gpg-sign",
             "-m",
             "canvas: initial commit",
         ])
-        .current_dir(repo_root)
         .output();
 }
 
 /// Create (or reuse) a git worktree for the agent under
 /// `<repo>/.canvas-worktrees/<agent_id>`.
 fn ensure_worktree(repo_root: &Path, agent_id: &str, branch: &str) -> Result<PathBuf> {
+    if !repo_root.is_dir() {
+        anyhow::bail!(
+            "project folder does not exist or is not a directory: {}",
+            repo_root.display()
+        );
+    }
     let dir = repo_root.join(".canvas-worktrees").join(agent_id);
     if dir.exists() {
+        if std::fs::symlink_metadata(&dir)
+            .with_context(|| {
+                format!(
+                    "failed to inspect existing agent worktree {}",
+                    dir.display()
+                )
+            })?
+            .file_type()
+            .is_symlink()
+        {
+            anyhow::bail!(
+                "agent worktree path must not be a symlink: {}. Remove or repair it before retrying.",
+                dir.display()
+            );
+        }
+        let canonical_dir = std::fs::canonicalize(&dir).with_context(|| {
+            format!(
+                "failed to resolve existing agent worktree {}",
+                dir.display()
+            )
+        })?;
+        let top = bootstrap_git(&canonical_dir)
+            .args(["rev-parse", "--show-toplevel"])
+            .output()
+            .context("failed to inspect existing agent worktree")?;
+        let top_root = std::fs::canonicalize(String::from_utf8_lossy(&top.stdout).trim()).ok();
+        if !top.status.success() || top_root.as_deref() != Some(canonical_dir.as_path()) {
+            anyhow::bail!(
+                "existing agent worktree path is invalid: {}. Remove or repair it before retrying.",
+                dir.display()
+            );
+        }
+        let listed = bootstrap_git(repo_root)
+            .args(["worktree", "list", "--porcelain"])
+            .output()
+            .context("failed to list repository worktrees")?;
+        if !listed.status.success() {
+            anyhow::bail!(
+                "could not verify existing agent worktree {}: {}",
+                dir.display(),
+                String::from_utf8_lossy(&listed.stderr).trim()
+            );
+        }
+        let registered = String::from_utf8_lossy(&listed.stdout)
+            .lines()
+            .filter_map(|line| line.strip_prefix("worktree "))
+            .any(|path| {
+                std::fs::canonicalize(path).ok().as_deref() == Some(canonical_dir.as_path())
+            });
+        if !registered {
+            anyhow::bail!(
+                "existing agent path is not a worktree of this repository: {}. Remove or repair it before retrying.",
+                dir.display()
+            );
+        }
         return Ok(dir);
     }
     ensure_initial_commit(repo_root);
-    let status = std::process::Command::new("git")
+    let status = bootstrap_git(repo_root)
         .args([
             "worktree",
             "add",
@@ -725,7 +802,6 @@ fn ensure_worktree(repo_root: &Path, agent_id: &str, branch: &str) -> Result<Pat
             dir.to_str().context("non-utf8 worktree path")?,
             "HEAD",
         ])
-        .current_dir(repo_root)
         .output()
         .context("failed to run git worktree add")?;
     if !status.status.success() {
@@ -2862,10 +2938,24 @@ mod tests {
         let dir = git_temp_root();
         let transcripts = dir.join("transcripts");
         std::fs::create_dir_all(&transcripts).unwrap();
-        // An existing worktree dir is reused as-is — no `git worktree add`.
+        // An existing registered worktree dir is reused as-is — no `git worktree add`.
         let id = "agent-respawn01";
         let worktree = dir.join(".canvas-worktrees").join(id);
-        std::fs::create_dir_all(&worktree).unwrap();
+        assert!(git(&["init"], &dir).status.success());
+        ensure_initial_commit(&dir);
+        assert!(git(
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "preexisting-respawn",
+                worktree.to_str().unwrap(),
+                "HEAD",
+            ],
+            &dir,
+        )
+        .status
+        .success());
         std::fs::write(
             transcripts.join(format!("{id}.bin")),
             b"old session output\r\n",
@@ -2926,6 +3016,14 @@ mod tests {
         dir
     }
 
+    #[cfg(unix)]
+    fn initialized_git_root() -> PathBuf {
+        let dir = git_temp_root();
+        assert!(git(&["init"], &dir).status.success());
+        ensure_initial_commit(&dir);
+        dir
+    }
+
     fn git(args: &[&str], cwd: &Path) -> std::process::Output {
         std::process::Command::new("git")
             .args(args)
@@ -2961,6 +3059,54 @@ mod tests {
             "canvas/Terminal-testagent01"
         );
         std::fs::remove_dir_all(&repo).unwrap();
+    }
+
+    #[test]
+    fn bootstrap_leaves_staged_operator_files_out_of_the_empty_commit() {
+        let repo = git_temp_root();
+        assert!(git(&["init"], &repo).status.success());
+        std::fs::write(repo.join("operator.txt"), "do not adopt").unwrap();
+        assert!(git(&["add", "operator.txt"], &repo).status.success());
+
+        ensure_initial_commit(&repo);
+
+        let show = git(&["show", "--name-only", "--format=", "HEAD"], &repo);
+        assert!(!String::from_utf8_lossy(&show.stdout).contains("operator.txt"));
+        let status = git(&["status", "--short"], &repo);
+        assert!(String::from_utf8_lossy(&status.stdout).contains("A  operator.txt"));
+        std::fs::remove_dir_all(&repo).unwrap();
+    }
+
+    #[test]
+    fn existing_plain_directory_is_not_accepted_as_a_worktree() {
+        let repo = git_temp_root();
+        assert!(git(&["init"], &repo).status.success());
+        ensure_initial_commit(&repo);
+        let path = repo.join(".canvas-worktrees").join("testagent03");
+        std::fs::create_dir_all(&path).unwrap();
+
+        let error = ensure_worktree(&repo, "testagent03", "Terminal").unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("existing agent worktree path is invalid"));
+        std::fs::remove_dir_all(&repo).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn existing_symlink_is_not_accepted_as_a_worktree() {
+        let repo = git_temp_root();
+        assert!(git(&["init"], &repo).status.success());
+        ensure_initial_commit(&repo);
+        let outside = git_temp_root();
+        let path = repo.join(".canvas-worktrees").join("testagent04");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&outside, &path).unwrap();
+
+        let error = ensure_worktree(&repo, "testagent04", "Terminal").unwrap_err();
+        assert!(error.to_string().contains("must not be a symlink"));
+        std::fs::remove_dir_all(&repo).unwrap();
+        std::fs::remove_dir_all(&outside).unwrap();
     }
 
     #[test]
@@ -3381,11 +3527,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn restart_reattaches_to_live_shim_shell() {
-        let dir = git_temp_root();
+        let dir = initialized_git_root();
         let transcripts = dir.join("transcripts");
         std::fs::create_dir_all(&transcripts).unwrap();
         let id = "agent-shim-reatt";
-        std::fs::create_dir_all(dir.join(".canvas-worktrees").join(id)).unwrap();
 
         // First "daemon run": spawn a shell under the detached shim.
         let manager = AgentManager::new();
@@ -3475,11 +3620,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn incompatible_shim_falls_back_before_spawning_unmanaged_agent() {
-        let dir = git_temp_root();
+        let dir = initialized_git_root();
         let transcripts = dir.join("transcripts");
         std::fs::create_dir_all(&transcripts).unwrap();
         let id = "agent-shim-old00";
-        std::fs::create_dir_all(dir.join(".canvas-worktrees").join(id)).unwrap();
 
         let manager = AgentManager::new();
         manager.set_transcript_dir(transcripts.clone());
@@ -3523,11 +3667,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn shim_exiting_before_startup_falls_back_to_managed_direct_pty() {
-        let dir = git_temp_root();
+        let dir = initialized_git_root();
         let transcripts = dir.join("transcripts");
         std::fs::create_dir_all(&transcripts).unwrap();
         let id = "agent-shim-start0";
-        std::fs::create_dir_all(dir.join(".canvas-worktrees").join(id)).unwrap();
         let fake_shim = dir.join("startup-failing-shim");
         std::fs::write(
             &fake_shim,
@@ -3576,11 +3719,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn shim_shell_scrubs_canvas_token_env() {
-        let dir = git_temp_root();
+        let dir = initialized_git_root();
         let transcripts = dir.join("transcripts");
         std::fs::create_dir_all(&transcripts).unwrap();
         let id = "agent-shim-env00";
-        std::fs::create_dir_all(dir.join(".canvas-worktrees").join(id)).unwrap();
 
         let manager = AgentManager::new();
         manager.set_transcript_dir(transcripts.clone());
@@ -3626,12 +3768,11 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn exited_shim_is_not_reattached_for_respawn() {
-        let dir = git_temp_root();
+        let dir = initialized_git_root();
         let transcripts = dir.join("transcripts");
         std::fs::create_dir_all(&transcripts).unwrap();
         let id = "agent-shim-exit0";
         let worktree = dir.join(".canvas-worktrees").join(id);
-        std::fs::create_dir_all(&worktree).unwrap();
 
         let manager = AgentManager::new();
         manager.set_transcript_dir(transcripts.clone());
@@ -3731,11 +3872,10 @@ mod tests {
     #[test]
     fn dead_shim_falls_back_to_respawn() {
         // No shim socket for this id: spawn_with_id must respawn normally.
-        let dir = git_temp_root();
+        let dir = initialized_git_root();
         let transcripts = dir.join("transcripts");
         std::fs::create_dir_all(&transcripts).unwrap();
         let id = "agent-shim-dead0";
-        std::fs::create_dir_all(dir.join(".canvas-worktrees").join(id)).unwrap();
 
         let manager = AgentManager::new();
         manager.set_transcript_dir(transcripts.clone());
