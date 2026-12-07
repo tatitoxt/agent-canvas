@@ -16,8 +16,7 @@ use canvasd::orchestrate::{
     DelegateParams, InputDisposition, Orchestrator, SpawnParams, TaskSpawner,
 };
 use canvasd::protocol::{
-    AgentStatus, CoordinatorInputReceipt, CoordinatorInputRequest, ServerMsg, SnapshotAutomation,
-    StatusSource,
+    AgentStatus, CoordinatorInputReceipt, CoordinatorInputRequest, ServerMsg, StatusSource,
 };
 use canvasd::store::Store;
 use std::collections::{HashMap, HashSet};
@@ -2251,6 +2250,36 @@ fn fire_loop(
     dispatched
 }
 
+fn workspace_trust_file(repo_root: &std::path::Path) -> Option<PathBuf> {
+    use std::hash::{Hash, Hasher};
+    let canon = std::fs::canonicalize(repo_root).unwrap_or_else(|_| repo_root.to_path_buf());
+    let mut first = std::collections::hash_map::DefaultHasher::new();
+    canon.hash(&mut first);
+    let mut second = std::collections::hash_map::DefaultHasher::new();
+    "canvas-workspace-trust".hash(&mut second);
+    canon.hash(&mut second);
+    Some(
+        canvasd::paths::canvas_config_dir()?
+            .join("trusted-workspaces")
+            .join(format!("{:016x}{:016x}", first.finish(), second.finish())),
+    )
+}
+
+/// Untrusted workspaces start with every persisted schedule paused until the
+/// user explicitly creates or enables one there; that opt-in is remembered
+/// outside the workspace so reopening it keeps the user's choice.
+fn mark_workspace_trusted(state: &CanvasState) {
+    if std::env::var_os(workspace_launch::UNTRUSTED_WORKSPACE_ENV).is_none() {
+        return;
+    }
+    if let Some(path) = workspace_trust_file(&state.repo_root) {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(path, b"trusted\n");
+    }
+}
+
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 fn create_loop(
@@ -2264,6 +2293,7 @@ fn create_loop(
     pattern: Option<String>,
     max_runs: Option<u32>,
 ) -> Result<String, String> {
+    mark_workspace_trusted(&state);
     let trigger = match trigger.as_str() {
         "idle" | "match" => trigger.as_str(),
         _ => "interval",
@@ -2373,6 +2403,9 @@ fn set_loop_enabled(
     loop_id: String,
     enabled: bool,
 ) -> Result<(), String> {
+    if enabled {
+        mark_workspace_trusted(&state);
+    }
     let changed = state
         .store
         .loop_set_enabled(&loop_id, enabled)
@@ -2407,6 +2440,7 @@ fn create_automation(
     on_approval: Option<String>,
     interval_secs: Option<u64>,
 ) -> Result<String, String> {
+    mark_workspace_trusted(&state);
     let level = canvasd::protocol::normalize_permission(permission.as_deref());
     let policy = if on_approval.as_deref() == Some("deny") {
         "deny"
@@ -2565,6 +2599,9 @@ fn set_automation_enabled(
     automation_id: String,
     enabled: bool,
 ) -> Result<(), String> {
+    if enabled {
+        mark_workspace_trusted(&state);
+    }
     let changed = state
         .store
         .automation_set_enabled(&automation_id, enabled)
@@ -4192,7 +4229,11 @@ fn main() {
                 anyhow::anyhow!(message)
             })?);
             store.mark_all_exited()?;
-            if std::env::var_os(workspace_launch::UNTRUSTED_WORKSPACE_ENV).is_some() {
+            if std::env::var_os(workspace_launch::UNTRUSTED_WORKSPACE_ENV).is_some()
+                && !workspace_trust_file(&repo_root)
+                    .map(|path| path.is_file())
+                    .unwrap_or(false)
+            {
                 for (id, ..) in store.automations_snapshot().unwrap_or_default() {
                     store.automation_paused(&id)?;
                 }
