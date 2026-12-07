@@ -39,6 +39,10 @@ mod imp {
 
     struct Shared {
         out: Mutex<Out>,
+        /// Serializes frame order while client IO happens outside `out`'s
+        /// registry lock. Attach uses the same order so a new client either
+        /// joins before a frame snapshot (and receives it) or after it.
+        broadcast_order: Mutex<()>,
         /// STDIN frames land here instead of being written inline: a paste
         /// that fills a stopped/paused child's PTY input buffer would
         /// otherwise block the connection reader, which is also the only
@@ -51,9 +55,10 @@ mod imp {
         next_conn: AtomicU64,
     }
 
-    impl Shared {
-        fn broadcast(&self, tag: u8, payload: &[u8]) {
-            let mut out = self.out.lock().unwrap();
+    fn broadcast_clients(out: &Mutex<Out>, broadcast_order: &Mutex<()>, tag: u8, payload: &[u8]) {
+        let _order = broadcast_order.lock().unwrap();
+        let peers: Vec<_> = {
+            let mut out = out.lock().unwrap();
             if tag == TAG_OUTPUT {
                 if let Some(backlog) = &mut out.backlog {
                     // Same 64KB ceiling as the daemon's scrollback: drop
@@ -67,7 +72,36 @@ mod imp {
                 }
             }
             out.clients
-                .retain(|_, s| write_frame(s, tag, payload).is_ok());
+                .iter()
+                .filter_map(|(id, stream)| stream.try_clone().ok().map(|peer| (*id, peer)))
+                .collect()
+        };
+        let mut disconnected = Vec::new();
+        for (id, mut peer) in peers {
+            // A client that stops reading must never stall transcripting or
+            // the healthy peers. The timeout is bounded; a frame may have
+            // been written partially, so close both directions before its
+            // suffix can be mistaken for a header by a replacement client.
+            if peer
+                .set_write_timeout(Some(Duration::from_millis(100)))
+                .is_err()
+                || write_frame(&mut peer, tag, payload).is_err()
+            {
+                let _ = peer.shutdown(std::net::Shutdown::Both);
+                disconnected.push(id);
+            }
+        }
+        if !disconnected.is_empty() {
+            let mut out = out.lock().unwrap();
+            for id in disconnected {
+                out.clients.remove(&id);
+            }
+        }
+    }
+
+    impl Shared {
+        fn broadcast(&self, tag: u8, payload: &[u8]) {
+            broadcast_clients(&self.out, &self.broadcast_order, tag, payload);
         }
 
         fn clients_empty(&self) -> bool {
@@ -202,6 +236,7 @@ mod imp {
                 clients: HashMap::new(),
                 backlog: Some(Vec::new()),
             }),
+            broadcast_order: Mutex::new(()),
             stdin_tx,
             master: Mutex::new(pair.master),
             child: Mutex::new(child),
@@ -267,6 +302,17 @@ mod imp {
             }
             match listener.accept() {
                 Ok((stream, _)) => {
+                    // BSD/macOS accepted sockets inherit the listener's
+                    // non-blocking mode. Frame readers expect blocking IO;
+                    // writes stay bounded separately so a stalled client
+                    // cannot freeze output for every other peer.
+                    if stream.set_nonblocking(false).is_err()
+                        || stream
+                            .set_write_timeout(Some(Duration::from_millis(100)))
+                            .is_err()
+                    {
+                        continue;
+                    }
                     let conn_id = shared.next_conn.fetch_add(1, Ordering::SeqCst);
                     let ready = serde_json::json!({
                         "child_pid": child_pid,
@@ -279,30 +325,40 @@ mod imp {
                         Ok(p) => p,
                         Err(_) => continue,
                     };
+                    let order = shared.broadcast_order.lock().unwrap();
                     if write_frame(&mut peer, TAG_READY, ready.as_bytes()).is_err() {
+                        drop(order);
                         continue;
                     }
                     {
                         // Backlog flush and broadcast join must be one
                         // critical section: output arriving mid-flush has
                         // to land behind the client join, never in a
-                        // backlog nobody will read again.
-                        let mut out = shared.out.lock().unwrap();
-                        if let Some(backlog) = &out.backlog {
+                        // backlog nobody will read again. The ordering mutex
+                        // is held, but the client registry lock is taken only
+                        // for the snapshot/update, never across peer IO.
+                        if let Some(backlog) = {
+                            let out = shared.out.lock().unwrap();
+                            out.backlog.clone()
+                        } {
                             if !backlog.is_empty()
-                                && write_frame(&mut peer, TAG_OUTPUT, backlog).is_err()
+                                && write_frame(&mut peer, TAG_OUTPUT, &backlog).is_err()
                             {
                                 // Keep the backlog intact: the daemon's next
                                 // connect attempt must still see it.
+                                drop(order);
                                 continue;
                             }
                         }
+                        let mut out = shared.out.lock().unwrap();
                         out.backlog = None;
+                        drop(out);
                         if shared.exited.load(Ordering::SeqCst) {
                             let _ = write_frame(&mut peer, TAG_EXIT, b"{}");
                         }
-                        out.clients.insert(conn_id, peer);
+                        shared.out.lock().unwrap().clients.insert(conn_id, peer);
                     }
+                    drop(order);
                     let s = shared.clone();
                     std::thread::spawn(move || {
                         let mut stream = stream;
@@ -360,6 +416,37 @@ mod imp {
             let _ = std::fs::remove_file(&sock);
         }
         Ok(())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn nonreading_peer_is_disconnected_without_blocking_healthy_output() {
+            let (stalled, _nonreader) = UnixStream::pair().unwrap();
+            let (healthy, mut reader) = UnixStream::pair().unwrap();
+            reader
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let payload = vec![b'x'; 2 * 1024 * 1024];
+            let expected = payload.clone();
+            let received = std::thread::spawn(move || {
+                let frame = read_frame(&mut reader).unwrap().unwrap();
+                assert_eq!(frame.0, TAG_OUTPUT);
+                assert_eq!(frame.1, expected);
+            });
+            let out = Mutex::new(Out {
+                clients: HashMap::from([(1, stalled), (2, healthy)]),
+                backlog: None,
+            });
+            let order = Mutex::new(());
+            let start = std::time::Instant::now();
+            broadcast_clients(&out, &order, TAG_OUTPUT, &payload);
+            assert!(start.elapsed() < Duration::from_secs(3));
+            assert!(!out.lock().unwrap().clients.contains_key(&1));
+            received.join().unwrap();
+        }
     }
 }
 

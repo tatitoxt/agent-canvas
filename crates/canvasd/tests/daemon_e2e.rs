@@ -649,6 +649,83 @@ async fn daemon_restart_restores_exited_agent_snapshot_and_terminal_scrollback()
 }
 
 #[tokio::test]
+async fn daemon_restart_replays_delegation_ticket_for_reattached_worker() {
+    let mut d = Daemon::start();
+    let (mut ws, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .expect("initial ws connect");
+    let snap = next_ctrl(&mut ws, Duration::from_secs(5)).await.unwrap();
+    assert_eq!(snap["type"], "snapshot");
+
+    ws.send(Message::Text(
+        json!({
+            "cmd": "delegate", "from": "orchestrator", "name": "restart-child",
+            "command": "bash", "task": "wait for the operator", "cwd": ".",
+            "workspace_id": null, "permission": "full"
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let seen = collect_until(&mut ws, Duration::from_secs(5), |m| {
+        m["type"] == "delegation"
+    })
+    .await;
+    let child = seen
+        .iter()
+        .find(|m| m["type"] == "spawned")
+        .expect("delegation spawns a child agent")["agent_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let edge_id = seen.iter().find(|m| m["type"] == "delegation").unwrap()["edge_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let ready = collect_until(&mut ws, Duration::from_secs(5), |m| {
+        m["type"] == "activity" && m["agent_id"] == child
+    })
+    .await;
+    assert!(
+        ready.iter().any(|m| m["type"] == "activity"),
+        "child shell never produced its initial prompt"
+    );
+
+    let _ = ws.close(None).await;
+    d.restart();
+    let (mut ws, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .expect("reconnected ws after daemon restart");
+    let snap = next_ctrl(&mut ws, Duration::from_secs(5)).await.unwrap();
+    assert_eq!(snap["type"], "snapshot");
+    let agent = snap["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|agent| agent["agent_id"] == child)
+        .expect("snapshot should retain the delegated worker");
+    assert_ne!(agent["status"], "exited", "worker shim should reattach");
+
+    ws.send(Message::Binary(
+        pty_frame(&child, b"echo 'CANVAS_RESULT: restarted worker finished'\r").into(),
+    ))
+    .await
+    .unwrap();
+    let seen = collect_until(&mut ws, Duration::from_secs(8), |m| {
+        m["type"] == "result" && m["edge_id"] == edge_id
+    })
+    .await;
+    assert!(
+        seen.iter().any(|m| m["type"] == "result"
+            && m["summary"]
+                .as_str()
+                .is_some_and(|summary| summary.contains("restarted worker finished"))),
+        "reattached worker result must resolve its persisted ticket; events: {seen:?}"
+    );
+}
+
+#[tokio::test]
 async fn repo_write_requires_a_registered_repository_not_only_a_vault_grant() {
     let d = Daemon::start();
     let vault = d.home.join("vault");

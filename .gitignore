@@ -15,3 +15,6 @@ web/tsconfig.tsbuildinfo
 test-results/
 web/e2e/.e2e-stack.json
 playwright-report/
+
+# Generated target-specific desktop supervisor
+src-tauri/binaries/

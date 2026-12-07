@@ -2573,10 +2573,38 @@ async fn main() -> Result<()> {
             let store2 = state.store.clone();
             let agents2 = state.agents.clone();
             let ev2 = state.events.clone();
+            let pending2 = state.pending_results.clone();
+            let repo_root2 = state.repo_root.clone();
             tokio::spawn(async move {
                 while let Some(id) = exit_rx.recv().await {
                     let _ = store2.agent_status(&id, "exited");
                     agents2.clear_automation(&id);
+                    if let Some(edge_id) = pending2.lock().unwrap().remove(&id) {
+                        let cli = agents2.cli_kind(&id);
+                        let summary = agents2
+                            .scrollback(&id)
+                            .map(|bytes| String::from_utf8_lossy(&bytes).to_string())
+                            .and_then(|tail| canvas_result_line_for(cli, &tail))
+                            .map(|summary| summary.trim().to_string());
+                        let files = store2
+                            .agent_worktree_abs(&id, &repo_root2)
+                            .ok()
+                            .flatten()
+                            .map(|worktree| dirty_file_count(&worktree))
+                            .unwrap_or(0);
+                        if let Some(summary) = summary {
+                            let _ = store2.delegation_resolved(&edge_id, &summary, files);
+                            let _ = ev2.send(Event::Control(ServerMsg::Result {
+                                edge_id,
+                                summary,
+                                files,
+                            }));
+                        } else {
+                            let _ = store2.delegation_failed(&edge_id, files);
+                            let _ =
+                                ev2.send(Event::Control(ServerMsg::DelegationFailed { edge_id }));
+                        }
+                    }
                     let _ = ev2.send(Event::Control(ServerMsg::Status {
                         agent_id: id,
                         status: AgentStatus::Exited,
@@ -2586,11 +2614,21 @@ async fn main() -> Result<()> {
             });
         }
     }
+    // Reattach survives the daemon, not the in-memory ticket map: rebuild
+    // agent_id → edge_id before the result ticker starts, or a worker that
+    // prints CANVAS_RESULT after the restart keeps its ticket open forever.
+    let live: std::collections::HashMap<String, &str> =
+        state.agents.statuses().into_iter().collect();
+    if let Ok(unresolved) = state.store.unresolved_delegations() {
+        for (edge_id, child) in unresolved {
+            if live.get(&child).is_some_and(|status| *status != "exited") {
+                state.pending_results.lock().unwrap().insert(child, edge_id);
+            }
+        }
+    }
     // Delegations that never produced a result are failed only when their
     // agent is genuinely gone — a reattached supervised shell can still
     // print CANVAS_RESULT and resolve the edge through the live watcher.
-    let live: std::collections::HashMap<String, &str> =
-        state.agents.statuses().into_iter().collect();
     for (edge_id, to_node, files) in stale_delegations {
         let still_live = live.get(&to_node).map(|s| *s != "exited").unwrap_or(false);
         if !still_live {

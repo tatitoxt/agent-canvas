@@ -9,7 +9,8 @@
 
 use base64::Engine;
 use canvasd::agent::{
-    canvas_result_line, dirty_diff, dirty_file_count, dirty_files, worktree_branch, AgentManager,
+    canvas_result_line, canvas_result_line_for, dirty_diff, dirty_file_count, dirty_files, worktree_branch,
+    AgentManager,
 };
 use canvasd::orchestrate::{
     DelegateParams, InputDisposition, Orchestrator, SpawnParams, TaskSpawner,
@@ -3288,6 +3289,175 @@ fn install_canvasctl_shim() -> Option<PathBuf> {
     Some(dir)
 }
 
+fn rebuild_pending_results(core: &Orchestrator) -> anyhow::Result<()> {
+    let live: HashMap<_, _> = core.agents.statuses().into_iter().collect();
+    for (edge, child) in core.store.unresolved_delegations()? {
+        if live.get(&child).is_some_and(|status| *status != "exited") {
+            core.pending_results.lock().unwrap().insert(child, edge);
+        }
+    }
+    Ok(())
+}
+
+/// Adopt supervised shells that outlived the previous desktop runtime.
+/// The store sweep above can only close results already printed while the
+/// app was down; live workers additionally need their in-memory ticket map
+/// rebuilt so a CANVAS_RESULT printed after relaunch resolves the same edge.
+fn restore_native_sessions(
+    core: &Orchestrator,
+    port: Option<u16>,
+    auth: &canvasd::control::ControlAuth,
+) -> anyhow::Result<()> {
+    #[cfg(unix)]
+    {
+        for (id, name, command, worktree, _, _, permission, _, _) in core.store.agents_snapshot()? {
+            let (output, mut output_rx) = tokio::sync::mpsc::channel(256);
+            let (exits, mut exit_rx) = tokio::sync::mpsc::unbounded_channel();
+            let Some(shim_root) = core.agents.reattach_detached(
+                &id,
+                &name,
+                &command,
+                Path::new(&worktree),
+                &permission,
+                output,
+                exits,
+            ) else {
+                continue;
+            };
+            if let Some(port) = port {
+                canvasd::shim_proto::write_runtime_file(
+                    &canvasd::shim_proto::runtime_path(&shim_root, &id),
+                    port,
+                    &auth.issue_agent_token(&id),
+                )?;
+            } else {
+                let runtime = canvasd::shim_proto::runtime_path(&shim_root, &id);
+                if let Err(error) = std::fs::remove_file(&runtime) {
+                    if error.kind() != std::io::ErrorKind::NotFound {
+                        warn!(%error, agent_id = %id, "could not remove stale native control address");
+                    }
+                }
+                warn!(agent_id = %id, "reattached terminal has no native control server; in-PTY orchestration is unavailable");
+            }
+
+            let output_core = core.clone();
+            tauri::async_runtime::spawn(async move {
+                while let Some((id, bytes)) = output_rx.recv().await {
+                    output_core.emit_pty(&id, &bytes);
+                }
+            });
+            let exit_core = core.clone();
+            tauri::async_runtime::spawn(async move {
+                while let Some(id) = exit_rx.recv().await {
+                    let _ = exit_core.store.agent_status(&id, "exited");
+                    exit_core.agents.clear_automation(&id);
+                    if let Some(edge_id) = exit_core.pending_results.lock().unwrap().remove(&id) {
+                        let summary = exit_core
+                            .agents
+                            .scrollback(&id)
+                            .map(|bytes| String::from_utf8_lossy(&bytes).to_string())
+                            .and_then(|tail| {
+                                canvas_result_line_for(exit_core.agents.cli_kind(&id), &tail)
+                            })
+                            .map(|summary| summary.trim().to_string());
+                        let files = exit_core
+                            .store
+                            .agent_worktree_abs(&id, &exit_core.repo_root)
+                            .ok()
+                            .flatten()
+                            .map(|worktree| dirty_file_count(&worktree))
+                            .unwrap_or(0);
+                        if let Some(summary) = summary {
+                            let _ = exit_core.store.delegation_resolved(&edge_id, &summary, files);
+                            exit_core.emit_control(ServerMsg::Result {
+                                edge_id,
+                                summary,
+                                files,
+                            });
+                        } else {
+                            let _ = exit_core.store.delegation_failed(&edge_id, files);
+                            exit_core.emit_control(ServerMsg::DelegationFailed { edge_id });
+                        }
+                    }
+                    exit_core.emit_control(ServerMsg::Status {
+                        agent_id: id,
+                        status: AgentStatus::Exited,
+                        source: StatusSource::Process,
+                    });
+                }
+            });
+        }
+
+        rebuild_pending_results(core)?;
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (core, port, auth);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod native_restart_tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn rebuilds_pending_ticket_for_a_live_worker_only() {
+        let directory = tempfile::tempdir().unwrap();
+        let git_init = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(directory.path())
+            .output()
+            .unwrap();
+        assert!(git_init.status.success());
+
+        let id = "native-live-worker";
+        let worktree = directory.path().join(".canvas-worktrees").join(id);
+        let store = Arc::new(Store::open(directory.path()).unwrap());
+        store
+            .agent_spawned(
+                id,
+                "worker",
+                "cat",
+                worktree.to_str().unwrap(),
+                None,
+                "supervised",
+                Some("main"),
+                None,
+            )
+            .unwrap();
+        store
+            .delegation_created("live-ticket", "parent", id, "task")
+            .unwrap();
+        store
+            .delegation_created("dead-ticket", "parent", "dead-worker", "task")
+            .unwrap();
+
+        let agents = Arc::new(AgentManager::new());
+        agents.set_shim_enabled(false);
+        agents.set_transcript_dir(directory.path().join(".canvas/transcripts"));
+        let (out, _output) = tokio::sync::mpsc::channel(8);
+        let (exit, _exits) = tokio::sync::mpsc::unbounded_channel();
+        agents
+            .spawn_with_id(id, "worker", "cat", ".", directory.path(), "supervised", out, exit, &[])
+            .unwrap();
+        let core = Orchestrator::new(
+            store,
+            agents,
+            directory.path().to_path_buf(),
+            canvasd::orchestrate::tokio_task_spawner(),
+        );
+
+        rebuild_pending_results(&core).unwrap();
+        let tickets = core.pending_results.lock().unwrap();
+        assert_eq!(tickets.get(id).map(String::as_str), Some("live-ticket"));
+        assert!(!tickets.contains_key("dead-worker"));
+        drop(tickets);
+        core.agents.kill(id).unwrap();
+    }
+}
+
 /// Forward the transport-independent buses into the webview. This is the
 /// only Tauri-specific event adaptation left: control events keep the exact
 /// ServerMsg JSON shape, PTY chunks keep the existing base64 payload shape.
@@ -3511,6 +3681,7 @@ fn main() {
                     println!("CANVAS_CONTROL_TOKEN={}", control_auth.operator_token());
                 }
             }
+            restore_native_sessions(&orchestrator, share_port, &control_auth)?;
             app.manage(CanvasState {
                 agents,
                 store: store.clone(),
@@ -3527,7 +3698,13 @@ fn main() {
             });
             forward_core_events(app.handle(), &orchestrator);
             if let Some(listener) = share_listener {
-                spawn_share_server(listener, shares, store, orchestrator, control_auth);
+                spawn_share_server(
+                    listener,
+                    shares,
+                    store,
+                    orchestrator.clone(),
+                    control_auth.clone(),
+                );
             }
 
             // 1s ticker: derived statuses + CANVAS_RESULT returns + diffs.
