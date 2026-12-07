@@ -896,6 +896,27 @@ impl Store {
         Ok(ids)
     }
 
+    /// A restored database records agents, not ownership of PTY supervisors
+    /// that survived outside it. Move every runtime locator aside so startup
+    /// cannot reattach and resume those processes against restored state.
+    fn disable_detached_agent_runtimes(dir: &Path) -> Result<()> {
+        for name in ["shims", "shim-key", "shim-key-recovered"] {
+            let path = dir.join(name);
+            match path.symlink_metadata() {
+                Ok(_) => {
+                    let disabled =
+                        dir.join(format!(".restore-disabled-{}-{name}", uuid::Uuid::new_v4()));
+                    std::fs::rename(&path, &disabled).with_context(|| {
+                        format!("disable detached agent runtime {}", path.display())
+                    })?;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error).context("inspect detached agent runtime"),
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn restore_database_snapshot_locked(
         dir: &Path,
         snapshot: &Path,
@@ -968,6 +989,7 @@ impl Store {
                         let quarantined = quarantine_database(&target)
                             .context("preserve the damaged active board before restore")?;
                         Self::publish_snapshot_file(&staged_path, &target)?;
+                        Self::disable_detached_agent_runtimes(dir)?;
                         return Ok(Some(quarantined));
                     }
                     Err(error) => {
@@ -975,6 +997,7 @@ impl Store {
                         let quarantined = quarantine_database(&target)
                             .context("preserve the damaged active board before restore")?;
                         Self::publish_snapshot_file(&staged_path, &target)?;
+                        Self::disable_detached_agent_runtimes(dir)?;
                         return Ok(Some(quarantined));
                     }
                 };
@@ -987,6 +1010,7 @@ impl Store {
                         rollback.display()
                     )
                 })?;
+                Self::disable_detached_agent_runtimes(dir)?;
                 Ok(Some(rollback))
             } else {
                 anyhow::ensure!(
@@ -1000,6 +1024,7 @@ impl Store {
                     .open(&staged_path)?
                     .sync_all()?;
                 Self::publish_snapshot_file(&staged_path, &target)?;
+                Self::disable_detached_agent_runtimes(dir)?;
                 Ok(None)
             }
         })();
@@ -2634,6 +2659,33 @@ mod database_restore_tests {
             restored.notes_snapshot("main").unwrap()[0].3,
             "healthy snapshot"
         );
+    }
+
+    #[test]
+    fn restore_detaches_surviving_agent_supervisors() {
+        let root = tempfile::tempdir().unwrap();
+        let snapshot = root.path().join("snapshot.db");
+        let store = Store::open(root.path()).unwrap();
+        store.backup_database(&snapshot).unwrap();
+        let state = root.path().join(".canvas");
+        std::fs::create_dir(state.join("shims")).unwrap();
+        std::fs::write(state.join("shim-key"), "0123456789abcdef0123456789abcdef").unwrap();
+        drop(store);
+
+        Store::restore_database_snapshot(root.path(), &snapshot).unwrap();
+        assert!(!state.join("shims").exists());
+        assert!(!state.join("shim-key").exists());
+        let disabled = std::fs::read_dir(&state)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".restore-disabled-")
+            })
+            .count();
+        assert_eq!(disabled, 2);
     }
 
     #[test]
