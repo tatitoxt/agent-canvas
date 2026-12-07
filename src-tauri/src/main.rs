@@ -2284,9 +2284,6 @@ fn create_loop(
             max_runs,
         )
         .map_err(|e| e.to_string())?;
-    if std::env::var_os(workspace_launch::UNTRUSTED_WORKSPACE_ENV).is_some() {
-        state.store.loop_paused(&id).map_err(|e| e.to_string())?;
-    }
     emit_control(
         &app,
         &ServerMsg::LoopSaved {
@@ -2300,7 +2297,7 @@ fn create_loop(
                 pattern,
                 max_runs,
                 run_count: 0,
-                enabled: std::env::var_os(workspace_launch::UNTRUSTED_WORKSPACE_ENV).is_none(),
+                enabled: true,
                 last_fired_at: None,
             },
         },
@@ -2421,7 +2418,7 @@ fn create_automation(
     let id = uuid_v4ish();
     state
         .store
-        .automation_created_scheduled(
+        .automation_created(
             &id,
             &name,
             &prompt,
@@ -2431,7 +2428,6 @@ fn create_automation(
             idle,
             policy,
             interval,
-            std::env::var_os(workspace_launch::UNTRUSTED_WORKSPACE_ENV).is_none(),
         )
         .map_err(|e| e.to_string())?;
     emit_control(
@@ -4196,6 +4192,14 @@ fn main() {
                 anyhow::anyhow!(message)
             })?);
             store.mark_all_exited()?;
+            if std::env::var_os(workspace_launch::UNTRUSTED_WORKSPACE_ENV).is_some() {
+                for (id, ..) in store.automations_snapshot().unwrap_or_default() {
+                    store.automation_paused(&id)?;
+                }
+                for (id, ..) in store.loops_snapshot().unwrap_or_default() {
+                    store.loop_paused(&id)?;
+                }
+            }
             // Update check on launch: downloads + installs when GitHub
             // Releases publishes a newer signed build. Silent on failure —
             // offline dev runs should not complain.
