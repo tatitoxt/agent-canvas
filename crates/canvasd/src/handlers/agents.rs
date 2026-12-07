@@ -278,6 +278,51 @@ pub(crate) fn handle_delegate(
 ) {
     // A delegation IS a spawn + a persisted edge. The edge returns
     // when the child's PTY prints `CANVAS_RESULT: <summary>`.
+    match state
+        .store
+        .prepare_delegation_dispatch(&from, request_id.as_deref())
+    {
+        Ok(crate::store::DelegationDispatch::New) => {}
+        Ok(crate::store::DelegationDispatch::Uncertain { request_id }) => {
+            send_control(ServerMsg::DelegationDispatchUncertain {
+                request_id,
+                from,
+                name,
+                message: "The previous attempt has no confirmed ticket.".into(),
+            });
+            return;
+        }
+        Ok(crate::store::DelegationDispatch::Accepted {
+            request_id,
+            edge_id,
+            child_id,
+        }) => {
+            send_control(ServerMsg::DelegationAlreadyAccepted {
+                request_id,
+                edge_id,
+                from,
+                to: child_id,
+            });
+            return;
+        }
+        Err(error) => {
+            let message = format!("could not check delegation dispatch: {error:#}");
+            if let Some(request_id) = request_id {
+                send_control(ServerMsg::DelegationRejected {
+                    request_id,
+                    from,
+                    name,
+                    message,
+                });
+            } else {
+                send_control(ServerMsg::Error {
+                    agent_id: None,
+                    message,
+                });
+            }
+            return;
+        }
+    }
     let parent_level = state.store.agent_permission(&from).ok().flatten();
     let requested = protocol::normalize_permission(permission.as_deref());
     let level = protocol::clamp_to_parent(requested, parent_level.as_deref());
@@ -299,8 +344,27 @@ pub(crate) fn handle_delegate(
     ) {
         Ok((id, board, ready)) => {
             let edge_id = format!("edge-{}", &id[..8.min(id.len())]);
-            if let Err(e) = state.store.delegation_created(&edge_id, &from, &id, &task) {
-                warn!(error = %e, "failed to persist delegation");
+            if let Err(e) =
+                state
+                    .store
+                    .delegation_created(&edge_id, &from, &id, &task, request_id.as_deref())
+            {
+                cleanup_unregistered_agent(state, &id);
+                let message = format!("failed to persist delegation before announcing spawn: {e}");
+                if let Some(request_id) = request_id {
+                    send_control(ServerMsg::DelegationDispatchUncertain {
+                        request_id,
+                        from,
+                        name,
+                        message,
+                    });
+                } else {
+                    send_control(ServerMsg::Error {
+                        agent_id: Some(id),
+                        message,
+                    });
+                }
+                return;
             }
             state
                 .pending_results

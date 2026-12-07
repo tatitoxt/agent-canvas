@@ -626,6 +626,15 @@ fn spawn_agent_inner(
             if let Some(fb) = fb {
                 if fb.spawned_at.elapsed() < std::time::Duration::from_secs(5)
                     && !fb.remaining.is_empty()
+                    && agents3
+                        .scrollback(&id)
+                        .and_then(|bytes| {
+                            canvas_result_line_for(
+                                agents3.cli_kind(&id),
+                                &String::from_utf8_lossy(&bytes),
+                            )
+                        })
+                        .is_none()
                 {
                     let next = fb.remaining[0].clone();
                     let cmd = substitute_cli(&fb.command, &next);
@@ -673,6 +682,16 @@ fn spawn_agent_inner(
                         // The lock guard must drop before re-locking — an
                         // if-let keeps the first guard alive through its
                         // body and std::sync::Mutex is not reentrant.
+                        let moved_edges = store2
+                            .reassign_open_delegations(&id, &new_id)
+                            .unwrap_or_default();
+                        for edge_id in &moved_edges {
+                            let _ = ev2.send(Event::Control(ServerMsg::DelegationReassigned {
+                                edge_id: edge_id.clone(),
+                                previous_to: id.clone(),
+                                to: new_id.clone(),
+                            }));
+                        }
                         let edge = state_fb.pending_results.lock().unwrap().remove(&id);
                         if let Some(edge) = edge {
                             // The replacement may have exited in the microseconds

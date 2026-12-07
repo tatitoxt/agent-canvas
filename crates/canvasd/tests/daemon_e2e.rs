@@ -1875,6 +1875,77 @@ async fn delegation_ticket_survives_chain_fallback() {
     );
 }
 
+/// A dead worker that already printed CANVAS_RESULT is finished, not a
+/// fallback candidate: respawning it would transfer the ticket away before
+/// the original transcript could resolve it.
+#[cfg(unix)]
+#[tokio::test]
+async fn delegation_result_in_dead_worker_transcript_prevents_fallback() {
+    let d = Daemon::start();
+    install_fake_clis(
+        &d.home,
+        &[
+            (
+                "claude",
+                "#!/bin/sh
+echo 'CANVAS_RESULT: original finished'
+exit 1
+"
+                .to_string(),
+            ),
+            (
+                "codex",
+                "#!/bin/sh
+exec sleep 30
+"
+                .to_string(),
+            ),
+        ],
+    );
+
+    let (mut ws, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .expect("ws connect");
+    let _ = next_ctrl(&mut ws, Duration::from_secs(5)).await;
+    let ws_id = workspace_with_chain(&mut ws, &d, &["claude", "codex"]).await;
+
+    ws.send(Message::Text(
+        json!({
+            "cmd": "delegate", "from": "orchestrator", "name": "finished-child",
+            "command": "claude", "task": "prove it", "cwd": ".",
+            "workspace_id": ws_id, "permission": "full"
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let seen = collect_until(&mut ws, Duration::from_secs(5), |m| {
+        m["type"] == "delegation"
+    })
+    .await;
+    let edge_id = seen.iter().find(|m| m["type"] == "delegation").unwrap()["edge_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let seen = collect_until(&mut ws, Duration::from_secs(8), |m| {
+        m["type"] == "result" && m["edge_id"].as_str() == Some(edge_id.as_str())
+    })
+    .await;
+    let result = seen
+        .iter()
+        .find(|m| m["type"] == "result" && m["edge_id"].as_str() == Some(edge_id.as_str()))
+        .unwrap_or_else(|| panic!("original worker result must resolve the edge; saw {seen:?}"));
+    assert_eq!(result["summary"].as_str(), Some("original finished"));
+    assert!(
+        !seen
+            .iter()
+            .any(|m| m["type"] == "spawned" && m["fallback_from"].as_str() == Some("claude")),
+        "a finished worker must not fall back to codex: {seen:?}"
+    );
+}
+
 /// Prompt disposition: input dropped by the deny policy is a deliberate
 /// drop — it must NOT re-run on the replacement. The automation's prompt
 /// is itself sensitive, so the run is denied at injection; the CLI then
@@ -2605,5 +2676,54 @@ async fn aider_usage_line_surfaces_as_usage_event() {
             .iter()
             .any(|m| m["type"] == "usage" && m["agent_id"] == bash_id),
         "bash must never meter: {seen:?}"
+    );
+}
+
+#[tokio::test]
+async fn repeated_delegation_request_reuses_its_confirmed_ticket() {
+    let d = Daemon::start();
+    let (mut ws, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .expect("ws connect");
+    let snap = next_ctrl(&mut ws, Duration::from_secs(5)).await.unwrap();
+    assert_eq!(snap["type"], "snapshot");
+
+    let request = json!({
+        "cmd": "delegate", "from": "operator", "name": "durable-worker",
+        "command": "sleep 30", "task": "hold", "cwd": ".",
+        "request_id": "delegate-durable-1"
+    });
+    ws.send(Message::Text(request.to_string().into()))
+        .await
+        .unwrap();
+    let first = collect_until(&mut ws, Duration::from_secs(5), |m| {
+        m["type"] == "delegation"
+    })
+    .await;
+    let delegation = first
+        .iter()
+        .find(|m| m["type"] == "delegation")
+        .unwrap_or_else(|| panic!("first delegation was not accepted: {first:?}"));
+    let edge_id = delegation["edge_id"].as_str().unwrap().to_string();
+    let child_id = delegation["to"].as_str().unwrap().to_string();
+    assert_eq!(delegation["request_id"], "delegate-durable-1");
+
+    ws.send(Message::Text(request.to_string().into()))
+        .await
+        .unwrap();
+    let repeated = collect_until(&mut ws, Duration::from_secs(5), |m| {
+        m["type"] == "delegation_already_accepted"
+    })
+    .await;
+    let accepted = repeated
+        .iter()
+        .find(|m| m["type"] == "delegation_already_accepted")
+        .unwrap_or_else(|| panic!("repeat did not reuse its ticket: {repeated:?}"));
+    assert_eq!(accepted["request_id"], "delegate-durable-1");
+    assert_eq!(accepted["edge_id"], edge_id);
+    assert_eq!(accepted["to"], child_id);
+    assert!(
+        !repeated.iter().any(|m| m["type"] == "spawned"),
+        "the repeat must not spawn a duplicate worker: {repeated:?}"
     );
 }

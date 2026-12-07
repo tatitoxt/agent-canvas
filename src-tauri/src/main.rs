@@ -1992,22 +1992,25 @@ fn delegate(
     initial_input: Option<String>,
     request_id: Option<String>,
 ) -> Result<String, String> {
-    state.orchestrator.delegate(DelegateParams {
-        from,
-        name,
-        command,
-        task,
-        cwd,
-        workspace_id,
-        permission,
-        account_id,
-        board_id,
-        initial_input,
-        request_id,
-        // The desktop UI can delegate from orchestrator cards. Those cards
-        // are operator-owned board objects, not agent rows.
-        allow_unpersisted_parent: true,
-    })
+    state
+        .orchestrator
+        .delegate(DelegateParams {
+            from,
+            name,
+            command,
+            task,
+            cwd,
+            workspace_id,
+            permission,
+            account_id,
+            board_id,
+            initial_input,
+            request_id,
+            // The desktop UI can delegate from orchestrator cards. Those cards
+            // are operator-owned board objects, not agent rows.
+            allow_unpersisted_parent: true,
+        })?
+        .ok_or_else(|| "delegation dispatch is unconfirmed".to_string())
 }
 
 fn loop_targets(state: &CanvasState, board_id: &str, target: &str) -> Vec<String> {
@@ -3445,10 +3448,10 @@ mod native_restart_tests {
             )
             .unwrap();
         store
-            .delegation_created("live-ticket", "parent", id, "task")
+            .delegation_created("live-ticket", "parent", id, "task", None)
             .unwrap();
         store
-            .delegation_created("dead-ticket", "parent", "dead-worker", "task")
+            .delegation_created("dead-ticket", "parent", "dead-worker", "task", None)
             .unwrap();
 
         let agents = Arc::new(AgentManager::new());

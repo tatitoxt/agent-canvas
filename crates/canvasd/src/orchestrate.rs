@@ -544,6 +544,16 @@ impl Orchestrator {
                 if let Some(fb) = fb {
                     if fb.spawned_at.elapsed() < std::time::Duration::from_secs(5)
                         && !fb.remaining.is_empty()
+                        && watcher
+                            .agents
+                            .scrollback(&id)
+                            .and_then(|bytes| {
+                                canvas_result_line_for(
+                                    watcher.agents.cli_kind(&id),
+                                    &String::from_utf8_lossy(&bytes),
+                                )
+                            })
+                            .is_none()
                     {
                         let next = fb.remaining[0].clone();
                         let cmd = substitute_cli(&fb.command, &next);
@@ -584,6 +594,17 @@ impl Orchestrator {
                             // A delegation awaiting this child's result moves to
                             // the replacement — otherwise the original exit marks
                             // the ticket failed and the parent's result is lost.
+                            let moved_edges = watcher
+                                .store
+                                .reassign_open_delegations(&id, &new_id)
+                                .unwrap_or_default();
+                            for edge_id in &moved_edges {
+                                watcher.emit_control(ServerMsg::DelegationReassigned {
+                                    edge_id: edge_id.clone(),
+                                    previous_to: id.clone(),
+                                    to: new_id.clone(),
+                                });
+                            }
                             let edge = watcher.pending_results.lock().unwrap().remove(&id);
                             if let Some(edge) = edge {
                                 // The replacement may have exited in the microseconds
@@ -971,10 +992,39 @@ impl Orchestrator {
 
     /// Delegation: spawn a child and persist its result edge. The child must
     /// never climb above its parent's permission level.
-    pub fn delegate(&self, params: DelegateParams) -> Result<String, String> {
+    pub fn delegate(&self, params: DelegateParams) -> Result<Option<String>, String> {
         let parent_level = self.store.agent_permission(&params.from).ok().flatten();
         if parent_level.is_none() && !params.allow_unpersisted_parent {
             return Err(format!("unknown delegation parent: {}", params.from));
+        }
+        match self
+            .store
+            .prepare_delegation_dispatch(&params.from, params.request_id.as_deref())
+            .map_err(|error| format!("could not check delegation dispatch: {error:#}"))?
+        {
+            crate::store::DelegationDispatch::New => {}
+            crate::store::DelegationDispatch::Uncertain { request_id } => {
+                self.emit_control(ServerMsg::DelegationDispatchUncertain {
+                    request_id,
+                    from: params.from,
+                    name: params.name,
+                    message: "The previous attempt has no confirmed ticket.".into(),
+                });
+                return Ok(None);
+            }
+            crate::store::DelegationDispatch::Accepted {
+                request_id,
+                edge_id,
+                child_id,
+            } => {
+                self.emit_control(ServerMsg::DelegationAlreadyAccepted {
+                    request_id,
+                    edge_id,
+                    from: params.from,
+                    to: child_id.clone(),
+                });
+                return Ok(Some(child_id));
+            }
         }
         let requested = protocol::normalize_permission(params.permission.as_deref());
         // A missing row is only reachable for a trusted operator surface such
@@ -1006,16 +1056,30 @@ impl Orchestrator {
             None,
         )?;
         let edge_id = format!("edge-{}", &id[..8.min(id.len())]);
-        let _ = self
-            .store
-            .delegation_created(&edge_id, &params.from, &id, &params.task);
+        if let Err(error) = self.store.delegation_created(
+            &edge_id,
+            &params.from,
+            &id,
+            &params.task,
+            params.request_id.as_deref(),
+        ) {
+            self.cleanup_unregistered_agent(&id);
+            let message = format!("failed to persist delegation before announcing spawn: {error}");
+            if let Some(request_id) = params.request_id {
+                self.emit_control(ServerMsg::DelegationDispatchUncertain {
+                    request_id,
+                    from: params.from,
+                    name: params.name,
+                    message,
+                });
+                return Ok(None);
+            }
+            return Err(message);
+        }
         self.pending_results
             .lock()
             .unwrap()
             .insert(id.clone(), edge_id.clone());
-        // The delegation ticket is the registration the exit watcher needs —
-        // release it only now that the ticket is in place.
-        let _ = ready.send(());
         if let Some(text) = initial_input {
             // Type the brief once the CLI has booted (same delay as spawn).
             let delayed = self.clone();
@@ -1052,7 +1116,10 @@ impl Orchestrator {
             to: id.clone(),
             task: params.task,
         });
-        Ok(id)
+        // Publish the original edge before its exit watcher can reassign it
+        // or return a result, even when the process exits immediately.
+        let _ = ready.send(());
+        Ok(Some(id))
     }
 
     /// Register an artifact and emit the protocol event. Returns the wire

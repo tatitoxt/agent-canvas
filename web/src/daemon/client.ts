@@ -133,6 +133,9 @@ export type ServerMsg =
   | { type: "vault_graph"; dir: string; nodes: string[]; edges: [string, string][] }
   | { type: "vault_discovered"; vaults: { name: string; path: string }[] }
   | { type: "delegation"; request_id?: string | null; edge_id: string; from: string; to: string; task: string }
+  | { type: "delegation_already_accepted"; request_id: string; edge_id: string; from: string; to: string }
+  | { type: "delegation_dispatch_uncertain"; request_id: string; from: string; name: string; message: string }
+  | { type: "delegation_reassigned"; edge_id: string; previous_to: string; to: string }
   | { type: "result"; edge_id: string; summary: string; files?: number }
   | { type: "delegation_failed"; edge_id: string }
   | {

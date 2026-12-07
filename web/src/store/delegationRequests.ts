@@ -1,6 +1,7 @@
 export type PendingDelegationRequest = {
   from: string;
   name: string;
+  task?: string;
   position?: { x: number; y: number };
   purpose?: "handoff";
   expiresAt: number;

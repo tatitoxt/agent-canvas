@@ -1446,7 +1446,7 @@ export const useBoard = create<BoardState>((set, get) => ({
 
   delegate: (from, name, command, task, permission, position, boardId, requestId, initialInput, purpose, workspaceId) => {
     const correlationId = requestId ?? `delegate-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-    rememberDelegationRequest(correlationId, { from, name, position, purpose });
+    rememberDelegationRequest(correlationId, { from, name, task, position, purpose });
     const nameKey = name.toLowerCase();
     const reservation = pendingAgentNames.get(nameKey);
     if (reservation) pendingAgentNames.set(nameKey, { ...reservation, requestId: correlationId, expiresAt: Date.now() + DELEGATION_REQUEST_TTL_MS });
