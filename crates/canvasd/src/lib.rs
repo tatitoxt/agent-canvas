@@ -3,6 +3,7 @@
 //! (native commands/events).
 
 pub mod agent;
+pub mod backup_package;
 pub mod chain;
 pub mod cli_session;
 pub mod control;

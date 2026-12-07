@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DelegationPanel } from "../components/DelegationPanel";
 import { HistoryPanel } from "../components/HistoryPanel";
 import { InboxPanel } from "../components/InboxPanel";
+import { NoticePill } from "../components/NoticePill";
 import { useBoard } from "./board";
 
 class MockWS {
@@ -78,6 +79,43 @@ describe("canvas storage migration fallback", () => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
     localStorage.clear();
+  });
+
+  it("shows a validated board recovery notice once per canvas and quarantined file", async () => {
+    vi.stubGlobal("WebSocket", MockWS);
+    const firstFile = "board.db.corrupt-1770000000";
+    const secondFile = "board.db.corrupt-1770000000-2";
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    const banner = () => host.querySelector('[aria-label="Board recovery"]');
+    const sendSnapshot = async (socket: MockWS, canvasId: string, file?: string) => {
+      await act(async () => {
+        socket.control({ ...snapshot(canvasId), ...(file ? { recovery_backup_file: file } : {}) });
+        await flush();
+      });
+    };
+    try {
+      act(() => root.render(createElement(NoticePill)));
+      useBoard.getState().connect("test-token");
+      const socket = MockWS.instances[0];
+      socket.open();
+      await flush();
+
+      await sendSnapshot(socket, "canvas-recovery", `../${firstFile}`);
+      expect(banner()).toBeNull();
+      await sendSnapshot(socket, "canvas-recovery", firstFile);
+      expect(banner()?.textContent).toContain(`.canvas/${firstFile}`);
+      act(() => banner()!.querySelector("button")!.click());
+      expect(banner()).toBeNull();
+      await sendSnapshot(socket, "canvas-recovery", firstFile);
+      expect(banner()).toBeNull();
+      await sendSnapshot(socket, "canvas-recovery", secondFile);
+      expect(banner()?.textContent).toContain(`.canvas/${secondFile}`);
+      await sendSnapshot(socket, "other-canvas-recovery", firstFile);
+      expect(banner()?.textContent).toContain(`.canvas/${firstFile}`);
+    } finally {
+      act(() => root.unmount());
+    }
   });
 
   it("keeps legacy layout visible on its claiming canvas when quota blocks migration", async () => {

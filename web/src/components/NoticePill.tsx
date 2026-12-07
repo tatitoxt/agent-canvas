@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { isTauri } from "../daemon/tauriClient";
 import { useBoard } from "../store/board";
 
 /** Transient toasts — macOS-style stack top-right, below the topbar.
@@ -45,7 +46,11 @@ function Toast({ id, text }: { id: number; text: string }) {
 
 export function NoticePill() {
   const notices = useBoard((s) => s.notices);
-  if (!notices.length) return null;
+  const recoveryFile = useBoard((s) =>
+    s.recoveryBackupFile && !s.dismissedRecoveryBackups[s.recoveryBackupFile] ? s.recoveryBackupFile : null,
+  );
+  const dismissRecovery = useBoard((s) => s.dismissBoardRecoveryNotice);
+  if (!notices.length && !recoveryFile) return null;
   return (
     <div
       style={{
@@ -60,6 +65,33 @@ export function NoticePill() {
         pointerEvents: "none",
       }}
     >
+      {recoveryFile && (
+        <section
+          aria-label="Board recovery"
+          className="glass"
+          style={{
+            width: "min(340px, calc(100vw - 28px))",
+            boxSizing: "border-box",
+            padding: "10px 14px",
+            fontSize: "var(--cv-text-xs)",
+            lineHeight: 1.45,
+            color: "var(--cv-ink)",
+            borderLeft: "2px solid var(--cv-danger, #e5484d)",
+            borderRadius: 12,
+            overflowWrap: "anywhere",
+            pointerEvents: "auto",
+          }}
+        >
+          <div role="status">
+            <strong>Damaged board database kept</strong>
+            <div>Canvas kept the damaged file at <code>.canvas/{recoveryFile}</code> inside the board folder.</div>
+            {isTauri() && <div>To restore a previous valid snapshot, close Canvas and run <code>canvasctl restore-database</code>.</div>}
+          </div>
+          <button type="button" className="glass-pill" onClick={dismissRecovery} aria-label="Dismiss board recovery notice" style={{ marginTop: 8, padding: "3px 9px" }}>
+            Dismiss
+          </button>
+        </section>
+      )}
       {notices.map((n) => (
         <div key={n.id} style={{ pointerEvents: "auto" }}>
           <Toast id={n.id} text={n.text} />

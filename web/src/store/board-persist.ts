@@ -66,6 +66,7 @@ export type ThreadLine = { role: "you" | "thread"; text: string; agentId?: strin
 export const THREAD_KEY = "cv-thread-log";
 export const ORCHESTRATORS_KEY = "canvas:orchestrators";
 export const DISMISSED_RETURNS_KEY = "cv-inbox-dismissed-returns";
+export const DISMISSED_RECOVERY_BACKUPS_KEY = "cv-dismissed-recovery-backups";
 export const threadKeyForCanvas = (canvasId: string | null | undefined) =>
   canvasId ? `${THREAD_KEY}:${encodeURIComponent(canvasId)}` : null;
 const MAX_THREAD_LINES = 60;
