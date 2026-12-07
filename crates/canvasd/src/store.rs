@@ -883,7 +883,15 @@ impl Store {
         // bearer tokens are runtime credentials, not board content, so the
         // exported copy must not carry usable token strings at all.
         let packaged = Connection::open_with_flags(destination, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-        packaged.execute_batch("PRAGMA trusted_schema=OFF; DELETE FROM tokens;")?;
+        packaged.execute_batch("PRAGMA trusted_schema=OFF")?;
+        let has_tokens: bool = packaged.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'tokens')",
+            [],
+            |row| row.get(0),
+        )?;
+        if has_tokens {
+            packaged.execute_batch("DELETE FROM tokens")?;
+        }
         drop(packaged);
         Ok((preview.canvas_id, Self::snapshot_agent_ids(&source_view)?))
     }

@@ -353,6 +353,28 @@ mod tests {
     }
 
     #[test]
+    fn older_board_without_token_tables_exports_portably() {
+        let original = tempfile::tempdir().unwrap();
+        let package = original.path().join("board.tar");
+        {
+            let store = Store::open(original.path()).unwrap();
+            store
+                .note_upsert("note", "main", "todo", "older board", 0, None)
+                .unwrap();
+        }
+        let conn = rusqlite::Connection::open(original.path().join(".canvas/board.db")).unwrap();
+        conn.execute_batch("DROP TABLE tokens; PRAGMA user_version=16")
+            .unwrap();
+        drop(conn);
+
+        assert_eq!(export(original.path(), &package).unwrap(), 0);
+        let destination = tempfile::tempdir().unwrap();
+        restore(destination.path(), &package).unwrap();
+        let restored = Store::open(destination.path()).unwrap();
+        assert_eq!(restored.notes_snapshot("main").unwrap()[0].3, "older board");
+    }
+
+    #[test]
     fn oversized_terminal_history_exports_its_newest_bounded_tail() {
         let original = tempfile::tempdir().unwrap();
         let package = original.path().join("board.tar");
