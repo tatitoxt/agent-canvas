@@ -1256,6 +1256,21 @@ impl Store {
                 "database snapshot has invalid token columns"
             );
         }
+        if schema_version >= 18 {
+            let dispatch_columns_valid: bool = conn.query_row(
+                "SELECT COUNT(*) = 4 AND SUM(
+                    (name IN ('from_node', 'request_id') AND upper(type) = 'TEXT' AND [notnull] = 1 AND pk > 0) OR
+                    (name IN ('edge_id', 'child_id') AND upper(type) = 'TEXT' AND [notnull] = 0 AND pk = 0)
+                 ) = 4
+                 FROM pragma_table_info('delegation_dispatches')",
+                [],
+                |row| row.get(0),
+            )?;
+            anyhow::ensure!(
+                dispatch_columns_valid,
+                "database snapshot schema {schema_version} has invalid delegation dispatch columns"
+            );
+        }
         if schema_version >= 19 {
             let has_failure_reason: bool = conn.query_row(
                 "SELECT EXISTS(SELECT 1 FROM pragma_table_info('delegations') WHERE name = 'failure_reason')",
@@ -2974,6 +2989,31 @@ mod database_restore_tests {
         assert!(error
             .to_string()
             .contains("invalid coordinator input receipt columns"));
+    }
+
+    #[test]
+    fn snapshot_validation_rejects_delegation_dispatches_without_their_durable_key() {
+        let root = tempfile::tempdir().unwrap();
+        let original = Store::open(root.path()).unwrap();
+        let snapshot = root.path().join("broken-dispatch.db");
+        original.backup_database(&snapshot).unwrap();
+        let conn = rusqlite::Connection::open(&snapshot).unwrap();
+        conn.execute_batch(
+            "DROP TABLE delegation_dispatches;
+             CREATE TABLE delegation_dispatches (
+                from_node TEXT NOT NULL,
+                request_id TEXT NOT NULL,
+                edge_id TEXT,
+                child_id TEXT
+             );
+             PRAGMA user_version = 18;",
+        )
+        .unwrap();
+
+        let error = original.inspect_database_snapshot(&snapshot).unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("invalid delegation dispatch columns"));
     }
 }
 
