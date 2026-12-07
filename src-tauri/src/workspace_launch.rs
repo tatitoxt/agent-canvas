@@ -42,10 +42,7 @@ pub(crate) async fn launch_workspace(executable: &Path, workspace: &Path) -> Res
         .current_dir(workspace)
         .env("CANVAS_REPO", workspace)
         .env(UNTRUSTED_WORKSPACE_ENV, "1")
-        .env(
-            LOCK_FILE_ENV,
-            workspace.join(".canvas/.workspace-open"),
-        )
+        .env(LOCK_FILE_ENV, workspace.join(".canvas/.workspace-open"))
         .env_remove("CANVAS_PORT")
         .env_remove("CANVAS_TOKEN")
         .env(READY_FILE_ENV, &ready_file)
