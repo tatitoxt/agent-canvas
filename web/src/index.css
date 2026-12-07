@@ -333,6 +333,10 @@ body,
 .cv-canvas-empty {
   animation: cv-canvas-empty-in-kf 420ms var(--cv-ease-out) 480ms backwards;
 }
+.cv-onboarding *:focus-visible,
+.cv-canvas-empty *:focus-visible {
+  outline-color: var(--cv-ink) !important;
+}
 @media (prefers-reduced-motion: reduce) {
   .cv-empty-state,
   .cv-canvas-empty {

@@ -42,6 +42,7 @@ import {
   type ThreadLine,
 } from "./board-persist";
 import { DEFAULT_AGENT_CARD_SIZE, getAgentSpawnPositions } from "./spawnLayout";
+import { loadOnboardingState, persistOnboardingPatch, type OnboardingHintKind, type OnboardingHints } from "../lib/onboarding";
 export { vaultPinMutationKey } from "./board-vault";
 export { AGENT_CARD_GAP, DEFAULT_AGENT_CARD_SIZE, getAgentSpawnPositions } from "./spawnLayout";
 export type { AcctLedger, Guardrails } from "./board-persist";
@@ -635,6 +636,17 @@ export type BoardState = {
   /** Transient toast — latest info/error line shown bottom-right. */
   notice: string | null;
   notices: { id: number; text: string }[];
+  /** First-run onboarding is client-wide rather than board-scoped: dismissing
+   * the welcome tour must never bring it back on another canvas. */
+  onboardingWelcomeDismissed: boolean;
+  dismissOnboardingWelcome: () => void;
+  /** Contextual first-interaction hints. Each kind is shown at most once,
+   * one at a time, and its seen flag is persisted as soon as it is queued. */
+  onboardingHintsSeen: Partial<OnboardingHints>;
+  onboardingHint: { kind: OnboardingHintKind; id: number } | null;
+  onboardingHintQueue: OnboardingHintKind[];
+  queueOnboardingHint: (kind: OnboardingHintKind) => void;
+  dismissOnboardingHint: () => void;
   /** Latest PTY transport error per agent, so queue/input failures stay with the terminal that caused them. */
   terminalErrors: Record<string, string>;
   dismissTerminalError: (agentId: string) => void;
@@ -1154,6 +1166,34 @@ export const useBoard = create<BoardState>((set, get) => ({
   digestBoardId: null,
   notice: null,
   notices: [],
+  onboardingWelcomeDismissed: loadOnboardingState().welcomeDismissed,
+  onboardingHintsSeen: loadOnboardingState().hints,
+  onboardingHint: null,
+  onboardingHintQueue: [],
+  dismissOnboardingWelcome: () => {
+    persistOnboardingPatch({ welcomeDismissed: true });
+    set({ onboardingWelcomeDismissed: true });
+  },
+  queueOnboardingHint: (kind) => {
+    const state = get();
+    if (state.onboardingHintsSeen[kind]) return;
+    if (state.onboardingHint?.kind === kind || state.onboardingHintQueue.includes(kind)) return;
+    const hints = { ...state.onboardingHintsSeen, [kind]: true };
+    persistOnboardingPatch({ hints });
+    const nextHint = state.onboardingHint ?? { kind, id: Date.now() };
+    set({
+      onboardingHintsSeen: hints,
+      onboardingHint: nextHint,
+      onboardingHintQueue: state.onboardingHint ? [...state.onboardingHintQueue, kind] : state.onboardingHintQueue,
+    });
+  },
+  dismissOnboardingHint: () => {
+    const [next, ...rest] = get().onboardingHintQueue;
+    set({
+      onboardingHint: next ? { kind: next, id: Date.now() } : null,
+      onboardingHintQueue: rest,
+    });
+  },
   terminalErrors: {},
   repoEntriesByDir: {},
   repoFiles: {},
