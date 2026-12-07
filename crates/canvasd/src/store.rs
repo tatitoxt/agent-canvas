@@ -751,6 +751,11 @@ impl Store {
         {
             anyhow::bail!("backup destination cannot be the active database");
         }
+        if destination.file_name() == Some(std::ffi::OsStr::new(PENDING_RESTORE))
+            && destination.parent() == self.db_path.parent()
+        {
+            anyhow::bail!("backup destination cannot be the scheduled restore file");
+        }
         Self::write_snapshot(&self.conn.lock().unwrap(), destination)
     }
 
