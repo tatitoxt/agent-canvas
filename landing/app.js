@@ -3,7 +3,7 @@
    Todo el sitio usa [[BRAND]] en el HTML y este script lo
    reemplaza en todos los nodos con [data-brand] + <title>.
    ============================================================ */
-const BRAND = "[[BRAND]]";
+const BRAND = "Agent Canvas";
 
 /* Descarga dinámica desde GitHub Releases. Los nombres exactos de
    los assets cambian con la versión, así que se resuelven por tipo
