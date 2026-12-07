@@ -31,6 +31,24 @@ mod workspace_launch;
 
 struct WorkspaceLaunchReport(PathBuf);
 
+struct WorkspaceLock(PathBuf);
+
+impl WorkspaceLock {
+    fn acquire(path: PathBuf) -> std::io::Result<Self> {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for WorkspaceLock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 impl WorkspaceLaunchReport {
     fn from_path(path: PathBuf) -> Option<Self> {
         (path.is_absolute() && path.file_name().is_some_and(|name| name == "ready"))
@@ -3976,6 +3994,11 @@ fn main() {
         .setup(move |app| {
             if let Some(report) = workspace_launch_report {
                 app.manage(report);
+            }
+            if let Some(path) = std::env::var_os(workspace_launch::LOCK_FILE_ENV) {
+                let lock = WorkspaceLock::acquire(path.into())
+                    .map_err(|error| anyhow::anyhow!("workspace is already open: {error}"))?;
+                app.manage(lock);
             }
             let repo_root = {
                 let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));

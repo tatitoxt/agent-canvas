@@ -9,6 +9,7 @@ use tokio::time::{self, MissedTickBehavior};
 
 pub(crate) const READY_FILE_ENV: &str = "CANVAS_WORKSPACE_READY_FILE";
 pub(crate) const UNTRUSTED_WORKSPACE_ENV: &str = "CANVAS_UNTRUSTED_WORKSPACE";
+pub(crate) const LOCK_FILE_ENV: &str = "CANVAS_WORKSPACE_LOCK_FILE";
 
 const READY_TIMEOUT: Duration = Duration::from_secs(12);
 const READY_POLL_INTERVAL: Duration = Duration::from_millis(125);
@@ -41,6 +42,10 @@ pub(crate) async fn launch_workspace(executable: &Path, workspace: &Path) -> Res
         .current_dir(workspace)
         .env("CANVAS_REPO", workspace)
         .env(UNTRUSTED_WORKSPACE_ENV, "1")
+        .env(
+            LOCK_FILE_ENV,
+            workspace.join(".canvas/.workspace-open"),
+        )
         .env_remove("CANVAS_PORT")
         .env_remove("CANVAS_TOKEN")
         .env(READY_FILE_ENV, &ready_file)
