@@ -14,7 +14,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 rand = "0.9"
 portable-pty = "0.9"
-rusqlite = { version = "0.41", features = ["bundled"] }
+rusqlite = { version = "0.41", features = ["backup", "bundled"] }
 anyhow = "1"
 base64 = "0.22"
 uuid = { version = "1", features = ["v4"] }
@@ -22,6 +22,10 @@ tokio-tungstenite = "0.29"
 libc = "0.2"
 dirs = "7"
 futures-util = "0.3"
+fs2 = "0.4"
+sha2 = "0.10.9"
+tar = "0.4.46"
+tempfile = "3"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
@@ -39,5 +43,4 @@ name = "canvasd-agent-shim"
 path = "src/bin/canvasd-agent-shim.rs"
 
 [dev-dependencies]
-tempfile = "3"
 tower = { version = "0.5", features = ["util"] }

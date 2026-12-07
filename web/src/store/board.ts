@@ -22,6 +22,7 @@ import {
   blankLedger,
   canvasStorageKey,
   DISMISSED_RETURNS_KEY,
+  DISMISSED_RECOVERY_BACKUPS_KEY,
   dexReplyPatch,
   isoWeek,
   loadCanvasValue,
@@ -602,6 +603,10 @@ export type BoardState = {
   repoUrl: string | null;
   /** Opaque identity of the SQLite canvas backing this snapshot. */
   canvasId: string | null;
+  /** Basename of the newest quarantined damaged board database, if present. */
+  recoveryBackupFile: string | null;
+  dismissedRecoveryBackups: Record<string, true>;
+  dismissBoardRecoveryNotice: () => void;
   cliIdentities: Record<string, { account?: string | null; model?: string | null; source?: string | null }>;
   /** Registered named CLI accounts (id → account). */
   accounts: Record<string, { account_id: string; cli: string; label: string }>;
@@ -1072,6 +1077,7 @@ const connectionSliceDeps = {
   logLine,
   threadKeyForCanvas,
   DISMISSED_RETURNS_KEY,
+  DISMISSED_RECOVERY_BACKUPS_KEY,
 };
 
 const dexSliceDeps = {
@@ -1123,6 +1129,15 @@ export const useBoard = create<BoardState>((set, get) => ({
   workspaces: {},
   repoUrl: null,
   canvasId: null,
+  recoveryBackupFile: null,
+  dismissedRecoveryBackups: {},
+  dismissBoardRecoveryNotice: () => {
+    const { canvasId, recoveryBackupFile, dismissedRecoveryBackups } = get();
+    if (!canvasId || !recoveryBackupFile) return;
+    const dismissed = { ...dismissedRecoveryBackups, [recoveryBackupFile]: true as const };
+    set({ dismissedRecoveryBackups: dismissed });
+    persistCanvasValue(DISMISSED_RECOVERY_BACKUPS_KEY, canvasId, dismissed);
+  },
   cliIdentities: {},
   accounts: {},
   memories: {},

@@ -62,6 +62,7 @@ type ConnectionSliceDeps = {
   logLine: (log: BoardState["threadLog"], role: BoardState["threadLog"][number]["role"], text: string, agentId?: string, storageKey?: string | null) => BoardState["threadLog"];
   threadKeyForCanvas: (canvasId: string | null | undefined) => string | null;
   DISMISSED_RETURNS_KEY: string;
+  DISMISSED_RECOVERY_BACKUPS_KEY: string;
 };
 
 export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, deps: ConnectionSliceDeps): Pick<BoardState, "connect"> {
@@ -82,6 +83,7 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
     logLine,
     threadKeyForCanvas,
     DISMISSED_RETURNS_KEY,
+    DISMISSED_RECOVERY_BACKUPS_KEY,
   } = deps;
   return {
   connect: (token: string) => {
@@ -757,6 +759,14 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
               approvalAckSupported: msg.features?.includes("approval_ack") ?? false,
               repoUrl: msg.repo_url ?? null,
               canvasId: snapshotCanvasId,
+              recoveryBackupFile: snapshotCanvasId && typeof msg.recovery_backup_file === "string"
+                && /^board\.db\.corrupt-[0-9]+(?:-[0-9]+)?$/.test(msg.recovery_backup_file)
+                ? msg.recovery_backup_file
+                : null,
+              dismissedRecoveryBackups: loadCanvasValue(
+                DISMISSED_RECOVERY_BACKUPS_KEY, snapshotCanvasId, previousCanvasId,
+                snapshotCanvasId ? get().dismissedRecoveryBackups : {},
+              ) ?? {},
               threadLog: loadThreadLogForCanvas(snapshotCanvasId, previousCanvasId, get().threadLog),
               orchestrators: loadOrchestratorsForCanvas(snapshotCanvasId, previousCanvasId, get().orchestrators),
               webNodes: loadCanvasValue("cv-webnodes", snapshotCanvasId, previousCanvasId, get().webNodes),

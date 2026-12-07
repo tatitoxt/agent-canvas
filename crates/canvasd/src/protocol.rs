@@ -677,6 +677,10 @@ pub enum ServerMsg {
         /// Stable opaque id for the SQLite database backing this canvas.
         #[serde(default)]
         canvas_id: String,
+        /// Basename of the newest quarantined damaged board database, when one
+        /// still exists next to the active local board. Absolute paths stay local.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        recovery_backup_file: Option<String>,
         boards: Vec<SnapshotBoard>,
         agents: Vec<SnapshotAgent>,
         delegations: Vec<SnapshotDelegation>,

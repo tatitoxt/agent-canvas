@@ -1,10 +1,36 @@
 //! Local-first persistence: one SQLite file per board under
 //! `<repo>/.canvas/board.db`. Boards also export to JSON for diffing/git.
 
-use anyhow::Result;
-use rusqlite::{Connection, Error as SqliteError, ErrorCode, OptionalExtension};
+use anyhow::{Context, Result};
+use fs2::FileExt;
+use rusqlite::{Connection, Error as SqliteError, ErrorCode, OpenFlags, OptionalExtension};
+use serde::Serialize;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+
+const CURRENT_SCHEMA_VERSION: u32 = 17;
+const PENDING_RESTORE: &str = "restore-pending.db";
+const APPLYING_RESTORE: &str = "restore-applying.db";
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct DatabaseSnapshotPreview {
+    pub format: String,
+    pub format_version: u32,
+    pub schema_version: u32,
+    pub canvas_id: String,
+    pub file_size_bytes: u64,
+    pub integrity_ok: bool,
+    pub recoverable_artifact_count: u64,
+    pub table_counts: BTreeMap<String, Option<u64>>,
+}
+
+#[derive(Debug)]
+pub enum ScheduledDatabaseRestore {
+    Restored { rollback: Option<PathBuf> },
+    Deferred,
+    Interrupted { snapshot: PathBuf },
+}
 
 /// Row of the agents table: (id, name, command, worktree, status,
 /// workspace_id, permission).
@@ -93,7 +119,20 @@ pub type MemoryCardRow = (String, String, String, String, String, String);
 
 pub struct Store {
     conn: Mutex<Connection>,
+    db_path: PathBuf,
     canvas_id: String,
+    startup_notice: Option<String>,
+    _runtime_lock: Option<BoardLock>,
+}
+
+struct BoardLock(std::fs::File);
+
+impl Drop for BoardLock {
+    fn drop(&mut self) {
+        // Store drops its connection before its lock. Release explicitly in
+        // case a concurrent fork still has the descriptor before exec.
+        let _ = FileExt::unlock(&self.0);
+    }
 }
 
 #[cfg(test)]
@@ -186,18 +225,92 @@ impl Store {
     pub fn open(repo_root: &Path) -> Result<Self> {
         let dir = repo_root.join(".canvas");
         std::fs::create_dir_all(&dir)?;
+        let mut lock = Self::shared_board_lock(&dir)?;
         let db_path = dir.join("board.db");
-        let opened = match Self::open_database(&db_path) {
-            Ok(store) => return Ok(store),
+        let mut opened = match Self::open_database(&db_path) {
+            Ok(store) => store,
             Err(error) if is_corrupt_database(&error) => {
-                let quarantined = quarantine_database(&db_path)?;
-                tracing::error!(database = %db_path.display(), quarantined = %quarantined.display(), error = %error,
-                    "Canvas database was corrupt; preserved it and created a fresh local board");
-                Self::open_database(&db_path)?
+                drop(lock);
+                let quarantined = Self::recover_damaged_database(&dir, &db_path)?;
+                lock = Self::shared_board_lock(&dir)?;
+                let mut store = Self::open_database(&db_path)?;
+                if let Some(quarantined) = quarantined {
+                    store.startup_notice = Some(format!(
+                        "Canvas found a damaged local board database and preserved it at {}. A fresh board was created; the old file is available for recovery.",
+                        quarantined.display()
+                    ));
+                }
+                store
             }
             Err(error) => return Err(error),
         };
+        opened._runtime_lock = Some(lock);
         Ok(opened)
+    }
+
+    fn shared_board_lock(dir: &Path) -> Result<BoardLock> {
+        let lock = Self::board_lock(dir)?;
+        FileExt::try_lock_shared(&lock)
+            .context("cannot open the board while a restore or recovery is running")?;
+        Ok(BoardLock(lock))
+    }
+
+    fn recover_damaged_database(dir: &Path, db_path: &Path) -> Result<Option<PathBuf>> {
+        let lock = Self::board_lock(dir)?;
+        FileExt::try_lock_exclusive(&lock)
+            .context("close every other Canvas or canvasd process using this workspace before recovering the damaged board")?;
+        let _lock = BoardLock(lock);
+        // Recheck after dropping the shared lock. A concurrent process may
+        // have already repaired the board.
+        match Self::open_database(db_path) {
+            Ok(_) => Ok(None),
+            Err(error) if is_corrupt_database(&error) => {
+                let quarantined = quarantine_database(db_path)?;
+                // Close the connection before releasing exclusivity. The
+                // caller will reopen it with its normal lifetime lease.
+                drop(Self::open_database(db_path)?);
+                tracing::error!(database = %db_path.display(), quarantined = %quarantined.display(), error = %error,
+                    "Canvas database was corrupt; preserved it and created a fresh local board");
+                Ok(Some(quarantined))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn board_lock(dir: &Path) -> Result<std::fs::File> {
+        Ok(std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(dir.join("board-runtime.lock"))?)
+    }
+
+    pub fn startup_notice(&self) -> Option<&str> {
+        self.startup_notice.as_deref()
+    }
+
+    /// The latest quarantined board file still present next to this database.
+    /// Return its basename so clients do not receive a local absolute path.
+    pub fn recovery_backup_file(&self) -> Option<String> {
+        std::fs::read_dir(self.db_path.parent()?)
+            .ok()?
+            .filter_map(Result::ok)
+            .filter_map(|entry| {
+                if !entry.file_type().ok()?.is_file() {
+                    return None;
+                }
+                let name = entry.file_name().into_string().ok()?;
+                let (timestamp, suffix) = recovery_backup_order(&name)?;
+                Some((timestamp, suffix, name))
+            })
+            .max()
+            .map(|(_, _, name)| name)
+    }
+
+    /// Location of the local SQLite database for recovery guidance and tools.
+    pub fn database_path(&self) -> &Path {
+        &self.db_path
     }
 
     fn open_database(db_path: &Path) -> Result<Self> {
@@ -498,7 +611,506 @@ impl Store {
         )?;
         Ok(Self {
             conn: Mutex::new(conn),
+            db_path: db_path.to_path_buf(),
             canvas_id,
+            startup_notice: None,
+            _runtime_lock: None,
+        })
+    }
+
+    /// Write a consistent SQLite snapshot to a new file. The destination is
+    /// never overwritten; publishing uses a hard-link so a racing file wins.
+    pub fn backup_database(&self, destination: &Path) -> Result<()> {
+        if destination.canonicalize().ok() == self.db_path.canonicalize().ok()
+            && destination.exists()
+        {
+            anyhow::bail!("backup destination cannot be the active database");
+        }
+        Self::write_snapshot(&self.conn.lock().unwrap(), destination)
+    }
+
+    fn write_snapshot(source: &Connection, destination: &Path) -> Result<()> {
+        match destination.symlink_metadata() {
+            Ok(_) => anyhow::bail!(
+                "backup destination already exists: {}",
+                destination.display()
+            ),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+            Err(error) => return Err(error.into()),
+        }
+        let parent = destination
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        std::fs::create_dir_all(parent)?;
+        let file_name = destination
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("canvas-backup.db");
+        let temporary = parent.join(format!(".{file_name}.{}.partial", uuid::Uuid::new_v4()));
+
+        let result = (|| -> Result<()> {
+            let mut create = std::fs::OpenOptions::new();
+            create.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                create.mode(0o600);
+            }
+            create.open(&temporary)?;
+            let mut target = Connection::open(&temporary)?;
+            Self::copy_database(source, &mut target)?;
+            let integrity: String =
+                target.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
+            if integrity != "ok" {
+                anyhow::bail!("SQLite backup failed integrity check: {integrity}");
+            }
+            drop(target);
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&temporary)?
+                .sync_all()?;
+            std::fs::hard_link(&temporary, destination)?;
+            let _ = std::fs::remove_file(&temporary);
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = std::fs::remove_file(&temporary);
+        }
+        result
+    }
+
+    fn copy_database(source: &Connection, target: &mut Connection) -> Result<()> {
+        use rusqlite::backup::{Backup, StepResult};
+
+        let copy = Backup::new(source, target)?;
+        anyhow::ensure!(
+            matches!(copy.step(-1)?, StepResult::Done),
+            "could not copy the database because it is busy"
+        );
+        Ok(())
+    }
+
+    pub fn schedule_database_restore(&self, snapshot: &Path, canvas_id: &str) -> Result<()> {
+        anyhow::ensure!(
+            !self.database_restore_pending()?,
+            "a restore is already scheduled. Cancel it before scheduling another."
+        );
+        anyhow::ensure!(
+            snapshot.canonicalize()? != self.db_path.canonicalize()?,
+            "choose a backup file, not the active board"
+        );
+        let (source, size) = Self::open_snapshot(snapshot)?;
+        let source_view = source.unchecked_transaction()?;
+        let preview = Self::validate_restore_source(&source_view, size)?;
+        anyhow::ensure!(
+            preview.canvas_id == canvas_id,
+            "snapshot changed since inspection. Inspect it again before scheduling."
+        );
+        let dir = self
+            .db_path
+            .parent()
+            .context("board database has no directory")?;
+        Self::write_snapshot(&source_view, &dir.join(PENDING_RESTORE))
+            .context("could not save the scheduled snapshot")
+    }
+
+    pub fn database_restore_pending(&self) -> Result<bool> {
+        let dir = self
+            .db_path
+            .parent()
+            .context("board database has no directory")?;
+        Ok(dir.join(PENDING_RESTORE).try_exists()?)
+    }
+
+    pub fn cancel_database_restore(&self) -> Result<()> {
+        let dir = self
+            .db_path
+            .parent()
+            .context("board database has no directory")?;
+        match std::fs::remove_file(dir.join(PENDING_RESTORE)) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error).context("could not cancel the scheduled restore"),
+        }
+    }
+
+    /// Consume an explicitly queued desktop restore before opening the Store.
+    /// An interrupted attempt is preserved and is never applied again.
+    pub fn apply_scheduled_database_restore(
+        repo_root: &Path,
+    ) -> Result<Option<ScheduledDatabaseRestore>> {
+        let dir = repo_root.join(".canvas");
+        let pending = dir.join(PENDING_RESTORE);
+        let applying = dir.join(APPLYING_RESTORE);
+        if !pending.try_exists()? && !applying.try_exists()? {
+            return Ok(None);
+        }
+
+        let lock = Self::board_lock(&dir)?;
+        match FileExt::try_lock_exclusive(&lock) {
+            Ok(()) => (),
+            Err(error) if error.raw_os_error() == fs2::lock_contended_error().raw_os_error() => {
+                return Ok(Some(ScheduledDatabaseRestore::Deferred));
+            }
+            Err(error) => {
+                return Err(error).context("could not lock the board for scheduled restore")
+            }
+        }
+        let _lock = BoardLock(lock);
+        if applying.try_exists()? {
+            let archived = dir.join(format!("restore-interrupted-{}.db", uuid::Uuid::new_v4()));
+            std::fs::rename(&applying, &archived)
+                .context("could not preserve the interrupted restore")?;
+            return Ok(Some(ScheduledDatabaseRestore::Interrupted {
+                snapshot: archived,
+            }));
+        }
+        if !pending.try_exists()? {
+            return Ok(None);
+        }
+        std::fs::rename(&pending, &applying).context("could not claim the scheduled restore")?;
+        #[cfg(unix)]
+        std::fs::File::open(&dir)?.sync_all()?;
+
+        match Self::restore_database_snapshot_locked(&dir, &applying) {
+            Ok(rollback) => {
+                if let Err(error) = std::fs::remove_file(&applying) {
+                    tracing::warn!(path = %applying.display(), %error, "could not remove applied restore snapshot");
+                }
+                Ok(Some(ScheduledDatabaseRestore::Restored { rollback }))
+            }
+            Err(error) => {
+                let archived = dir.join(format!("restore-failed-{}.db", uuid::Uuid::new_v4()));
+                let preserved = match std::fs::rename(&applying, &archived) {
+                    Ok(()) => archived,
+                    Err(archive_error) => {
+                        tracing::warn!(%archive_error, "could not archive failed restore snapshot");
+                        applying
+                    }
+                };
+                Err(error).with_context(|| {
+                    format!("scheduled snapshot preserved at {}", preserved.display())
+                })
+            }
+        }
+    }
+
+    /// Restore a trusted local snapshot while all runtimes for this board are
+    /// closed. A rollback snapshot stays on disk when replacing an existing board.
+    pub fn restore_database_snapshot(repo_root: &Path, snapshot: &Path) -> Result<Option<PathBuf>> {
+        Self::with_offline_board(repo_root, |dir| {
+            anyhow::ensure!(
+                !dir.join(PENDING_RESTORE).try_exists()?,
+                "a restore is already scheduled in Canvas. Cancel it in Settings before using the terminal command."
+            );
+            Self::restore_database_snapshot_locked(dir, snapshot)
+        })
+    }
+
+    pub(crate) fn with_offline_board<T>(
+        repo_root: &Path,
+        operation: impl FnOnce(&Path) -> Result<T>,
+    ) -> Result<T> {
+        let root = repo_root
+            .canonicalize()
+            .context("resolve board directory")?;
+        anyhow::ensure!(root.is_dir(), "board directory must be a directory");
+        let dir = root.join(".canvas");
+        std::fs::create_dir_all(&dir)?;
+        let lock = Self::board_lock(&dir)?;
+        FileExt::try_lock_exclusive(&lock)
+            .context("quit Canvas and stop canvasd for this board before continuing")?;
+        let _lock = BoardLock(lock);
+        operation(&dir)
+    }
+
+    pub(crate) fn package_database(
+        board_dir: &Path,
+        destination: &Path,
+    ) -> Result<(String, Vec<String>)> {
+        let (source, size) = Self::open_snapshot(&board_dir.join("board.db"))?;
+        let source_view = source.unchecked_transaction()?;
+        let preview = Self::validate_restore_source(&source_view, size)?;
+        Self::write_snapshot(&source_view, destination)?;
+        Ok((preview.canvas_id, Self::snapshot_agent_ids(&source_view)?))
+    }
+
+    fn snapshot_agent_ids(conn: &Connection) -> Result<Vec<String>> {
+        let mut query = conn.prepare("SELECT id FROM agents ORDER BY id")?;
+        let ids = query
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<Vec<String>>>()?;
+        Ok(ids)
+    }
+
+    pub(crate) fn restore_database_snapshot_locked(
+        dir: &Path,
+        snapshot: &Path,
+    ) -> Result<Option<PathBuf>> {
+        let target = dir.join("board.db");
+        let existing = match target.symlink_metadata() {
+            Ok(metadata) => {
+                anyhow::ensure!(metadata.is_file(), "active board must be a regular file");
+                anyhow::ensure!(
+                    snapshot.canonicalize()? != target.canonicalize()?,
+                    "choose a backup file, not the active board"
+                );
+                true
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(error) => return Err(error.into()),
+        };
+        let (source, size) = Self::open_snapshot(snapshot)?;
+        let source_view = source.unchecked_transaction()?;
+        Self::validate_restore_source(&source_view, size)?;
+        let staging = dir.join(format!(".restore-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&staging)?;
+        let result = (|| -> Result<Option<PathBuf>> {
+            let staged_path = staging.join("board.db");
+            Self::write_snapshot(&source_view, &staged_path)?;
+            let staged =
+                Self::open_database(&staged_path).context("migrate the staged snapshot")?;
+            let mut conn = staged.conn.lock().unwrap();
+            let invalid_ids: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM agents WHERE id = '' OR id GLOB '*[^A-Za-z0-9_-]*')",
+                [],
+                |row| row.get(0),
+            )?;
+            anyhow::ensure!(!invalid_ids, "snapshot contains an invalid agent ID");
+            let tx = conn.transaction()?;
+            // A database snapshot has no live PTYs or transcript files. Do not
+            // use newer transcript files to resolve older delegation attempts.
+            tx.execute_batch(
+                "UPDATE automations SET next_run_at = NULL;
+                 UPDATE loops SET enabled = 0;
+                 UPDATE agents SET status = 'exited', exited_at = COALESCE(exited_at, datetime('now'))
+                   WHERE status != 'exited';
+                 UPDATE delegations SET state = 'failed', resolved_at = datetime('now')
+                   WHERE state = 'delegated';",
+            )?;
+            tx.commit()?;
+            let journal_mode: String =
+                conn.query_row("PRAGMA journal_mode=DELETE", [], |row| row.get(0))?;
+            anyhow::ensure!(
+                journal_mode == "delete",
+                "could not make staged database standalone"
+            );
+            Self::preview_snapshot(&conn, std::fs::metadata(&staged_path)?.len())?;
+
+            if existing {
+                let mut active =
+                    Connection::open_with_flags(&target, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+                active.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL;")?;
+                let rollback = dir.join(format!("before-restore-{}.db", uuid::Uuid::new_v4()));
+                Self::write_snapshot(&active, &rollback)
+                    .context("preserve the current board for rollback")?;
+                Self::copy_database(&conn, &mut active).with_context(|| {
+                    format!(
+                        "replace the board database (rollback saved at {})",
+                        rollback.display()
+                    )
+                })?;
+                Ok(Some(rollback))
+            } else {
+                anyhow::ensure!(
+                    !dir.join("board.db-wal").exists()
+                        && !dir.join("board.db-shm").exists()
+                        && !dir.join("board.db-journal").exists(),
+                    "board database is missing but SQLite sidecars remain"
+                );
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(&staged_path)?
+                    .sync_all()?;
+                std::fs::hard_link(&staged_path, &target)?;
+                Ok(None)
+            }
+        })();
+        if let Err(error) = std::fs::remove_dir_all(&staging) {
+            tracing::warn!(path = %staging.display(), %error, "could not remove restore staging directory");
+        }
+        result
+    }
+
+    fn validate_restore_source(conn: &Connection, size: u64) -> Result<DatabaseSnapshotPreview> {
+        let custom_objects: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type IN ('trigger', 'view'))
+               OR EXISTS(SELECT 1 FROM pragma_table_list WHERE schema = 'main' AND type IN ('virtual', 'shadow'))",
+            [],
+            |row| row.get(0),
+        )?;
+        anyhow::ensure!(
+            !custom_objects,
+            "snapshot contains unsupported SQLite schema objects"
+        );
+        Self::preview_snapshot(conn, size)
+    }
+
+    pub(crate) fn verify_package_database(path: &Path, canvas_id: &str) -> Result<Vec<String>> {
+        let (source, size) = Self::open_snapshot(path)?;
+        let preview = Self::validate_restore_source(&source, size)?;
+        anyhow::ensure!(
+            preview.canvas_id == canvas_id,
+            "backup manifest does not match the board database"
+        );
+        Self::snapshot_agent_ids(&source)
+    }
+
+    /// An imported copy has independent UI state even when the source
+    /// workspace stays open in another window of the same desktop bundle.
+    pub(crate) fn isolate_portable_canvas(path: &Path) -> Result<()> {
+        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        conn.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL;")?;
+        let updated = conn.execute(
+            "UPDATE metadata SET value = ?1 WHERE key = 'canvas_id'",
+            [uuid::Uuid::new_v4().to_string()],
+        )?;
+        anyhow::ensure!(updated == 1, "restored board has no canvas identity");
+        Ok(())
+    }
+
+    /// Inspect a standalone SQLite database snapshot without migrating or
+    /// modifying it. This is the read-only preview before a restore.
+    pub fn inspect_database_snapshot(&self, path: &Path) -> Result<DatabaseSnapshotPreview> {
+        let (conn, size) = Self::open_snapshot(path)?;
+        Self::preview_snapshot(&conn, size)
+    }
+
+    fn open_snapshot(path: &Path) -> Result<(Connection, u64)> {
+        let metadata = std::fs::symlink_metadata(path)?;
+        if !metadata.file_type().is_file() {
+            anyhow::bail!("database snapshot must be a regular file");
+        }
+        if metadata.len() == 0 {
+            anyhow::bail!("database snapshot is empty");
+        }
+        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        conn.execute_batch("PRAGMA trusted_schema = OFF")?;
+        Ok((conn, metadata.len()))
+    }
+
+    fn preview_snapshot(
+        conn: &Connection,
+        file_size_bytes: u64,
+    ) -> Result<DatabaseSnapshotPreview> {
+        let integrity: String = conn.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
+        if integrity != "ok" {
+            anyhow::bail!("database snapshot failed integrity check: {integrity}");
+        }
+        let schema_version: u32 =
+            conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if schema_version == 0 {
+            anyhow::bail!("file is not an Agent Canvas database snapshot");
+        }
+        if schema_version > CURRENT_SCHEMA_VERSION {
+            anyhow::bail!(
+                "database snapshot schema {schema_version} is newer than supported schema {CURRENT_SCHEMA_VERSION}"
+            );
+        }
+        let has_metadata: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'metadata')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_metadata {
+            anyhow::bail!("database snapshot is missing Agent Canvas metadata");
+        }
+        let canvas_id = conn.query_row(
+            "SELECT value FROM metadata WHERE key = 'canvas_id'",
+            [],
+            |row| row.get::<_, String>(0),
+        )?;
+        if canvas_id.trim().is_empty() {
+            anyhow::bail!("database snapshot has an empty canvas identity");
+        }
+        let required_tables = [
+            ("agents", 1),
+            ("agent_sessions", 1),
+            ("delegations", 1),
+            ("workspaces", 1),
+            ("layout", 1),
+            ("metadata", 1),
+            ("automations", 4),
+            ("boards", 5),
+            ("accounts", 7),
+            ("notes", 8),
+            ("artifacts", 9),
+            ("loops", 11),
+            ("memory_cards", 13),
+            ("tokens", 17),
+        ];
+        for (table, introduced_in) in required_tables {
+            if schema_version < introduced_in {
+                continue;
+            }
+            let exists: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+                [table],
+                |row| row.get(0),
+            )?;
+            if !exists {
+                anyhow::bail!(
+                    "database snapshot schema {schema_version} is missing required table {table}"
+                );
+            }
+        }
+        if schema_version >= 17 {
+            let valid_tokens: bool = conn.query_row(
+                "SELECT COUNT(*)=5 AND SUM((name='token' AND upper(type)='TEXT' AND pk=1) OR
+                    (name IN ('scope','created_at') AND upper(type)='TEXT' AND [notnull]=1) OR
+                    (name='expires_at' AND upper(type)='TEXT') OR
+                    (name='revoked' AND upper(type)='INTEGER' AND [notnull]=1))=5
+                    FROM pragma_table_info('tokens')",
+                [],
+                |row| row.get(0),
+            )?;
+            anyhow::ensure!(valid_tokens, "database snapshot has invalid token columns");
+        }
+        let mut table_counts = BTreeMap::new();
+        for (table, query) in [
+            ("boards", "SELECT COUNT(*) FROM boards"),
+            ("agents", "SELECT COUNT(*) FROM agents"),
+            ("workspaces", "SELECT COUNT(*) FROM workspaces"),
+            ("delegations", "SELECT COUNT(*) FROM delegations"),
+            ("notes", "SELECT COUNT(*) FROM notes"),
+            ("artifacts", "SELECT COUNT(*) FROM artifacts"),
+            ("accounts", "SELECT COUNT(*) FROM accounts"),
+            ("automations", "SELECT COUNT(*) FROM automations"),
+            ("loops", "SELECT COUNT(*) FROM loops"),
+            ("memory_cards", "SELECT COUNT(*) FROM memory_cards"),
+        ] {
+            let exists: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+                [table],
+                |row| row.get(0),
+            )?;
+            let count = if exists {
+                Some(conn.query_row(query, [], |row| row.get::<_, i64>(0))? as u64)
+            } else {
+                None
+            };
+            table_counts.insert(table.to_string(), count);
+        }
+        let recoverable_artifact_count =
+            if table_counts.get("artifacts").copied().flatten().is_some() {
+                conn.query_row(
+                    "SELECT COUNT(*) FROM artifacts WHERE text IS NOT NULL",
+                    [],
+                    |row| row.get::<_, i64>(0),
+                )? as u64
+            } else {
+                0
+            };
+        Ok(DatabaseSnapshotPreview {
+            format: "agent-canvas-sqlite-snapshot".into(),
+            format_version: 0,
+            schema_version,
+            canvas_id,
+            file_size_bytes,
+            integrity_ok: true,
+            recoverable_artifact_count,
+            table_counts,
         })
     }
 
@@ -1572,6 +2184,7 @@ mod corruption_tests {
         std::fs::write(&db, b"not a sqlite database").unwrap();
 
         let store = Store::open(&root).expect("store should recover from a corrupt database");
+        assert!(store.startup_notice().unwrap().contains("preserved it at"));
         assert!(!store.canvas_id().is_empty());
         assert_eq!(store.agents_snapshot().unwrap().len(), 0);
         let quarantined = std::fs::read_dir(&dir)
@@ -1586,12 +2199,350 @@ mod corruption_tests {
             })
             .expect("corrupt database should be preserved under a quarantine name");
         assert_eq!(
-            std::fs::read(quarantined).unwrap(),
+            std::fs::read(&quarantined).unwrap(),
             b"not a sqlite database"
         );
         assert!(db.exists(), "a fresh board database should be created");
+        let name = quarantined.file_name().unwrap().to_str().unwrap();
+        assert_eq!(store.recovery_backup_file().as_deref(), Some(name));
         drop(store);
+        let reopened = Store::open(&root).unwrap();
+        assert!(reopened.startup_notice().is_none());
+        assert_eq!(reopened.recovery_backup_file().as_deref(), Some(name));
+        drop(reopened);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn corrupt_database_is_not_quarantined_while_another_board_lease_is_active() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join(".canvas");
+        std::fs::create_dir(&dir).unwrap();
+        let db = dir.join("board.db");
+        std::fs::write(&db, b"preserve this damaged board").unwrap();
+        {
+            let _other_runtime = Store::shared_board_lock(&dir).unwrap();
+            let error = Store::open(root.path()).err().expect("recovery must wait");
+            assert!(error
+                .to_string()
+                .contains("close every other Canvas or canvasd"));
+            assert_eq!(std::fs::read(&db).unwrap(), b"preserve this damaged board");
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+        }
+
+        let store = Store::open(root.path()).unwrap();
+        assert!(store.recovery_backup_file().is_some());
+    }
+
+    #[test]
+    fn recovery_rechecks_a_board_repaired_by_another_process() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::open(root.path()).unwrap();
+        let db = store.database_path().to_owned();
+        let id = store.canvas_id().to_owned();
+        drop(store);
+        assert!(Store::recover_damaged_database(db.parent().unwrap(), &db)
+            .unwrap()
+            .is_none());
+        let store = Store::open(root.path()).unwrap();
+        assert_eq!(store.canvas_id(), id);
+        assert!(store.recovery_backup_file().is_none());
+    }
+
+    #[test]
+    fn recovery_backup_file_uses_numeric_order_for_regular_board_files() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::open(root.path()).unwrap();
+        let dir = store.database_path().parent().unwrap();
+        for name in [
+            "board.db.corrupt-9-100",
+            "board.db.corrupt-10",
+            "board.db.corrupt-10-9",
+            "board.db.corrupt-10-10",
+            "board.db.corrupt-11-wal",
+            "board.db.corrupt-12-shm",
+            "board.db.corrupt-13-journal",
+            "board.db.corrupt-14-",
+            "board.db.corrupt-+15",
+        ] {
+            std::fs::write(dir.join(name), b"fixture").unwrap();
+        }
+        std::fs::create_dir(dir.join("board.db.corrupt-100")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(
+            dir.join("board.db.corrupt-10-10"),
+            dir.join("board.db.corrupt-101"),
+        )
+        .unwrap();
+        assert_eq!(
+            store.recovery_backup_file().as_deref(),
+            Some("board.db.corrupt-10-10")
+        );
+    }
+
+    #[test]
+    fn quarantine_preserves_the_rollback_journal_with_the_database() {
+        let root = tempfile::tempdir().unwrap();
+        let db = root.path().join("board.db");
+        let journal = db.with_extension("db-journal");
+        std::fs::write(&db, b"damaged").unwrap();
+        std::fs::write(&journal, b"rollback state").unwrap();
+        let quarantined = super::quarantine_database(&db).unwrap();
+        assert!(!journal.exists());
+        let mut backup_journal = quarantined.as_os_str().to_owned();
+        backup_journal.push("-journal");
+        assert_eq!(std::fs::read(backup_journal).unwrap(), b"rollback state");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn quarantine_treats_dangling_symlinks_as_existing_entries() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("board.db.corrupt-10");
+        std::os::unix::fs::symlink("absent", &path).unwrap();
+        assert!(super::quarantine_entry_exists(&path).unwrap());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn quarantine_keeps_sidecar_paths_with_non_utf8_components() {
+        use std::os::unix::ffi::OsStringExt;
+
+        let root = tempfile::tempdir().unwrap();
+        let board_dir = root
+            .path()
+            .join(std::ffi::OsString::from_vec(b"workspace-\xff".to_vec()));
+        std::fs::create_dir(&board_dir).unwrap();
+        let db = board_dir.join("board.db");
+        std::fs::write(&db, b"damaged").unwrap();
+        std::fs::write(db.with_extension("db-journal"), b"rollback state").unwrap();
+        let quarantined = super::quarantine_database(&db).unwrap();
+        let mut backup_journal = quarantined.as_os_str().to_owned();
+        backup_journal.push("-journal");
+        assert_eq!(std::fs::read(backup_journal).unwrap(), b"rollback state");
+    }
+}
+
+#[cfg(test)]
+mod database_restore_tests {
+    use super::{ScheduledDatabaseRestore, Store, APPLYING_RESTORE, PENDING_RESTORE};
+
+    #[test]
+    fn scheduled_restore_uses_queued_snapshot_after_restart_and_applies_once() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("snapshot.db");
+        let store = Store::open(root.path()).unwrap();
+        store
+            .note_upsert("note", "main", "todo", "Snapshot data", 0, None)
+            .unwrap();
+        store.backup_database(&source).unwrap();
+        assert!(store
+            .schedule_database_restore(&source, "wrong-canvas")
+            .is_err());
+        assert!(!store.database_restore_pending().unwrap());
+        store
+            .schedule_database_restore(&source, store.canvas_id())
+            .unwrap();
+        assert!(store
+            .schedule_database_restore(&source, store.canvas_id())
+            .is_err());
+        std::fs::remove_file(&source).unwrap();
+        store
+            .note_upsert("note", "main", "done", "Last edit", 0, None)
+            .unwrap();
+        assert!(matches!(
+            Store::apply_scheduled_database_restore(root.path()).unwrap(),
+            Some(ScheduledDatabaseRestore::Deferred)
+        ));
+        assert!(store.database_restore_pending().unwrap());
+        drop(store);
+        assert!(Store::restore_database_snapshot(root.path(), &source)
+            .unwrap_err()
+            .to_string()
+            .contains("already scheduled"));
+
+        let Some(ScheduledDatabaseRestore::Restored {
+            rollback: Some(rollback),
+        }) = Store::apply_scheduled_database_restore(root.path()).unwrap()
+        else {
+            panic!("expected restore with rollback");
+        };
+        assert!(Store::apply_scheduled_database_restore(root.path())
+            .unwrap()
+            .is_none());
+        let restored = Store::open(root.path()).unwrap();
+        assert!(!restored.database_restore_pending().unwrap());
+        assert_eq!(
+            restored.notes_snapshot("main").unwrap()[0].3,
+            "Snapshot data"
+        );
+        let before = rusqlite::Connection::open(&rollback).unwrap();
+        let text: String = before
+            .query_row("SELECT text FROM notes", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(text, "Last edit");
+    }
+
+    #[test]
+    fn canceled_and_interrupted_restores_cannot_replace_the_board() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("snapshot.db");
+        let store = Store::open(root.path()).unwrap();
+        store
+            .note_upsert("note", "main", "todo", "Snapshot data", 0, None)
+            .unwrap();
+        store.backup_database(&source).unwrap();
+        store
+            .schedule_database_restore(&source, store.canvas_id())
+            .unwrap();
+        store.cancel_database_restore().unwrap();
+        store.cancel_database_restore().unwrap();
+        drop(store);
+        assert!(Store::apply_scheduled_database_restore(root.path())
+            .unwrap()
+            .is_none());
+
+        let store = Store::open(root.path()).unwrap();
+        store
+            .schedule_database_restore(&source, store.canvas_id())
+            .unwrap();
+        store
+            .note_upsert("note", "main", "done", "Active data", 0, None)
+            .unwrap();
+        drop(store);
+        let dir = root.path().join(".canvas");
+        std::fs::rename(dir.join(PENDING_RESTORE), dir.join(APPLYING_RESTORE)).unwrap();
+        let Some(ScheduledDatabaseRestore::Interrupted { snapshot }) =
+            Store::apply_scheduled_database_restore(root.path()).unwrap()
+        else {
+            panic!("expected interruption to be reported");
+        };
+        assert!(snapshot.is_file());
+        assert!(Store::apply_scheduled_database_restore(root.path())
+            .unwrap()
+            .is_none());
+        let store = Store::open(root.path()).unwrap();
+        assert_eq!(store.notes_snapshot("main").unwrap()[0].3, "Active data");
+        store
+            .schedule_database_restore(&source, store.canvas_id())
+            .unwrap();
+        assert!(store.database_restore_pending().unwrap());
+    }
+
+    #[test]
+    fn database_restore_preserves_rollback_and_disarms_restored_runtime() {
+        let root = tempfile::tempdir().unwrap();
+        let snapshot = root.path().join("snapshot.db");
+        let store = Store::open(root.path()).unwrap();
+        let canvas_id = store.canvas_id().to_owned();
+        store
+            .note_upsert("note", "main", "todo", "Before", 0, None)
+            .unwrap();
+        store
+            .conn
+            .lock()
+            .unwrap()
+            .execute_batch(
+                "INSERT INTO agents (id, name, command, worktree, status)
+                VALUES ('child','Child','codex','.canvas-worktrees/child','working');
+             INSERT INTO delegations (id, from_node, to_node, task)
+                VALUES ('ticket','parent','child','Review');
+             INSERT INTO loops (id, board_id, target, instruction, enabled)
+                VALUES ('loop','main','child','Check',1);
+             INSERT INTO automations (id, name, prompt, command, interval_secs, next_run_at)
+                VALUES ('auto','Review','Check','codex',60,'2000-01-01 00:00:00');",
+            )
+            .unwrap();
+        store.backup_database(&snapshot).unwrap();
+        store
+            .note_upsert("note", "main", "done", "After", 0, None)
+            .unwrap();
+        let second = Store::open(root.path()).unwrap();
+        assert!(Store::restore_database_snapshot(root.path(), &snapshot).is_err());
+        drop(store);
+        assert!(Store::restore_database_snapshot(root.path(), &snapshot).is_err());
+        drop(second);
+
+        let rollback = Store::restore_database_snapshot(root.path(), &snapshot)
+            .unwrap()
+            .unwrap();
+        let restored = Store::open(root.path()).unwrap();
+        assert_eq!(restored.canvas_id(), canvas_id);
+        let conn = restored.conn.lock().unwrap();
+        let (note, agent, ticket, enabled, next): (String, String, String, i64, Option<String>) =
+            conn.query_row(
+                "SELECT (SELECT text FROM notes WHERE id = 'note'),
+                    (SELECT status FROM agents WHERE id = 'child'),
+                    (SELECT state FROM delegations WHERE id = 'ticket'),
+                    (SELECT enabled FROM loops WHERE id = 'loop'),
+                    (SELECT next_run_at FROM automations WHERE id = 'auto')",
+                [],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            (
+                note.as_str(),
+                agent.as_str(),
+                ticket.as_str(),
+                enabled,
+                next
+            ),
+            ("Before", "exited", "failed", 0, None)
+        );
+        drop(conn);
+        drop(restored);
+        Store::restore_database_snapshot(root.path(), &rollback).unwrap();
+        let restored = Store::open(root.path()).unwrap();
+        let text: String = restored
+            .conn
+            .lock()
+            .unwrap()
+            .query_row("SELECT text FROM notes WHERE id = 'note'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(text, "After");
+    }
+
+    #[test]
+    fn database_restore_validates_and_migrates_before_publishing() {
+        let source_root = tempfile::tempdir().unwrap();
+        let store = Store::open(source_root.path()).unwrap();
+        let snapshot = source_root.path().join("previous-version.db");
+        store.backup_database(&snapshot).unwrap();
+        let copy = rusqlite::Connection::open(&snapshot).unwrap();
+        copy.execute_batch(
+            "PRAGMA user_version=16;
+             CREATE TRIGGER imported_trigger AFTER INSERT ON notes BEGIN SELECT 1; END;",
+        )
+        .unwrap();
+        let destination = tempfile::tempdir().unwrap();
+        let error = Store::restore_database_snapshot(destination.path(), &snapshot).unwrap_err();
+        assert!(error.to_string().contains("unsupported SQLite schema"));
+        assert!(!destination.path().join(".canvas/board.db").exists());
+
+        copy.execute_batch("DROP TRIGGER imported_trigger").unwrap();
+        drop(copy);
+        assert!(
+            Store::restore_database_snapshot(destination.path(), &snapshot)
+                .unwrap()
+                .is_none()
+        );
+        let restored = Store::open(destination.path()).unwrap();
+        let preview = restored
+            .inspect_database_snapshot(restored.database_path())
+            .unwrap();
+        assert_eq!(preview.schema_version, super::CURRENT_SCHEMA_VERSION);
+        assert_eq!(preview.canvas_id, store.canvas_id());
     }
 }
 
@@ -1601,6 +2552,26 @@ fn is_corrupt_database(error: &anyhow::Error) -> bool {
             Some(SqliteError::SqliteFailure(code, _))
                 if matches!(code.code, ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase))
     })
+}
+
+fn recovery_backup_order(name: &str) -> Option<(u64, u32)> {
+    let ending = name.strip_prefix("board.db.corrupt-")?;
+    let (timestamp, suffix) = ending.split_once('-').unwrap_or((ending, "0"));
+    if ![timestamp, suffix]
+        .iter()
+        .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+    {
+        return None;
+    }
+    Some((timestamp.parse().ok()?, suffix.parse().ok()?))
+}
+
+fn quarantine_entry_exists(path: &Path) -> Result<bool> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.into()),
+    }
 }
 
 fn quarantine_database(db_path: &Path) -> Result<PathBuf> {
@@ -1620,51 +2591,56 @@ fn quarantine_database(db_path: &Path) -> Result<PathBuf> {
             format!("-{suffix}")
         };
         let quarantine = parent.join(format!("{filename}.corrupt-{stamp}{extra}"));
-        let sidecars = [
-            (
-                db_path.with_extension("db-wal"),
-                PathBuf::from(format!("{}-wal", quarantine.display())),
-            ),
-            (
-                db_path.with_extension("db-shm"),
-                PathBuf::from(format!("{}-shm", quarantine.display())),
-            ),
-        ];
-        if !quarantine.exists() && sidecars.iter().all(|(_, target)| !target.exists()) {
+        let sidecars = ["-wal", "-shm", "-journal"].map(|ending| {
+            let mut source = db_path.as_os_str().to_owned();
+            let mut target = quarantine.as_os_str().to_owned();
+            source.push(ending);
+            target.push(ending);
+            (PathBuf::from(source), PathBuf::from(target))
+        });
+        let taken = sidecars.iter().try_fold(
+            quarantine_entry_exists(&quarantine)?,
+            |taken, (_, target)| Ok::<_, anyhow::Error>(taken || quarantine_entry_exists(target)?),
+        )?;
+        if !taken {
             break (quarantine, sidecars);
         }
         suffix = suffix
             .checked_add(1)
             .ok_or_else(|| anyhow::anyhow!("could not find a unique quarantine filename"))?;
     };
+    let mut sidecars_to_move = Vec::new();
+    for (source, target) in sidecars {
+        if quarantine_entry_exists(&source)? {
+            sidecars_to_move.push((source, target));
+        }
+    }
     std::fs::rename(db_path, &quarantine)?;
     let mut moved_sidecars: Vec<(PathBuf, PathBuf)> = Vec::new();
-    for (source, target) in sidecars {
-        if source.exists() {
-            if let Err(error) = std::fs::rename(&source, &target) {
-                // Roll back every earlier move as a unit. Leaving a WAL in
-                // quarantine beside a restored database can hide committed
-                // pages from SQLite on the next open.
-                let mut rollback_errors = Vec::new();
-                for (moved_source, moved_target) in moved_sidecars.into_iter().rev() {
-                    if let Err(rollback) = std::fs::rename(&moved_target, &moved_source) {
-                        rollback_errors.push(format!("{}: {rollback}", moved_source.display()));
-                    }
+    for (source, target) in sidecars_to_move {
+        if let Err(error) = std::fs::rename(&source, &target) {
+            // Roll back every earlier move as a unit. Leaving a WAL in
+            // quarantine beside a restored database can hide committed
+            // pages from SQLite on the next open.
+            let mut rollback_errors = Vec::new();
+            for (moved_source, moved_target) in moved_sidecars.into_iter().rev() {
+                if let Err(rollback) = std::fs::rename(&moved_target, &moved_source) {
+                    rollback_errors.push(format!("{}: {rollback}", moved_source.display()));
                 }
-                if let Err(rollback) = std::fs::rename(&quarantine, db_path) {
-                    rollback_errors.push(format!("{}: {rollback}", db_path.display()));
-                }
-                if rollback_errors.is_empty() {
-                    return Err(error.into());
-                }
-                anyhow::bail!(
-                    "failed to quarantine {}: {error}; rollback also failed: {}",
-                    db_path.display(),
-                    rollback_errors.join("; ")
-                );
             }
-            moved_sidecars.push((source, target));
+            if let Err(rollback) = std::fs::rename(&quarantine, db_path) {
+                rollback_errors.push(format!("{}: {rollback}", db_path.display()));
+            }
+            if rollback_errors.is_empty() {
+                return Err(error.into());
+            }
+            anyhow::bail!(
+                "failed to quarantine {}: {error}; rollback also failed: {}",
+                db_path.display(),
+                rollback_errors.join("; ")
+            );
         }
+        moved_sidecars.push((source, target));
     }
     Ok(quarantine)
 }

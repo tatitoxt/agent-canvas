@@ -141,6 +141,7 @@ export type ServerMsg =
        * daemons without waiting for acknowledgements they cannot send. */
       features?: string[];
       canvas_id?: string;
+      recovery_backup_file?: string | null;
       boards?: { board_id: string; name: string }[];
       agents: SnapshotAgent[];
       delegations?: SnapshotDelegation[];

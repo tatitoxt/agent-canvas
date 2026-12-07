@@ -9,6 +9,7 @@
 use anyhow::{bail, Context, Result};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
+use std::path::Path;
 use std::time::Duration;
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
@@ -25,9 +26,25 @@ fn usage() -> ! {
            boards                          list boards\n\
            spawn  --name N --cmd C [--cwd .] [--workspace W] [--board B]\n\
            delegate --name N --cli C --task T [--cwd .] [--workspace W] [--permission P]
-           artifact --kind K --title T [--path P] [--text T]"
+           artifact --kind K --title T [--path P] [--text T]\n\
+           restore-database REPO_ROOT SNAPSHOT  restore SQLite while Canvas and canvasd are closed\n\
+           export-backup REPO_ROOT PACKAGE.tar  save board records and terminal transcripts\n\
+           restore-backup REPO_ROOT PACKAGE.tar  restore into a separate workspace"
     );
     std::process::exit(2);
+}
+
+fn local_backup_paths<'a>(args: &'a [String], usage: &str) -> Result<(&'a Path, &'a Path)> {
+    let [repo, file] = args else {
+        bail!("{usage}");
+    };
+    if [repo, file]
+        .iter()
+        .any(|path| path.is_empty() || path.starts_with('-'))
+    {
+        bail!("{usage}");
+    }
+    Ok((Path::new(repo), Path::new(file)))
 }
 
 type Ws =
@@ -111,6 +128,53 @@ pub async fn run(args: Vec<String>) -> Result<()> {
     let rest: &[String] = if args.len() > 1 { &args[1..] } else { &[] };
 
     match sub {
+        "restore-database" => {
+            let (repo_root, snapshot) =
+                local_backup_paths(rest, "usage: canvasctl restore-database REPO_ROOT SNAPSHOT")?;
+            let previous = crate::store::Store::restore_database_snapshot(repo_root, snapshot)
+                .with_context(|| {
+                    format!(
+                        "could not restore the Canvas database in {}",
+                        repo_root.display()
+                    )
+                })?;
+            println!("Restored the Canvas database in {}.", repo_root.display());
+            if let Some(path) = previous {
+                println!("Previous database snapshot: {}", path.display());
+            }
+        }
+        "export-backup" => {
+            let (repo_root, package) =
+                local_backup_paths(rest, "usage: canvasctl export-backup REPO_ROOT PACKAGE.tar")?;
+            let transcripts =
+                crate::backup_package::export(repo_root, package).with_context(|| {
+                    format!(
+                        "could not export the Canvas backup to {}",
+                        package.display()
+                    )
+                })?;
+            println!(
+                "Saved the Canvas database and {transcripts} terminal transcripts to {}.",
+                package.display()
+            );
+        }
+        "restore-backup" => {
+            let (repo_root, package) = local_backup_paths(
+                rest,
+                "usage: canvasctl restore-backup REPO_ROOT PACKAGE.tar",
+            )?;
+            let transcripts =
+                crate::backup_package::restore(repo_root, package).with_context(|| {
+                    format!(
+                        "could not restore the Canvas backup in {}",
+                        repo_root.display()
+                    )
+                })?;
+            println!(
+                "Restored the Canvas database and {transcripts} terminal transcripts in {}.",
+                repo_root.display()
+            );
+        }
         "agents" | "boards" => {
             let mut ws = connect().await?;
             let snap = wait_for(&mut ws, Duration::from_secs(10), |v| {
@@ -239,4 +303,68 @@ pub fn run_blocking(args: Vec<String>) -> Result<()> {
         .build()
         .context("failed to create canvasctl runtime")?;
     runtime.block_on(run(args))
+}
+
+#[cfg(test)]
+mod local_backup_command_tests {
+    use super::run;
+    use crate::store::Store;
+
+    #[tokio::test]
+    async fn export_restore_package_and_database_commands_roundtrip() {
+        let root = tempfile::tempdir().unwrap();
+        let package = root.path().join("board.tar");
+        let snapshot = root.path().join("snapshot.db");
+        {
+            let store = Store::open(root.path()).unwrap();
+            store
+                .note_upsert("note", "main", "todo", "portable backup", 0, None)
+                .unwrap();
+            store.backup_database(&snapshot).unwrap();
+        }
+
+        run(vec![
+            "export-backup".into(),
+            root.path().to_string_lossy().into(),
+            package.to_string_lossy().into(),
+        ])
+        .await
+        .unwrap();
+        assert!(package.is_file());
+        assert!(run(vec![
+            "export-backup".into(),
+            root.path().to_string_lossy().into(),
+            package.to_string_lossy().into(),
+        ])
+        .await
+        .is_err());
+
+        let imported = tempfile::tempdir().unwrap();
+        run(vec![
+            "restore-backup".into(),
+            imported.path().to_string_lossy().into(),
+            package.to_string_lossy().into(),
+        ])
+        .await
+        .unwrap();
+        let imported_store = Store::open(imported.path()).unwrap();
+        assert_eq!(
+            imported_store.notes_snapshot("main").unwrap()[0].3,
+            "portable backup"
+        );
+        drop(imported_store);
+
+        run(vec![
+            "restore-database".into(),
+            root.path().to_string_lossy().into(),
+            snapshot.to_string_lossy().into(),
+        ])
+        .await
+        .unwrap();
+        let restored = Store::open(root.path()).unwrap();
+        assert_eq!(
+            restored.notes_snapshot("main").unwrap()[0].3,
+            "portable backup"
+        );
+    }
 }

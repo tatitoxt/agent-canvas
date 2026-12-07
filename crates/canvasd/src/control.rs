@@ -475,6 +475,7 @@ pub fn snapshot_message(
     Ok(ServerMsg::Snapshot {
         features: snapshot_features(),
         canvas_id: store.canvas_id().to_string(),
+        recovery_backup_file: store.recovery_backup_file(),
         boards: store
             .boards_snapshot()
             .unwrap_or_default()
