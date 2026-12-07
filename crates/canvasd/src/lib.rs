@@ -10,6 +10,7 @@ pub mod control;
 pub mod ctl;
 pub mod detect;
 pub mod export;
+pub mod git;
 pub mod github;
 pub mod orchestrate;
 pub mod paths;
