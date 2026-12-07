@@ -33,6 +33,7 @@ export function useCanvasShortcuts({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
+      if (target?.closest?.(".cv-onboarding")) return;
       const inCodeEditor = !!target?.closest?.(".cm-editor");
       if (inCodeEditor && (e.metaKey || e.ctrlKey) && (
         e.key.toLowerCase() === "f" || (e.shiftKey && e.key.toLowerCase() === "k")
