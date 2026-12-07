@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <!-- BRAND TOKEN: the final product name is injected by app.js (BRAND constant). -->
+  <title data-brand>[[BRAND]]</title>
+  <meta name="description" content="Orquesta agentes de IA de CLI concurrentes en un canvas espacial. Spawn, steer, delegation, sesiones durables y worktrees." />
+  <link rel="stylesheet" href="styles.css" />
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='9' fill='%23050505'/><rect x='1' y='1' width='30' height='30' rx='8' fill='none' stroke='white' stroke-opacity='0.25'/><circle cx='16' cy='16' r='6' fill='none' stroke='white' stroke-opacity='0.8' stroke-width='1.5'/></svg>" />
+</head>
+<body>
+
+  <nav>
+    <div class="nav-inner">
+      <a class="brand" href="#top"><span class="dot"></span><span data-brand>[[BRAND]]</span></a>
+      <div class="nav-links">
+        <a href="#features">Features</a>
+        <a href="#how">Cómo funciona</a>
+        <a href="#download" class="keep">Descargar</a>
+        <a href="terms.html">Términos</a>
+        <a href="https://github.com/tatitoxt/agent-canvas" class="keep">GitHub</a>
+      </div>
+    </div>
+  </nav>
+
+  <header class="hero wrap" id="top">
+    <span class="pill">Desktop · macOS &amp; Windows · Open source</span>
+    <h1><span data-brand>[[BRAND]]</span> — tu flota de agentes, en un canvas</h1>
+    <p class="sub">
+      Orquesta múltiples agentes de IA de línea de comandos corriendo en paralelo sobre un canvas
+      espacial. Creá, dirigí y delegá trabajo entre agentes sin perder el contexto de nada.
+    </p>
+    <div class="cta-row">
+      <a class="btn btn-primary" href="#download">Descargar la app</a>
+      <a class="btn btn-ghost" href="https://github.com/tatitoxt/agent-canvas">Ver el código</a>
+    </div>
+
+    <!-- Screenshot placeholder: reemplazar el contenido de .ph por <img src="assets/hero.png" ...> -->
+    <div class="shot">
+      <div class="bar"><i></i><i></i><i></i></div>
+      <div class="ph">Screenshot — canvas con agentes en paralelo</div>
+    </div>
+  </header>
+
+  <main>
+    <section id="features">
+      <div class="wrap">
+        <div class="sec-head">
+          <h2>Todo lo que una flota necesita</h2>
+          <p>Seis piezas que convierten terminales sueltas en un sistema coordinado.</p>
+        </div>
+        <div class="grid">
+          <div class="card">
+            <div class="glyph">▸</div>
+            <h3>Spawn de agentes</h3>
+            <p>Levantá agentes de CLI en segundos, cada uno con su propio PTY interactivo, directamente desde el canvas.</p>
+          </div>
+          <div class="card">
+            <div class="glyph">⌖</div>
+            <h3>Steer inline</h3>
+            <p>Intervení cualquier agente en pleno vuelo: escribí en su terminal, corregí el rumbo y seguí sin reiniciar nada.</p>
+          </div>
+          <div class="card">
+            <div class="glyph">⤳</div>
+            <h3>Delegación entre agentes</h3>
+            <p>Un agente padre asigna tareas a hijos con aristas de delegación visibles, y los resultados vuelven al mismo tablero.</p>
+          </div>
+          <div class="card">
+            <div class="glyph">◷</div>
+            <h3>Sesiones durables</h3>
+            <p>Los transcripts y el layout del tablero persisten. Cerrá la app, volvé mañana, todo sigue donde lo dejaste.</p>
+          </div>
+          <div class="card">
+            <div class="glyph">⑂</div>
+            <h3>Worktrees aislados</h3>
+            <p>Cada workspace vive en su propio Git worktree: los agentes trabajan en paralelo sin pisarse los cambios.</p>
+          </div>
+          <div class="card">
+            <div class="glyph">▤</div>
+            <h3>Vault local</h3>
+            <p>Notas y artefactos en Markdown compatibles con Obsidian, guardados en tu filesystem, no en la nube de nadie.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="how">
+      <div class="wrap">
+        <div class="sec-head">
+          <h2>Cómo funciona</h2>
+          <p>Un daemon local corre tus agentes; el canvas es la cabina de mando.</p>
+        </div>
+        <div class="steps">
+          <div class="card step">
+            <span class="num">01</span>
+            <h3>Creá tu flota</h3>
+            <p>Abrite un workspace y spawné uno o varios agentes. Cada uno aparece como una tarjeta viva en el canvas espacial.</p>
+          </div>
+          <div class="card step">
+            <span class="num">02</span>
+            <h3>Dirigí en vivo</h3>
+            <p>Mirá las terminales en tiempo real, escribí instrucciones inline y conectá agentes con aristas de delegación.</p>
+          </div>
+          <div class="card step">
+            <span class="num">03</span>
+            <h3>Revisá y mergeá</h3>
+            <p>Cada worktree produce diffs limpios. Revisá los artefactos, aceptá lo que sirve y descartá lo que no.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Screenshot placeholder 2 -->
+    <section>
+      <div class="wrap">
+        <div class="shot" style="margin-top:0">
+          <div class="bar"><i></i><i></i><i></i></div>
+          <div class="ph">Screenshot — delegación entre agentes</div>
+        </div>
+      </div>
+    </section>
+
+    <section id="download">
+      <div class="wrap">
+        <div class="dl-panel">
+          <h2>Descargá <span data-brand>[[BRAND]]</span></h2>
+          <p>Builds nativas para Apple Silicon y Windows x64, publicadas en GitHub Releases.</p>
+          <div class="dl-buttons">
+            <button class="btn btn-primary" data-download="macos">macOS · Apple Silicon</button>
+            <button class="btn btn-ghost" data-download="windows">⊞ Windows · x64</button>
+          </div>
+          <p class="dl-note">
+            Las builds no están firmadas con certificados de Apple/Microsoft. Antes de descargar vas a ver
+            instrucciones para instalar con seguridad.
+          </p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="wrap foot-row">
+      <small>© <span id="year"></span> <span data-brand>[[BRAND]]</span> — open source, hecho con agentes.</small>
+      <div class="foot-links">
+        <a href="terms.html">Términos y condiciones</a>
+        <a href="https://github.com/tatitoxt/agent-canvas">GitHub</a>
+        <a href="https://github.com/tatitoxt/agent-canvas/releases/latest">Releases</a>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Download info modal -->
+  <div class="modal-veil" id="dl-veil" role="dialog" aria-modal="true" aria-labelledby="dl-title">
+    <div class="modal">
+      <h3 id="dl-title">Antes de descargar</h3>
+      <p>
+        <strong><span data-brand>[[BRAND]]</span> no está firmada digitalmente</strong> porque por ahora no hay
+        presupuesto para las licencias de Apple Developer ni el certificado de Microsoft. Por eso tu sistema
+        va a mostrar una advertencia de <em>“app insegura”</em> o <em>“desarrollador no verificado”</em>.
+      </p>
+      <p>
+        Ese aviso es esperado y <strong>la app es segura</strong>: el código es completamente abierto y podés
+        revisarlo vos mismo. Te invitamos a leer esta página, los
+        <a href="terms.html" style="text-decoration:underline">términos y condiciones</a> y el
+        <a href="https://github.com/tatitoxt/agent-canvas" style="text-decoration:underline">código fuente</a>
+        antes de instalar.
+      </p>
+      <p><strong>Cómo instalarla:</strong></p>
+      <ul>
+        <li><strong>macOS:</strong> en vez de doble click, hacé <code>click derecho → Abrir</code> y confirmá en el diálogo.</li>
+        <li><strong>Windows:</strong> en SmartScreen elegí <code>Más información → Ejecutar de todas formas</code>.</li>
+      </ul>
+      <p class="en">
+        The app is not code-signed (no budget for Apple/Microsoft certificates yet), so your OS will show an
+        “unverified developer” warning. The app is safe and fully open source — feel free to review the code
+        and terms. On macOS use right-click → Open; on Windows choose “More info → Run anyway”.
+      </p>
+      <div class="row">
+        <button class="btn btn-ghost" id="dl-cancel">Cancelar</button>
+        <button class="btn btn-primary" id="dl-ok">Entendido — descargar</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
