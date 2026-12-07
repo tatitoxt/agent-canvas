@@ -8,6 +8,39 @@ export type SessionDescriptor = {
   strategy: string;
 };
 
+export type CoordinatorInputStatus = "written" | "held" | "denied" | "rejected" | "unconfirmed";
+export type CoordinatorInputResult = { status: CoordinatorInputStatus; message?: string };
+export type SnapshotCoordinatorInput = {
+  request_id: string;
+  agent_id: string;
+  board_id: string;
+  status: Exclude<CoordinatorInputStatus, "unconfirmed"> | "pending";
+};
+
+export const COORDINATOR_INPUT_TIMEOUT_MS = 5_000;
+
+export function coordinatorInputRequestId(): string {
+  return globalThis.crypto?.randomUUID?.() ?? `coordinator-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
+export function encodePtyInput(bytes: Uint8Array): string {
+  let binary = "";
+  bytes.forEach((byte) => { binary += String.fromCharCode(byte); });
+  return btoa(binary);
+}
+
+export function parseCoordinatorInputResult(value: unknown): CoordinatorInputResult {
+  if (value && typeof value === "object" && "status" in value) {
+    const { status } = value;
+    if (status === "written" || status === "held" || status === "denied" || status === "rejected" || status === "unconfirmed") {
+      return "message" in value && typeof value.message === "string"
+        ? { status, message: value.message }
+        : { status };
+    }
+  }
+  return { status: "unconfirmed", message: "The terminal did not return a valid receipt." };
+}
+
 export type SnapshotAgent = {
   agent_id: string;
   name: string;
@@ -135,6 +168,7 @@ export type ServerMsg =
   | { type: "delegation"; request_id?: string | null; edge_id: string; from: string; to: string; task: string }
   | { type: "delegation_already_accepted"; request_id: string; edge_id: string; from: string; to: string }
   | { type: "delegation_dispatch_uncertain"; request_id: string; from: string; name: string; message: string }
+  | { type: "coordinator_input_result"; request_id: string; agent_id: string; status: CoordinatorInputStatus; message?: string | null }
   | { type: "delegation_reassigned"; edge_id: string; previous_to: string; to: string }
   | { type: "result"; edge_id: string; summary: string; files?: number }
   | { type: "delegation_failed"; edge_id: string }
@@ -148,6 +182,7 @@ export type ServerMsg =
       boards?: { board_id: string; name: string }[];
       agents: SnapshotAgent[];
       delegations?: SnapshotDelegation[];
+      coordinator_input_receipts?: SnapshotCoordinatorInput[];
       workspaces?: SnapshotWorkspace[];
       layout: Record<string, [number, number]>;
       approvals?: Record<string, string>;
@@ -232,6 +267,7 @@ export class CanvasClient {
   private offlineTerminalNoticeShown = false;
   private offlineControlNoticeShown = false;
   private pendingPtyResizes = new Map<string, { cols: number; rows: number }>();
+  private pendingCoordinatorInputs = new Map<string, { agentId: string; finish: (result: CoordinatorInputResult) => void }>();
   private pendingVaultAssets = new Map<string, { resolve: (result: VaultAssetWriteResult) => void; reject: (error: Error) => void; timeout: number }>();
   private pendingVaultWrites = new Map<string, { resolve: () => void; reject: (error: Error) => void; timeout: number }>();
   private pendingVaultMutations = new Map<string, { resolve: () => void; reject: (error: Error) => void; timeout: number }>();
@@ -260,6 +296,11 @@ export class CanvasClient {
     this.ws.onmessage = (ev) => {
       if (typeof ev.data === "string") {
         const msg = JSON.parse(ev.data) as ServerMsg;
+        if (msg.type === "coordinator_input_result") {
+          const pending = this.pendingCoordinatorInputs.get(msg.request_id);
+          if (pending?.agentId === msg.agent_id) pending.finish(parseCoordinatorInputResult(msg));
+          return;
+        }
         if (msg.type === "snapshot") {
           this.supportsVaultAssetAck = msg.features?.includes("vault_asset_ack") ?? false;
           this.supportsVaultWriteAck = msg.features?.includes("vault_write_ack") ?? false;
@@ -346,6 +387,9 @@ export class CanvasClient {
       this.pendingPtyResizes.clear();
     };
     this.ws.onclose = () => {
+      for (const pending of this.pendingCoordinatorInputs.values()) {
+        pending.finish({ status: "unconfirmed", message: "The connection closed before the terminal confirmed delivery." });
+      }
       for (const [id, pending] of this.pendingVaultWrites) {
         clearTimeout(pending.timeout);
         pending.reject(new Error("Connection closed before the vault write was confirmed."));
@@ -777,6 +821,26 @@ export class CanvasClient {
   /** Raw keystrokes into the agent's PTY. */
   ptyInput(agentId: string, bytes: Uint8Array): boolean {
     return this.sendBinary(agentId, bytes);
+  }
+
+  coordinatorInput(agentId: string, canvasId: string, boardId: string, bytes: Uint8Array, requestId = coordinatorInputRequestId()): Promise<CoordinatorInputResult> {
+    if (this.pendingCoordinatorInputs.has(requestId)) return Promise.resolve({ status: "unconfirmed" });
+    return new Promise((resolve) => {
+      const finish = (result: CoordinatorInputResult) => {
+        clearTimeout(timeout);
+        this.pendingCoordinatorInputs.delete(requestId);
+        resolve(result);
+      };
+      const timeout = window.setTimeout(() => {
+        finish({ status: "unconfirmed", message: "The terminal did not confirm delivery in time." });
+      }, COORDINATOR_INPUT_TIMEOUT_MS);
+      this.pendingCoordinatorInputs.set(requestId, { agentId, finish });
+      const sent = this.send({
+        cmd: "coordinator_input", canvas_id: canvasId, board_id: boardId,
+        agent_id: agentId, request_id: requestId, data: encodePtyInput(bytes),
+      }, false);
+      if (!sent) finish({ status: "rejected", message: "Terminal connection is offline; the message was not sent." });
+    });
   }
 
   resize(agentId: string, cols: number, rows: number, requestId?: string): boolean {

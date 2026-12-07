@@ -1,11 +1,14 @@
 import { describeAgentCommands, resolveAgentCommand } from "../agentChoices";
 import { ptyBufferCursor, ptyBufferWindow } from "../board/ptyBufferMeta";
+import { coordinatorInputRequestId, type CoordinatorInputResult } from "../daemon/client";
+import { claimCoordinatorInput, forgetCoordinatorReceipt, markCoordinatorUnconfirmed, pendingCoordinatorReceipts, releaseCoordinatorInput, rememberCoordinatorReceipt } from "./coordinatorRequests";
 import type { BoardState, LiveAgent } from "./board";
 
 type DexSet = (partial: Partial<BoardState> | ((state: BoardState) => Partial<BoardState>)) => void;
 type DexGet = () => BoardState;
 
 type DexSliceDeps = {
+  coordinatorInput: (agentId: string, canvasId: string, boardId: string, bytes: Uint8Array, requestId?: string) => Promise<CoordinatorInputResult>;
   activeReplyWatches: Map<string, () => void>;
   reserveAgentName: (base: string, existing: Set<string>) => string;
   clearPendingAgentName: (name: string, requestId?: string) => void;
@@ -36,6 +39,7 @@ type DexSliceDeps = {
 
 export function createDexSlice(set: DexSet, get: DexGet, deps: DexSliceDeps): Pick<BoardState, "commandAgents" | "quickRequest" | "threadSend"> {
   const {
+    coordinatorInput,
     activeReplyWatches,
     reserveAgentName,
     clearPendingAgentName,
@@ -55,6 +59,72 @@ export function createDexSlice(set: DexSet, get: DexGet, deps: DexSliceDeps): Pi
     watchReply,
     ANSI_RX,
   } = deps;
+
+  const submitInput = (
+    post: (text: string, agentId?: string) => void,
+    agent: LiveAgent,
+    label: string,
+    text: string,
+    payload: Uint8Array,
+  ): boolean => {
+    const id = agent.id;
+    const before = get().ptyBuffers[id];
+    const beforeEnd = Math.max(
+      ptyBufferWindow(before)?.end ?? 0,
+      ptyBufferCursor(id) ?? 0,
+      agent.output_bytes ?? 0,
+    );
+    const startWatch = () => watchReply(get, post, id, label, before, text, beforeEnd);
+    const canvasId = get().canvasId;
+    if (!get().coordinatorInputAckSupported || canvasId === null) {
+      if (!get().sendInput(id, payload)) return false;
+      activeReplyWatches.get(id)?.();
+      startWatch();
+      return true;
+    }
+    if (!claimCoordinatorInput(canvasId, id)) {
+      post(`${label}: awaiting a delivery receipt for the previous input.`, id);
+      return true;
+    }
+    activeReplyWatches.get(id)?.();
+    const requestId = coordinatorInputRequestId();
+    const boardId = agent.board_id ?? "main";
+    const tracked = rememberCoordinatorReceipt(canvasId, { requestId, agentId: id, boardId, label });
+    void coordinatorInput(id, canvasId, boardId, payload, requestId).then((receipt) => {
+      if (tracked && !pendingCoordinatorReceipts(canvasId).some((receipt) => receipt.requestId === requestId)) {
+        return;
+      }
+      const detail = receipt.message ? ` ${receipt.message}` : "";
+      switch (receipt.status) {
+        case "written":
+          if (get().canvasId === canvasId) {
+            post(`${label}: input queued by Canvas; collecting reply.`, id);
+            startWatch();
+          } else {
+            post(`${label}: input queued by Canvas. Open the original terminal to check the result.`, id);
+          }
+          break;
+        case "held":
+          post(`${label}: input awaiting approval. Review the pending input before approving or denying it.`, id);
+          break;
+        case "denied":
+          post(`${label}: input denied by the agent's policy.${detail}`, id);
+          break;
+        case "rejected":
+          post(`${label}: input rejected.${detail}`, id);
+          break;
+        case "unconfirmed":
+          post(`${label}: delivery unconfirmed. Check the terminal before retrying.${detail}`, id);
+          markCoordinatorUnconfirmed(canvasId, requestId);
+          return;
+      }
+      forgetCoordinatorReceipt(canvasId, requestId);
+    }).catch(() => {
+      post(`${label}: delivery unconfirmed. Check the terminal before retrying.`, id);
+      markCoordinatorUnconfirmed(canvasId, requestId);
+    }).finally(() => releaseCoordinatorInput(canvasId, id));
+    return true;
+  };
   return {
   commandAgents: (orchId, text) => {
     const cur = get().orchestrators[orchId];
@@ -160,31 +230,16 @@ export function createDexSlice(set: DexSet, get: DexGet, deps: DexSliceDeps): Pi
       post("no live agents are connected to this orchestrator; wire or spawn an agent first");
       return;
     }
-    const snaps = new Map<string, { before: Uint8Array | undefined; beforeEnd: number }>();
     const failedTargets: string[] = [];
+    let accepted = 0;
     for (const aid of liveTargets) {
-      const before = get().ptyBuffers[aid];
       const agent = get().agents[aid];
-      const beforeEnd = Math.max(
-        ptyBufferWindow(before)?.end ?? 0,
-        ptyBufferCursor(aid) ?? 0,
-        agent?.output_bytes ?? 0,
-      );
-      if (get().sendInput(aid, payload)) {
-        // A newer Dex command supersedes the previous reply collection for
-        // this agent, just like direct @agent messages do.
-        activeReplyWatches.get(aid)?.();
-        snaps.set(aid, { before, beforeEnd });
-      } else failedTargets.push(agent?.name ?? aid);
-    }
-    // Replies land in the Dex thread — the orchestrator has no log of its own.
-    for (const [aid, snap] of snaps) {
-      const agent = get().agents[aid];
-      if (agent) watchReply(get, post, aid, agent.name, snap.before, input, snap.beforeEnd);
+      if (agent && submitInput(post, agent, agent.name, input, payload)) accepted += 1;
+      else failedTargets.push(agent?.name ?? aid);
     }
     const failures = failedTargets.length ? `; not sent to: ${failedTargets.join(", ")}` : "";
-    if (!snaps.size) post(`message was not enqueued for any agent; failed: ${failedTargets.join(", ")}`);
-    else post(`input enqueued for ${snaps.size}/${liveTargets.length} connected agents${failures}; collecting replies`);
+    if (!accepted) post(`message was not enqueued for any agent; failed: ${failedTargets.join(", ")}`);
+    else post(`input enqueued for ${accepted}/${liveTargets.length} connected agents${failures}; collecting replies`);
   },
   quickRequest: (text) => {
     const t = text.trim().toLowerCase();
@@ -304,31 +359,14 @@ export function createDexSlice(set: DexSet, get: DexGet, deps: DexSliceDeps): Pi
           // Interactive PTYs submit with CR. LF is Ctrl+J in raw mode and
           // can insert a newline without executing the requested message.
           const payload = new TextEncoder().encode(msg + "\r");
-          const snaps = new Map<string, { before: Uint8Array | undefined; beforeEnd: number }>();
-          for (const a of live) {
-            const before = get().ptyBuffers[a.id];
-            const beforeEnd = Math.max(
-              ptyBufferWindow(before)?.end ?? 0,
-              ptyBufferCursor(a.id) ?? 0,
-              a.output_bytes ?? 0,
-            );
-            if (get().sendInput(a.id, payload)) {
-              activeReplyWatches.get(a.id)?.();
-              snaps.set(a.id, { before, beforeEnd });
-            }
-          }
-          const sent = live.filter((a) => snaps.has(a.id));
+          const sent = live.filter((a) =>
+            submitInput(reply, a, `Terminal ${boardAgents.indexOf(a) + 1}`, msg, payload)
+          );
           if (!sent.length) {
             reply("terminal connection is offline; message not sent");
             return;
           }
           reply(`input enqueued for ${sent.length === live.length ? "all" : `${sent.length}/${live.length}`} agents; collecting replies: ${msg.slice(0, 60)}`);
-          sent.forEach((a) => {
-            const name = `Terminal ${boardAgents.indexOf(a) + 1}`;
-            const snap = snaps.get(a.id);
-            if (!snap) return;
-            watchReply(get, reply, a.id, name, snap.before, msg, snap.beforeEnd);
-          });
         }
         return;
       }
@@ -378,21 +416,12 @@ export function createDexSlice(set: DexSet, get: DexGet, deps: DexSliceDeps): Pi
         const msg = rest.slice(labelLen).trim();
         if (!msg) reply(`@${label || target.name} needs a message`);
         else {
-          const id = target.id;
           const name = label || target.name;
-          const before = get().ptyBuffers[id];
-          const beforeEnd = Math.max(
-            ptyBufferWindow(before)?.end ?? 0,
-            ptyBufferCursor(id) ?? 0,
-            target.output_bytes ?? 0,
-          );
-          if (!get().sendInput(id, new TextEncoder().encode(msg + "\r"))) {
+          if (!submitInput(reply, target, name, msg, new TextEncoder().encode(msg + "\r"))) {
             reply("terminal connection is offline; message not sent");
             return;
           }
-          activeReplyWatches.get(id)?.();
           reply(`input enqueued for ${name}; collecting reply: ${msg.slice(0, 60)}`);
-          watchReply(get, reply, id, name, before, msg, beforeEnd);
         }
       }
       return;

@@ -15,7 +15,10 @@ use canvasd::agent::{
 use canvasd::orchestrate::{
     DelegateParams, InputDisposition, Orchestrator, SpawnParams, TaskSpawner,
 };
-use canvasd::protocol::{AgentStatus, ServerMsg, SnapshotAutomation, StatusSource};
+use canvasd::protocol::{
+    AgentStatus, CoordinatorInputReceipt, CoordinatorInputRequest, ServerMsg, SnapshotAutomation,
+    StatusSource,
+};
 use canvasd::store::Store;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -2433,6 +2436,26 @@ fn pty_input(
 }
 
 #[tauri::command]
+fn coordinator_input(
+    state: State<'_, CanvasState>,
+    canvas_id: String,
+    board_id: String,
+    agent_id: String,
+    request_id: String,
+    data: String,
+) -> CoordinatorInputReceipt {
+    state
+        .orchestrator
+        .coordinator_input(&CoordinatorInputRequest {
+            canvas_id,
+            board_id,
+            agent_id,
+            request_id,
+            data,
+        })
+}
+
+#[tauri::command]
 fn approve_input(state: State<'_, CanvasState>, agent_id: String) -> Result<(), String> {
     state.orchestrator.approve_input(&agent_id)
 }
@@ -4083,6 +4106,7 @@ fn main() {
             move_to_board,
             delegate,
             pty_input,
+            coordinator_input,
             approve_input,
             deny_input,
             set_permission,

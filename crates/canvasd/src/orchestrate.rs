@@ -10,8 +10,12 @@
 
 use crate::agent::{canvas_result_line_for, dirty_file_count, sensitive_line, AgentManager};
 use crate::chain::{chain_for_spawn, command_cli, substitute_cli};
-use crate::protocol::{self, AgentStatus, ServerMsg};
-use crate::store::Store;
+use crate::protocol::{
+    self, AgentStatus, CoordinatorInputReceipt, CoordinatorInputRequest, CoordinatorInputStatus,
+    ServerMsg,
+};
+use crate::store::{CoordinatorInputReservation, Store};
+use base64::Engine;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -108,6 +112,168 @@ pub enum InputDisposition {
     Held,
     /// An automation deny-policy deliberately dropped the bytes.
     Denied,
+}
+
+pub(crate) fn gated_write_disposition_parts(
+    agents: &AgentManager,
+    pending_inputs: &Mutex<HashMap<String, Vec<u8>>>,
+    agent_id: &str,
+    bytes: &[u8],
+    emit: impl FnOnce(ServerMsg),
+) -> Result<InputDisposition, String> {
+    let supervised = agents
+        .permission(agent_id)
+        .map(|p| p == "supervised")
+        .unwrap_or(false);
+    if supervised {
+        if let Some(line) = sensitive_line(bytes) {
+            // Automation guardrail: a run whose approval policy is "deny"
+            // never waits on a human — the input is dropped and reported.
+            if agents
+                .automation(agent_id)
+                .map(|m| m.deny_approvals)
+                .unwrap_or(false)
+            {
+                emit(ServerMsg::NeedsAttention {
+                    agent_id: agent_id.to_string(),
+                    reason: format!("automation policy denied: {line}"),
+                });
+                return Ok(InputDisposition::Denied);
+            }
+            {
+                let mut pending = pending_inputs.lock().unwrap();
+                if pending.contains_key(agent_id) {
+                    return Err("an approval is already pending for this agent".to_string());
+                }
+                pending.insert(agent_id.to_string(), bytes.to_vec());
+            }
+            emit(ServerMsg::NeedsApproval {
+                agent_id: agent_id.to_string(),
+                line,
+            });
+            return Ok(InputDisposition::Held);
+        }
+    }
+    agents.write(agent_id, bytes).map_err(|e| e.to_string())?;
+    Ok(InputDisposition::Written)
+}
+
+/// Authoritatively route coordinator input and persist its receipt before
+/// acknowledging it. A retained pending receipt never writes again: it means
+/// the prior runtime stopped after the PTY side effect became possible.
+pub fn coordinator_input(
+    store: &Store,
+    agents: &AgentManager,
+    pending_inputs: &Mutex<HashMap<String, Vec<u8>>>,
+    request: &CoordinatorInputRequest,
+    emit: impl FnOnce(ServerMsg),
+) -> CoordinatorInputReceipt {
+    use CoordinatorInputStatus::{Denied, Held, Rejected, Unconfirmed, Written};
+
+    let unconfirmed = || CoordinatorInputReceipt {
+        status: Unconfirmed,
+        message: Some(
+            "Delivery could not be confirmed. Check the terminal before sending again.".into(),
+        ),
+    };
+
+    if request.canvas_id != store.canvas_id() {
+        return CoordinatorInputReceipt::rejected("The selected canvas has changed.");
+    }
+    if request.request_id.is_empty()
+        || request.request_id.len() > 128
+        || !request
+            .request_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':'))
+    {
+        return CoordinatorInputReceipt::rejected("Invalid coordinator request ID.");
+    }
+    if [&request.agent_id, &request.board_id]
+        .into_iter()
+        .any(|id| id.is_empty() || id.len() > 256)
+    {
+        return CoordinatorInputReceipt::rejected("Invalid coordinator target.");
+    }
+    match store.reserve_coordinator_input(&request.request_id, &request.agent_id, &request.board_id)
+    {
+        Ok(CoordinatorInputReservation::New) => {}
+        Ok(CoordinatorInputReservation::Existing(record)) => {
+            let status = match record.status.as_str() {
+                "written" => Written,
+                "held" => Held,
+                "denied" => Denied,
+                "rejected" => Rejected,
+                _ => return unconfirmed(),
+            };
+            return CoordinatorInputReceipt {
+                status,
+                message: None,
+            };
+        }
+        Ok(CoordinatorInputReservation::TargetMismatch) => {
+            return CoordinatorInputReceipt::rejected(
+                "This request ID already belongs to a different terminal or board.",
+            );
+        }
+        Err(error) => {
+            tracing::warn!(%error, "could not reserve coordinator input");
+            return unconfirmed();
+        }
+    }
+
+    let decoded = base64::engine::general_purpose::STANDARD.decode(&request.data);
+    let (status, message) = match decoded {
+        Err(_) => (
+            Rejected,
+            Some("Terminal input was not valid base64.".to_string()),
+        ),
+        Ok(bytes) if bytes.is_empty() => (Rejected, Some("The message is empty.".to_string())),
+        Ok(bytes) => {
+            let on_board = store
+                .agent_board(&request.agent_id)
+                .ok()
+                .flatten()
+                .as_deref()
+                == Some(request.board_id.as_str());
+            if !on_board {
+                (
+                    Rejected,
+                    Some("Agent is no longer on the selected board.".to_string()),
+                )
+            } else {
+                match gated_write_disposition_parts(
+                    agents,
+                    pending_inputs,
+                    &request.agent_id,
+                    &bytes,
+                    emit,
+                ) {
+                    Ok(InputDisposition::Written) => (Written, None),
+                    Ok(InputDisposition::Held) => {
+                        (Held, Some("Waiting for operator approval.".to_string()))
+                    }
+                    Ok(InputDisposition::Denied) => (
+                        Denied,
+                        Some("The automation's approval policy denied this input.".to_string()),
+                    ),
+                    Err(error) => (Rejected, Some(error)),
+                }
+            }
+        }
+    };
+    let saved_status = match status {
+        Written => "written",
+        Held => "held",
+        Denied => "denied",
+        Rejected => "rejected",
+        Unconfirmed => return unconfirmed(),
+    };
+    if let Err(error) = store.finish_coordinator_input(&request.request_id, saved_status) {
+        tracing::warn!(%error, "could not finalize coordinator input receipt");
+        return unconfirmed();
+    }
+    CoordinatorInputReceipt { status, message }
 }
 
 /// Transport-independent agent orchestration state and operations.
@@ -230,45 +396,23 @@ impl Orchestrator {
         agent_id: &str,
         bytes: &[u8],
     ) -> Result<InputDisposition, String> {
-        let supervised = self
-            .agents
-            .permission(agent_id)
-            .map(|p| p == "supervised")
-            .unwrap_or(false);
-        if supervised {
-            if let Some(line) = sensitive_line(bytes) {
-                // Automation guardrail: a run whose approval policy is "deny"
-                // never waits on a human — the input is dropped and reported.
-                if self
-                    .agents
-                    .automation(agent_id)
-                    .map(|m| m.deny_approvals)
-                    .unwrap_or(false)
-                {
-                    self.emit_control(ServerMsg::NeedsAttention {
-                        agent_id: agent_id.to_string(),
-                        reason: format!("automation policy denied: {line}"),
-                    });
-                    return Ok(InputDisposition::Denied);
-                }
-                {
-                    let mut pending = self.pending_inputs.lock().unwrap();
-                    if pending.contains_key(agent_id) {
-                        return Err("an approval is already pending for this agent".to_string());
-                    }
-                    pending.insert(agent_id.to_string(), bytes.to_vec());
-                }
-                self.emit_control(ServerMsg::NeedsApproval {
-                    agent_id: agent_id.to_string(),
-                    line,
-                });
-                return Ok(InputDisposition::Held);
-            }
-        }
-        self.agents
-            .write(agent_id, bytes)
-            .map_err(|e| e.to_string())?;
-        Ok(InputDisposition::Written)
+        gated_write_disposition_parts(
+            &self.agents,
+            &self.pending_inputs,
+            agent_id,
+            bytes,
+            |message| self.emit_control(message),
+        )
+    }
+
+    pub fn coordinator_input(&self, request: &CoordinatorInputRequest) -> CoordinatorInputReceipt {
+        coordinator_input(
+            &self.store,
+            &self.agents,
+            &self.pending_inputs,
+            request,
+            |message| self.emit_control(message),
+        )
     }
 
     /// Write PTY input honoring the supervised-input gate. Returns true when
