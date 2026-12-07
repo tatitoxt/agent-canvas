@@ -384,7 +384,7 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
         style={{
           display: "flex",
           alignItems: "center",
-          gap: tightHeader ? 2 : 3,
+          gap: tightHeader ? 6 : 8,
           minWidth: 0,
           padding: tightHeader ? "8px 10px 7px" : "9px 12px 8px",
           flex: "none",
@@ -408,24 +408,42 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
         </span>
         <div
           data-testid="agent-card-identity"
-          style={{ display: "flex", alignItems: "baseline", gap: 1, flex: "0 0 auto", minWidth: 0 }}
+          style={{ display: "flex", alignItems: "center", gap: 6, flex: "1 1 auto", minWidth: 0, overflow: "hidden" }}
         >
           <div
             data-testid="agent-card-title"
-            style={{ fontSize: "var(--cv-text-sm)", fontWeight: 600, letterSpacing: -0.1, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", minWidth: 0, color: "var(--cv-text-main)" }}
+            style={{ flex: "0 0 auto", fontSize: "var(--cv-text-sm)", fontWeight: 600, letterSpacing: -0.1, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", minWidth: 0, color: "var(--cv-text-main)" }}
             title={data.name}
           >
             {termTitle}
           </div>
           {roleLabel && roleLabel.toLowerCase() !== meta.label.toLowerCase() && roleLabel !== termTitle && (
-            <span data-testid="agent-card-role" style={{ fontSize: "var(--cv-text-xs)", fontWeight: 400, color: "var(--cv-ink-faint)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", maxWidth: 84, minWidth: 18, flex: "0 3 auto" }} title={data.name}>
+            <span
+              data-testid="agent-card-role"
+              style={{
+                fontSize: "var(--cv-text-xxs)",
+                fontWeight: 500,
+                color: "var(--cv-ink-dim)",
+                whiteSpace: "nowrap",
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+                maxWidth: tightHeader ? 64 : 92,
+                minWidth: 18,
+                flex: "0 1 auto",
+                padding: "1px 6px",
+                borderRadius: 999,
+                background: "var(--cv-surface-1)",
+                boxShadow: "inset 0 0 0 1px var(--cv-hairline)",
+              }}
+              title={data.name}
+            >
               {roleLabel}
             </span>
           )}
         </div>
         <div
           data-testid="agent-card-meta"
-          style={{ display: "inline-flex", alignItems: "center", gap: 3, flex: "0 1 auto", minWidth: 0, overflow: "hidden" }}
+          style={{ display: "inline-flex", alignItems: "center", gap: tightHeader ? 5 : 8, flex: "0 1 auto", minWidth: 0, overflow: "hidden" }}
         >
           <span
             data-testid="agent-card-status"
@@ -441,13 +459,15 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
               @{data.accountLabel}
             </span>
           )}
-          <span
-            data-testid="agent-card-model"
-            style={{ display: "inline-flex", alignItems: "center", flex: "0 1 auto", minWidth: 0, maxWidth: tightHeader ? 72 : 112, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)" }}
-            title="Model"
-          >
-            <FooterModel agentId={data.id} />
-          </span>
+          {!tightHeader && (
+            <span
+              data-testid="agent-card-model"
+              style={{ display: "inline-flex", alignItems: "center", flex: "0 1 auto", minWidth: 0, maxWidth: 112, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)" }}
+              title="Model"
+            >
+              <FooterModel agentId={data.id} />
+            </span>
+          )}
           <span
             data-testid="agent-card-cli"
             style={{
@@ -462,7 +482,7 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
               fontWeight: 600,
               lineHeight: 1,
               whiteSpace: "nowrap",
-              padding: tightHeader ? "2.5px 2px" : "2.5px 4px 2.5px 3px",
+              padding: tightHeader ? "2.5px 3px" : "2.5px 6px 2.5px 4px",
               borderRadius: 999,
               color: meta.color,
               background: `color-mix(in srgb, ${meta.color} 12%, transparent)`,
@@ -473,7 +493,9 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
             aria-label={meta.label}
           >
             <CliMark cli={data.cli} color={meta.color} size={11} />
-            <span data-testid="agent-card-cli-label" style={{ overflow: "hidden", textOverflow: "ellipsis", minWidth: 0 }}>{meta.label}</span>
+            {!tightHeader && (
+              <span data-testid="agent-card-cli-label" style={{ overflow: "hidden", textOverflow: "ellipsis", minWidth: 0 }}>{meta.label}</span>
+            )}
           </span>
         </div>
         <CardChrome style={{ flex: "none", gap: tightHeader ? 1 : 4, marginLeft: "auto" }}>
