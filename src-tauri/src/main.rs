@@ -2300,7 +2300,7 @@ fn create_loop(
                 pattern,
                 max_runs,
                 run_count: 0,
-                enabled: true,
+                enabled: std::env::var_os(workspace_launch::UNTRUSTED_WORKSPACE_ENV).is_none(),
                 last_fired_at: None,
             },
         },
@@ -2421,7 +2421,7 @@ fn create_automation(
     let id = uuid_v4ish();
     state
         .store
-        .automation_created(
+        .automation_created_scheduled(
             &id,
             &name,
             &prompt,
@@ -2431,6 +2431,7 @@ fn create_automation(
             idle,
             policy,
             interval,
+            std::env::var_os(workspace_launch::UNTRUSTED_WORKSPACE_ENV).is_none(),
         )
         .map_err(|e| e.to_string())?;
     emit_control(

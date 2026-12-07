@@ -2497,10 +2497,38 @@ impl Store {
         on_approval: &str,
         interval_secs: Option<u64>,
     ) -> Result<()> {
+        self.automation_created_scheduled(
+            id,
+            name,
+            prompt,
+            command,
+            workspace_id,
+            permission,
+            idle_secs,
+            on_approval,
+            interval_secs,
+            true,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn automation_created_scheduled(
+        &self,
+        id: &str,
+        name: &str,
+        prompt: &str,
+        command: &str,
+        workspace_id: Option<&str>,
+        permission: &str,
+        idle_secs: u64,
+        on_approval: &str,
+        interval_secs: Option<u64>,
+        enabled: bool,
+    ) -> Result<()> {
         self.conn.lock().unwrap().execute(
             "INSERT INTO automations (id, name, prompt, command, workspace_id, permission, idle_secs, on_approval, interval_secs, next_run_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, CASE WHEN ?9 IS NULL THEN NULL ELSE datetime('now', '+' || ?9 || ' seconds') END)",
-            (id, name, prompt, command, workspace_id, permission, idle_secs as i64, on_approval, interval_secs.map(|v| v as i64)),
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, CASE WHEN ?9 IS NULL OR ?10 = 0 THEN NULL ELSE datetime('now', '+' || ?9 || ' seconds') END)",
+            (id, name, prompt, command, workspace_id, permission, idle_secs as i64, on_approval, interval_secs.map(|v| v as i64), if enabled { 1 } else { 0 }),
         )?;
         Ok(())
     }
@@ -2551,12 +2579,13 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
-    /// Record a run: stamp last_run_at and advance the schedule so a
-    /// repeating automation fires again interval_secs from now.
+    /// Record a run: stamp last_run_at and advance an already-enabled
+    /// schedule so a repeating automation fires again interval_secs from now.
+    /// Disabled schedules stay paused when the automation is run manually.
     pub fn automation_ran(&self, id: &str) -> Result<()> {
         self.conn.lock().unwrap().execute(
             "UPDATE automations SET last_run_at = datetime('now'),
-                next_run_at = CASE WHEN interval_secs IS NULL THEN NULL
+                next_run_at = CASE WHEN interval_secs IS NULL OR next_run_at IS NULL THEN NULL
                     ELSE datetime('now', '+' || interval_secs || ' seconds') END
              WHERE id = ?1",
             (id,),
@@ -2564,12 +2593,21 @@ impl Store {
         Ok(())
     }
 
-    /// Disable schedules restored from an untrusted workspace until the user
-    /// explicitly creates new ones in the current runtime.
-    pub fn pause_persisted_schedules(&self) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
-        conn.execute("UPDATE automations SET next_run_at = NULL", [])?;
-        conn.execute("UPDATE loops SET enabled = 0", [])?;
+    /// Disable a schedule restored from an untrusted workspace.
+    pub fn automation_paused(&self, id: &str) -> Result<()> {
+        self.conn.lock().unwrap().execute(
+            "UPDATE automations SET next_run_at = NULL WHERE id = ?1",
+            (id,),
+        )?;
+        Ok(())
+    }
+
+    /// Disable a loop restored from an untrusted workspace.
+    pub fn loop_paused(&self, id: &str) -> Result<()> {
+        self.conn
+            .lock()
+            .unwrap()
+            .execute("UPDATE loops SET enabled = 0 WHERE id = ?1", (id,))?;
         Ok(())
     }
 
