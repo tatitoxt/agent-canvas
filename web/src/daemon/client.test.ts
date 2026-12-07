@@ -22,6 +22,73 @@ class MockWebSocket {
   }
 }
 
+describe("CanvasClient coordinator input receipts", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  function setup(open = true) {
+    vi.stubGlobal("WebSocket", MockWebSocket);
+    const onControl = vi.fn();
+    const client = new CanvasClient("test-token", { onControl, onPty: () => {} });
+    const socket = MockWebSocket.instance;
+    if (open) socket.readyState = MockWebSocket.OPEN;
+    const requests = () => socket.send.mock.calls.map(([raw]) => JSON.parse(raw as string));
+    const receipt = (data: object) => socket.onmessage?.({
+      data: JSON.stringify({ type: "coordinator_input_result", ...data }),
+    } as MessageEvent);
+    return { client, socket, onControl, requests, receipt };
+  }
+
+  it("matches both request and agent IDs and keeps receipts local to the request", async () => {
+    const { client, onControl, requests, receipt } = setup();
+    const payload = new TextEncoder().encode("hé\r");
+    const first = client.coordinatorInput("agent-a", "canvas-a", "board-a", payload);
+    const second = client.coordinatorInput("agent-b", "canvas-a", "board-a", payload);
+    const [requestA, requestB] = requests();
+    expect(requestA).toEqual({
+      cmd: "coordinator_input", canvas_id: "canvas-a", board_id: "board-a",
+      agent_id: "agent-a", request_id: expect.any(String), data: "aMOpDQ==",
+    });
+    expect(requestA.request_id).not.toBe(requestB.request_id);
+
+    receipt({ request_id: requestA.request_id, agent_id: "agent-b", status: "written" });
+    receipt({ request_id: requestB.request_id, agent_id: "agent-b", status: "held", message: "Waiting for approval." });
+    await expect(second).resolves.toEqual({ status: "held", message: "Waiting for approval." });
+    receipt({ request_id: requestA.request_id, agent_id: "agent-a", status: "denied", message: null });
+    await expect(first).resolves.toEqual({ status: "denied" });
+    expect(onControl).not.toHaveBeenCalled();
+  });
+
+  it("reports requests it couldn't send as rejected", async () => {
+    const { client, socket } = setup(false);
+    const input = new Uint8Array([13]);
+    await expect(client.coordinatorInput("agent-a", "canvas-a", "main", input)).resolves.toMatchObject({ status: "rejected" });
+    expect(socket.send).not.toHaveBeenCalled();
+    socket.readyState = MockWebSocket.OPEN;
+    socket.send.mockImplementationOnce(() => { throw new Error("Socket write failed."); });
+    await expect(client.coordinatorInput("agent-a", "canvas-a", "main", input)).resolves.toMatchObject({ status: "rejected" });
+  });
+
+  it("settles a timeout and an interrupted request without re-sending or adopting a late receipt", async () => {
+    vi.useFakeTimers();
+    const { client, socket, requests, receipt } = setup();
+    const input = new Uint8Array([13]);
+    const timedOut = client.coordinatorInput("agent-a", "canvas-a", "main", input);
+    await vi.advanceTimersByTimeAsync(5_000);
+    await expect(timedOut).resolves.toMatchObject({ status: "unconfirmed" });
+    receipt({ request_id: requests()[0].request_id, agent_id: "agent-a", status: "written" });
+
+    const interrupted = client.coordinatorInput("agent-a", "canvas-a", "main", input);
+    socket.readyState = MockWebSocket.CLOSED;
+    socket.onclose?.();
+    await expect(interrupted).resolves.toMatchObject({ status: "unconfirmed" });
+    expect(socket.send).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
 describe("CanvasClient PTY transport errors", () => {
   afterEach(() => {
     vi.unstubAllGlobals();

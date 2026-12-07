@@ -2,6 +2,7 @@
 //! WebSocket protocol, and assert control events, auth and worktree
 //! isolation. Runs against the shipped protocol, not mocks.
 
+use base64::Engine as _;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader};
@@ -2725,5 +2726,105 @@ async fn repeated_delegation_request_reuses_its_confirmed_ticket() {
     assert!(
         !repeated.iter().any(|m| m["type"] == "spawned"),
         "the repeat must not spawn a duplicate worker: {repeated:?}"
+    );
+}
+
+#[tokio::test]
+async fn repeated_coordinator_input_replays_receipt_without_rewriting() {
+    let d = Daemon::start();
+    let count_file = d.repo.join("coordinator-input-count");
+    let (mut ws, _) = tokio_tungstenite::connect_async(d.bare_ws_url())
+        .await
+        .expect("websocket upgrade");
+    ws.send(Message::Text(
+        json!({"cmd": "authenticate", "token": d.token})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let initial = collect_until(&mut ws, Duration::from_secs(5), |m| m["type"] == "snapshot").await;
+    let snapshot = initial
+        .iter()
+        .find(|m| m["type"] == "snapshot")
+        .expect("snapshot");
+    let canvas_id = snapshot["canvas_id"].as_str().unwrap().to_string();
+
+    ws.send(Message::Text(
+        json!({
+            "cmd": "spawn_agent", "name": "coordinator-target", "command": "bash",
+            "cwd": ".", "permission": "auto"
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let spawned = collect_until(&mut ws, Duration::from_secs(8), |m| m["type"] == "spawned").await;
+    let agent_id = spawned
+        .iter()
+        .find(|m| m["type"] == "spawned")
+        .expect("spawned")["agent_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Shell input is base64 for `echo x >> <count-file>\r`.
+    let shell_line = format!("echo x >> '{}'", count_file.display());
+    let data =
+        base64::engine::general_purpose::STANDARD.encode(format!("{shell_line}\r").as_bytes());
+    macro_rules! send_input {
+        () => {
+            ws.send(Message::Text(
+                json!({
+                    "cmd": "coordinator_input", "request_id": "repeat-input",
+                    "canvas_id": canvas_id, "board_id": "main", "agent_id": agent_id,
+                    "data": data,
+                })
+                .to_string()
+                .into(),
+            ))
+            .await
+            .unwrap();
+        };
+    }
+    send_input!();
+    let first = collect_until(&mut ws, Duration::from_secs(5), |m| {
+        m["type"] == "coordinator_input_result" && m["request_id"] == "repeat-input"
+    })
+    .await;
+    let first_receipt = first
+        .iter()
+        .find(|m| m["type"] == "coordinator_input_result")
+        .expect("first receipt");
+    assert_eq!(first_receipt["status"], "written");
+
+    send_input!();
+    let second = collect_until(&mut ws, Duration::from_secs(5), |m| {
+        m["type"] == "coordinator_input_result" && m["request_id"] == "repeat-input"
+    })
+    .await;
+    let second_receipt = second
+        .iter()
+        .find(|m| m["type"] == "coordinator_input_result")
+        .expect("replayed receipt");
+    assert_eq!(second_receipt["status"], "written");
+
+    let deadline = Instant::now() + Duration::from_secs(4);
+    while !count_file.exists() && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(
+        count_file.exists(),
+        "first coordinator input never executed"
+    );
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(
+        std::fs::read_to_string(&count_file)
+            .unwrap()
+            .lines()
+            .count(),
+        1,
+        "repeating a confirmed request must not write the PTY again"
     );
 }

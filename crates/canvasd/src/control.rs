@@ -483,6 +483,17 @@ pub fn snapshot_message(
             .map(|(board_id, name)| protocol::SnapshotBoard { board_id, name })
             .collect(),
         agents: snapshot_agents,
+        coordinator_input_receipts: store
+            .recent_coordinator_inputs()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|record| protocol::SnapshotCoordinatorInputReceipt {
+                request_id: record.request_id,
+                agent_id: record.agent_id,
+                board_id: record.board_id,
+                status: record.status,
+            })
+            .collect(),
         delegations: store
             .delegations_snapshot()
             .unwrap_or_default()
@@ -594,6 +605,8 @@ fn snapshot_features() -> Vec<String> {
         "memory_cards".to_string(),
         "approval_ack".to_string(),
         "status_source".to_string(),
+        "coordinator_input_ack".to_string(),
+        "coordinator_input_recovery".to_string(),
     ];
     #[cfg(unix)]
     features.push("process_suspend".to_string());
@@ -1437,6 +1450,16 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
                 Err(message) => orchestrator.emit_error(Some(agent_id), message),
             }
         }
+        ClientMsg::CoordinatorInput(request) => {
+            let receipt = if matches!(identity, ControlIdentity::Operator) {
+                orchestrator.coordinator_input(&request)
+            } else {
+                protocol::CoordinatorInputReceipt::rejected(
+                    "Coordinator input requires operator identity.",
+                )
+            };
+            orchestrator.emit_control(receipt.for_request(request));
+        }
         ClientMsg::PtyResize {
             agent_id,
             cols,
@@ -1854,5 +1877,74 @@ mod tests {
         assert_eq!(a.len(), 64);
         assert!(a.chars().all(|c| c.is_ascii_hexdigit()));
         assert_ne!(a, b);
+    }
+    #[test]
+    fn snapshot_recovers_coordinator_receipts_without_prompt_data() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::open(root.path()).unwrap();
+        store
+            .reserve_coordinator_input("earlier", "agent-1", "main")
+            .unwrap();
+        store
+            .finish_coordinator_input("earlier", "written")
+            .unwrap();
+        store
+            .reserve_coordinator_input("interrupted", "agent-2", "main")
+            .unwrap();
+
+        let snapshot = snapshot_message(
+            &store,
+            &AgentManager::new(),
+            root.path(),
+            None,
+            HashMap::new(),
+        )
+        .unwrap();
+        let json = serde_json::to_value(snapshot).unwrap();
+        assert!(json["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|feature| feature == "coordinator_input_recovery"));
+        let receipts = json["coordinator_input_receipts"].as_array().unwrap();
+        assert_eq!(receipts.len(), 2);
+        assert!(receipts.contains(&serde_json::json!({
+            "request_id": "earlier", "agent_id": "agent-1", "board_id": "main", "status": "written",
+        })));
+        assert!(receipts.contains(&serde_json::json!({
+            "request_id": "interrupted", "agent_id": "agent-2", "board_id": "main", "status": "pending",
+        })));
+    }
+    #[test]
+    fn coordinator_input_requires_operator_on_native_socket() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = std::sync::Arc::new(Store::open(tmp.path()).unwrap());
+        let orchestrator = Orchestrator::new(
+            store,
+            std::sync::Arc::new(crate::agent::AgentManager::new()),
+            tmp.path().to_path_buf(),
+            crate::orchestrate::tokio_task_spawner(),
+        );
+        let state = ControlSocketState {
+            orchestrator: orchestrator.clone(),
+            auth: ControlAuth::new("operator-token".to_string()),
+            preauth_ws_clients: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        };
+        let mut rx = orchestrator.subscribe_control();
+        let msg = serde_json::json!({
+            "cmd": "coordinator_input", "request_id": "r1", "canvas_id": orchestrator.store.canvas_id(),
+            "board_id": "main", "agent_id": "agent-1", "data": "aGkN",
+        });
+        handle_client_msg(
+            &serde_json::to_string(&msg).unwrap(),
+            &state,
+            &ControlIdentity::Agent("agent-1".into()),
+        );
+        match rx.try_recv() {
+            Ok(ServerMsg::CoordinatorInputResult { receipt, .. }) => {
+                assert_eq!(receipt.status, protocol::CoordinatorInputStatus::Rejected);
+            }
+            other => panic!("expected coordinator receipt, got {other:?}"),
+        }
     }
 }

@@ -163,6 +163,32 @@ pub enum DelegationDispatch {
     },
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct CoordinatorInputRecord {
+    pub request_id: String,
+    pub agent_id: String,
+    pub board_id: String,
+    pub status: String,
+}
+
+impl CoordinatorInputRecord {
+    fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            request_id: row.get(0)?,
+            agent_id: row.get(1)?,
+            board_id: row.get(2)?,
+            status: row.get(3)?,
+        })
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum CoordinatorInputReservation {
+    New,
+    Existing(CoordinatorInputRecord),
+    TargetMismatch,
+}
+
 pub struct Store {
     conn: Mutex<Connection>,
     db_path: PathBuf,
@@ -1930,6 +1956,73 @@ impl Store {
         ).optional().map_err(Into::into)
     }
 
+    /// Commit the receipt ID before any PTY side effect. An existing pending
+    /// receipt can mean the previous process stopped after enqueueing input.
+    pub fn reserve_coordinator_input(
+        &self,
+        request_id: &str,
+        agent_id: &str,
+        board_id: &str,
+    ) -> Result<CoordinatorInputReservation> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let inserted = tx.execute(
+            "INSERT INTO coordinator_input_receipts (request_id, agent_id, board_id)
+             VALUES (?1, ?2, ?3) ON CONFLICT(request_id) DO NOTHING",
+            (request_id, agent_id, board_id),
+        )?;
+        let reservation = if inserted == 1 {
+            CoordinatorInputReservation::New
+        } else {
+            let existing = tx.query_row(
+                "SELECT request_id, agent_id, board_id, status FROM coordinator_input_receipts
+                 WHERE request_id = ?1",
+                [request_id],
+                CoordinatorInputRecord::from_row,
+            )?;
+            if existing.agent_id == agent_id && existing.board_id == board_id {
+                CoordinatorInputReservation::Existing(existing)
+            } else {
+                CoordinatorInputReservation::TargetMismatch
+            }
+        };
+        tx.commit()?;
+        Ok(reservation)
+    }
+
+    pub fn finish_coordinator_input(&self, request_id: &str, status: &str) -> Result<()> {
+        anyhow::ensure!(
+            matches!(status, "written" | "held" | "denied" | "rejected"),
+            "invalid coordinator input outcome"
+        );
+        let conn = self.conn.lock().unwrap();
+        let updated = conn.execute(
+            "UPDATE coordinator_input_receipts SET status = ?2
+             WHERE request_id = ?1 AND status = 'pending'",
+            (request_id, status),
+        )?;
+        if updated == 0 {
+            let exists: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM coordinator_input_receipts WHERE request_id = ?1)",
+                [request_id],
+                |row| row.get(0),
+            )?;
+            anyhow::ensure!(exists, "coordinator input was not reserved");
+        }
+        Ok(())
+    }
+
+    /// Bound reconnect payloads without expiring recorded request IDs.
+    pub fn recent_coordinator_inputs(&self) -> Result<Vec<CoordinatorInputRecord>> {
+        let conn = self.conn.lock().unwrap();
+        let mut query = conn.prepare(
+            "SELECT request_id, agent_id, board_id, status FROM coordinator_input_receipts
+             ORDER BY rowid DESC LIMIT 128",
+        )?;
+        let rows = query.query_map([], CoordinatorInputRecord::from_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Commit the dispatch claim before opening a PTY. A retained claim
     /// without a ticket means the previous launch may have been interrupted.
     pub fn prepare_delegation_dispatch(
@@ -3549,5 +3642,115 @@ mod database_snapshot_recovery_tests {
         assert!(artifact.path.is_none());
         assert!(artifact.agent_id.is_none());
         assert_eq!(store.artifacts_snapshot().unwrap().len(), 3);
+    }
+}
+||||||| c327ae5
+
+#[cfg(test)]
+mod coordinator_receipt_tests {
+    use super::{CoordinatorInputReservation, Store};
+
+    #[test]
+    fn coordinator_receipt_reserves_one_request_across_concurrent_stores() {
+        use CoordinatorInputReservation::{Existing, New};
+
+        let root = tempfile::tempdir().unwrap();
+        let first = Store::open(root.path()).unwrap();
+        let second = Store::open(root.path()).unwrap();
+        let barrier = std::sync::Barrier::new(2);
+        let outcomes = std::thread::scope(|scope| {
+            let reserve = |store: &Store| {
+                barrier.wait();
+                store
+                    .reserve_coordinator_input("request", "agent", "board")
+                    .unwrap()
+            };
+            let other = scope.spawn(move || reserve(&second));
+            (reserve(&first), other.join().unwrap())
+        });
+        match outcomes {
+            (New, Existing(receipt)) | (Existing(receipt), New) => {
+                assert_eq!(receipt.status, "pending");
+            }
+            other => panic!("expected one new reservation: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn coordinator_receipts_survive_reopen_and_keep_terminal_outcome_immutable() {
+        use CoordinatorInputReservation::{Existing, New, TargetMismatch};
+
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::open(root.path()).unwrap();
+        assert_eq!(
+            store
+                .reserve_coordinator_input("request", "agent", "board")
+                .unwrap(),
+            New
+        );
+        drop(store);
+
+        let store = Store::open(root.path()).unwrap();
+        assert!(matches!(
+            store.reserve_coordinator_input("request", "agent", "board").unwrap(),
+            Existing(receipt) if receipt.status == "pending"
+        ));
+        assert_eq!(
+            store
+                .reserve_coordinator_input("request", "other", "board")
+                .unwrap(),
+            TargetMismatch
+        );
+        assert_eq!(
+            store
+                .reserve_coordinator_input("request", "agent", "other")
+                .unwrap(),
+            TargetMismatch
+        );
+        assert!(store
+            .finish_coordinator_input("missing", "written")
+            .is_err());
+        assert!(store
+            .finish_coordinator_input("request", "pending")
+            .is_err());
+        store
+            .finish_coordinator_input("request", "written")
+            .unwrap();
+        store.finish_coordinator_input("request", "denied").unwrap();
+        drop(store);
+
+        let store = Store::open(root.path()).unwrap();
+        let recent = store.recent_coordinator_inputs().unwrap();
+        assert_eq!(recent.len(), 1);
+        assert_eq!(recent[0].request_id, "request");
+        assert_eq!(recent[0].agent_id, "agent");
+        assert_eq!(recent[0].board_id, "board");
+        assert_eq!(recent[0].status, "written");
+        assert_eq!(
+            store
+                .reserve_coordinator_input("request", "agent", "board")
+                .unwrap(),
+            Existing(recent[0].clone())
+        );
+    }
+
+    #[test]
+    fn coordinator_receipt_snapshot_is_bounded_without_expiring_requests() {
+        use CoordinatorInputReservation::Existing;
+
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::open(root.path()).unwrap();
+        for index in 0..129 {
+            store
+                .reserve_coordinator_input(&index.to_string(), "agent", "board")
+                .unwrap();
+        }
+        let recent = store.recent_coordinator_inputs().unwrap();
+        assert_eq!(recent.len(), 128);
+        assert_eq!(recent[0].request_id, "128");
+        assert!(matches!(
+            store.reserve_coordinator_input("0", "agent", "board").unwrap(),
+            Existing(receipt) if receipt.status == "pending"
+        ));
     }
 }
