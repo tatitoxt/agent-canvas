@@ -4097,6 +4097,9 @@ fn main() {
                 anyhow::anyhow!(message)
             })?);
             store.mark_all_exited()?;
+            if std::env::var_os(workspace_launch::UNTRUSTED_WORKSPACE_ENV).is_some() {
+                store.pause_persisted_schedules()?;
+            }
             // Update check on launch: downloads + installs when GitHub
             // Releases publishes a newer signed build. Silent on failure —
             // offline dev runs should not complain.
@@ -4220,10 +4223,6 @@ fn main() {
             }
 
             // 1s ticker: derived statuses + CANVAS_RESULT returns + diffs.
-            let automation_scheduler_enabled = std::env::var_os(
-                workspace_launch::UNTRUSTED_WORKSPACE_ENV,
-            )
-            .is_none();
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 let mut last: HashMap<String, &'static str> = HashMap::new();
@@ -4366,7 +4365,7 @@ fn main() {
                     }
 
                     // Schedule pass (every 15th tick): run due automations.
-                    if automation_scheduler_enabled && tick_n.is_multiple_of(15) {
+                    if tick_n.is_multiple_of(15) {
                         match state.store.automations_due() {
                             Ok(rows) => {
                                 for row in rows {

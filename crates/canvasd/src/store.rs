@@ -2564,6 +2564,15 @@ impl Store {
         Ok(())
     }
 
+    /// Disable schedules restored from an untrusted workspace until the user
+    /// explicitly creates new ones in the current runtime.
+    pub fn pause_persisted_schedules(&self) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("UPDATE automations SET next_run_at = NULL", [])?;
+        conn.execute("UPDATE loops SET enabled = 0", [])?;
+        Ok(())
+    }
+
     /// Scheduled automations whose next_run_at is due now.
     pub fn automations_due(&self) -> Result<Vec<AutomationRow>> {
         let conn = self.conn.lock().unwrap();
