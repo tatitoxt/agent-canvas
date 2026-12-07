@@ -5,6 +5,60 @@
 
 use serde::{Deserialize, Serialize};
 
+#[derive(Debug, Clone, Deserialize)]
+pub struct CoordinatorInputRequest {
+    pub request_id: String,
+    pub canvas_id: String,
+    pub board_id: String,
+    pub agent_id: String,
+    /// Standard base64-encoded PTY bytes.
+    pub data: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CoordinatorInputStatus {
+    /// Accepted into the PTY writer queue. The CLI may not have read it yet.
+    Written,
+    Held,
+    Denied,
+    Rejected,
+    Unconfirmed,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CoordinatorInputReceipt {
+    pub status: CoordinatorInputStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+/// Durable receipt metadata. A pending request may have reached the PTY before the runtime stopped.
+#[derive(Debug, Clone, Serialize)]
+pub struct SnapshotCoordinatorInputReceipt {
+    pub request_id: String,
+    pub agent_id: String,
+    pub board_id: String,
+    pub status: String,
+}
+
+impl CoordinatorInputReceipt {
+    pub fn rejected(message: impl Into<String>) -> Self {
+        Self {
+            status: CoordinatorInputStatus::Rejected,
+            message: Some(message.into()),
+        }
+    }
+
+    pub fn for_request(self, request: CoordinatorInputRequest) -> ServerMsg {
+        ServerMsg::CoordinatorInputResult {
+            request_id: request.request_id,
+            agent_id: request.agent_id,
+            receipt: self,
+        }
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum ClientMsg {
@@ -278,6 +332,9 @@ pub enum ClientMsg {
         /// Base64-encoded bytes to write to the PTY.
         data: String,
     },
+    /// Authoritatively write coordinator-originated input with a durable
+    /// request receipt, so reconnect retries cannot duplicate the write.
+    CoordinatorInput(CoordinatorInputRequest),
     PtyResize {
         agent_id: String,
         cols: u16,
@@ -490,6 +547,8 @@ pub fn clamp_to_parent<'a>(requested: &'a str, parent: Option<&str>) -> &'a str 
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
+// Snapshots carry the complete board; ordinary events use the same wire enum.
+#[allow(clippy::large_enum_variant)]
 pub enum ServerMsg {
     Spawned {
         agent_id: String,
@@ -611,6 +670,12 @@ pub enum ServerMsg {
         previous_to: String,
         to: String,
     },
+    CoordinatorInputResult {
+        request_id: String,
+        agent_id: String,
+        #[serde(flatten)]
+        receipt: CoordinatorInputReceipt,
+    },
     /// Neutral operator feedback for successful actions, distinct from errors.
     Notice {
         message: String,
@@ -706,6 +771,8 @@ pub enum ServerMsg {
         boards: Vec<SnapshotBoard>,
         agents: Vec<SnapshotAgent>,
         delegations: Vec<SnapshotDelegation>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        coordinator_input_receipts: Vec<SnapshotCoordinatorInputReceipt>,
         workspaces: Vec<SnapshotWorkspace>,
         layout: std::collections::HashMap<String, (f64, f64)>,
         /// Held supervised inputs: agent_id → the line awaiting approval.
@@ -1259,5 +1326,37 @@ mod vault_write_protocol_tests {
             correlated,
             ClientMsg::VaultRename { request_id: Some(id), .. } if id == "rename-1"
         ));
+    }
+
+    #[test]
+    fn coordinator_input_uses_flat_correlated_wire_fields() {
+        let message = serde_json::json!({
+            "cmd": "coordinator_input",
+            "request_id": "request-1",
+            "canvas_id": "canvas-1",
+            "board_id": "board-1",
+            "agent_id": "agent-1",
+            "data": "aGkN",
+        });
+        let ClientMsg::CoordinatorInput(request) = serde_json::from_value(message).unwrap() else {
+            panic!("expected coordinator input");
+        };
+        assert_eq!(
+            (&*request.canvas_id, &*request.board_id, &*request.data),
+            ("canvas-1", "board-1", "aGkN")
+        );
+        let reply = super::CoordinatorInputReceipt {
+            status: super::CoordinatorInputStatus::Written,
+            message: None,
+        };
+        assert_eq!(
+            serde_json::to_value(reply.for_request(request)).unwrap(),
+            serde_json::json!({
+                "type": "coordinator_input_result",
+                "request_id": "request-1",
+                "agent_id": "agent-1",
+                "status": "written",
+            })
+        );
     }
 }

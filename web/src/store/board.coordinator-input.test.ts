@@ -1,0 +1,198 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useBoard } from "./board";
+import { rememberCoordinatorReceipt } from "./coordinatorRequests";
+
+const encoder = new TextEncoder();
+
+type CoordinatorRequest = {
+  cmd: string;
+  canvas_id: string;
+  board_id: string;
+  agent_id: string;
+  request_id: string;
+  data: string;
+};
+
+class MockWS {
+  static current: MockWS;
+  static readonly CONNECTING = 0;
+  static readonly OPEN = 1;
+  static readonly CLOSED = 3;
+  readyState = MockWS.CONNECTING;
+  binaryType = "";
+  sent: Array<string | Uint8Array | ArrayBuffer> = [];
+  onmessage: ((event: { data: string | ArrayBuffer }) => void) | null = null;
+  onopen: (() => void) | null = null;
+  onclose: (() => void) | null = null;
+  private openListeners: Array<() => void> = [];
+
+  constructor() { MockWS.current = this; }
+  addEventListener(type: string, handler: () => void) {
+    if (type === "open") this.openListeners.push(handler);
+  }
+  removeEventListener() {}
+  open() {
+    this.readyState = MockWS.OPEN;
+    this.onopen?.();
+    this.openListeners.forEach((handler) => handler());
+  }
+  close() {
+    if (this.readyState === MockWS.CLOSED) return;
+    this.readyState = MockWS.CLOSED;
+    this.onclose?.();
+  }
+  send(data: string | Uint8Array | ArrayBuffer) { this.sent.push(data); }
+  control(payload: object) { this.onmessage?.({ data: JSON.stringify(payload) }); }
+  pty(agentId: string, output: string) {
+    const agent = encoder.encode(agentId);
+    const data = encoder.encode(output);
+    const frame = new ArrayBuffer(1 + agent.length + data.length);
+    const bytes = new Uint8Array(frame);
+    bytes[0] = agent.length;
+    bytes.set(agent, 1);
+    bytes.set(data, 1 + agent.length);
+    this.onmessage?.({ data: frame });
+  }
+  coordinatorRequests(): CoordinatorRequest[] {
+    return this.sent.flatMap((frame) => typeof frame === "string" ? [JSON.parse(frame)] : [])
+      .filter((message) => message.cmd === "coordinator_input");
+  }
+}
+
+type SnapshotPayload = {
+  type: string;
+  canvas_id: string;
+  features: string[];
+  agents: Array<{
+    agent_id: string;
+    name: string;
+    command: string;
+    permission: string;
+    board_id: string;
+    status: string;
+    output_bytes: number;
+  }>;
+  boards: never[];
+  layout: Record<string, never>;
+  coordinator_input_receipts?: Array<{
+    request_id: string;
+    agent_id: string;
+    board_id: string;
+    status: string;
+  }>;
+};
+
+function snapshot(canvasId: string, agentId: string): SnapshotPayload {
+  return {
+    type: "snapshot", canvas_id: canvasId,
+    features: ["coordinator_input_ack", "coordinator_input_recovery"],
+    agents: [{
+      agent_id: agentId, name: "Builder", command: "bash", permission: "supervised",
+      board_id: "main", status: "working", output_bytes: 0,
+    }],
+    boards: [], layout: {},
+  };
+}
+
+async function connect(boardSnapshot: ReturnType<typeof snapshot>) {
+  useBoard.getState().connect("coordinator-test-token");
+  const socket = MockWS.current;
+  socket.open();
+  socket.control(boardSnapshot);
+  await vi.advanceTimersByTimeAsync(0);
+  return socket;
+}
+
+function threadText() {
+  return useBoard.getState().threadLog.map((line) => line.text).join("\n");
+}
+
+describe("coordinator terminal delivery", () => {
+  const initial = useBoard.getInitialState();
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.stubGlobal("WebSocket", MockWS);
+    localStorage.clear();
+    useBoard.setState(initial, true);
+  });
+
+  afterEach(() => {
+    MockWS.current?.close();
+    vi.clearAllTimers();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    useBoard.setState(initial, true);
+    localStorage.clear();
+  });
+
+  it("starts collecting the reply when a held coordinator input is approved", async () => {
+    const socket = await connect(snapshot("coordinator-approval", "held-builder"));
+    useBoard.getState().threadSend("@Builder inspect the release");
+    const [request] = socket.coordinatorRequests();
+    socket.control({
+      type: "coordinator_input_result", request_id: request.request_id,
+      agent_id: "held-builder", status: "held", message: "Waiting for operator approval.",
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(threadText()).toContain("awaiting approval");
+
+    socket.pty("held-builder", "release inspection answer\n");
+    socket.control({ type: "approval_resolved", agent_id: "held-builder", approved: true });
+    socket.control({ type: "status", agent_id: "held-builder", status: "done", source: "canvas" });
+    await vi.advanceTimersByTimeAsync(2_100);
+
+    expect(threadText()).toContain("release inspection answer");
+  });
+
+  it("corrects a recovered unconfirmed receipt when reconnect confirms delivery", async () => {
+    const canvasId = "coordinator-confirmed-after-reconnect";
+    rememberCoordinatorReceipt(canvasId, {
+      requestId: "confirm-after-reconnect", agentId: "repeat-builder", boardId: "main", label: "Builder",
+    });
+
+    let socket = await connect({
+      ...snapshot(canvasId, "repeat-builder"),
+      coordinator_input_receipts: [
+        { request_id: "confirm-after-reconnect", agent_id: "repeat-builder", board_id: "main", status: "pending" },
+      ],
+    });
+    expect(threadText()).toContain("delivery unconfirmed after reopening");
+    socket.close();
+    await vi.advanceTimersByTimeAsync(0);
+
+    socket = await connect({
+      ...snapshot(canvasId, "repeat-builder"),
+      coordinator_input_receipts: [
+        { request_id: "confirm-after-reconnect", agent_id: "repeat-builder", board_id: "main", status: "written" },
+      ],
+    });
+
+    expect(threadText()).toContain("delivery unconfirmed after reopening");
+    expect(threadText()).toContain("input queued by Canvas before reopening");
+  });
+
+  it("recovers identical outcomes from separate sends as separate receipt lines", async () => {
+    const canvasId = "coordinator-repeat-recovery";
+    rememberCoordinatorReceipt(canvasId, {
+      requestId: "repeat-1", agentId: "repeat-builder", boardId: "main", label: "Builder",
+    });
+    rememberCoordinatorReceipt(canvasId, {
+      requestId: "repeat-2", agentId: "repeat-builder", boardId: "main", label: "Builder",
+    });
+
+    await connect({
+      ...snapshot(canvasId, "repeat-builder"),
+      coordinator_input_receipts: [
+        { request_id: "repeat-1", agent_id: "repeat-builder", board_id: "main", status: "written" },
+        { request_id: "repeat-2", agent_id: "repeat-builder", board_id: "main", status: "written" },
+      ],
+    });
+
+    const recovered = useBoard.getState().threadLog.filter((line) =>
+      line.text === "Builder: input queued by Canvas before reopening. Open the terminal to check the result."
+    );
+    expect(recovered).toHaveLength(2);
+    expect(recovered.map((line) => line.coordinatorReceiptId)).toEqual(["repeat-1", "repeat-2"]);
+  });
+});

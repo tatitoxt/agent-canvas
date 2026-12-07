@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { createConnectionSlice, getDaemonClient, getPendingCanvasClient, TOKEN } from "./board-connect";
 import { createDexSlice } from "./board-dex";
-import type { SessionDescriptor, SnapshotMemoryCard } from "../daemon/client";
+import type { CoordinatorInputResult, SessionDescriptor, SnapshotMemoryCard } from "../daemon/client";
 import { isTauri } from "../daemon/tauriClient";
 import type { AgentStatus, StatusSource } from "../board/types";
 import { PANEL_META } from "../components/panelMeta";
@@ -587,6 +587,7 @@ export type BoardState = {
   processSuspendSupported: boolean;
   /** Whether the daemon confirms approval/denial before clearing pending gates. */
   approvalAckSupported: boolean;
+  coordinatorInputAckSupported: boolean;
   /** A client exists and is waiting for its first snapshot (canvas identity included). */
   snapshotPending: boolean;
   agents: Record<string, LiveAgent>;
@@ -1081,6 +1082,9 @@ const connectionSliceDeps = {
 };
 
 const dexSliceDeps = {
+  coordinatorInput: (agentId: string, canvasId: string, boardId: string, bytes: Uint8Array, requestId?: string): Promise<CoordinatorInputResult> =>
+    daemon.client?.coordinatorInput(agentId, canvasId, boardId, bytes, requestId)
+      ?? Promise.resolve({ status: "rejected", message: "Terminal connection is offline; the message was not sent." }),
   activeReplyWatches,
   reserveAgentName,
   clearPendingAgentName,
@@ -1117,6 +1121,7 @@ export const useBoard = create<BoardState>((set, get) => ({
   connected: false,
   processSuspendSupported: !/^win/i.test(navigator.platform),
   approvalAckSupported: false,
+  coordinatorInputAckSupported: false,
   // Don't allow create actions in the brief render before the initial daemon
   // snapshot establishes the active canvas/board identity.
   snapshotPending: Boolean(TOKEN) || isTauri(),

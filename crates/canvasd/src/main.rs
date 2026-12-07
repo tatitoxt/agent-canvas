@@ -1715,6 +1715,16 @@ fn handle_client_msg_scoped(
         ClientMsg::PtyInput { agent_id, data } => {
             handlers::agents::handle_pty_input(state, send_control, agent_id, data)
         }
+        ClientMsg::CoordinatorInput(request) => {
+            let receipt = canvasd::orchestrate::coordinator_input(
+                &state.store,
+                &state.agents,
+                &state.pending_inputs,
+                &request,
+                send_control,
+            );
+            send_control(receipt.for_request(request));
+        }
         ClientMsg::ApproveInput { agent_id } => {
             handlers::agents::handle_approve_input(state, send_control, agent_id)
         }

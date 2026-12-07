@@ -4,7 +4,15 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import type { Handlers, SnapshotMemoryCard } from "./client";
+import {
+  COORDINATOR_INPUT_TIMEOUT_MS,
+  coordinatorInputRequestId,
+  encodePtyInput,
+  parseCoordinatorInputResult,
+  type CoordinatorInputResult,
+  type Handlers,
+  type SnapshotMemoryCard,
+} from "./client";
 
 const b64encode = (bytes: Uint8Array) => {
   let bin = "";
@@ -23,6 +31,7 @@ export class TauriCanvasClient {
   private ready: Promise<void>;
   private pendingPty: Array<{ agentId: string; bytes: Uint8Array }> = [];
   private reportedPtyFailures = new Set<string>();
+  private pendingCoordinatorInputs = new Set<(result: CoordinatorInputResult) => void>();
 
   constructor(handlers: Handlers) {
     this.handlers = handlers;
@@ -76,6 +85,9 @@ export class TauriCanvasClient {
 
   dispose() {
     this.disposed = true;
+    for (const finish of this.pendingCoordinatorInputs) {
+      finish({ status: "unconfirmed", message: "The connection closed before the terminal confirmed delivery." });
+    }
     this.unlistens.splice(0).forEach((unlisten) => unlisten());
   }
 
@@ -138,6 +150,34 @@ export class TauriCanvasClient {
       .then(() => this.clearPtyFailures("pty_input", agentId))
       .catch((error) => this.reportPtyFailure("pty_input", agentId, error));
     return true;
+  }
+
+  coordinatorInput(agentId: string, canvasId: string, boardId: string, bytes: Uint8Array, requestId = coordinatorInputRequestId()): Promise<CoordinatorInputResult> {
+    if (this.disposed) {
+      return Promise.resolve({ status: "rejected", message: "Terminal connection is offline; the message was not sent." });
+    }
+    const args = { agentId, canvasId, boardId, requestId, data: encodePtyInput(bytes) };
+    return new Promise((resolve) => {
+      const finish = (result: CoordinatorInputResult) => {
+        if (!this.pendingCoordinatorInputs.delete(finish)) return;
+        clearTimeout(timeout);
+        resolve(result);
+      };
+      const timeout = window.setTimeout(() => {
+        finish({ status: "unconfirmed", message: "The terminal did not confirm delivery in time." });
+      }, COORDINATOR_INPUT_TIMEOUT_MS);
+      this.pendingCoordinatorInputs.add(finish);
+      const unconfirmed = () =>
+        finish({ status: "unconfirmed", message: "The native connection could not confirm delivery." });
+      try {
+        void invoke<unknown>("coordinator_input", args).then(
+          (result) => finish(parseCoordinatorInputResult(result)),
+          unconfirmed,
+        );
+      } catch {
+        unconfirmed();
+      }
+    });
   }
 
 

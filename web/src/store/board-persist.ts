@@ -62,7 +62,7 @@ export function saveLedger(l: AcctLedger, force = false, key: string | null = AC
   }
 }
 
-export type ThreadLine = { role: "you" | "thread"; text: string; agentId?: string };
+export type ThreadLine = { role: "you" | "thread"; text: string; agentId?: string; coordinatorReceiptId?: string };
 export const THREAD_KEY = "cv-thread-log";
 export const ORCHESTRATORS_KEY = "canvas:orchestrators";
 export const DISMISSED_RETURNS_KEY = "cv-inbox-dismissed-returns";
@@ -98,7 +98,8 @@ export function loadThreadLog(key = THREAD_KEY): ThreadLine[] {
         !!line && typeof line === "object" &&
         (line.role === "you" || line.role === "thread") &&
         typeof line.text === "string" &&
-        (line.agentId === undefined || typeof line.agentId === "string"),
+        (line.agentId === undefined || typeof line.agentId === "string") &&
+        (line.coordinatorReceiptId === undefined || typeof line.coordinatorReceiptId === "string"),
       )
       .slice(-MAX_THREAD_LINES);
   } catch {
@@ -333,6 +334,7 @@ export function logLine(
   text: string,
   agentId?: string,
   storageKey: string | null = THREAD_KEY,
+  metadata?: Pick<ThreadLine, "coordinatorReceiptId">,
 ): ThreadLine[] {
   const progressUpdate = role === "thread" && agentId && /^… .*: still monitoring\b/.test(text);
   const retained = progressUpdate
@@ -342,7 +344,7 @@ export function logLine(
         /^… .*: still monitoring\b/.test(line.text)
       ))
     : log;
-  const next = [...retained.slice(-(MAX_THREAD_LINES - 1)), { role, text, agentId }];
+  const next = [...retained.slice(-(MAX_THREAD_LINES - 1)), { role, text, agentId, ...metadata }];
   try {
     const { serialized } = serializeThreadLogForStorage(next);
     if (storageKey) localStorage.setItem(storageKey, serialized);
@@ -352,12 +354,13 @@ export function logLine(
   return next;
 }
 
-export function dexReplyPatch(state: BoardState, originKey: string | null, text: string, agentId?: string) {
+export function dexReplyPatch(state: BoardState, originKey: string | null, text: string, agentId?: string, receiptId?: string) {
+  const metadata = receiptId ? { coordinatorReceiptId: receiptId } : undefined;
   if (originKey && originKey !== threadKeyForCanvas(state.canvasId)) {
-    logLine(loadThreadLog(originKey), "thread", text, agentId, originKey);
+    logLine(loadThreadLog(originKey), "thread", text, agentId, originKey, metadata);
     return state;
   }
-  return { threadLog: logLine(state.threadLog, "thread", text, agentId, originKey) };
+  return { threadLog: logLine(state.threadLog, "thread", text, agentId, originKey, metadata) };
 }
 
 export function serializeThreadLogForStorage(log: ThreadLine[]): { lines: ThreadLine[]; serialized: string } {

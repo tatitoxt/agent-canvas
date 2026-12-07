@@ -15,6 +15,8 @@ import {
   vaultSessionNow,
 } from "./board-vault";
 import type { BoardState, LiveAgent, LiveEdge } from "./board";
+import { coordinatorInputInFlight, forgetCoordinatorReceipt, markCoordinatorUnconfirmed, pendingCoordinatorReceipts, takeCoordinatorInputWatch } from "./coordinatorRequests";
+import type { SnapshotCoordinatorInput } from "../daemon/client";
 
 type DaemonTransport = CanvasClient | TauriCanvasClient;
 
@@ -59,11 +61,63 @@ type ConnectionSliceDeps = {
   loadOrchestratorsForCanvas: (canvasId: string | null, previousCanvasId: string | null, current: BoardState["orchestrators"]) => BoardState["orchestrators"];
   loadLedgerForCanvas: (canvasId: string | null, previousCanvasId: string | null, current: BoardState["acctLedger"]) => BoardState["acctLedger"];
   normalizeSavedShapes: (raw: BoardState["shapes"]) => BoardState["shapes"];
-  logLine: (log: BoardState["threadLog"], role: BoardState["threadLog"][number]["role"], text: string, agentId?: string, storageKey?: string | null) => BoardState["threadLog"];
+  logLine: (log: BoardState["threadLog"], role: BoardState["threadLog"][number]["role"], text: string, agentId?: string, storageKey?: string | null, metadata?: Pick<BoardState["threadLog"][number], "coordinatorReceiptId">) => BoardState["threadLog"];
   threadKeyForCanvas: (canvasId: string | null | undefined) => string | null;
   DISMISSED_RETURNS_KEY: string;
   DISMISSED_RECOVERY_BACKUPS_KEY: string;
 };
+
+function restoreCoordinatorReceipts(
+  log: BoardState["threadLog"],
+  canvasId: string,
+  receipts: SnapshotCoordinatorInput[],
+  approvals: Record<string, string>,
+  logLine: ConnectionSliceDeps["logLine"],
+  threadKeyForCanvas: ConnectionSliceDeps["threadKeyForCanvas"],
+) {
+  const storageKey = threadKeyForCanvas(canvasId);
+  const byId = new Map(receipts.map((receipt) => [receipt.request_id, receipt]));
+  for (const request of pendingCoordinatorReceipts(canvasId)) {
+    const { requestId, agentId, boardId, label } = request;
+    const receipt = byId.get(requestId);
+    const status = receipt?.agent_id === agentId && receipt.board_id === boardId ? receipt.status : "pending";
+    let message: string | null = null;
+    let newlyReportedUnconfirmed = false;
+    switch (status) {
+      case "written":
+        message = `${label}: input queued by Canvas before reopening. Open the terminal to check the result.`;
+        break;
+      case "held": {
+        const detail = approvals[agentId]
+          ? "Review the current approval in the terminal."
+          : "The earlier approval is no longer available. Check the terminal before retrying.";
+        message = `${label}: input was held for approval before reopening. ${detail}`;
+        break;
+      }
+      case "denied":
+        message = `${label}: input denied by the agent's policy before reopening.`;
+        break;
+      case "rejected":
+        message = `${label}: input rejected before reopening.`;
+        break;
+      default:
+        if (request.unconfirmedReported !== true && !coordinatorInputInFlight(canvasId, agentId)) {
+          message = `${label}: delivery unconfirmed after reopening. Check the terminal before retrying.`;
+          newlyReportedUnconfirmed = true;
+        }
+    }
+    if (!message) continue;
+    if (!log.some((line) => line.coordinatorReceiptId === requestId && line.text === message)) {
+      log = logLine(log, "thread", message, agentId, storageKey, { coordinatorReceiptId: requestId });
+    }
+    if (status === "pending") {
+      if (newlyReportedUnconfirmed) markCoordinatorUnconfirmed(canvasId, requestId);
+    } else {
+      forgetCoordinatorReceipt(canvasId, requestId);
+    }
+  }
+  return log;
+}
 
 export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, deps: ConnectionSliceDeps): Pick<BoardState, "connect"> {
   const {
@@ -438,6 +492,10 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
             set({ approvals, approvalRequests });
             const name = get().agents[msg.agent_id]?.name ?? msg.agent_id;
             set((s) => ({ threadLog: logLine(s.threadLog, "thread", `${msg.approved ? "approved" : "denied"} pending input for ${name}${line ? `: ${line}` : ""}`, msg.agent_id, threadKeyForCanvas(s.canvasId)) }));
+            const heldWatch = get().canvasId
+              ? takeCoordinatorInputWatch(get().canvasId!, msg.agent_id)
+              : undefined;
+            if (msg.approved) heldWatch?.();
             break;
           }
           case "approval_failed": {
@@ -448,6 +506,7 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
             set({ approvalRequests, approvals });
             const name = get().agents[msg.agent_id]?.name ?? msg.agent_id;
             set((s) => ({ threadLog: logLine(s.threadLog, "thread", `${msg.pending ? "approval failed; retry available" : "approval expired or already resolved"} for ${name}: ${msg.message}`, msg.agent_id, threadKeyForCanvas(s.canvasId)) }));
+            if (!msg.pending && get().canvasId) takeCoordinatorInputWatch(get().canvasId!, msg.agent_id);
             get().notify(msg.message);
             break;
           }
@@ -802,6 +861,7 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
               approvals: msg.approvals ?? {},
               approvalRequests: {},
               approvalAckSupported: msg.features?.includes("approval_ack") ?? false,
+              coordinatorInputAckSupported: msg.features?.includes("coordinator_input_ack") ?? false,
               repoUrl: msg.repo_url ?? null,
               canvasId: snapshotCanvasId,
               recoveryBackupFile: snapshotCanvasId && typeof msg.recovery_backup_file === "string"
@@ -812,7 +872,12 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
                 DISMISSED_RECOVERY_BACKUPS_KEY, snapshotCanvasId, previousCanvasId,
                 snapshotCanvasId ? get().dismissedRecoveryBackups : {},
               ) ?? {},
-              threadLog: loadThreadLogForCanvas(snapshotCanvasId, previousCanvasId, get().threadLog),
+              threadLog: (() => {
+                const loaded = loadThreadLogForCanvas(snapshotCanvasId, previousCanvasId, get().threadLog);
+                return snapshotCanvasId && msg.features?.includes("coordinator_input_recovery")
+                  ? restoreCoordinatorReceipts(loaded, snapshotCanvasId, msg.coordinator_input_receipts ?? [], msg.approvals ?? {}, logLine, threadKeyForCanvas)
+                  : loaded;
+              })(),
               orchestrators: loadOrchestratorsForCanvas(snapshotCanvasId, previousCanvasId, get().orchestrators),
               webNodes: loadCanvasValue("cv-webnodes", snapshotCanvasId, previousCanvasId, get().webNodes),
               webNodeSizes: loadCanvasValue("cv-webnodesizes", snapshotCanvasId, previousCanvasId, get().webNodeSizes),
