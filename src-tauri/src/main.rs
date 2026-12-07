@@ -2462,8 +2462,7 @@ fn approve_input(state: State<'_, CanvasState>, agent_id: String) -> Result<(), 
 
 #[tauri::command]
 fn deny_input(state: State<'_, CanvasState>, agent_id: String) -> Result<(), String> {
-    state.pending_inputs.lock().unwrap().remove(&agent_id);
-    Ok(())
+    state.orchestrator.deny_input(&agent_id)
 }
 
 #[tauri::command]

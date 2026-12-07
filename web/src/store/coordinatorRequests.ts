@@ -79,3 +79,16 @@ export function claimCoordinatorInput(canvasId: string, agentId: string): boolea
 export function releaseCoordinatorInput(canvasId: string, agentId: string) {
   inFlightInputs.delete(inputKey(canvasId, agentId));
 }
+
+const heldInputWatchers = new Map<string, () => void>();
+
+export function holdCoordinatorInputWatch(canvasId: string, agentId: string, startWatch: () => void) {
+  heldInputWatchers.set(inputKey(canvasId, agentId), startWatch);
+}
+
+export function takeCoordinatorInputWatch(canvasId: string, agentId: string): (() => void) | undefined {
+  const key = inputKey(canvasId, agentId);
+  const startWatch = heldInputWatchers.get(key);
+  heldInputWatchers.delete(key);
+  return startWatch;
+}

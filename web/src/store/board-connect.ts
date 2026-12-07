@@ -15,7 +15,7 @@ import {
   vaultSessionNow,
 } from "./board-vault";
 import type { BoardState, LiveAgent, LiveEdge } from "./board";
-import { coordinatorInputInFlight, forgetCoordinatorReceipt, markCoordinatorUnconfirmed, pendingCoordinatorReceipts } from "./coordinatorRequests";
+import { coordinatorInputInFlight, forgetCoordinatorReceipt, markCoordinatorUnconfirmed, pendingCoordinatorReceipts, takeCoordinatorInputWatch } from "./coordinatorRequests";
 import type { SnapshotCoordinatorInput } from "../daemon/client";
 
 type DaemonTransport = CanvasClient | TauriCanvasClient;
@@ -61,7 +61,7 @@ type ConnectionSliceDeps = {
   loadOrchestratorsForCanvas: (canvasId: string | null, previousCanvasId: string | null, current: BoardState["orchestrators"]) => BoardState["orchestrators"];
   loadLedgerForCanvas: (canvasId: string | null, previousCanvasId: string | null, current: BoardState["acctLedger"]) => BoardState["acctLedger"];
   normalizeSavedShapes: (raw: BoardState["shapes"]) => BoardState["shapes"];
-  logLine: (log: BoardState["threadLog"], role: BoardState["threadLog"][number]["role"], text: string, agentId?: string, storageKey?: string | null) => BoardState["threadLog"];
+  logLine: (log: BoardState["threadLog"], role: BoardState["threadLog"][number]["role"], text: string, agentId?: string, storageKey?: string | null, metadata?: Pick<BoardState["threadLog"][number], "coordinatorReceiptId">) => BoardState["threadLog"];
   threadKeyForCanvas: (canvasId: string | null | undefined) => string | null;
   DISMISSED_RETURNS_KEY: string;
   DISMISSED_RECOVERY_BACKUPS_KEY: string;
@@ -492,6 +492,10 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
             set({ approvals, approvalRequests });
             const name = get().agents[msg.agent_id]?.name ?? msg.agent_id;
             set((s) => ({ threadLog: logLine(s.threadLog, "thread", `${msg.approved ? "approved" : "denied"} pending input for ${name}${line ? `: ${line}` : ""}`, msg.agent_id, threadKeyForCanvas(s.canvasId)) }));
+            const heldWatch = get().canvasId
+              ? takeCoordinatorInputWatch(get().canvasId!, msg.agent_id)
+              : undefined;
+            if (msg.approved) heldWatch?.();
             break;
           }
           case "approval_failed": {
@@ -502,6 +506,7 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
             set({ approvalRequests, approvals });
             const name = get().agents[msg.agent_id]?.name ?? msg.agent_id;
             set((s) => ({ threadLog: logLine(s.threadLog, "thread", `${msg.pending ? "approval failed; retry available" : "approval expired or already resolved"} for ${name}: ${msg.message}`, msg.agent_id, threadKeyForCanvas(s.canvasId)) }));
+            if (!msg.pending && get().canvasId) takeCoordinatorInputWatch(get().canvasId!, msg.agent_id);
             get().notify(msg.message);
             break;
           }

@@ -1,7 +1,7 @@
 import { describeAgentCommands, resolveAgentCommand } from "../agentChoices";
 import { ptyBufferCursor, ptyBufferWindow } from "../board/ptyBufferMeta";
 import { coordinatorInputRequestId, type CoordinatorInputResult } from "../daemon/client";
-import { claimCoordinatorInput, forgetCoordinatorReceipt, markCoordinatorUnconfirmed, pendingCoordinatorReceipts, releaseCoordinatorInput, rememberCoordinatorReceipt } from "./coordinatorRequests";
+import { claimCoordinatorInput, forgetCoordinatorReceipt, holdCoordinatorInputWatch, markCoordinatorUnconfirmed, pendingCoordinatorReceipts, releaseCoordinatorInput, rememberCoordinatorReceipt } from "./coordinatorRequests";
 import type { BoardState, LiveAgent } from "./board";
 
 type DexSet = (partial: Partial<BoardState> | ((state: BoardState) => Partial<BoardState>)) => void;
@@ -14,7 +14,7 @@ type DexSliceDeps = {
   clearPendingAgentName: (name: string, requestId?: string) => void;
   threadKeyForCanvas: (canvasId: string | null | undefined) => string | null;
   logLine: (log: BoardState["threadLog"], role: BoardState["threadLog"][number]["role"], text: string, agentId?: string, storageKey?: string | null) => BoardState["threadLog"];
-  dexReplyPatch: (state: BoardState, originKey: string | null, text: string, agentId?: string) => Partial<BoardState> | BoardState;
+  dexReplyPatch: (state: BoardState, originKey: string | null, text: string, agentId?: string, receiptId?: string) => Partial<BoardState> | BoardState;
   persistCanvasValue: <T>(baseKey: string, canvasId: string | null | undefined, value: T) => boolean;
   describeDexHelp: () => string;
   DEX_PANEL_ALIASES: Record<string, string>;
@@ -61,7 +61,7 @@ export function createDexSlice(set: DexSet, get: DexGet, deps: DexSliceDeps): Pi
   } = deps;
 
   const submitInput = (
-    post: (text: string, agentId?: string) => void,
+    post: (text: string, agentId?: string, receiptId?: string) => void,
     agent: LiveAgent,
     label: string,
     text: string,
@@ -75,6 +75,16 @@ export function createDexSlice(set: DexSet, get: DexGet, deps: DexSliceDeps): Pi
       agent.output_bytes ?? 0,
     );
     const startWatch = () => watchReply(get, post, id, label, before, text, beforeEnd);
+    const startWatchFromApproval = () => {
+      const approvedBefore = get().ptyBuffers[id];
+      const approvedAgent = get().agents[id];
+      const approvedBeforeEnd = Math.max(
+        ptyBufferWindow(approvedBefore)?.end ?? 0,
+        ptyBufferCursor(id) ?? 0,
+        approvedAgent?.output_bytes ?? 0,
+      );
+      watchReply(get, post, id, label, approvedBefore, text, approvedBeforeEnd);
+    };
     const canvasId = get().canvasId;
     if (!get().coordinatorInputAckSupported || canvasId === null) {
       if (!get().sendInput(id, payload)) return false;
@@ -98,29 +108,30 @@ export function createDexSlice(set: DexSet, get: DexGet, deps: DexSliceDeps): Pi
       switch (receipt.status) {
         case "written":
           if (get().canvasId === canvasId) {
-            post(`${label}: input queued by Canvas; collecting reply.`, id);
+            post(`${label}: input queued by Canvas; collecting reply.`, id, requestId);
             startWatch();
           } else {
-            post(`${label}: input queued by Canvas. Open the original terminal to check the result.`, id);
+            post(`${label}: input queued by Canvas. Open the original terminal to check the result.`, id, requestId);
           }
           break;
         case "held":
-          post(`${label}: input awaiting approval. Review the pending input before approving or denying it.`, id);
+          post(`${label}: input awaiting approval. Review the pending input before approving or denying it.`, id, requestId);
+          holdCoordinatorInputWatch(canvasId, id, startWatchFromApproval);
           break;
         case "denied":
-          post(`${label}: input denied by the agent's policy.${detail}`, id);
+          post(`${label}: input denied by the agent's policy.${detail}`, id, requestId);
           break;
         case "rejected":
-          post(`${label}: input rejected.${detail}`, id);
+          post(`${label}: input rejected.${detail}`, id, requestId);
           break;
         case "unconfirmed":
-          post(`${label}: delivery unconfirmed. Check the terminal before retrying.${detail}`, id);
+          post(`${label}: delivery unconfirmed. Check the terminal before retrying.${detail}`, id, requestId);
           markCoordinatorUnconfirmed(canvasId, requestId);
           return;
       }
       forgetCoordinatorReceipt(canvasId, requestId);
     }).catch(() => {
-      post(`${label}: delivery unconfirmed. Check the terminal before retrying.`, id);
+      post(`${label}: delivery unconfirmed. Check the terminal before retrying.`, id, requestId);
       markCoordinatorUnconfirmed(canvasId, requestId);
     }).finally(() => releaseCoordinatorInput(canvasId, id));
     return true;
@@ -130,8 +141,8 @@ export function createDexSlice(set: DexSet, get: DexGet, deps: DexSliceDeps): Pi
     const cur = get().orchestrators[orchId];
     if (!cur || !text.trim()) return;
     const threadKey = threadKeyForCanvas(get().canvasId);
-    const post = (r: string, aid?: string) =>
-      set((s) => dexReplyPatch(s, threadKey, r, aid));
+    const post = (r: string, aid?: string, receiptId?: string) =>
+      set((s) => dexReplyPatch(s, threadKey, r, aid, receiptId));
     const input = text.trim();
     const parallel = input.match(/^parallel\s+(\d+)\s+([\w-]+)\s+(.+)$/i);
     if (/^parallel\b/i.test(input) && !parallel) {
@@ -318,8 +329,8 @@ export function createDexSlice(set: DexSet, get: DexGet, deps: DexSliceDeps): Pi
     if (!t) return;
     const threadKey = threadKeyForCanvas(get().canvasId);
     set((s) => ({ threadLog: logLine(s.threadLog, "you", text, undefined, threadKey) }));
-    const reply = (r: string, aid?: string) =>
-      set((s) => dexReplyPatch(s, threadKey, r, aid));
+    const reply = (r: string, aid?: string, receiptId?: string) =>
+      set((s) => dexReplyPatch(s, threadKey, r, aid, receiptId));
     const replyQuick = (input: string) => {
       const result = get().quickRequest(input);
       const post = (message: string) => reply(message.startsWith("try:") ? `can't parse that — ${message}` : message);

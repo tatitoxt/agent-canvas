@@ -1361,9 +1361,33 @@ impl Orchestrator {
     pub fn approve_input(&self, agent_id: &str) -> Result<(), String> {
         let bytes = self.pending_inputs.lock().unwrap().remove(agent_id);
         match bytes {
-            Some(b) => self.agents.write(agent_id, &b).map_err(|e| e.to_string()),
+            Some(b) => {
+                self.agents.write(agent_id, &b).map_err(|e| e.to_string())?;
+                self.emit_control(ServerMsg::ApprovalResolved {
+                    agent_id: agent_id.to_string(),
+                    approved: true,
+                });
+                Ok(())
+            }
             None => Err("no pending input to approve".to_string()),
         }
+    }
+
+    pub fn deny_input(&self, agent_id: &str) -> Result<(), String> {
+        if self
+            .pending_inputs
+            .lock()
+            .unwrap()
+            .remove(agent_id)
+            .is_none()
+        {
+            return Err("no pending input to deny".to_string());
+        }
+        self.emit_control(ServerMsg::ApprovalResolved {
+            agent_id: agent_id.to_string(),
+            approved: false,
+        });
+        Ok(())
     }
 }
 
