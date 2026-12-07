@@ -122,4 +122,27 @@ describe("coordinator terminal delivery", () => {
     expect(threadText()).toContain("release inspection answer");
   });
 
+  it("recovers identical outcomes from separate sends as separate receipt lines", async () => {
+    const canvasId = "coordinator-repeat-recovery";
+    rememberCoordinatorReceipt(canvasId, {
+      requestId: "repeat-1", agentId: "repeat-builder", boardId: "main", label: "Builder",
+    });
+    rememberCoordinatorReceipt(canvasId, {
+      requestId: "repeat-2", agentId: "repeat-builder", boardId: "main", label: "Builder",
+    });
+
+    await connect({
+      ...snapshot(canvasId, "repeat-builder"),
+      coordinator_input_receipts: [
+        { request_id: "repeat-1", agent_id: "repeat-builder", board_id: "main", status: "written" },
+        { request_id: "repeat-2", agent_id: "repeat-builder", board_id: "main", status: "written" },
+      ],
+    });
+
+    const recovered = useBoard.getState().threadLog.filter((line) =>
+      line.text === "Builder: input queued by Canvas before reopening. Open the terminal to check the result."
+    );
+    expect(recovered).toHaveLength(2);
+    expect(recovered.map((line) => line.coordinatorReceiptId)).toEqual(["repeat-1", "repeat-2"]);
+  });
 });

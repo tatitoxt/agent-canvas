@@ -107,8 +107,8 @@ function restoreCoordinatorReceipts(
         }
     }
     if (!message) continue;
-    if (!log.some((line) => line.agentId === agentId && line.text === message)) {
-      log = logLine(log, "thread", message, agentId, storageKey);
+    if (!log.some((line) => line.coordinatorReceiptId === requestId)) {
+      log = logLine(log, "thread", message, agentId, storageKey, { coordinatorReceiptId: requestId });
     }
     if (status === "pending") {
       if (newlyReportedUnconfirmed) markCoordinatorUnconfirmed(canvasId, requestId);
