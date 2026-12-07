@@ -59,7 +59,30 @@ class MockWS {
   }
 }
 
-function snapshot(canvasId: string, agentId: string) {
+type SnapshotPayload = {
+  type: string;
+  canvas_id: string;
+  features: string[];
+  agents: Array<{
+    agent_id: string;
+    name: string;
+    command: string;
+    permission: string;
+    board_id: string;
+    status: string;
+    output_bytes: number;
+  }>;
+  boards: never[];
+  layout: Record<string, never>;
+  coordinator_input_receipts?: Array<{
+    request_id: string;
+    agent_id: string;
+    board_id: string;
+    status: string;
+  }>;
+};
+
+function snapshot(canvasId: string, agentId: string): SnapshotPayload {
   return {
     type: "snapshot", canvas_id: canvasId,
     features: ["coordinator_input_ack", "coordinator_input_recovery"],
