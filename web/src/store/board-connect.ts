@@ -515,6 +515,51 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
             }
             break;
           }
+          case "delegation_already_accepted": {
+            const pending = takeDelegationRequest(msg.request_id);
+            const name = pending?.name ?? msg.to;
+            clearPendingAgentName(name, msg.request_id);
+            if (pending?.position) get().moveNode(msg.to, pending.position.x, pending.position.y);
+            if (!edges[msg.edge_id]) {
+              set({
+                edges: {
+                  ...edges,
+                  [msg.edge_id]: {
+                    id: msg.edge_id,
+                    from: msg.from,
+                    to: msg.to,
+                    task: pending?.task ?? "",
+                    created_at: new Date().toISOString(),
+                    state: "delegated",
+                  },
+                },
+              });
+            }
+            const detail = `Delegation for ${name} was already accepted as ticket ${msg.edge_id}.`;
+            if (get().orchestrators[msg.from]) {
+              set((s) => ({ threadLog: logLine(s.threadLog, "thread", detail, msg.to, threadKeyForCanvas(s.canvasId)) }));
+            }
+            get().notify(detail);
+            break;
+          }
+          case "delegation_dispatch_uncertain": {
+            const pending = takeDelegationRequest(msg.request_id);
+            const name = pending?.name ?? msg.name;
+            clearPendingAgentName(name, msg.request_id);
+            const detail = `Dispatch for ${name} is unconfirmed. ${msg.message} Check the board before sending a new request.`;
+            if (get().orchestrators[msg.from]) {
+              set((s) => ({ threadLog: logLine(s.threadLog, "thread", detail, undefined, threadKeyForCanvas(s.canvasId)) }));
+            }
+            get().notify(detail);
+            break;
+          }
+          case "delegation_reassigned": {
+            const edge = edges[msg.edge_id];
+            if (edge?.state === "delegated" && edge.to === msg.previous_to && edge.to !== msg.to) {
+              set({ edges: { ...edges, [msg.edge_id]: { ...edge, to: msg.to } } });
+            }
+            break;
+          }
           case "delegation_rejected": {
             const pending = takeDelegationRequest(msg.request_id);
             const name = pending?.name ?? msg.name;

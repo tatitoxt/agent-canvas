@@ -589,6 +589,28 @@ pub enum ServerMsg {
         name: String,
         message: String,
     },
+    /// A repeated durable dispatch already owns a confirmed ticket; the
+    /// client must attach to it rather than spawn a duplicate worker.
+    DelegationAlreadyAccepted {
+        request_id: String,
+        edge_id: String,
+        from: String,
+        to: String,
+    },
+    /// A repeated durable dispatch has no confirmed ticket. The previous
+    /// attempt may have spawned work, so automatic retry is unsafe.
+    DelegationDispatchUncertain {
+        request_id: String,
+        from: String,
+        name: String,
+        message: String,
+    },
+    /// An open ticket moved from a dead worker to its fallback replacement.
+    DelegationReassigned {
+        edge_id: String,
+        previous_to: String,
+        to: String,
+    },
     /// Neutral operator feedback for successful actions, distinct from errors.
     Notice {
         message: String,

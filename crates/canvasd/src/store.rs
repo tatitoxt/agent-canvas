@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-const CURRENT_SCHEMA_VERSION: u32 = 17;
+pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 21;
 const PENDING_RESTORE: &str = "restore-pending.db";
 const APPLYING_RESTORE: &str = "restore-applying.db";
 
@@ -116,6 +116,19 @@ pub type NoteRow = (String, String, String, String, i64, Option<String>);
 pub type TokenRow = (String, String, String, Option<String>, bool);
 /// Row of the typed project-memory card table.
 pub type MemoryCardRow = (String, String, String, String, String, String);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DelegationDispatch {
+    New,
+    Uncertain {
+        request_id: String,
+    },
+    Accepted {
+        request_id: String,
+        edge_id: String,
+        child_id: String,
+    },
+}
 
 pub struct Store {
     conn: Mutex<Connection>,
@@ -314,7 +327,7 @@ impl Store {
     }
 
     fn open_database(db_path: &Path) -> Result<Self> {
-        let conn = Connection::open(db_path)?;
+        let mut conn = Connection::open(db_path)?;
         conn.execute_batch(
             "PRAGMA journal_mode=WAL;
              CREATE TABLE IF NOT EXISTS agents (
@@ -603,6 +616,59 @@ impl Store {
                  );
                  PRAGMA user_version = 17;",
             )?;
+        }
+        // v17 → v21 reconciles the two beta lineages structurally. Current
+        // main reached v17 with tokens but no delegation request IDs; pilot
+        // builds reached v17+ with request IDs and receipt tables but no
+        // tokens. Fill each missing piece instead of assuming either shape.
+        if version < CURRENT_SCHEMA_VERSION {
+            let migration =
+                conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let has_request_id: bool = migration.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('delegations') WHERE name='request_id')",
+                [],
+                |row| row.get(0),
+            )?;
+            if !has_request_id {
+                migration.execute("ALTER TABLE delegations ADD COLUMN request_id TEXT", [])?;
+            }
+            let has_failure_reason: bool = migration.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('delegations') WHERE name='failure_reason')",
+                [],
+                |row| row.get(0),
+            )?;
+            if !has_failure_reason {
+                migration.execute("ALTER TABLE delegations ADD COLUMN failure_reason TEXT", [])?;
+            }
+            migration.execute_batch(
+                "CREATE TABLE IF NOT EXISTS delegation_dispatches (
+                    from_node TEXT NOT NULL,
+                    request_id TEXT NOT NULL,
+                    edge_id TEXT,
+                    child_id TEXT,
+                    PRIMARY KEY (from_node, request_id)
+                );
+                INSERT OR IGNORE INTO delegation_dispatches
+                    (from_node, request_id, edge_id, child_id)
+                    SELECT from_node, request_id, id, to_node FROM delegations
+                    WHERE request_id IS NOT NULL ORDER BY created_at, id;
+                CREATE TABLE IF NOT EXISTS coordinator_input_receipts (
+                    request_id TEXT NOT NULL PRIMARY KEY,
+                    agent_id TEXT NOT NULL,
+                    board_id TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'pending'
+                        CHECK(status IN ('pending', 'written', 'held', 'denied', 'rejected'))
+                );
+                CREATE TABLE IF NOT EXISTS tokens (
+                   token TEXT PRIMARY KEY,
+                   scope TEXT NOT NULL,
+                   created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                   expires_at TEXT,
+                   revoked INTEGER NOT NULL DEFAULT 0
+                );",
+            )?;
+            migration.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)?;
+            migration.commit()?;
         }
         let canvas_id: String = conn.query_row(
             "SELECT value FROM metadata WHERE key = 'canvas_id'",
@@ -1636,13 +1702,105 @@ impl Store {
         ).optional().map_err(Into::into)
     }
 
-    #[allow(dead_code)]
-    pub fn delegation_created(&self, id: &str, from: &str, to: &str, task: &str) -> Result<()> {
-        self.conn.lock().unwrap().execute(
-            "INSERT INTO delegations (id, from_node, to_node, task) VALUES (?1, ?2, ?3, ?4)",
-            (id, from, to, task),
+    /// Commit the dispatch claim before opening a PTY. A retained claim
+    /// without a ticket means the previous launch may have been interrupted.
+    pub fn prepare_delegation_dispatch(
+        &self,
+        parent: &str,
+        request_id: Option<&str>,
+    ) -> Result<DelegationDispatch> {
+        let Some(request_id) = request_id else {
+            return Ok(DelegationDispatch::New);
+        };
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let claimed = tx.execute(
+            "INSERT INTO delegation_dispatches (from_node, request_id) VALUES (?1, ?2)
+             ON CONFLICT(from_node, request_id) DO NOTHING",
+            (parent, request_id),
         )?;
+        let disposition = if claimed == 1 {
+            DelegationDispatch::New
+        } else {
+            let (edge_id, child_id): (Option<String>, Option<String>) = tx.query_row(
+                "SELECT a.edge_id, COALESCE(d.to_node, a.child_id)
+                 FROM delegation_dispatches a LEFT JOIN delegations d ON d.id = a.edge_id
+                 WHERE a.from_node = ?1 AND a.request_id = ?2",
+                (parent, request_id),
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            match (edge_id, child_id) {
+                (Some(edge_id), Some(child_id)) => DelegationDispatch::Accepted {
+                    request_id: request_id.into(),
+                    edge_id,
+                    child_id,
+                },
+                _ => DelegationDispatch::Uncertain {
+                    request_id: request_id.into(),
+                },
+            }
+        };
+        tx.commit()?;
+        Ok(disposition)
+    }
+
+    pub fn delegation_created(
+        &self,
+        id: &str,
+        from: &str,
+        to: &str,
+        task: &str,
+        request_id: Option<&str>,
+    ) -> Result<()> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        tx.execute(
+            "INSERT INTO delegations (id, from_node, to_node, task, request_id) VALUES (?1, ?2, ?3, ?4, ?5)",
+            (id, from, to, task, request_id),
+        )?;
+        if let Some(request_id) = request_id {
+            let updated = tx.execute(
+                "INSERT INTO delegation_dispatches (from_node, request_id, edge_id, child_id)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(from_node, request_id) DO UPDATE
+                 SET edge_id = excluded.edge_id, child_id = excluded.child_id
+                 WHERE delegation_dispatches.edge_id IS NULL",
+                (from, request_id, id, to),
+            )?;
+            anyhow::ensure!(updated == 1, "delegation dispatch already has a ticket");
+        }
+        tx.commit()?;
         Ok(())
+    }
+
+    /// Move open tickets to a fallback worker while keeping their request IDs.
+    pub fn reassign_open_delegations(
+        &self,
+        old_child: &str,
+        new_child: &str,
+    ) -> Result<Vec<String>> {
+        if old_child == new_child {
+            return Ok(Vec::new());
+        }
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let mut ids = {
+            let mut stmt = tx.prepare(
+                "UPDATE delegations SET to_node = ?2
+                 WHERE to_node = ?1 AND state = 'delegated' RETURNING id",
+            )?;
+            let rows = stmt.query_map((old_child, new_child), |row| row.get::<_, String>(0))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        for id in &ids {
+            tx.execute(
+                "UPDATE delegation_dispatches SET child_id = ?2 WHERE edge_id = ?1",
+                (id, new_child),
+            )?;
+        }
+        tx.commit()?;
+        ids.sort_unstable();
+        Ok(ids)
     }
 
     /// Child exited without returning a result — close the ticket as
@@ -2826,6 +2984,105 @@ fn quarantine_database(db_path: &Path) -> Result<PathBuf> {
         moved_sidecars.push((source, target));
     }
     Ok(quarantine)
+}
+
+#[cfg(test)]
+mod delegation_receipt_tests {
+    use super::{DelegationDispatch, Store, CURRENT_SCHEMA_VERSION};
+
+    #[test]
+    fn reconciles_main_token_and_pilot_receipt_lineages() {
+        for main_lineage in [true, false] {
+            let root = tempfile::tempdir().unwrap();
+            let store = Store::open(root.path()).unwrap();
+            {
+                let conn = store.conn.lock().unwrap();
+                if main_lineage {
+                    conn.execute_batch(
+                        "DROP TABLE coordinator_input_receipts;
+                         DROP TABLE delegation_dispatches;
+                         ALTER TABLE delegations DROP COLUMN request_id;
+                         ALTER TABLE delegations DROP COLUMN failure_reason;
+                         INSERT INTO tokens(token, scope) VALUES ('preserved', 'observer');
+                         PRAGMA user_version = 17;",
+                    )
+                    .unwrap();
+                } else {
+                    conn.execute_batch(
+                        "DROP TABLE tokens;
+                         PRAGMA user_version = 17;",
+                    )
+                    .unwrap();
+                }
+            }
+            drop(store);
+
+            let reopened = Store::open(root.path()).unwrap();
+            let version: u32 = reopened
+                .conn
+                .lock()
+                .unwrap()
+                .pragma_query_value(None, "user_version", |row| row.get(0))
+                .unwrap();
+            assert_eq!(version, CURRENT_SCHEMA_VERSION);
+            assert_eq!(
+                reopened.token_active_scope("preserved").unwrap().as_deref(),
+                main_lineage.then_some("observer")
+            );
+        }
+    }
+
+    #[test]
+    fn repeated_dispatch_is_uncertain_until_its_ticket_is_confirmed() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::open(root.path()).unwrap();
+
+        assert_eq!(
+            store
+                .prepare_delegation_dispatch("parent", Some("request-1"))
+                .unwrap(),
+            DelegationDispatch::New
+        );
+        assert_eq!(
+            store
+                .prepare_delegation_dispatch("parent", Some("request-1"))
+                .unwrap(),
+            DelegationDispatch::Uncertain {
+                request_id: "request-1".into()
+            }
+        );
+
+        store
+            .delegation_created("edge-1", "parent", "child", "task", Some("request-1"))
+            .unwrap();
+        assert_eq!(
+            store
+                .prepare_delegation_dispatch("parent", Some("request-1"))
+                .unwrap(),
+            DelegationDispatch::Accepted {
+                request_id: "request-1".into(),
+                edge_id: "edge-1".into(),
+                child_id: "child".into(),
+            }
+        );
+
+        assert_eq!(
+            store
+                .reassign_open_delegations("child", "replacement")
+                .unwrap(),
+            vec!["edge-1"]
+        );
+        assert_eq!(
+            store
+                .prepare_delegation_dispatch("parent", Some("request-1"))
+                .unwrap(),
+            DelegationDispatch::Accepted {
+                request_id: "request-1".into(),
+                edge_id: "edge-1".into(),
+                child_id: "replacement".into(),
+            }
+        );
+    }
 }
 
 #[cfg(test)]

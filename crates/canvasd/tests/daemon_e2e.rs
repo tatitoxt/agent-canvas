@@ -2607,3 +2607,52 @@ async fn aider_usage_line_surfaces_as_usage_event() {
         "bash must never meter: {seen:?}"
     );
 }
+
+#[tokio::test]
+async fn repeated_delegation_request_reuses_its_confirmed_ticket() {
+    let d = Daemon::start();
+    let (mut ws, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .expect("ws connect");
+    let snap = next_ctrl(&mut ws, Duration::from_secs(5)).await.unwrap();
+    assert_eq!(snap["type"], "snapshot");
+
+    let request = json!({
+        "cmd": "delegate", "from": "operator", "name": "durable-worker",
+        "command": "sleep 30", "task": "hold", "cwd": ".",
+        "request_id": "delegate-durable-1"
+    });
+    ws.send(Message::Text(request.to_string().into()))
+        .await
+        .unwrap();
+    let first = collect_until(&mut ws, Duration::from_secs(5), |m| {
+        m["type"] == "delegation"
+    })
+    .await;
+    let delegation = first
+        .iter()
+        .find(|m| m["type"] == "delegation")
+        .unwrap_or_else(|| panic!("first delegation was not accepted: {first:?}"));
+    let edge_id = delegation["edge_id"].as_str().unwrap().to_string();
+    let child_id = delegation["to"].as_str().unwrap().to_string();
+    assert_eq!(delegation["request_id"], "delegate-durable-1");
+
+    ws.send(Message::Text(request.to_string().into()))
+        .await
+        .unwrap();
+    let repeated = collect_until(&mut ws, Duration::from_secs(5), |m| {
+        m["type"] == "delegation_already_accepted"
+    })
+    .await;
+    let accepted = repeated
+        .iter()
+        .find(|m| m["type"] == "delegation_already_accepted")
+        .unwrap_or_else(|| panic!("repeat did not reuse its ticket: {repeated:?}"));
+    assert_eq!(accepted["request_id"], "delegate-durable-1");
+    assert_eq!(accepted["edge_id"], edge_id);
+    assert_eq!(accepted["to"], child_id);
+    assert!(
+        !repeated.iter().any(|m| m["type"] == "spawned"),
+        "the repeat must not spawn a duplicate worker: {repeated:?}"
+    );
+}

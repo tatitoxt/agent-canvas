@@ -224,7 +224,7 @@ fn delegation_lifecycle() {
     let dir = temp_repo("deleg");
     let store = Store::open(&dir).unwrap();
     store
-        .delegation_created("d1", "orch1", "a1", "do the thing")
+        .delegation_created("d1", "orch1", "a1", "do the thing", None)
         .unwrap();
     let rows = store.delegations_snapshot().unwrap();
     assert_eq!(rows.len(), 1);
