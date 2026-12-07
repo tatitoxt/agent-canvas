@@ -9,8 +9,8 @@
 
 use base64::Engine;
 use canvasd::agent::{
-    canvas_result_line, canvas_result_line_for, dirty_diff, dirty_file_count, dirty_files, worktree_branch,
-    AgentManager,
+    canvas_result_line, canvas_result_line_for, dirty_diff, dirty_file_count, dirty_files,
+    worktree_branch, AgentManager,
 };
 use canvasd::orchestrate::{
     DelegateParams, InputDisposition, Orchestrator, SpawnParams, TaskSpawner,
@@ -3368,7 +3368,9 @@ fn restore_native_sessions(
                             .map(|worktree| dirty_file_count(&worktree))
                             .unwrap_or(0);
                         if let Some(summary) = summary {
-                            let _ = exit_core.store.delegation_resolved(&edge_id, &summary, files);
+                            let _ = exit_core
+                                .store
+                                .delegation_resolved(&edge_id, &summary, files);
                             exit_core.emit_control(ServerMsg::Result {
                                 edge_id,
                                 summary,
@@ -3440,7 +3442,17 @@ mod native_restart_tests {
         let (out, _output) = tokio::sync::mpsc::channel(8);
         let (exit, _exits) = tokio::sync::mpsc::unbounded_channel();
         agents
-            .spawn_with_id(id, "worker", "cat", ".", directory.path(), "supervised", out, exit, &[])
+            .spawn_with_id(
+                id,
+                "worker",
+                "cat",
+                ".",
+                directory.path(),
+                "supervised",
+                out,
+                exit,
+                &[],
+            )
             .unwrap();
         let core = Orchestrator::new(
             store,
