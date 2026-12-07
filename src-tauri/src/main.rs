@@ -3313,11 +3313,17 @@ fn restore_native_sessions(
         for (id, name, command, worktree, _, _, permission, _, _) in core.store.agents_snapshot()? {
             let (output, mut output_rx) = tokio::sync::mpsc::channel(256);
             let (exits, mut exit_rx) = tokio::sync::mpsc::unbounded_channel();
+            let worktree_path = core
+                .store
+                .agent_worktree_abs(&id, &core.repo_root)
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| Path::new(&worktree).to_path_buf());
             let Some(shim_root) = core.agents.reattach_detached(
                 &id,
                 &name,
                 &command,
-                Path::new(&worktree),
+                &worktree_path,
                 &permission,
                 output,
                 exits,
