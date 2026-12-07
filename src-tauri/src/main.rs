@@ -4303,6 +4303,7 @@ fn main() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(move |app| {
             if let Some(report) = workspace_launch_report {
@@ -4375,20 +4376,6 @@ fn main() {
                 for (id, ..) in store.loops_snapshot().unwrap_or_default() {
                     store.loop_paused(&id)?;
                 }
-            }
-            // Update check on launch: downloads + installs when GitHub
-            // Releases publishes a newer signed build. Silent on failure —
-            // offline dev runs should not complain.
-            {
-                use tauri_plugin_updater::UpdaterExt;
-                let handle = app.handle().clone();
-                tauri::async_runtime::spawn(async move {
-                    if let Ok(updater) = handle.updater() {
-                        if let Ok(Some(update)) = updater.check().await {
-                            let _ = update.download_and_install(|_, _| {}, || {}).await;
-                        }
-                    }
-                });
             }
             // Sweep: results that landed while the app was closed.
             {

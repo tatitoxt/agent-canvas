@@ -37,6 +37,7 @@ import { useNodeDragDrop } from "./board/useNodeDragDrop";
 
 import { Topbar } from "./components/Topbar";
 import { isTauri } from "./daemon/tauriClient";
+import { checkForUpdatesOnLaunch } from "./lib/updater";
 import { registerLiveAgentCloseGuard } from "./daemon/liveAgentCloseGuard";
 import { TermNode } from "./board/TermNode";
 import { useBoard } from "./store/board";
@@ -105,6 +106,15 @@ function Board() {
       console.error("Could not confirm that the workspace opened:", error);
     });
   }, [canvasId, connected]);
+
+  // Desktop auto-updater: check once per launch, surface only through the
+  // topbar pill / Settings — the user decides when to install and restart.
+  useEffect(() => {
+    checkForUpdatesOnLaunch((version) =>
+      useBoard.getState().notify(`update v${version} available — open settings to install`),
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Full-canvas PNG export: render every node fitted into a fixed-size
   // bitmap — the "screenshot button" on the board.

@@ -1,0 +1,117 @@
+import { create } from "zustand";
+import { isTauri } from "../daemon/tauriClient";
+
+/** Desktop auto-updater state. The web client never runs this — every
+ * check short-circuits outside the Tauri shell. The user stays in control:
+ * launch only *checks*; downloading, installing and restarting are
+ * explicit button presses in Settings. */
+export type UpdateStatus =
+  | { kind: "idle" }
+  | { kind: "checking" }
+  | { kind: "up-to-date" }
+  | { kind: "available"; version: string; notes: string; date: string }
+  | { kind: "downloading"; version: string; received: number; total: number | null }
+  | { kind: "ready"; version: string }
+  | { kind: "error"; message: string };
+
+type UpdaterStore = {
+  status: UpdateStatus;
+  check: () => Promise<void>;
+  install: () => Promise<void>;
+  restart: () => Promise<void>;
+};
+
+type UpdateHandle = {
+  version: string;
+  body?: string;
+  date?: string;
+  downloadAndInstall: (
+    onProgress?: (event: { event: string; data: { chunkLength?: number; contentLength?: number } }) => void,
+  ) => Promise<void>;
+  close?: () => Promise<void>;
+};
+
+let pending: UpdateHandle | null = null;
+
+export const useUpdater = create<UpdaterStore>((set, get) => ({
+  status: { kind: "idle" },
+
+  check: async () => {
+    if (!isTauri() || get().status.kind === "checking" || get().status.kind === "downloading") return;
+    set({ status: { kind: "checking" } });
+    try {
+      const { check } = await import("@tauri-apps/plugin-updater");
+      const update = (await check()) as UpdateHandle | null;
+      if (!update) {
+        pending = null;
+        set({ status: { kind: "up-to-date" } });
+        return;
+      }
+      pending = update;
+      set({
+        status: {
+          kind: "available",
+          version: update.version,
+          notes: update.body ?? "",
+          date: update.date ?? "",
+        },
+      });
+    } catch (error) {
+      set({ status: { kind: "error", message: error instanceof Error ? error.message : String(error) } });
+    }
+  },
+
+  install: async () => {
+    const status = get().status;
+    if (!isTauri() || status.kind !== "available" || !pending) return;
+    const version = status.version;
+    let received = 0;
+    set({ status: { kind: "downloading", version, received: 0, total: null } });
+    try {
+      await pending.downloadAndInstall((event) => {
+        if (event.event === "Started") {
+          received = 0;
+          set({ status: { kind: "downloading", version, received: 0, total: event.data.contentLength ?? null } });
+        } else if (event.event === "Progress") {
+          received += event.data.chunkLength ?? 0;
+          const current = get().status;
+          if (current.kind === "downloading") {
+            set({ status: { kind: "downloading", version, received, total: current.total } });
+          }
+        }
+      });
+      set({ status: { kind: "ready", version } });
+    } catch (error) {
+      set({ status: { kind: "error", message: error instanceof Error ? error.message : String(error) } });
+    }
+  },
+
+  restart: async () => {
+    if (!isTauri()) return;
+    try {
+      const { relaunch } = await import("@tauri-apps/plugin-process");
+      await relaunch();
+    } catch (error) {
+      set({ status: { kind: "error", message: error instanceof Error ? error.message : String(error) } });
+    }
+  },
+}));
+
+/** One launch-time check per app start. Silent — failures surface only in
+ * the Settings section, never as a toast on boot. */
+export function checkForUpdatesOnLaunch(onAvailable: (version: string) => void): void {
+  if (!isTauri()) return;
+  const timer = setTimeout(() => {
+    void useUpdater
+      .getState()
+      .check()
+      .then(() => {
+        const status = useUpdater.getState().status;
+        if (status.kind === "available") onAvailable(status.version);
+      });
+    // Small delay so first paint and daemon connect win the event loop.
+  }, 4000);
+  if (typeof window !== "undefined") {
+    window.addEventListener("beforeunload", () => clearTimeout(timer), { once: true });
+  }
+}
