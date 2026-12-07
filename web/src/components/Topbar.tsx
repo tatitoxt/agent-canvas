@@ -115,6 +115,31 @@ export const Topbar = memo(function Topbar({
 
   const [menu, setMenu] = useState<"machine" | "ws" | "wt" | "tasks" | "panels" | null>(null);
   const [wsName, setWsName] = useState("");
+  const [openingGitProject, setOpeningGitProject] = useState(false);
+  const openGitProjectPending = useRef(false);
+
+  const openGitProject = async () => {
+    if (openGitProjectPending.current) return;
+    openGitProjectPending.current = true;
+    setOpeningGitProject(true);
+    try {
+      const { open } = await import("@tauri-apps/plugin-dialog");
+      const workspace = await open({ directory: true, multiple: false, title: "Choose the root of a Git checkout" });
+      if (typeof workspace !== "string") return;
+      const { invoke } = await import("@tauri-apps/api/core");
+      const outcome = await invoke<"ready" | "starting">("open_project_workspace", { workspace });
+      useBoard.getState().notify(outcome === "ready"
+        ? "Git project opened in a new Canvas window."
+        : "The Git project is still opening. Check for the new Canvas window.");
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      useBoard.getState().notify(`Could not open the Git project: ${detail}`);
+    } finally {
+      openGitProjectPending.current = false;
+      setOpeningGitProject(false);
+    }
+  };
+
   const [wsRepo, setWsRepo] = useState("");
 
   // ── Deska "Panels" switcher: every open window on the board, grouped by
@@ -346,6 +371,18 @@ export const Topbar = memo(function Topbar({
           {drop("ws", (
             <>
               <div className="cv-section-label" style={sectionLabel}>Workspaces</div>
+              {isTauri() && (
+                <button
+                  type="button"
+                  style={{ ...menuRow, opacity: openingGitProject ? 0.55 : 1, cursor: openingGitProject ? "wait" : "pointer" }}
+                  title="Open a Git checkout in its own Canvas window"
+                  disabled={openingGitProject}
+                  onClick={() => { void openGitProject(); }}
+                >
+                  <Icon name="worktree" size={14} color="var(--cv-ink-dim)" />
+                  {openingGitProject ? "Opening Git project…" : "Open Git project…"}
+                </button>
+              )}
               {wsList.length === 0 &&
                 row("ws", "no workspaces", "add one below")}
               {wsList.map((w) =>
