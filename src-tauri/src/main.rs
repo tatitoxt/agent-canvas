@@ -31,9 +31,36 @@ mod workspace_launch;
 
 struct WorkspaceLaunchReport(PathBuf);
 
-struct WorkspaceLock(PathBuf);
+struct WorkspaceLock {
+    path: PathBuf,
+    contents: String,
+    #[cfg(unix)]
+    inode: u64,
+}
 
 impl WorkspaceLock {
+    fn owns_current_file(&self) -> bool {
+        std::fs::metadata(&self.path)
+            .map(|metadata| {
+                metadata.is_file()
+                    && std::fs::read_to_string(&self.path).ok().as_deref()
+                        == Some(self.contents.as_str())
+                    && self.matches_inode(&metadata)
+            })
+            .unwrap_or(false)
+    }
+
+    #[cfg(unix)]
+    fn matches_inode(&self, metadata: &std::fs::Metadata) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        metadata.ino() == self.inode
+    }
+
+    #[cfg(not(unix))]
+    fn matches_inode(&self, _metadata: &std::fs::Metadata) -> bool {
+        true
+    }
+
     fn acquire(path: PathBuf) -> std::io::Result<Self> {
         use std::io::ErrorKind;
         let create = || {
@@ -42,26 +69,67 @@ impl WorkspaceLock {
                 .create_new(true)
                 .open(&path)
         };
+        let create_lock = |file: &mut std::fs::File| -> std::io::Result<Self> {
+            use std::io::Write;
+            let contents = format!("{}\n", std::process::id());
+            write!(file, "{contents}")?;
+            #[cfg(unix)]
+            let inode = {
+                use std::os::unix::fs::MetadataExt;
+                file.metadata()?.ino()
+            };
+            Ok(Self {
+                path: path.clone(),
+                contents,
+                #[cfg(unix)]
+                inode,
+            })
+        };
         match create() {
-            Ok(mut file) => {
-                use std::io::Write;
-                writeln!(file, "{}", std::process::id())?;
-                Ok(Self(path))
-            }
+            Ok(mut file) => create_lock(&mut file),
             Err(error) if error.kind() == ErrorKind::AlreadyExists => {
-                let stale = std::fs::read_to_string(&path)
-                    .ok()
-                    .and_then(|value| value.trim().parse::<u32>().ok())
-                    .map(|pid| !workspace_process_exists(pid))
-                    .unwrap_or(false);
-                if stale {
-                    let _ = std::fs::remove_file(&path);
-                    let mut file = create()?;
-                    use std::io::Write;
-                    writeln!(file, "{}", std::process::id())?;
-                    Ok(Self(path))
-                } else {
-                    Err(error)
+                let stale_metadata = std::fs::symlink_metadata(&path).ok().and_then(|metadata| {
+                    if !metadata.is_file() {
+                        return Some(());
+                    }
+                    let pid = std::fs::read_to_string(&path)
+                        .ok()?
+                        .trim()
+                        .parse::<u32>()
+                        .ok()?;
+                    (!workspace_process_exists(pid)).then_some(())
+                });
+                if stale_metadata.is_none() {
+                    return Err(error);
+                }
+                let reclaim = path.with_file_name(format!(
+                    ".{}-reclaim-{}",
+                    path.file_name()
+                        .and_then(|name| name.to_str())
+                        .unwrap_or("workspace-open"),
+                    std::process::id()
+                ));
+                match std::fs::rename(&path, &reclaim) {
+                    Ok(()) => {
+                        let result = match create() {
+                            Ok(mut file) => create_lock(&mut file),
+                            Err(create_error) => {
+                                let _ = std::fs::rename(&reclaim, &path);
+                                Err(create_error)
+                            }
+                        };
+                        if result.is_ok() {
+                            let _ = std::fs::remove_file(&reclaim);
+                        }
+                        result
+                    }
+                    Err(rename_error) if rename_error.kind() == ErrorKind::NotFound => {
+                        match create() {
+                            Ok(mut file) => create_lock(&mut file),
+                            Err(create_error) => Err(create_error),
+                        }
+                    }
+                    Err(rename_error) => Err(rename_error),
                 }
             }
             Err(error) => Err(error),
@@ -89,7 +157,9 @@ fn workspace_process_exists(pid: u32) -> bool {
 
 impl Drop for WorkspaceLock {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        if self.owns_current_file() {
+            let _ = std::fs::remove_file(&self.path);
+        }
     }
 }
 
@@ -2214,6 +2284,9 @@ fn create_loop(
             max_runs,
         )
         .map_err(|e| e.to_string())?;
+    if std::env::var_os(workspace_launch::UNTRUSTED_WORKSPACE_ENV).is_some() {
+        state.store.loop_paused(&id).map_err(|e| e.to_string())?;
+    }
     emit_control(
         &app,
         &ServerMsg::LoopSaved {
@@ -4097,9 +4170,6 @@ fn main() {
                 anyhow::anyhow!(message)
             })?);
             store.mark_all_exited()?;
-            if std::env::var_os(workspace_launch::UNTRUSTED_WORKSPACE_ENV).is_some() {
-                store.pause_persisted_schedules()?;
-            }
             // Update check on launch: downloads + installs when GitHub
             // Releases publishes a newer signed build. Silent on failure —
             // offline dev runs should not complain.
