@@ -2464,24 +2464,14 @@ fn create_automation(
             interval,
         )
         .map_err(|e| e.to_string())?;
-    emit_control(
-        &app,
-        &ServerMsg::AutomationSaved {
-            automation: SnapshotAutomation {
-                id: id.clone(),
-                name,
-                prompt,
-                command,
-                workspace_id,
-                permission: level.to_string(),
-                idle_secs: idle,
-                on_approval: policy.to_string(),
-                last_run_at: None,
-                interval_secs: interval,
-                next_run_at: None,
+    if let Ok(Some(row)) = state.store.automation_row(&id) {
+        emit_control(
+            &app,
+            &ServerMsg::AutomationSaved {
+                automation: canvasd::control::automation_to_snapshot(row),
             },
-        },
-    );
+        );
+    }
     Ok(id)
 }
 
