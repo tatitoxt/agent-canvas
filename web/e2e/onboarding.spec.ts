@@ -31,8 +31,8 @@ test("welcome dismissal persists across reloads and reveals the empty-canvas act
   await page.keyboard.press("Control+K");
   await expect(page.locator("input[placeholder='type a command or search…']")).toHaveCount(0);
 
-  await page.getByTestId("onboarding-start").click();
   await page.evaluate(() => history.replaceState(null, "", location.pathname + location.hash));
+  await page.getByTestId("onboarding-start").click();
   await expect(page.getByTestId("onboarding-overlay")).toHaveCount(0);
   await expect(page.getByTestId("canvas-empty-state")).toBeVisible();
 
@@ -50,8 +50,8 @@ test("welcome dismissal persists across reloads and reveals the empty-canvas act
 
 test("Escape dismisses welcome once and it never returns", async ({ page }) => {
   await bootFirstRun(page);
-  await page.keyboard.press("Escape");
   await page.evaluate(() => history.replaceState(null, "", location.pathname + location.hash));
+  await page.keyboard.press("Escape");
   await expect(page.getByTestId("onboarding-overlay")).toHaveCount(0);
   await expect(page.getByTestId("canvas-empty-state")).toBeVisible();
 
