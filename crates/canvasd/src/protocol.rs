@@ -774,6 +774,12 @@ pub enum ServerMsg {
     NoteUpserted {
         note: SnapshotNote,
     },
+    /// Recovered snapshot content was imported into newly created boards.
+    SnapshotNotesRecovered {
+        boards: Vec<SnapshotBoard>,
+        notes: Vec<SnapshotNote>,
+        artifacts: Vec<SnapshotArtifact>,
+    },
     /// A kanban note was removed.
     NoteDeleted {
         note_id: String,

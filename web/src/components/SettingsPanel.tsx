@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { panelRoot } from "./panelChrome";
 import { useBoard } from "../store/board";
+import { isTauri } from "../daemon/tauriClient";
 
 const THEMES = [
   { key: "obsidian", label: "Obsidian", sw: "#0e0e10" },
@@ -36,6 +37,170 @@ const rowBtn: React.CSSProperties = {
   color: "var(--cv-ink)",
 };
 
+type DatabaseSnapshotPreview = {
+  format: string;
+  schemaVersion: number;
+  canvasId: string;
+  fileSizeBytes: number;
+  recoverableArtifactCount: number;
+  integrityOk: boolean;
+  tableCounts: Record<string, number | null>;
+};
+
+const backupText: React.CSSProperties = {
+  fontSize: "var(--cv-text-xxs)",
+  color: "var(--cv-ink-dim)",
+  lineHeight: 1.4,
+  overflowWrap: "anywhere",
+};
+
+type BackupRestore = { source: string; destination: string } | { workspace: string; transcripts: number };
+
+type BackupQueue = { destination: string | null; error?: string };
+type WorkspaceLaunchOutcome = "ready" | "starting";
+
+function BackupPackageControls({
+  queue,
+  setQueue,
+}: {
+  queue: BackupQueue | undefined;
+  setQueue: (queue: BackupQueue) => void;
+}) {
+  const [restore, setRestore] = useState<BackupRestore | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [feedback, setFeedback] = useState<string | null>(null);
+  const pending = queue?.destination;
+
+  const runBackupAction = async (action: () => Promise<void>) => {
+    if (busy) return;
+    setBusy(true);
+    setFeedback(null);
+    try {
+      await action();
+    } catch (error) {
+      setFeedback(error instanceof Error ? error.message : String(error));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const scheduleBackup = () => runBackupAction(async () => {
+    const { save } = await import("@tauri-apps/plugin-dialog");
+    const destination = await save({
+      title: "Choose where to save the backup package",
+      defaultPath: `agent-canvas-backup-${new Date().toISOString().replace(/[:.]/g, "-")}.tar`,
+      filters: [{ name: "Canvas backup package", extensions: ["tar"] }],
+    });
+    if (!destination) return;
+    const { invoke } = await import("@tauri-apps/api/core");
+    await invoke("schedule_backup_export", { destination });
+    setQueue({ destination });
+  });
+
+  const cancelBackup = () => runBackupAction(async () => {
+    const { invoke } = await import("@tauri-apps/api/core");
+    await invoke("cancel_backup_export");
+    setQueue({ destination: null });
+    setFeedback("Scheduled backup canceled.");
+  });
+
+  const chooseRestore = () => runBackupAction(async () => {
+    const { open } = await import("@tauri-apps/plugin-dialog");
+    const source = await open({
+      title: "Choose a Canvas backup package",
+      multiple: false,
+      filters: [{ name: "Canvas backup package", extensions: ["tar"] }],
+    });
+    if (typeof source !== "string") return;
+    const destination = await open({
+      title: "Choose an existing folder without Canvas data",
+      directory: true,
+      multiple: false,
+    });
+    if (typeof destination !== "string") return;
+    setRestore({ source, destination });
+  });
+
+  const confirmRestore = () => runBackupAction(async () => {
+    if (!restore || !("source" in restore)) return;
+    const { source, destination } = restore;
+    const { invoke } = await import("@tauri-apps/api/core");
+    const transcripts = await invoke<number>("restore_backup_package", { source, destination });
+    setRestore({ workspace: destination, transcripts });
+  });
+
+  const openWorkspace = (workspace?: string) => runBackupAction(async () => {
+    if (workspace === undefined) {
+      const { open } = await import("@tauri-apps/plugin-dialog");
+      const folder = await open({
+        title: "Choose an existing Canvas workspace",
+        directory: true,
+        multiple: false,
+      });
+      if (typeof folder !== "string") return;
+      workspace = folder;
+    }
+    const { invoke } = await import("@tauri-apps/api/core");
+    setFeedback("Opening the workspace…");
+    const outcome = await invoke<WorkspaceLaunchOutcome>("open_backup_workspace", { workspace });
+    setFeedback(outcome === "ready"
+      ? "Workspace opened in a new window."
+      : "The workspace is still starting. Check for the new Canvas window.");
+  });
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 5, ...backupText }}>
+      <div>A backup package saves board records and terminal transcripts. Repositories, worktrees, linked files, and vaults stay in their original locations.</div>
+      <div style={{ display: "flex", gap: 6 }}>
+        <button className="glass" style={rowBtn} disabled={busy || pending !== null} onClick={() => void scheduleBackup()}>
+          Schedule backup…
+        </button>
+        <button className="glass" style={rowBtn} disabled={busy} onClick={() => void chooseRestore()}>
+          Restore backup…
+        </button>
+      </div>
+      <button className="glass" style={{ ...rowBtn, alignSelf: "flex-start" }} disabled={busy} onClick={() => void openWorkspace()}>
+        Open workspace folder…
+      </button>
+      {pending && (
+        <div>
+          <div role="status">Backup scheduled for <code>{pending}</code>. Quit Canvas and stop any canvasd process using this board, then reopen Canvas.</div>
+          <button className="glass" style={rowBtn} disabled={busy} onClick={() => void cancelBackup()}>
+            Cancel scheduled backup
+          </button>
+        </div>
+      )}
+      {restore && "source" in restore && (
+        <div role="group" aria-label="Confirm backup restore">
+          <div>Restore <code>{restore.source}</code> into <code>{restore.destination}</code>. Choose a separate folder without Canvas data to keep your current workspace intact. Use a backup you created for a trusted workspace.</div>
+          <div style={{ display: "flex", gap: 6, marginTop: 5 }}>
+            <button className="glass" style={rowBtn} disabled={busy} onClick={() => setRestore(null)}>
+              Cancel backup restore
+            </button>
+            <button className="glass" style={rowBtn} disabled={busy} onClick={() => void confirmRestore()}>
+              Restore to this folder
+            </button>
+          </div>
+        </div>
+      )}
+      {restore && "workspace" in restore && (
+        <div>
+          <div role="status">
+            Board restored to <code>{restore.workspace}</code> with {restore.transcripts} terminal {restore.transcripts === 1 ? "transcript" : "transcripts"}.
+          </div>
+          <button className="glass" style={rowBtn} disabled={busy} onClick={() => void openWorkspace(restore.workspace)}>
+            Open restored workspace
+          </button>
+        </div>
+      )}
+      {busy && !feedback && <div role="status">Working…</div>}
+      {(feedback ?? queue?.error) && (
+        <div role="status" style={{ color: "var(--cv-accent)" }}>{feedback ?? queue?.error}</div>
+      )}
+    </div>
+  );
+}
+
 /** App settings — theme, terminal font, OS notifications, canvas
  * housekeeping, daemon link and a keyboard cheat-sheet. */
 export function SettingsPanel() {
@@ -53,10 +218,147 @@ export function SettingsPanel() {
   const snapAlign = useBoard((s) => s.snapAlign);
   const toggleSnapAlign = useBoard((s) => s.toggleSnapAlign);
   const vaultDir = useBoard((s) => s.vaultDir);
+  const recoveryBackupFile = useBoard((s) => s.recoveryBackupFile);
   const supported = typeof Notification !== "undefined";
   const [perm, setPerm] = useState<NotificationPermission>(supported ? Notification.permission : "denied");
   const [cleared, setCleared] = useState<number | null>(null);
   const [importFeedback, setImportFeedback] = useState<string | null>(null);
+  const [databaseSnapshotBusy, setDatabaseSnapshotBusy] = useState(false);
+  const [databaseSnapshotFeedback, setDatabaseSnapshotFeedback] = useState<string | null>(null);
+  const [inspectedSnapshot, setInspectedSnapshot] = useState<{ path: string; preview: DatabaseSnapshotPreview } | null>(null);
+  const [restorePending, setRestorePending] = useState<boolean | null>(null);
+  const [confirmRestore, setConfirmRestore] = useState(false);
+  const [backupQueue, setBackupQueue] = useState<BackupQueue>();
+  const databaseSnapshotPreview = inspectedSnapshot?.preview;
+  const snapshotNoteCount = databaseSnapshotPreview?.tableCounts.notes ?? 0;
+  const snapshotArtifactCount = databaseSnapshotPreview?.recoverableArtifactCount ?? 0;
+  const recoverableItems = snapshotNoteCount + snapshotArtifactCount;
+  const [localDataPath, setLocalDataPath] = useState<string | null>(null);
+  const inDesktopApp = isTauri();
+
+  useEffect(() => {
+    if (!inDesktopApp) return;
+    let mounted = true;
+    const core = import("@tauri-apps/api/core");
+    void core
+      .then(({ invoke }) => invoke<string>("local_data_location"))
+      .then((path) => { if (mounted) setLocalDataPath(path); })
+      .catch(() => {});
+    void core
+      .then(({ invoke }) => invoke<boolean>("database_restore_pending"))
+      .then((pending) => { if (mounted) setRestorePending(pending); })
+      .catch((error) => {
+        if (mounted) setDatabaseSnapshotFeedback(`Could not check for a scheduled restore. ${String(error)}`);
+      });
+    void core
+      .then(({ invoke }) => invoke<string | null>("backup_export_pending"))
+      .then((destination) => { if (mounted) setBackupQueue({ destination }); })
+      .catch((error) => {
+        if (mounted) setBackupQueue({ destination: null, error: `Could not check for a scheduled backup. ${String(error)}` });
+      });
+    return () => { mounted = false; };
+  }, [inDesktopApp]);
+
+  const exportDatabaseSnapshot = async () => {
+    if (!inDesktopApp || databaseSnapshotBusy) return;
+    setDatabaseSnapshotBusy(true);
+    setDatabaseSnapshotFeedback(null);
+    try {
+      const { save } = await import("@tauri-apps/plugin-dialog");
+      const destination = await save({
+        title: "Export Agent Canvas database snapshot",
+        defaultPath: `agent-canvas-board-${new Date().toISOString().replace(/[:.]/g, "-")}.db`,
+        filters: [{ name: "SQLite database", extensions: ["db"] }],
+      });
+      if (!destination) return;
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("backup_database", { destination });
+      setDatabaseSnapshotFeedback("SQLite snapshot saved. Use Inspect snapshot to see your recovery options.");
+    } catch (error) {
+      setDatabaseSnapshotFeedback(error instanceof Error ? error.message : String(error));
+    } finally {
+      setDatabaseSnapshotBusy(false);
+    }
+  };
+
+  const inspectDatabaseSnapshot = async () => {
+    if (!inDesktopApp || databaseSnapshotBusy) return;
+    setDatabaseSnapshotBusy(true);
+    setDatabaseSnapshotFeedback(null);
+    setInspectedSnapshot(null);
+    setConfirmRestore(false);
+    try {
+      const { open } = await import("@tauri-apps/plugin-dialog");
+      const path = await open({
+        title: "Inspect Agent Canvas database snapshot",
+        multiple: false,
+        directory: false,
+        filters: [{ name: "SQLite database", extensions: ["db"] }],
+      });
+      if (typeof path !== "string") return;
+      const { invoke } = await import("@tauri-apps/api/core");
+      const preview = await invoke<DatabaseSnapshotPreview>("inspect_database_snapshot", { path });
+      setInspectedSnapshot({ path, preview });
+    } catch (error) {
+      setDatabaseSnapshotFeedback(error instanceof Error ? error.message : String(error));
+    } finally {
+      setDatabaseSnapshotBusy(false);
+    }
+  };
+  const recoverSnapshotContent = async () => {
+    if (!inspectedSnapshot || databaseSnapshotBusy) return;
+    setDatabaseSnapshotBusy(true);
+    setDatabaseSnapshotFeedback(null);
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      const [boardCount, notes, artifacts] = await invoke<[number, number, number]>("recover_snapshot_content", {
+        path: inspectedSnapshot.path,
+        canvasId: inspectedSnapshot.preview.canvasId,
+      });
+      setInspectedSnapshot(null);
+      setConfirmRestore(false);
+      setDatabaseSnapshotFeedback(`Recovered ${notes} task notes and ${artifacts} text artifacts across ${boardCount} new boards. Find them in the board switcher.`);
+    } catch (error) {
+      setDatabaseSnapshotFeedback(error instanceof Error ? error.message : String(error));
+    } finally {
+      setDatabaseSnapshotBusy(false);
+    }
+  };
+
+  const scheduleDatabaseRestore = async () => {
+    if (!inspectedSnapshot?.preview.integrityOk || restorePending !== false || !confirmRestore || databaseSnapshotBusy) return;
+    setDatabaseSnapshotBusy(true);
+    setDatabaseSnapshotFeedback(null);
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("schedule_database_restore", {
+        path: inspectedSnapshot.path,
+        canvasId: inspectedSnapshot.preview.canvasId,
+      });
+      setRestorePending(true);
+      setConfirmRestore(false);
+    } catch (error) {
+      setDatabaseSnapshotFeedback(error instanceof Error ? error.message : String(error));
+    } finally {
+      setDatabaseSnapshotBusy(false);
+    }
+  };
+
+  const cancelDatabaseRestore = async () => {
+    if (restorePending !== true || databaseSnapshotBusy) return;
+    setDatabaseSnapshotBusy(true);
+    setDatabaseSnapshotFeedback(null);
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("cancel_database_restore");
+      setRestorePending(false);
+      setDatabaseSnapshotFeedback("Scheduled restore canceled.");
+    } catch (error) {
+      setDatabaseSnapshotFeedback(error instanceof Error ? error.message : String(error));
+    } finally {
+      setDatabaseSnapshotBusy(false);
+    }
+  };
   return (
     <div
       style={{ ...panelRoot, padding: "12px 10px", overflow: "hidden" }}
@@ -228,6 +530,97 @@ export function SettingsPanel() {
       <div style={{ fontSize: "var(--cv-text-xxs)", fontWeight: 400, color: "var(--cv-ink-dim)", padding: "8px 12px 6px", letterSpacing: "0.02em" }}>
         Board data
       </div>
+      {recoveryBackupFile && (
+        <div style={{ ...backupText, padding: "0 12px 8px" }}>
+          Damaged database kept at <code>.canvas/{recoveryBackupFile}</code> inside the board folder.
+        </div>
+      )}
+      {inDesktopApp && (
+        <div style={{ padding: "0 12px 8px", display: "flex", flexDirection: "column", gap: 5 }}>
+          <BackupPackageControls queue={backupQueue} setQueue={setBackupQueue} />
+          <div style={{ display: "flex", gap: 6 }}>
+            <button
+              aria-label="Export database snapshot"
+              className="glass"
+              disabled={databaseSnapshotBusy}
+              onClick={() => void exportDatabaseSnapshot()}
+              style={{ ...rowBtn, opacity: databaseSnapshotBusy ? 0.6 : 1 }}
+            >
+              {databaseSnapshotBusy ? "working…" : "export snapshot"}
+            </button>
+            <button
+              aria-label="Inspect database snapshot"
+              className="glass"
+              disabled={databaseSnapshotBusy}
+              onClick={() => void inspectDatabaseSnapshot()}
+              style={{ ...rowBtn, opacity: databaseSnapshotBusy ? 0.6 : 1 }}
+            >
+              inspect snapshot
+            </button>
+          </div>
+          <div style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)", lineHeight: 1.4 }}>
+            A snapshot contains local board records and task text. Terminal transcripts, repositories, worktrees, vault files, CLI credentials and visual settings live separately.
+          </div>
+          <div style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)", lineHeight: 1.4 }}>
+            Live data: <code>{localDataPath || "loading local data location…"}</code>. Uninstalling the app does not remove this folder; keep it and your worktrees/vaults when cleaning up.
+          </div>
+          {restorePending && (
+            <div style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)", lineHeight: 1.4 }}>
+              <div role="status">Database restore scheduled. Quit Canvas and stop any canvasd process using this board, then reopen Canvas to apply the snapshot.</div>
+              <button className="glass" style={rowBtn} disabled={databaseSnapshotBusy} onClick={() => void cancelDatabaseRestore()}>
+                Cancel scheduled restore
+              </button>
+            </div>
+          )}
+          {databaseSnapshotPreview && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 5, fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)", lineHeight: 1.4, padding: "5px 7px", border: "1px solid var(--cv-hairline)", borderRadius: 7 }}>
+              <div role="status" aria-label="Database snapshot preview">
+                <div>Integrity: {databaseSnapshotPreview.integrityOk ? "passed" : "failed"} · schema {databaseSnapshotPreview.schemaVersion} · {(databaseSnapshotPreview.fileSizeBytes / (1024 * 1024)).toFixed(1)} MB</div>
+                <div>Boards {databaseSnapshotPreview.tableCounts.boards ?? "—"} · agents {databaseSnapshotPreview.tableCounts.agents ?? "—"} · tasks {databaseSnapshotPreview.tableCounts.delegations ?? "—"} · notes {databaseSnapshotPreview.tableCounts.notes ?? "—"}</div>
+                <div>Canvas ID {databaseSnapshotPreview.canvasId}</div>
+              </div>
+              <div>Recovery copies task notes and {snapshotArtifactCount} text artifacts into new boards named after their source boards. Linked files are excluded.</div>
+              {recoverableItems > 0 && recoverableItems <= 500 && (
+                <button className="glass" style={rowBtn} disabled={databaseSnapshotBusy} onClick={() => void recoverSnapshotContent()}>
+                  Recover board content
+                </button>
+              )}
+              {recoverableItems > 500 && <div>This snapshot exceeds the 500 item recovery limit.</div>}
+              {recoverableItems === 0 && <div>This snapshot has no task notes or inline text artifacts to recover.</div>}
+              {databaseSnapshotPreview.integrityOk && restorePending === false && (
+                <button
+                  aria-expanded={confirmRestore}
+                  className="glass"
+                  style={rowBtn}
+                  disabled={databaseSnapshotBusy}
+                  onClick={() => setConfirmRestore((shown) => !shown)}
+                >
+                  Restore database…
+                </button>
+              )}
+              {confirmRestore && (
+                <div role="group" aria-label="Confirm database restore">
+                  <div>On the next launch, Canvas will save a rollback copy and replace the current board records with this snapshot. Restored jobs will stay paused. Files and transcripts live outside the database.</div>
+                  <div>Use a snapshot you created for a trusted workspace. Save your work before quitting Canvas.</div>
+                  <div style={{ display: "flex", gap: 6, marginTop: 5 }}>
+                    <button className="glass" style={rowBtn} disabled={databaseSnapshotBusy} onClick={() => setConfirmRestore(false)}>
+                      Keep current database
+                    </button>
+                    <button className="glass" style={rowBtn} disabled={databaseSnapshotBusy} onClick={() => void scheduleDatabaseRestore()}>
+                      Schedule restore
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+          {databaseSnapshotFeedback && (
+            <div role="status" style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-accent)" }}>
+              {databaseSnapshotFeedback}
+            </div>
+          )}
+        </div>
+      )}
       <div style={{ padding: "0 12px 8px", display: "flex", gap: 8 }}>
         <button
           aria-label="Export board settings as JSON"
