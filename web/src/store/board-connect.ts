@@ -863,6 +863,7 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
               approvalAckSupported: msg.features?.includes("approval_ack") ?? false,
               coordinatorInputAckSupported: msg.features?.includes("coordinator_input_ack") ?? false,
               repoUrl: msg.repo_url ?? null,
+              gitAvailability: msg.git_availability ?? "missing",
               canvasId: snapshotCanvasId,
               recoveryBackupFile: snapshotCanvasId && typeof msg.recovery_backup_file === "string"
                 && /^board\.db\.corrupt-[0-9]+(?:-[0-9]+)?$/.test(msg.recovery_backup_file)
