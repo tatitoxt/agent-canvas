@@ -2267,7 +2267,15 @@ fn workspace_trust_file(repo_root: &std::path::Path) -> Option<PathBuf> {
 
 /// Untrusted workspaces start with every persisted schedule paused until the
 /// user explicitly creates or enables one there; that opt-in is remembered
-/// outside the workspace so reopening it keeps the user's choice.
+/// outside the workspace so reopening it keeps the user's choice. The marker
+/// records the workspace's canvas id so a replacement folder at the same path
+/// does not inherit the original workspace's execution trust.
+fn workspace_trust_valid(repo_root: &std::path::Path, canvas_id: &str) -> bool {
+    workspace_trust_file(repo_root)
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .map(|recorded| recorded.trim() == canvas_id)
+        .unwrap_or(false)
+}
 fn mark_workspace_trusted(state: &CanvasState) {
     if std::env::var_os(workspace_launch::UNTRUSTED_WORKSPACE_ENV).is_none() {
         return;
@@ -2276,7 +2284,7 @@ fn mark_workspace_trusted(state: &CanvasState) {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let _ = std::fs::write(path, b"trusted\n");
+        let _ = std::fs::write(path, state.store.canvas_id().as_bytes());
     }
 }
 
@@ -4220,9 +4228,7 @@ fn main() {
             })?);
             store.mark_all_exited()?;
             if std::env::var_os(workspace_launch::UNTRUSTED_WORKSPACE_ENV).is_some()
-                && !workspace_trust_file(&repo_root)
-                    .map(|path| path.is_file())
-                    .unwrap_or(false)
+                && !workspace_trust_valid(&repo_root, store.canvas_id())
             {
                 for (id, ..) in store.automations_snapshot().unwrap_or_default() {
                     store.automation_paused(&id)?;
