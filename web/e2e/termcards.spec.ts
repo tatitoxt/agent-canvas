@@ -1496,6 +1496,12 @@ test("reconnecting a terminal tab without a pending resize does not overwrite an
   const tabB = await browser.newPage();
   for (const page of [tabA, tabB]) {
     await page.addInitScript(() => {
+      // Raw browser.newPage() tabs bypass the fixture that seeds onboarding
+      // as complete; without this the welcome overlay swallows the clicks.
+      localStorage.setItem("cv-onboarding-v1", JSON.stringify({
+        welcomeDismissed: true,
+        hints: { spawn: true, complete: true },
+      }));
       const NativeWebSocket = window.WebSocket;
       const sockets: WebSocket[] = [];
       const resizeFrames: unknown[] = [];
