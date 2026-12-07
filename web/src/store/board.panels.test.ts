@@ -205,12 +205,17 @@ describe("workspace sizes", () => {
 describe("quick panel commands", () => {
   beforeEach(reset);
 
-  it("routes Dex Tickets and Mission Map to their own panels", () => {
-    useBoard.getState().quickRequest("open dex tickets");
+  it("routes Clave Tickets and Mission Map to their own panels", () => {
+    useBoard.getState().quickRequest("open clave tickets");
     expect(node("panel-tickets")).toBeTruthy();
     expect(node("panel-notes")).toBeUndefined();
     useBoard.getState().quickRequest("open mission map");
     expect(node("panel-usage")).toBeTruthy();
+  });
+
+  it("keeps the legacy dex tickets command working without exposing it as the panel name", () => {
+    useBoard.getState().quickRequest("open dex tickets");
+    expect(node("panel-tickets")).toBeTruthy();
   });
 
   it("keeps all cards open when the quick close-all command cannot save a Vault draft", async () => {

@@ -72,7 +72,7 @@ export const threadKeyForCanvas = (canvasId: string | null | undefined) =>
 const MAX_THREAD_LINES = 60;
 const MAX_THREAD_LINE_CHARS = 24_000;
 const MAX_THREAD_STORAGE_CHARS = 400_000;
-const THREAD_HISTORY_TRUNCATED_NOTICE = "Older Dex messages were omitted from saved history to fit local storage limits.";
+const THREAD_HISTORY_TRUNCATED_NOTICE = "Older Clave messages were omitted from saved history to fit local storage limits.";
 
 function threadLineForStorage(line: ThreadLine): ThreadLine {
   if (line.text.length <= MAX_THREAD_LINE_CHARS) return line;
