@@ -16,8 +16,7 @@ use canvasd::orchestrate::{
     DelegateParams, InputDisposition, Orchestrator, SpawnParams, TaskSpawner,
 };
 use canvasd::protocol::{
-    AgentStatus, CoordinatorInputReceipt, CoordinatorInputRequest, ServerMsg, SnapshotAutomation,
-    StatusSource,
+    AgentStatus, CoordinatorInputReceipt, CoordinatorInputRequest, ServerMsg, StatusSource,
 };
 use canvasd::store::Store;
 use std::collections::{HashMap, HashSet};
@@ -26,6 +25,171 @@ use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::broadcast;
 use tracing::warn;
+
+mod workspace_launch;
+
+struct WorkspaceLaunchReport(PathBuf);
+
+struct WorkspaceLock {
+    path: PathBuf,
+    contents: String,
+    #[cfg(unix)]
+    inode: u64,
+}
+
+impl WorkspaceLock {
+    fn owns_current_file(&self) -> bool {
+        std::fs::metadata(&self.path)
+            .map(|metadata| {
+                metadata.is_file()
+                    && std::fs::read_to_string(&self.path).ok().as_deref()
+                        == Some(self.contents.as_str())
+                    && self.matches_inode(&metadata)
+            })
+            .unwrap_or(false)
+    }
+
+    #[cfg(unix)]
+    fn matches_inode(&self, metadata: &std::fs::Metadata) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        metadata.ino() == self.inode
+    }
+
+    #[cfg(not(unix))]
+    fn matches_inode(&self, _metadata: &std::fs::Metadata) -> bool {
+        true
+    }
+
+    fn acquire(path: PathBuf) -> std::io::Result<Self> {
+        use std::io::ErrorKind;
+        let create = || {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+        };
+        let create_lock = |file: &mut std::fs::File| -> std::io::Result<Self> {
+            use std::io::Write;
+            let contents = format!("{}\n", std::process::id());
+            write!(file, "{contents}")?;
+            #[cfg(unix)]
+            let inode = {
+                use std::os::unix::fs::MetadataExt;
+                file.metadata()?.ino()
+            };
+            Ok(Self {
+                path: path.clone(),
+                contents,
+                #[cfg(unix)]
+                inode,
+            })
+        };
+        match create() {
+            Ok(mut file) => create_lock(&mut file),
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+                let stale_metadata = std::fs::symlink_metadata(&path).ok().and_then(|metadata| {
+                    if !metadata.is_file() {
+                        return Some(());
+                    }
+                    let pid = std::fs::read_to_string(&path)
+                        .ok()?
+                        .trim()
+                        .parse::<u32>()
+                        .ok()?;
+                    (!workspace_process_exists(pid)).then_some(())
+                });
+                if stale_metadata.is_none() {
+                    return Err(error);
+                }
+                let reclaim = path.with_file_name(format!(
+                    ".{}-reclaim-{}",
+                    path.file_name()
+                        .and_then(|name| name.to_str())
+                        .unwrap_or("workspace-open"),
+                    std::process::id()
+                ));
+                match std::fs::rename(&path, &reclaim) {
+                    Ok(()) => {
+                        let result = match create() {
+                            Ok(mut file) => create_lock(&mut file),
+                            Err(create_error) => {
+                                let _ = std::fs::rename(&reclaim, &path);
+                                Err(create_error)
+                            }
+                        };
+                        if result.is_ok() {
+                            let _ = std::fs::remove_file(&reclaim);
+                        }
+                        result
+                    }
+                    Err(rename_error) if rename_error.kind() == ErrorKind::NotFound => {
+                        match create() {
+                            Ok(mut file) => create_lock(&mut file),
+                            Err(create_error) => Err(create_error),
+                        }
+                    }
+                    Err(rename_error) => Err(rename_error),
+                }
+            }
+            Err(error) => Err(error),
+        }
+    }
+}
+
+#[cfg(unix)]
+fn workspace_process_exists(pid: u32) -> bool {
+    std::process::Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(true)
+}
+
+#[cfg(windows)]
+fn workspace_process_exists(pid: u32) -> bool {
+    std::process::Command::new("tasklist")
+        .args(["/FI", &format!("PID eq {pid}")])
+        .output()
+        .map(|output| String::from_utf8_lossy(&output.stdout).contains(&pid.to_string()))
+        .unwrap_or(true)
+}
+
+impl Drop for WorkspaceLock {
+    fn drop(&mut self) {
+        if self.owns_current_file() {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+impl WorkspaceLaunchReport {
+    fn from_path(path: PathBuf) -> Option<Self> {
+        (path.is_absolute() && path.file_name().is_some_and(|name| name == "ready"))
+            .then_some(Self(path))
+    }
+
+    fn acknowledge(&self) -> std::io::Result<()> {
+        use std::io::ErrorKind;
+
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&self.0)
+        {
+            Ok(_) => Ok(()),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+                match std::fs::symlink_metadata(&self.0) {
+                    Ok(marker) if marker.is_file() && marker.len() == 0 => Ok(()),
+                    Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+                    Ok(_) => Err(error),
+                    Err(error) => Err(error),
+                }
+            }
+            Err(error) => Err(error),
+        }
+    }
+}
 
 /// Published artifacts: share id → (title, mime, bytes). Same shape as the
 /// daemon's — one contract, two serving runtimes.
@@ -2086,6 +2250,44 @@ fn fire_loop(
     dispatched
 }
 
+fn workspace_trust_file(repo_root: &std::path::Path) -> Option<PathBuf> {
+    use std::hash::{Hash, Hasher};
+    let canon = std::fs::canonicalize(repo_root).unwrap_or_else(|_| repo_root.to_path_buf());
+    let mut first = std::collections::hash_map::DefaultHasher::new();
+    canon.hash(&mut first);
+    let mut second = std::collections::hash_map::DefaultHasher::new();
+    "canvas-workspace-trust".hash(&mut second);
+    canon.hash(&mut second);
+    Some(
+        canvasd::paths::canvas_config_dir()?
+            .join("trusted-workspaces")
+            .join(format!("{:016x}{:016x}", first.finish(), second.finish())),
+    )
+}
+
+/// Untrusted workspaces start with every persisted schedule paused until the
+/// user explicitly creates or enables one there; that opt-in is remembered
+/// outside the workspace so reopening it keeps the user's choice. The marker
+/// records the workspace's canvas id so a replacement folder at the same path
+/// does not inherit the original workspace's execution trust.
+fn workspace_trust_valid(repo_root: &std::path::Path, canvas_id: &str) -> bool {
+    workspace_trust_file(repo_root)
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .map(|recorded| recorded.trim() == canvas_id)
+        .unwrap_or(false)
+}
+fn mark_workspace_trusted(state: &CanvasState) {
+    if std::env::var_os(workspace_launch::UNTRUSTED_WORKSPACE_ENV).is_none() {
+        return;
+    }
+    if let Some(path) = workspace_trust_file(&state.repo_root) {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(path, state.store.canvas_id().as_bytes());
+    }
+}
+
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 fn create_loop(
@@ -2099,6 +2301,7 @@ fn create_loop(
     pattern: Option<String>,
     max_runs: Option<u32>,
 ) -> Result<String, String> {
+    mark_workspace_trusted(&state);
     let trigger = match trigger.as_str() {
         "idle" | "match" => trigger.as_str(),
         _ => "interval",
@@ -2208,6 +2411,9 @@ fn set_loop_enabled(
     loop_id: String,
     enabled: bool,
 ) -> Result<(), String> {
+    if enabled {
+        mark_workspace_trusted(&state);
+    }
     let changed = state
         .store
         .loop_set_enabled(&loop_id, enabled)
@@ -2242,6 +2448,7 @@ fn create_automation(
     on_approval: Option<String>,
     interval_secs: Option<u64>,
 ) -> Result<String, String> {
+    mark_workspace_trusted(&state);
     let level = canvasd::protocol::normalize_permission(permission.as_deref());
     let policy = if on_approval.as_deref() == Some("deny") {
         "deny"
@@ -2265,24 +2472,14 @@ fn create_automation(
             interval,
         )
         .map_err(|e| e.to_string())?;
-    emit_control(
-        &app,
-        &ServerMsg::AutomationSaved {
-            automation: SnapshotAutomation {
-                id: id.clone(),
-                name,
-                prompt,
-                command,
-                workspace_id,
-                permission: level.to_string(),
-                idle_secs: idle,
-                on_approval: policy.to_string(),
-                last_run_at: None,
-                interval_secs: interval,
-                next_run_at: None,
+    if let Ok(Some(row)) = state.store.automation_row(&id) {
+        emit_control(
+            &app,
+            &ServerMsg::AutomationSaved {
+                automation: canvasd::control::automation_to_snapshot(row),
             },
-        },
-    );
+        );
+    }
     Ok(id)
 }
 
@@ -2391,6 +2588,34 @@ fn run_automation_row(
     let _ = ready.send(());
     disposition?;
     Ok(id)
+}
+
+#[tauri::command]
+fn set_automation_enabled(
+    app: AppHandle,
+    state: State<'_, CanvasState>,
+    automation_id: String,
+    enabled: bool,
+) -> Result<(), String> {
+    if enabled {
+        mark_workspace_trusted(&state);
+    }
+    let changed = state
+        .store
+        .automation_set_enabled(&automation_id, enabled)
+        .map_err(|error| error.to_string())?;
+    if !changed {
+        return Err("automation missing or has no repeating schedule".into());
+    }
+    if let Ok(Some(row)) = state.store.automation_row(&automation_id) {
+        emit_control(
+            &app,
+            &ServerMsg::AutomationSaved {
+                automation: canvasd::control::automation_to_snapshot(row),
+            },
+        );
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -2992,6 +3217,329 @@ fn share_create(
 #[tauri::command]
 fn export_state(state: State<'_, CanvasState>) -> Result<serde_json::Value, String> {
     Ok(canvasd::export::state_json(&state.store))
+}
+
+/// Export a transactionally consistent copy of local SQLite board state.
+#[tauri::command]
+fn backup_database(destination: String, state: State<'_, CanvasState>) -> Result<(), String> {
+    state
+        .store
+        .backup_database(std::path::Path::new(&destination))
+        .map_err(|error| format!("could not export database snapshot: {error:#}"))
+}
+
+#[tauri::command]
+fn inspect_database_snapshot(
+    path: String,
+    state: State<'_, CanvasState>,
+) -> Result<canvasd::store::DatabaseSnapshotPreview, String> {
+    state
+        .store
+        .inspect_database_snapshot(std::path::Path::new(&path))
+        .map_err(|error| format!("could not inspect database snapshot: {error:#}"))
+}
+
+#[tauri::command]
+fn database_restore_pending(state: State<'_, CanvasState>) -> Result<bool, String> {
+    state
+        .store
+        .database_restore_pending()
+        .map_err(|error| format!("could not check for a scheduled restore: {error:#}"))
+}
+
+#[tauri::command]
+async fn schedule_database_restore(
+    state: State<'_, CanvasState>,
+    path: String,
+    canvas_id: String,
+) -> Result<(), String> {
+    let store = Arc::clone(&state.store);
+    tauri::async_runtime::spawn_blocking(move || {
+        store.schedule_database_restore(Path::new(&path), &canvas_id)
+    })
+    .await
+    .map_err(|error| format!("restore preparation could not finish: {error}"))?
+    .map_err(|error| format!("{error:#}"))
+}
+
+#[tauri::command]
+fn cancel_database_restore(state: State<'_, CanvasState>) -> Result<(), String> {
+    state
+        .store
+        .cancel_database_restore()
+        .map_err(|error| format!("{error:#}"))
+}
+
+#[tauri::command]
+fn backup_export_pending(state: State<'_, CanvasState>) -> Result<Option<String>, String> {
+    canvasd::backup_package::pending_export(&state.store)
+        .map(|destination| destination.map(|path| path.to_string_lossy().into_owned()))
+        .map_err(|error| format!("{error:#}"))
+}
+
+#[tauri::command]
+fn schedule_backup_export(
+    state: State<'_, CanvasState>,
+    destination: String,
+) -> Result<(), String> {
+    canvasd::backup_package::schedule_export(&state.store, Path::new(&destination))
+        .map_err(|error| format!("{error:#}"))
+}
+
+#[tauri::command]
+fn cancel_backup_export(state: State<'_, CanvasState>) -> Result<(), String> {
+    canvasd::backup_package::cancel_export(&state.store).map_err(|error| format!("{error:#}"))
+}
+
+#[tauri::command]
+async fn restore_backup_package(source: String, destination: String) -> Result<usize, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        canvasd::backup_package::restore(Path::new(&destination), Path::new(&source))
+    })
+    .await
+    .map_err(|error| format!("backup recovery could not finish: {error}"))?
+    .map_err(|error| format!("{error:#}"))
+}
+
+fn separate_workspace_root(current: &Path, workspace: &Path) -> anyhow::Result<PathBuf> {
+    use anyhow::Context;
+
+    let workspace = workspace
+        .canonicalize()
+        .context("find the workspace folder")?;
+    anyhow::ensure!(
+        workspace
+            != current
+                .canonicalize()
+                .context("find the current workspace")?,
+        "this workspace is already open"
+    );
+    anyhow::ensure!(workspace.is_dir(), "choose a workspace folder");
+    Ok(workspace)
+}
+
+fn backup_workspace_root(current: &Path, workspace: &Path) -> anyhow::Result<PathBuf> {
+    use anyhow::Context;
+
+    let workspace = separate_workspace_root(current, workspace)?;
+    let metadata = std::fs::symlink_metadata(workspace.join(".canvas/board.db"))
+        .context("the selected folder has no Canvas board database")?;
+    anyhow::ensure!(
+        metadata.is_file(),
+        "the selected folder has no regular board database"
+    );
+    Ok(workspace)
+}
+
+#[tauri::command]
+async fn open_backup_workspace(
+    state: State<'_, CanvasState>,
+    workspace: String,
+) -> Result<workspace_launch::LaunchOutcome, String> {
+    let current = state.repo_root.clone();
+    let store = Arc::clone(&state.store);
+    let workspace = tauri::async_runtime::spawn_blocking(move || {
+        use anyhow::Context;
+
+        let workspace = backup_workspace_root(&current, Path::new(&workspace))?;
+        store
+            .inspect_database_snapshot(&workspace.join(".canvas/board.db"))
+            .context("could not read the selected Canvas workspace")?;
+        Ok::<_, anyhow::Error>(workspace)
+    })
+    .await
+    .map_err(|error| format!("workspace inspection could not finish: {error}"))?
+    .map_err(|error| format!("{error:#}"))?;
+    launch_workspace_window(&workspace).await
+}
+
+async fn launch_workspace_window(
+    workspace: &Path,
+) -> Result<workspace_launch::LaunchOutcome, String> {
+    let executable = std::env::current_exe()
+        .map_err(|error| format!("could not find the Canvas executable: {error}"))?;
+    workspace_launch::launch_workspace(&executable, workspace)
+        .await
+        .map_err(|error| format!("{error:#}"))
+}
+
+#[tauri::command]
+fn workspace_view_ready(
+    app: AppHandle,
+    state: State<'_, CanvasState>,
+    canvas_id: String,
+) -> Result<(), String> {
+    let Some(report) = app.try_state::<WorkspaceLaunchReport>() else {
+        return Ok(());
+    };
+    if canvas_id != state.store.canvas_id() {
+        return Err("the window loaded a different Canvas board".into());
+    }
+    report.acknowledge().map_err(|error| {
+        warn!(%error, "could not report workspace readiness");
+        "could not confirm that the workspace opened".to_string()
+    })
+}
+
+fn show_backup_export_result(
+    app: &AppHandle,
+    result: anyhow::Result<Option<canvasd::backup_package::ScheduledExport>>,
+) {
+    use canvasd::backup_package::ScheduledExport;
+    use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+
+    let (kind, title, message) = match result {
+        Ok(None) => return,
+        Ok(Some(ScheduledExport::Exported {
+            destination,
+            transcripts,
+        })) => (
+            MessageDialogKind::Info,
+            "Backup saved",
+            format!(
+                "Canvas saved the board and {transcripts} terminal transcripts to:\n{}",
+                destination.display()
+            ),
+        ),
+        Ok(Some(ScheduledExport::Deferred)) => (
+            MessageDialogKind::Warning,
+            "Backup still pending",
+            "Quit every copy of Canvas and canvasd using this workspace, then reopen Canvas to export the backup.".into(),
+        ),
+        Ok(Some(ScheduledExport::Interrupted { destination })) => (
+            MessageDialogKind::Warning,
+            "Backup was interrupted",
+            format!(
+                "Check the destination before scheduling another backup:\n{}",
+                destination.display()
+            ),
+        ),
+        Err(error) => (
+            MessageDialogKind::Error,
+            "Backup could not finish",
+            format!("{error:#}"),
+        ),
+    };
+    app.dialog()
+        .message(message)
+        .title(title)
+        .kind(kind)
+        .show(|_| {});
+}
+
+fn show_database_restore_result(
+    app: &AppHandle,
+    result: anyhow::Result<Option<canvasd::store::ScheduledDatabaseRestore>>,
+) {
+    use canvasd::store::ScheduledDatabaseRestore;
+    use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+
+    let (kind, title, message) = match result {
+        Ok(None) => return,
+        Ok(Some(ScheduledDatabaseRestore::Restored { rollback })) => {
+            let mut message =
+                "Your board database was restored. Scheduled automations and loops are paused."
+                    .to_string();
+            if let Some(path) = rollback {
+                message.push_str(&format!(
+                    "\n\nPrevious database snapshot:\n{}",
+                    path.display()
+                ));
+            }
+            (MessageDialogKind::Info, "Board restored", message)
+        }
+        Ok(Some(ScheduledDatabaseRestore::Deferred)) => (
+            MessageDialogKind::Warning,
+            "Board restore still pending",
+            "Another Canvas or canvasd process is using the board. Quit every process using this board, then reopen Canvas to apply the restore.".into(),
+        ),
+        Ok(Some(ScheduledDatabaseRestore::Interrupted { snapshot })) => (
+            MessageDialogKind::Warning,
+            "Board restore was interrupted",
+            format!(
+                "Review the current boards before retrying. Canvas preserved the selected snapshot at:\n{}",
+                snapshot.display()
+            ),
+        ),
+        Err(error) => (
+            MessageDialogKind::Error,
+            "Board restore could not finish",
+            format!("{error:#}"),
+        ),
+    };
+    app.dialog()
+        .message(message)
+        .title(title)
+        .kind(kind)
+        .show(|_| {});
+}
+
+#[tauri::command]
+async fn recover_snapshot_content(
+    app: AppHandle,
+    state: State<'_, CanvasState>,
+    path: String,
+    canvas_id: String,
+) -> Result<(usize, usize, usize), String> {
+    let store = Arc::clone(&state.store);
+    let canvasd::store::RecoveredBoardContent {
+        boards,
+        notes,
+        artifacts,
+    } = tauri::async_runtime::spawn_blocking(move || {
+        store.recover_snapshot_content(Path::new(&path), &canvas_id)
+    })
+    .await
+    .map_err(|error| format!("board recovery could not finish: {error}"))?
+    .map_err(|error| format!("could not recover board content: {error:#}"))?;
+    let counts = (boards.len(), notes.len(), artifacts.len());
+    emit_control(
+        &app,
+        &ServerMsg::SnapshotNotesRecovered {
+            boards,
+            notes,
+            artifacts,
+        },
+    );
+    Ok(counts)
+}
+
+#[tauri::command]
+fn local_data_location(state: State<'_, CanvasState>) -> String {
+    state.store.database_path().display().to_string()
+}
+
+#[cfg(test)]
+mod workspace_launch_tests {
+    use super::{backup_workspace_root, WorkspaceLaunchReport};
+
+    #[test]
+    fn backup_workspace_requires_a_separate_canvas_database() {
+        let current = tempfile::tempdir().unwrap();
+        let selected = tempfile::tempdir().unwrap();
+        assert!(backup_workspace_root(current.path(), selected.path()).is_err());
+        std::fs::create_dir_all(selected.path().join(".canvas")).unwrap();
+        std::fs::write(selected.path().join(".canvas/board.db"), b"db").unwrap();
+        assert_eq!(
+            backup_workspace_root(current.path(), selected.path()).unwrap(),
+            selected.path().canonicalize().unwrap()
+        );
+        assert!(backup_workspace_root(current.path(), current.path()).is_err());
+    }
+
+    #[test]
+    fn workspace_readiness_marker_is_idempotent_and_preserves_existing_content() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("ready");
+        assert!(WorkspaceLaunchReport::from_path("ready".into()).is_none());
+        let report = WorkspaceLaunchReport::from_path(path.clone()).unwrap();
+        report.acknowledge().unwrap();
+        report.acknowledge().unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
+        std::fs::write(&path, b"existing").unwrap();
+        assert!(report.acknowledge().is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"existing");
+    }
 }
 
 #[cfg(test)]
@@ -3601,6 +4149,12 @@ fn main() {
         return;
     }
 
+    let workspace_launch_report = std::env::var_os(workspace_launch::READY_FILE_ENV)
+        .and_then(|path| WorkspaceLaunchReport::from_path(path.into()));
+    if workspace_launch_report.is_some() {
+        std::env::remove_var(workspace_launch::READY_FILE_ENV);
+    }
+
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -3611,7 +4165,15 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
-        .setup(|app| {
+        .setup(move |app| {
+            if let Some(report) = workspace_launch_report {
+                app.manage(report);
+            }
+            if let Some(path) = std::env::var_os(workspace_launch::LOCK_FILE_ENV) {
+                let lock = WorkspaceLock::acquire(path.into())
+                    .map_err(|error| anyhow::anyhow!("workspace is already open: {error}"))?;
+                app.manage(lock);
+            }
             let repo_root = {
                 let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
                 let home = std::env::var("HOME")
@@ -3641,8 +4203,40 @@ fn main() {
                 }
                 root
             };
-            let store = Arc::new(Store::open(&repo_root)?);
+            let export_result = canvasd::backup_package::apply_scheduled_export(&repo_root);
+            let restore_result = if matches!(
+                &export_result,
+                Ok(None | Some(canvasd::backup_package::ScheduledExport::Exported { .. }))
+            ) {
+                Store::apply_scheduled_database_restore(&repo_root)
+            } else {
+                // If the backup is still pending or needs attention, leave the
+                // current board available before attempting database replacement.
+                Ok(None)
+            };
+            let store = Arc::new(Store::open(&repo_root).map_err(|error| {
+                use tauri_plugin_dialog::DialogExt;
+                let message = format!(
+                    "Canvas could not open its local board at {}. Check that the folder is writable and the disk has space, then restart the app.\n\nDetails: {error:#}",
+                    repo_root.display()
+                );
+                app.dialog()
+                    .message(message.clone())
+                    .title("Canvas could not start")
+                    .show(|_| {});
+                anyhow::anyhow!(message)
+            })?);
             store.mark_all_exited()?;
+            if std::env::var_os(workspace_launch::UNTRUSTED_WORKSPACE_ENV).is_some()
+                && !workspace_trust_valid(&repo_root, store.canvas_id())
+            {
+                for (id, ..) in store.automations_snapshot().unwrap_or_default() {
+                    store.automation_paused(&id)?;
+                }
+                for (id, ..) in store.loops_snapshot().unwrap_or_default() {
+                    store.loop_paused(&id)?;
+                }
+            }
             // Update check on launch: downloads + installs when GitHub
             // Releases publishes a newer signed build. Silent on failure —
             // offline dev runs should not complain.
@@ -4057,6 +4651,8 @@ fn main() {
                     }
                 }
             });
+            show_backup_export_result(app.handle(), export_result);
+            show_database_restore_result(app.handle(), restore_result);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -4123,6 +4719,7 @@ fn main() {
             resume_all,
             continue_agent,
             run_automation,
+            set_automation_enabled,
             delete_automation,
             transcript,
             diff_detail,
@@ -4131,6 +4728,19 @@ fn main() {
             github_proxy,
             share_create,
             export_state,
+            backup_database,
+            inspect_database_snapshot,
+            database_restore_pending,
+            schedule_database_restore,
+            cancel_database_restore,
+            backup_export_pending,
+            schedule_backup_export,
+            cancel_backup_export,
+            restore_backup_package,
+            open_backup_workspace,
+            workspace_view_ready,
+            recover_snapshot_content,
+            local_data_location,
         ])
         .run(tauri::generate_context!())
         .expect("error while running canvas");

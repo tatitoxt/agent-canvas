@@ -5,6 +5,8 @@ use anyhow::{Context, Result};
 use fs2::FileExt;
 use rusqlite::{Connection, Error as SqliteError, ErrorCode, OpenFlags, OptionalExtension};
 use serde::Serialize;
+
+use crate::protocol::{SnapshotArtifact, SnapshotBoard, SnapshotNote};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -14,6 +16,7 @@ const PENDING_RESTORE: &str = "restore-pending.db";
 const APPLYING_RESTORE: &str = "restore-applying.db";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DatabaseSnapshotPreview {
     pub format: String,
     pub format_version: u32,
@@ -23,6 +26,36 @@ pub struct DatabaseSnapshotPreview {
     pub integrity_ok: bool,
     pub recoverable_artifact_count: u64,
     pub table_counts: BTreeMap<String, Option<u64>>,
+}
+
+#[derive(Debug)]
+pub struct RecoveredBoardContent {
+    pub boards: Vec<SnapshotBoard>,
+    pub notes: Vec<SnapshotNote>,
+    pub artifacts: Vec<SnapshotArtifact>,
+}
+
+fn recovered_board_id(
+    boards: &mut BTreeMap<String, SnapshotBoard>,
+    source_id: &str,
+    name: Option<String>,
+) -> String {
+    boards
+        .entry(source_id.into())
+        .or_insert_with(|| {
+            let title = name
+                .as_deref()
+                .map(str::trim)
+                .filter(|title| !title.is_empty())
+                .unwrap_or("Untitled board");
+            let id = uuid::Uuid::new_v4().simple().to_string();
+            SnapshotBoard {
+                board_id: format!("recovered-{id}"),
+                name: format!("{title} · Recovered ({})", &id[..6]),
+            }
+        })
+        .board_id
+        .clone()
 }
 
 #[derive(Debug)]
@@ -718,6 +751,11 @@ impl Store {
         {
             anyhow::bail!("backup destination cannot be the active database");
         }
+        if destination.file_name() == Some(std::ffi::OsStr::new(PENDING_RESTORE))
+            && destination.parent() == self.db_path.parent()
+        {
+            anyhow::bail!("backup destination cannot be the scheduled restore file");
+        }
         Self::write_snapshot(&self.conn.lock().unwrap(), destination)
     }
 
@@ -1369,6 +1407,144 @@ impl Store {
             integrity_ok: true,
             recoverable_artifact_count,
             table_counts,
+        })
+    }
+
+    /// Recover user-authored notes and inline text artifacts from a verified
+    /// snapshot into new, clearly marked boards. Runtime state, paths, agent
+    /// links and credentials are deliberately not imported.
+    pub fn recover_snapshot_content(
+        &self,
+        path: &Path,
+        expected_canvas_id: &str,
+    ) -> Result<RecoveredBoardContent> {
+        let (mut source, size) = Self::open_snapshot(path)?;
+        let read = source.transaction()?;
+        let preview = Self::preview_snapshot(&read, size)?;
+        if preview.canvas_id != expected_canvas_id {
+            anyhow::bail!("snapshot changed; inspect it again before recovering notes");
+        }
+        let count = preview
+            .table_counts
+            .get("notes")
+            .copied()
+            .flatten()
+            .unwrap_or(0);
+        let total_count = count + preview.recoverable_artifact_count;
+        if total_count == 0 || total_count > 500 {
+            anyhow::bail!("recovery requires a snapshot containing 1 to 500 recoverable items");
+        }
+        let due_column = if preview.schema_version < 10 {
+            "NULL"
+        } else {
+            "n.due"
+        };
+        let query = format!(
+            "SELECT n.board_id, (SELECT substr(b.name, 1, 80) FROM boards b WHERE b.id = n.board_id),
+                    n.col, n.text, {due_column}
+             FROM notes n ORDER BY n.board_id, n.pos, n.id"
+        );
+        let mut notes = Vec::with_capacity(count as usize);
+        let mut boards = BTreeMap::new();
+        let mut previous_source = None::<String>;
+        let mut position = 0;
+        let mut total_bytes = 0;
+        if count > 0 {
+            let mut stmt = read.prepare(&query)?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                let source_id = row.get_ref(0)?.as_str()?;
+                let col = row.get_ref(2)?.as_str()?;
+                let text = row.get_ref(3)?.as_str()?;
+                let due = match row.get_ref(4)? {
+                    rusqlite::types::ValueRef::Null => None,
+                    value => Some(value.as_str()?),
+                };
+                total_bytes += text.len();
+                if source_id.len() > 128
+                    || total_bytes > 2 * 1024 * 1024
+                    || !matches!(col, "todo" | "doing" | "done")
+                    || due.is_some_and(|value| value.len() > 32)
+                {
+                    anyhow::bail!("snapshot contains oversized or invalid notes");
+                }
+                if previous_source.as_deref() != Some(source_id) {
+                    previous_source = Some(source_id.to_owned());
+                    position = 0;
+                }
+                notes.push(SnapshotNote {
+                    note_id: format!("note-{}", uuid::Uuid::new_v4()),
+                    board_id: recovered_board_id(&mut boards, source_id, row.get(1)?),
+                    col: col.into(),
+                    text: text.into(),
+                    pos: position,
+                    due: due.map(str::to_owned),
+                });
+                position += 1;
+            }
+        }
+        let mut artifacts = Vec::new();
+        if preview.recoverable_artifact_count > 0 {
+            let mut stmt = read.prepare(
+                "SELECT a.board_id, (SELECT substr(b.name, 1, 80) FROM boards b WHERE b.id = a.board_id),
+                        a.kind, a.title, a.text, COALESCE(a.created_at, '')
+                 FROM artifacts a WHERE a.text IS NOT NULL ORDER BY a.board_id, a.created_at, a.id",
+            )?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                let source_id = row.get_ref(0)?.as_str()?;
+                let kind = row.get_ref(2)?.as_str()?;
+                let title = row.get_ref(3)?.as_str()?;
+                let text = row.get_ref(4)?.as_str()?;
+                let created_at = row.get_ref(5)?.as_str()?;
+                total_bytes += title.len() + text.len();
+                if source_id.len() > 128 || total_bytes > 2 * 1024 * 1024 || created_at.len() > 64 {
+                    anyhow::bail!("snapshot contains oversized or invalid artifacts");
+                }
+                let kind = match kind {
+                    "report" | "plan" | "diff" | "log" | "pdf" => kind,
+                    _ => "note",
+                };
+                artifacts.push(SnapshotArtifact {
+                    artifact_id: format!("art-{}", uuid::Uuid::new_v4()),
+                    board_id: recovered_board_id(&mut boards, source_id, row.get(1)?),
+                    agent_id: None,
+                    agent_name: None,
+                    kind: kind.into(),
+                    title: title.into(),
+                    path: None,
+                    text: Some(text.into()),
+                    created_at: created_at.into(),
+                });
+            }
+        }
+        read.commit()?;
+        let boards: Vec<_> = boards.into_values().collect();
+        let mut connection = self.conn.lock().unwrap();
+        let write = connection.transaction()?;
+        for board in &boards {
+            write.execute(
+                "INSERT INTO boards (id, name) VALUES (?1, ?2)",
+                (&board.board_id, &board.name),
+            )?;
+        }
+        for note in &notes {
+            write.execute(
+                "INSERT INTO notes (id, board_id, col, text, pos, due) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                rusqlite::params![note.note_id, note.board_id, note.col, note.text, note.pos, note.due],
+            )?;
+        }
+        for artifact in &artifacts {
+            write.execute(
+                "INSERT INTO artifacts (id, board_id, kind, title, text, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                rusqlite::params![artifact.artifact_id, artifact.board_id, artifact.kind, artifact.title, artifact.text, artifact.created_at],
+            )?;
+        }
+        write.commit()?;
+        Ok(RecoveredBoardContent {
+            boards,
+            notes,
+            artifacts,
         })
     }
 
@@ -2321,10 +2497,38 @@ impl Store {
         on_approval: &str,
         interval_secs: Option<u64>,
     ) -> Result<()> {
+        self.automation_created_scheduled(
+            id,
+            name,
+            prompt,
+            command,
+            workspace_id,
+            permission,
+            idle_secs,
+            on_approval,
+            interval_secs,
+            true,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn automation_created_scheduled(
+        &self,
+        id: &str,
+        name: &str,
+        prompt: &str,
+        command: &str,
+        workspace_id: Option<&str>,
+        permission: &str,
+        idle_secs: u64,
+        on_approval: &str,
+        interval_secs: Option<u64>,
+        enabled: bool,
+    ) -> Result<()> {
         self.conn.lock().unwrap().execute(
             "INSERT INTO automations (id, name, prompt, command, workspace_id, permission, idle_secs, on_approval, interval_secs, next_run_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, CASE WHEN ?9 IS NULL THEN NULL ELSE datetime('now', '+' || ?9 || ' seconds') END)",
-            (id, name, prompt, command, workspace_id, permission, idle_secs as i64, on_approval, interval_secs.map(|v| v as i64)),
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, CASE WHEN ?9 IS NULL OR ?10 = 0 THEN NULL ELSE datetime('now', '+' || ?9 || ' seconds') END)",
+            (id, name, prompt, command, workspace_id, permission, idle_secs as i64, on_approval, interval_secs.map(|v| v as i64), if enabled { 1 } else { 0 }),
         )?;
         Ok(())
     }
@@ -2375,16 +2579,47 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
-    /// Record a run: stamp last_run_at and advance the schedule so a
-    /// repeating automation fires again interval_secs from now.
+    /// Record a run: stamp last_run_at and advance an already-enabled
+    /// schedule so a repeating automation fires again interval_secs from now.
+    /// Disabled schedules stay paused when the automation is run manually.
     pub fn automation_ran(&self, id: &str) -> Result<()> {
         self.conn.lock().unwrap().execute(
             "UPDATE automations SET last_run_at = datetime('now'),
-                next_run_at = CASE WHEN interval_secs IS NULL THEN NULL
+                next_run_at = CASE WHEN interval_secs IS NULL OR next_run_at IS NULL THEN NULL
                     ELSE datetime('now', '+' || interval_secs || ' seconds') END
              WHERE id = ?1",
             (id,),
         )?;
+        Ok(())
+    }
+
+    /// Disable a schedule restored from an untrusted workspace.
+    pub fn automation_paused(&self, id: &str) -> Result<()> {
+        self.conn.lock().unwrap().execute(
+            "UPDATE automations SET next_run_at = NULL WHERE id = ?1",
+            (id,),
+        )?;
+        Ok(())
+    }
+
+    /// Enable or pause a repeating automation schedule.
+    pub fn automation_set_enabled(&self, id: &str, enabled: bool) -> Result<bool> {
+        let changed = self.conn.lock().unwrap().execute(
+            "UPDATE automations SET next_run_at =
+                CASE WHEN ?2 = 0 OR interval_secs IS NULL THEN NULL
+                     ELSE datetime('now', '+' || interval_secs || ' seconds') END
+             WHERE id = ?1 AND interval_secs IS NOT NULL",
+            (id, if enabled { 1 } else { 0 }),
+        )?;
+        Ok(changed > 0)
+    }
+
+    /// Disable a loop restored from an untrusted workspace.
+    pub fn loop_paused(&self, id: &str) -> Result<()> {
+        self.conn
+            .lock()
+            .unwrap()
+            .execute("UPDATE loops SET enabled = 0 WHERE id = ?1", (id,))?;
         Ok(())
     }
 
@@ -3352,6 +3587,125 @@ mod token_tests {
         assert!(store.token_info("alive").unwrap().unwrap().3.is_some());
 
         let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+#[cfg(test)]
+mod database_snapshot_recovery_tests {
+    use super::Store;
+
+    #[test]
+    fn recovers_source_boards_separately_without_replacing_live_notes() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::open(root.path()).unwrap();
+        let path = root.path().join("notes.db");
+        store
+            .note_upsert(
+                "shared",
+                "main",
+                "doing",
+                "From backup",
+                0,
+                Some("2026-12-31"),
+            )
+            .unwrap();
+        store.board_created("review", "Review queue").unwrap();
+        store
+            .note_upsert("review-note", "review", "todo", "Review changes", 0, None)
+            .unwrap();
+        store
+            .artifact_created(
+                "review-plan",
+                "review",
+                None,
+                "plan",
+                "Review plan",
+                None,
+                Some("Read the change."),
+            )
+            .unwrap();
+        store.backup_database(&path).unwrap();
+        store
+            .note_upsert("shared", "main", "done", "Live edit", 0, None)
+            .unwrap();
+        let super::RecoveredBoardContent {
+            boards,
+            notes: recovered,
+            artifacts,
+        } = store
+            .recover_snapshot_content(&path, store.canvas_id())
+            .unwrap();
+
+        assert_eq!(boards.len(), 2);
+        assert_eq!(recovered.len(), 2);
+        let board = &boards[0];
+        assert!(board.name.starts_with("Main · Recovered"));
+        assert!(boards[1].name.starts_with("Review queue · Recovered"));
+        assert_eq!(recovered[1].board_id, boards[1].board_id);
+        assert_eq!(artifacts.len(), 1);
+        assert_eq!(artifacts[0].board_id, boards[1].board_id);
+        assert_eq!(recovered[1].text, "Review changes");
+        assert_eq!(recovered[1].pos, 0);
+        assert_ne!(recovered[0].note_id, "shared");
+        assert_eq!(recovered[0].board_id, board.board_id);
+        assert_eq!(recovered[0].col, "doing");
+        assert_eq!(recovered[0].due.as_deref(), Some("2026-12-31"));
+        let notes = store.all_notes().unwrap();
+        assert!(notes
+            .iter()
+            .any(|note| note.0 == "shared" && note.3 == "Live edit"));
+        assert!(notes
+            .iter()
+            .any(|note| note.1 == board.board_id && note.3 == "From backup"));
+    }
+
+    #[test]
+    fn recovers_inline_artifacts_without_source_paths_or_agent_links() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::open(root.path()).unwrap();
+        store.board_created("delivery", "Delivery").unwrap();
+        store
+            .artifact_created(
+                "report",
+                "delivery",
+                Some("old-agent"),
+                "report",
+                "QA report",
+                Some("/source/report.md"),
+                Some("Everything passed"),
+            )
+            .unwrap();
+        store
+            .artifact_created(
+                "file",
+                "delivery",
+                None,
+                "pdf",
+                "File only",
+                Some("/source/file.pdf"),
+                None,
+            )
+            .unwrap();
+        let snapshot = root.path().join("content.db");
+        store.backup_database(&snapshot).unwrap();
+        let preview = store.inspect_database_snapshot(&snapshot).unwrap();
+        assert_eq!(preview.table_counts["artifacts"], Some(2));
+        assert_eq!(preview.recoverable_artifact_count, 1);
+        let recovered = store
+            .recover_snapshot_content(&snapshot, store.canvas_id())
+            .unwrap();
+        assert_eq!(recovered.boards.len(), 1);
+        assert!(recovered.boards[0].name.starts_with("Delivery · Recovered"));
+        assert!(recovered.notes.is_empty());
+        assert_eq!(recovered.artifacts.len(), 1);
+        let artifact = &recovered.artifacts[0];
+        assert_ne!(artifact.artifact_id, "report");
+        assert_eq!(artifact.board_id, recovered.boards[0].board_id);
+        assert_eq!(artifact.kind, "report");
+        assert_eq!(artifact.text.as_deref(), Some("Everything passed"));
+        assert!(artifact.path.is_none());
+        assert!(artifact.agent_id.is_none());
+        assert_eq!(store.artifacts_snapshot().unwrap().len(), 3);
     }
 }
 

@@ -424,6 +424,11 @@ pub enum ClientMsg {
     DeleteAutomation {
         automation_id: String,
     },
+    /// Enable or pause an automation's repeating schedule.
+    SetAutomationEnabled {
+        automation_id: String,
+        enabled: bool,
+    },
     /// Define a loop: a saved instruction the daemon re-sends to a live
     /// console on a trigger — 'interval' (every interval_secs), 'idle'
     /// (when the agent finishes/goes idle) or 'match' (when the PTY tail
@@ -843,6 +848,12 @@ pub enum ServerMsg {
     /// A kanban note was created or edited.
     NoteUpserted {
         note: SnapshotNote,
+    },
+    /// Recovered snapshot content was imported into newly created boards.
+    SnapshotNotesRecovered {
+        boards: Vec<SnapshotBoard>,
+        notes: Vec<SnapshotNote>,
+        artifacts: Vec<SnapshotArtifact>,
     },
     /// A kanban note was removed.
     NoteDeleted {

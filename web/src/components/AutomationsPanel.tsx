@@ -60,6 +60,7 @@ export function AutomationsPanel() {
   const createAutomation = useBoard((s) => s.createAutomation);
   const runAutomation = useBoard((s) => s.runAutomation);
   const deleteAutomation = useBoard((s) => s.deleteAutomation);
+  const setAutomationEnabled = useBoard((s) => s.setAutomationEnabled);
 
   const [name, setName] = useState("");
   const [prompt, setPrompt] = useState("");
@@ -283,6 +284,16 @@ export function AutomationsPanel() {
               >
                 {guardrailOverrides[a.id] ? "override: on" : "override"}
               </button>
+              {a.interval_secs ? (
+                <button
+                  className="cv-mini-btn"
+                  title={a.next_run_at ? "pause the repeating schedule" : "start the repeating schedule"}
+                  style={{ color: a.next_run_at ? "var(--cv-done)" : "var(--cv-ink-faint)" }}
+                  onClick={() => setAutomationEnabled(a.id, !a.next_run_at)}
+                >
+                  {a.next_run_at ? "schedule: on" : "schedule: off"}
+                </button>
+              ) : null}
               <button
                 className="cv-mini-btn"
                 style={{ color: "var(--cv-done)" }}

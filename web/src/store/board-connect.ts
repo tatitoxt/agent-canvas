@@ -1026,6 +1026,14 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
             set((st) => ({ notes: { ...st.notes, [msg.note.note_id]: msg.note } }));
             break;
           }
+          case "snapshot_notes_recovered": {
+            set((st) => ({
+              boards: { ...st.boards, ...Object.fromEntries(msg.boards.map((board) => [board.board_id, board.name])) },
+              notes: { ...st.notes, ...Object.fromEntries(msg.notes.map((note) => [note.note_id, note])) },
+              artifacts: { ...st.artifacts, ...Object.fromEntries((msg.artifacts ?? []).map((artifact) => [artifact.artifact_id, artifact])) },
+            }));
+            break;
+          }
           case "note_deleted": {
             const notes = { ...get().notes };
             delete notes[msg.note_id];

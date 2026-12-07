@@ -84,6 +84,7 @@ function Board() {
   const liveEdges = useBoard((s) => s.edges);
   const workspaces = useBoard((s) => s.workspaces);
   const connected = useBoard((s) => s.connected);
+  const canvasId = useBoard((s) => s.canvasId);
   const activeBoard = useBoard((s) => s.activeBoard);
   const orchestrators = useBoard((s) => s.orchestrators);
   const shapes = useBoard((s) => s.shapes);
@@ -95,6 +96,15 @@ function Board() {
   const toggleWire = useBoard((s) => s.toggleWire);
   const setWiring = useBoard((s) => s.setWiring);
   const { screenToFlowPosition, fitView, getNodes, getZoom, zoomTo, setNodes, setCenter } = useReactFlow();
+
+  const reportedWorkspaceCanvas = useRef<string | null>(null);
+  useEffect(() => {
+    if (!isTauri() || !connected || !canvasId || reportedWorkspaceCanvas.current === canvasId) return;
+    reportedWorkspaceCanvas.current = canvasId;
+    void import("@tauri-apps/api/core").then(({ invoke }) => invoke("workspace_view_ready", { canvasId })).catch((error) => {
+      console.error("Could not confirm that the workspace opened:", error);
+    });
+  }, [canvasId, connected]);
 
   // Full-canvas PNG export: render every node fitted into a fixed-size
   // bitmap — the "screenshot button" on the board.

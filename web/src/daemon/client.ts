@@ -149,6 +149,7 @@ export type ServerMsg =
   | { type: "memory_cards"; scope_id: string; cards: SnapshotMemoryCard[] }
   | { type: "memory_cards_write_result"; request_id: string; scope_id: string; success: boolean; error?: string | null }
   | { type: "note_upserted"; note: SnapshotNote }
+  | { type: "snapshot_notes_recovered"; boards: { board_id: string; name: string }[]; notes: SnapshotNote[]; artifacts?: SnapshotArtifact[] }
   | { type: "note_deleted"; note_id: string }
   | { type: "artifact_created"; artifact: SnapshotArtifact }
   | { type: "artifact_deleted"; artifact_id: string }
@@ -883,6 +884,10 @@ export class CanvasClient {
 
   deleteAutomation(automationId: string) {
     this.send({ cmd: "delete_automation", automation_id: automationId });
+  }
+
+  setAutomationEnabled(automationId: string, enabled: boolean) {
+    this.send({ cmd: "set_automation_enabled", automation_id: automationId, enabled });
   }
 
   createLoop(l: {

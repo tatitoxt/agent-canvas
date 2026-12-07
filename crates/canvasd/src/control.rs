@@ -1675,6 +1675,9 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
         ClientMsg::CreateAutomation { .. } => unsupported(orchestrator, "create_automation"),
         ClientMsg::RunAutomation { .. } => unsupported(orchestrator, "run_automation"),
         ClientMsg::DeleteAutomation { .. } => unsupported(orchestrator, "delete_automation"),
+        ClientMsg::SetAutomationEnabled { .. } => {
+            unsupported(orchestrator, "set_automation_enabled")
+        }
         ClientMsg::CreateLoop { .. } => unsupported(orchestrator, "create_loop"),
         ClientMsg::DeleteLoop { .. } => unsupported(orchestrator, "delete_loop"),
         ClientMsg::SetLoopEnabled { .. } => unsupported(orchestrator, "set_loop_enabled"),

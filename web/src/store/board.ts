@@ -947,6 +947,7 @@ export type BoardState = {
   }) => void;
   runAutomation: (automationId: string) => boolean | Promise<boolean> | undefined;
   deleteAutomation: (automationId: string) => void;
+  setAutomationEnabled: (automationId: string, enabled: boolean) => void;
   /** Global automation guardrails + per-automation override flags. */
   guardrails: Guardrails;
   guardrailOverrides: Record<string, boolean>;
@@ -1670,6 +1671,7 @@ export const useBoard = create<BoardState>((set, get) => ({
   createAutomation: (a) => daemon.client?.createAutomation(a),
   runAutomation: (automationId) => daemon.client?.runAutomation(automationId),
   deleteAutomation: (automationId) => daemon.client?.deleteAutomation(automationId),
+  setAutomationEnabled: (automationId, enabled) => daemon.client?.setAutomationEnabled(automationId, enabled),
   setGuardrails: (patch) => {
     const g = { ...get().guardrails, ...patch };
     saveGuardrails(g, get().guardrailOverrides);

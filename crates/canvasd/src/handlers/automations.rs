@@ -87,6 +87,31 @@ pub(crate) fn handle_delete_automation(
     }
 }
 
+pub(crate) fn handle_set_automation_enabled(
+    state: &Arc<AppState>,
+    send_control: &impl Fn(ServerMsg),
+    automation_id: String,
+    enabled: bool,
+) {
+    match state.store.automation_set_enabled(&automation_id, enabled) {
+        Ok(true) => {
+            if let Ok(Some(row)) = state.store.automation_row(&automation_id) {
+                send_control(ServerMsg::AutomationSaved {
+                    automation: automation_to_snapshot(row),
+                });
+            }
+        }
+        Ok(false) => send_control(ServerMsg::Error {
+            agent_id: None,
+            message: "automation missing or has no repeating schedule".into(),
+        }),
+        Err(e) => send_control(ServerMsg::Error {
+            agent_id: None,
+            message: e.to_string(),
+        }),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn handle_create_loop(
     state: &Arc<AppState>,
