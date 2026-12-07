@@ -3331,6 +3331,57 @@ fn backup_workspace_root(current: &Path, workspace: &Path) -> anyhow::Result<Pat
     Ok(workspace)
 }
 
+fn project_workspace_root(current: &Path, workspace: &Path) -> anyhow::Result<PathBuf> {
+    use anyhow::Context;
+    use std::io::ErrorKind;
+
+    let workspace = separate_workspace_root(current, workspace)?;
+    anyhow::ensure!(
+        workspace.join(".git").exists(),
+        "choose the root folder of an existing Git checkout"
+    );
+    let mut git = canvasd::git::command()?;
+    let head = git
+        .args(["rev-parse", "--verify", "HEAD"])
+        .current_dir(&workspace)
+        .output()
+        .context("could not inspect the project's Git history")?;
+    anyhow::ensure!(
+        head.status.success(),
+        "the Git checkout has no commits yet; commit something before opening it"
+    );
+
+    let data = workspace.join(".canvas");
+    match std::fs::symlink_metadata(&data) {
+        Ok(metadata) if metadata.is_dir() => {}
+        Ok(_) => anyhow::bail!("the project's .canvas path must be a local folder"),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(workspace),
+        Err(error) => return Err(error).context("could not inspect the project's Canvas data"),
+    }
+    match std::fs::symlink_metadata(data.join("board.db")) {
+        Ok(metadata) if metadata.is_file() => {}
+        Ok(_) => anyhow::bail!("the project's Canvas database must be a regular file"),
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => return Err(error).context("could not inspect the project's Canvas database"),
+    }
+    Ok(workspace)
+}
+
+#[tauri::command]
+async fn open_project_workspace(
+    state: State<'_, CanvasState>,
+    workspace: String,
+) -> Result<workspace_launch::LaunchOutcome, String> {
+    let current = state.repo_root.clone();
+    let workspace = tauri::async_runtime::spawn_blocking(move || {
+        project_workspace_root(&current, Path::new(&workspace))
+    })
+    .await
+    .map_err(|error| format!("workspace inspection could not finish: {error}"))?
+    .map_err(|error| format!("{error:#}"))?;
+    launch_workspace_window(&workspace).await
+}
+
 #[tauri::command]
 async fn open_backup_workspace(
     state: State<'_, CanvasState>,
@@ -3511,7 +3562,78 @@ fn local_data_location(state: State<'_, CanvasState>) -> String {
 
 #[cfg(test)]
 mod workspace_launch_tests {
-    use super::{backup_workspace_root, WorkspaceLaunchReport};
+    use super::{backup_workspace_root, project_workspace_root, WorkspaceLaunchReport};
+
+    fn git(folder: &std::path::Path, args: &[&str]) {
+        let result = canvasd::git::command()
+            .unwrap()
+            .args(args)
+            .current_dir(folder)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "git {args:?} failed");
+    }
+
+    #[test]
+    fn project_workspace_requires_a_committed_git_checkout() {
+        let current = tempfile::tempdir().unwrap();
+        let selected = tempfile::tempdir().unwrap();
+        assert!(project_workspace_root(current.path(), selected.path()).is_err());
+
+        git(selected.path(), &["init"]);
+        assert!(project_workspace_root(current.path(), selected.path()).is_err());
+
+        git(
+            selected.path(),
+            &[
+                "-c",
+                "user.email=test@example.com",
+                "-c",
+                "user.name=test",
+                "commit",
+                "--allow-empty",
+                "-m",
+                "init",
+            ],
+        );
+        assert_eq!(
+            project_workspace_root(current.path(), selected.path()).unwrap(),
+            selected.path().canonicalize().unwrap()
+        );
+        assert!(project_workspace_root(current.path(), current.path()).is_err());
+    }
+
+    #[test]
+    fn project_workspace_rejects_a_symlinked_canvas_database() {
+        let current = tempfile::tempdir().unwrap();
+        let selected = tempfile::tempdir().unwrap();
+        git(selected.path(), &["init"]);
+        git(
+            selected.path(),
+            &[
+                "-c",
+                "user.email=test@example.com",
+                "-c",
+                "user.name=test",
+                "commit",
+                "--allow-empty",
+                "-m",
+                "init",
+            ],
+        );
+        std::fs::create_dir_all(selected.path().join(".canvas")).unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("board.db"), b"db").unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(
+                outside.path().join("board.db"),
+                selected.path().join(".canvas/board.db"),
+            )
+            .unwrap();
+            assert!(project_workspace_root(current.path(), selected.path()).is_err());
+        }
+    }
 
     #[test]
     fn backup_workspace_requires_a_separate_canvas_database() {
@@ -4737,6 +4859,7 @@ fn main() {
             schedule_backup_export,
             cancel_backup_export,
             restore_backup_package,
+            open_project_workspace,
             open_backup_workspace,
             workspace_view_ready,
             recover_snapshot_content,
