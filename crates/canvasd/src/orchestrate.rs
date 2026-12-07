@@ -544,6 +544,16 @@ impl Orchestrator {
                 if let Some(fb) = fb {
                     if fb.spawned_at.elapsed() < std::time::Duration::from_secs(5)
                         && !fb.remaining.is_empty()
+                        && watcher
+                            .agents
+                            .scrollback(&id)
+                            .and_then(|bytes| {
+                                canvas_result_line_for(
+                                    watcher.agents.cli_kind(&id),
+                                    &String::from_utf8_lossy(&bytes),
+                                )
+                            })
+                            .is_none()
                     {
                         let next = fb.remaining[0].clone();
                         let cmd = substitute_cli(&fb.command, &next);
