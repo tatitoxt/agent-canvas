@@ -105,10 +105,12 @@ export const test = base.extend({
     await page.addInitScript(() => {
       // Most specs exercise the working canvas, not first-run education. Seed
       // onboarding as complete; onboarding.spec.ts clears this deliberately.
-      localStorage.setItem("cv-onboarding-v1", JSON.stringify({
-        welcomeDismissed: true,
-        hints: { spawn: true, complete: true },
-      }));
+      if (!location.search.includes("e2e-onboarding")) {
+        localStorage.setItem("cv-onboarding-v1", JSON.stringify({
+          welcomeDismissed: true,
+          hints: { spawn: true, complete: true },
+        }));
+      }
       window.__cvStore = (base) => {
         const key = Object.keys(localStorage).find((k) => k === base || k.startsWith(`${base}:`));
         return key ? JSON.parse(localStorage.getItem(key) ?? "null") : null;
