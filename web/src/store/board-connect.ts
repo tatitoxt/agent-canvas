@@ -107,7 +107,7 @@ function restoreCoordinatorReceipts(
         }
     }
     if (!message) continue;
-    if (!log.some((line) => line.coordinatorReceiptId === requestId)) {
+    if (!log.some((line) => line.coordinatorReceiptId === requestId && line.text === message)) {
       log = logLine(log, "thread", message, agentId, storageKey, { coordinatorReceiptId: requestId });
     }
     if (status === "pending") {

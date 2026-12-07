@@ -145,6 +145,33 @@ describe("coordinator terminal delivery", () => {
     expect(threadText()).toContain("release inspection answer");
   });
 
+  it("corrects a recovered unconfirmed receipt when reconnect confirms delivery", async () => {
+    const canvasId = "coordinator-confirmed-after-reconnect";
+    rememberCoordinatorReceipt(canvasId, {
+      requestId: "confirm-after-reconnect", agentId: "repeat-builder", boardId: "main", label: "Builder",
+    });
+
+    let socket = await connect({
+      ...snapshot(canvasId, "repeat-builder"),
+      coordinator_input_receipts: [
+        { request_id: "confirm-after-reconnect", agent_id: "repeat-builder", board_id: "main", status: "pending" },
+      ],
+    });
+    expect(threadText()).toContain("delivery unconfirmed after reopening");
+    socket.close();
+    await vi.advanceTimersByTimeAsync(0);
+
+    socket = await connect({
+      ...snapshot(canvasId, "repeat-builder"),
+      coordinator_input_receipts: [
+        { request_id: "confirm-after-reconnect", agent_id: "repeat-builder", board_id: "main", status: "written" },
+      ],
+    });
+
+    expect(threadText()).toContain("delivery unconfirmed after reopening");
+    expect(threadText()).toContain("input queued by Canvas before reopening");
+  });
+
   it("recovers identical outcomes from separate sends as separate receipt lines", async () => {
     const canvasId = "coordinator-repeat-recovery";
     rememberCoordinatorReceipt(canvasId, {
