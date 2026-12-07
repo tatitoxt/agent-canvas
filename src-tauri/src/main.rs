@@ -35,12 +35,56 @@ struct WorkspaceLock(PathBuf);
 
 impl WorkspaceLock {
     fn acquire(path: PathBuf) -> std::io::Result<Self> {
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)?;
-        Ok(Self(path))
+        use std::io::ErrorKind;
+        let create = || {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+        };
+        match create() {
+            Ok(mut file) => {
+                use std::io::Write;
+                writeln!(file, "{}", std::process::id())?;
+                Ok(Self(path))
+            }
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+                let stale = std::fs::read_to_string(&path)
+                    .ok()
+                    .and_then(|value| value.trim().parse::<u32>().ok())
+                    .map(|pid| !workspace_process_exists(pid))
+                    .unwrap_or(false);
+                if stale {
+                    let _ = std::fs::remove_file(&path);
+                    let mut file = create()?;
+                    use std::io::Write;
+                    writeln!(file, "{}", std::process::id())?;
+                    Ok(Self(path))
+                } else {
+                    Err(error)
+                }
+            }
+            Err(error) => Err(error),
+        }
     }
+}
+
+#[cfg(unix)]
+fn workspace_process_exists(pid: u32) -> bool {
+    std::process::Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(true)
+}
+
+#[cfg(windows)]
+fn workspace_process_exists(pid: u32) -> bool {
+    std::process::Command::new("tasklist")
+        .args(["/FI", &format!("PID eq {pid}")])
+        .output()
+        .map(|output| String::from_utf8_lossy(&output.stdout).contains(&pid.to_string()))
+        .unwrap_or(true)
 }
 
 impl Drop for WorkspaceLock {
