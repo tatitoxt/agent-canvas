@@ -83,6 +83,7 @@ export function createDexSlice(set: DexSet, get: DexGet, deps: DexSliceDeps): Pi
         ptyBufferCursor(id) ?? 0,
         approvedAgent?.output_bytes ?? 0,
       );
+      activeReplyWatches.get(id)?.();
       watchReply(get, post, id, label, approvedBefore, text, approvedBeforeEnd);
     };
     const canvasId = get().canvasId;
