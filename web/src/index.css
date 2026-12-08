@@ -933,6 +933,7 @@ button.cv-card-close:hover,
   position: relative;
 }
 .cv-topbar-tip {
+  display: none;
   position: absolute;
   top: calc(100% + 8px);
   left: 50%;
@@ -955,6 +956,7 @@ button.cv-card-close:hover,
 .cv-topbar-tip-btn:hover .cv-topbar-tip,
 .cv-topbar-tip-btn:focus-visible .cv-topbar-tip,
 .cv-topbar-tip-btn:focus-within .cv-topbar-tip {
+  display: block;
   opacity: 1;
   visibility: visible;
   transform: translate(-50%, 0);
@@ -1092,7 +1094,7 @@ button.cv-card-close:hover,
     display: none;
   }
 }
-@media (max-width: 860px) {
+@media (max-width: 960px) {
   .cv-topbar-label {
     display: none;
   }
@@ -1103,19 +1105,68 @@ button.cv-card-close:hover,
   }
 }
 @media (max-width: 640px) {
+  /* Compact geometry only after every word/chevron is already gone. The
+     controls themselves remain visible: fixed-width icons shrink a little,
+     paddings tighten, and the web fallback may use the otherwise empty left
+     edge. Tauri keeps clearance for the overlay traffic lights. */
+  .cv-topbar-fuse {
+    left: 12px !important;
+    right: 8px !important;
+    gap: 4px !important;
+    padding: 2px !important;
+  }
+  .cv-topbar-fuse.cv-topbar-tauri {
+    left: 78px !important;
+  }
   .cv-topbar-brand {
     padding-left: 7px !important;
     padding-right: 7px !important;
   }
+  .cv-topbar-left {
+    padding-left: 3px !important;
+    padding-right: 3px !important;
+    gap: 0 !important;
+  }
+  .cv-topbar-left > div > button:first-child {
+    padding-left: 7px !important;
+    padding-right: 7px !important;
+    gap: 4px !important;
+  }
+  .cv-topbar-status {
+    margin-left: 3px !important;
+    margin-right: 4px !important;
+  }
+  .cv-topbar-right {
+    gap: 0 !important;
+    padding-left: 2px !important;
+    padding-right: 2px !important;
+  }
+  .cv-topbar-right > button:not(.cv-topbar-summary):not(.cv-topbar-update),
+  .cv-topbar-right > div > button:first-child {
+    width: 30px !important;
+    height: 30px !important;
+  }
+  .cv-topbar-summary {
+    height: 30px !important;
+    padding-left: 7px !important;
+    padding-right: 7px !important;
+    gap: 5px !important;
+  }
 }
 
 .cv-topbar-fuse {
+  left: 58px;
   border-radius: 999px;
   --cv-fuse-fill: color-mix(in srgb, var(--cv-ink) 7%, color-mix(in srgb, var(--cv-base) 82%, transparent));
   /* Only the ambient drop shadow lives on the strip itself. Hover-out
      (this base timing) lets it fall immediately so the split reads clean;
      hover-in overrides with a delay so it blooms as the fronts meet. */
   transition: box-shadow 140ms var(--cv-ease-out);
+}
+.cv-topbar-fuse.cv-topbar-tauri {
+  /* Tauri's overlay titlebar paints the macOS traffic lights over the
+     webview — push the bar right so they never sit on the buttons. */
+  left: 96px;
 }
 .cv-topbar-fuse:hover {
   box-shadow: var(--cv-shadow-hover);

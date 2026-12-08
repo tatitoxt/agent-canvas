@@ -1606,7 +1606,7 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
               </button>
             </div>
           </div>
-          <div style={{ display: "flex", gap: 4, marginBottom: 8 }}>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 4, marginBottom: 8 }}>
             <button style={tabBtn(view === "reading")} onClick={() => setView("reading")}>Reading</button>
             <button style={tabBtn(view === "source")} onClick={() => setView("source")}>Source</button>
             <button style={tabBtn(view === "split")} onClick={() => setView("split")}>Split</button>

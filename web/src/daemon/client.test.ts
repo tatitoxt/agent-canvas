@@ -344,7 +344,7 @@ describe("CanvasClient vault markdown write acknowledgements", () => {
     } as MessageEvent);
 
     const saved = client.vaultWrite("/vault", "note.md", "draft", "original");
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await vi.waitFor(() => expect(socket.send).toHaveBeenCalled());
     const request = JSON.parse(socket.send.mock.calls[0][0] as string) as { request_id: string };
     expect(request).toMatchObject({
       base_sha256: "0682c5f2076f099c34cfdd15a9e063849ed437a49677e6fcc5b4198c76575be5",
