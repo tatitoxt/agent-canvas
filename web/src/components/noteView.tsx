@@ -320,6 +320,20 @@ export function ReadingView({ ref, text, onLink, onTag, onToggleTask, depth = 0,
       }
       continue;
     }
+    const mdImg = l.match(/^\s*!\[([^\]]*)\]\(([^)\s]+)(?:\s+["'][^"']*["'])?\)\s*$/);
+    if (mdImg && (isExternalMarkdownHref(mdImg[2]) || IMAGE_RE.test(mdImg[2].split("?")[0].split("#")[0]))) {
+      els.push(
+        <MarkdownImage
+          key={i}
+          href={mdImg[2]}
+          alt={mdImg[1]}
+          lookup={embedLookup}
+          assetSrc={embedAsset}
+          assetFetch={embedAssetFetch}
+        />,
+      );
+      continue;
+    }
     const h = l.match(/^(#{1,6})\s+(.*)/);
     if (h) {
       const size = [20, 16, 14, 13, 13, 13][h[1].length - 1];
@@ -538,6 +552,55 @@ function sectionSlice(text: string, section: string): string {
     if (m && m[1].length <= depth) { end = i; break; }
   }
   return lines.slice(idx, end).join("\n");
+}
+
+/** Standard Markdown image embed (`![alt](image.png)`). Internal paths use
+ * the same vault asset channel as ![[image.png]]; external image URLs render
+ * directly like they do in Obsidian. */
+function MarkdownImage({ href, alt, lookup, assetSrc, assetFetch }: {
+  href: string;
+  alt: string;
+  lookup?: (name: string) => { path: string; text?: string } | null;
+  assetSrc?: (path: string) => string | undefined;
+  assetFetch?: (path: string) => void;
+}) {
+  const external = isExternalMarkdownHref(href);
+  const clean = href.split("#")[0].split("?")[0];
+  const hit = external ? null : (lookup?.(clean) ?? null);
+  const path = hit?.path;
+  const src = external ? href : path ? assetSrc?.(path) : undefined;
+  useEffect(() => {
+    if (!external && path && src === undefined) assetFetch?.(path);
+  }, [external, path, src === undefined, assetFetch]);
+
+  if (!external && !hit) {
+    return (
+      <div style={{ margin: "6px 0", fontSize: "var(--cv-text-xs)", color: "var(--cv-ink-faint)", fontStyle: "italic" }}>
+        {alt || clean} — image not found
+      </div>
+    );
+  }
+  if (!external && path && !IMAGE_RE.test(path)) {
+    return (
+      <div style={{ margin: "6px 0", fontSize: "var(--cv-text-xs)", color: "var(--cv-ink-faint)", fontStyle: "italic" }}>
+        {alt || clean} — attachment embeds are not supported yet
+      </div>
+    );
+  }
+  return (
+    <div style={{ margin: "10px 0", maxWidth: 640 }}>
+      {src === undefined ? (
+        <div style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)", fontStyle: "italic" }}>loading image…</div>
+      ) : (
+        <img
+          src={src}
+          alt={alt || path || clean}
+          title={path || clean}
+          style={{ maxWidth: "100%", maxHeight: 420, borderRadius: 8, border: "1px solid var(--cv-hairline)", display: "block" }}
+        />
+      )}
+    </div>
+  );
 }
 
 function NoteEmbed({ name, section, lookup, fetchPath, onLink, onTag, assetSrc, assetFetch, entries }: {

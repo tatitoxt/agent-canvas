@@ -1,7 +1,7 @@
 import { lazy, memo, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { NodeResizer, type NodeProps, type Node } from "@xyflow/react";
 import type { MdNodeData } from "../board/types";
-import { resolveMarkdownNotePath, resolveNotePath } from "./notePath";
+import { resolveMarkdownNotePath, resolveNotePath, resolveVaultFilePath } from "./notePath";
 import { headingLineFor } from "./noteHeadings";
 import { useBoard, vaultPinMutationKey } from "../store/board";
 import { countRender } from "../lib/renderProbe";
@@ -178,8 +178,7 @@ function PinnedNote({ id, data, selected, boardId, canvasId }: MdNodeProps & { b
   };
   const resolveEmbed = (name: string) => {
     const isImage = IMAGE_RE.test(name);
-    const path = entries.find((entry) => entry === name || entry.endsWith(`/${name}`) ||
-      (!isImage && (entry === `${name}.md` || entry.endsWith(`/${name}.md`) || entry.replace(/\.md$/, "") === name)));
+    const path = resolveVaultFilePath(entries, name, data.path) ?? (isImage ? null : resolveNotePath(entries, name));
     return path ? { path, text: useBoard.getState().mdContents[path] } : null;
   };
 
