@@ -6,6 +6,7 @@ import { ToolsMenu, type ToolsMenuActions } from "./ToolsRail";
 import { PANEL_META } from "./panelMeta";
 import { countRender } from "../lib/renderProbe";
 import { useUpdater } from "../lib/updater";
+import { PRODUCT_NAME } from "../brand";
 
 const pill: React.CSSProperties = {
   padding: "6px 11px",
@@ -377,19 +378,20 @@ export const Topbar = memo(function Topbar({
           pointerEvents: "auto",
         }}
       >
-        <span style={{ ...pill, color: "var(--cv-accent)", fontWeight: 700, cursor: "default", display: "flex", alignItems: "center", gap: 5 }}>
-          <img src="/canvas-mark.png" alt="" width={15} height={15} style={{ display: "block" }} />
-          Canvas
+        <span className="cv-topbar-brand" style={{ ...pill, color: "var(--cv-accent)", fontWeight: 700, cursor: "default", display: "flex", alignItems: "center", gap: 5 }} title={PRODUCT_NAME}>
+          <img src="/favicon.svg" alt="" width={15} height={15} style={{ display: "block" }} />
+          <span className="cv-topbar-brand-label">{PRODUCT_NAME}</span>
         </span>
         <div style={{ position: "relative" }}>
           <button
             style={{ ...pill, border: "none", background: "transparent" }}
             title="Machine — where agents run"
+            aria-label="Machine — where agents run"
             onClick={() => setMenu((m) => (m === "machine" ? null : "machine"))}
           >
             <Icon name="monitor" size={13} color="var(--cv-ink-dim)" />
-            This Mac
-            <span style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)" }}>▾</span>
+            <span className="cv-topbar-label">This Mac</span>
+            <span className="cv-topbar-chevron" style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)" }}>▾</span>
           </button>
           {drop("machine", (
             <>
@@ -413,11 +415,12 @@ export const Topbar = memo(function Topbar({
           <button
             style={{ ...pill, border: "none", background: "transparent" }}
             title="Workspaces"
+            aria-label="Workspaces"
             onClick={() => setMenu((m) => (m === "ws" ? null : "ws"))}
           >
             <Icon name="ws" size={13} color="var(--cv-ink-dim)" />
-            {wsList.length > 0 ? `${wsList.length} ws` : "Workspaces"}
-            <span style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)" }}>▾</span>
+            <span className="cv-topbar-label">{wsList.length > 0 ? `${wsList.length} ws` : "Workspaces"}</span>
+            <span className="cv-topbar-chevron" style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)" }}>▾</span>
           </button>
           {drop("ws", (
             <>
@@ -469,11 +472,12 @@ export const Topbar = memo(function Topbar({
           <button
             style={{ ...pill, border: "none", background: "transparent" }}
             title="Worktrees — agent branches in flight"
+            aria-label="Worktrees — agent branches in flight"
             onClick={() => setMenu((m) => (m === "wt" ? null : "wt"))}
           >
             <Icon name="worktree" size={13} color="var(--cv-ink-dim)" />
-            Worktrees
-            <span style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)" }}>▾</span>
+            <span className="cv-topbar-label">Worktrees</span>
+            <span className="cv-topbar-chevron" style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)" }}>▾</span>
           </button>
           {drop("wt", (
             <>
@@ -497,11 +501,12 @@ export const Topbar = memo(function Topbar({
           <button
             style={{ ...pill, border: "none", background: "transparent" }}
             title={`Tasks — ${delegated} in flight`}
+            aria-label={`Tasks — ${delegated} in flight`}
             onClick={() => setMenu((m) => (m === "tasks" ? null : "tasks"))}
           >
             <Icon name="tasks" size={13} color="var(--cv-ink-dim)" />
-            Tasks{delegated > 0 ? ` ${delegated}` : ""}
-            <span style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)" }}>▾</span>
+            <span className="cv-topbar-label">Tasks{delegated > 0 ? ` ${delegated}` : ""}</span>
+            <span className="cv-topbar-chevron" style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)" }}>▾</span>
           </button>
           {drop("tasks", (
             <>

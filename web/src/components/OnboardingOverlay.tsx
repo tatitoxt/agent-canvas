@@ -1,10 +1,11 @@
 import { useEffect, useRef } from "react";
 import { useBoard } from "../store/board";
 import { Icon } from "./icons";
+import { PRODUCT_NAME } from "../brand";
 
 const steps = [
   {
-    icon: "bot",
+    icon: "clave",
     title: "spawn an agent",
     body: "double-click the canvas or open new task, then choose the cli that should work there.",
   },
@@ -31,12 +32,12 @@ const steps = [
 export function OnboardingOverlay() {
   const dismissed = useBoard((s) => s.onboardingWelcomeDismissed);
   const dismiss = useBoard((s) => s.dismissOnboardingWelcome);
-  const closeRef = useRef<HTMLButtonElement>(null);
+  const startRef = useRef<HTMLButtonElement>(null);
   const dialogRef = useRef<HTMLElement>(null);
 
   useEffect(() => {
     if (dismissed) return;
-    closeRef.current?.focus();
+    startRef.current?.focus();
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
@@ -102,6 +103,9 @@ export function OnboardingOverlay() {
           padding: 22,
           borderRadius: 24,
           color: "var(--cv-ink)",
+          background: "var(--cv-glass-popover)",
+          backdropFilter: "blur(var(--cv-blur-popover)) saturate(1.08)",
+          WebkitBackdropFilter: "blur(var(--cv-blur-popover)) saturate(1.08)",
           boxShadow: "inset 0 1px 0 var(--cv-glass-shine), var(--cv-shadow-overlay)",
         }}
       >
@@ -119,18 +123,17 @@ export function OnboardingOverlay() {
               boxShadow: "inset 0 1px 0 var(--cv-glass-shine)",
             }}
           >
-            <Icon name="canvas" size={18} color="var(--cv-ink)" />
+            <img src="/favicon.svg" alt="" width={20} height={20} style={{ display: "block" }} />
           </div>
           <div style={{ minWidth: 0, flex: 1 }}>
             <h1 id="onboarding-title" style={{ margin: 0, fontSize: "var(--cv-text-lg)", lineHeight: 1.25, fontWeight: 650, letterSpacing: "0.01em" }}>
-              welcome to canvas
+              welcome to {PRODUCT_NAME.toLowerCase()}
             </h1>
             <div style={{ marginTop: 3, color: "var(--cv-ink-dim)", fontSize: "var(--cv-text-xs)", lineHeight: 1.4 }}>
               a spatial board for agents, terminals and project context
             </div>
           </div>
           <button
-            ref={closeRef}
             type="button"
             aria-label="Dismiss welcome"
             data-testid="onboarding-dismiss"
@@ -193,6 +196,7 @@ export function OnboardingOverlay() {
           <button
             type="button"
             data-testid="onboarding-start"
+            ref={startRef}
             onClick={dismiss}
             style={{
               border: "1px solid color-mix(in srgb, var(--cv-ink) 72%, transparent)",
@@ -207,7 +211,7 @@ export function OnboardingOverlay() {
               padding: "8px 17px",
             }}
           >
-            start canvas
+            start {PRODUCT_NAME.toLowerCase()}
           </button>
         </div>
       </section>

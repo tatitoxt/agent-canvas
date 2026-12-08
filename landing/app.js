@@ -80,17 +80,22 @@ if (veil) {
   const okBtn = document.getElementById("dl-ok");
   const cancelBtn = document.getElementById("dl-cancel");
   let pendingPlatform = null;
+  let restoreFocusTo = null;
 
   document.querySelectorAll("[data-download]").forEach((btn) => {
     btn.addEventListener("click", () => {
       pendingPlatform = btn.dataset.download;
+      restoreFocusTo = document.activeElement instanceof HTMLElement ? document.activeElement : btn;
       veil.classList.add("open");
+      okBtn.focus();
     });
   });
 
   function closeModal() {
     veil.classList.remove("open");
     pendingPlatform = null;
+    restoreFocusTo?.focus?.();
+    restoreFocusTo = null;
   }
 
   okBtn.addEventListener("click", async () => {
@@ -112,6 +117,26 @@ if (veil) {
     if (e.target === veil) closeModal();
   });
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && veil.classList.contains("open")) closeModal();
+    if (!veil.classList.contains("open")) return;
+    if (e.key === "Escape") {
+      closeModal();
+      return;
+    }
+    if (e.key !== "Tab") return;
+    const focusable = Array.from(veil.querySelectorAll("button:not([disabled]), a[href]"));
+    if (focusable.length === 0) return;
+    const first = focusable[0];
+    const last = focusable[focusable.length - 1];
+    const active = document.activeElement;
+    if (e.shiftKey && active === first) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && active === last) {
+      e.preventDefault();
+      first.focus();
+    } else if (!veil.contains(active)) {
+      e.preventDefault();
+      first.focus();
+    }
   });
 }

@@ -628,7 +628,7 @@ function Board() {
             "--xy-minimap-mask-stroke-color": "var(--cv-accent)",
             "--xy-minimap-node-stroke-color": "var(--cv-minimap-node-stroke)",
           } as React.CSSProperties}
-          className="!bg-[var(--cv-base)]"
+          className="cv-minimap-shell"
           maskStrokeWidth={1.5}
           nodeStrokeWidth={1}
           nodeColor={minimapNodeColor}

@@ -92,11 +92,18 @@ test("overlapping canvas windows keep a persistent click order", async ({ page }
   await expect(a1).toBeVisible({ timeout: 15_000 });
   await expect(a2).toBeVisible({ timeout: 15_000 });
 
+  const a1Start = await a1.boundingBox();
   const a2Box = await a2.boundingBox();
+  expect(a1Start).not.toBeNull();
   expect(a2Box).not.toBeNull();
-  await page.mouse.move(a2Box!.x + 80, a2Box!.y + 35);
+  // Drag relative to the live layout rather than by a fixed delta: fitView can
+  // shift the offline fixture by a few dozen pixels with viewport/browser chrome,
+  // and fixed deltas sometimes miss the overlap entirely.
+  const startX = a2Box!.x + 80;
+  const startY = a2Box!.y + 35;
+  await page.mouse.move(startX, startY);
   await page.mouse.down();
-  await page.mouse.move(a2Box!.x - 40, a2Box!.y - 150, { steps: 10 });
+  await page.mouse.move(a1Start!.x + 72, a1Start!.y + 28, { steps: 10 });
   await page.mouse.up();
   await page.waitForTimeout(300);
   const firstBox = await a1.boundingBox();
@@ -176,6 +183,11 @@ test("agent cards resize when nested inside a workspace", async ({ page }) => {
   await page.mouse.move(grip!.x + grip!.width / 2, grip!.y + grip!.height / 2);
   await page.mouse.down();
   await page.mouse.move(grip!.x + grip!.width / 2 + 55, grip!.y + grip!.height / 2 + 45, { steps: 8 });
+  // The card and its contents must track the pointer before release; the old
+  // controlled-node sync rebuilt the node at its pre-drag size during the gesture.
+  await expect.poll(async () => (await card.boundingBox())?.width ?? 0).toBeGreaterThan(before!.width + 20);
+  await expect.poll(async () => (await card.boundingBox())?.height ?? 0).toBeGreaterThan(before!.height + 20);
+  await expect.poll(async () => (await card.locator("[data-testid='agent-card-body']").boundingBox())?.width ?? 0).toBeGreaterThan(before!.width + 15);
   await page.mouse.up();
   await expect.poll(async () => (await card.boundingBox())?.width ?? 0).toBeGreaterThan(before!.width + 20);
   await expect.poll(async () => (await card.boundingBox())?.height ?? 0).toBeGreaterThan(before!.height + 20);

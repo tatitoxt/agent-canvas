@@ -992,7 +992,10 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
     // or the edit dies with the unmounted editor.
     await withSavedDrafts(() => {
       mdNodeAdd(vaultFile.path, undefined, position, heading);
-      state.closePanelNode(cardId);
+      // withSavedDrafts has just flushed this editor; asking closePanelNode to
+      // save it again can race the not-yet-rendered clean state and keep the
+      // card mounted as a false conflict.
+      state.closePanelNode(cardId, true);
       state.requestNav("canvas");
       state.requestView();
       notify("Added the live note window to the board.");

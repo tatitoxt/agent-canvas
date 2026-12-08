@@ -56,7 +56,7 @@ export function CanvasEmptyState() {
             marginBottom: 15,
           }}
         >
-          <Icon name="bot" size={20} color="var(--cv-ink-dim)" />
+          <Icon name="clave" size={20} color="var(--cv-ink-dim)" />
         </div>
         <div
           style={{

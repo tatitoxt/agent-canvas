@@ -18,7 +18,7 @@ const railCol: React.CSSProperties = {
 const railColRight: React.CSSProperties = {
   ...railCol,
   left: undefined,
-  right: 0,
+  right: 8,
   alignItems: "flex-end",
 };
 
@@ -147,7 +147,7 @@ function SpacesBubble() {
       onBlur={submitEdit}
       placeholder="+"
       style={{
-        width: 32,
+        width: 72,
         height: 32,
         borderRadius: 9,
         border: "1px solid var(--cv-glass-edge)",
@@ -176,12 +176,19 @@ function SpacesBubble() {
             title={`${n} — double-click to rename${id !== "main" ? ", ⌫ deletes when empty" : ""}`}
             style={{
               ...btn(id === activeBoard),
+              width: id === activeBoard ? "auto" : 32,
+              minWidth: 32,
+              maxWidth: 118,
+              padding: id === activeBoard ? "0 10px" : 0,
               fontSize: "var(--cv-text-xs)",
               fontWeight: 700,
               color: id === activeBoard ? "var(--cv-accent)" : "var(--cv-ink-dim)",
+              overflow: "hidden",
+              whiteSpace: "nowrap",
+              textOverflow: "ellipsis",
             }}
           >
-            {n.slice(0, 1).toUpperCase()}
+            {id === activeBoard ? n : n.slice(0, 1).toUpperCase()}
             {agentCount(id) > 0 && (
               <span style={badge("var(--cv-done)")}>{agentCount(id)}</span>
             )}
@@ -754,7 +761,7 @@ export const BottomDock = memo(function BottomDock({ active, onSelect, onOpenFil
           }}
           onClick={() => dexInputRef.current?.focus()}
         >
-          <Icon name="bot" size={16} color={active === "thread" ? "var(--cv-accent)" : "var(--cv-ink-dim)"} />
+          <Icon name="clave" size={16} color={active === "thread" ? "var(--cv-accent)" : "var(--cv-ink-dim)"} />
           <input
             ref={dexInputRef}
             value={dexText}
