@@ -2,11 +2,12 @@ import {
   BaseEdge,
   EdgeLabelRenderer,
   getBezierPath,
-  useEdges,
-  useNodes,
+  useStore,
   type Edge,
   type EdgeProps,
+  type ReactFlowState,
 } from "@xyflow/react";
+import { memo } from "react";
 import type { DelegationEdgeData } from "./types";
 import { useBoard } from "../store/board";
 import { countRender } from "../lib/renderProbe";
@@ -39,6 +40,107 @@ type LayoutEdge = {
   type?: string;
   data?: DelegationEdgeData;
 };
+
+type DelegationGeometry = {
+  nodes: PositionNode[];
+  edges: LayoutEdge[];
+};
+
+function samePoint(a?: Point, b?: Point): boolean {
+  return a?.x === b?.x && a?.y === b?.y;
+}
+
+function delegationGeometryEqual(a: DelegationGeometry, b: DelegationGeometry): boolean {
+  if (a.nodes.length !== b.nodes.length || a.edges.length !== b.edges.length) return false;
+  for (let i = 0; i < a.nodes.length; i++) {
+    const x = a.nodes[i], y = b.nodes[i];
+    if (
+      x.id !== y.id
+      || x.parentId !== y.parentId
+      || x.type !== y.type
+      || !samePoint(x.position, y.position)
+      || !Object.is(x.width, y.width)
+      || !Object.is(x.height, y.height)
+      || x.measured?.width !== y.measured?.width
+      || x.measured?.height !== y.measured?.height
+      || !samePoint(x.internals?.positionAbsolute, y.internals?.positionAbsolute)
+    ) return false;
+  }
+  for (let i = 0; i < a.edges.length; i++) {
+    const x = a.edges[i], y = b.edges[i];
+    if (
+      x.id !== y.id
+      || x.source !== y.source
+      || x.target !== y.target
+      || x.type !== y.type
+      || x.data?.state !== y.data?.state
+      || x.data?.task !== y.data?.task
+      || x.data?.result !== y.data?.result
+      || x.data?.files !== y.data?.files
+    ) return false;
+  }
+  return true;
+}
+
+function delegationEdgePropsEqual(
+  prev: EdgeProps<Edge<DelegationEdgeData>>,
+  next: EdgeProps<Edge<DelegationEdgeData>>,
+): boolean {
+  return prev.id === next.id
+    && prev.source === next.source
+    && prev.target === next.target
+    && prev.sourceX === next.sourceX
+    && prev.sourceY === next.sourceY
+    && prev.targetX === next.targetX
+    && prev.targetY === next.targetY
+    && prev.sourcePosition === next.sourcePosition
+    && prev.targetPosition === next.targetPosition
+    && prev.markerEnd === next.markerEnd
+    && prev.data?.state === next.data?.state
+    && prev.data?.task === next.data?.task
+    && prev.data?.result === next.data?.result
+    && prev.data?.files === next.data?.files;
+}
+
+let delegationGeometryCache: { state: ReactFlowState; value: DelegationGeometry } | null = null;
+
+function selectDelegationGeometry(state: ReactFlowState): DelegationGeometry {
+  // Every delegation edge subscribes to the same geometry. React Flow store
+  // updates create a fresh state object even when node internals were the
+  // only mutated values, so the state reference is a safe per-update cache key.
+  if (delegationGeometryCache?.state === state) return delegationGeometryCache.value;
+  const nodes = (state.nodes as unknown as PositionNode[]).map((node) => ({
+    id: node.id,
+    parentId: node.parentId,
+    type: node.type,
+    position: { x: node.position.x, y: node.position.y },
+    width: node.width,
+    height: node.height,
+    measured: node.measured
+      ? { width: node.measured.width, height: node.measured.height }
+      : undefined,
+    internals: node.internals?.positionAbsolute
+      ? { positionAbsolute: { x: node.internals.positionAbsolute.x, y: node.internals.positionAbsolute.y } }
+      : undefined,
+  }));
+  const edges = (state.edges as unknown as LayoutEdge[])
+    .filter((edge) => edge.type === "delegation")
+    .map((edge) => ({
+      id: edge.id,
+      source: edge.source,
+      target: edge.target,
+      type: edge.type,
+      data: edge.data,
+    }));
+  // Sorting keeps the subscription stable when React Flow reorders its arrays
+  // for selection/z-index bookkeeping; obstacle layout is order-independent.
+  const value = {
+    nodes: nodes.sort((a, b) => a.id.localeCompare(b.id)),
+    edges: edges.sort((a, b) => a.id.localeCompare(b.id)),
+  };
+  delegationGeometryCache = { state, value };
+  return value;
+}
 
 export function absoluteNodePosition(node: PositionNode, nodesById: Map<string, PositionNode>, seen = new Set<string>()): Point {
   const internal = node.internals?.positionAbsolute;
@@ -292,7 +394,7 @@ function cachedLayoutDelegationLabels(nodes: PositionNode[], edges: LayoutEdge[]
   return value;
 }
 
-export function DelegationEdge({
+export const DelegationEdge = memo(function DelegationEdge({
   id,
   source,
   target,
@@ -308,8 +410,9 @@ export function DelegationEdge({
   countRender("DelegationEdge");
   // Orthogonal routing with node avoidance from main, enhanced with the
   // recent detour router so paths can clear multiple intervening nodes.
-  const nodes = useNodes();
-  const edges = useEdges();
+  const geometry = useStore(selectDelegationGeometry, delegationGeometryEqual);
+  const nodes = geometry.nodes;
+  const edges = geometry.edges;
   const measured = measuredNodes(nodes);
   // React Flow's edge anchors are absolute even for children nested in a
   // workspace. Build both path and label obstacles from the same measured,
@@ -338,7 +441,7 @@ export function DelegationEdge({
         targetPosition,
       });
   const path = nodeObstacles.length ? routed.path : bezierPath;
-  const layerPlacement = cachedLayoutDelegationLabels(nodes, edges as LayoutEdge[]).get(id);
+  const layerPlacement = cachedLayoutDelegationLabels(nodes, edges).get(id);
   const labelX = layerPlacement?.x ?? routed.lx;
   const labelY = layerPlacement?.y ?? routed.ly;
   const style = STATE_STYLE[data?.state ?? "delegated"];
@@ -368,4 +471,4 @@ export function DelegationEdge({
       )}
     </>
   );
-}
+}, delegationEdgePropsEqual);

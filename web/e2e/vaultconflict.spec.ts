@@ -139,7 +139,12 @@ test("offline save never masquerades as saved — draft survives for retry after
   const panel = await openVaultPanelSource(page, note);
   const editor = panel.locator("textarea").first();
   await expect(editor).toBeVisible({ timeout: 8_000 });
+  // Wait for the initial file read before typing. Filling into the empty
+  // editor first can be overwritten by that read a few milliseconds later,
+  // which hides the dirty save button and looks like an application failure.
+  await expect(editor).toHaveValue(new RegExp("original line"), { timeout: 8_000 });
   await editor.fill(`# ${note}\n\noffline draft ${uniq}\n`);
+  await expect(panel.getByRole("button", { name: /save to vault/ })).toBeVisible({ timeout: 8_000 });
 
   // Drop the connection, then save: the write would vanish into a dead
   // socket, so the editor must refuse it and keep the draft dirty.

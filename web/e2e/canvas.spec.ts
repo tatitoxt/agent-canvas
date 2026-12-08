@@ -54,6 +54,31 @@ test("orchestrator roster does not re-render during unrelated card drags", async
   expect(counts["OrchestratorNode@orch"] ?? 0, "fixture roster metadata must not subscribe to every node position").toBe(0);
 });
 
+test("delegation edges do not re-render for selection-only changes", async ({ page }) => {
+  await page.addInitScript(() => {
+    (window as unknown as { __cvRenderCounts: Record<string, number> }).__cvRenderCounts = {};
+  });
+  const { port } = stack();
+  await page.goto(`http://127.0.0.1:${port}/`);
+  await expect(page.locator('.react-flow__node[data-id="a2"]')).toBeVisible({ timeout: 15_000 });
+  await page.waitForTimeout(900);
+  await page.evaluate(() => {
+    (window as unknown as { __cvRenderCounts: Record<string, number> }).__cvRenderCounts = {};
+  });
+
+  const card = page.locator('.react-flow__node[data-id="a2"]');
+  const box = await card.boundingBox();
+  expect(box).not.toBeNull();
+  await page.mouse.click(box!.x + 80, box!.y + 35);
+  await page.waitForTimeout(400);
+
+  const counts = await page.evaluate(() => ({
+    ...(window as unknown as { __cvRenderCounts: Record<string, number> }).__cvRenderCounts,
+  }));
+  expect(counts["AgentNode@a2"] ?? 0, "the click itself should re-render the selected card").toBeGreaterThan(0);
+  expect(counts.DelegationEdge ?? 0, "selection metadata must not rerun edge routing").toBe(0);
+});
+
 test("agent card task reads as a distinct, legible row", async ({ page }) => {
   const { port } = stack();
   await page.goto(`http://127.0.0.1:${port}/`);
