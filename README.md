@@ -1,6 +1,14 @@
-# Agent Canvas
+<p align="center">
+  <img src="landing/assets/favicon.svg" width="72" height="72" alt="Agent Canvas mark" />
+</p>
 
-An infinite dark canvas for coordinating real coding agents. Nodes are live terminal sessions running in isolated git worktrees: spawn agents in parallel, steer them inline, delegate work between them, and keep the whole board understandable at a glance.
+<h1 align="center">Agent Canvas</h1>
+
+<p align="center">
+  An infinite dark canvas for coordinating real coding agents. Nodes are live terminal sessions running in isolated git worktrees: spawn agents in parallel, steer them inline, delegate work between them, and keep the whole board understandable at a glance.
+</p>
+
+![Agent Canvas board with an orchestrator delegating work across live terminal agents](landing/assets/hero.webp)
 
 **Status: active beta development.** The desktop shell, local daemon, persistence, delegation model, backups, security scaffold, and auto-update pipeline are implemented. Public distribution is being prepared through GitHub Releases.
 
