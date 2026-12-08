@@ -26,6 +26,34 @@ test("offline demo does not loop while React Flow reports selection", async ({ p
   expect(updateDepthErrors, "selection updates must settle without a React render loop").toEqual([]);
 });
 
+test("orchestrator roster does not re-render during unrelated card drags", async ({ page }) => {
+  await page.addInitScript(() => {
+    (window as unknown as { __cvRenderCounts: Record<string, number> }).__cvRenderCounts = {};
+  });
+  const { port } = stack();
+  await page.goto(`http://127.0.0.1:${port}/`);
+  await expect(page.locator('.react-flow__node[data-id="orch"]')).toBeVisible({ timeout: 15_000 });
+  await page.waitForTimeout(900);
+  await page.evaluate(() => {
+    (window as unknown as { __cvRenderCounts: Record<string, number> }).__cvRenderCounts = {};
+  });
+
+  const card = page.locator('.react-flow__node[data-id="a2"]');
+  const box = await card.boundingBox();
+  expect(box).not.toBeNull();
+  await page.mouse.move(box!.x + 80, box!.y + 35);
+  await page.mouse.down();
+  await page.mouse.move(box!.x + 180, box!.y + 80, { steps: 12 });
+  await page.mouse.up();
+  await page.waitForTimeout(400);
+
+  const counts = await page.evaluate(() => ({
+    ...(window as unknown as { __cvRenderCounts: Record<string, number> }).__cvRenderCounts,
+  }));
+  expect(counts["AgentNode@a2"] ?? 0, "the drag itself should re-render the dragged card").toBeGreaterThan(0);
+  expect(counts["OrchestratorNode@orch"] ?? 0, "fixture roster metadata must not subscribe to every node position").toBe(0);
+});
+
 test("agent card task reads as a distinct, legible row", async ({ page }) => {
   const { port } = stack();
   await page.goto(`http://127.0.0.1:${port}/`);

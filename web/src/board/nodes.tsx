@@ -1,5 +1,5 @@
-import { Handle, Position, NodeResizer, useEdges, useNodes, useReactFlow, type NodeProps, type Node } from "@xyflow/react";
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { Handle, Position, NodeResizer, useReactFlow, useStore, type NodeProps, type Node, type ReactFlowState } from "@xyflow/react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CliMark } from "../components/CliMark";
 import { CardChrome, CardChromeButton } from "../components/CardChrome";
 import { Icon } from "../components/icons";
@@ -75,6 +75,22 @@ export function cliMeta(cli: string) {
   const key = cli.toLowerCase();
   const meta = Object.prototype.hasOwnProperty.call(CLI_META, key) ? CLI_META[key] : undefined;
   return meta ?? { mark: "▢", label: cli, color: "var(--cv-ink)" };
+}
+
+type VisibleRosterAgent = {
+  id: string;
+  name: string;
+  cli: string;
+  status: AgentStatus;
+};
+
+function visibleRosterEqual(a: VisibleRosterAgent[], b: VisibleRosterAgent[]) {
+  return a.length === b.length && a.every((agent, i) =>
+    agent.id === b[i].id
+    && agent.name === b[i].name
+    && agent.cli === b[i].cli
+    && agent.status === b[i].status
+  );
 }
 
 const ANSI_RE = /\u001b\[[0-9;?><=!$]*[a-zA-Z@]|\u001b\][^\u0007]*(?:\u0007|\u001b\\)|\u001b[()][0-9A-B]|\u001b[=>#]?[0-9]*.?/g;
@@ -916,26 +932,36 @@ export const OrchestratorNode = memo(function OrchestratorNode({
   // offline demo keeps those cables only in React Flow fixtures, so union the
   // visible edge endpoints with the live store rather than trusting either
   // projection alone.
-  const flowNodes = useNodes<Node<BoardNodeData>>();
-  const flowEdges = useEdges();
+  const selectVisibleRoster = useCallback((state: ReactFlowState): VisibleRosterAgent[] => {
+    const connected = new Set<string>();
+    for (const edge of state.edges) {
+      if (edge.type !== "delegation") continue;
+      if (edge.source === orchId) connected.add(edge.target);
+      else if (edge.target === orchId) connected.add(edge.source);
+    }
+    if (connected.size === 0) return [];
+    return state.nodes.flatMap((node) => {
+      if (!connected.has(node.id)) return [];
+      const nodeData = node.data as BoardNodeData;
+      return nodeData.kind === "agent"
+        ? [{ id: node.id, name: nodeData.name, cli: nodeData.cli, status: nodeData.status }]
+        : [];
+    });
+  }, [orchId]);
+  const visibleRoster = useStore(selectVisibleRoster, visibleRosterEqual);
   const delegated = useMemo(
     () => Object.values(edges).filter((e) => e.from === orchId).map((e) => e.to),
     [edges, orchId],
   );
-  const flowRoster = useMemo(
-    () => flowEdges.flatMap((edge) => {
-      if (edge.type !== "delegation") return [];
-      if (edge.source === orchId) return [edge.target];
-      if (edge.target === orchId) return [edge.source];
-      return [];
-    }),
-    [flowEdges, orchId],
-  );
+  const flowRoster = useMemo(() => visibleRoster.map((agent) => agent.id), [visibleRoster]);
   const roster = useMemo(
     () => [...new Set([...wired, ...delegated, ...flowRoster])],
     [wired, delegated, flowRoster],
   );
-  const flowNodeById = useMemo(() => new Map(flowNodes.map((node) => [node.id, node])), [flowNodes]);
+  const visibleRosterById = useMemo(
+    () => new Map(visibleRoster.map((agent) => [agent.id, agent])),
+    [visibleRoster],
+  );
 
   const send = () => {
     if (!cmd.trim()) return;
@@ -1073,8 +1099,7 @@ export const OrchestratorNode = memo(function OrchestratorNode({
           <div style={{ display: "flex", flexWrap: "wrap", gap: 4, marginBottom: 9 }}>
             {roster.map((aid) => {
               const a = agents[aid];
-              const flowAgent = flowNodeById.get(aid)?.data;
-              const fixtureAgent = flowAgent?.kind === "agent" ? flowAgent : undefined;
+              const fixtureAgent = visibleRosterById.get(aid);
               if (!a && !fixtureAgent) return null;
               const cli = a ? (a.command ?? "bash").split(/\s+/)[0].toLowerCase() : fixtureAgent!.cli;
               const meta = cliMeta(cli);
