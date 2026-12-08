@@ -68,7 +68,7 @@ files that implement it; "next" items are staged, not committed.
   `CANVAS_RESULT:` resolves the edge with a changed-file count —
   `main.rs`, `store.rs` (`delegations`), `protocol.rs` (`Delegation`,
   `Result`).
-- Dex: the command input in the bottom dock — parses "spawn two codex /
+- Clave: the command input in the bottom dock — parses "spawn two codex /
   three reviewers", `terminal N`, CLIs (`claude`, `codex`, `gemini`,
   `bash`, `aider`, …) — `board.ts` (`threadSend`, ~line 1199),
   `NavRail.tsx` (`BottomDock`), `ThreadPanel.tsx`.
@@ -98,7 +98,7 @@ files that implement it; "next" items are staged, not committed.
 - Partially landed: `CliKind` + `last_visible_line_for` already parse
   TUI output per CLI (`agent.rs`). Still pending: deeper per-CLI
   status/reply parsers for each supported CLI (`claude`, `codex`,
-  `gemini`, `aider`, … — the Dex keyword list in `board.ts`) beyond
+  `gemini`, `aider`, … — the Clave keyword list in `board.ts`) beyond
   output-line extraction.
 - Per-CLI token/cost metering: landed for what CLIs honestly emit —
   `SnapshotAgent.usage`/`usage` events carry token counts parsed from the

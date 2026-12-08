@@ -23,7 +23,7 @@ All of it lives in `web/src/components/` and mounts in `web/src/App.tsx`
 │  │ Extras │                                          │ctrl ││
 │  └────────┘                                          └───┘ │
 │ ┌──────────┐  ┌────────────────┐  ┌──────┐                 │
-│ │ create   │  │   Ask Dex…     │  │inbox │   [minimap]     │
+│ │ create   │  │   Ask Clave…   │  │inbox │   [minimap]     │
 │ └──────────┘  └────────────────┘  └──────┘                 │
 └──────────────────── BottomDock ────────────────────────────┘
 ```
@@ -51,14 +51,14 @@ One glass column pinned left (`railCol`, `left:4`), split top/bottom:
 
 ### Bottom dock — `NavRail.tsx`, `BottomDock()`
 
-A 3-column grid (`1fr auto 1fr`) keeping Dex dead-center:
+A 3-column grid (`1fr auto 1fr`) keeping Clave dead-center:
 
-- **Left of Dex — create bubble**: New task (focuses the Orchestrator's
+- **Left of Clave — create bubble**: New task (focuses the Orchestrator's
   spawn chooser), File Explorer (`vault`), Terminal (spawns plain
   `bash`), Code Editor (`notes`), New orchestrator.
-- **Center — Dex pill** (`borderRadius:999`, 320px): real input, Enter
+- **Center — Clave pill** (`borderRadius:999`, 320px): real input, Enter
   sends `threadSend` + opens `thread`, ↑/↓ command history (last 20).
-- **Right of Dex — round inbox**: approvals + waiting/blocked agents +
+- **Right of Clave — round inbox**: approvals + waiting/blocked agents +
   delegations in flight, amber count badge.
 
 ### Topbar — `Topbar.tsx`, `Topbar()`
