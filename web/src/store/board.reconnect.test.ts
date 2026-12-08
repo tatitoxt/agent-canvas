@@ -142,6 +142,31 @@ describe("cross-canvas snapshot draft protection", () => {
     }
   });
 
+  it("clears the deleted active board id from the URL when falling back to main", async () => {
+    vi.stubGlobal("WebSocket", MockWS);
+    const original = useBoard.getState();
+    const originalUrl = location.href;
+    history.replaceState(null, "", "?board=qa");
+    let socket: MockWS | undefined;
+    try {
+      useBoard.setState({ canvasId: "canvas-a", activeBoard: "qa", boards: { main: "Main", qa: "QA" } });
+      useBoard.getState().connect("test-token");
+      socket = MockWS.instances.at(-1)!;
+      socket.open();
+      socket.control({ ...snapshotMsg([]), canvas_id: "canvas-a" });
+      socket.control({ type: "board_deleted", board_id: "qa" });
+      expect(useBoard.getState().activeBoard).toBe("main");
+      expect(new URLSearchParams(location.search).get("board")).toBe("main");
+    } finally {
+      if (socket?.readyState === MockWS.OPEN) socket.close();
+      useBoard.setState(original, true);
+      history.replaceState(null, "", originalUrl);
+      MockWS.instances = [];
+      vi.unstubAllGlobals();
+      localStorage.clear();
+    }
+  });
+
   it("does not continue a note open when its originating socket closes with a save pending", async () => {
     vi.stubGlobal("WebSocket", MockWS);
     const original = useBoard.getState();

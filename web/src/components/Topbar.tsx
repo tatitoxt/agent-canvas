@@ -67,7 +67,7 @@ function UpdatePill({ onNav }: { onNav: (key: string) => void }) {
         : "restart to update";
   return (
     <button
-      className="glass-pill"
+      className="glass-pill cv-topbar-update"
       style={{
         ...iconBtn(false),
         width: "auto",
@@ -345,13 +345,10 @@ export const Topbar = memo(function Topbar({
   return (
     <div
       ref={wrap}
-      className="cv-topbar-fuse"
+      className={`cv-topbar-fuse${isTauri() ? " cv-topbar-tauri" : ""}`}
       style={{
         position: "absolute",
         top: 12,
-        // Tauri's overlay titlebar paints the macOS traffic lights over the
-        // webview — push the bar right so they never sit on the buttons.
-        left: isTauri() ? 96 : 58,
         right: 12,
         // Above the pencil (29) and region-shot (30) modal overlays — the
         // Tools menu is an exit path out of those modes, so it must stay
@@ -369,7 +366,7 @@ export const Topbar = memo(function Topbar({
     >
       {/* ── left: app · machine · workspaces · worktrees · tasks ── */}
       <div
-        className="glass-pill"
+        className="glass-pill cv-topbar-left"
         style={{
           display: "flex",
           alignItems: "center",
@@ -530,6 +527,7 @@ export const Topbar = memo(function Topbar({
         </div>
         <span
           data-testid="daemon-status"
+          className="cv-topbar-status"
           role="status"
           aria-label={connected ? "Canvas daemon connected" : "Canvas demo mode; daemon offline"}
           title={connected ? "canvasd connected" : "demo mode · start canvasd to connect"}
@@ -553,7 +551,7 @@ export const Topbar = memo(function Topbar({
       {/* ── right: loose round glass buttons that fuse into one bubble on
           hover — Deska's topbar trick ── */}
       <div
-        className="cv-fuse"
+        className="cv-fuse cv-topbar-right"
         style={{
           display: "flex",
           alignItems: "center",

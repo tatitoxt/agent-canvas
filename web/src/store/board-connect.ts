@@ -325,7 +325,14 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
             const boards = { ...get().boards };
             delete boards[msg.board_id];
             const patch: Partial<BoardState> = { boards };
-            if (get().activeBoard === msg.board_id) patch.activeBoard = "main";
+            if (get().activeBoard === msg.board_id) {
+              patch.activeBoard = "main";
+              try {
+                const u = new URL(location.href);
+                u.searchParams.set("board", "main");
+                history.replaceState(null, "", u);
+              } catch { /* file:// or odd embeds */ }
+            }
             set(patch);
             break;
           }

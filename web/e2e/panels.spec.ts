@@ -141,6 +141,28 @@ test("topbar keeps connection status compact and accessible in demo mode", async
   await expect(page.locator(".cv-topbar-fuse")).not.toContainText("offline");
 });
 
+test("topbar collapses before clipping and keeps every control inside narrow viewports", async ({ page }) => {
+  await boot(page);
+  for (const width of [1000, 900, 592]) {
+    await page.setViewportSize({ width, height: 760 });
+    await expect.poll(async () => page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+    const geometry = await page.evaluate(() => {
+      const settings = document.querySelector("button[title='Settings']")?.getBoundingClientRect();
+      const topbar = document.querySelector(".cv-topbar-fuse")?.getBoundingClientRect();
+      return {
+        settingsRight: settings?.right,
+        topbarRight: topbar?.right,
+        labelsVisible: [...document.querySelectorAll(".cv-topbar-label")].some((el) => getComputedStyle(el).display !== "none"),
+        chevronsVisible: [...document.querySelectorAll(".cv-topbar-chevron")].some((el) => getComputedStyle(el).display !== "none"),
+      };
+    });
+    expect(geometry.settingsRight).toBeLessThanOrEqual(width);
+    expect(geometry.topbarRight).toBeLessThanOrEqual(width);
+    expect(geometry.labelsVisible).toBe(width === 1000);
+    if (width === 592) expect(geometry.chevronsVisible).toBe(false);
+  }
+});
+
 async function boot(page: import("@playwright/test").Page) {
   const { port, token, vault, repo } = stack();
   await page.addInitScript((v) => localStorage.setItem("cv-vault-dir", v), vault);
@@ -1622,6 +1644,31 @@ test("Obsidian blur does not rename an untouched title containing punctuation", 
   await rename.evaluate((input: HTMLInputElement) => input.blur());
   await expect.poll(() => existsSync(resolve(vault, original))).toBe(true);
   await expect.poll(() => existsSync(resolve(vault, "Projects- Q4.md"))).toBe(false);
+});
+
+test("Obsidian reading tabs wrap inside the panel instead of clipping outline", async ({ page }) => {
+  const { vault } = stack();
+  writeFileSync(resolve(vault, "Tab wrap note.md"), "# Tab wrap note\n\n## Target section\n\nBody.\n");
+  await boot(page);
+  await addObsidianPanel(page);
+  const explorer = page.locator(".react-flow__node-panel [data-panel='vault']").first();
+  const row = explorer.locator("button.vault-file").filter({ hasText: "Tab wrap note" });
+  await expect(row).toBeVisible({ timeout: 8_000 });
+  await row.click();
+  const reader = page.locator(".react-flow__node-panel [data-panel='vault']").last();
+  await expect(reader.locator("[id^='vh-']").filter({ hasText: "Target section" }).first()).toBeVisible();
+  const readerBox = await reader.boundingBox();
+  expect(readerBox).not.toBeNull();
+  for (const name of ["Reading", "Source", "Split", "Graph"]) {
+    const box = await reader.getByRole("button", { name, exact: true }).boundingBox();
+    expect(box).not.toBeNull();
+    expect(box!.x).toBeGreaterThanOrEqual(readerBox!.x - 1);
+    expect(box!.x + box!.width).toBeLessThanOrEqual(readerBox!.x + readerBox!.width + 1);
+  }
+  const outline = await reader.getByTitle("Outline — jump to a heading (Obsidian's Outline panel)").boundingBox();
+  expect(outline).not.toBeNull();
+  expect(outline!.x).toBeGreaterThanOrEqual(readerBox!.x - 1);
+  expect(outline!.x + outline!.width).toBeLessThanOrEqual(readerBox!.x + readerBox!.width + 1);
 });
 
 test("Obsidian reading tools support bookmarks, outline, graphs, backlinks, export, and board pinning", async ({ page }) => {
