@@ -14,6 +14,11 @@ use std::sync::{Mutex, OnceLock};
 // base check and then overwrite one another.
 static GUARDED_WRITE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
+enum BaseCheck<'a> {
+    Text(&'a str),
+    Sha256(&'a str),
+}
+
 /// Write only if the on-disk contents match the editor's base; if they
 /// already match the draft, succeed without writing. `None` is reserved
 /// for legacy/unconditional writes and creation flows with no loaded base.
@@ -22,31 +27,71 @@ pub fn write_text_if_unchanged(
     text: &str,
     base_text: Option<&str>,
 ) -> Result<(), String> {
-    write_text_checked(path, text, base_text, false)
+    write_text_checked(path, text, base_text.map(BaseCheck::Text), false)
 }
 
 pub fn write_snapshot_text(path: &Path, text: &str, base_text: Option<&str>) -> Result<(), String> {
     if base_text.is_none() {
         return create_text_if_absent(path, text);
     }
-    write_text_checked(path, text, base_text, true)
+    write_text_checked(path, text, base_text.map(BaseCheck::Text), true)
+}
+
+/// Digest-backed variants keep large-note websocket writes small: the client
+/// sends 64 hex chars instead of a second copy of the note merely to prove
+/// which on-disk revision the edit was based on.
+pub fn write_text_if_digest_matches(
+    path: &Path,
+    text: &str,
+    base_sha256: &str,
+) -> Result<(), String> {
+    write_text_checked(path, text, Some(BaseCheck::Sha256(base_sha256)), false)
+}
+
+pub fn write_snapshot_text_digest(
+    path: &Path,
+    text: &str,
+    base_sha256: &str,
+) -> Result<(), String> {
+    write_text_checked(path, text, Some(BaseCheck::Sha256(base_sha256)), true)
+}
+
+fn sha256_hex(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(text.as_bytes()))
+}
+
+fn valid_sha256_hex(digest: &str) -> bool {
+    digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 fn write_text_checked(
     path: &Path,
     text: &str,
-    base_text: Option<&str>,
+    base_check: Option<BaseCheck<'_>>,
     recreate_missing: bool,
 ) -> Result<(), String> {
     let _write_guard = GUARDED_WRITE_LOCK
         .get_or_init(|| Mutex::new(()))
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some(base_text) = base_text {
+    if let Some(base_check) = base_check {
+        if let BaseCheck::Sha256(digest) = base_check {
+            if !valid_sha256_hex(digest) {
+                return Err("invalid vault base digest".into());
+            }
+        }
         match std::fs::read_to_string(path) {
             Ok(current) if current == text => return Ok(()),
-            Ok(current) if current == base_text => {}
-            Ok(_) => return Err("file changed on disk; reload before saving".into()),
+            Ok(current) => {
+                let matches = match base_check {
+                    BaseCheck::Text(base_text) => current == base_text,
+                    BaseCheck::Sha256(digest) => sha256_hex(&current).eq_ignore_ascii_case(digest),
+                };
+                if !matches {
+                    return Err("file changed on disk; reload before saving".into());
+                }
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound && recreate_missing => {
                 return create_text_if_absent(path, text);
             }
@@ -276,7 +321,8 @@ pub fn move_note_to_trash(source: &Path, trash_dir: &Path) -> Result<PathBuf, St
 #[cfg(test)]
 mod checked_write_tests {
     use super::{
-        create_text_if_absent, rename_note_noreplace, write_snapshot_text, write_text_if_unchanged,
+        create_text_if_absent, rename_note_noreplace, write_snapshot_text,
+        write_text_if_digest_matches, write_text_if_unchanged,
     };
 
     #[test]
@@ -355,6 +401,28 @@ mod checked_write_tests {
                 .starts_with("could not verify current file before saving"));
         }
         assert_eq!(std::fs::read(note).unwrap(), unreadable_as_text);
+    }
+
+    #[test]
+    fn digest_base_saves_only_when_the_current_note_matches() {
+        let dir = tempfile::tempdir().unwrap();
+        let note = dir.path().join("note.md");
+        std::fs::write(&note, "original").unwrap();
+        let digest = "0682c5f2076f099c34cfdd15a9e063849ed437a49677e6fcc5b4198c76575be5";
+
+        write_text_if_digest_matches(&note, "updated", digest).unwrap();
+        assert_eq!(std::fs::read_to_string(&note).unwrap(), "updated");
+
+        let stale = write_text_if_digest_matches(&note, "overwrite", digest);
+        assert_eq!(
+            stale,
+            Err("file changed on disk; reload before saving".into())
+        );
+        assert_eq!(std::fs::read_to_string(&note).unwrap(), "updated");
+        assert_eq!(
+            write_text_if_digest_matches(&note, "overwrite", "not-a-digest"),
+            Err("invalid vault base digest".into())
+        );
     }
 
     #[test]

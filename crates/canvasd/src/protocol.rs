@@ -224,6 +224,8 @@ pub enum ClientMsg {
         #[serde(default)]
         base_text: Option<String>,
         #[serde(default)]
+        base_sha256: Option<String>,
+        #[serde(default)]
         create_only: bool,
         #[serde(default)]
         recreate_missing: bool,
@@ -1316,6 +1318,24 @@ mod vault_write_protocol_tests {
                 request_id: Some(request_id),
                 ..
             } if base == "original" && request_id == "write-1"
+        ));
+    }
+
+    #[test]
+    fn vault_write_accepts_a_digest_conflict_base() {
+        let digest = "a".repeat(64);
+        let message: ClientMsg = serde_json::from_str(&format!(
+            r#"{{"cmd":"vault_write","dir":"/vault","path":"note.md","text":"draft","base_sha256":"{digest}","request_id":"write-1"}}"#
+        ))
+        .unwrap();
+
+        assert!(matches!(
+            message,
+            ClientMsg::VaultWrite {
+                base_sha256: Some(base),
+                request_id: Some(request_id),
+                ..
+            } if base == digest && request_id == "write-1"
         ));
     }
 

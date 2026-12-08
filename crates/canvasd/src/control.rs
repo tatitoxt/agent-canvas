@@ -600,6 +600,7 @@ fn snapshot_features() -> Vec<String> {
         "vault_asset_ack".to_string(),
         "vault_write_ack".to_string(),
         "vault_write_conflict_check".to_string(),
+        "vault_write_digest".to_string(),
         "vault_create_exclusive".to_string(),
         "vault_mutation_ack".to_string(),
         "vault_list_result".to_string(),
@@ -1708,6 +1709,9 @@ mod tests {
         assert!(snapshot_features()
             .iter()
             .any(|feature| feature == "vault_create_exclusive"));
+        assert!(snapshot_features()
+            .iter()
+            .any(|feature| feature == "vault_write_digest"));
     }
 
     #[test]
