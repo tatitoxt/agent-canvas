@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="landing/assets/favicon.svg" width="72" height="72" alt="Agent Canvas mark" />
+  <img src="web/public/canvas-mark.png" width="72" height="72" alt="Agent Canvas mark" />
 </p>
 
 <h1 align="center">Agent Canvas</h1>
