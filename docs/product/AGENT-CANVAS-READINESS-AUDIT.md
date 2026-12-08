@@ -6,6 +6,8 @@
 
 **Status legend:** ✅ implemented · 🟡 partial · ❌ missing · ❓ not verifiable from code/docs.
 
+> Historical snapshot: this matrix reflects the 2026-11-30 audit and names in use then. Several rows are intentionally superseded by later roadmap work; use `docs/ROADMAP.md` and current source files for the current product state.
+
 ---
 
 ## 1. Canvas & local-first
