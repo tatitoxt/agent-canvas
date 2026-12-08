@@ -30,6 +30,12 @@ function expectConsistentHeaderGaps(gaps: number[]) {
   }
 }
 
+function expectHeaderGapsClose(actual: number[], expected: number[]) {
+  for (let i = 0; i < expected.length; i++) {
+    expect(Math.abs(actual[i] - expected[i])).toBeLessThan(1.5);
+  }
+}
+
 test("offline demo mounts without a React update loop", async ({ page }) => {
   const { port } = stack();
   const depthErrors: string[] = [];
@@ -66,7 +72,8 @@ test("offline demo mounts without a React update loop", async ({ page }) => {
   // Title, role, state, and provider keep the same rhythm between adjacent
   // items; regressions here are what made some cards look twice as spaced as
   // others even when nothing overlapped.
-  expectConsistentHeaderGaps(await agentHeaderGaps(card));
+  const referenceGaps = await agentHeaderGaps(card);
+  expectConsistentHeaderGaps(referenceGaps);
   for (const [id, role, state, provider] of [
     ["a1", "builder", "running", "Claude Code"],
     ["a2", "tests", "waiting", "Codex"],
@@ -79,10 +86,12 @@ test("offline demo mounts without a React update loop", async ({ page }) => {
     const terminalIdentity = await terminal.getByTestId("agent-card-identity").boundingBox();
     const terminalStatus = await terminal.getByTestId("agent-card-status").boundingBox();
     expect(Math.abs(terminalStatus!.y - terminalIdentity!.y)).toBeLessThan(6);
-    expectConsistentHeaderGaps(await agentHeaderGaps(terminal));
+    const terminalGaps = await agentHeaderGaps(terminal);
+    expectConsistentHeaderGaps(terminalGaps);
+    expectHeaderGapsClose(terminalGaps, referenceGaps);
   }
-  // Even at the minimum card width, identity, role, state, and provider stay
-  // together in one left-aligned strip instead of hiding role/model metadata.
+  // At the minimum card width, role and state stay visible while the provider
+  // collapses to its labelled icon; the compact strip keeps the same rhythm.
   const narrow = page.locator('.react-flow__node[data-id="a3"]');
   await expect(narrow.getByTestId("agent-card-role")).toHaveText("docs");
   await expect(narrow.getByTestId("agent-card-status")).toContainText("done");
@@ -91,11 +100,14 @@ test("offline demo mounts without a React update loop", async ({ page }) => {
     (node as HTMLElement).style.width = "340px";
   });
   await expect(narrow.getByTestId("agent-card-role")).toHaveText("docs");
-  await expect(narrow.getByTestId("agent-card-cli")).toContainText("Gemini CLI");
+  await expect(narrow.getByTestId("agent-card-cli")).toHaveAttribute("aria-label", "Gemini CLI");
+  await expect(narrow.getByTestId("agent-card-cli")).toHaveText("");
   const narrowIdentity = await narrow.getByTestId("agent-card-identity").boundingBox();
   const narrowStatus = await narrow.getByTestId("agent-card-status").boundingBox();
   expect(Math.abs(narrowStatus!.y - narrowIdentity!.y)).toBeLessThan(6);
-  expectConsistentHeaderGaps(await agentHeaderGaps(narrow));
+  const narrowGaps = await agentHeaderGaps(narrow);
+  expectConsistentHeaderGaps(narrowGaps);
+  expectHeaderGapsClose(narrowGaps, referenceGaps);
   const cards = await page.locator(".react-flow__node-agent").evaluateAll((nodes) =>
     nodes.map((node) => {
       const r = node.getBoundingClientRect();
