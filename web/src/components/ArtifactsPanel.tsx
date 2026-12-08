@@ -403,7 +403,7 @@ export function ArtifactsPanel() {
               placeItems: "center",
             }}
           >
-            <Icon name="bot" size={26} color="var(--cv-ink)" />
+            <Icon name="clave" size={26} color="var(--cv-ink)" />
           </div>
           <div style={{ textAlign: "center" }}>
             <div style={{ fontSize: "var(--cv-text-md)", fontWeight: 700, color: "var(--cv-ink)" }}>What you make with Clave shows up here</div>

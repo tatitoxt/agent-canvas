@@ -21,13 +21,13 @@ test("welcome dismissal persists across reloads and reveals the empty-canvas act
   await bootFirstRun(page);
   await expect(page.getByText("spawn an agent", { exact: true })).toBeVisible();
   await expect(page.getByText("delegate between agents", { exact: true })).toBeVisible();
-  await expect(page.getByTestId("onboarding-dismiss")).toBeFocused();
-  await page.keyboard.press("Tab");
   await expect(page.getByTestId("onboarding-start")).toBeFocused();
   await page.keyboard.press("Tab");
   await expect(page.getByTestId("onboarding-dismiss")).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(page.getByTestId("onboarding-start")).toBeFocused();
   await page.keyboard.press("Shift+Tab");
-  await expect(page.getByTestId("onboarding-start")).toBeFocused();
+  await expect(page.getByTestId("onboarding-dismiss")).toBeFocused();
   await page.keyboard.press("Control+K");
   await expect(page.locator("input[placeholder='type a command or search…']")).toHaveCount(0);
 

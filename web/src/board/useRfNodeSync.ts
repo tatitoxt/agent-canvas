@@ -20,8 +20,25 @@ export function useRfNodeSync(baseNodes: Node<BoardNodeData>[]) {
   // re-render. React Flow also adds runtime fields (`measured`, selection and
   // drag flags); strip those before comparing input signatures.
   const nodeInputSig = (n: Node<BoardNodeData>) => {
-    const { selected: _selected, dragging: _dragging, measured: _measured, ...input } = n;
-    return JSON.stringify(input);
+    // React Flow writes width/height/resizing back into controlled nodes during
+    // a resize gesture. They are runtime geometry, not store inputs: if they
+    // participate in the signature, the first resize frame invalidates the node
+    // cache and the sync rebuilds the card back at its pre-drag size until mouseup.
+    // Workspace frames are the exception: their model still uses width/height as
+    // inputs rather than style, so those values remain part of their signature.
+    const {
+      selected: _selected,
+      dragging: _dragging,
+      measured: _measured,
+      width: runtimeWidth,
+      height: runtimeHeight,
+      resizing: _resizing,
+      ...input
+    } = n;
+    return JSON.stringify({
+      ...input,
+      ...(n.type === "workspace" ? { width: runtimeWidth, height: runtimeHeight } : {}),
+    });
   };
   const nodeSigCache = useRef(new Map<string, { sig: string; node: Node<BoardNodeData> }>());
   useEffect(() => {

@@ -43,6 +43,8 @@ const PATHS: Record<string, string[]> = {
   hide: ["M3 3l18 18", "M10.5 5.2A10 10 0 0 1 12 5c6.5 0 10 7 10 7a17 17 0 0 1-3.2 3.9M6.6 6.6A16 16 0 0 0 2 12s3.5 7 10 7c1.4 0 2.7-.3 3.9-.8", "M9.9 9.9a3 3 0 0 0 4.2 4.2"],
   extras: ["M3 3h7v7H3z", "M14 3h7v7h-7z", "M3 14h7v7H3z", "M17.5 14v7", "M14 17.5h7"],
   bot: ["M12 4a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3z", "M12 4v3", "M5 10a3 3 0 0 0-3 3v6a3 3 0 0 0 3 3h14a3 3 0 0 0 3-3v-6a3 3 0 0 0-3-3z", "M9 15h.01", "M15 15h.01"],
+  /* Clave — keymark: the assistant is the key that unlocks the board. */
+  clave: ["M6.2 15.2a3.2 3.2 0 1 0 0-6.4 3.2 3.2 0 0 0 0 6.4z", "M9.4 12H20", "M15.2 12v3", "M18.2 12v2.3"],
   bell: ["M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9", "M10.3 21a2 2 0 0 0 3.4 0"],
   minus: ["M5 12h14"],
   panels: ["M4 5h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1z", "M9 5v14", "M14 9h4", "M14 13h4"],
@@ -134,7 +136,7 @@ export function Icon({ name, size = 15, color = "currentColor" }: { name: string
       viewBox="0 0 24 24"
       fill={filled ? color : "none"}
       stroke={filled ? "none" : color}
-      strokeWidth={1.6}
+      strokeWidth={name === "clave" ? 1.9 : 1.6}
       strokeLinecap="round"
       strokeLinejoin="round"
       style={{ display: "block", flex: "none" }}
