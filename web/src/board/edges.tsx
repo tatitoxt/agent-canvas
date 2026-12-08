@@ -109,7 +109,10 @@ function selectDelegationGeometry(state: ReactFlowState): DelegationGeometry {
   // updates create a fresh state object even when node internals were the
   // only mutated values, so the state reference is a safe per-update cache key.
   if (delegationGeometryCache?.state === state) return delegationGeometryCache.value;
-  const nodes = (state.nodes as unknown as PositionNode[]).map((node) => ({
+  // Read measured geometry from the internal node lookup: it is React Flow's
+  // authoritative ResizeObserver state, while controlled user nodes can lag it
+  // by a frame during store-driven rebuilds.
+  const nodes = ([...state.nodeLookup.values()] as unknown as PositionNode[]).map((node) => ({
     id: node.id,
     parentId: node.parentId,
     type: node.type,

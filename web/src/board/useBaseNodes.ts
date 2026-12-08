@@ -107,6 +107,7 @@ export function useBaseNodes() {
         position,
         ...(csz ? { style: { width: csz.w, ...(csz.h ? { height: csz.h } : {}) } } : {}),
         ...(ws ? { parentId: ws.id, extent: "parent" as const } : {}),
+        zIndex: cardZ[a.id] ?? 0,
         className: motionClassFor(a.id).trim() || undefined,
         data: {
           kind: "agent" as const,
@@ -161,6 +162,7 @@ export function useBaseNodes() {
       deletable: false,
         position: positions[id] ?? { x: 420, y: 80 },
         style: { width: orchSizes[`${activeBoard}:${id}`]?.w ?? 292, height: orchSizes[`${activeBoard}:${id}`]?.h ?? 190 },
+        zIndex: cardZ[id] ?? 0,
         className: motionClassFor(id).trim() || undefined,
         data: {
           kind: "orchestrator" as const,
@@ -220,20 +222,19 @@ export function useBaseNodes() {
     // Demo mock only when the daemon was never connected AND there's no
     // persisted state — a transient disconnect keeps the real board.
     const useMock = !connected && Object.keys(agents).length === 0;
-    // The demo fixture orchestrator is a resizable canvas window like any
-    // other — without this the resize writes sizes nothing reads and the
-    // card snaps back on release.
-    const demoNs = initialNodes.map((n) =>
-      n.type === "orchestrator"
+    // Demo fixture cards are canvas windows too: positions and z-order come
+    // from the same persisted store fields as live cards, or a drag/click in
+    // the offline demo snaps back instead of behaving like the product.
+    const demoNs = initialNodes.map((n) => ({
+      ...n,
+      position: positions[n.id] ?? n.position,
+      ...(n.type !== "workspace" ? { zIndex: cardZ[n.id] ?? 0 } : {}),
+      ...(n.type === "orchestrator"
         ? {
-            ...n,
-            // A left/top-edge resize moves the origin too — positions holds
-            // it, the fixture's static x/y would snap the dragged edge back.
-            position: positions[n.id] ?? n.position,
             style: { width: orchSizes[`${activeBoard}:${n.id}`]?.w ?? 292, height: orchSizes[`${activeBoard}:${n.id}`]?.h ?? 190 },
           }
-        : n,
-    );
+        : {}),
+    }));
     return useMock
       ? [...demoNs, ...shapeNs, ...mdNs, ...webNs, ...live, ...orchNs, ...panelNs, ...termNs]
       : [...wsNodes, ...shapeNs, ...mdNs, ...webNs, ...live, ...orchNs, ...panelNs, ...termNs];

@@ -53,11 +53,16 @@ export function useNodeDragDrop(activeDrags: React.RefObject<Set<string>>) {
     });
   };
 
-  const onNodeDragStart: OnNodeDrag = (_, node, nodes) => {
+  const onNodeDragStart: OnNodeDrag = (event, node, nodes) => {
+    const draggedNodes = nodes?.length ? nodes : [node];
+    const preserveOrder = draggedNodes.length > 1 || ("shiftKey" in event && event.shiftKey);
+    if (!preserveOrder && ["agent", "orchestrator", "shape", "panel", "term", "web", "md"].includes(node.type ?? "")) {
+      useBoard.getState().bringCardToFront(node.id);
+    }
     // Multi-select drags move every selected card — track them all, or a
     // blur rescue (and the sync effect's in-flight trust) covers only the
     // primary card and the rest snap back mid-drag.
-    for (const n of nodes?.length ? nodes : [node]) activeDrags.current.add(n.id);
+    for (const n of draggedNodes) activeDrags.current.add(n.id);
   };
 
   const onNodeDragStop: OnNodeDrag = (event, node, nodes) => {
