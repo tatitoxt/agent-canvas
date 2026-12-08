@@ -96,7 +96,7 @@ test("overlapping canvas windows keep a persistent click order", async ({ page }
   expect(a2Box).not.toBeNull();
   await page.mouse.move(a2Box!.x + 80, a2Box!.y + 35);
   await page.mouse.down();
-  await page.mouse.move(a2Box!.x - 40, a2Box!.y - 100, { steps: 10 });
+  await page.mouse.move(a2Box!.x - 40, a2Box!.y - 150, { steps: 10 });
   await page.mouse.up();
   await page.waitForTimeout(300);
   const firstBox = await a1.boundingBox();

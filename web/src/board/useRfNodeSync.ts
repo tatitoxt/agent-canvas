@@ -5,8 +5,9 @@ import { countRender } from "../lib/renderProbe";
 import type { BoardNodeData } from "./types";
 
 /** Controlled React Flow node sync: baseNodes is re-derived from the store,
- * then merged over rfNodes so each node's `selected`/`dragging` flags (and
- * in-flight drag position) survive every store re-render. Also owns the
+ * then merged over rfNodes so each node's `selected`/`dragging` flags,
+ * measured geometry and in-flight drag position survive every store
+ * re-render. Also owns the
  * drag-lifecycle tracking and the window-blur rescue. */
 export function useRfNodeSync(baseNodes: Node<BoardNodeData>[]) {
   const resizingAgents = useBoard((s) => s.resizingAgents);
@@ -35,7 +36,7 @@ export function useRfNodeSync(baseNodes: Node<BoardNodeData>[]) {
         const p = byId.get(b.id);
         if (!p) return base;
         if (p.dragging && activeDrags.current.has(b.id)) {
-          return { ...base, selected: p.selected, dragging: true, position: p.position };
+          return { ...base, selected: p.selected, dragging: true, position: p.position, measured: p.measured };
         }
         // Reuse the previous node only while its geometry still matches the
         // store-derived node. A maximize/restore can update the store before
@@ -58,7 +59,7 @@ export function useRfNodeSync(baseNodes: Node<BoardNodeData>[]) {
           return p;
         }
         countRender("nodeSyncRebuilt");
-        return { ...base, selected: p.selected, dragging: p.dragging };
+        return { ...base, selected: p.selected, dragging: p.dragging, measured: p.measured };
       });
       const alive = new Set(baseNodes.map((n) => n.id));
       for (const k of nodeSigCache.current.keys()) {

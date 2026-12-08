@@ -1668,10 +1668,22 @@ test("Obsidian reading tools support bookmarks, outline, graphs, backlinks, expo
   await page.locator("button[title^='Tools —']").click();
   const tools = page.getByRole("dialog", { name: "Tools panel" });
   await tools.getByRole("button", { name: "Add Artifacts to canvas" }).click();
-  await expect(page.locator(".react-flow__node-panel [data-panel='artifacts']").getByText("PDF — Canvas E2E note", { exact: true })).toBeVisible({ timeout: 8_000 });
+  const artifactPanel = page.locator(".react-flow__node-panel:has([data-panel='artifacts'])").first();
+  // The artifact library is shared across the E2E daemon, so retries can
+  // leave another copy of the same exported PDF behind.
+  await expect(artifactPanel.getByText("PDF — Canvas E2E note", { exact: true }).first()).toBeVisible({ timeout: 8_000 });
+  // Window ordering is intentional now: the artifacts window stays above the
+  // vault until it is closed or the vault is raised. Card chrome is hidden
+  // until the window is active, so select the artifacts window before closing
+  // it and driving the vault row actions underneath.
+  await artifactPanel.click({ position: { x: 60, y: 16 } });
+  await artifactPanel.getByTitle("Close panel").click();
+  await expect(artifactPanel).toHaveCount(0);
 
   const linkedFile = file("Linked note");
-  await linkedFile.hover();
+  // Opening the row makes it the active vault file, which keeps its row
+  // actions visible without depending on transient mouse hover state.
+  await linkedFile.click();
   await expect(linkedFile.getByTitle("pin as live card on the board")).toBeVisible();
   await linkedFile.getByTitle("pin as live card on the board").click();
   await expect(page.locator(".react-flow__node[data-id^='md-']")).toBeVisible();
