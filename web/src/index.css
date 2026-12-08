@@ -1027,7 +1027,7 @@ button.cv-card-close:hover,
 @media (hover: none) {
   .cv-dock-tooltip { display: none; }
 }
-@media (max-width: 640px) {
+@media (max-width: 700px) {
   :root { --cv-control-clearance: 142px; }
   .cv-bottom-dock-shortcuts-wrap {
     position: fixed !important;
@@ -1067,7 +1067,7 @@ button.cv-card-close:hover,
     display: none !important;
   }
 }
-@media (max-width: 640px) and (max-height: 560px) {
+@media (max-width: 700px) and (max-height: 560px) {
   :root { --cv-control-clearance: 142px; }
 }
 /* ---------- topbar fusion — Deska-style convergence choreography.
