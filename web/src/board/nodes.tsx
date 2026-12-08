@@ -385,7 +385,7 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
         style={{
           display: "flex",
           alignItems: "center",
-          gap: tightHeader ? 6 : 8,
+          gap: 8,
           minWidth: 0,
           padding: tightHeader ? "8px 10px 7px" : "9px 12px 8px",
           flex: "none",
@@ -444,7 +444,7 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
         </div>
         <div
           data-testid="agent-card-meta"
-          style={{ display: "inline-flex", alignItems: "center", gap: tightHeader ? 5 : 8, flex: "0 1 auto", minWidth: 0, overflow: "hidden" }}
+          style={{ display: "inline-flex", alignItems: "center", gap: 8, flex: "0 1 auto", minWidth: 0, overflow: "hidden" }}
         >
           <span
             data-testid="agent-card-status"
@@ -936,7 +936,6 @@ export const OrchestratorNode = memo(function OrchestratorNode({
     [wired, delegated, flowRoster],
   );
   const flowNodeById = useMemo(() => new Map(flowNodes.map((node) => [node.id, node])), [flowNodes]);
-  const rosterCount = Math.max(roster.length, data.delegations ?? 0);
 
   const send = () => {
     if (!cmd.trim()) return;
@@ -1032,7 +1031,7 @@ export const OrchestratorNode = memo(function OrchestratorNode({
               fontFamily: "var(--cv-font-mono)",
             }}
           >
-            orchestrator · {rosterCount} wired
+            orchestrator · {roster.length} wired
           </div>
         </div>
         <button
@@ -1066,7 +1065,7 @@ export const OrchestratorNode = memo(function OrchestratorNode({
           <div style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-accent)", marginBottom: 8 }}>
             click agent cards to wire them — done when finished
           </div>
-        ) : rosterCount === 0 ? (
+        ) : roster.length === 0 ? (
           <div style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)", marginBottom: 8 }}>
             No agents wired — hit the link button to pick consoles
           </div>
@@ -1122,8 +1121,8 @@ export const OrchestratorNode = memo(function OrchestratorNode({
             onChange={(e) => setCmd(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && send()}
             placeholder={
-              rosterCount
-                ? `Command ${rosterCount} agent${rosterCount === 1 ? "" : "s"} · @ to direct…`
+              roster.length
+                ? `Command ${roster.length} agent${roster.length === 1 ? "" : "s"} · @ to direct…`
                 : "Try 'parallel 2 codex review the change'…"
             }
             style={{

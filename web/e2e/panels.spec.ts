@@ -1,3 +1,4 @@
+import type { Locator } from "@playwright/test";
 import { test, expect } from "./fixtures.mjs";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -6,6 +7,28 @@ import WebSocket from "ws";
 import { resolve } from "node:path";
 
 const stack = () => JSON.parse(readFileSync(resolve(import.meta.dirname, ".e2e-stack.json"), "utf8"));
+
+async function agentHeaderGaps(terminal: Locator): Promise<number[]> {
+  const [title, role, status, cli] = await Promise.all([
+    terminal.getByTestId("agent-card-title").boundingBox(),
+    terminal.getByTestId("agent-card-role").boundingBox(),
+    terminal.getByTestId("agent-card-status").boundingBox(),
+    terminal.getByTestId("agent-card-cli").boundingBox(),
+  ]);
+  if (!title || !role || !status || !cli) throw new Error("agent header geometry missing");
+  return [
+    role.x - (title.x + title.width),
+    status.x - (role.x + role.width),
+    cli.x - (status.x + status.width),
+  ];
+}
+
+function expectConsistentHeaderGaps(gaps: number[]) {
+  for (const gap of gaps) {
+    expect(gap).toBeGreaterThan(2);
+    expect(Math.abs(gap - gaps[0])).toBeLessThan(1.5);
+  }
+}
 
 test("offline demo mounts without a React update loop", async ({ page }) => {
   const { port } = stack();
@@ -24,6 +47,11 @@ test("offline demo mounts without a React update loop", async ({ page }) => {
   await expect(card.getByTestId("agent-card-status")).toContainText("running");
   await expect(card.getByTestId("agent-card-cli")).toContainText("Claude Code");
   await expect(card.getByTestId("agent-steering-input")).toHaveCount(0);
+  const orchestrator = page.locator('.react-flow__node[data-id="orch"]');
+  await expect(orchestrator).toContainText("orchestrator · 3 wired");
+  await expect(orchestrator).toContainText("builder-1");
+  await expect(orchestrator).toContainText("tests-2");
+  await expect(orchestrator).toContainText("docs-4");
   const aider = page.locator('.react-flow__node[data-id="b1"]');
   const aiderMark = aider.getByTestId("agent-card-cli").locator('img[alt="aider"]');
   await expect(aider.getByTestId("agent-card-cli")).toContainText("Aider");
@@ -32,16 +60,13 @@ test("offline demo mounts without a React update loop", async ({ page }) => {
   const identity = await card.getByTestId("agent-card-identity").boundingBox();
   const meta = await card.getByTestId("agent-card-meta").boundingBox();
   const status = await card.getByTestId("agent-card-status").boundingBox();
-  const cli = await card.getByTestId("agent-card-cli").boundingBox();
-  const cliLabel = await card.getByTestId("agent-card-cli").locator("span").boundingBox();
   // Single-line header: title, role, status and cli share one row — meta must
   // sit on the SAME line as identity, not below it.
   expect(Math.abs(meta!.y - identity!.y)).toBeLessThan(6);
-  // Keep role, state, and provider as one compact left-aligned capsule. The
-  // badge must not be pushed to the far edge by a flex spacer.
-  expect(status!.x - (identity!.x + identity!.width)).toBeLessThanOrEqual(4);
-  expect(cli!.x - (status!.x + status!.width)).toBeLessThan(8);
-  expect(cliLabel!.x - (status!.x + status!.width)).toBeLessThan(18);
+  // Title, role, state, and provider keep the same rhythm between adjacent
+  // items; regressions here are what made some cards look twice as spaced as
+  // others even when nothing overlapped.
+  expectConsistentHeaderGaps(await agentHeaderGaps(card));
   for (const [id, role, state, provider] of [
     ["a1", "builder", "running", "Claude Code"],
     ["a2", "tests", "waiting", "Codex"],
@@ -53,11 +78,8 @@ test("offline demo mounts without a React update loop", async ({ page }) => {
     await expect(terminal.getByTestId("agent-card-cli")).toContainText(provider);
     const terminalIdentity = await terminal.getByTestId("agent-card-identity").boundingBox();
     const terminalStatus = await terminal.getByTestId("agent-card-status").boundingBox();
-    const terminalCli = await terminal.getByTestId("agent-card-cli").boundingBox();
-    const terminalCliLabel = await terminal.getByTestId("agent-card-cli").locator("span").boundingBox();
     expect(Math.abs(terminalStatus!.y - terminalIdentity!.y)).toBeLessThan(6);
-    expect(terminalCli!.x - (terminalStatus!.x + terminalStatus!.width)).toBeLessThan(8);
-    expect(terminalCliLabel!.x - (terminalStatus!.x + terminalStatus!.width)).toBeLessThan(18);
+    expectConsistentHeaderGaps(await agentHeaderGaps(terminal));
   }
   // Even at the minimum card width, identity, role, state, and provider stay
   // together in one left-aligned strip instead of hiding role/model metadata.
@@ -72,9 +94,8 @@ test("offline demo mounts without a React update loop", async ({ page }) => {
   await expect(narrow.getByTestId("agent-card-cli")).toContainText("Gemini CLI");
   const narrowIdentity = await narrow.getByTestId("agent-card-identity").boundingBox();
   const narrowStatus = await narrow.getByTestId("agent-card-status").boundingBox();
-  const narrowCli = await narrow.getByTestId("agent-card-cli").boundingBox();
   expect(Math.abs(narrowStatus!.y - narrowIdentity!.y)).toBeLessThan(6);
-  expect(narrowCli!.x - (narrowStatus!.x + narrowStatus!.width)).toBeLessThan(8);
+  expectConsistentHeaderGaps(await agentHeaderGaps(narrow));
   const cards = await page.locator(".react-flow__node-agent").evaluateAll((nodes) =>
     nodes.map((node) => {
       const r = node.getBoundingClientRect();
@@ -676,7 +697,7 @@ test("Library expands horizontally to labeled tools without a flyout", async ({ 
   const scroll = rail.locator(".cv-menu-scroll");
   await expect(scroll.getByRole("button", { name: "Source Control" })).toBeVisible();
   await expect(scroll.getByRole("button", { name: "Obsidian" })).toBeVisible();
-  await expect(scroll.getByRole("button", { name: "Dex Tickets" })).toBeVisible();
+  await expect(scroll.getByRole("button", { name: "Clave Tickets" })).toBeVisible();
   await expect(scroll.getByRole("button", { name: "GitHub Actions" })).toBeVisible();
   const after = await rail.boundingBox();
   expect(after!.width).toBeGreaterThan(before!.width * 2);
@@ -756,7 +777,7 @@ test("every visible Library button opens its matching live panel on the board", 
   const scroll = rail.locator(".cv-menu-scroll");
   const rows = [
     ["Obsidian", "vault"],
-    ["Dex Tickets", "tickets"],
+    ["Clave Tickets", "tickets"],
     ["Notes", "notes"],
     ["Artifacts", "artifacts"],
     ["Loops", "loops"],
@@ -1656,7 +1677,7 @@ test("Add Artifacts to canvas closes Tools and mounts the interactive artifact l
   await expect(dock).toBeHidden();
   const artifacts = page.locator(".react-flow__node-panel [data-panel='artifacts']").first();
   await expect(artifacts).toBeVisible();
-  const search = artifacts.getByPlaceholder("Search artifacts (press Enter to ask Dex if none match)");
+  const search = artifacts.getByPlaceholder("Search artifacts (press Enter to ask Clave if none match)");
   await expect(search).toBeVisible();
   await expect(artifacts.getByRole("button", { name: "+ new" })).toBeVisible();
 
@@ -1671,7 +1692,7 @@ test("Add Artifacts to canvas closes Tools and mounts the interactive artifact l
   await reopenedDock.getByRole("button", { name: "Add Artifacts to canvas" }).click();
   await expect(reopenedDock).toBeHidden();
   const artifactPanel = page.locator(".react-flow__node-panel [data-panel='artifacts']").first();
-  const reopenedSearch = artifactPanel.getByPlaceholder("Search artifacts (press Enter to ask Dex if none match)");
+  const reopenedSearch = artifactPanel.getByPlaceholder("Search artifacts (press Enter to ask Clave if none match)");
 
   const title = `Canvas artifact ${Date.now()}`;
   const body = `artifact-body-${"x".repeat(400)}`;
@@ -1936,7 +1957,7 @@ test("Artifacts PDF menu exports each board document template and custom prompt"
   await expect(panel.getByRole("button", { name: "+ new" })).toBeVisible();
 });
 
-test("Artifacts draft stays with its canvas database across a Dex handoff and reload", async ({ page }) => {
+test("Artifacts draft stays with its canvas database across a Clave handoff and reload", async ({ page }) => {
   await boot(page);
   await page.locator("button[title^='Tools —']").click();
   const dock = page.getByRole("dialog", { name: "Tools panel" });
@@ -1949,8 +1970,8 @@ test("Artifacts draft stays with its canvas database across a Dex handoff and re
   await panel.getByPlaceholder("title").fill(title);
   await panel.getByPlaceholder("contents (optional)").fill(body);
 
-  const search = panel.getByPlaceholder("Search artifacts (press Enter to ask Dex if none match)");
-  await search.fill(`ask Dex ${Date.now()}`);
+  const search = panel.getByPlaceholder("Search artifacts (press Enter to ask Clave if none match)");
+  await search.fill(`ask Clave ${Date.now()}`);
   await search.press("Enter");
   await expect(panel.getByPlaceholder("title")).toHaveValue(title);
   await expect(panel.getByPlaceholder("contents (optional)")).toHaveValue(body);
@@ -2269,14 +2290,14 @@ test("bottom GitHub shortcut opens the connected repository pull requests panel"
   const shortcut = page.getByRole("button", { name: "Pull requests" });
   await expect(shortcut).toBeVisible();
   const shortcutDock = await page.locator(".cv-bottom-dock-actions").boundingBox();
-  const dex = await page.locator("[title^='Ask Dex']").boundingBox();
+  const dex = await page.locator("[title^='Ask Clave']").boundingBox();
   expect(shortcutDock).not.toBeNull();
   expect(dex).not.toBeNull();
   expect(shortcutDock!.x + shortcutDock!.width).toBeLessThanOrEqual(dex!.x);
   await page.setViewportSize({ width: 490, height: 768 });
   const narrowDock = await page.locator(".cv-bottom-dock-actions").boundingBox();
-  const narrowDex = await page.locator("[title^='Ask Dex']").boundingBox();
-  const thread = await page.locator("button[title='Open the Dex thread']").boundingBox();
+  const narrowDex = await page.locator("[title^='Ask Clave']").boundingBox();
+  const thread = await page.locator("button[title='Open the Clave thread']").boundingBox();
   expect(narrowDock).not.toBeNull();
   expect(narrowDex).not.toBeNull();
   expect(thread).not.toBeNull();
@@ -2291,7 +2312,7 @@ test("bottom GitHub shortcut opens the connected repository pull requests panel"
   await expect(panel).toContainText("#42");
 });
 
-test("Dex command input stays usable at 320px when speech recognition is available", async ({ page }) => {
+test("Clave command input stays usable at 320px when speech recognition is available", async ({ page }) => {
   await page.addInitScript(() => {
     class MockSpeechRecognition {
       continuous = false;
@@ -2308,7 +2329,7 @@ test("Dex command input stays usable at 320px when speech recognition is availab
   await page.setViewportSize({ width: 320, height: 700 });
 
   const dex = page.locator(".cv-bottom-dock-dex");
-  const input = dex.getByRole("textbox", { name: "Ask Dex…" });
+  const input = dex.getByRole("textbox", { name: "Ask Clave…" });
   const bounds = await dex.boundingBox();
   const inputBounds = await input.boundingBox();
   expect(bounds).not.toBeNull();
@@ -2317,7 +2338,7 @@ test("Dex command input stays usable at 320px when speech recognition is availab
   expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(320);
   expect(inputBounds!.width).toBeGreaterThanOrEqual(96);
   await expect(dex.getByRole("button", { name: /Dictate/ })).toBeHidden();
-  await expect(dex.getByRole("button", { name: "Open the Dex thread" })).toBeVisible();
+  await expect(dex.getByRole("button", { name: "Open the Clave thread" })).toBeVisible();
   await input.fill("check mobile input");
   await expect(input).toHaveValue("check mobile input");
 });
