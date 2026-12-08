@@ -408,11 +408,11 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
         </span>
         <div
           data-testid="agent-card-identity"
-          style={{ display: "flex", alignItems: "center", gap: 6, flex: "1 1 auto", minWidth: 0, overflow: "hidden" }}
+          style={{ display: "flex", alignItems: "center", gap: 8, flex: "0 1 auto", minWidth: 0, overflow: "hidden" }}
         >
           <div
             data-testid="agent-card-title"
-            style={{ flex: "0 0 auto", fontSize: "var(--cv-text-sm)", fontWeight: 600, letterSpacing: -0.1, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", minWidth: 0, color: "var(--cv-text-main)" }}
+            style={{ flex: "0 1 auto", fontSize: "var(--cv-text-sm)", fontWeight: 600, letterSpacing: -0.1, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", minWidth: 0, color: "var(--cv-text-main)" }}
             title={data.name}
           >
             {termTitle}
@@ -459,15 +459,7 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
               @{data.accountLabel}
             </span>
           )}
-          {!tightHeader && (
-            <span
-              data-testid="agent-card-model"
-              style={{ display: "inline-flex", alignItems: "center", flex: "0 1 auto", minWidth: 0, maxWidth: 112, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)" }}
-              title="Model"
-            >
-              <FooterModel agentId={data.id} />
-            </span>
-          )}
+          {!tightHeader && <AgentCardModel agentId={data.id} />}
           <span
             data-testid="agent-card-cli"
             style={{
@@ -880,11 +872,20 @@ function FooterSize({ agentId }: { agentId?: string }) {
 }
 
 /** Reads the same pty buffer as MiniTerm and reports the model the CLI
- * announced, for the Deska-style footer (bottom-right). */
-function FooterModel({ agentId }: { agentId?: string }) {
+ * announced, without reserving header space while the model is unknown. */
+function AgentCardModel({ agentId }: { agentId?: string }) {
   const buf = useBoard((s) => (agentId ? s.ptyBuffers[agentId] : undefined));
   const model = useMemo(() => announcedModel(buf), [buf, agentId]);
-  return <>{model}</>;
+  if (!model) return null;
+  return (
+    <span
+      data-testid="agent-card-model"
+      style={{ display: "inline-flex", alignItems: "center", flex: "0 1 auto", minWidth: 0, maxWidth: 112, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)" }}
+      title="Model"
+    >
+      {model}
+    </span>
+  );
 }
 
 /**
