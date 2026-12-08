@@ -2414,6 +2414,24 @@ test("Clave command input stays usable at 320px when speech recognition is avail
   await expect(input).toHaveValue("check mobile input");
 });
 
+test("bottom dock switches to the compact layout before the zoom rail can overlap it", async ({ page }) => {
+  await boot(page);
+  for (const width of [641, 683, 700, 701]) {
+    await page.setViewportSize({ width, height: 768 });
+    const geometry = await page.evaluate(() => {
+      const zoom = document.querySelector("button[title='Zoom out']")?.closest("nav")?.getBoundingClientRect();
+      const dex = document.querySelector(".cv-bottom-dock-dex")?.getBoundingClientRect();
+      if (!zoom || !dex) return null;
+      return {
+        overlapX: Math.max(0, Math.min(zoom.right, dex.right) - Math.max(zoom.left, dex.left)),
+        overlapY: Math.max(0, Math.min(zoom.bottom, dex.bottom) - Math.max(zoom.top, dex.top)),
+      };
+    });
+    expect(geometry, `zoom rail overlaps Ask Clave at ${width}px`).not.toBeNull();
+    expect(geometry!.overlapX === 0 || geometry!.overlapY === 0, `zoom rail overlaps Ask Clave at ${width}px`).toBe(true);
+  }
+});
+
 test("mobile bottom dock stays clear of the spawn and group control band", async ({ page }) => {
   await boot(page);
   await page.setViewportSize({ width: 490, height: 768 });
