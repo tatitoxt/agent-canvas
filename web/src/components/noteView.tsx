@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type React from "react";
 import { useBoard } from "../store/board";
-import { resolveNotePath } from "./notePath";
+import { isExternalMarkdownHref, resolveNotePath } from "./notePath";
 
 /** A [[wikilink]] with Obsidian's hover page-preview: hovering ~400ms opens a
  * glass popover rendering the target note (fetched via vault_peek). Links to
  * notes that don't exist yet get Obsidian's dashed 'unresolved' underline. */
-function WikiLink({ name, shown, onLink, entries: suppliedEntries }: { name: string; shown: string; onLink?: (name: string) => void; entries?: string[] }) {
+function WikiLink({ name, shown, onLink, entries: suppliedEntries }: { name: string; shown: string; onLink?: (name: string, kind?: "wiki" | "markdown") => void; entries?: string[] }) {
   const boardEntries = useBoard((s) => s.vaultEntries);
   const entries = suppliedEntries ?? boardEntries;
   const path = resolveNotePath(entries, name.split("#")[0]);
@@ -25,7 +25,7 @@ function WikiLink({ name, shown, onLink, entries: suppliedEntries }: { name: str
   return (
     <span style={{ position: "relative" }} onMouseEnter={enter} onMouseLeave={leave}>
       <a
-        onClick={() => onLink?.(name)}
+        onClick={() => onLink?.(name, "wiki")}
         title={unresolved ? `${name} (not created yet)` : name}
         style={{
           color: "var(--cv-accent)", cursor: "pointer", textDecoration: "none",
@@ -67,7 +67,7 @@ function WikiLink({ name, shown, onLink, entries: suppliedEntries }: { name: str
 /** Inline markdown → Obsidian-style runs: **bold**, *italic*, `code`,
  * ==highlight==, ~~strike~~, [[wiki links]] (clickable, amber like real
  * Obsidian) and [md](url) links. */
-function mdInline(text: string, onLink?: (name: string) => void, onTag?: (tag: string) => void, fns?: Map<string, number>, scope = "", entries?: string[], onOpenExternal?: (url: string) => void): React.ReactNode[] {
+function mdInline(text: string, onLink?: (name: string, kind?: "wiki" | "markdown") => void, onTag?: (tag: string) => void, fns?: Map<string, number>, scope = "", entries?: string[], onOpenExternal?: (url: string) => void): React.ReactNode[] {
   const out: React.ReactNode[] = [];
   const re = /(\[\^[^\]]+\]|\[\[[^\]|]+(?:\|[^\]]*)?\]\]|\[[^\]]+\]\([^)]*\)|\*\*[^*]+\*\*|\*[^*\n]+\*|==[^=]+==|~~[^~]+~~|`[^`]+`|(?<![\p{L}\p{N}])#[\p{L}_][\p{L}\p{N}_/-]*)/gu;
   let last = 0, k = 0;
@@ -100,9 +100,9 @@ function mdInline(text: string, onLink?: (name: string) => void, onTag?: (tag: s
     } else if (t.startsWith("[")) {
       const mm = t.match(/\[([^\]]+)\]\(([^)]*)\)/)!;
       const href = mm[2];
-      if (/\.md$/.test(href)) {
+      if (!isExternalMarkdownHref(href) && /\.md(?:[?#].*)?$/i.test(href)) {
         out.push(
-          <a key={k++} onClick={() => onLink?.(href)} title={href}
+          <a key={k++} onClick={() => onLink?.(href, "markdown")} title={href}
             style={{ color: "var(--cv-accent)", cursor: "pointer", textDecoration: "none", borderBottom: "1px solid color-mix(in srgb, var(--cv-accent) 45%, transparent)" }}>
             {mm[1]}
           </a>,
@@ -163,7 +163,7 @@ export const IMAGE_RE = /\.(png|jpe?g|gif|webp|svg|ico)$/i;
 export function ReadingView({ ref, text, onLink, onTag, onToggleTask, depth = 0, embedLookup, embedFetch, embedAsset, embedAssetFetch, entries, onOpenExternal }: {
   ref?: React.Ref<HTMLDivElement>;
   text: string;
-  onLink?: (name: string) => void;
+  onLink?: (name: string, kind?: "wiki" | "markdown") => void;
   onTag?: (tag: string) => void;
   onToggleTask?: (line: number, done: boolean) => void;
   depth?: number;
@@ -545,7 +545,7 @@ function NoteEmbed({ name, section, lookup, fetchPath, onLink, onTag, assetSrc, 
   section?: string;
   lookup: (n: string) => { path: string; text?: string } | null;
   fetchPath?: (p: string) => void;
-  onLink?: (name: string) => void;
+  onLink?: (name: string, kind?: "wiki" | "markdown") => void;
   entries?: string[];
   onTag?: (tag: string) => void;
   assetSrc?: (p: string) => string | undefined;
