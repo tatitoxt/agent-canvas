@@ -320,7 +320,9 @@ export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState,
     get().notify(n.locked ? "card unlocked" : "card locked in place");
   },
   bringCardToFront: (id) => {
-    const z = Math.max(0, ...Object.values(get().cardZ)) + 1;
+    // React Flow reserves z=1 for an ordinary child above its workspace
+    // parent, so the first explicit front-order must start above that floor.
+    const z = Math.max(1, ...Object.values(get().cardZ)) + 1;
     const next = { ...get().cardZ, [id]: z };
     persistCanvasValue("cv-cardz", get().canvasId, next);
     set({ cardZ: next });

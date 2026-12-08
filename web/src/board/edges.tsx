@@ -103,26 +103,48 @@ function delegationEdgePropsEqual(
 }
 
 let delegationGeometryCache: { state: ReactFlowState; value: DelegationGeometry } | null = null;
+const delegationMeasuredSizeCache = new Map<string, { width?: number; height?: number }>();
 
 function selectDelegationGeometry(state: ReactFlowState): DelegationGeometry {
   // Every delegation edge subscribes to the same geometry. React Flow store
   // updates create a fresh state object even when node internals were the
   // only mutated values, so the state reference is a safe per-update cache key.
   if (delegationGeometryCache?.state === state) return delegationGeometryCache.value;
-  const nodes = (state.nodes as unknown as PositionNode[]).map((node) => ({
-    id: node.id,
-    parentId: node.parentId,
-    type: node.type,
-    position: { x: node.position.x, y: node.position.y },
-    width: node.width,
-    height: node.height,
-    measured: node.measured
-      ? { width: node.measured.width, height: node.measured.height }
-      : undefined,
-    internals: node.internals?.positionAbsolute
-      ? { positionAbsolute: { x: node.internals.positionAbsolute.x, y: node.internals.positionAbsolute.y } }
-      : undefined,
-  }));
+  // Read measured geometry from the internal node lookup, not the user-node
+  // array: controlled rebuilds omit `measured` there even when React Flow has
+  // already measured the rendered card, which would look like a geometry change.
+  const nodes = ([...state.nodeLookup.values()] as unknown as PositionNode[]).map((node) => {
+    const cached = delegationMeasuredSizeCache.get(node.id);
+    // Controlled node rebuilds briefly drop ResizeObserver measurements and
+    // then restore the same values. Carry the last real measurement across
+    // that transient hole; when an actual resize reports a new value below,
+    // the cache updates and routing still reacts.
+    const measured = node.measured || cached
+      ? {
+          width: node.measured?.width ?? cached?.width,
+          height: node.measured?.height ?? cached?.height,
+        }
+      : undefined;
+    if (measured?.width !== undefined || measured?.height !== undefined) {
+      delegationMeasuredSizeCache.set(node.id, measured);
+    }
+    return {
+      id: node.id,
+      parentId: node.parentId,
+      type: node.type,
+      position: { x: node.position.x, y: node.position.y },
+      width: node.width,
+      height: node.height,
+      measured,
+      internals: node.internals?.positionAbsolute
+        ? { positionAbsolute: { x: node.internals.positionAbsolute.x, y: node.internals.positionAbsolute.y } }
+        : undefined,
+    };
+  });
+  const alive = new Set(nodes.map((node) => node.id));
+  for (const id of delegationMeasuredSizeCache.keys()) {
+    if (!alive.has(id)) delegationMeasuredSizeCache.delete(id);
+  }
   const edges = (state.edges as unknown as LayoutEdge[])
     .filter((edge) => edge.type === "delegation")
     .map((edge) => ({

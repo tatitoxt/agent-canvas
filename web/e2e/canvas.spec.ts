@@ -69,7 +69,12 @@ test("delegation edges do not re-render for selection-only changes", async ({ pa
   const card = page.locator('.react-flow__node[data-id="a2"]');
   const box = await card.boundingBox();
   expect(box).not.toBeNull();
+  // Shift-select isolates selection bookkeeping: an ordinary click now also
+  // raises the card in the persistent window order, which is a real z-order
+  // update rather than selection-only metadata.
+  await page.keyboard.down("Shift");
   await page.mouse.click(box!.x + 80, box!.y + 35);
+  await page.keyboard.up("Shift");
   await page.waitForTimeout(400);
 
   const counts = await page.evaluate(() => ({
@@ -77,6 +82,71 @@ test("delegation edges do not re-render for selection-only changes", async ({ pa
   }));
   expect(counts["AgentNode@a2"] ?? 0, "the click itself should re-render the selected card").toBeGreaterThan(0);
   expect(counts.DelegationEdge ?? 0, "selection metadata must not rerun edge routing").toBe(0);
+});
+
+test("overlapping canvas windows keep a persistent click order", async ({ page }) => {
+  const { port } = stack();
+  await page.goto(`http://127.0.0.1:${port}/`);
+  const a1 = page.locator('.react-flow__node[data-id="a1"]');
+  const a2 = page.locator('.react-flow__node[data-id="a2"]');
+  await expect(a1).toBeVisible({ timeout: 15_000 });
+  await expect(a2).toBeVisible({ timeout: 15_000 });
+
+  const a2Box = await a2.boundingBox();
+  expect(a2Box).not.toBeNull();
+  await page.mouse.move(a2Box!.x + 80, a2Box!.y + 35);
+  await page.mouse.down();
+  await page.mouse.move(a2Box!.x - 40, a2Box!.y - 100, { steps: 10 });
+  await page.mouse.up();
+  await page.waitForTimeout(300);
+  const firstBox = await a1.boundingBox();
+  const secondBox = await a2.boundingBox();
+  expect(firstBox).not.toBeNull();
+  expect(secondBox).not.toBeNull();
+  const overlapX = Math.min(firstBox!.x + firstBox!.width, secondBox!.x + secondBox!.width) - Math.max(firstBox!.x, secondBox!.x);
+  const overlapY = Math.min(firstBox!.y + firstBox!.height, secondBox!.y + secondBox!.height) - Math.max(firstBox!.y, secondBox!.y);
+  expect(overlapX, "the drag should make the two cards overlap horizontally").toBeGreaterThan(0);
+  expect(overlapY, "the drag should make the two cards overlap vertically").toBeGreaterThan(0);
+
+  const zIndexes = () => page.evaluate(() => Object.fromEntries(["a1", "a2"].map((id) => [
+    id,
+    Number((document.querySelector(`.react-flow__node[data-id="${id}"]`) as HTMLElement | null)?.style.zIndex ?? 0),
+  ])));
+  const clickNode = (id: string) => page.locator(`.react-flow__node[data-id="${id}"]`).evaluate((element) => {
+    element.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  });
+
+  await clickNode("a2");
+  await expect.poll(async () => {
+    const z = await zIndexes();
+    return z.a2 > z.a1;
+  }, { timeout: 5_000 }).toBe(true);
+
+  await clickNode("a1");
+  await expect.poll(async () => {
+    const z = await zIndexes();
+    return z.a1 > z.a2;
+  }, { timeout: 5_000 }).toBe(true);
+});
+
+test("offline demo cards keep their dragged positions", async ({ page }) => {
+  const { port } = stack();
+  await page.goto(`http://127.0.0.1:${port}/`);
+  const card = page.locator('.react-flow__node[data-id="a2"]');
+  await expect(card).toBeVisible({ timeout: 15_000 });
+  const before = await card.boundingBox();
+  expect(before).not.toBeNull();
+  await page.mouse.move(before!.x + 80, before!.y + 35);
+  await page.mouse.down();
+  await page.mouse.move(before!.x + 150, before!.y + 95, { steps: 10 });
+  await page.mouse.up();
+
+  await expect.poll(async () => (await card.boundingBox())?.x ?? 0, { timeout: 5_000 }).not.toBe(before!.x);
+  const settled = await card.boundingBox();
+  await page.waitForTimeout(500);
+  const later = await card.boundingBox();
+  expect(later?.x, "the fixture card must not snap back horizontally after React syncs again").toBe(settled?.x);
+  expect(later?.y, "the fixture card must not snap back vertically after React syncs again").toBe(settled?.y);
 });
 
 test("agent card task reads as a distinct, legible row", async ({ page }) => {

@@ -303,7 +303,7 @@ function Board() {
     if (e.shiftKey) return;
     // Keep the active window above its siblings and floating rails. Every
     // canvas window shares one persistent z-order regardless of its content.
-    if (["shape", "panel", "term", "web", "md"].includes(node.type ?? "")) {
+    if (["agent", "orchestrator", "shape", "panel", "term", "web", "md"].includes(node.type ?? "")) {
       useBoard.getState().bringCardToFront(node.id);
     }
     // In Connect mode a click on an agent card wires/unwires it to the
@@ -533,6 +533,7 @@ function Board() {
         edges={edges}
         nodeTypes={nodeTypes}
         edgeTypes={edgeTypes}
+        elevateNodesOnSelect={false}
         onNodesChange={onNodesChange}
         onNodeClick={onNodeClick}
         onNodeDoubleClick={onNodeDoubleClick}
