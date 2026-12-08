@@ -63,6 +63,10 @@ test("vault panel editor keeps dirty draft on external save, flags conflict, res
   const editor = panel.locator("textarea").first();
   await expect(editor).toBeVisible({ timeout: 8_000 });
   await editor.fill(`# ${note}\n\noriginal line.\nvault panel draft ${uniq}\n`);
+  // Let React commit the local draft before the competing save starts; without
+  // this synchronization the test itself can race the daemon echo by a few
+  // milliseconds and look like application-side draft loss.
+  await expect(panel.getByText(`vault panel draft ${uniq}`, { exact: true })).toBeVisible();
 
   // The pinned window saves its own version — the daemon echo reaches the
   // panel editor as an external change with zero interaction there.

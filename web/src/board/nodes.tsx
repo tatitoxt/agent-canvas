@@ -1,4 +1,4 @@
-import { Handle, Position, NodeResizer, useReactFlow, type NodeProps, type Node } from "@xyflow/react";
+import { Handle, Position, NodeResizer, useEdges, useNodes, useReactFlow, type NodeProps, type Node } from "@xyflow/react";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { CliMark } from "../components/CliMark";
 import { CardChrome, CardChromeButton } from "../components/CardChrome";
@@ -9,6 +9,7 @@ import { countRender } from "../lib/renderProbe";
 import { screenLines } from "./ptyScreen";
 import type {
   AgentNodeData,
+  BoardNodeData,
   AgentStatus,
   OrchestratorNodeData,
   WorkspaceNodeData,
@@ -384,7 +385,7 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
         style={{
           display: "flex",
           alignItems: "center",
-          gap: tightHeader ? 6 : 8,
+          gap: 8,
           minWidth: 0,
           padding: tightHeader ? "8px 10px 7px" : "9px 12px 8px",
           flex: "none",
@@ -443,7 +444,7 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
         </div>
         <div
           data-testid="agent-card-meta"
-          style={{ display: "inline-flex", alignItems: "center", gap: tightHeader ? 5 : 8, flex: "0 1 auto", minWidth: 0, overflow: "hidden" }}
+          style={{ display: "inline-flex", alignItems: "center", gap: 8, flex: "0 1 auto", minWidth: 0, overflow: "hidden" }}
         >
           <span
             data-testid="agent-card-status"
@@ -911,15 +912,30 @@ export const OrchestratorNode = memo(function OrchestratorNode({
   const [cmd, setCmd] = useState("");
 
   // Roster = hand-wired consoles ∪ agents this orchestrator spawned by
-  // delegation — the cable to a spawned child is its delegation edge.
+  // delegation — the cable to a spawned child is its delegation edge. The
+  // offline demo keeps those cables only in React Flow fixtures, so union the
+  // visible edge endpoints with the live store rather than trusting either
+  // projection alone.
+  const flowNodes = useNodes<Node<BoardNodeData>>();
+  const flowEdges = useEdges();
   const delegated = useMemo(
     () => Object.values(edges).filter((e) => e.from === orchId).map((e) => e.to),
     [edges, orchId],
   );
-  const roster = useMemo(
-    () => [...new Set([...wired, ...delegated])],
-    [wired, delegated],
+  const flowRoster = useMemo(
+    () => flowEdges.flatMap((edge) => {
+      if (edge.type !== "delegation") return [];
+      if (edge.source === orchId) return [edge.target];
+      if (edge.target === orchId) return [edge.source];
+      return [];
+    }),
+    [flowEdges, orchId],
   );
+  const roster = useMemo(
+    () => [...new Set([...wired, ...delegated, ...flowRoster])],
+    [wired, delegated, flowRoster],
+  );
+  const flowNodeById = useMemo(() => new Map(flowNodes.map((node) => [node.id, node])), [flowNodes]);
 
   const send = () => {
     if (!cmd.trim()) return;
@@ -1057,14 +1073,18 @@ export const OrchestratorNode = memo(function OrchestratorNode({
           <div style={{ display: "flex", flexWrap: "wrap", gap: 4, marginBottom: 9 }}>
             {roster.map((aid) => {
               const a = agents[aid];
-              if (!a) return null;
-              const cli = (a.command ?? "bash").split(/\s+/)[0].toLowerCase();
-              const meta = CLI_META[cli];
+              const flowAgent = flowNodeById.get(aid)?.data;
+              const fixtureAgent = flowAgent?.kind === "agent" ? flowAgent : undefined;
+              if (!a && !fixtureAgent) return null;
+              const cli = a ? (a.command ?? "bash").split(/\s+/)[0].toLowerCase() : fixtureAgent!.cli;
+              const meta = cliMeta(cli);
+              const name = a?.name ?? fixtureAgent!.name;
+              const status = a ? (a.paused ? "paused" : a.status) : fixtureAgent!.status;
               return (
                 <button
                   key={aid}
                   className="nodrag"
-                  title={`${a.name} · ${meta?.label ?? cli} · ${a.paused ? "paused" : a.status} — click to focus`}
+                  title={`${name} · ${meta.label} · ${status} — click to focus`}
                   onClick={() => useBoard.getState().requestFocus(aid)}
                   style={{
                     display: "flex",
@@ -1080,14 +1100,14 @@ export const OrchestratorNode = memo(function OrchestratorNode({
                     cursor: "pointer",
                   }}
                 >
-                  <CliMark cli={cli} color={meta?.color ?? "#9a968e"} size={10} />
-                  {a.name}
+                  <CliMark cli={cli} color={meta.color} size={10} />
+                  {name}
                   <span
                     style={{
                       width: 5,
                       height: 5,
                       borderRadius: 999,
-                      background: a.status === "exited" ? "var(--cv-idle)" : "var(--cv-working)",
+                      background: status === "exited" || status === "done" || status === "idle" ? "var(--cv-idle)" : "var(--cv-working)",
                     }}
                   />
                 </button>
