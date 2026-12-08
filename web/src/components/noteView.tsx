@@ -669,7 +669,17 @@ function NoteEmbed({ name, section, lookup, fetchPath, onLink, onTag, assetSrc, 
       {missing ? (
         <div style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)", fontStyle: "italic" }}>loading…</div>
       ) : (
-        <ReadingView text={section ? sectionSlice(hit.text!, section) : hit.text!} depth={1} onLink={onLink} onTag={onTag} entries={entries} />
+        <ReadingView
+          text={section ? sectionSlice(hit.text!, section) : hit.text!}
+          depth={1}
+          onLink={onLink}
+          onTag={onTag}
+          entries={entries}
+          embedLookup={lookup}
+          embedFetch={fetchPath}
+          embedAsset={assetSrc}
+          embedAssetFetch={assetFetch}
+        />
       )}
     </div>
   );
