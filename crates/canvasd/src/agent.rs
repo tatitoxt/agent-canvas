@@ -2540,10 +2540,7 @@ pub fn dirty_diff(worktree: &Path) -> String {
         return String::new();
     };
     // Intent-to-add makes `git diff` cover untracked files too.
-    let _ = add
-        .args(["add", "-N", "."])
-        .current_dir(worktree)
-        .output();
+    let _ = add.args(["add", "-N", "."]).current_dir(worktree).output();
     let Ok(mut command) = crate::git::command() else {
         return String::new();
     };
