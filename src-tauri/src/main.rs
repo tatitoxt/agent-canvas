@@ -1812,12 +1812,16 @@ fn git_push(app: AppHandle, state: State<'_, CanvasState>, agent_id: String) -> 
         })
         .filter(|p| p.is_dir())
         .ok_or("no worktree for agent")?;
-    let out = std::process::Command::new("git")
-        .args(["-C"])
-        .arg(&wt)
-        .args(["push", "-u", "origin", "HEAD"])
-        .output()
-        .map_err(|e| e.to_string())?;
+    let out = canvasd::git::command()
+        .and_then(|mut command| {
+            command
+                .args(["-C"])
+                .arg(&wt)
+                .args(["push", "-u", "origin", "HEAD"])
+                .output()
+                .map_err(anyhow::Error::from)
+        })
+        .map_err(|e| format!("{e:#}"))?;
     if out.status.success() {
         emit_control(
             &app,
@@ -4329,10 +4333,10 @@ fn main() {
                     // not stop the app.
                     let _ = std::fs::create_dir_all(&root);
                     if !root.join(".git").exists() {
-                        let _ = std::process::Command::new("git")
-                            .arg("init")
-                            .arg(&root)
-                            .output();
+                        let _ = canvasd::git::command().and_then(|mut command| {
+                            command.arg("init").arg(&root);
+                            Ok(command.output()?)
+                        });
                     }
                     // `git init` alone leaves the repo commitless — no HEAD
                     // for `git worktree add` to branch from, so every spawn

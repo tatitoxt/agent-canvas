@@ -2397,16 +2397,20 @@ async fn main() -> Result<()> {
     }
     // The repo's origin remote as an https URL — git@/ssh/… normalized,
     // trailing ".git" stripped. One shot at startup; remotes rarely move.
-    let repo_url = std::process::Command::new("git")
-        .args([
-            "-C",
-            &repo_root.to_string_lossy(),
-            "remote",
-            "get-url",
-            "origin",
-        ])
-        .output()
+    let repo_url = canvasd::git::command()
         .ok()
+        .and_then(|mut command| {
+            command
+                .args([
+                    "-C",
+                    &repo_root.to_string_lossy(),
+                    "remote",
+                    "get-url",
+                    "origin",
+                ])
+                .output()
+                .ok()
+        })
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .filter(|u| !u.is_empty())

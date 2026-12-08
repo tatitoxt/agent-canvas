@@ -551,7 +551,7 @@ pub(crate) fn handle_confirm_destructive(
                 }
                 Err(e) => send_control(ServerMsg::Error {
                     agent_id: Some(agent_id),
-                    message: e.to_string(),
+                    message: format!("{e:#}"),
                 }),
             }
         }
@@ -772,11 +772,14 @@ pub(crate) fn handle_git_push(
         .filter(|p| p.is_dir());
     match wt {
         Some(dir) => {
-            let out = std::process::Command::new("git")
-                .args(["-C"])
-                .arg(&dir)
-                .args(["push", "-u", "origin", "HEAD"])
-                .output();
+            let out = canvasd::git::command().and_then(|mut command| {
+                command
+                    .args(["-C"])
+                    .arg(&dir)
+                    .args(["push", "-u", "origin", "HEAD"])
+                    .output()
+                    .map_err(anyhow::Error::from)
+            });
             match out {
                 Ok(o) if o.status.success() => send_control(ServerMsg::GitPushed {
                     agent_id,
