@@ -9,6 +9,7 @@
     "typecheck": "tsc -b --noEmit",
     "test": "vitest run",
     "e2e": "playwright test",
+    "capture:assets": "node scripts/capture-demo-assets.mjs",
     "tauri": "tauri"
   },
   "dependencies": {
