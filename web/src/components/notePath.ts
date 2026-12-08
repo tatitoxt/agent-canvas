@@ -54,21 +54,45 @@ export function resolveMarkdownNotePath(entries: string[], href: string, sourceP
   const clean = decodedPath(href.split("#")[0].split("?")[0].trim().replace(/\\/g, "/"));
   if (!clean || isExternalMarkdownHref(clean)) return null;
   const withoutExtension = clean.replace(/\.md$/i, "");
-  const rawParts = withoutExtension.split("/");
-  const rootParts = normalizeVaultSegments(rawParts);
+  const candidates = vaultPathCandidates(withoutExtension, sourcePath);
+  if (candidates.length === 0) return null;
 
+  for (const candidate of candidates) {
+    const hit = exactEntry(entries, `${candidate}.md`) ?? exactEntry(entries, candidate);
+    if (hit) return hit;
+  }
+  return resolveNotePath(entries, withoutExtension.replace(/^\/+/, ""));
+}
+
+function vaultPathCandidates(path: string, sourcePath?: string): string[] {
+  const rawParts = path.split("/");
+  const rootParts = normalizeVaultSegments(rawParts);
   const candidates: string[] = [];
-  if (!clean.startsWith("/") && sourcePath) {
+  if (!path.startsWith("/") && sourcePath) {
     const sourceDir = sourcePath.split("/").slice(0, -1);
     const relativeParts = normalizeVaultSegments([...sourceDir, ...rawParts]);
     if (relativeParts?.length) candidates.push(relativeParts.join("/"));
   }
   if (rootParts?.length) candidates.push(rootParts.join("/"));
-  if (candidates.length === 0) return null;
+  return [...new Set(candidates)];
+}
 
-  for (const candidate of [...new Set(candidates)]) {
-    const hit = exactEntry(entries, `${candidate}.md`) ?? exactEntry(entries, candidate);
+/** Resolve any vault file referenced by Markdown image/embed syntax. Unlike
+ * note links, attachments keep their extension, but they use the same
+ * source-relative, vault-root and shortest-path resolution order. */
+export function resolveVaultFilePath(entries: string[], href: string, sourcePath?: string): string | null {
+  const clean = decodedPath(href.split("#")[0].split("?")[0].trim().replace(/\\/g, "/"));
+  if (!clean || isExternalMarkdownHref(clean)) return null;
+  const candidates = vaultPathCandidates(clean.replace(/^\/+/, ""), sourcePath);
+  if (candidates.length === 0) return null;
+  for (const candidate of candidates) {
+    const hit = exactEntry(entries, candidate);
     if (hit) return hit;
   }
-  return resolveNotePath(entries, withoutExtension.replace(/^\/+/, ""));
+  for (const candidate of candidates) {
+    const lower = `/${candidate.toLowerCase()}`;
+    const hit = entries.find((entry) => entry.toLowerCase().endsWith(lower));
+    if (hit) return hit;
+  }
+  return null;
 }

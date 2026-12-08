@@ -7,7 +7,7 @@ import { buildDoc, buildAskDoc } from "../lib/boardDocs";
 import { Icon } from "./icons";
 import { EmptyState } from "./EmptyState";
 import { ReadingView, IMAGE_RE } from "./noteView";
-import { isExternalMarkdownHref, resolveMarkdownNotePath, resolveNotePath } from "./notePath";
+import { isExternalMarkdownHref, resolveMarkdownNotePath, resolveNotePath, resolveVaultFilePath } from "./notePath";
 import { GeneratePdfMenu } from "./GeneratePdfMenu";
 import { createVaultDraftLock, isVaultDraftRegistered, saveVaultDraftEditors, vaultDraftEditors, vaultDraftSavers } from "../board/vaultDraftRegistry";
 
@@ -1077,10 +1077,7 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
   // name → {path, cached text}. Images resolve by exact filename like Obsidian.
   const resolveEmbed = (name: string) => {
     const isImg = IMAGE_RE.test(name);
-    const hit = vaultEntries.find((e) =>
-      e === name || e.endsWith(`/${name}`) ||
-      (!isImg && (e === `${name}.md` || e.endsWith(`/${name}.md`) || e.replace(/\.md$/, "") === name)),
-    );
+    const hit = resolveVaultFilePath(vaultEntries, name, vaultFile?.path) ?? (isImg ? null : resolveNotePath(vaultEntries, name));
     return hit ? { path: hit, text: mdContents[hit] } : null;
   };
 

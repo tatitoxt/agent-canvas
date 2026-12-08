@@ -231,6 +231,24 @@ describe("Vault note navigation outside the Vault panel", () => {
     expect(read).not.toHaveBeenCalled();
   });
 
+  it("renders markdown image attachments relative to the source note", async () => {
+    const vaultAsset = vi.fn((path: string) => {
+      useBoard.setState((state) => ({ vaultAssets: { ...state.vaultAssets, [path]: "data:image/png;base64,aaa" } }));
+    });
+    useBoard.setState({
+      vaultEntries: ["Projects/Overview.md", "Projects/assets/diagram.png", "Archive/assets/diagram.png"],
+      vaultFile: { path: "Projects/Overview.md", text: "![Diagram](assets/diagram.png)" },
+      vaultAssets: {},
+      vaultAsset,
+    });
+    act(() => root.render(<VaultPanel />));
+    await act(async () => {});
+    expect(vaultAsset).toHaveBeenCalledExactlyOnceWith("Projects/assets/diagram.png");
+    const img = host.querySelector<HTMLImageElement>('img[title="Projects/assets/diagram.png"]');
+    expect(img?.src).toBe("data:image/png;base64,aaa");
+    expect(img?.alt).toBe("Diagram");
+  });
+
   it.each(["cancel", "confirm", "no backlinks"] as const)("warns before renaming a linked note (%s)", async (action) => {
     const rename = vi.fn(async () => {
       useBoard.setState({ vaultFile: { ...original, path: "Renamed.md" } });

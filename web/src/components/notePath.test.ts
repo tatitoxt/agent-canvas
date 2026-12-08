@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isExternalMarkdownHref, resolveMarkdownNotePath } from "./notePath";
+import { isExternalMarkdownHref, resolveMarkdownNotePath, resolveVaultFilePath } from "./notePath";
 
 const entries = [
   "Home.md",
@@ -28,5 +28,24 @@ describe("resolveMarkdownNotePath", () => {
     expect(isExternalMarkdownHref("https://example.org/README.md#setup")).toBe(true);
     expect(isExternalMarkdownHref("//example.org/README.md")).toBe(true);
     expect(resolveMarkdownNotePath(entries, "https://example.org/README.md", "Home.md")).toBeNull();
+  });
+});
+
+describe("resolveVaultFilePath", () => {
+  const files = [...entries, "Projects/assets/diagram.png", "Archive/assets/diagram.png"];
+
+  it("resolves markdown image attachments relative to the source note", () => {
+    expect(resolveVaultFilePath(files, "assets/diagram.png", "Projects/Overview.md")).toBe("Projects/assets/diagram.png");
+    expect(resolveVaultFilePath(files, "../Archive/assets/diagram.png", "Projects/Overview.md")).toBe("Archive/assets/diagram.png");
+  });
+
+  it("resolves root, percent-encoded and shortest-path attachment references", () => {
+    expect(resolveVaultFilePath(files, "/Projects/assets/diagram.png", "Home.md")).toBe("Projects/assets/diagram.png");
+    expect(resolveVaultFilePath(files, "diagram.png", "Home.md")).toBe("Projects/assets/diagram.png");
+  });
+
+  it("does not resolve external URLs or traversal outside the vault index", () => {
+    expect(resolveVaultFilePath(files, "https://example.org/diagram.png", "Home.md")).toBeNull();
+    expect(resolveVaultFilePath(files, "../../../outside.png", "Projects/Overview.md")).toBeNull();
   });
 });
