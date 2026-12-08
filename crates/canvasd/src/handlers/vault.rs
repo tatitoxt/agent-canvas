@@ -514,6 +514,7 @@ pub(crate) fn handle_vault_write(
     path: String,
     text: String,
     base_text: Option<String>,
+    base_sha256: Option<String>,
     create_only: bool,
     recreate_missing: bool,
     request_id: Option<String>,
@@ -526,9 +527,15 @@ pub(crate) fn handle_vault_write(
         if create_only {
             canvasd::vault::create_text_if_absent(&file, &text)
         } else if recreate_missing {
-            canvasd::vault::write_snapshot_text(&file, &text, base_text.as_deref())
+            match base_sha256.as_deref() {
+                Some(digest) => canvasd::vault::write_snapshot_text_digest(&file, &text, digest),
+                None => canvasd::vault::write_snapshot_text(&file, &text, base_text.as_deref()),
+            }
         } else {
-            canvasd::vault::write_text_if_unchanged(&file, &text, base_text.as_deref())
+            match base_sha256.as_deref() {
+                Some(digest) => canvasd::vault::write_text_if_digest_matches(&file, &text, digest),
+                None => canvasd::vault::write_text_if_unchanged(&file, &text, base_text.as_deref()),
+            }
         }
     })();
 

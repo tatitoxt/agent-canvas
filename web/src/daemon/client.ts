@@ -19,6 +19,13 @@ export type SnapshotCoordinatorInput = {
 
 export const COORDINATOR_INPUT_TIMEOUT_MS = 5_000;
 
+async function sha256Hex(text: string): Promise<string | null> {
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle) return null;
+  const digest = await subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
 export function coordinatorInputRequestId(): string {
   return globalThis.crypto?.randomUUID?.() ?? `coordinator-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
@@ -280,6 +287,7 @@ export class CanvasClient {
   private supportsVaultMutationAck = false;
   supportsVaultListResult = false;
   private supportsVaultWriteConflictCheck = false;
+  private supportsVaultWriteDigest = false;
   private supportsVaultCreateExclusive = false;
   private supportsMemoryWriteAck = false;
   private supportsMemoryCards = false;
@@ -309,6 +317,7 @@ export class CanvasClient {
           this.supportsVaultMutationAck = msg.features?.includes("vault_mutation_ack") ?? false;
           this.supportsVaultListResult = msg.features?.includes("vault_list_result") ?? false;
           this.supportsVaultWriteConflictCheck = msg.features?.includes("vault_write_conflict_check") ?? false;
+          this.supportsVaultWriteDigest = msg.features?.includes("vault_write_digest") ?? false;
           this.supportsVaultCreateExclusive = msg.features?.includes("vault_create_exclusive") ?? false;
           this.supportsMemoryWriteAck = msg.features?.includes("memory_write_ack") ?? false;
           this.supportsMemoryCards = msg.features?.includes("memory_cards") ?? false;
@@ -529,15 +538,22 @@ export class CanvasClient {
     return this.send({ cmd: "vault_append", dir, path, text });
   }
 
-  vaultWrite(dir: string, path: string, text: string, baseText?: string, createOnly = false, recreateMissing = false): Promise<boolean> {
+  async vaultWrite(dir: string, path: string, text: string, baseText?: string, createOnly = false, recreateMissing = false): Promise<boolean> {
     if (baseText !== undefined && !this.supportsVaultWriteConflictCheck) {
-      return Promise.reject(new Error("This daemon cannot protect notes from external edits; restart it before saving."));
+      throw new Error("This daemon cannot protect notes from external edits; restart it before saving.");
     }
     const exclusive = createOnly || (recreateMissing && baseText === undefined);
     if (exclusive && !this.supportsVaultCreateExclusive) {
-      return Promise.reject(new Error("This daemon cannot safely create notes without replacing an existing file; restart it before creating."));
+      throw new Error("This daemon cannot safely create notes without replacing an existing file; restart it before creating.");
     }
-    const base = baseText === undefined ? {} : { base_text: baseText };
+    let base: { base_text?: string; base_sha256?: string } = baseText === undefined ? {} : { base_text: baseText };
+    if (baseText !== undefined && this.supportsVaultWriteDigest) {
+      const digest = await sha256Hex(baseText);
+      // The digest keeps large-note saves under the control-frame budget by
+      // avoiding a second copy of the note. In non-secure browser contexts
+      // WebCrypto can be unavailable; the legacy base still protects correctness.
+      if (digest) base = { base_sha256: digest };
+    }
     const creation = exclusive ? { create_only: true } : recreateMissing ? { recreate_missing: true } : {};
     if (!this.supportsVaultWriteAck) {
       // Older daemons can accept the write, but cannot prove that it reached disk.

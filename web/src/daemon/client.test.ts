@@ -336,6 +336,25 @@ describe("CanvasClient vault markdown write acknowledgements", () => {
     await expect(saved).resolves.toBe(true);
   });
 
+  it("sends a compact digest instead of a second copy of the base when supported", async () => {
+    vi.stubGlobal("WebSocket", MockWebSocket);
+    const { client, socket } = createClient();
+    socket.onmessage?.({
+      data: JSON.stringify({ type: "snapshot", features: ["vault_write_ack", "vault_write_conflict_check", "vault_write_digest"] }),
+    } as MessageEvent);
+
+    const saved = client.vaultWrite("/vault", "note.md", "draft", "original");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const request = JSON.parse(socket.send.mock.calls[0][0] as string) as { request_id: string };
+    expect(request).toMatchObject({
+      base_sha256: "0682c5f2076f099c34cfdd15a9e063849ed437a49677e6fcc5b4198c76575be5",
+      request_id: expect.any(String),
+    });
+    expect(request).not.toHaveProperty("base_text");
+    socket.onmessage?.({ data: JSON.stringify({ type: "vault_write_result", request_id: request.request_id, success: true, error: null }) } as MessageEvent);
+    await expect(saved).resolves.toBe(true);
+  });
+
   it("sends snapshot recreation with the guarded base and waits for acknowledgement", async () => {
     vi.stubGlobal("WebSocket", MockWebSocket);
     const { client, socket } = createClient();
