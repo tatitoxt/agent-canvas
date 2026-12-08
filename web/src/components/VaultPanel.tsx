@@ -1638,7 +1638,7 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
                   {outlineOpen && (
                     <div
                       className="glass"
-                      style={{ position: "absolute", top: "calc(100% + 6px)", right: 0, zIndex: 40, minWidth: 190, maxWidth: 280, maxHeight: 300, overflow: "auto", borderRadius: 8, padding: 5 }}
+                      style={{ position: "absolute", top: "calc(100% + 6px)", left: 0, zIndex: 40, minWidth: 190, maxWidth: 280, maxHeight: 300, overflow: "auto", borderRadius: 8, padding: 5 }}
                     >
                       {headings.map((h) => (
                         <button
