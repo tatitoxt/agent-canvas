@@ -47,11 +47,18 @@ fn is_executable(path: &Path) -> bool {
     let candidate = parent.join(name);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        candidate
-            .metadata()
-            .map(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
-            .unwrap_or(false)
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        if !candidate.is_file() {
+            return false;
+        }
+        // Mode bits alone overstate executability: a file can be +x for another
+        // user/group while this process is still denied. `access(X_OK)` asks the
+        // kernel for the effective permission without executing a macOS shim.
+        let Ok(path) = CString::new(candidate.as_os_str().as_bytes()) else {
+            return false;
+        };
+        unsafe { libc::access(path.as_ptr(), libc::X_OK) == 0 }
     }
     #[cfg(not(unix))]
     return candidate.is_file();
@@ -166,9 +173,29 @@ fn select_macos_git(
 
 #[cfg(test)]
 mod tests {
-    use super::{select_macos_git, GitAvailability};
+    use super::{is_executable, select_macos_git, GitAvailability};
     use std::cell::Cell;
     use std::path::{Path, PathBuf};
+
+    #[cfg(unix)]
+    #[test]
+    fn executable_candidates_need_effective_access_not_just_mode_bits() {
+        use std::os::unix::fs::PermissionsExt;
+
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let closed = root.path().join("closed");
+        std::fs::create_dir(&closed).unwrap();
+        let git = closed.join("git");
+        std::fs::write(&git, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(is_executable(&git));
+        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o000)).unwrap();
+        assert!(!is_executable(&git));
+        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
 
     const SHIM: &str = "/usr/bin/git";
     const STANDALONE: &str = "/opt/homebrew/bin/git";

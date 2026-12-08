@@ -2507,7 +2507,10 @@ fn strip_ansi(s: &str) -> String {
 /// `-uall` expands untracked directories into their files — otherwise a
 /// new dir counts as one entry and hides what the child actually wrote.
 pub fn dirty_files(worktree: &Path) -> Vec<String> {
-    let Ok(out) = std::process::Command::new("git")
+    let Ok(mut command) = crate::git::command() else {
+        return Vec::new();
+    };
+    let Ok(out) = command
         .args(["status", "--porcelain=v1", "--untracked-files=all"])
         .current_dir(worktree)
         .output()
@@ -2533,12 +2536,18 @@ pub fn dirty_files(worktree: &Path) -> Vec<String> {
 /// edge actually produced. Includes untracked files via `git add -N` so
 /// new files show up; capped so a huge diff can't flood the socket.
 pub fn dirty_diff(worktree: &Path) -> String {
+    let Ok(mut add) = crate::git::command() else {
+        return String::new();
+    };
     // Intent-to-add makes `git diff` cover untracked files too.
-    let _ = std::process::Command::new("git")
+    let _ = add
         .args(["add", "-N", "."])
         .current_dir(worktree)
         .output();
-    let Ok(out) = std::process::Command::new("git")
+    let Ok(mut command) = crate::git::command() else {
+        return String::new();
+    };
+    let Ok(out) = command
         .args(["diff", "--no-color", "--no-ext-diff", "HEAD"])
         .current_dir(worktree)
         .output()
@@ -2565,11 +2574,15 @@ pub fn dirty_file_count(worktree: &Path) -> u32 {
 /// Current branch of the agent's worktree (`canvas/<name>-<id>`) — the
 /// node's branch badge; empty string when git can't answer.
 pub fn worktree_branch(worktree: &Path) -> String {
-    std::process::Command::new("git")
-        .args(["rev-parse", "--abbrev-ref", "HEAD"])
-        .current_dir(worktree)
-        .output()
+    crate::git::command()
         .ok()
+        .and_then(|mut command| {
+            command
+                .args(["rev-parse", "--abbrev-ref", "HEAD"])
+                .current_dir(worktree)
+                .output()
+                .ok()
+        })
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .filter(|s| !s.is_empty() && s != "HEAD")
         .unwrap_or_default()
