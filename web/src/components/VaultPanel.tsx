@@ -7,7 +7,7 @@ import { buildDoc, buildAskDoc } from "../lib/boardDocs";
 import { Icon } from "./icons";
 import { EmptyState } from "./EmptyState";
 import { ReadingView, IMAGE_RE } from "./noteView";
-import { resolveNotePath } from "./notePath";
+import { isExternalMarkdownHref, resolveMarkdownNotePath, resolveNotePath } from "./notePath";
 import { GeneratePdfMenu } from "./GeneratePdfMenu";
 import { createVaultDraftLock, isVaultDraftRegistered, saveVaultDraftEditors, vaultDraftEditors, vaultDraftSavers } from "../board/vaultDraftRegistry";
 
@@ -98,26 +98,41 @@ function GraphView({ text, path, entries, onOpen }: {
   text: string;
   path: string;
   entries: string[];
-  onOpen: (name: string) => void;
+  onOpen: (name: string, kind?: "wiki" | "markdown") => void;
 }) {
   const [hover, setHover] = useState<string | null>(null);
-  const links = [...new Set(
+  type Link = { name: string; label: string; kind: "wiki" | "markdown"; hit: string | null };
+  const links: Link[] = [...new Set(
     [...text.matchAll(/\[\[([^\]|]+)(?:\|[^\]]*)?\]\]/g)].map((m) => m[1].trim()),
-  )];
-  const mdLinks = [...new Set(
-    [...text.matchAll(/\[([^\]]+)\]\(([^)]+\.md)\)/g)].map((m) => m[2].trim()),
-  )];
-  const all = [...new Set([...links, ...mdLinks])];
-  const resolve = (name: string) =>
-    entries.find((e) => e === name || e.endsWith(`/${name}.md`) || e === `${name}.md` || e.replace(/\.md$/, "") === name);
+  )].map((name) => ({
+    name,
+    label: name,
+    kind: "wiki" as const,
+    hit: resolveNotePath(entries, name.split("#")[0]),
+  }));
+  const mdLinks: Link[] = [...new Set(
+    [...text.matchAll(/\[([^\]]+)\]\(([^)]+\.md(?:[?#][^)]*)?)\)/gi)].map((m) => m[2].trim()),
+  )]
+    .filter((href) => !isExternalMarkdownHref(href))
+    .map((href) => {
+      const hit = resolveMarkdownNotePath(entries, href, path);
+      return { name: hit ?? href, label: href, kind: "markdown" as const, hit };
+    });
+  const seen = new Set<string>();
+  const all = [...links, ...mdLinks].filter((link) => {
+    const key = `${link.kind}:${link.hit ?? link.name}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 
   const W = 560, H = 520, cx = W / 2, cy = H / 2;
   const R = Math.min(210, 90 + all.length * 9);
-  const sats = all.map((name, i) => {
+  const sats = all.map((link, i) => {
     const a = (i / Math.max(1, all.length)) * Math.PI * 2 - Math.PI / 2;
     const wobble = ((i * 37) % 11) - 5;
     const r = R + wobble * 4;
-    return { name, x: cx + Math.cos(a) * r, y: cy + Math.sin(a) * r, hit: resolve(name) };
+    return { ...link, x: cx + Math.cos(a) * r, y: cy + Math.sin(a) * r };
   });
 
   if (all.length === 0) {
@@ -141,7 +156,7 @@ function GraphView({ text, path, entries, onOpen }: {
           />
         ))}
         {sats.map((s) => (
-          <g key={s.name} onClick={() => onOpen(s.name)} style={{ cursor: "pointer" }}
+          <g key={s.name} onClick={() => onOpen(s.name, s.kind)} style={{ cursor: "pointer" }}
             onMouseEnter={() => setHover(s.name)} onMouseLeave={() => setHover(null)}>
             <circle
               cx={s.x} cy={s.y} r={hover === s.name ? 6 : 4.5}
@@ -154,7 +169,7 @@ function GraphView({ text, path, entries, onOpen }: {
               textAnchor="middle" fontSize={11}
               fill={hover === s.name ? "var(--cv-accent)" : "var(--cv-ink-dim)"}
             >
-              {label(s.name.replace(/\.md$/, "").split("/").pop() ?? s.name, 22)}
+              {label(s.label.replace(/\.md(?:[?#].*)?$/i, "").split("/").pop() ?? s.label, 22)}
             </text>
           </g>
         ))}
@@ -1001,12 +1016,20 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
       notify("Added the live note window to the board.");
     });
   };
-  const openByName = async (name: string) => {
+  const openByName = async (name: string, kind: "wiki" | "markdown" = "wiki") => {
     // [[note#heading]] — Obsidian opens the note and scrolls to the heading.
     const [base, ...rest] = name.split("#");
-    const anchor = rest.join("#").trim().toLowerCase();
+    const rawAnchor = rest.join("#").trim();
+    let anchor = rawAnchor.toLowerCase();
+    try {
+      anchor = decodeURIComponent(rawAnchor).toLowerCase();
+    } catch {
+      // Keep the raw fragment when it is not valid percent-encoding.
+    }
     const target = base.trim().replace(/\.md$/i, "");
-    const hit = resolveNotePath(vaultEntries, target);
+    const hit = kind === "markdown"
+      ? resolveMarkdownNotePath(vaultEntries, base, vaultFile?.path)
+      : resolveNotePath(vaultEntries, target);
     const existing = hit ?? vaultEntries.find(
       (entry) => entry.toLowerCase() === `${target}.md`.toLowerCase(),
     );
@@ -1016,6 +1039,12 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
         return;
       }
       if (await useBoard.getState().vaultOpenNote(existing) && anchor) setPendingAnchor(anchor);
+      return;
+    }
+    // Markdown links are file references, not note-creation commands: a
+    // broken one must not silently create a note at a mistyped path.
+    if (kind === "markdown") {
+      notify("linked note not found");
       return;
     }
     // Obsidian creates a note when an unresolved wikilink is opened. Keep

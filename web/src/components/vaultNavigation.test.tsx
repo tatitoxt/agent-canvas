@@ -195,6 +195,42 @@ describe("Vault note navigation outside the Vault panel", () => {
     expect(write).not.toHaveBeenCalled();
   });
 
+  it("opens internal markdown links relative to the source note", async () => {
+    useBoard.setState({
+      vaultEntries: ["Projects/Overview.md", "Projects/Specs/Auth Spec.md", "Archive/Specs/Auth Spec.md"],
+      vaultFile: { path: "Projects/Overview.md", text: "[Spec](Specs/Auth%20Spec.md#auth)" },
+    });
+    act(() => root.render(<VaultPanel />));
+    await act(async () => host.querySelector<HTMLAnchorElement>('a[title="Specs/Auth%20Spec.md#auth"]')!.click());
+    expect(read).toHaveBeenCalledExactlyOnceWith("Projects/Specs/Auth Spec.md", true);
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it("does not create a note from a broken markdown link", async () => {
+    useBoard.setState({
+      vaultEntries: [original.path],
+      vaultFile: { ...original, text: "[Missing](Missing.md)" },
+    });
+    act(() => root.render(<VaultPanel />));
+    await act(async () => host.querySelector<HTMLAnchorElement>('a[title="Missing.md"]')!.click());
+    expect(write).not.toHaveBeenCalled();
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it("keeps external markdown URLs external even with a markdown fragment", async () => {
+    const href = "https://example.org/README.md#setup";
+    useBoard.setState({
+      vaultEntries: [original.path],
+      vaultFile: { ...original, text: `[Docs](${href})` },
+    });
+    act(() => root.render(<VaultPanel />));
+    const link = host.querySelector<HTMLAnchorElement>(`a[href="${href}"]`)!;
+    expect(link.target).toBe("_blank");
+    expect(link.rel).toBe("noreferrer");
+    expect(write).not.toHaveBeenCalled();
+    expect(read).not.toHaveBeenCalled();
+  });
+
   it.each(["cancel", "confirm", "no backlinks"] as const)("warns before renaming a linked note (%s)", async (action) => {
     const rename = vi.fn(async () => {
       useBoard.setState({ vaultFile: { ...original, path: "Renamed.md" } });

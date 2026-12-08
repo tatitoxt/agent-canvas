@@ -1,7 +1,7 @@
 import { lazy, memo, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { NodeResizer, type NodeProps, type Node } from "@xyflow/react";
 import type { MdNodeData } from "../board/types";
-import { resolveNotePath } from "./notePath";
+import { resolveMarkdownNotePath, resolveNotePath } from "./notePath";
 import { headingLineFor } from "./noteHeadings";
 import { useBoard, vaultPinMutationKey } from "../store/board";
 import { countRender } from "../lib/renderProbe";
@@ -169,9 +169,11 @@ function PinnedNote({ id, data, selected, boardId, canvasId }: MdNodeProps & { b
     return () => clearInterval(t);
   }, [data.path, data.vaultDir, activeVaultDir, vaultMatches]);
 
-  const openLinkedNote = (name: string) => {
+  const openLinkedNote = (name: string, kind: "wiki" | "markdown" = "wiki") => {
     const base = name.split("#")[0].trim();
-    const path = resolveNotePath(entries, base);
+    const path = kind === "markdown"
+      ? resolveMarkdownNotePath(entries, base, data.path)
+      : resolveNotePath(entries, base);
     if (path) void useBoard.getState().vaultOpenNote(path);
   };
   const resolveEmbed = (name: string) => {
