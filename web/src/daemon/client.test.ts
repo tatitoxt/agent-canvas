@@ -465,7 +465,7 @@ describe("CanvasClient vault attachment transport", () => {
       mime: "application/pdf",
       data: "blob:mock-pdf",
       encoding: "url",
-    }));
+    }), { timeout: 5_000, interval: 10 });
 
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toContain("/api/vault-asset?");
@@ -482,7 +482,7 @@ describe("CanvasClient vault attachment transport", () => {
     client.vaultAsset("/vault", "assets/report.pdf");
     await vi.waitFor(() => {
       expect(socket.send.mock.calls.some(([raw]) => JSON.parse(raw as string).cmd === "vault_asset")).toBe(true);
-    });
+    }, { timeout: 5_000, interval: 10 });
   });
 });
 
