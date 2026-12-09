@@ -98,6 +98,11 @@ test("workspace moves across boards and can be renamed and deleted", async ({ pa
   const boardTab = page.locator(`[data-board-tab][title^="${boardName}"]`);
   await expect(boardTab).toBeVisible({ timeout: 8_000 });
 
+  // Creating a Space now activates it, so return to main before moving the
+  // workspace into the newly created target board.
+  await page.locator("[data-board-tab='main']").click();
+  await expect(workspace).toBeVisible({ timeout: 8_000 });
+
   await workspace.click({ button: "right", position: { x: 180, y: 40 } });
   await page.getByRole("button", { name: "move to board ▸" }).click();
   await page.getByRole("button", { name: boardName, exact: true }).click();
