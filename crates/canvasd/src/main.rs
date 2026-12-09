@@ -401,6 +401,14 @@ struct VaultAssetQuery {
     path: String,
 }
 
+#[derive(Deserialize)]
+struct VaultReadQuery {
+    dir: String,
+    path: String,
+    #[serde(default)]
+    base_sha256: Option<String>,
+}
+
 /// GET /api/vault-asset — authenticated binary vault attachment stream. The
 /// WebSocket control channel is capped at 8 MiB, so PDF/audio/video embeds
 /// use this endpoint and the browser materializes them as object URLs.
@@ -448,7 +456,7 @@ async fn vault_asset_http(
 /// for large notes and for boards with several connected clients.
 async fn vault_read_http(
     State(state): State<Arc<AppState>>,
-    Query(q): Query<VaultAssetQuery>,
+    Query(q): Query<VaultReadQuery>,
 ) -> axum::response::Response {
     const MAX_NOTE_BYTES: u64 = 64 * 1024 * 1024;
     if !q.path.ends_with(".md") {
@@ -471,6 +479,21 @@ async fn vault_read_http(
             return (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()).into_response()
         }
     };
+    use sha2::{Digest, Sha256};
+    let sha256 = format!("{:x}", Sha256::digest(&bytes));
+    if q.base_sha256.as_deref() == Some(sha256.as_str()) {
+        return axum::response::Response::builder()
+            .status(StatusCode::NO_CONTENT)
+            .header("x-canvas-vault-sha256", sha256)
+            .body(axum::body::Body::empty())
+            .unwrap_or_else(|_| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "could not answer vault note",
+                )
+                    .into_response()
+            });
+    }
     if std::str::from_utf8(&bytes).is_err() {
         return (
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -483,6 +506,7 @@ async fn vault_read_http(
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
         .header(header::CONTENT_LENGTH, len)
+        .header("x-canvas-vault-sha256", sha256)
         .header("x-content-type-options", "nosniff")
         .body(axum::body::Body::from(bytes))
         .unwrap_or_else(|_| {
@@ -2066,9 +2090,11 @@ fn handle_client_msg_scoped(
             path,
             request_id,
         } => handlers::vault::handle_vault_read(state, send_control, dir, path, request_id),
-        ClientMsg::VaultPeek { dir, path } => {
-            handlers::vault::handle_vault_peek(state, send_control, dir, path)
-        }
+        ClientMsg::VaultPeek {
+            dir,
+            path,
+            base_sha256,
+        } => handlers::vault::handle_vault_peek(state, send_control, dir, path, base_sha256),
         ClientMsg::VaultAsset { dir, path } => {
             handlers::vault::handle_vault_asset(state, send_control, dir, path)
         }
@@ -3888,9 +3914,10 @@ mod exposure_tests {
         let state = state_for_repo(tmp.path(), false);
         let res = vault_read_http(
             State(state),
-            Query(VaultAssetQuery {
+            Query(VaultReadQuery {
                 dir: tmp.path().to_string_lossy().to_string(),
                 path: "note.md".into(),
+                base_sha256: None,
             }),
         )
         .await;
@@ -3899,10 +3926,75 @@ mod exposure_tests {
             res.headers().get(header::CONTENT_TYPE).unwrap(),
             "text/plain; charset=utf-8"
         );
+        use sha2::{Digest, Sha256};
+        assert_eq!(
+            res.headers().get("x-canvas-vault-sha256").unwrap(),
+            &format!("{:x}", Sha256::digest(note.as_bytes()))
+        );
         let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
             .await
             .unwrap();
         assert_eq!(bytes.as_ref(), note.as_bytes());
+    }
+
+    #[tokio::test]
+    async fn vault_read_http_answers_unchanged_digest_without_a_body() {
+        use sha2::{Digest, Sha256};
+        let tmp = tempfile::tempdir().unwrap();
+        let note = "# note\n";
+        std::fs::write(tmp.path().join("note.md"), note).unwrap();
+        let digest = format!("{:x}", Sha256::digest(note.as_bytes()));
+        let state = state_for_repo(tmp.path(), false);
+        let res = vault_read_http(
+            State(state),
+            Query(VaultReadQuery {
+                dir: tmp.path().to_string_lossy().to_string(),
+                path: "note.md".into(),
+                base_sha256: Some(digest.clone()),
+            }),
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::NO_CONTENT);
+        assert_eq!(res.headers().get("x-canvas-vault-sha256").unwrap(), &digest);
+        let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert!(bytes.is_empty());
+    }
+
+    #[test]
+    fn vault_peek_ws_skips_unchanged_digest_and_resends_after_external_change() {
+        use sha2::{Digest, Sha256};
+        let tmp = tempfile::tempdir().unwrap();
+        let note = "# note\n";
+        std::fs::write(tmp.path().join("note.md"), note).unwrap();
+        let state = state_for_repo(tmp.path(), false);
+        let messages = std::cell::RefCell::new(Vec::new());
+        let send = |msg: ServerMsg| messages.borrow_mut().push(msg);
+        let dir = tmp.path().to_string_lossy().to_string();
+        handlers::vault::handle_vault_peek(&state, &send, dir.clone(), "note.md".into(), None);
+        let digest = format!("{:x}", Sha256::digest(note.as_bytes()));
+        assert_eq!(messages.borrow().len(), 1);
+        match &messages.borrow()[0] {
+            ServerMsg::VaultPeeked { text, sha256, .. } => {
+                assert_eq!(text, note);
+                assert_eq!(sha256.as_deref(), Some(digest.as_str()));
+            }
+            other => panic!("expected vault peek, got {other:?}"),
+        }
+
+        handlers::vault::handle_vault_peek(
+            &state,
+            &send,
+            dir.clone(),
+            "note.md".into(),
+            Some(digest.clone()),
+        );
+        assert_eq!(messages.borrow().len(), 1);
+
+        std::fs::write(tmp.path().join("note.md"), "# changed\n").unwrap();
+        handlers::vault::handle_vault_peek(&state, &send, dir, "note.md".into(), Some(digest));
+        assert_eq!(messages.borrow().len(), 2);
     }
 
     #[tokio::test]
@@ -3911,9 +4003,10 @@ mod exposure_tests {
         let state = state_for_repo(tmp.path(), false);
         let res = vault_read_http(
             State(state),
-            Query(VaultAssetQuery {
+            Query(VaultReadQuery {
                 dir: tmp.path().to_string_lossy().to_string(),
                 path: "../escape.md".into(),
+                base_sha256: None,
             }),
         )
         .await;

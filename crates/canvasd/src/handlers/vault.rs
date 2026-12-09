@@ -393,15 +393,24 @@ pub(crate) fn handle_vault_peek(
     send_control: &impl Fn(ServerMsg),
     dir: String,
     path: String,
+    base_sha256: Option<String>,
 ) {
     match vault_sandbox_resolve(state, &dir, &path) {
         Ok(file) if path.ends_with(".md") && file.is_file() => {
             match std::fs::read_to_string(&file) {
-                Ok(text) => send_control(ServerMsg::VaultPeeked {
-                    dir: Some(dir.clone()),
-                    path,
-                    text,
-                }),
+                Ok(text) => {
+                    use sha2::{Digest, Sha256};
+                    let sha256 = format!("{:x}", Sha256::digest(text.as_bytes()));
+                    if base_sha256.as_deref() == Some(sha256.as_str()) {
+                        return;
+                    }
+                    send_control(ServerMsg::VaultPeeked {
+                        dir: Some(dir.clone()),
+                        path,
+                        text,
+                        sha256: Some(sha256),
+                    });
+                }
                 _ => send_control(ServerMsg::Error {
                     agent_id: None,
                     message: format!("vault peek failed: {path}"),

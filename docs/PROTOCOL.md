@@ -99,6 +99,7 @@ The child's report comes back as a `CANVAS_RESULT: <text>` PTY line →
 | `note_delete`     | `note_id`                                          | |
 | `vault_list`      | `dir`                                              | List markdown under a vault dir. |
 | `vault_read`      | `dir`, `path`                                      | Read one vault file. |
+| `vault_peek`      | `dir`, `path`, `base_sha256?`                      | Read embed/pinned content; when the digest still matches disk, no full-content answer is sent. |
 | `memory_read` / `memory_write` | `node_id` (, `text`)                    | `"main"` = board repo memory; a workspace id = that repo's memory. |
 | `artifact_create` | `board_id?`, `agent_id?`, `kind`, `title`, `path?`, `text?` | Register an agent deliverable (`canvasctl artifact`). |
 | `artifact_delete` | `artifact_id`                                      | |
@@ -112,9 +113,11 @@ UTF-8 bodies do not inflate or saturate control websocket frames:
   to 64 MiB. Successful writes broadcast `vault_file_changed` metadata
   (`size`, `sha256`) instead of copying the full note to every socket.
 - `GET /api/vault-read?dir=...&path=...` returns the exact markdown body up
-  to 64 MiB. New clients use it for correlated reads and peeks when the
-  snapshot advertises `vault_read_http`; older daemons keep the websocket
-  fallback.
+  to 64 MiB plus an `x-canvas-vault-sha256` digest header. New clients use it
+  for correlated reads and peeks when the snapshot advertises
+  `vault_read_http`; older daemons keep the websocket fallback. Peeks may
+  include `base_sha256=<digest>`; an unchanged note returns `204 No Content`
+  instead of transferring the same markdown again.
 
 ### Accounts, automations, loops, board-wide control
 
@@ -165,6 +168,7 @@ Live events:
 | `session_digest`      | `text` — `digest` answer                               |
 | `studio_doc_md`       | `text` — `studio_doc` answer                           |
 | `vault_listing` / `vault_file` | `dir`, `entries[]` / `path`, `text` — vault answers |
+| `vault_peeked`        | `dir?`, `path`, `text`, `sha256?` — vault embed/pinned content plus the digest clients use for change validation |
 | `vault_file_changed`  | `dir?`, `path`, `size`, `sha256` — lightweight invalidation after a large HTTP vault write; interested clients fetch the note themselves |
 | `error`               | `agent_id?`, `message` — also the reply for `pause_all`/`resume_all` ("paused N agents") |
 

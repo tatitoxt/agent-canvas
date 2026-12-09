@@ -585,7 +585,7 @@ describe("CanvasClient vault markdown HTTP reads", () => {
     vi.unstubAllGlobals();
   });
 
-  function createClient(features: string[] = ["vault_read_http"]) {
+  function createClient(features: string[] = ["vault_read_http", "vault_peek_digest"]) {
     vi.stubGlobal("WebSocket", MockWebSocket);
     const messages: unknown[] = [];
     const errors: string[] = [];
@@ -604,7 +604,7 @@ describe("CanvasClient vault markdown HTTP reads", () => {
 
   it("reads correlated markdown over authenticated HTTP instead of the control socket", async () => {
     const { client, socket, messages } = createClient();
-    const fetchMock = vi.fn(async () => ({ status: 200, ok: true, text: async () => "# note\n" }) as unknown as Response);
+    const fetchMock = vi.fn(async () => ({ status: 200, ok: true, headers: new Headers({ "x-canvas-vault-sha256": "4874464a2b14eef4bf671cccfe7fbbfb60bc99c5fd166c320299c59f5e1061f6" }), text: async () => "# note\n" }) as unknown as Response);
     vi.stubGlobal("fetch", fetchMock);
 
     expect(client.vaultRead("/vault", "notes/big.md", "read-1")).toBe(true);
@@ -621,9 +621,9 @@ describe("CanvasClient vault markdown HTTP reads", () => {
 
   it("uses HTTP for vault peeks and keeps the websocket fallback for older daemons", async () => {
     const { client, socket, messages } = createClient();
-    vi.stubGlobal("fetch", vi.fn(async () => ({ status: 200, ok: true, text: async () => "peeked" }) as unknown as Response));
+    vi.stubGlobal("fetch", vi.fn(async () => ({ status: 200, ok: true, headers: new Headers({ "x-canvas-vault-sha256": "984db0b7dbc4dab40ff4e0e7569c814e14ca5d1aa7af9226047d69d16c301721" }), text: async () => "peeked" }) as unknown as Response));
     client.vaultPeek("/vault", "note.md");
-    await vi.waitFor(() => expect(messages).toContainEqual({ type: "vault_peeked", dir: "/vault", path: "note.md", text: "peeked" }), { timeout: 5_000, interval: 10 });
+    await vi.waitFor(() => expect(messages).toContainEqual({ type: "vault_peeked", dir: "/vault", path: "note.md", text: "peeked", sha256: "984db0b7dbc4dab40ff4e0e7569c814e14ca5d1aa7af9226047d69d16c301721" }), { timeout: 5_000, interval: 10 });
     expect(socket.send.mock.calls.some(([raw]) => JSON.parse(raw as string).cmd === "vault_peek")).toBe(false);
 
     vi.stubGlobal("fetch", vi.fn(async () => ({ status: 404, ok: false, text: async () => "" }) as unknown as Response));
@@ -631,6 +631,54 @@ describe("CanvasClient vault markdown HTTP reads", () => {
     await vi.waitFor(() => {
       expect(socket.send.mock.calls.some(([raw]) => JSON.parse(raw as string).cmd === "vault_peek" && JSON.parse(raw as string).path === "old.md")).toBe(true);
     }, { timeout: 5_000, interval: 10 });
+  });
+
+  it("hydrates a pin even when the same note was explicitly read first", async () => {
+    const { client, messages } = createClient();
+    const digest = "4874464a2b14eef4bf671cccfe7fbbfb60bc99c5fd166c320299c59f5e1061f6";
+    const fetchMock = vi.fn(async () => ({ status: 200, ok: true, headers: new Headers({ "x-canvas-vault-sha256": digest }), text: async () => "# note\n" }) as unknown as Response);
+    vi.stubGlobal("fetch", fetchMock);
+
+    expect(client.vaultRead("/vault", "note.md", "read-1")).toBe(true);
+    await vi.waitFor(() => expect(messages.some((msg) => (msg as { type?: string }).type === "vault_read_result")).toBe(true), { timeout: 5_000, interval: 10 });
+    fetchMock.mockClear();
+    messages.length = 0;
+
+    client.vaultPeek("/vault", "note.md");
+    await vi.waitFor(() => expect(messages).toContainEqual({ type: "vault_peeked", dir: "/vault", path: "note.md", text: "# note\n", sha256: digest }), { timeout: 5_000, interval: 10 });
+    const [url] = fetchMock.mock.calls[0] as unknown as [string];
+    expect(url).not.toContain("base_sha256");
+  });
+
+  it("validates unchanged vault peeks by digest without emitting markdown again", async () => {
+    const { client, messages } = createClient();
+    const digest = "984db0b7dbc4dab40ff4e0e7569c814e14ca5d1aa7af9226047d69d16c301721";
+    const firstFetch = vi.fn(async () => ({ status: 200, ok: true, headers: new Headers({ "x-canvas-vault-sha256": digest }), text: async () => "peeked" }) as unknown as Response);
+    vi.stubGlobal("fetch", firstFetch);
+    client.vaultPeek("/vault", "note.md");
+    await vi.waitFor(() => expect(messages).toHaveLength(1), { timeout: 5_000, interval: 10 });
+    messages.length = 0;
+
+    const secondFetch = vi.fn(async () => ({ status: 204, ok: true, headers: new Headers({ "x-canvas-vault-sha256": digest }), text: async () => "" }) as unknown as Response);
+    vi.stubGlobal("fetch", secondFetch);
+    client.vaultPeek("/vault", "note.md");
+    await vi.waitFor(() => expect(secondFetch).toHaveBeenCalled(), { timeout: 5_000, interval: 10 });
+    const [url] = secondFetch.mock.calls[0] as unknown as [string];
+    expect(url).toContain(`base_sha256=${digest}`);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(messages).toEqual([]);
+  });
+
+  it("carries known digests on websocket peek fallbacks", () => {
+    const { client, socket } = createClient(["vault_peek_digest"]);
+    const digest = "984db0b7dbc4dab40ff4e0e7569c814e14ca5d1aa7af9226047d69d16c301721";
+    socket.onmessage?.({ data: JSON.stringify({ type: "vault_peeked", dir: "/vault", path: "note.md", text: "peeked", sha256: digest }) } as MessageEvent);
+    socket.send.mockClear();
+
+    client.vaultPeek("/vault", "note.md");
+
+    const peek = socket.send.mock.calls.map(([raw]) => JSON.parse(raw as string)).find((msg) => msg.cmd === "vault_peek");
+    expect(peek).toMatchObject({ dir: "/vault", path: "note.md", base_sha256: digest });
   });
 
   it("uses websocket reads when the daemon does not advertise HTTP reads", () => {
