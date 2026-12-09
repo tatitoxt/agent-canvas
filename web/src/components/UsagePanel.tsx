@@ -1,10 +1,12 @@
 import { panelRoot } from "./panelChrome";
-import { useBoard, acctKey, agentAcctKey, acctLabel, DEFAULT_WEEK_CAP_KB } from "../store/board";
+import { useBoard, acctKey, agentAcctKey, acctLabel, orderedAgents, DEFAULT_WEEK_CAP_KB } from "../store/board";
 import { CliMark } from "./CliMark";
 import { cliMeta } from "../board/nodes";
 
 const fmtBytes = (n: number) =>
   n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)} MB` : n >= 1_000 ? `${(n / 1_000).toFixed(1)} KB` : `${n} B`;
+
+const GENERIC_TERMINAL_NAME = /^terminal(?:[-_ ]?\d+)?$/i;
 
 /** Mission Map — the board's command view: who needs you, who is working,
  * what each terminal was last doing, and every live delegation. Usage
@@ -23,9 +25,9 @@ export function UsagePanel() {
   const attention = useBoard((s) => s.attention);
   const setEdgeDetail = useBoard((s) => s.setEdgeDetail);
 
-  const boardAgents = Object.values(agents).filter(
+  const boardAgents = orderedAgents(Object.values(agents).filter(
     (a) => (a.board_id ?? "main") === activeBoard,
-  );
+  ));
 
   // Mission groups — same model the status strip uses: attention beats
   // status, so a blocked agent never also reads as working.
@@ -97,13 +99,23 @@ export function UsagePanel() {
     </div>
   );
 
-  const agentRow = (a: (typeof boardAgents)[number]) => (
+  const agentRow = (a: (typeof boardAgents)[number]) => {
+    const cli = (a.command ?? "bash").split(/\s+/)[0];
+    const meta = cliMeta(cli);
+    const genericCli = meta.label === "Terminal";
+    const rawCustomName = a.name && !GENERIC_TERMINAL_NAME.test(a.name) ? a.name : "";
+    const customName =
+      rawCustomName.toLowerCase() === cli.toLowerCase() || rawCustomName.toLowerCase() === meta.label.toLowerCase()
+        ? ""
+        : rawCustomName;
+    return (
     <button
       key={a.id}
       onClick={() => requestFocus(a.id)}
       title={a.worktree ? `${a.name} — ${a.worktree}` : a.name}
       style={{
         display: "grid",
+        width: "100%",
         gridTemplateColumns: "8px 1fr auto",
         alignItems: "center",
         gap: 8,
@@ -135,14 +147,19 @@ export function UsagePanel() {
           }}
         >
           Terminal {boardAgents.indexOf(a) + 1}
-          {a.name ? ` · ${a.name}` : ""}
+          {customName ? ` · ${customName}` : ""}
         </div>
         <div style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)" }}>
-          <span style={{ display: "inline-flex", alignItems: "center", gap: 4, color: cliMeta((a.command ?? "bash").split(/\s+/)[0]).color }}>
-            <CliMark cli={(a.command ?? "bash").split(/\s+/)[0]} color={cliMeta((a.command ?? "bash").split(/\s+/)[0]).color} size={10} />
-            {cliMeta((a.command ?? "bash").split(/\s+/)[0]).label}
-          </span>
-          {" · "}{attention[a.id] ? "blocked" : a.status}
+          {!genericCli && (
+            <>
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 4, color: meta.color }}>
+                <CliMark cli={cli} color={meta.color} size={10} />
+                {meta.label}
+              </span>
+              {" · "}
+            </>
+          )}
+          {attention[a.id] ? "blocked" : a.status}
           {a.permission ? ` · ${a.permission}` : ""}
           {a.account_label ? ` · ${a.account_label}` : ""}
         </div>
@@ -167,6 +184,7 @@ export function UsagePanel() {
       </span>
     </button>
   );
+  };
 
   return (
     <div
@@ -176,7 +194,7 @@ export function UsagePanel() {
         {boardAgents.length} terminals · {live} active ·{" "}
         {fmtBytes(totalBytes)} output · {totalFiles} file{totalFiles === 1 ? "" : "s"} changed
       </div>
-      <div style={{ overflowY: "auto", display: "flex", flexDirection: "column", gap: 4 }}>
+      <div data-testid="mission-scroll" style={{ flex: "0 1 auto", minHeight: 0, overflowY: "auto", overscrollBehavior: "contain", display: "flex", flexDirection: "column", gap: 4, paddingBottom: 2 }}>
         {/* missions — the board grouped by who needs what, with the last
             thing each terminal was doing */}
         {boardAgents.length === 0 && (
@@ -187,7 +205,7 @@ export function UsagePanel() {
         {missionGroups.map(
           (g) =>
             g.list.length > 0 && (
-              <div key={g.key} data-testid={`mission-group-${g.key}`}>
+              <div key={g.key} data-testid={`mission-group-${g.key}`} style={{ display: "flex", flexDirection: "column", gap: 4 }}>
                 {sectionHead(`${g.label} · ${g.list.length}`, g.color)}
                 {g.list.map(agentRow)}
               </div>
