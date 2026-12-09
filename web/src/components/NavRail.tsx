@@ -161,70 +161,116 @@ function SpacesBubble() {
   );
 
   return (
-    <nav className="glass" style={{ ...bubble, pointerEvents: "auto" }}>
-      <div className="cv-section-label" style={sectionLabel}>Spaces</div>
-      {Object.entries(boards).map(([id, n]) =>
-        editing === id ? (
-          renameInput(id)
-        ) : (
-          <button
-            key={id}
-            data-board-tab={id}
-            onClick={() => setActiveBoard(id)}
-            onDoubleClick={() => { setEditing(id); setEditName(n); }}
-            onContextMenu={(e) => { e.preventDefault(); setEditing(id); setEditName(n); }}
-            title={`${n} — double-click to rename${id !== "main" ? ", ⌫ deletes when empty" : ""}`}
-            style={{
-              ...btn(id === activeBoard),
-              width: id === activeBoard ? "auto" : 32,
-              minWidth: 32,
-              maxWidth: 118,
-              padding: id === activeBoard ? "0 10px" : 0,
-              fontSize: "var(--cv-text-xs)",
-              fontWeight: 700,
-              color: id === activeBoard ? "var(--cv-accent)" : "var(--cv-ink-dim)",
-              overflow: "hidden",
-              whiteSpace: "nowrap",
-              textOverflow: "ellipsis",
-            }}
-          >
-            {id === activeBoard ? n : n.slice(0, 1).toUpperCase()}
-            {agentCount(id) > 0 && (
-              <span style={badge("var(--cv-done)")}>{agentCount(id)}</span>
-            )}
-            {id !== "main" && id === activeBoard && (
-              <span
-                role="button"
+    <nav
+      className="glass cv-menu-scroll"
+      style={{
+        ...bubble,
+        pointerEvents: "auto",
+        flex: "0 1 auto",
+        minHeight: 0,
+        overflow: "hidden",
+        overscrollBehavior: "contain",
+      }}
+    >
+      <div className="cv-section-label" style={{ ...sectionLabel, flex: "none" }}>Spaces</div>
+      <div
+        className="cv-menu-scroll"
+        style={{
+          display: "flex",
+          flexDirection: "column",
+          alignItems: "center",
+          gap: 3,
+          flex: "1 1 auto",
+          minHeight: 0,
+          width: "100%",
+          overflowY: "auto",
+          overflowX: "hidden",
+          overscrollBehavior: "contain",
+          paddingBottom: 2,
+        }}
+      >
+      {Object.entries(boards).map(([id, n]) => {
+        const active = id === activeBoard;
+        const count = agentCount(id);
+        if (editing === id) return renameInput(id);
+        return (
+          <div key={id} style={{ position: "relative", display: "flex", justifyContent: "center", maxWidth: "100%" }}>
+            <button
+              data-board-tab={id}
+              onClick={() => setActiveBoard(id)}
+              onDoubleClick={() => { setEditing(id); setEditName(n); }}
+              onContextMenu={(e) => { e.preventDefault(); setEditing(id); setEditName(n); }}
+              onKeyDown={(e) => {
+                if (e.key === "F2") {
+                  e.preventDefault();
+                  setEditing(id);
+                  setEditName(n);
+                } else if ((e.key === "Backspace" || e.key === "Delete") && id !== "main") {
+                  e.preventDefault();
+                  deleteBoard(id);
+                }
+              }}
+              title={`${n} — double-click or F2 to rename${id !== "main" ? ", ⌫ deletes when empty" : ""}`}
+              style={{
+                ...btn(active),
+                width: active ? "auto" : 32,
+                minWidth: 32,
+                maxWidth: active ? 118 : 32,
+                padding: active ? `0 ${id !== "main" ? (count > 0 ? 36 : 26) : count > 0 ? 22 : 10}px 0 10px` : 0,
+                fontSize: "var(--cv-text-xs)",
+                fontWeight: 700,
+                color: active ? "var(--cv-accent)" : "var(--cv-ink-dim)",
+                overflow: "hidden",
+                whiteSpace: "nowrap",
+                display: active ? "flex" : "grid",
+                alignItems: "center",
+                justifyContent: "center",
+              }}
+            >
+              <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                {active ? n : n.slice(0, 1).toUpperCase()}
+              </span>
+              {count > 0 && (
+                <span style={{ ...badge("var(--cv-done)"), right: 2 }}>{count}</span>
+              )}
+            </button>
+            {id !== "main" && active && (
+              <button
                 aria-label="delete board"
                 onClick={(e) => { e.stopPropagation(); deleteBoard(id); }}
                 title="delete board (only when empty)"
                 style={{
                   position: "absolute",
-                  bottom: -1,
-                  right: -1,
-                  width: 13,
-                  height: 13,
+                  bottom: 1,
+                  right: 1,
+                  width: 16,
+                  height: 16,
+                  padding: 0,
+                  border: "none",
                   borderRadius: 999,
                   background: "var(--cv-blocked)",
                   color: "var(--cv-base)",
                   fontSize: "var(--cv-text-xxs)",
                   display: "grid",
                   placeItems: "center",
+                  cursor: "pointer",
+                  zIndex: 1,
                 }}
               >
                 ×
-              </span>
+              </button>
             )}
-          </button>
-        ),
-      )}
+          </div>
+        );
+      })}
+      </div>
       {editing === "new" ? (
         renameInput("new")
       ) : (
         <button
           onClick={() => { setEditing("new"); setEditName(""); }}
           title="New board"
-          style={{ ...btn(false), fontSize: "var(--cv-text-lg)" }}
+          style={{ ...btn(false), fontSize: "var(--cv-text-lg)", flex: "none" }}
         >
           +
         </button>
@@ -418,7 +464,9 @@ export const NavRail = memo(function NavRail({ active, onSelect }: { active: str
           alignItems: expanded ? "stretch" : "center",
           padding: expanded ? 0 : bubble.padding,
           gap: expanded ? 0 : bubble.gap,
-          overflow: expanded ? "hidden" : undefined,
+          flex: "0 1 auto",
+          minHeight: 0,
+          overflow: "hidden",
         }}
       >
         <div style={{ display: "flex", alignItems: "center", justifyContent: expanded ? "space-between" : "center", padding: expanded ? "11px 8px 9px 14px" : "2px 0", width: expanded ? "100%" : undefined }}>
@@ -447,12 +495,28 @@ export const NavRail = memo(function NavRail({ active, onSelect }: { active: str
               padding: "8px 8px 10px",
               maxHeight: "70vh",
               overflowY: "auto",
+              flex: "1 1 auto",
+              minHeight: 0,
             }}
           >
             {tools.map(renderTool)}
           </div>
         ) : (
-          tools.map(renderTool)
+          <div
+            className="cv-menu-scroll"
+            style={{
+              display: "flex",
+              flexDirection: "column",
+              alignItems: "center",
+              gap: 3,
+              flex: "1 1 auto",
+              minHeight: 0,
+              overflowY: "auto",
+              overscrollBehavior: "contain",
+            }}
+          >
+            {tools.map(renderTool)}
+          </div>
         )}
       </nav>
       <div style={{ flex: 1 }} />

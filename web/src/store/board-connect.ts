@@ -948,7 +948,15 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
               const hit =
                 Object.keys(all).find((id) => id === want) ??
                 Object.entries(all).find(([, n]) => n.toLowerCase() === want.toLowerCase())?.[0];
-              if (hit && hit !== get().activeBoard) get().setActiveBoard(hit, changingCanvas);
+              if (hit && hit !== get().activeBoard) {
+                get().setActiveBoard(hit, changingCanvas);
+              } else if (!hit && previousCanvasId === null && get().activeBoard === "main") {
+                try {
+                  const u = new URL(location.href);
+                  u.searchParams.set("board", "main");
+                  history.replaceState(null, "", u);
+                } catch { /* file:// or odd embeds */ }
+              }
             }
             break;
           }
