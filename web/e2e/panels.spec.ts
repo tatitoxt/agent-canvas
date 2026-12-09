@@ -1494,7 +1494,7 @@ test("Add Obsidian to canvas closes Tools and mounts the live vault explorer", a
   const vaultPanel = page.locator(".react-flow__node-panel [data-panel='vault']").first();
   await expect(vaultPanel).toBeVisible();
   await expect(vaultPanel.getByText("Vault Explorer")).toBeVisible();
-  await expect(page.locator(".react-flow__node-panel").first()).toHaveCSS("width", /460px/);
+  await expect(page.locator(".react-flow__node-panel").first()).toHaveCSS("width", /680px/);
   expect(vault).toContain("canvas-e2e-vault-");
 });
 
@@ -1764,6 +1764,30 @@ test("vault graphs scale inside narrow reading cards", async ({ page }) => {
   await expectGraphInside("vault-global-graph");
 });
 
+test("vault graph remains reachable in a short compact panel", async ({ page }) => {
+  const { vault } = stack();
+  for (const entry of readdirSync(vault)) rmSync(resolve(vault, entry), { recursive: true, force: true });
+  writeFileSync(resolve(vault, "Canvas E2E note.md"), "# Canvas E2E note\n\nSee [[Linked note]].\n");
+  writeFileSync(resolve(vault, "Linked note.md"), "# Linked note\n\nBacklink.\n");
+  await page.setViewportSize({ width: 640, height: 520 });
+  await boot(page);
+  await addObsidianPanel(page);
+
+  const panels = page.locator(".react-flow__node-panel [data-panel='vault']");
+  await panels.first().locator("button.vault-file").filter({ hasText: "Canvas E2E note" }).first().click();
+  const reader = panels.last();
+  await reader.getByRole("button", { name: "Graph", exact: true }).click();
+  const graph = reader.getByTestId("vault-local-graph");
+  await expect(graph).toBeVisible({ timeout: 8_000 });
+  await expect.poll(async () => (await graph.boundingBox())?.height ?? 0, { timeout: 5_000 }).toBeGreaterThanOrEqual(140);
+
+  const scroll = await reader.evaluate((el) => ({ scrollHeight: el.scrollHeight, clientHeight: el.clientHeight }));
+  expect(scroll.scrollHeight).toBeGreaterThan(scroll.clientHeight + 40);
+  const before = await graph.boundingBox();
+  await reader.evaluate((el) => { el.scrollTop = 120; });
+  await expect.poll(async () => (await graph.boundingBox())?.y ?? 0, { timeout: 5_000 }).toBeLessThan(before!.y - 60);
+});
+
 test("Obsidian reading tools support bookmarks, outline, graphs, backlinks, export, and board pinning", async ({ page }) => {
   const { vault } = stack();
   // The E2E stack shares one throwaway vault across tests. Start from a known
@@ -1800,6 +1824,9 @@ test("Obsidian reading tools support bookmarks, outline, graphs, backlinks, expo
   await reader.getByTitle("whole-vault graph — every note and every [[link]] between them").click();
   await expect(reader.getByText("2 notes · 1 links", { exact: true })).toBeVisible({ timeout: 8_000 });
 
+  // Backlink/stat chrome belongs to the reading pane; graph uses that
+  // vertical space for the graph itself.
+  await reader.getByRole("button", { name: "Reading", exact: true }).click();
   await reader.getByTitle("Linked mentions — notes that link to this one").click();
   await expect(reader.getByRole("button", { name: "Linked note" })).toBeVisible({ timeout: 8_000 });
   await expect(reader.getByRole("button", { name: /Linked note:3.*Mention Canvas E2E note here/ })).toBeVisible();

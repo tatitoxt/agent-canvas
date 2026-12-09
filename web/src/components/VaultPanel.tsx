@@ -92,9 +92,9 @@ const VAULT_EXPLORER_CSS = `
 .vp-menuitem:hover { background: var(--cv-glass-hi) !important; }
 `;
 
-/** Measure the graph container so the layout shrinks with narrow reading
- * cards instead of leaving a fixed-width SVG mostly offscreen. */
-function useGraphBox(defaultW: number, defaultH: number) {
+/** Measure a flex child as the panel is resized. Graphs use this to shrink
+ * with narrow reading cards instead of leaving fixed-width SVGs offscreen. */
+function useMeasuredBox(defaultW: number, defaultH: number) {
   const ref = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ w: defaultW, h: defaultH });
   useEffect(() => {
@@ -163,7 +163,7 @@ function GraphView({ text, path, entries, onOpen }: {
     return true;
   });
 
-  const [graphRef, box] = useGraphBox(560, 520);
+  const [graphRef, box] = useMeasuredBox(560, 520);
   const W = Math.max(180, Math.min(720, box.w));
   const H = Math.max(180, Math.min(620, box.h));
   const cx = W / 2, cy = H / 2;
@@ -185,7 +185,7 @@ function GraphView({ text, path, entries, onOpen }: {
   const label = (s: string, max: number) => (s.length > max ? s.slice(0, max - 1) + "…" : s);
   const centerName = label(path.replace(/\.md$/, "").split("/").pop() ?? path, 24);
   return (
-    <div ref={graphRef} style={{ flex: 1, minWidth: 0, minHeight: 0, overflow: "hidden", position: "relative", background: "radial-gradient(ellipse at center, rgba(255,255,255,0.02), transparent 65%)" }}>
+    <div ref={graphRef} style={{ flex: 1, minWidth: 0, minHeight: 180, overflow: "hidden", position: "relative", background: "radial-gradient(ellipse at center, rgba(255,255,255,0.02), transparent 65%)" }}>
       <svg data-testid="vault-local-graph" width={W} height={H} viewBox={`0 0 ${W} ${H}`} style={{ display: "block", margin: "0 auto", maxWidth: "100%", maxHeight: "100%" }}>
         {sats.map((s) => (
           <line
@@ -236,7 +236,7 @@ function GlobalGraph({ nodes, edges, current, onOpen }: {
   onOpen: (path: string) => void;
 }) {
   const [hover, setHover] = useState<string | null>(null);
-  const [graphRef, box] = useGraphBox(640, 560);
+  const [graphRef, box] = useMeasuredBox(640, 560);
   const W = Math.max(180, Math.min(760, box.w));
   const H = Math.max(180, Math.min(640, box.h));
   const cx = W / 2, cy = H / 2;
@@ -256,7 +256,7 @@ function GlobalGraph({ nodes, edges, current, onOpen }: {
     return <div style={{ flex: 1, display: "grid", placeItems: "center", fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)" }}>no notes in vault</div>;
   }
   return (
-    <div ref={graphRef} style={{ flex: 1, minWidth: 0, minHeight: 0, overflow: "hidden", position: "relative", background: "radial-gradient(ellipse at center, rgba(255,255,255,0.02), transparent 65%)" }}>
+    <div ref={graphRef} style={{ flex: 1, minWidth: 0, minHeight: 180, overflow: "hidden", position: "relative", background: "radial-gradient(ellipse at center, rgba(255,255,255,0.02), transparent 65%)" }}>
       <svg data-testid="vault-global-graph" width={W} height={H} viewBox={`0 0 ${W} ${H}`} style={{ display: "block", margin: "0 auto", maxWidth: "100%", maxHeight: "100%" }}>
         {edges.map(([a, b], i) => {
           const pa = pos.get(a), pb = pos.get(b);
@@ -711,6 +711,8 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
   const [dir, setDir] = useState(vaultDir || "");
   const [filter, setFilter] = useState("");
   const activeVault = vaultKnown.find((v) => v.path === vaultDir);
+  const [rootRef, rootBox] = useMeasuredBox(680, 520);
+  const compactVault = rootBox.w < 560;
 
   const [bookmarks, setBookmarks] = useState<Set<string>>(() => {
     try { return new Set(JSON.parse(localStorage.getItem(BOOKMARKS_KEY) ?? "[]")); } catch { return new Set(); }
@@ -1156,12 +1158,12 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
   };
 
   return (
-    <div style={{ ...panelRoot, flexDirection: "row" }}>
+    <div ref={rootRef} style={{ ...panelRoot, flexDirection: "row" }}>
       <div
         data-panel="vault-explorer"
         style={{
-          width: "36%",
-          minWidth: 170,
+          width: compactVault ? 132 : "32%",
+          minWidth: compactVault ? 112 : 170,
           flexShrink: 0,
           height: "100%",
           display: "flex",
@@ -1579,7 +1581,8 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
             display: "flex",
             flexDirection: "column",
             padding: "14px 16px 10px",
-            overflow: "hidden",
+            overflowX: "hidden",
+            overflowY: view === "graph" ? "auto" : "hidden",
           }}
         >
           <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", marginBottom: 8, gap: 6 }}>
@@ -1627,7 +1630,7 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
             )}
             <div style={{ display: "flex", gap: 5, alignItems: "center", flexWrap: "wrap", flex: "0 1 auto", marginLeft: "auto" }}>
               <button className="vault-board-action cv-mini-btn" style={actionBtn} title="Pin this live note as a resizable window on the board" onClick={pinCurrentNote}>
-                Add to Board
+                {compactVault ? "Pin" : "Add to Board"}
               </button>
               <button
                 className="cv-mini-btn"
@@ -1643,7 +1646,7 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
                 ▶ task
               </button>
               <button className="cv-mini-btn" style={actionBtn} title="Export as PDF (saved to artifacts)" onClick={exportFile}>
-                <Icon name="ph-export" size={11} /> Export PDF
+                <Icon name="ph-export" size={11} />{compactVault ? null : " Export PDF"}
               </button>
               <button
                 title="Close note (save unsaved changes first)"
@@ -1786,7 +1789,7 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
               </div>
             )
           )}
-          {backlinksOpen && (
+          {backlinksOpen && view !== "graph" && (
             <div style={{ marginTop: 8, paddingTop: 6, borderTop: "1px solid var(--cv-glass-edge)" }}>
               <div style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)", marginBottom: 3 }}>Linked mentions</div>
               {backlinks.length === 0 && <div style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)", fontStyle: "italic" }}>no notes link here</div>}
@@ -1816,6 +1819,7 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
               ))}
             </div>
           )}
+          {view !== "graph" && (
           <div style={{
             marginTop: 8, paddingTop: 6, borderTop: "1px solid var(--cv-glass-edge)",
             display: "flex", gap: 14, fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)",
@@ -1831,6 +1835,7 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
             <span>{vaultFile.text.split(/\s+/).filter(Boolean).length} words</span>
             <span>{vaultFile.text.length.toLocaleString()} characters</span>
           </div>
+          )}
         </div>
       ) : (
         <div style={{ flex: 1, display: "flex", flexDirection: "column", minWidth: 0 }}>
