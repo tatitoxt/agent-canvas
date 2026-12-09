@@ -1832,6 +1832,11 @@ test("vault explorer collapses to a rail in narrow panels and reopens", async ({
 
   await outer.getByTitle("Show vault explorer").click();
   await expect(outer.locator("button.vault-file").filter({ hasText: "Linked note" }).first()).toBeVisible();
+  const activeRow = outer.locator("button.vault-file.vp-active").first();
+  const activeActions = activeRow.locator(".vault-file-actions");
+  await expect(activeActions).toBeHidden();
+  await activeRow.hover();
+  await expect(activeActions).toBeVisible();
   // Narrow rows reserve their right edge for hover actions; click the file
   // glyph/name area rather than the row center where those actions sit.
   await outer.locator("button.vault-file").filter({ hasText: "Linked note" }).first().click({ position: { x: 24, y: 8 } });

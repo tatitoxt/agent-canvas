@@ -925,14 +925,32 @@ button.cv-card-close:hover,
   border-radius: 99px;
 }
 
-/* Vault file rows — reveal ★ ⌖ × actions on hover (Obsidian-style). */
+/* Vault file rows — reveal ★ ⌖ × actions on hover (Obsidian-style).
+   The actions float over the row instead of consuming inline width, so a
+   narrow explorer does not turn every filename into a two-letter stub. */
+.vault-file {
+  position: relative;
+}
 .vault-file .vault-file-actions {
   display: none;
+  position: absolute;
+  right: 1px;
+  top: 1px;
+  bottom: 1px;
+  align-items: center;
+  padding-left: 7px;
+  border-radius: 5px;
+  background: linear-gradient(90deg, transparent, var(--cv-surface-1) 28%);
 }
 .vault-file:hover .vault-file-actions,
 .vault-file:focus-visible .vault-file-actions,
 .vault-file.vp-active .vault-file-actions {
   display: flex;
+}
+/* In compact mode the row is a picker first. Even the active row keeps its
+   whole filename until the user actually hovers/focuses it. */
+.vp-compact .vault-file.vp-active:not(:hover):not(:focus-visible) .vault-file-actions {
+  display: none;
 }
 .vault-ctx-item:hover {
   background: var(--cv-glass-hi) !important;
