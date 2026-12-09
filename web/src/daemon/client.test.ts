@@ -453,7 +453,13 @@ describe("CanvasClient vault attachment transport", () => {
 
   it("streams attachments over authenticated HTTP and emits an object URL", async () => {
     const { client, messages, errors } = createClient();
-    const fetchMock = vi.fn(async () => new Response(new Blob(["%PDF"]), { status: 200, headers: { "content-type": "application/pdf" } }));
+    const response = {
+      status: 200,
+      ok: true,
+      blob: async () => ({ type: "application/pdf" }),
+      text: async () => "",
+    } as unknown as Response;
+    const fetchMock = vi.fn(async () => response);
     vi.stubGlobal("fetch", fetchMock);
     vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:mock-pdf");
 
@@ -477,7 +483,7 @@ describe("CanvasClient vault attachment transport", () => {
 
   it("falls back to the websocket asset command on a daemon without the HTTP endpoint", async () => {
     const { client, socket } = createClient();
-    vi.stubGlobal("fetch", vi.fn(async () => new Response("", { status: 404 })));
+    vi.stubGlobal("fetch", vi.fn(async () => ({ status: 404, ok: false, text: async () => "" }) as unknown as Response));
 
     client.vaultAsset("/vault", "assets/report.pdf");
     await vi.waitFor(() => {
