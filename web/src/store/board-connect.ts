@@ -268,6 +268,11 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
             set({
               boards: { ...get().boards, [msg.board_id]: msg.name },
             });
+            const pendingActivation = get().pendingBoardActivation;
+            if (pendingActivation?.name === msg.name) {
+              set({ pendingBoardActivation: null });
+              if (Date.now() - pendingActivation.at < 120_000) void get().setActiveBoard(msg.board_id);
+            }
             // duplicateBoard queued a client-side copy: clone the source
             // board's shapes/notes/panels/web cards into the new board.
             const dup = get().pendingBoardCopy;

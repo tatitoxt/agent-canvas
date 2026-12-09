@@ -98,6 +98,28 @@ test("many Spaces scroll internally without pushing board chrome offscreen", asy
   }
 });
 
+test("creating a Space from the rail activates it", async ({ page }) => {
+  const name = `activate-${Date.now().toString(36)}`;
+  let createdId: string | null = null;
+  try {
+    await boot(page);
+    const spaces = page.locator("nav").filter({ hasText: "Spaces" });
+    await spaces.getByRole("button", { name: "+", exact: true }).click();
+    const input = spaces.locator('input[placeholder="+"]');
+    await input.fill(name);
+    await input.press("Enter");
+    await expect.poll(() => {
+      const board = new URL(page.url()).searchParams.get("board");
+      return board && board !== "main" ? board : null;
+    }, { timeout: 8_000 }).not.toBeNull();
+    createdId = new URL(page.url()).searchParams.get("board");
+    expect(createdId).toBeTruthy();
+    await expect(spaces.locator(`[data-board-tab='${createdId}']`)).toContainText(name);
+  } finally {
+    if (createdId) await deleteBoards([createdId]).catch(() => undefined);
+  }
+});
+
 test("Spaces support keyboard rename and keyboard deletion of empty boards", async ({ page }) => {
   const original = `keyboard-${Date.now().toString(36)}`;
   const renamed = `${original}-renamed-with-a-very-long-space-name`;

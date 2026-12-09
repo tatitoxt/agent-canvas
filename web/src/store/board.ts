@@ -736,6 +736,8 @@ export type BoardState = {
   connect: (token: string) => void;
   setActiveBoard: (boardId: string, draftsSaved?: boolean) => boolean | Promise<boolean>;
   createBoard: (name: string) => boolean;
+  /** Explicitly created boards activate when the daemon confirms them. */
+  pendingBoardActivation: { name: string; at: number } | null;
   /** Pending client-side board duplication — consumed by board_created. */
   pendingBoardCopy: { src: string } | null;
   duplicateBoard: () => void;
@@ -1274,15 +1276,19 @@ export const useBoard = create<BoardState>((set, get) => ({
 
   createBoard: (name) => {
     if (!daemon.client) { get().notify("daemon offline"); return false; }
-    return daemon.client.createBoard(name);
+    if (!daemon.client.createBoard(name)) return false;
+    set({ pendingBoardActivation: { name, at: Date.now() } });
+    return true;
   },
 
+  pendingBoardActivation: null,
   pendingBoardCopy: null,
   duplicateBoard: () => {
     if (!daemon.client) { get().notify("daemon offline"); return; }
     const src = get().activeBoard;
-    set({ pendingBoardCopy: { src } });
-    daemon.client.createBoard(`${get().boards[src] ?? src} copy`);
+    const name = `${get().boards[src] ?? src} copy`;
+    set({ pendingBoardCopy: { src }, pendingBoardActivation: { name, at: Date.now() } });
+    daemon.client.createBoard(name);
   },
 
   moveToBoard: (nodeId, boardId) => {
