@@ -30,6 +30,9 @@ test("Mission Map groups board agents by mission state with live activity", asyn
   // the spawned terminal rows under a mission group, with cli + status line
   const group = panel.getByTestId("mission-group-working");
   await expect(group.getByText(/Terminal 1/).first()).toBeVisible();
+  const rowText = await group.locator("button").first().textContent();
+  expect(rowText).not.toContain("Terminal 1 · Terminal");
+  expect(rowText).not.toContain("Terminal ·");
 
   // activity line streams in once the shell prints its prompt/output —
   // type something deterministic through the card steering input if present,
@@ -43,6 +46,19 @@ test("Mission Map groups board agents by mission state with live activity", asyn
   // usage meters are folded in as a secondary section, not the headline
   await expect(panel.getByText("Usage", { exact: true })).toBeVisible();
   await expect(panel.getByText("Account")).toBeVisible();
+
+  // a short card keeps its content inside an internal scroller instead of
+  // clipping the lower Mission Map/Usage sections.
+  await panel.evaluate((el) => {
+    (el as HTMLElement).style.height = "240px";
+  });
+  const scrollMetrics = await panel.getByTestId("mission-scroll").evaluate((el) => ({
+    clientHeight: el.clientHeight,
+    scrollHeight: el.scrollHeight,
+    overflowY: getComputedStyle(el).overflowY,
+  }));
+  expect(scrollMetrics.overflowY).toBe("auto");
+  expect(scrollMetrics.scrollHeight).toBeGreaterThan(scrollMetrics.clientHeight);
 });
 
 test("quickRequest 'mission map' and the usage alias land on the same Mission Map panel", async ({ page }) => {
