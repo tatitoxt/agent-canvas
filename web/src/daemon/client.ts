@@ -169,7 +169,7 @@ export type ServerMsg =
   | { type: "vault_file"; dir?: string | null; path: string; text: string }
   | { type: "vault_read_result"; request_id: string; dir: string; path: string; text: string | null; error: string | null }
   | { type: "vault_peeked"; dir?: string | null; path: string; text: string }
-  | { type: "vault_asset_data"; dir?: string | null; path: string; mime: string; data: string }
+  | { type: "vault_asset_data"; dir?: string | null; path: string; mime: string; data: string; encoding?: "base64" | "url" }
   | { type: "vault_hits"; dir: string; query: string; hits: { path: string; line: number; text: string }[] }
   | { type: "vault_graph"; dir: string; nodes: string[]; edges: [string, string][] }
   | { type: "vault_discovered"; vaults: { name: string; path: string }[] }
@@ -273,6 +273,9 @@ export type Handlers = {
 export class CanvasClient {
   private ws: WebSocket;
   private handlers: Handlers;
+  private token: string;
+  private daemonHost: string;
+  private customDaemon: boolean;
   private offlineTerminalNoticeShown = false;
   private offlineControlNoticeShown = false;
   private pendingPtyResizes = new Map<string, { cols: number; rows: number }>();
@@ -296,11 +299,14 @@ export class CanvasClient {
 
   constructor(token: string, handlers: Handlers) {
     this.handlers = handlers;
+    this.token = token;
     // Served by canvasd itself (LAN/phone) → ws on the same host. In vite
     // dev the server proxies /ws to the daemon, so the same host works
     // there too; ?daemon=host:port overrides for remote/custom setups.
-    const daemon =
-      new URLSearchParams(location.search).get("daemon") ?? location.host;
+    const explicitDaemon = new URLSearchParams(location.search).get("daemon");
+    const daemon = explicitDaemon ?? location.host;
+    this.daemonHost = daemon;
+    this.customDaemon = explicitDaemon !== null;
     this.ws = new WebSocket(`ws://${daemon}/ws`);
     this.ws.binaryType = "arraybuffer";
     this.ws.onmessage = (ev) => {
@@ -531,7 +537,38 @@ export class CanvasClient {
   }
 
   vaultAsset(dir: string, path: string) {
-    this.send({ cmd: "vault_asset", dir, path });
+    const query = new URLSearchParams({ dir, path });
+    const base = this.customDaemon ? `http://${this.daemonHost}` : "";
+    const url = `${base}/api/vault-asset?${query}`;
+    const legacyFallback = () => this.send({ cmd: "vault_asset", dir, path });
+    void fetch(url, { headers: { Authorization: `Bearer ${this.token}` } })
+      .then(async (response) => {
+        if (response.status === 404) {
+          const message = (await response.text()).trim();
+          // Daemons before the streaming endpoint answer with an empty route
+          // 404. The authenticated endpoint itself returns a vault-specific
+          // body for missing files, so only the former falls back to WS.
+          if (!message) {
+            legacyFallback();
+            return;
+          }
+          throw new Error(message);
+        }
+        if (!response.ok) throw new Error((await response.text()).trim() || `vault asset failed (${response.status})`);
+        const blob = await response.blob();
+        const objectUrl = URL.createObjectURL(blob);
+        this.handlers.onControl({
+          type: "vault_asset_data",
+          dir,
+          path,
+          mime: blob.type || "application/octet-stream",
+          data: objectUrl,
+          encoding: "url",
+        });
+      })
+      .catch((error) => {
+        this.handlers.onError?.(`Vault attachment could not be loaded: ${error instanceof Error ? error.message : String(error)}`);
+      });
   }
 
   vaultAppend(dir: string, path: string, text: string): boolean {

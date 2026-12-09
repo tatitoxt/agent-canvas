@@ -249,6 +249,62 @@ describe("Vault note navigation outside the Vault panel", () => {
     expect(img?.alt).toBe("Diagram");
   });
 
+  it("renders markdown PDF attachments with preview chrome and download", async () => {
+    const vaultAsset = vi.fn((path: string) => {
+      useBoard.setState((state) => ({ vaultAssets: { ...state.vaultAssets, [path]: "blob:pdf" } }));
+    });
+    useBoard.setState({
+      vaultEntries: ["Projects/Overview.md", "Projects/assets/spec.pdf"],
+      vaultFile: { path: "Projects/Overview.md", text: "![Spec](assets/spec.pdf)" },
+      vaultAssets: {},
+      vaultAsset,
+    });
+    act(() => root.render(<VaultPanel />));
+    await act(async () => {});
+    expect(vaultAsset).toHaveBeenCalledExactlyOnceWith("Projects/assets/spec.pdf");
+    const object = host.querySelector<HTMLObjectElement>('object[type="application/pdf"]');
+    expect(object?.getAttribute("data")).toBe("blob:pdf");
+    expect(object?.getAttribute("aria-label")).toBe("Spec");
+    expect(host.querySelector<HTMLAnchorElement>('a[download="spec.pdf"]')).not.toBeNull();
+  });
+
+  it.each([
+    ["assets/voice.mp3", "audio"],
+    ["assets/demo.webm", "video"],
+  ])("renders wiki-embedded %s as media", async (path, tag) => {
+    const vaultAsset = vi.fn((assetPath: string) => {
+      useBoard.setState((state) => ({ vaultAssets: { ...state.vaultAssets, [assetPath]: "blob:media" } }));
+    });
+    useBoard.setState({
+      vaultEntries: ["Projects/Overview.md", `Projects/${path}`],
+      vaultFile: { path: "Projects/Overview.md", text: `![[${path}]]` },
+      vaultAssets: {},
+      vaultAsset,
+    });
+    act(() => root.render(<VaultPanel />));
+    await act(async () => {});
+    expect(vaultAsset).toHaveBeenCalledExactlyOnceWith(`Projects/${path}`);
+    const media = host.querySelector(tag);
+    expect(media?.getAttribute("src")).toBe("blob:media");
+  });
+
+  it("renders wiki-embedded generic attachments as download cards", async () => {
+    const vaultAsset = vi.fn((path: string) => {
+      useBoard.setState((state) => ({ vaultAssets: { ...state.vaultAssets, [path]: "blob:archive" } }));
+    });
+    useBoard.setState({
+      vaultEntries: ["Projects/Overview.md", "Projects/assets/archive.zip"],
+      vaultFile: { path: "Projects/Overview.md", text: "![[assets/archive.zip]]" },
+      vaultAssets: {},
+      vaultAsset,
+    });
+    act(() => root.render(<VaultPanel />));
+    await act(async () => {});
+    expect(vaultAsset).toHaveBeenCalledExactlyOnceWith("Projects/assets/archive.zip");
+    const link = host.querySelector<HTMLAnchorElement>('a[download="archive.zip"]');
+    expect(link?.getAttribute("href")).toBe("blob:archive");
+  });
+
   it.each(["cancel", "confirm", "no backlinks"] as const)("warns before renaming a linked note (%s)", async (action) => {
     const rename = vi.fn(async () => {
       useBoard.setState({ vaultFile: { ...original, path: "Renamed.md" } });

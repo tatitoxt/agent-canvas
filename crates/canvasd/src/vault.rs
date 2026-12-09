@@ -8,6 +8,42 @@ use crate::protocol::VaultLocation;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
+/// Best-effort mime type for a binary vault attachment. Unknown extensions
+/// stay generic: the sandbox may disclose them after authentication, but the
+/// browser must treat them as downloads rather than active content.
+pub fn asset_mime(path: &str) -> &'static str {
+    match path
+        .rsplit('.')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "svg" => "image/svg+xml",
+        "ico" => "image/x-icon",
+        "pdf" => "application/pdf",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "ogg" | "oga" => "audio/ogg",
+        "m4a" => "audio/mp4",
+        "flac" => "audio/flac",
+        "aac" => "audio/aac",
+        "mp4" | "m4v" => "video/mp4",
+        "webm" => "video/webm",
+        "mov" => "video/quicktime",
+        "ogv" => "video/ogg",
+        "txt" => "text/plain",
+        "csv" => "text/csv",
+        "json" => "application/json",
+        "zip" => "application/zip",
+        _ => "application/octet-stream",
+    }
+}
+
 // Vault writes can arrive on multiple client connections (or through the
 // desktop command bridge) at the same time. Keep the compare-and-write window
 // serialized inside this process so two stale editors cannot both pass the
@@ -279,8 +315,8 @@ pub fn rename_note_noreplace(source: &Path, destination: &Path) -> std::io::Resu
     ))
 }
 
-/// Move a vault note into `.trash` without replacing an earlier trash entry
-/// or exposing a copy-then-delete window to concurrent Obsidian saves.
+/// Move a vault note or attachment into `.trash` without replacing an
+/// earlier trash entry or exposing a copy-then-delete window to concurrent saves.
 pub fn move_note_to_trash(source: &Path, trash_dir: &Path) -> Result<PathBuf, String> {
     use std::io::ErrorKind;
     use std::time::{SystemTime, UNIX_EPOCH};

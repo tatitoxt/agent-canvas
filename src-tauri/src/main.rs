@@ -532,51 +532,8 @@ fn studio_doc(
     Ok(())
 }
 
-/// Image attachments Obsidian shows in the file explorer — listed beside
-/// the notes so `![[img.png]]` embeds can resolve them.
-fn is_vault_image(name: &str) -> bool {
-    matches!(
-        name.rsplit('.')
-            .next()
-            .unwrap_or("")
-            .to_ascii_lowercase()
-            .as_str(),
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "ico"
-    )
-}
-
 fn vault_list_entries(root: &PathBuf) -> std::io::Result<Vec<String>> {
-    let mut entries = Vec::new();
-    let mut stack = vec![root.clone()];
-    while let Some(d) = stack.pop() {
-        let listing = match std::fs::read_dir(&d) {
-            Err(error) if &d == root => return Err(error),
-            listing => listing,
-        };
-        if let Ok(rd) = listing {
-            for e in rd.flatten() {
-                let p = e.path();
-                let name = e.file_name().to_string_lossy().to_string();
-                if name.starts_with('.')
-                    || matches!(name.as_str(), "node_modules" | "target" | "dist" | "build")
-                {
-                    continue;
-                }
-                if e.file_type().map(|t| t.is_symlink()).unwrap_or(true) {
-                    continue;
-                }
-                if p.is_dir() && stack.len() + entries.len() < 5000 {
-                    stack.push(p);
-                } else if name.ends_with(".md") || is_vault_image(&name) {
-                    if let Ok(rel) = p.strip_prefix(root) {
-                        entries.push(rel.to_string_lossy().to_string());
-                    }
-                }
-            }
-        }
-    }
-    entries.sort();
-    Ok(entries)
+    canvasd::repo::vault_list_entries(root)
 }
 
 /// Flat repository file list for the Code Editor. Repositories must already
@@ -1230,7 +1187,11 @@ fn vault_graph(app: AppHandle, state: State<'_, CanvasState>, dir: String) -> Re
             return Ok(());
         }
     };
-    let nodes = vault_list_entries(&root).unwrap_or_default();
+    let nodes = vault_list_entries(&root)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|entry| entry.ends_with(".md"))
+        .collect::<Vec<_>>();
     let resolve = |name: &str| -> Option<String> {
         let n = name.trim();
         nodes
@@ -1402,7 +1363,7 @@ fn vault_peek(
     Ok(())
 }
 
-/// Read a binary vault asset (image) as base64 — powers `![[image.png]]`.
+/// Read a binary vault asset as base64 — powers image, PDF, audio and video embeds.
 #[tauri::command]
 fn vault_asset(
     app: AppHandle,
@@ -1410,16 +1371,7 @@ fn vault_asset(
     dir: String,
     path: String,
 ) -> Result<(), String> {
-    let ext = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
-    let mime = match ext.as_str() {
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "gif" => "image/gif",
-        "webp" => "image/webp",
-        "svg" => "image/svg+xml",
-        "ico" => "image/x-icon",
-        _ => return Err("not an image asset".into()),
-    };
+    let mime = canvasd::vault::asset_mime(&path);
     let file = vault_sandbox_resolve(&state.allowed_roots, &dir, &path)?;
     if !file.is_file() {
         return Err("not a file in the vault".into());
@@ -1488,9 +1440,6 @@ fn vault_delete(
     dir: String,
     path: String,
 ) -> Result<(), String> {
-    if !path.ends_with(".md") {
-        return Err("vault delete refused".into());
-    }
     let file = vault_sandbox_resolve(&state.allowed_roots, &dir, &path)?;
     let root = vault_sandbox_dir(&state.allowed_roots, &dir)?;
     if !file.is_file() {

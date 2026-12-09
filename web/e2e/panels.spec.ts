@@ -1523,6 +1523,62 @@ test("vault attachment drops pace large frames and report each saved file", asyn
   for (const name of names) rmSync(resolve(vault, name), { force: true });
 });
 
+test("vault renders PDF, audio, and generic attachments through authenticated streaming", async ({ page }) => {
+  const { vault } = stack();
+  mkdirSync(resolve(vault, "assets"), { recursive: true });
+  writeFileSync(resolve(vault, "assets/spec.pdf"), Buffer.from("%PDF-1.4\n%e2e-pdf\n"));
+  writeFileSync(resolve(vault, "assets/voice.mp3"), Buffer.from([0x49, 0x44, 0x33, 0x04, 0, 0, 0, 0, 0, 0]));
+  writeFileSync(resolve(vault, "assets/archive.zip"), Buffer.from([0x50, 0x4b, 0x05, 0x06, 0, 0, 0, 0]));
+  writeFileSync(resolve(vault, "Attachment embeds.md"), [
+    "# Attachment embeds",
+    "",
+    "![Spec](assets/spec.pdf)",
+    "",
+    "![[assets/voice.mp3]]",
+    "",
+    "![[assets/archive.zip]]",
+    "",
+  ].join("\n"));
+  await boot(page);
+  await addObsidianPanel(page);
+  const explorer = page.locator(".react-flow__node-panel [data-panel='vault']").first();
+  const row = explorer.locator("button.vault-file").filter({ hasText: "Attachment embeds" });
+  await expect(row).toBeVisible({ timeout: 8_000 });
+  await row.click();
+  const reader = page.locator(".react-flow__node-panel [data-panel='vault']").last();
+  await expect(reader.locator("object[type='application/pdf']")).toHaveAttribute("data", /^blob:/, { timeout: 8_000 });
+  await expect(reader.locator("audio")).toHaveAttribute("src", /^blob:/);
+  await expect(reader.locator("a[download='archive.zip']")).toHaveAttribute("href", /^blob:/);
+
+  await reader.getByRole("button", { name: "Graph" }).click();
+  await expect(reader.locator("svg text").filter({ hasText: "voice.mp3" })).toHaveCount(0);
+  await expect(reader.locator("svg text").filter({ hasText: "archive.zip" })).toHaveCount(0);
+
+  const archiveRow = explorer.locator("button.vault-file").filter({ hasText: "archive.zip" });
+  await archiveRow.click();
+  const closePreview = page.getByRole("button", { name: "Close attachment preview" });
+  await expect(closePreview).toBeVisible({ timeout: 8_000 });
+  const closeBox = await closePreview.boundingBox();
+  const viewport = page.viewportSize();
+  expect(closeBox).not.toBeNull();
+  expect(closeBox!.x).toBeGreaterThanOrEqual(0);
+  expect(closeBox!.x + closeBox!.width).toBeLessThanOrEqual(viewport!.width);
+  expect(closeBox!.y).toBeGreaterThanOrEqual(0);
+  expect(closeBox!.y + closeBox!.height).toBeLessThanOrEqual(viewport!.height);
+  await closePreview.click();
+  await expect(closePreview).toHaveCount(0);
+
+  await archiveRow.click({ button: "right" });
+  const openAttachment = page.getByRole("button", { name: "Open attachment" });
+  await expect(openAttachment).toBeVisible();
+  const menuBox = await openAttachment.boundingBox();
+  expect(menuBox).not.toBeNull();
+  expect(menuBox!.x).toBeGreaterThanOrEqual(0);
+  expect(menuBox!.x + menuBox!.width).toBeLessThanOrEqual(viewport!.width);
+  expect(menuBox!.y).toBeGreaterThanOrEqual(0);
+  expect(menuBox!.y + menuBox!.height).toBeLessThanOrEqual(viewport!.height);
+});
+
 test("pinned Obsidian note edits and saves back to the real vault", async ({ page }) => {
   const { vault } = await boot(page);
   // The vault is shared by the whole run (one daemon) — a retry of this test
@@ -1613,7 +1669,7 @@ test("Obsidian creates, opens, renames, and trashes a note from Files", async ({
   const renamedRow = explorer.locator("button.vault-file").filter({ hasText: `${noteName}-renamed` });
   await expect(renamedRow).toBeVisible();
   await renamedRow.hover();
-  const armDelete = renamedRow.getByTitle("delete this note (removes the real file)");
+  const armDelete = renamedRow.getByTitle("delete this note (moves it to .trash)");
   await expect(armDelete).toBeVisible({ timeout: 2_000 });
   await armDelete.click({ timeout: 2_000 });
   const confirmDelete = renamedRow.getByTitle("click again to delete for real");

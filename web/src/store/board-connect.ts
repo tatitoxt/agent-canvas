@@ -1016,10 +1016,14 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
             if (msg.dir && msg.dir !== get().vaultDir) break;
             set({ mdContents: { ...get().mdContents, [msg.path]: msg.text } });
             break;
-          case "vault_asset_data":
+          case "vault_asset_data": {
             if (msg.dir && msg.dir !== get().vaultDir) break;
-            set({ vaultAssets: { ...get().vaultAssets, [msg.path]: `data:${msg.mime};base64,${msg.data}` } });
+            const previous = get().vaultAssets[msg.path];
+            if (previous?.startsWith("blob:")) URL.revokeObjectURL(previous);
+            const value = msg.encoding === "url" ? msg.data : `data:${msg.mime};base64,${msg.data}`;
+            set({ vaultAssets: { ...get().vaultAssets, [msg.path]: value } });
             break;
+          }
           case "git_pushed": {
             get().notify(`pushed — ${msg.output || "done"}`);
             break;

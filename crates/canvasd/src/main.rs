@@ -396,6 +396,54 @@ async fn export_state(State(state): State<Arc<AppState>>) -> impl IntoResponse {
 }
 
 #[derive(Debug, Deserialize)]
+struct VaultAssetQuery {
+    dir: String,
+    path: String,
+}
+
+/// GET /api/vault-asset — authenticated binary vault attachment stream. The
+/// WebSocket control channel is capped at 8 MiB, so PDF/audio/video embeds
+/// use this endpoint and the browser materializes them as object URLs.
+async fn vault_asset_http(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<VaultAssetQuery>,
+) -> axum::response::Response {
+    const MAX_ASSET_BYTES: u64 = 64 * 1024 * 1024;
+    let path = match handlers::vault::vault_sandbox_resolve(&state, &q.dir, &q.path) {
+        Ok(path) => path,
+        Err(message) => return (StatusCode::NOT_FOUND, message).into_response(),
+    };
+    let metadata = match tokio::fs::metadata(&path).await {
+        Ok(metadata) if metadata.is_file() => metadata,
+        _ => return (StatusCode::NOT_FOUND, "vault asset not found").into_response(),
+    };
+    if metadata.len() > MAX_ASSET_BYTES {
+        return (StatusCode::PAYLOAD_TOO_LARGE, "vault asset too large").into_response();
+    }
+    let file = match tokio::fs::File::open(&path).await {
+        Ok(file) => file,
+        Err(error) => {
+            return (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()).into_response()
+        }
+    };
+    let body = axum::body::Body::from_stream(tokio_util::io::ReaderStream::new(file));
+    axum::response::Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, canvasd::vault::asset_mime(&q.path))
+        .header(header::CONTENT_LENGTH, metadata.len())
+        .header(header::CONTENT_DISPOSITION, "attachment")
+        .header("x-content-type-options", "nosniff")
+        .body(body)
+        .unwrap_or_else(|_| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "could not stream vault asset",
+            )
+                .into_response()
+        })
+}
+
+#[derive(Debug, Deserialize)]
 struct ShareGetQuery {
     token: Option<String>,
     key: Option<String>,
@@ -2520,6 +2568,7 @@ async fn main() -> Result<()> {
     let api = Router::new()
         .route("/health", get(health))
         .route("/export", get(export_state))
+        .route("/vault-asset", get(vault_asset_http))
         .route("/github/{*rest}", get(github_proxy))
         .route("/tokens", axum::routing::post(token_mint))
         .route("/tokens/revoke", axum::routing::post(token_revoke))
@@ -3037,6 +3086,7 @@ mod wire_path_tests {
         std::fs::write(root.join("top.md"), "top").unwrap();
         std::fs::write(root.join("sub").join("mid.md"), "mid").unwrap();
         std::fs::write(root.join("sub").join("deep").join("note.md"), "note").unwrap();
+        std::fs::write(root.join("sub").join("asset.zip"), [0x50, 0x4b]).unwrap();
         root
     }
 
@@ -3053,6 +3103,10 @@ mod wire_path_tests {
         assert!(
             entries.contains(&"sub/deep/note.md".to_string()),
             "{entries:?}"
+        );
+        assert!(
+            entries.contains(&"sub/asset.zip".to_string()),
+            "attachments must be listed so embeds can resolve: {entries:?}"
         );
         assert!(
             entries.iter().all(|e| !e.contains('\\')),
@@ -3659,6 +3713,46 @@ mod exposure_tests {
             try_acquire_ws_slot(&state).is_some(),
             "disconnecting frees the slot"
         );
+    }
+
+    #[tokio::test]
+    async fn vault_asset_http_streams_attachment_with_mime_and_headers() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("assets")).unwrap();
+        std::fs::write(tmp.path().join("assets/report.pdf"), b"%PDF-test").unwrap();
+        let state = state_for_repo(tmp.path(), false);
+        let res = vault_asset_http(
+            State(state),
+            Query(VaultAssetQuery {
+                dir: tmp.path().to_string_lossy().to_string(),
+                path: "assets/report.pdf".into(),
+            }),
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(res.headers()[header::CONTENT_TYPE], "application/pdf");
+        assert_eq!(res.headers()[header::CONTENT_LENGTH], "9");
+        assert_eq!(res.headers()[header::CONTENT_DISPOSITION], "attachment");
+        assert_eq!(res.headers()["x-content-type-options"], "nosniff");
+        let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(bytes.as_ref(), b"%PDF-test");
+    }
+
+    #[tokio::test]
+    async fn vault_asset_http_refuses_sandbox_escape() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = state_for_repo(tmp.path(), false);
+        let res = vault_asset_http(
+            State(state),
+            Query(VaultAssetQuery {
+                dir: tmp.path().to_string_lossy().to_string(),
+                path: "../outside.pdf".into(),
+            }),
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]
