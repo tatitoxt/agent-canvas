@@ -410,12 +410,20 @@ function SourceEditor({ path, text, vaultDir, panelId, onDraft, onResolveConflic
   const savedRef = useRef(text);
   const syncedRef = useRef({ path, text, vaultDir });
   const savingRef = useRef(false);
+  const saveWaitersRef = useRef<Array<() => void>>([]);
   const [saving, setSaving] = useState(false);
   const [transitioning, setTransitioning] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [suggest, setSuggest] = useState<{ query: string; start: number } | null>(null);
   const [sel, setSel] = useState(0);
   const taRef = useRef<HTMLTextAreaElement>(null);
+  const finishSaving = useCallback(() => {
+    savingRef.current = false;
+    setSaving(false);
+    const waiters = saveWaitersRef.current;
+    saveWaitersRef.current = [];
+    for (const resolve of waiters) resolve();
+  }, []);
   useEffect(() => {
     const previous = syncedRef.current;
     syncedRef.current = { path, text, vaultDir };
@@ -442,11 +450,10 @@ function SourceEditor({ path, text, vaultDir, panelId, onDraft, onResolveConflic
 
   useEffect(() => {
     const save = async () => {
-      if (draftRef.current === savedRef.current) return true;
-      if (savingRef.current) {
-        notify("A vault save is still in progress; try again when it finishes.");
-        return false;
+      while (savingRef.current) {
+        await new Promise<void>((resolve) => saveWaitersRef.current.push(resolve));
       }
+      if (draftRef.current === savedRef.current) return true;
       const savedPath = syncedRef.current.path;
       const snapshot = draftRef.current;
       savingRef.current = true;
@@ -467,8 +474,7 @@ function SourceEditor({ path, text, vaultDir, panelId, onDraft, onResolveConflic
         notify(`saved → ${savedPath}`);
         return true;
       } finally {
-        savingRef.current = false;
-        setSaving(false);
+        finishSaving();
       }
     };
     const getUnsavedDraft = () => draftRef.current === savedRef.current ? null : draftRef.current;
@@ -498,7 +504,7 @@ function SourceEditor({ path, text, vaultDir, panelId, onDraft, onResolveConflic
       vaultDraftSavers.delete(id);
       lock.dispose();
     };
-  }, [notify, onDraft, panelId, path, vaultWrite, vaultDir]);
+  }, [finishSaving, notify, onDraft, panelId, path, vaultWrite, vaultDir]);
 
   const saveDraft = async () => {
     if (transitioning || savingRef.current) return;
@@ -519,8 +525,7 @@ function SourceEditor({ path, text, vaultDir, panelId, onDraft, onResolveConflic
       }
       notify(`saved → ${savedPath}`);
     } finally {
-      savingRef.current = false;
-      setSaving(false);
+      finishSaving();
     }
   };
 
