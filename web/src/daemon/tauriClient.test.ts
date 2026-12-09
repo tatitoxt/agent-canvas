@@ -172,6 +172,61 @@ describe("Tauri PTY startup replay", () => {
     }
   });
 
+  it("reads vault markdown through one-time native localhost tickets", async () => {
+    tauriMocks.listen.mockResolvedValue(() => {});
+    tauriMocks.invoke.mockImplementation((cmd: string) => {
+      if (cmd === "snapshot") return Promise.resolve({ type: "snapshot" });
+      if (cmd === "vault_read_ticket") return Promise.resolve({ port: 48991, token: "read-ticket" });
+      return Promise.resolve(null);
+    });
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, status: 200, text: async () => "# note\n" }) as unknown as Response));
+    const controls: unknown[] = [];
+    const client = new TauriCanvasClient({ onControl: (message) => controls.push(message), onPty: () => {} });
+    await client.whenOpen();
+    try {
+      expect(client.vaultRead("/vault", "notes/big.md", "read-1")).toBe(true);
+      await vi.waitFor(() => expect(controls).toContainEqual({
+        type: "vault_read_result", request_id: "read-1", dir: "/vault", path: "notes/big.md", text: "# note\n", error: null,
+      }));
+      expect(tauriMocks.invoke).toHaveBeenCalledWith("vault_read_ticket", { dir: "/vault", path: "notes/big.md" });
+      expect(vi.mocked(fetch)).toHaveBeenCalledWith("http://127.0.0.1:48991/api/vault-read?ticket=read-ticket");
+      expect(tauriMocks.invoke.mock.calls.some(([cmd]) => cmd === "vault_read")).toBe(false);
+    } finally {
+      client.dispose();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("writes large vault markdown as raw HTTP with a compact conflict digest", async () => {
+    tauriMocks.listen.mockResolvedValue(() => {});
+    tauriMocks.invoke.mockImplementation((cmd: string) => {
+      if (cmd === "snapshot") return Promise.resolve({ type: "snapshot" });
+      if (cmd === "vault_write_ticket") return Promise.resolve({ port: 48991, token: "write-ticket" });
+      return Promise.resolve(null);
+    });
+    const fetchMock = vi.fn(async () => ({ ok: true, status: 200, text: async () => "" }) as unknown as Response);
+    vi.stubGlobal("fetch", fetchMock);
+    const client = new TauriCanvasClient({ onControl: () => {}, onPty: () => {} });
+    await client.whenOpen();
+    try {
+      const large = "x".repeat(1024 * 1024 + 1);
+      await expect(client.vaultWrite("/vault", "large.md", large, "original")).resolves.toBe(true);
+      expect(tauriMocks.invoke).toHaveBeenCalledWith("vault_write_ticket", {
+        dir: "/vault", path: "large.md",
+        baseSha256: "0682c5f2076f099c34cfdd15a9e063849ed437a49677e6fcc5b4198c76575be5",
+        createOnly: false, recreateMissing: false,
+      });
+      const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+      expect(url).toBe("http://127.0.0.1:48991/api/vault-write?ticket=write-ticket");
+      expect(init.method).toBe("POST");
+      expect((init.body as Uint8Array).byteLength).toBe(1024 * 1024 + 1);
+      expect(tauriMocks.invoke.mock.calls.some(([cmd]) => cmd === "vault_write")).toBe(false);
+    } finally {
+      client.dispose();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("sends the snapshot recreation mode and base to the desktop write command", async () => {
     tauriMocks.listen.mockResolvedValue(() => {});
     tauriMocks.invoke.mockResolvedValue(null);

@@ -24,7 +24,7 @@ export const COORDINATOR_INPUT_TIMEOUT_MS = 5_000;
 const VAULT_WRITE_WS_SAFE_TEXT_BYTES = 1024 * 1024;
 const VAULT_WRITE_HTTP_MAX_BYTES = 64 * 1024 * 1024;
 
-async function sha256Hex(text: string): Promise<string> {
+export async function sha256Hex(text: string): Promise<string> {
   const bytes = new TextEncoder().encode(text);
   const subtle = globalThis.crypto?.subtle;
   if (subtle) {

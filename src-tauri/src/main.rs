@@ -208,11 +208,24 @@ const EMBEDDED_ASSET_TICKET_TTL: std::time::Duration = std::time::Duration::from
 /// ticket avoids exposing the operator control token just to render media.
 struct EmbeddedAssetTicket {
     file: PathBuf,
+    root: PathBuf,
     mime: String,
     expires: std::time::Instant,
 }
 
+struct EmbeddedWriteTicket {
+    file: PathBuf,
+    root: PathBuf,
+    dir: String,
+    path: String,
+    base_sha256: Option<String>,
+    create_only: bool,
+    recreate_missing: bool,
+    expires: std::time::Instant,
+}
+
 type EmbeddedAssetTickets = Arc<Mutex<HashMap<String, EmbeddedAssetTicket>>>;
+type EmbeddedWriteTickets = Arc<Mutex<HashMap<String, EmbeddedWriteTicket>>>;
 
 struct CanvasState {
     agents: Arc<AgentManager>,
@@ -238,6 +251,8 @@ struct CanvasState {
     share_port: Option<u16>,
     /// Single-use attachment tickets handed only to the native webview.
     asset_tickets: EmbeddedAssetTickets,
+    /// Single-use large-markdown write tickets handed only to the native webview.
+    write_tickets: EmbeddedWriteTickets,
     /// Transport-independent orchestration core. The Arc fields above are
     /// shared with it; keeping them mirrored preserves the existing command
     /// code while all spawn/delegate logic lives in one place.
@@ -1433,6 +1448,7 @@ fn vault_asset_ticket(
     let port = state
         .share_port
         .ok_or_else(|| "embedded vault asset server unavailable — restart the app".to_string())?;
+    let root = vault_sandbox_dir(&state.allowed_roots, &dir)?;
     let file = vault_sandbox_resolve(&state.allowed_roots, &dir, &path)?;
     let metadata = std::fs::metadata(&file).map_err(|e| e.to_string())?;
     if !metadata.is_file() {
@@ -1449,7 +1465,87 @@ fn vault_asset_ticket(
         token.clone(),
         EmbeddedAssetTicket {
             file,
+            root,
             mime: canvasd::vault::asset_mime(&path).to_string(),
+            expires: now + EMBEDDED_ASSET_TICKET_TTL,
+        },
+    );
+    Ok(VaultAssetTicketResponse { port, token })
+}
+
+/// Mint a one-time localhost read ticket for a markdown note. Large notes
+/// then travel over the embedded HTTP server instead of Tauri invoke JSON.
+#[tauri::command]
+fn vault_read_ticket(
+    state: State<'_, CanvasState>,
+    dir: String,
+    path: String,
+) -> Result<VaultAssetTicketResponse, String> {
+    if !path.ends_with(".md") {
+        return Err("not a markdown file in the vault".into());
+    }
+    let port = state
+        .share_port
+        .ok_or_else(|| "embedded vault asset server unavailable — restart the app".to_string())?;
+    let root = vault_sandbox_dir(&state.allowed_roots, &dir)?;
+    let file = vault_sandbox_resolve(&state.allowed_roots, &dir, &path)?;
+    let metadata = std::fs::metadata(&file).map_err(|e| e.to_string())?;
+    if !metadata.is_file() {
+        return Err("not a markdown file in the vault".into());
+    }
+    if metadata.len() > MAX_EMBEDDED_ASSET_BYTES {
+        return Err("vault note too large".into());
+    }
+    let token = canvasd::control::generate_token();
+    let now = std::time::Instant::now();
+    let mut tickets = state.asset_tickets.lock().unwrap();
+    tickets.retain(|_, ticket| ticket.expires > now);
+    tickets.insert(
+        token.clone(),
+        EmbeddedAssetTicket {
+            file,
+            root,
+            mime: "text/plain; charset=utf-8".to_string(),
+            expires: now + EMBEDDED_ASSET_TICKET_TTL,
+        },
+    );
+    Ok(VaultAssetTicketResponse { port, token })
+}
+
+/// Mint a one-time localhost write ticket for a markdown note. The raw note
+/// body then posts directly to the embedded server; conflict protection uses
+/// a compact base digest rather than a second copy of a potentially large note.
+#[tauri::command]
+fn vault_write_ticket(
+    state: State<'_, CanvasState>,
+    dir: String,
+    path: String,
+    base_sha256: Option<String>,
+    create_only: Option<bool>,
+    recreate_missing: Option<bool>,
+) -> Result<VaultAssetTicketResponse, String> {
+    if !path.ends_with(".md") {
+        return Err(format!("vault write refused: {path}"));
+    }
+    let port = state
+        .share_port
+        .ok_or_else(|| "embedded vault asset server unavailable — restart the app".to_string())?;
+    let root = vault_sandbox_dir(&state.allowed_roots, &dir)?;
+    let file = vault_sandbox_resolve(&state.allowed_roots, &dir, &path)?;
+    let token = canvasd::control::generate_token();
+    let now = std::time::Instant::now();
+    let mut tickets = state.write_tickets.lock().unwrap();
+    tickets.retain(|_, ticket| ticket.expires > now);
+    tickets.insert(
+        token.clone(),
+        EmbeddedWriteTicket {
+            file,
+            root,
+            dir,
+            path,
+            base_sha256,
+            create_only: create_only.unwrap_or(false),
+            recreate_missing: recreate_missing.unwrap_or(false),
             expires: now + EMBEDDED_ASSET_TICKET_TTL,
         },
     );
@@ -3085,7 +3181,9 @@ struct ShareServerState {
 #[derive(Clone)]
 struct EmbeddedAssetState {
     tickets: EmbeddedAssetTickets,
+    write_tickets: EmbeddedWriteTickets,
     allowed_roots: Arc<Mutex<Vec<PathBuf>>>,
+    control_events: broadcast::Sender<ServerMsg>,
 }
 
 #[derive(serde::Deserialize)]
@@ -3124,7 +3222,9 @@ async fn embedded_vault_asset(
             return (axum::http::StatusCode::NOT_FOUND, "vault asset not found").into_response()
         }
     };
-    if !canvasd::sandbox::root_allowed(&state.allowed_roots, &canonical) {
+    if !canonical.starts_with(&ticket.root)
+        || !canvasd::sandbox::root_allowed(&state.allowed_roots, &canonical)
+    {
         return (axum::http::StatusCode::NOT_FOUND, "vault asset not found").into_response();
     }
     let metadata = match tokio::fs::metadata(&canonical).await {
@@ -3165,15 +3265,184 @@ async fn embedded_vault_asset(
         })
 }
 
+/// GET /api/vault-read?ticket=… — one-time raw markdown read for the native
+/// webview. Unlike generic assets, markdown must prove valid UTF-8 before the
+/// reader adopts it as text.
+async fn embedded_vault_read(
+    axum::extract::State(state): axum::extract::State<EmbeddedAssetState>,
+    axum::extract::Query(query): axum::extract::Query<EmbeddedAssetQuery>,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+
+    let ticket = {
+        let mut tickets = state.tickets.lock().unwrap();
+        tickets
+            .remove(&query.ticket)
+            .filter(|ticket| ticket.expires > std::time::Instant::now())
+    };
+    let Some(ticket) = ticket else {
+        return (
+            axum::http::StatusCode::NOT_FOUND,
+            "vault read ticket not found",
+        )
+            .into_response();
+    };
+    let canonical = match tokio::fs::canonicalize(&ticket.file).await {
+        Ok(path) => path,
+        Err(_) => {
+            return (axum::http::StatusCode::NOT_FOUND, "vault note not found").into_response()
+        }
+    };
+    if !canonical.starts_with(&ticket.root)
+        || !canvasd::sandbox::root_allowed(&state.allowed_roots, &canonical)
+    {
+        return (axum::http::StatusCode::NOT_FOUND, "vault note not found").into_response();
+    }
+    let metadata = match tokio::fs::metadata(&canonical).await {
+        Ok(metadata) if metadata.is_file() => metadata,
+        _ => return (axum::http::StatusCode::NOT_FOUND, "vault note not found").into_response(),
+    };
+    if metadata.len() > MAX_EMBEDDED_ASSET_BYTES {
+        return (
+            axum::http::StatusCode::PAYLOAD_TOO_LARGE,
+            "vault note too large",
+        )
+            .into_response();
+    }
+    let bytes = match tokio::fs::read(&canonical).await {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            return (
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                error.to_string(),
+            )
+                .into_response()
+        }
+    };
+    if std::str::from_utf8(&bytes).is_err() {
+        return (
+            axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+            "vault note is not valid UTF-8",
+        )
+            .into_response();
+    }
+    let len = bytes.len() as u64;
+    axum::response::Response::builder()
+        .status(axum::http::StatusCode::OK)
+        .header(
+            axum::http::header::CONTENT_TYPE,
+            "text/plain; charset=utf-8",
+        )
+        .header(axum::http::header::CONTENT_LENGTH, len)
+        .header(axum::http::header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .body(axum::body::Body::from(bytes))
+        .unwrap_or_else(|_| {
+            (
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                "could not stream vault note",
+            )
+                .into_response()
+        })
+}
+
+/// POST /api/vault-write?ticket=… — one-time raw markdown write for the
+/// native webview. The ticket binds the sandboxed target and write mode; the
+/// body carries only the note bytes, never a JSON/base64 copy.
+async fn embedded_vault_write(
+    axum::extract::State(state): axum::extract::State<EmbeddedAssetState>,
+    axum::extract::Query(query): axum::extract::Query<EmbeddedAssetQuery>,
+    text: String,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+
+    if text.len() > MAX_EMBEDDED_ASSET_BYTES as usize {
+        return (
+            axum::http::StatusCode::PAYLOAD_TOO_LARGE,
+            "vault note exceeds the 64 MiB write limit",
+        )
+            .into_response();
+    }
+    let ticket = {
+        let mut tickets = state.write_tickets.lock().unwrap();
+        tickets
+            .remove(&query.ticket)
+            .filter(|ticket| ticket.expires > std::time::Instant::now())
+    };
+    let Some(ticket) = ticket else {
+        return (
+            axum::http::StatusCode::NOT_FOUND,
+            "vault write ticket not found",
+        )
+            .into_response();
+    };
+    let Some(canonical) = canvasd::sandbox::canon_through_missing(&ticket.file) else {
+        return (axum::http::StatusCode::NOT_FOUND, "vault note not found").into_response();
+    };
+    if !canonical.starts_with(&ticket.root)
+        || !canvasd::sandbox::root_allowed(&state.allowed_roots, &canonical)
+    {
+        return (axum::http::StatusCode::NOT_FOUND, "vault note not found").into_response();
+    }
+
+    let result = if ticket.create_only {
+        canvasd::vault::create_text_if_absent(&canonical, &text)
+    } else if ticket.recreate_missing {
+        match ticket.base_sha256.as_deref() {
+            Some(digest) => canvasd::vault::write_snapshot_text_digest(&canonical, &text, digest),
+            None => canvasd::vault::write_snapshot_text(&canonical, &text, None),
+        }
+    } else {
+        match ticket.base_sha256.as_deref() {
+            Some(digest) => canvasd::vault::write_text_if_digest_matches(&canonical, &text, digest),
+            None => canvasd::vault::write_text_if_unchanged(&canonical, &text, None),
+        }
+    };
+    match result {
+        Ok(()) => {
+            use sha2::{Digest, Sha256};
+            let sha256 = format!("{:x}", Sha256::digest(text.as_bytes()));
+            let size = text.len() as u64;
+            let _ = state.control_events.send(ServerMsg::VaultFileChanged {
+                dir: Some(ticket.dir),
+                path: ticket.path,
+                size,
+                sha256,
+            });
+            axum::Json(serde_json::json!({ "success": true })).into_response()
+        }
+        Err(error) => {
+            let conflict = error.contains("file changed on disk")
+                || error.contains("already exists")
+                || error.contains("invalid vault base digest");
+            let status = if conflict {
+                axum::http::StatusCode::CONFLICT
+            } else {
+                axum::http::StatusCode::BAD_REQUEST
+            };
+            (status, error).into_response()
+        }
+    }
+}
+
 fn embedded_vault_asset_router(
     tickets: EmbeddedAssetTickets,
+    write_tickets: EmbeddedWriteTickets,
     allowed_roots: Arc<Mutex<Vec<PathBuf>>>,
+    control_events: broadcast::Sender<ServerMsg>,
 ) -> axum::Router {
     axum::Router::new()
         .route("/api/vault-asset", axum::routing::get(embedded_vault_asset))
+        .route("/api/vault-read", axum::routing::get(embedded_vault_read))
+        .route(
+            "/api/vault-write",
+            axum::routing::post(embedded_vault_write)
+                .layer(axum::extract::DefaultBodyLimit::max(68 * 1024 * 1024)),
+        )
         .with_state(EmbeddedAssetState {
             tickets,
+            write_tickets,
             allowed_roots,
+            control_events,
         })
         .layer(tower_http::cors::CorsLayer::permissive())
 }
@@ -3245,19 +3514,27 @@ fn embedded_router(
     orchestrator: Orchestrator,
     control_auth: canvasd::control::ControlAuth,
     asset_tickets: EmbeddedAssetTickets,
+    write_tickets: EmbeddedWriteTickets,
     allowed_roots: Arc<Mutex<Vec<PathBuf>>>,
 ) -> axum::Router {
     // One localhost ephemeral server, three surfaces: public unguessable share
     // links, the token-authenticated agent control socket, and one-ticket
     // vault-media streams for the native webview.
+    let control_events = orchestrator.control_sender();
     share_router(shares, store)
         .merge(canvasd::control::router_with_auth(
             orchestrator,
             control_auth,
         ))
-        .merge(embedded_vault_asset_router(asset_tickets, allowed_roots))
+        .merge(embedded_vault_asset_router(
+            asset_tickets,
+            write_tickets,
+            allowed_roots,
+            control_events,
+        ))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn spawn_share_server(
     listener: std::net::TcpListener,
     shares: ShareMap,
@@ -3265,6 +3542,7 @@ fn spawn_share_server(
     orchestrator: Orchestrator,
     control_auth: canvasd::control::ControlAuth,
     asset_tickets: EmbeddedAssetTickets,
+    write_tickets: EmbeddedWriteTickets,
     allowed_roots: Arc<Mutex<Vec<PathBuf>>>,
 ) {
     if let Err(e) = listener.set_nonblocking(true) {
@@ -3287,6 +3565,7 @@ fn spawn_share_server(
                 orchestrator,
                 control_auth,
                 asset_tickets,
+                write_tickets,
                 allowed_roots,
             ),
         )
@@ -3864,13 +4143,17 @@ mod share_server_tests {
             "ticket-1".to_string(),
             super::EmbeddedAssetTicket {
                 file,
+                root: std::fs::canonicalize(tmp.path()).unwrap(),
                 mime: "video/mp4".to_string(),
                 expires: std::time::Instant::now() + std::time::Duration::from_secs(30),
             },
         );
+        let (control_events, _) = tokio::sync::broadcast::channel(4);
         let state = super::EmbeddedAssetState {
             tickets,
+            write_tickets: Arc::new(Mutex::new(std::collections::HashMap::new())),
             allowed_roots: Arc::new(Mutex::new(vec![std::fs::canonicalize(tmp.path()).unwrap()])),
+            control_events,
         };
         let response = super::embedded_vault_asset(
             AxumState(state.clone()),
@@ -3897,6 +4180,165 @@ mod share_server_tests {
         .await
         .into_response();
         assert_eq!(second.status(), axum::http::StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn vault_read_ticket_streams_valid_utf8_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let file = tmp.path().join("note.md");
+        std::fs::write(&file, "# note\n\nbody\n").unwrap();
+        let tickets: super::EmbeddedAssetTickets =
+            Arc::new(Mutex::new(std::collections::HashMap::new()));
+        tickets.lock().unwrap().insert(
+            "read-ticket".to_string(),
+            super::EmbeddedAssetTicket {
+                file,
+                root: root.clone(),
+                mime: "text/plain; charset=utf-8".to_string(),
+                expires: std::time::Instant::now() + std::time::Duration::from_secs(30),
+            },
+        );
+        let (control_events, _) = tokio::sync::broadcast::channel(4);
+        let state = super::EmbeddedAssetState {
+            tickets,
+            write_tickets: Arc::new(Mutex::new(std::collections::HashMap::new())),
+            allowed_roots: Arc::new(Mutex::new(vec![root])),
+            control_events,
+        };
+        let response = super::embedded_vault_read(
+            AxumState(state.clone()),
+            axum::extract::Query(super::EmbeddedAssetQuery {
+                ticket: "read-ticket".to_string(),
+            }),
+        )
+        .await
+        .into_response();
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(&body[..], b"# note\n\nbody\n");
+
+        let second = super::embedded_vault_read(
+            AxumState(state),
+            axum::extract::Query(super::EmbeddedAssetQuery {
+                ticket: "read-ticket".to_string(),
+            }),
+        )
+        .await
+        .into_response();
+        assert_eq!(second.status(), axum::http::StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn vault_write_ticket_writes_large_body_once_and_broadcasts_metadata() {
+        use sha2::{Digest, Sha256};
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let file = tmp.path().join("large.md");
+        std::fs::write(&file, "original").unwrap();
+        let digest = format!("{:x}", Sha256::digest(b"original"));
+        let write_tickets: super::EmbeddedWriteTickets =
+            Arc::new(Mutex::new(std::collections::HashMap::new()));
+        write_tickets.lock().unwrap().insert(
+            "write-ticket".to_string(),
+            super::EmbeddedWriteTicket {
+                file: file.clone(),
+                root: root.clone(),
+                dir: tmp.path().to_string_lossy().to_string(),
+                path: "large.md".to_string(),
+                base_sha256: Some(digest),
+                create_only: false,
+                recreate_missing: false,
+                expires: std::time::Instant::now() + std::time::Duration::from_secs(30),
+            },
+        );
+        let (control_events, mut events) = tokio::sync::broadcast::channel(4);
+        let state = super::EmbeddedAssetState {
+            tickets: Arc::new(Mutex::new(std::collections::HashMap::new())),
+            write_tickets,
+            allowed_roots: Arc::new(Mutex::new(vec![root])),
+            control_events,
+        };
+        let large = format!("{}\n", "x".repeat(1024 * 1024 + 17));
+        let response = super::embedded_vault_write(
+            AxumState(state.clone()),
+            axum::extract::Query(super::EmbeddedAssetQuery {
+                ticket: "write-ticket".to_string(),
+            }),
+            large.clone(),
+        )
+        .await
+        .into_response();
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), large);
+        match events.try_recv().unwrap() {
+            canvasd::protocol::ServerMsg::VaultFileChanged {
+                path, size, sha256, ..
+            } => {
+                assert_eq!(path, "large.md");
+                assert_eq!(size, large.len() as u64);
+                assert_eq!(sha256, format!("{:x}", Sha256::digest(large.as_bytes())));
+            }
+            other => panic!("expected vault file change event, got {other:?}"),
+        }
+
+        let second = super::embedded_vault_write(
+            AxumState(state),
+            axum::extract::Query(super::EmbeddedAssetQuery {
+                ticket: "write-ticket".to_string(),
+            }),
+            large,
+        )
+        .await
+        .into_response();
+        assert_eq!(second.status(), axum::http::StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn vault_write_ticket_enforces_digest_conflicts() {
+        use sha2::{Digest, Sha256};
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let file = tmp.path().join("note.md");
+        std::fs::write(&file, "current-on-disk").unwrap();
+        let write_tickets: super::EmbeddedWriteTickets =
+            Arc::new(Mutex::new(std::collections::HashMap::new()));
+        write_tickets.lock().unwrap().insert(
+            "conflict-ticket".to_string(),
+            super::EmbeddedWriteTicket {
+                file,
+                root: root.clone(),
+                dir: tmp.path().to_string_lossy().to_string(),
+                path: "note.md".to_string(),
+                base_sha256: Some(format!("{:x}", Sha256::digest(b"stale-base"))),
+                create_only: false,
+                recreate_missing: false,
+                expires: std::time::Instant::now() + std::time::Duration::from_secs(30),
+            },
+        );
+        let (control_events, _) = tokio::sync::broadcast::channel(4);
+        let state = super::EmbeddedAssetState {
+            tickets: Arc::new(Mutex::new(std::collections::HashMap::new())),
+            write_tickets,
+            allowed_roots: Arc::new(Mutex::new(vec![root])),
+            control_events,
+        };
+        let response = super::embedded_vault_write(
+            AxumState(state),
+            axum::extract::Query(super::EmbeddedAssetQuery {
+                ticket: "conflict-ticket".to_string(),
+            }),
+            "draft".to_string(),
+        )
+        .await
+        .into_response();
+        assert_eq!(response.status(), axum::http::StatusCode::CONFLICT);
+        assert_eq!(
+            std::fs::read_to_string(tmp.path().join("note.md")).unwrap(),
+            "current-on-disk"
+        );
     }
 
     #[tokio::test]
@@ -4011,13 +4453,17 @@ mod share_server_tests {
             "socket-ticket".to_string(),
             super::EmbeddedAssetTicket {
                 file,
+                root: std::fs::canonicalize(tmp.path()).unwrap(),
                 mime: "audio/mp4".to_string(),
                 expires: std::time::Instant::now() + std::time::Duration::from_secs(30),
             },
         );
+        let (control_events, _) = tokio::sync::broadcast::channel(4);
         let router = super::embedded_vault_asset_router(
             tickets,
+            Arc::new(Mutex::new(std::collections::HashMap::new())),
             Arc::new(Mutex::new(vec![std::fs::canonicalize(tmp.path()).unwrap()])),
+            control_events,
         );
         let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0u16))
             .await
@@ -4061,6 +4507,7 @@ mod share_server_tests {
             state.store.clone(),
             orchestrator,
             canvasd::control::ControlAuth::new("secret".to_string()),
+            Arc::new(Mutex::new(std::collections::HashMap::new())),
             Arc::new(Mutex::new(std::collections::HashMap::new())),
             Arc::new(Mutex::new(vec![std::fs::canonicalize(tmp.path()).unwrap()])),
         );
@@ -4642,6 +5089,7 @@ fn main() {
             // fixed port here would make coexisting runtimes fight over it.
             let shares: ShareMap = Arc::new(Mutex::new(HashMap::new()));
             let asset_tickets: EmbeddedAssetTickets = Arc::new(Mutex::new(HashMap::new()));
+            let write_tickets: EmbeddedWriteTickets = Arc::new(Mutex::new(HashMap::new()));
             let (share_listener, share_port) =
                 match std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0u16))
                     .and_then(|listener| listener.local_addr().map(|addr| (listener, addr.port())))
@@ -4675,6 +5123,7 @@ fn main() {
                 shares: shares.clone(),
                 share_port,
                 asset_tickets: asset_tickets.clone(),
+                write_tickets: write_tickets.clone(),
                 orchestrator: orchestrator.clone(),
                 control_events: orchestrator.control_sender(),
                 pty_events: orchestrator.pty_sender(),
@@ -4688,6 +5137,7 @@ fn main() {
                     orchestrator.clone(),
                     control_auth.clone(),
                     asset_tickets.clone(),
+                    write_tickets.clone(),
                     allowed_roots.clone(),
                 );
             }
@@ -5020,6 +5470,8 @@ fn main() {
             vault_peek,
             vault_asset,
             vault_asset_ticket,
+            vault_read_ticket,
+            vault_write_ticket,
             vault_append,
             vault_write,
             vault_write_asset,
