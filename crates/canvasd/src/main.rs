@@ -2142,6 +2142,27 @@ fn handle_client_msg_scoped(
         ClientMsg::VaultRegister { dir } => {
             handlers::vault::handle_vault_register(state, send_control, dir)
         }
+        ClientMsg::ObsidianBridgeInstall { dir } => {
+            handlers::vault::handle_obsidian_bridge_install(state, send_control, dir)
+        }
+        ClientMsg::ObsidianBridgeStatus { dir } => {
+            handlers::vault::handle_obsidian_bridge_status(state, send_control, dir)
+        }
+        ClientMsg::ObsidianBridgeCommand {
+            dir,
+            id,
+            command_type,
+            path,
+            create,
+        } => handlers::vault::handle_obsidian_bridge_command(
+            state,
+            send_control,
+            dir,
+            id,
+            command_type,
+            path,
+            create,
+        ),
         ClientMsg::GitPush { agent_id } => {
             handlers::agents::handle_git_push(state, send_control, agent_id)
         }
@@ -3627,6 +3648,8 @@ mod scope_tests {
             serde_json::json!({"cmd": "note_upsert", "col": "todo", "text": "t"}),
             serde_json::json!({"cmd": "create_board", "name": "b"}),
             serde_json::json!({"cmd": "set_permission", "agent_id": "a", "permission": "full"}),
+            serde_json::json!({"cmd": "obsidian_bridge_install", "dir": tmp.path().display().to_string()}),
+            serde_json::json!({"cmd": "obsidian_bridge_command", "dir": tmp.path().display().to_string(), "id": "cmd-1", "command_type": "open_note", "path": "note.md"}),
         ] {
             let messages = send_scoped(&state, cmd.clone(), TokenScope::Observer);
             assert!(

@@ -774,3 +774,41 @@ describe("CanvasClient project memory acknowledgements", () => {
     await expect(saved).resolves.toBeUndefined();
   });
 });
+
+describe("CanvasClient Obsidian bridge", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  function createClient(features: string[]) {
+    vi.stubGlobal("WebSocket", MockWebSocket);
+    const client = new CanvasClient("test-token", { onControl: () => {}, onPty: () => {} });
+    const socket = MockWebSocket.instance;
+    socket.readyState = MockWebSocket.OPEN;
+    socket.onmessage?.({ data: JSON.stringify({ type: "snapshot", features }) } as MessageEvent);
+    socket.send.mockClear();
+    const sent = () => socket.send.mock.calls.map(([raw]) => JSON.parse(raw as string));
+    return { client, sent };
+  }
+
+  it("sends install, status and open-note commands only when the daemon advertises the bridge", () => {
+    const { client, sent } = createClient(["obsidian_bridge"]);
+
+    expect(client.obsidianBridgeInstall("/vault")).toBe(true);
+    expect(client.obsidianBridgeStatus("/vault")).toBe(true);
+    expect(client.obsidianBridgeCommand("/vault", "cmd-1", "open_note", "folder/note.md")).toBe(true);
+
+    expect(sent()).toEqual([
+      { cmd: "obsidian_bridge_install", dir: "/vault" },
+      { cmd: "obsidian_bridge_status", dir: "/vault" },
+      { cmd: "obsidian_bridge_command", dir: "/vault", id: "cmd-1", command_type: "open_note", path: "folder/note.md", create: false },
+    ]);
+  });
+
+  it("stays quiet with an older daemon instead of waiting for impossible bridge events", () => {
+    const { client, sent } = createClient([]);
+
+    expect(client.obsidianBridgeInstall("/vault")).toBe(false);
+    expect(client.obsidianBridgeStatus("/vault")).toBe(false);
+    expect(client.obsidianBridgeCommand("/vault", "cmd-1", "sync_now")).toBe(false);
+    expect(sent()).toEqual([]);
+  });
+});

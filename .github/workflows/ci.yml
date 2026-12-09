@@ -60,6 +60,10 @@ jobs:
       # alone does not catch behavioral regressions in stores/parsers.
       - run: npm test
         working-directory: web
+      # The installed plugin is plain JavaScript outside the web bundle; keep
+      # its syntax and command-runtime smoke coverage in the same fast gate.
+      - run: node --check obsidian/canvas-bridge/main.js
+      - run: node obsidian/canvas-bridge/runtime-smoke.mjs
       - run: npm run build
         working-directory: web
 

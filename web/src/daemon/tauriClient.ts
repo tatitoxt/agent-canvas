@@ -615,6 +615,18 @@ export class TauriCanvasClient {
   vaultRegister(dir: string) {
     void invoke("vault_register", { dir }).catch(console.error);
   }
+  obsidianBridgeInstall(dir: string): boolean {
+    void invoke("obsidian_bridge_install", { dir }).catch((error) => this.reportFailure("obsidian_bridge_install", error));
+    return true;
+  }
+  obsidianBridgeStatus(dir: string): boolean {
+    void invoke("obsidian_bridge_status", { dir }).catch((error) => this.reportFailure("obsidian_bridge_status", error));
+    return true;
+  }
+  obsidianBridgeCommand(dir: string, id: string, commandType: "open_note" | "create_or_open_note" | "sync_now", path?: string, create = false): boolean {
+    void invoke("obsidian_bridge_command", { dir, id, commandType, path: path ?? null, create }).catch((error) => this.reportFailure("obsidian_bridge_command", error));
+    return true;
+  }
   openObsidian(vaultDir: string, path: string): Promise<void> {
     return invoke("open_obsidian", { vaultDir, path });
   }

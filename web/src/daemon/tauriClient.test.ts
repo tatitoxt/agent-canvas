@@ -596,3 +596,25 @@ describe("Tauri PTY startup replay", () => {
     });
   });
 });
+
+describe("Tauri Obsidian bridge", () => {
+  beforeEach(() => vi.resetAllMocks());
+
+  it("uses native commands with the same bridge semantics as the daemon transport", async () => {
+    tauriMocks.listen.mockResolvedValue(() => {});
+    tauriMocks.invoke.mockImplementation((cmd: string) => cmd === "snapshot" ? Promise.resolve({ type: "snapshot" }) : Promise.resolve(null));
+    const client = new TauriCanvasClient({ onControl: () => {}, onPty: () => {} });
+    await client.whenOpen();
+
+    expect(client.obsidianBridgeInstall("/vault")).toBe(true);
+    expect(client.obsidianBridgeStatus("/vault")).toBe(true);
+    expect(client.obsidianBridgeCommand("/vault", "cmd-1", "create_or_open_note", "folder/note.md", true)).toBe(true);
+
+    expect(tauriMocks.invoke).toHaveBeenCalledWith("obsidian_bridge_install", { dir: "/vault" });
+    expect(tauriMocks.invoke).toHaveBeenCalledWith("obsidian_bridge_status", { dir: "/vault" });
+    expect(tauriMocks.invoke).toHaveBeenCalledWith("obsidian_bridge_command", {
+      dir: "/vault", id: "cmd-1", commandType: "create_or_open_note", path: "folder/note.md", create: true,
+    });
+    client.dispose();
+  });
+});

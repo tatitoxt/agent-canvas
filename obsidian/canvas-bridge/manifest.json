@@ -1,0 +1,9 @@
+{
+  "id": "canvas-bridge",
+  "name": "Canvas Bridge",
+  "version": "0.1.0",
+  "minAppVersion": "1.5.0",
+  "description": "Connects this Obsidian vault with Canvas: active-note state, real metadata, graph links and safe vault commands.",
+  "author": "Canvas",
+  "isDesktopOnly": true
+}

@@ -40,6 +40,65 @@ describe("vault create and open", () => {
   });
 });
 
+describe("Obsidian bridge actions", () => {
+  function setup() {
+    const client = {
+      obsidianBridgeInstall: vi.fn(() => true),
+      obsidianBridgeStatus: vi.fn(() => true),
+      obsidianBridgeCommand: vi.fn(() => true),
+    };
+    let state: Record<string, unknown> = {
+      activeBoard: "main",
+      canvasId: "canvas",
+      vaultDir: "/vault",
+      notify: vi.fn(),
+    };
+    const set = (patch: unknown) => {
+      const value = typeof patch === "function"
+        ? (patch as (current: typeof state) => Partial<typeof state>)(state)
+        : patch;
+      state = { ...state, ...(value as Record<string, unknown>) };
+    };
+    const slice = createVaultSlice(
+      set as never,
+      (() => state) as never,
+      { getClient: () => client, getPendingCanvasClient: () => null, persistCanvasValue: vi.fn() } as never,
+    );
+    state = { ...slice, ...state };
+    return { client, slice, state };
+  }
+
+  it("queues create-or-open commands through the mounted vault", () => {
+    const { client, slice } = setup();
+
+    expect(slice.obsidianBridgeOpen("folder/note.md", true)).toBe(true);
+
+    expect(client.obsidianBridgeCommand).toHaveBeenCalledWith(
+      "/vault",
+      expect.any(String),
+      "create_or_open_note",
+      "folder/note.md",
+      true,
+    );
+  });
+
+  it("requests bridge status and sync for the mounted vault only", () => {
+    const { client, slice } = setup();
+
+    expect(slice.obsidianBridgeStatus()).toBe(true);
+    expect(slice.obsidianBridgeSync()).toBe(true);
+
+    expect(client.obsidianBridgeStatus).toHaveBeenCalledWith("/vault");
+    expect(client.obsidianBridgeCommand).toHaveBeenCalledWith(
+      "/vault",
+      expect.any(String),
+      "sync_now",
+      undefined,
+      false,
+    );
+  });
+});
+
 describe("vault pin hydration", () => {
   it("loads a newly pinned note with peek transport instead of an uncorrelated read", () => {
     const client = {

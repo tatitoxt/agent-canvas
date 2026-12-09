@@ -278,6 +278,27 @@ pub enum ClientMsg {
     VaultRegister {
         dir: String,
     },
+    /// Install or update the Canvas Bridge plugin inside an Obsidian vault.
+    /// This writes only the plugin folder; enabling the plugin remains an
+    /// explicit trust decision in Obsidian's settings UI.
+    ObsidianBridgeInstall {
+        dir: String,
+    },
+    /// Read plugin heartbeat, active note, real metadata graph and recent
+    /// command acknowledgements for a vault.
+    ObsidianBridgeStatus {
+        dir: String,
+    },
+    /// Ask the plugin inside official Obsidian to run a safe vault command.
+    ObsidianBridgeCommand {
+        dir: String,
+        id: String,
+        command_type: String,
+        #[serde(default)]
+        path: Option<String>,
+        #[serde(default)]
+        create: bool,
+    },
     /// Push an agent's worktree branch to origin (its committed work).
     GitPush {
         agent_id: String,
@@ -512,6 +533,7 @@ impl ClientMsg {
                 | ClientMsg::VaultGraph { .. }
                 | ClientMsg::VaultSearch { .. }
                 | ClientMsg::VaultDiscover
+                | ClientMsg::ObsidianBridgeStatus { .. }
                 | ClientMsg::Digest { .. }
                 | ClientMsg::StudioDoc { .. }
                 | ClientMsg::MemoryRead { .. }
@@ -987,6 +1009,27 @@ pub enum ServerMsg {
     /// Obsidian vaults discovered on this machine (VaultDiscover answer).
     VaultDiscovered {
         vaults: Vec<VaultLocation>,
+    },
+    /// Canvas Bridge plugin files were installed or refreshed in a vault.
+    ObsidianBridgeInstalled {
+        dir: String,
+        version: String,
+    },
+    /// Current Canvas Bridge state and real Obsidian metadata for a vault.
+    ObsidianBridgeStatus {
+        dir: String,
+        installed: bool,
+        version: Option<String>,
+        state: Option<serde_json::Value>,
+        graph: Option<serde_json::Value>,
+        outbox: Vec<serde_json::Value>,
+    },
+    /// A command was durably queued for the plugin inbox.
+    ObsidianBridgeCommandQueued {
+        dir: String,
+        id: String,
+        command_type: String,
+        path: Option<String>,
     },
     /// An artifact was removed.
     ArtifactDeleted {

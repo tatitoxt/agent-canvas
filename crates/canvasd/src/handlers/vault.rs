@@ -850,3 +850,88 @@ pub(crate) fn handle_vault_register(
         }),
     }
 }
+
+pub(crate) fn handle_obsidian_bridge_install(
+    state: &Arc<AppState>,
+    send_control: &impl Fn(ServerMsg),
+    dir: String,
+) {
+    let result =
+        vault_sandbox_dir(state, &dir).and_then(|root| canvasd::vault::install_bridge(&root));
+    match result {
+        Ok(version) => send_control(ServerMsg::ObsidianBridgeInstalled { dir, version }),
+        Err(message) => send_control(ServerMsg::Error {
+            agent_id: None,
+            message: format!("Canvas Bridge install failed: {message}"),
+        }),
+    }
+}
+
+pub(crate) fn handle_obsidian_bridge_status(
+    state: &Arc<AppState>,
+    send_control: &impl Fn(ServerMsg),
+    dir: String,
+) {
+    match vault_sandbox_dir(state, &dir) {
+        Ok(root) => {
+            let status = canvasd::vault::bridge_status(&root);
+            send_control(ServerMsg::ObsidianBridgeStatus {
+                dir,
+                installed: status
+                    .get("installed")
+                    .and_then(|value| value.as_bool())
+                    .unwrap_or(false),
+                version: status
+                    .get("version")
+                    .and_then(|value| value.as_str())
+                    .map(str::to_string),
+                state: status
+                    .get("state")
+                    .cloned()
+                    .filter(|value| !value.is_null()),
+                graph: status
+                    .get("graph")
+                    .cloned()
+                    .filter(|value| !value.is_null()),
+                outbox: status
+                    .get("outbox")
+                    .and_then(|value| value.as_array())
+                    .cloned()
+                    .unwrap_or_default(),
+            });
+        }
+        Err(message) => send_control(ServerMsg::Error {
+            agent_id: None,
+            message,
+        }),
+    }
+}
+
+pub(crate) fn handle_obsidian_bridge_command(
+    state: &Arc<AppState>,
+    send_control: &impl Fn(ServerMsg),
+    dir: String,
+    id: String,
+    command_type: String,
+    path: Option<String>,
+    create: bool,
+) {
+    let result = vault_sandbox_dir(state, &dir).and_then(|root| {
+        if let Some(path) = path.as_deref() {
+            vault_sandbox_resolve(state, &dir, path)?;
+        }
+        canvasd::vault::queue_bridge_command(&root, &id, &command_type, path.as_deref(), create)
+    });
+    match result {
+        Ok(()) => send_control(ServerMsg::ObsidianBridgeCommandQueued {
+            dir,
+            id,
+            command_type,
+            path,
+        }),
+        Err(message) => send_control(ServerMsg::Error {
+            agent_id: None,
+            message: format!("Canvas Bridge command failed: {message}"),
+        }),
+    }
+}

@@ -1,5 +1,5 @@
 import { test, expect } from "./fixtures.mjs";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import WebSocket from "ws";
 
@@ -112,4 +112,75 @@ test("reader hands off the active note to the official Obsidian app URI", async 
   await expect.poll(async () => page.evaluate(() => (window as Window & { __obsidianOpenUri?: string }).__obsidianOpenUri)).toBe(
     `obsidian://open?path=${encodeURIComponent(`${isolated}/Official handoff.md`)}`,
   );
+});
+
+test("Canvas Bridge installs, reads official plugin state and queues note commands", async ({ page }) => {
+  const { vault } = stack();
+  const isolated = join(vault, `obsidian-bridge-${Date.now()}`);
+  mkdirSync(isolated, { recursive: true });
+  writeFileSync(join(isolated, "Bridge target.md"), "# Bridge target\n\nOpen through the plugin channel.\n");
+  await boot(page, true, isolated);
+  await page.locator("button[title*='your real vault']").first().click();
+
+  const status = page.getByTestId("obsidian-bridge-status");
+  await expect(status).toContainText("bridge off", { timeout: 8_000 });
+  await status.locator("button", { hasText: "install" }).click();
+
+  const pluginDir = join(isolated, ".obsidian", "plugins", "canvas-bridge");
+  await expect.poll(() => {
+    try {
+      return readdirSync(pluginDir).sort().join(",");
+    } catch {
+      return "";
+    }
+  }, { timeout: 8_000 }).toContain("main.js");
+  await expect(status).toContainText("enable in Obsidian", { timeout: 8_000 });
+
+  // Simulate what the plugin writes when it is enabled inside the official
+  // app: heartbeat, active note and real metadata-cache links. The product
+  // path under test is Canvas's installer/status/command transport.
+  writeFileSync(join(pluginDir, "bridge-state.json"), JSON.stringify({
+    protocol: 1,
+    activeFile: "Bridge target.md",
+    heartbeatAt: new Date().toISOString(),
+    reason: "heartbeat",
+  }));
+  writeFileSync(join(pluginDir, "bridge-graph.json"), JSON.stringify({
+    protocol: 1,
+    updatedAt: new Date().toISOString(),
+    resolvedLinks: { "Bridge target.md": {} },
+    unresolvedLinks: {},
+  }));
+  await expect(status).toContainText("bridge linked", { timeout: 10_000 });
+  await expect(status).toContainText("Bridge target", { timeout: 10_000 });
+  await status.locator("button", { hasText: "open" }).click();
+  await expect(page.locator(".react-flow__node[data-id='panel-vault']")).toContainText("Bridge target", { timeout: 8_000 });
+
+  writeFileSync(join(isolated, "Bridge target.md"), "# Bridge target\n\nUpdated inside official Obsidian.\n");
+  writeFileSync(join(pluginDir, "bridge-state.json"), JSON.stringify({
+    protocol: 1,
+    activeFile: "Bridge target.md",
+    heartbeatAt: new Date().toISOString(),
+    reason: "vault-modify",
+    lastVaultEvent: { kind: "modify", path: "Bridge target.md", at: new Date().toISOString() },
+  }));
+  await expect(page.locator(".react-flow__node[data-id='panel-vault']")).toContainText("Updated inside official Obsidian", { timeout: 10_000 });
+
+  await page.locator(".react-flow__node[data-id='panel-vault'] .vault-file", { hasText: "Bridge target" }).first().click();
+  const handoff = page.locator("button", { hasText: "Obsidian" }).first();
+  await expect(handoff).toBeVisible({ timeout: 8_000 });
+  await handoff.click();
+
+  const inbox = join(pluginDir, "inbox");
+  await expect.poll(() => {
+    try {
+      return readdirSync(inbox).filter((name) => name.endsWith(".json")).map((name) => {
+        const command = JSON.parse(readFileSync(join(inbox, name), "utf8"));
+        return `${command.type}:${command.path}`;
+      }).join(",");
+    } catch {
+      return "";
+    }
+  }, { timeout: 8_000 }).toContain("open_note:Bridge target.md");
+  await expect.poll(async () => page.evaluate(() => (window as Window & { __obsidianOpenUri?: string }).__obsidianOpenUri)).toBeUndefined();
 });

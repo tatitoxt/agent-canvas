@@ -100,6 +100,9 @@ The child's report comes back as a `CANVAS_RESULT: <text>` PTY line →
 | `vault_list`      | `dir`                                              | List markdown under a vault dir. |
 | `vault_read`      | `dir`, `path`                                      | Read one vault file. |
 | `vault_peek`      | `dir`, `path`, `base_sha256?`                      | Read embed/pinned content; when the digest still matches disk, no full-content answer is sent. |
+| `obsidian_bridge_install` | `dir`                                      | Install/update the Canvas Bridge plugin under the vault's `.obsidian/plugins`; never enables it silently. |
+| `obsidian_bridge_status` | `dir`                                       | Read plugin heartbeat, active note, real metadata graph and recent command acknowledgements. |
+| `obsidian_bridge_command` | `dir`, `id`, `command_type`, `path?`, `create?` | Queue a safe plugin command (`open_note`, `create_or_open_note`, `sync_now`) through the vault-local inbox. |
 | `memory_read` / `memory_write` | `node_id` (, `text`)                    | `"main"` = board repo memory; a workspace id = that repo's memory. |
 | `artifact_create` | `board_id?`, `agent_id?`, `kind`, `title`, `path?`, `text?` | Register an agent deliverable (`canvasctl artifact`). |
 | `artifact_delete` | `artifact_id`                                      | |
@@ -170,6 +173,9 @@ Live events:
 | `vault_listing` / `vault_file` | `dir`, `entries[]` / `path`, `text` — vault answers |
 | `vault_peeked`        | `dir?`, `path`, `text`, `sha256?` — vault embed/pinned content plus the digest clients use for change validation |
 | `vault_file_changed`  | `dir?`, `path`, `size`, `sha256` — lightweight invalidation after a large HTTP vault write; interested clients fetch the note themselves |
+| `obsidian_bridge_installed` | `dir`, `version` — plugin files were installed/refreshed; the user still enables the plugin in Obsidian |
+| `obsidian_bridge_status` | `dir`, `installed`, `version`, `state`, `graph`, `outbox` — official-app heartbeat/active note, metadata graph and recent acknowledgements |
+| `obsidian_bridge_command_queued` | `dir`, `id`, `command_type`, `path?` — command was atomically queued for the plugin inbox |
 | `error`               | `agent_id?`, `message` — also the reply for `pause_all`/`resume_all` ("paused N agents") |
 
 ## Per-CLI usage metering

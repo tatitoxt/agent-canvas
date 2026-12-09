@@ -640,6 +640,99 @@ describe("offline PTY resize survives client replacement", () => {
     expect(useBoard.getState().vaultFile).toEqual({ path: "same.md", text: "current B" });
   });
 
+  it("prefers a fresh Obsidian metadata graph and falls back when the bridge heartbeat goes stale", async () => {
+    vi.stubGlobal("WebSocket", MockWS);
+    MockWS.instances[MockWS.instances.length - 1]?.close();
+    useBoard.setState({
+      connected: false,
+      vaultDir: "/vault",
+      vaultEntries: [],
+      vaultGraph: { nodes: [], edges: [] },
+      obsidianBridge: null,
+    });
+    useBoard.getState().connect("test-token");
+    const socket = MockWS.instances[MockWS.instances.length - 1];
+    socket.open();
+    await flush();
+
+    socket.control({
+      type: "obsidian_bridge_status",
+      dir: "/vault",
+      installed: true,
+      version: "0.1.0",
+      state: { protocol: 1, heartbeatAt: new Date().toISOString(), reason: "heartbeat", activeFile: "A.md" },
+      graph: { updatedAt: new Date().toISOString(), nodes: ["A.md", "B.md"], edges: [["A.md", "B.md"]] },
+      outbox: [],
+    });
+    expect(useBoard.getState().vaultGraph?.edges).toEqual([["A.md", "B.md"]]);
+
+    socket.control({ type: "vault_graph", dir: "/vault", nodes: ["scan.md"], edges: [["scan.md", "scan.md"]] });
+    expect(useBoard.getState().vaultGraph?.edges).toEqual([["A.md", "B.md"]]);
+
+    socket.control({
+      type: "obsidian_bridge_status",
+      dir: "/vault",
+      installed: true,
+      version: "0.1.0",
+      state: { protocol: 1, heartbeatAt: new Date(Date.now() - 30_000).toISOString(), reason: "heartbeat", activeFile: "A.md" },
+      graph: { updatedAt: new Date(Date.now() - 30_000).toISOString(), nodes: ["A.md", "B.md"], edges: [["A.md", "B.md"]] },
+      outbox: [],
+    });
+    socket.control({ type: "vault_graph", dir: "/vault", nodes: ["scan.md"], edges: [["scan.md", "scan.md"]] });
+    expect(useBoard.getState().vaultGraph?.edges).toEqual([["scan.md", "scan.md"]]);
+  });
+
+  it("mirrors a fresh Obsidian vault event only once", async () => {
+    vi.stubGlobal("WebSocket", MockWS);
+    MockWS.instances[MockWS.instances.length - 1]?.close();
+    const original = useBoard.getState();
+    const vaultList = vi.fn();
+    const vaultRead = vi.fn(async () => true);
+    const vaultPeek = vi.fn();
+    useBoard.setState({
+      connected: false,
+      vaultDir: "/vault",
+      vaultFile: { path: "open.md", text: "open" },
+      mdContents: { "pin.md": "pin" },
+      obsidianBridge: null,
+      vaultList: vaultList as never,
+      vaultRead: vaultRead as never,
+      vaultPeek: vaultPeek as never,
+    });
+    useBoard.getState().connect("test-token");
+    const socket = MockWS.instances[MockWS.instances.length - 1];
+    socket.open();
+    await flush();
+    vaultList.mockClear();
+
+    const event = { kind: "modify", path: "open.md", at: "2026-12-09T00:00:00.000Z" };
+    const status = {
+      type: "obsidian_bridge_status",
+      dir: "/vault",
+      installed: true,
+      version: "0.1.0",
+      state: { protocol: 1, heartbeatAt: new Date().toISOString(), reason: "vault-modify", activeFile: "open.md", lastVaultEvent: event },
+      graph: null,
+      outbox: [],
+    };
+    try {
+      socket.control(status);
+      expect(vaultList).toHaveBeenCalledTimes(1);
+      expect(vaultRead).toHaveBeenCalledWith("open.md", false);
+      expect(vaultPeek).not.toHaveBeenCalled();
+
+      socket.control(status);
+      expect(vaultList).toHaveBeenCalledTimes(1);
+      expect(vaultRead).toHaveBeenCalledTimes(1);
+    } finally {
+      useBoard.setState({
+        vaultList: original.vaultList,
+        vaultRead: original.vaultRead,
+        vaultPeek: original.vaultPeek,
+      });
+    }
+  });
+
   it("hydrates vault change references only for notes this client uses", async () => {
     vi.stubGlobal("WebSocket", MockWS);
     MockWS.instances[MockWS.instances.length - 1]?.close();

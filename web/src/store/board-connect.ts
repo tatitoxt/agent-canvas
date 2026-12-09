@@ -1006,11 +1006,111 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
           case "vault_hits":
             if (msg.dir === get().vaultDir) set({ vaultHits: msg.hits });
             break;
-          case "vault_graph":
-            if (msg.dir === get().vaultDir) set({ vaultGraph: { nodes: msg.nodes, edges: msg.edges } });
+          case "vault_graph": {
+            if (msg.dir !== get().vaultDir) break;
+            const bridge = get().obsidianBridge;
+            const heartbeat = bridge?.state?.heartbeatAt ? Date.parse(bridge.state.heartbeatAt) : Number.NaN;
+            const bridgeFresh = Boolean(
+              bridge?.dir === msg.dir &&
+              bridge.state &&
+              bridge.state.protocol === 1 &&
+              bridge.state.reason !== "unloaded" &&
+              Number.isFinite(heartbeat) &&
+              Date.now() - heartbeat < 14_000,
+            );
+            if (!bridgeFresh) set({ vaultGraph: { nodes: msg.nodes, edges: msg.edges } });
             break;
+          }
           case "vault_discovered":
             set({ vaultKnown: msg.vaults });
+            break;
+          case "obsidian_bridge_installed": {
+            if (msg.dir === get().vaultDir) {
+              const previous = get().obsidianBridge?.dir === msg.dir ? get().obsidianBridge : null;
+              set({
+                obsidianBridge: {
+                  dir: msg.dir,
+                  installed: true,
+                  version: msg.version,
+                  state: previous?.state ?? null,
+                  graph: previous?.graph ?? null,
+                  outbox: previous?.outbox ?? [],
+                },
+              });
+              get().obsidianBridgeStatus();
+              get().notify("Canvas Bridge files installed. Enable it in Obsidian → Settings → Community plugins; if already enabled, toggle it off/on or restart Obsidian.");
+            }
+            break;
+          }
+          case "obsidian_bridge_status": {
+            if (msg.dir !== get().vaultDir) break;
+            const previousAcks = new Set((get().obsidianBridge?.outbox ?? []).map((ack) => ack.id));
+            const freshErrors = (msg.outbox ?? []).filter((ack) => {
+              if (ack.ok || previousAcks.has(ack.id)) return false;
+              const at = ack.at ? Date.parse(ack.at) : Number.NaN;
+              return !Number.isFinite(at) || Date.now() - at < 30_000;
+            });
+            const snapshot = {
+              dir: msg.dir,
+              installed: msg.installed,
+              version: msg.version ?? null,
+              state: msg.state ?? null,
+              graph: msg.graph ?? null,
+              outbox: msg.outbox ?? [],
+            };
+            const heartbeat = msg.state?.heartbeatAt ? Date.parse(msg.state.heartbeatAt) : Number.NaN;
+            const bridgeFresh = Boolean(
+              msg.state &&
+              msg.state.protocol === 1 &&
+              msg.state.reason !== "unloaded" &&
+              Number.isFinite(heartbeat) &&
+              Date.now() - heartbeat < 14_000,
+            );
+            const previousGraph = get().obsidianBridge?.graph;
+            const graphChanged = Boolean(
+              msg.graph &&
+              (!previousGraph || msg.graph.updatedAt !== previousGraph.updatedAt),
+            );
+            const previousVaultEvent = get().obsidianBridge?.state?.lastVaultEvent;
+            const vaultEvent = msg.state?.lastVaultEvent;
+            const isNewVaultEvent = Boolean(
+              bridgeFresh &&
+              vaultEvent?.at &&
+              (!previousVaultEvent ||
+                previousVaultEvent.at !== vaultEvent.at ||
+                previousVaultEvent.kind !== vaultEvent.kind ||
+                previousVaultEvent.path !== vaultEvent.path ||
+                previousVaultEvent.oldPath !== vaultEvent.oldPath),
+            );
+            set((state) => {
+              const patch: Partial<BoardState> = { obsidianBridge: snapshot };
+              if (msg.graph && bridgeFresh && graphChanged) {
+                patch.vaultGraph = {
+                  nodes: [...new Set([...state.vaultEntries.filter((entry) => entry.toLowerCase().endsWith(".md")), ...msg.graph.nodes])],
+                  edges: msg.graph.edges,
+                };
+              }
+              return patch;
+            });
+            if (isNewVaultEvent && vaultEvent?.path) {
+              // The plugin sees official-Obsidian vault events before the next
+              // manual refresh. Mirror them conservatively: listings always
+              // refresh; open notes reload only when they are the modified
+              // path, and pinned/embed copies use digest-validated peeks.
+              get().vaultList(msg.dir);
+              if (vaultEvent.kind === "modify") {
+                if (get().vaultFile?.path === vaultEvent.path) void get().vaultRead(vaultEvent.path, false);
+                if (get().mdContents[vaultEvent.path] !== undefined && get().vaultFile?.path !== vaultEvent.path) {
+                  get().vaultPeek(vaultEvent.path);
+                }
+              }
+            }
+            for (const ack of freshErrors) {
+              get().notify(`Obsidian Bridge command failed: ${ack.error ?? "unknown error"}`);
+            }
+            break;
+          }
+          case "obsidian_bridge_command_queued":
             break;
           case "vault_file":
             if (msg.dir && msg.dir !== get().vaultDir) break;
