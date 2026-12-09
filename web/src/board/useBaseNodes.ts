@@ -38,13 +38,17 @@ export function useBaseNodes() {
     const fallbackWorkspaceAgents = Object.values(agents).filter((a) => (a.board_id ?? "main") === activeBoard && a.workspace_id && !positions[a.id]);
     const wsFallbackCount = new Map<string, number>();
     for (const a of fallbackWorkspaceAgents) wsFallbackCount.set(a.workspace_id!, (wsFallbackCount.get(a.workspace_id!) ?? 0) + 1);
+    const workspaceViewport = useBoard.getState().viewportRect;
+    const workspaceFallback = workspaceViewport
+      ? { x: workspaceViewport.left + 12, y: workspaceViewport.top + 12 }
+      : { x: 60, y: 60 };
     const wsNodes: Node<BoardNodeData>[] = Object.values(workspaces)
       .filter((w) => (w.board_id ?? "main") === activeBoard)
       .map((w) => ({
       id: w.id,
       type: "workspace" as const,
       deletable: false,
-      position: positions[w.id] ?? { x: 60, y: 60 },
+      position: positions[w.id] ?? workspaceFallback,
       style: {
         width: workspaceSizes[w.id]?.w ?? 900,
         height: Math.max(workspaceSizes[w.id]?.h ?? 540, 100 + (wsFallbackCount.get(w.id) ?? 0) * (DEFAULT_AGENT_CARD_SIZE.h + AGENT_CARD_GAP)),
