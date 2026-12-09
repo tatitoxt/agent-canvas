@@ -178,6 +178,7 @@ export type ServerMsg =
   | { type: "repo_listing"; dir: string; entries: string[] }
   | { type: "repo_file"; dir: string; path: string; text: string }
   | { type: "vault_file"; dir?: string | null; path: string; text: string }
+  | { type: "vault_file_changed"; dir?: string | null; path: string; size: number; sha256: string }
   | { type: "vault_read_result"; request_id: string; dir: string; path: string; text: string | null; error: string | null }
   | { type: "vault_peeked"; dir?: string | null; path: string; text: string }
   | { type: "vault_asset_data"; dir?: string | null; path: string; mime: string; data: string; encoding?: "base64" | "url" }
@@ -303,6 +304,7 @@ export class CanvasClient {
   private supportsVaultWriteConflictCheck = false;
   private supportsVaultWriteDigest = false;
   private supportsVaultWriteHttp = false;
+  private supportsVaultReadHttp = false;
   private supportsVaultCreateExclusive = false;
   private supportsMemoryWriteAck = false;
   private supportsMemoryCards = false;
@@ -337,6 +339,7 @@ export class CanvasClient {
           this.supportsVaultWriteConflictCheck = msg.features?.includes("vault_write_conflict_check") ?? false;
           this.supportsVaultWriteDigest = msg.features?.includes("vault_write_digest") ?? false;
           this.supportsVaultWriteHttp = msg.features?.includes("vault_write_http") ?? false;
+          this.supportsVaultReadHttp = msg.features?.includes("vault_read_http") ?? false;
           this.supportsVaultCreateExclusive = msg.features?.includes("vault_create_exclusive") ?? false;
           this.supportsMemoryWriteAck = msg.features?.includes("memory_write_ack") ?? false;
           this.supportsMemoryCards = msg.features?.includes("memory_cards") ?? false;
@@ -542,17 +545,82 @@ export class CanvasClient {
   }
 
   vaultRead(dir: string, path: string, requestId?: string): boolean {
+    if (requestId && this.supportsVaultReadHttp) {
+      void this.vaultReadHttp(dir, path, requestId);
+      return true;
+    }
     return this.send({ cmd: "vault_read", dir, path, request_id: requestId });
   }
 
+  private vaultHttpUrl(route: string, dir: string, path: string): string {
+    const query = new URLSearchParams({ dir, path });
+    const base = this.customDaemon ? `http://${this.daemonHost}` : "";
+    return `${base}/api/${route}?${query}`;
+  }
+
+  private async vaultReadHttp(dir: string, path: string, requestId: string): Promise<void> {
+    const legacyFallback = () => this.send({ cmd: "vault_read", dir, path, request_id: requestId });
+    try {
+      const response = await fetch(this.vaultHttpUrl("vault-read", dir, path), {
+        headers: { Authorization: `Bearer ${this.token}` },
+        cache: "no-store",
+      });
+      if (response.status === 404) {
+        const message = (await response.text()).trim();
+        if (!message) {
+          legacyFallback();
+          return;
+        }
+        throw new Error(message);
+      }
+      if (!response.ok) throw new Error((await response.text()).trim() || `vault read failed (${response.status})`);
+      this.handlers.onControl({
+        type: "vault_read_result",
+        request_id: requestId,
+        dir,
+        path,
+        text: await response.text(),
+        error: null,
+      });
+    } catch (error) {
+      this.handlers.onControl({
+        type: "vault_read_result",
+        request_id: requestId,
+        dir,
+        path,
+        text: null,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
   vaultPeek(dir: string, path: string) {
-    this.send({ cmd: "vault_peek", dir, path });
+    if (!this.supportsVaultReadHttp) {
+      this.send({ cmd: "vault_peek", dir, path });
+      return;
+    }
+    const legacyFallback = () => this.send({ cmd: "vault_peek", dir, path });
+    void fetch(this.vaultHttpUrl("vault-read", dir, path), {
+      headers: { Authorization: `Bearer ${this.token}` },
+      cache: "no-store",
+    }).then(async (response) => {
+      if (response.status === 404) {
+        const message = (await response.text()).trim();
+        if (!message) {
+          legacyFallback();
+          return;
+        }
+        throw new Error(message);
+      }
+      if (!response.ok) throw new Error((await response.text()).trim() || `vault read failed (${response.status})`);
+      this.handlers.onControl({ type: "vault_peeked", dir, path, text: await response.text() });
+    }).catch((error) => {
+      this.handlers.onError?.(`Vault note could not be loaded: ${error instanceof Error ? error.message : String(error)}`);
+    });
   }
 
   vaultAsset(dir: string, path: string) {
-    const query = new URLSearchParams({ dir, path });
-    const base = this.customDaemon ? `http://${this.daemonHost}` : "";
-    const url = `${base}/api/vault-asset?${query}`;
+    const url = this.vaultHttpUrl("vault-asset", dir, path);
     const legacyFallback = () => this.send({ cmd: "vault_asset", dir, path });
     void fetch(url, { headers: { Authorization: `Bearer ${this.token}` } })
       .then(async (response) => {
