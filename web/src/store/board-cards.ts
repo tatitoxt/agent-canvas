@@ -234,16 +234,31 @@ export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState,
         if (occupied.length) {
           const clampX = (v: number) => Math.min(Math.max(v, minX), maxX);
           const clampY = (v: number) => Math.min(Math.max(v, minY), maxY);
-          const xChoices = [preferredX, minX, maxX, minX + (maxX - minX) / 4, centeredX, minX + (maxX - minX) * 0.75].map(clampX);
-          const yChoices = [preferredY, minY, maxY, minY + (maxY - minY) / 3, minY + (maxY - minY) / 2, minY + (maxY - minY) * 0.8].map(clampY);
-          let best = { x: clampX(preferredX), y: clampY(preferredY), overlap: Number.POSITIVE_INFINITY, distance: Number.POSITIVE_INFINITY };
-          for (const cx of xChoices) {
-            for (const cy of yChoices) {
+          const step = Math.max(px(16), 16);
+          const gap = px(12);
+          const xs = new Set<number>([clampX(preferredX), minX, maxX]);
+          const ys = new Set<number>([clampY(preferredY), minY, maxY]);
+          for (const other of occupied) {
+            xs.add(clampX(other.x - w - gap));
+            xs.add(clampX(other.x + other.w + gap));
+            ys.add(clampY(other.y - h - gap));
+            ys.add(clampY(other.y + other.h + gap));
+          }
+          for (let cx = minX; cx < maxX; cx += step) xs.add(cx);
+          for (let cy = minY; cy < maxY; cy += step) ys.add(cy);
+          let best = { x: clampX(preferredX), y: clampY(preferredY), hardOverlap: Number.POSITIVE_INFINITY, softOverlap: Number.POSITIVE_INFINITY, distance: Number.POSITIVE_INFINITY };
+          for (const cx of xs) {
+            for (const cy of ys) {
               const rect = { x: cx, y: cy, w, h };
-              const overlap = occupied.reduce((sum, other) => sum + overlapArea(rect, other, px(12)), 0);
+              const hardOverlap = occupied.reduce((sum, other) => sum + overlapArea(rect, other), 0);
+              const softOverlap = occupied.reduce((sum, other) => sum + overlapArea(rect, other, gap), 0);
               const distance = Math.abs(cx - preferredX) + Math.abs(cy - preferredY);
-              if (overlap < best.overlap - 0.5 || (Math.abs(overlap - best.overlap) <= 0.5 && distance < best.distance)) {
-                best = { x: cx, y: cy, overlap, distance };
+              if (
+                hardOverlap < best.hardOverlap - 0.5 ||
+                (Math.abs(hardOverlap - best.hardOverlap) <= 0.5 && softOverlap < best.softOverlap - 0.5) ||
+                (Math.abs(hardOverlap - best.hardOverlap) <= 0.5 && Math.abs(softOverlap - best.softOverlap) <= 0.5 && distance < best.distance)
+              ) {
+                best = { x: cx, y: cy, hardOverlap, softOverlap, distance };
               }
             }
           }

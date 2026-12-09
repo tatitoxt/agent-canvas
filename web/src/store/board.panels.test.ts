@@ -62,6 +62,24 @@ describe("panel nodes", () => {
     expect(clearHorizontally || clearVertically).toBe(true);
   });
 
+  it("scans dense safe-viewport slots instead of only fixed placement presets", () => {
+    useBoard.setState({
+      viewportRect: { left: 0, top: 80, right: 1280, bottom: 800 },
+      viewportZoom: 1,
+      agents: {
+        left: { id: "left", name: "left", command: "bash", status: "waiting", board_id: "main" } as never,
+        right: { id: "right", name: "right", command: "bash", status: "waiting", board_id: "main" } as never,
+      },
+      positions: { left: { x: 16, y: 80 }, right: { x: 650, y: 80 } },
+      agentSizes: { left: { w: 240, h: 648 }, right: { w: 200, h: 648 } },
+    });
+    useBoard.getState().openPanelNode("settings");
+    const n = node("panel-settings")!;
+    expect(n.x).toBeGreaterThanOrEqual(268);
+    expect(n.x).toBeLessThanOrEqual(278);
+    expect(n.x + n.w).toBeLessThanOrEqual(638);
+  });
+
   it("re-opening the same panel focuses instead of duplicating", () => {
     useBoard.getState().openPanelNode("inbox", { x: 1, y: 1 });
     useBoard.getState().openPanelNode("inbox", { x: 999, y: 999 });
