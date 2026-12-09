@@ -1221,6 +1221,7 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
       ) : (
       <div
         data-panel="vault-explorer"
+        className={compactVault ? "vp-compact" : undefined}
         style={{
           width: compactVault ? 132 : "32%",
           minWidth: compactVault ? 112 : 170,
