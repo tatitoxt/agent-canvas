@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { useBoard } from "./board";
+import { createVaultSlice } from "./board-vault";
 
 describe("vault create and open", () => {
   it("opens a new note only after the exclusive write is confirmed", async () => {
@@ -36,5 +37,38 @@ describe("vault create and open", () => {
     expect(created).toBe(false);
     expect(read).not.toHaveBeenCalled();
     useBoard.setState({ vaultWrite: originalWrite, vaultRead: originalRead });
+  });
+});
+
+describe("vault pin hydration", () => {
+  it("loads a newly pinned note with peek transport instead of an uncorrelated read", () => {
+    const client = {
+      moveNode: vi.fn(),
+      vaultRead: vi.fn(),
+      vaultPeek: vi.fn(),
+    };
+    let state: Record<string, unknown> = {
+      activeBoard: "main",
+      canvasId: "canvas",
+      vaultDir: "/vault",
+      bringCardToFront: vi.fn(),
+    };
+    const set = (patch: unknown) => {
+      const value = typeof patch === "function"
+        ? (patch as (current: typeof state) => Partial<typeof state>)(state)
+        : patch;
+      state = { ...state, ...(value as Record<string, unknown>) };
+    };
+    const slice = createVaultSlice(
+      set as never,
+      (() => state) as never,
+      { getClient: () => client, getPendingCanvasClient: () => null, persistCanvasValue: vi.fn() } as never,
+    );
+    state = { ...slice, ...state };
+
+    slice.mdNodeAdd("notes/pinned.md", undefined, { x: 10, y: 20 });
+
+    expect(client.vaultPeek).toHaveBeenCalledWith("/vault", "notes/pinned.md");
+    expect(client.vaultRead).not.toHaveBeenCalled();
   });
 });

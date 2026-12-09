@@ -481,7 +481,7 @@ export function createVaultSlice(set: VaultSet, get: VaultGet, deps: VaultSliceD
       const py = at?.y ?? 140 + Math.random() * 160;
       set({ mdNodes: next, positions: { ...get().positions, [id]: { x: px, y: py } } });
       deps.getClient()?.moveNode(id, px, py);
-      deps.getClient()?.vaultRead(get().vaultDir, path);
+      deps.getClient()?.vaultPeek(get().vaultDir, path);
       // Pinning a note is an explicit user action — the card must surface
       // above the board instead of landing underneath existing agent cards,
       // same as panel/term cards already do.
