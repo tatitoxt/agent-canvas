@@ -13,7 +13,7 @@ import { AgentNode, OrchestratorNode, WebNode, WorkspaceNode } from "./board/nod
 import { ShapeNode } from "./components/ShapeNode";
 import { MdNode } from "./components/MdNode";
 import { DelegationEdge } from "./board/edges";
-import { initialEdges } from "./board/mockData";
+import { initialEdges, initialNodes } from "./board/mockData";
 import { NavRail, RightRail, BottomDock } from "./components/NavRail";
 import { Icon } from "./components/icons";
 import { CanvasEmptyState } from "./components/CanvasEmptyState";
@@ -43,8 +43,19 @@ import { checkForUpdatesOnLaunch } from "./lib/updater";
 import { registerLiveAgentCloseGuard } from "./daemon/liveAgentCloseGuard";
 import { TermNode } from "./board/TermNode";
 import { useBoard } from "./store/board";
+import { TOKEN } from "./store/board-connect";
 import { minimapNodeClassName, minimapNodeColor } from "./board/minimap";
 import { MiniMapNodeWithEdges } from "./board/MinimapNodeWithEdges";
+import {
+  MINIMAP_BOTTOM_GAP,
+  MINIMAP_MAX_HEIGHT,
+  MINIMAP_MAX_WIDTH,
+  MINIMAP_MIN_HEIGHT,
+  MINIMAP_MIN_WIDTH,
+  MINIMAP_RESIZE_HIT,
+  MINIMAP_RIGHT_GAP,
+  readMinimapSize,
+} from "./board/minimapLayout";
 import { countRender } from "./lib/renderProbe";
 import { hasDirtyWindowVaultDrafts, saveWindowVaultDrafts } from "./board/vaultDraftRegistry";
 import type { BoardNodeData } from "./board/types";
@@ -64,10 +75,6 @@ const PaneMenu = lazy(() => import("./components/PaneMenu").then((m) => ({ defau
 const DigestPanel = lazy(() => import("./components/DigestPanel").then((m) => ({ default: m.DigestPanel })));
 const StudioPanel = lazy(() => import("./components/StudioPanel").then((m) => ({ default: m.StudioPanel })));
 
-const MINIMAP_RIGHT_GAP = 184;
-const MINIMAP_BOTTOM_GAP = 15;
-const MINIMAP_RESIZE_HIT = 18;
-
 /** One boundary per overlay: a first-open chunk fetch must never blank the
  * rest of the canvas chrome, so each lazy overlay suspends alone. */
 function Overlay({ children }: { children: React.ReactNode }) {
@@ -85,6 +92,7 @@ const nodeTypes = {
   term: TermNode,
 };
 const edgeTypes = { delegation: DelegationEdge };
+const DEMO_NODE_IDS = new Set(initialNodes.map((n) => n.id));
 
 function Board() {
   countRender("Board");
@@ -199,10 +207,7 @@ function Board() {
   const [cardMenu, setCardMenu] = useState<{ x: number; y: number; id: string } | null>(null);
   const [paneMenu, setPaneMenu] = useState<{ x: number; y: number } | null>(null);
   const [shapeMenu, setShapeMenu] = useState<{ x: number; y: number; id: string } | null>(null);
-  const [mmSize, setMmSize] = useState(() => {
-    try { return JSON.parse(localStorage.getItem("cv-minimap-size") ?? "null") ?? { w: 148, h: 96 }; }
-    catch { return { w: 148, h: 96 }; }
-  });
+  const [mmSize, setMmSize] = useState(readMinimapSize);
   const [sel, setSel] = useState<Array<{ id: string; x: number; y: number; w: number; h: number }>>([]);
   const { onBeforeDelete, onNodesDelete } = useVaultAwareDelete();
   const selRef = useRef(sel);
@@ -567,7 +572,18 @@ function Board() {
           st.setPendingSpawnPos(screenToFlowPosition({ x: e.clientX, y: e.clientY }));
           st.setSpawnOpen(true);
         }}
-        onInit={(rf) => rf.fitView({ padding: 0.18, maxZoom: 1.1 })}
+        onInit={(rf) => {
+          // The offline fixture disappears as soon as the daemon connects.
+          // Never fit it: React Flow may apply that fit only once the first
+          // real card appears, yanking the camera away from its placement.
+          const nodes = rf.getNodes();
+          const realNodes = nodes.filter((n) => !DEMO_NODE_IDS.has(n.id));
+          // With no daemon to replace it, the offline fixture is the product
+          // preview and still deserves the overview fit.
+          const expectsDaemon = isTauri() || Boolean(TOKEN);
+          const fitNodes = realNodes.length ? realNodes : expectsDaemon ? [] : nodes;
+          if (fitNodes.length) rf.fitView({ nodes: fitNodes, padding: 0.18, maxZoom: 1.1 });
+        }}
         minZoom={0.15}
         maxZoom={2}
         selectionOnDrag
@@ -607,8 +623,8 @@ function Board() {
             if (!dw && !dh) return;
             e.preventDefault();
             const next = {
-              w: Math.min(320, Math.max(96, mmSize.w + dw)),
-              h: Math.min(220, Math.max(64, mmSize.h + dh)),
+              w: Math.min(MINIMAP_MAX_WIDTH, Math.max(MINIMAP_MIN_WIDTH, mmSize.w + dw)),
+              h: Math.min(MINIMAP_MAX_HEIGHT, Math.max(MINIMAP_MIN_HEIGHT, mmSize.h + dh)),
             };
             setMmSize(next);
             localStorage.setItem("cv-minimap-size", JSON.stringify(next));
@@ -622,8 +638,8 @@ function Board() {
             let latest = { w: sw, h: sh };
             const move = (ev: PointerEvent) => {
               latest = {
-                w: Math.min(320, Math.max(96, sw + (sx - ev.clientX))),
-                h: Math.min(220, Math.max(64, sh + (sy - ev.clientY))),
+                w: Math.min(MINIMAP_MAX_WIDTH, Math.max(MINIMAP_MIN_WIDTH, sw + (sx - ev.clientX))),
+                h: Math.min(MINIMAP_MAX_HEIGHT, Math.max(MINIMAP_MIN_HEIGHT, sh + (sy - ev.clientY))),
               };
               setMmSize(latest);
             };
@@ -843,9 +859,7 @@ function Board() {
               const b = useBoard.getState();
               if (b.panelNodes[b.activeBoard]?.[`panel-${k}`]) b.requestFocus(`panel-${k}`);
               else {
-                const def = PANEL_DEFS[k];
-                const sx = k === "inbox" ? window.innerWidth - def.w - 24 : window.innerWidth * 0.42;
-                b.openPanelNode(k, screenToFlowPosition({ x: sx, y: window.innerHeight * 0.1 }), { w: def.w, h: def.h });
+                b.openPanelNode(k);
               }
             }
             setNav(k);

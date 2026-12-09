@@ -5,7 +5,7 @@ import { createVaultDraftLock, vaultDraftSavers } from "../board/vaultDraftRegis
 
 const reset = () => {
   localStorage.clear();
-  useBoard.setState({ panelNodes: {}, termNodes: {}, workspaceSizes: {}, mdNodeSizes: {}, webNodes: {}, webNodeSizes: {}, positions: {}, activeBoard: "main", canvasId: "test-canvas" });
+  useBoard.setState({ panelNodes: {}, termNodes: {}, workspaceSizes: {}, mdNodeSizes: {}, webNodes: {}, webNodeSizes: {}, positions: {}, activeBoard: "main", canvasId: "test-canvas", viewportRect: null, viewportZoom: 1, zoomPct: 100 });
 };
 
 const node = (id: string, board = "main") => useBoard.getState().panelNodes[board]?.[id];
@@ -21,6 +21,27 @@ describe("panel nodes", () => {
     expect(n!.y).toBe(200);
     expect(n!.w).toBe(PANEL_META.inbox.w);
     expect(n!.h).toBe(PANEL_META.inbox.h);
+  });
+
+  it("clamps default placement inside a narrow viewport clear of the minimap", () => {
+    useBoard.setState({ viewportRect: { left: 0, top: 72, right: 892, bottom: 463 }, zoomPct: 100 });
+    useBoard.getState().openPanelNode("usage");
+    const n = node("panel-usage")!;
+    expect(n.x).toBe(62);
+    expect(n.y).toBe(80);
+    expect(n.w).toBe(420);
+    expect(n.h).toBe(311);
+    expect(n.x + n.w).toBeLessThanOrEqual(892 - (184 + 148 + 16));
+    expect(n.y + n.h).toBeLessThanOrEqual(463 - 72);
+  });
+
+  it("keeps explicit opening positions inside the safe viewport", () => {
+    useBoard.setState({ viewportRect: { left: 0, top: 72, right: 892, bottom: 463 }, zoomPct: 100 });
+    useBoard.getState().openPanelNode("inbox", { x: 700, y: 400 });
+    const n = node("panel-inbox")!;
+    expect(n.x).toBe(208);
+    expect(n.y).toBe(80);
+    expect(n.h).toBe(311);
   });
 
   it("re-opening the same panel focuses instead of duplicating", () => {

@@ -846,6 +846,8 @@ export type BoardState = {
   /** Visible canvas rect in flow coords — synced from App's viewport so
    * position-dependent actions (pop-out, spawn) can clamp into view. */
   viewportRect: { left: number; top: number; right: number; bottom: number } | null;
+  /** Zoom belonging to viewportRect, written in the same state update. */
+  viewportZoom: number;
   pendingSpawnPos: { x: number; y: number } | null;
   setPendingSpawnPos: (p: { x: number; y: number } | null) => void;
   pendingSpawnPositions: Record<string, { x: number; y: number }>;
@@ -1769,6 +1771,7 @@ export const useBoard = create<BoardState>((set, get) => ({
   toggleChrome: () => set((s) => ({ chromeHidden: !s.chromeHidden })),
   zoomN: { dir: 0, n: 0 },
   zoomPct: 100,
+  viewportZoom: 1,
   requestZoom: (dir) => set((s) => ({ zoomN: { dir, n: s.zoomN.n + 1 } })),
   termRequest: null,
   requestTerm: (id, name) =>

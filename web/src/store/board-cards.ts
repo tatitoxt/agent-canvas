@@ -2,6 +2,7 @@
  * canvas. Extracted from board.ts; behavior identical, state composed into
  * the same useBoard store. */
 import { PANEL_META } from "../components/panelMeta";
+import { MINIMAP_RIGHT_GAP, readMinimapSize } from "../board/minimapLayout";
 import {
   hasDirtyVaultPins,
   saveVaultDraftEditors,
@@ -24,6 +25,51 @@ const daemon = {
     return getDaemonClient();
   },
 };
+
+// ViewportTracker publishes viewportRect asynchronously after mount. Placement
+// can happen in that first interaction frame, so read the already-applied
+// React Flow transform directly as a fallback.
+function readLiveViewport(): { rect: { left: number; top: number; right: number; bottom: number }; zoom: number } | null {
+  if (typeof document === "undefined" || typeof window === "undefined") return null;
+  const canvas = document.querySelector<HTMLElement>(".react-flow");
+  const flowViewport = document.querySelector<HTMLElement>(".react-flow__viewport");
+  if (!canvas || !flowViewport) return null;
+  const transform = flowViewport.style.transform || "";
+  let vpX = 0;
+  let vpY = 0;
+  let zoom = 1;
+  const translated = transform.match(/translate\(\s*(-?[\d.]+)px\s*,\s*(-?[\d.]+)px\s*\)\s*scale\(\s*([\d.]+)\s*\)/);
+  const matrix = transform.match(/matrix\(\s*([\d.]+)\s*,\s*[-\d.]+\s*,\s*[-\d.]+\s*,\s*([\d.]+)\s*,\s*(-?[\d.]+)\s*,\s*(-?[\d.]+)\s*\)/);
+  if (translated) {
+    vpX = Number(translated[1]);
+    vpY = Number(translated[2]);
+    zoom = Number(translated[3]);
+  } else if (matrix) {
+    zoom = Number(matrix[1]);
+    vpX = Number(matrix[3]);
+    vpY = Number(matrix[4]);
+  } else if (!transform) {
+    return null;
+  }
+  if (!Number.isFinite(zoom) || zoom <= 0) return null;
+  const canvasBounds = canvas.getBoundingClientRect();
+  const topbarBottom = document.querySelector<HTMLElement>(".cv-topbar-fuse")?.getBoundingClientRect().bottom;
+  const bounds = {
+    left: canvasBounds.left,
+    top: Math.max(canvasBounds.top, (topbarBottom ?? canvasBounds.top) + 24),
+    right: canvasBounds.right,
+    bottom: canvasBounds.bottom,
+  };
+  return {
+    rect: {
+      left: (bounds.left - vpX) / zoom,
+      top: (bounds.top - vpY) / zoom,
+      right: (bounds.right - vpX) / zoom,
+      bottom: (bounds.bottom - vpY) / zoom,
+    },
+    zoom,
+  };
+}
 
 export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState, "webNodes" | "webNodeSizes" | "resizeWebNode" | "explorerDir" | "explorerRequestSequence" | "explorerRequest" | "openExplorer" | "acknowledgeExplorerRequest" | "webNodeAdd" | "webNodeRemove" | "panelNodes" | "openPanelNode" | "closePanelNode" | "movePanelNode" | "resizePanelNode" | "collapsePanelNode" | "maximizePanelNode" | "termNodes" | "pendingTermPositions" | "spawnTerminalAt" | "openTermNode" | "closeTermNode" | "moveTermNode" | "resizeTermNode" | "collapseTermNode" | "maximizeTermNode" | "splitPanelCard" | "cardZ" | "toggleCardLock" | "bringCardToFront" | "sendCardToBack" | "closeAllCards" | "moveCardToBoard"> {
   return {
@@ -86,7 +132,46 @@ export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState,
     if (existing) { get().requestFocus(id); return; }
     const meta = PANEL_META[panel];
     const def = size ?? { w: meta?.w ?? 340, h: meta?.h ?? 440 };
-    const m = { ...(get().panelNodes[board] ?? {}), [id]: { panel, x: pos?.x ?? 380 + Math.random() * 120, y: pos?.y ?? 140 + Math.random() * 80, ...def } };
+    let { w, h } = def;
+    let x = pos?.x ?? 380 + Math.random() * 120;
+    let y = pos?.y ?? 140 + Math.random() * 80;
+    const liveViewport = get().viewportRect ? null : readLiveViewport();
+    const viewport = get().viewportRect ?? liveViewport?.rect ?? null;
+    if (viewport) {
+      // Screen chrome (minimap/dock) is fixed in px while panel geometry is
+      // stored in flow units. viewportZoom is written atomically with
+      // viewportRect; the live transform covers the first interaction frame.
+      const measuredZoom = liveViewport?.zoom ?? get().viewportZoom;
+      const zoom = Math.min(2, Math.max(0.2, measuredZoom || (get().zoomPct || 100) / 100));
+      const px = (screenPx: number) => screenPx / zoom;
+      const sidePad = px(16);
+      const topPad = px(8);
+      const bottomPad = px(72);
+      const minimapReserve = px(MINIMAP_RIGHT_GAP + readMinimapSize().w + 16);
+      if (!size) {
+        const availableW = viewport.right - viewport.left - sidePad * 2 - minimapReserve;
+        const availableH = viewport.bottom - viewport.top - topPad - bottomPad;
+        w = Math.max(meta?.minW ?? 240, Math.min(w, availableW));
+        h = Math.max(meta?.minH ?? 180, Math.min(h, availableH));
+      }
+      const minX = viewport.left + sidePad;
+      const maxX = viewport.right - minimapReserve - sidePad - w;
+      const minY = viewport.top + topPad;
+      const maxY = viewport.bottom - bottomPad - h;
+      if (!pos && maxX >= minX && maxY >= minY) {
+        // Default openings belong in the usable viewport, not at a legacy
+        // fixed screen fraction. Center them in the safe area and cascade
+        // additional panels just enough that their headers remain reachable.
+        const openCount = Object.keys(get().panelNodes[board] ?? {}).length;
+        const cascade = (openCount % 4) * 24;
+        const centeredX = minX + (maxX - minX) / 2;
+        x = panel === "inbox" ? maxX : centeredX + cascade;
+        y = minY + (maxY - minY) * 0.12 + cascade;
+      }
+      x = maxX >= minX ? Math.min(Math.max(x, minX), maxX) : minX;
+      y = maxY >= minY ? Math.min(Math.max(y, minY), maxY) : minY;
+    }
+    const m = { ...(get().panelNodes[board] ?? {}), [id]: { panel, x, y, w, h } };
     const next = { ...get().panelNodes, [board]: m };
     persistCanvasValue("cv-panelnodes", get().canvasId, next);
     set({ panelNodes: next });
