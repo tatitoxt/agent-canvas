@@ -161,3 +161,39 @@ test("offline save never masquerades as saved — draft survives for retry after
   await expect.poll(() => readFileSync(resolve(vault, `${note}.md`), "utf8"), { timeout: 8_000 }).toContain(`offline draft ${uniq}`);
   await expect(panel.getByRole("button", { name: "saved" })).toBeVisible({ timeout: 8_000 });
 });
+
+test("large vault note saves through the authenticated HTTP path", async ({ page }) => {
+  const uniq = Math.random().toString(36).slice(2, 10);
+  const note = `LargeSave ${uniq}`;
+  const { vault } = stack();
+  writeFileSync(resolve(vault, `${note}.md`), `# ${note}\n\noriginal line.\n`);
+  await boot(page);
+
+  const panel = await openVaultPanelSource(page, note);
+  // Source-only mode keeps this transport regression focused on the write
+  // path; Split rendering a megabyte of markdown is a separate performance surface.
+  await panel.getByRole("button", { name: "Source", exact: true }).click();
+  const editor = panel.locator("textarea").first();
+  await expect(editor).toBeVisible({ timeout: 8_000 });
+  const line = `large note line ${uniq} — repeated prose bytes for the transport boundary\n`;
+  const large = `${line.repeat(Math.ceil((1024 * 1024 + 2048) / line.length))}end-marker-${uniq}\n`;
+  expect(new TextEncoder().encode(large).byteLength).toBeGreaterThan(1024 * 1024);
+
+  // Playwright's actionability-oriented fill is not built for megabyte-sized
+  // editor payloads. Set the textarea through the same input event path a
+  // paste would fire; the regression target is the save transport, not typing.
+  await editor.evaluate((el, value) => {
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+    setter?.call(el, value);
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+  }, large);
+  await expect(editor).toHaveValue(new RegExp(`end-marker-${uniq}`), { timeout: 8_000 });
+  const httpWrite = page.waitForRequest((request) => request.method() === "POST" && request.url().includes("/api/vault-write"), { timeout: 8_000 });
+  await panel.getByRole("button", { name: /save to vault/ }).click();
+  await httpWrite;
+  await expect.poll(() => {
+    try { return readFileSync(resolve(vault, `${note}.md`), "utf8"); } catch { return ""; }
+  }, { timeout: 10_000 }).toBe(large);
+  await expect(panel.getByRole("button", { name: "saved" })).toBeVisible({ timeout: 8_000 });
+  await expect(panel.getByRole("alert")).toHaveCount(0);
+});

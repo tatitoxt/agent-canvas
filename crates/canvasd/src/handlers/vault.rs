@@ -502,6 +502,36 @@ pub(crate) fn handle_vault_append(
 }
 
 #[allow(clippy::too_many_arguments)]
+pub(crate) fn write_vault_text(
+    state: &Arc<AppState>,
+    dir: &str,
+    path: &str,
+    text: &str,
+    base_text: Option<&str>,
+    base_sha256: Option<&str>,
+    create_only: bool,
+    recreate_missing: bool,
+) -> Result<(), String> {
+    if !path.ends_with(".md") {
+        return Err(format!("vault write refused: {path}"));
+    }
+    let file = vault_sandbox_resolve(state, dir, path)?;
+    if create_only {
+        canvasd::vault::create_text_if_absent(&file, text)
+    } else if recreate_missing {
+        match base_sha256 {
+            Some(digest) => canvasd::vault::write_snapshot_text_digest(&file, text, digest),
+            None => canvasd::vault::write_snapshot_text(&file, text, base_text),
+        }
+    } else {
+        match base_sha256 {
+            Some(digest) => canvasd::vault::write_text_if_digest_matches(&file, text, digest),
+            None => canvasd::vault::write_text_if_unchanged(&file, text, base_text),
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn handle_vault_write(
     state: &Arc<AppState>,
     send_control: &impl Fn(ServerMsg),
@@ -514,25 +544,16 @@ pub(crate) fn handle_vault_write(
     recreate_missing: bool,
     request_id: Option<String>,
 ) {
-    let result = (|| -> Result<(), String> {
-        if !path.ends_with(".md") {
-            return Err(format!("vault write refused: {path}"));
-        }
-        let file = vault_sandbox_resolve(state, &dir, &path)?;
-        if create_only {
-            canvasd::vault::create_text_if_absent(&file, &text)
-        } else if recreate_missing {
-            match base_sha256.as_deref() {
-                Some(digest) => canvasd::vault::write_snapshot_text_digest(&file, &text, digest),
-                None => canvasd::vault::write_snapshot_text(&file, &text, base_text.as_deref()),
-            }
-        } else {
-            match base_sha256.as_deref() {
-                Some(digest) => canvasd::vault::write_text_if_digest_matches(&file, &text, digest),
-                None => canvasd::vault::write_text_if_unchanged(&file, &text, base_text.as_deref()),
-            }
-        }
-    })();
+    let result = write_vault_text(
+        state,
+        &dir,
+        &path,
+        &text,
+        base_text.as_deref(),
+        base_sha256.as_deref(),
+        create_only,
+        recreate_missing,
+    );
 
     match result {
         Ok(()) => {
