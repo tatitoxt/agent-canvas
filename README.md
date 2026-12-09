@@ -30,7 +30,7 @@ Current builds are **not code-signed with Apple Developer or Microsoft certifica
 - **Live status and previews.** Cards expose process state, terminal activity, permission level, branch, token usage where available, and the latest visible output line.
 - **Durable board state.** Agents, workspaces, delegations, panels, notes, artifacts, and positions persist in SQLite; reconnecting replays the board instead of losing it.
 - **Terminal control.** Open a full xterm.js terminal for any live agent, type into it, resize it, pause/resume where supported, or respawn dead sessions.
-- **Local vault plus official Obsidian integration.** Notes and artifacts are Markdown files on disk. Canvas can also install a small Canvas Bridge plugin into a vault so the official Obsidian app reports its active note, file events and real metadata graph; Canvas mirrors those events into open/pinned notes and can ask Obsidian to open notes through safe acknowledged commands.
+- **Local vault plus official Obsidian integration.** Notes and artifacts are Markdown files on disk. Canvas can also install a small Canvas Bridge plugin into a vault so the official Obsidian app reports its active note, file events and real metadata graph; Canvas can follow active-note changes, mirrors those events into open/pinned notes and can ask Obsidian to open notes through safe acknowledged commands.
 - **Backups and restore.** Export database snapshots, inspect them before restoring, and quarantine damaged SQLite files instead of overwriting them silently.
 - **Desktop auto-updates.** Release builds can download signed updater artifacts when the release-signing secrets are configured.
 

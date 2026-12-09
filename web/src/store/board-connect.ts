@@ -4,7 +4,7 @@ import { isTauri, TauriCanvasClient } from "../daemon/tauriClient";
 import { replayedPtyBytes } from "../board/ptyAccounting";
 import { resetPtyBufferWindow, seedPtyBufferWindow } from "../board/ptyBufferMeta";
 import { resetScreen } from "../board/ptyScreen";
-import { saveVaultDraftEditors, vaultDraftSavers } from "../board/vaultDraftRegistry";
+import { saveVaultDraftEditors, vaultDraftEditors, vaultDraftSavers } from "../board/vaultDraftRegistry";
 import { takeDelegationRequest, takeLegacyDelegationRequest } from "./delegationRequests";
 import {
   failPendingVaultReads,
@@ -1076,6 +1076,9 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
               msg.graph &&
               (!previousGraph || msg.graph.updatedAt !== previousGraph.updatedAt),
             );
+            const previousActiveFile = get().obsidianBridge?.state?.activeFile ?? null;
+            const activeFile = bridgeFresh ? msg.state?.activeFile ?? null : null;
+            const activeFileChanged = Boolean(activeFile && activeFile !== previousActiveFile);
             const previousVaultEvent = get().obsidianBridge?.state?.lastVaultEvent;
             const vaultEvent = msg.state?.lastVaultEvent;
             const isNewVaultEvent = Boolean(
@@ -1097,6 +1100,15 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
               }
               return patch;
             });
+            if (activeFileChanged && activeFile && get().obsidianFollow && get().vaultFile?.path !== activeFile) {
+              const currentPath = get().vaultFile?.path;
+              const dirty = vaultDraftEditors(msg.dir, currentPath).some((editor) => editor.draft() !== null);
+              if (dirty) {
+                get().notify("Obsidian follow kept the current note open because it has unsaved changes.");
+              } else {
+                void get().vaultOpenNote(activeFile);
+              }
+            }
             if (isNewVaultEvent && vaultEvent?.path) {
               // The plugin sees official-Obsidian vault events before the next
               // manual refresh. Structural events refresh listings; modify

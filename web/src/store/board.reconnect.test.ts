@@ -774,6 +774,77 @@ describe("offline PTY resize survives client replacement", () => {
     }
   });
 
+  it("opens changed Obsidian active notes only while follow mode is enabled", async () => {
+    vi.stubGlobal("WebSocket", MockWS);
+    MockWS.instances[MockWS.instances.length - 1]?.close();
+    const original = useBoard.getState();
+    const open = vi.fn(async () => true);
+    useBoard.setState({
+      connected: false,
+      vaultDir: "/vault",
+      obsidianBridge: null,
+      obsidianFollow: true,
+      vaultFile: { path: "current.md", text: "current" },
+      vaultOpenNote: open as never,
+    });
+    useBoard.getState().connect("test-token");
+    const socket = MockWS.instances[MockWS.instances.length - 1];
+    socket.open();
+    await flush();
+
+    const status = {
+      type: "obsidian_bridge_status",
+      dir: "/vault",
+      installed: true,
+      version: "0.1.2",
+      state: { protocol: 1, heartbeatAt: new Date().toISOString(), reason: "file-open", activeFile: "obsidian.md" },
+      graph: null,
+      outbox: [],
+    };
+    try {
+      socket.control(status);
+      expect(open).toHaveBeenCalledWith("obsidian.md");
+      socket.control(status);
+      expect(open).toHaveBeenCalledTimes(1);
+
+      open.mockClear();
+      useBoard.setState({ obsidianFollow: false });
+      socket.control({
+        ...status,
+        state: { ...status.state, heartbeatAt: new Date().toISOString(), activeFile: "next.md" },
+      });
+      expect(open).not.toHaveBeenCalled();
+
+      const dirtyEditor = Symbol("dirty-vault-editor");
+      vaultDraftSavers.set(dirtyEditor, {
+        panelId: "panel-vault",
+        vaultDir: "/vault",
+        path: "current.md",
+        save: async () => true,
+        draft: () => "dirty",
+        discard: () => {},
+        reload: () => {},
+        acquire: () => () => {},
+      });
+      useBoard.setState({ obsidianFollow: true, notices: [], notice: null });
+      socket.control({
+        ...status,
+        state: { ...status.state, heartbeatAt: new Date().toISOString(), activeFile: "dirty-target.md" },
+      });
+      expect(open).not.toHaveBeenCalled();
+      expect(useBoard.getState().notices.map((notice) => notice.text)).toContain(
+        "Obsidian follow kept the current note open because it has unsaved changes.",
+      );
+      vaultDraftSavers.delete(dirtyEditor);
+    } finally {
+      useBoard.setState({
+        obsidianBridge: original.obsidianBridge,
+        obsidianFollow: original.obsidianFollow,
+        vaultOpenNote: original.vaultOpenNote,
+      });
+    }
+  });
+
   it("hydrates vault change references only for notes this client uses", async () => {
     vi.stubGlobal("WebSocket", MockWS);
     MockWS.instances[MockWS.instances.length - 1]?.close();

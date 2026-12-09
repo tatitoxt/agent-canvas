@@ -657,6 +657,8 @@ export type BoardState = {
   vaultDir: string;
   /** Latest Canvas Bridge heartbeat/metadata for the mounted vault. */
   obsidianBridge: ObsidianBridgeSnapshot | null;
+  /** Opt-in of active-note changes coming from the official Obsidian app. */
+  obsidianFollow: boolean;
   vaultEntries: string[];
   vaultListing: { dir: string; status: "loading" | "ready" } | { dir: string; status: "unavailable"; error: string } | null;
   /** Repository listings keyed by their requested directory so separate
@@ -802,6 +804,7 @@ export type BoardState = {
   obsidianBridgeStatus: () => boolean;
   obsidianBridgeOpen: (path: string, create?: boolean) => boolean;
   obsidianBridgeSync: () => boolean;
+  setObsidianFollow: (enabled: boolean) => void;
   openObsidian: (path: string) => Promise<void>;
   closeVaultFile: () => void;
   webNodeAdd: (url: string) => void;
