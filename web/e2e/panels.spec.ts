@@ -1727,6 +1727,43 @@ test("Obsidian reading tabs wrap inside the panel instead of clipping outline", 
   expect(outline!.x + outline!.width).toBeLessThanOrEqual(readerBox!.x + readerBox!.width + 1);
 });
 
+test("vault graphs scale inside narrow reading cards", async ({ page }) => {
+  const { vault } = stack();
+  for (const entry of readdirSync(vault)) rmSync(resolve(vault, entry), { recursive: true, force: true });
+  writeFileSync(resolve(vault, "Canvas E2E note.md"), "# Canvas E2E note\n\nSee [[Linked note]].\n");
+  writeFileSync(resolve(vault, "Linked note.md"), "# Linked note\n\nBacklink.\n");
+  await page.setViewportSize({ width: 640, height: 800 });
+  await boot(page);
+  await addObsidianPanel(page);
+
+  const panels = page.locator(".react-flow__node-panel [data-panel='vault']");
+  const explorer = panels.first();
+  await explorer.locator("button.vault-file").filter({ hasText: "Canvas E2E note" }).first().click();
+  const reader = panels.last();
+  await reader.getByRole("button", { name: "Graph", exact: true }).click();
+
+  const expectGraphInside = async (testId: string) => {
+    const graph = reader.getByTestId(testId);
+    await expect(graph).toBeVisible({ timeout: 8_000 });
+    await expect.poll(async () => (await graph.boundingBox())?.width ?? 1000, { timeout: 5_000 }).toBeLessThan(500);
+    const graphBox = await graph.boundingBox();
+    const readerBox = await reader.boundingBox();
+    expect(graphBox).toBeTruthy();
+    expect(readerBox).toBeTruthy();
+    expect(graphBox!.x).toBeGreaterThanOrEqual(readerBox!.x - 1);
+    expect(graphBox!.x + graphBox!.width).toBeLessThanOrEqual(readerBox!.x + readerBox!.width + 1);
+    expect(graphBox!.y).toBeGreaterThanOrEqual(readerBox!.y - 1);
+    expect(graphBox!.y + graphBox!.height).toBeLessThanOrEqual(readerBox!.y + readerBox!.height + 1);
+    const overflow = await graph.evaluate((el) => ({ scrollWidth: el.scrollWidth, clientWidth: el.clientWidth, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight }));
+    expect(overflow.scrollWidth).toBeLessThanOrEqual(overflow.clientWidth + 1);
+    expect(overflow.scrollHeight).toBeLessThanOrEqual(overflow.clientHeight + 1);
+  };
+
+  await expectGraphInside("vault-local-graph");
+  await reader.getByTitle("whole-vault graph — every note and every [[link]] between them").click();
+  await expectGraphInside("vault-global-graph");
+});
+
 test("Obsidian reading tools support bookmarks, outline, graphs, backlinks, export, and board pinning", async ({ page }) => {
   const { vault } = stack();
   // The E2E stack shares one throwaway vault across tests. Start from a known

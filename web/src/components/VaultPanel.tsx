@@ -92,6 +92,32 @@ const VAULT_EXPLORER_CSS = `
 .vp-menuitem:hover { background: var(--cv-glass-hi) !important; }
 `;
 
+/** Measure the graph container so the layout shrinks with narrow reading
+ * cards instead of leaving a fixed-width SVG mostly offscreen. */
+function useGraphBox(defaultW: number, defaultH: number) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [size, setSize] = useState({ w: defaultW, h: defaultH });
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const read = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width < 80 || rect.height < 80) return;
+      const next = { w: Math.floor(rect.width), h: Math.floor(rect.height) };
+      setSize((current) => (current.w === next.w && current.h === next.h ? current : next));
+    };
+    read();
+    if (typeof ResizeObserver !== "undefined") {
+      const observer = new ResizeObserver(read);
+      observer.observe(el);
+      return () => observer.disconnect();
+    }
+    window.addEventListener("resize", read);
+    return () => window.removeEventListener("resize", read);
+  }, []);
+  return [ref, size] as const;
+}
+
 /** Graph view — real Obsidian local graph look: small dots with the note
  * name beside them, thin straight edges, the open note as the bright
  * center dot. Unresolved links = hollow dots. */
@@ -137,8 +163,11 @@ function GraphView({ text, path, entries, onOpen }: {
     return true;
   });
 
-  const W = 560, H = 520, cx = W / 2, cy = H / 2;
-  const R = Math.min(210, 90 + all.length * 9);
+  const [graphRef, box] = useGraphBox(560, 520);
+  const W = Math.max(180, Math.min(720, box.w));
+  const H = Math.max(180, Math.min(620, box.h));
+  const cx = W / 2, cy = H / 2;
+  const R = Math.max(52, Math.min(210, Math.min(W, H) / 2 - 54, 90 + all.length * 9));
   const sats = all.map((link, i) => {
     const a = (i / Math.max(1, all.length)) * Math.PI * 2 - Math.PI / 2;
     const wobble = ((i * 37) % 11) - 5;
@@ -156,8 +185,8 @@ function GraphView({ text, path, entries, onOpen }: {
   const label = (s: string, max: number) => (s.length > max ? s.slice(0, max - 1) + "…" : s);
   const centerName = label(path.replace(/\.md$/, "").split("/").pop() ?? path, 24);
   return (
-    <div style={{ flex: 1, overflow: "auto", position: "relative", background: "radial-gradient(ellipse at center, rgba(255,255,255,0.02), transparent 65%)" }}>
-      <svg width={W} height={H} style={{ display: "block", margin: "0 auto" }}>
+    <div ref={graphRef} style={{ flex: 1, minWidth: 0, minHeight: 0, overflow: "hidden", position: "relative", background: "radial-gradient(ellipse at center, rgba(255,255,255,0.02), transparent 65%)" }}>
+      <svg data-testid="vault-local-graph" width={W} height={H} viewBox={`0 0 ${W} ${H}`} style={{ display: "block", margin: "0 auto", maxWidth: "100%", maxHeight: "100%" }}>
         {sats.map((s) => (
           <line
             key={`l-${s.name}`}
@@ -180,7 +209,7 @@ function GraphView({ text, path, entries, onOpen }: {
               textAnchor="middle" fontSize={11}
               fill={hover === s.name ? "var(--cv-accent)" : "var(--cv-ink-dim)"}
             >
-              {label(s.label.replace(/\.md(?:[?#].*)?$/i, "").split("/").pop() ?? s.label, 22)}
+              {label(s.label.replace(/\.md(?:[?#].*)?$/i, "").split("/").pop() ?? s.label, W < 380 ? 15 : 22)}
             </text>
           </g>
         ))}
@@ -207,8 +236,11 @@ function GlobalGraph({ nodes, edges, current, onOpen }: {
   onOpen: (path: string) => void;
 }) {
   const [hover, setHover] = useState<string | null>(null);
-  const W = 640, H = 560, cx = W / 2, cy = H / 2;
-  const R = Math.min(240, Math.max(120, nodes.length * 16));
+  const [graphRef, box] = useGraphBox(640, 560);
+  const W = Math.max(180, Math.min(760, box.w));
+  const H = Math.max(180, Math.min(640, box.h));
+  const cx = W / 2, cy = H / 2;
+  const R = Math.max(58, Math.min(240, Math.min(W, H) / 2 - 54, Math.max(120, nodes.length * 16)));
   const pos = new Map<string, { x: number; y: number }>();
   nodes.forEach((n, i) => {
     const a = (i / Math.max(1, nodes.length)) * Math.PI * 2 - Math.PI / 2;
@@ -224,8 +256,8 @@ function GlobalGraph({ nodes, edges, current, onOpen }: {
     return <div style={{ flex: 1, display: "grid", placeItems: "center", fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)" }}>no notes in vault</div>;
   }
   return (
-    <div style={{ flex: 1, overflow: "auto", position: "relative", background: "radial-gradient(ellipse at center, rgba(255,255,255,0.02), transparent 65%)" }}>
-      <svg width={W} height={H} style={{ display: "block", margin: "0 auto" }}>
+    <div ref={graphRef} style={{ flex: 1, minWidth: 0, minHeight: 0, overflow: "hidden", position: "relative", background: "radial-gradient(ellipse at center, rgba(255,255,255,0.02), transparent 65%)" }}>
+      <svg data-testid="vault-global-graph" width={W} height={H} viewBox={`0 0 ${W} ${H}`} style={{ display: "block", margin: "0 auto", maxWidth: "100%", maxHeight: "100%" }}>
         {edges.map(([a, b], i) => {
           const pa = pos.get(a), pb = pos.get(b);
           if (!pa || !pb) return null;
