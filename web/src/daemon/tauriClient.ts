@@ -38,6 +38,7 @@ export class TauriCanvasClient {
   private pendingPty: Array<{ agentId: string; bytes: Uint8Array }> = [];
   private reportedPtyFailures = new Set<string>();
   private pendingCoordinatorInputs = new Set<(result: CoordinatorInputResult) => void>();
+  private vaultContentDigests = new Map<string, string>();
 
   constructor(handlers: Handlers) {
     this.handlers = handlers;
@@ -54,7 +55,9 @@ export class TauriCanvasClient {
     });
 
     const controlReady = listen<unknown>("canvas://control", (ev) => {
-      handlers.onControl(ev.payload as Parameters<Handlers["onControl"]>[0]);
+      const msg = ev.payload as Parameters<Handlers["onControl"]>[0];
+      if (msg.type === "vault_peeked" && msg.sha256) this.rememberVaultContentDigest(msg.dir ?? "", msg.path, msg.sha256);
+      handlers.onControl(msg);
     }).then((u) => {
       if (this.disposed) u();
       else this.unlistens.push(u);
@@ -95,6 +98,14 @@ export class TauriCanvasClient {
       finish({ status: "unconfirmed", message: "The connection closed before the terminal confirmed delivery." });
     }
     this.unlistens.splice(0).forEach((unlisten) => unlisten());
+  }
+
+  private vaultContentDigestKey(dir: string, path: string): string {
+    return JSON.stringify([dir, path]);
+  }
+
+  private rememberVaultContentDigest(dir: string, path: string, sha256: string) {
+    this.vaultContentDigests.set(this.vaultContentDigestKey(dir, path), sha256);
   }
 
   /** A rejected invoke never reaches the control channel — without this the
@@ -450,9 +461,18 @@ export class TauriCanvasClient {
   }
 
   vaultPeek(dir: string, path: string) {
+    const key = this.vaultContentDigestKey(dir, path);
+    const baseSha256 = this.vaultContentDigests.get(key);
     const legacyFallback = () => {
-      void invoke("vault_peek", { dir, path }).catch(console.error);
+      void invoke("vault_peek", { dir, path, baseSha256: baseSha256 ?? null }).catch(console.error);
     };
+    // Once the digest of the copy we already rendered is known, a tiny invoke
+    // is enough: native code answers only when disk actually differs. The
+    // first large read still uses the streaming ticket path below.
+    if (baseSha256) {
+      legacyFallback();
+      return;
+    }
     void invoke<VaultAssetTicket>("vault_read_ticket", { dir, path }).then(async (ticket) => {
       const url = `http://127.0.0.1:${ticket.port}/api/vault-read?ticket=${encodeURIComponent(ticket.token)}`;
       let response: Response;
@@ -473,7 +493,9 @@ export class TauriCanvasClient {
         legacyFallback();
         return;
       }
-      this.handlers.onControl({ type: "vault_peeked", dir, path, text });
+      const sha256 = response.headers.get("x-canvas-vault-sha256") ?? await sha256Hex(text);
+      this.rememberVaultContentDigest(dir, path, sha256);
+      this.handlers.onControl({ type: "vault_peeked", dir, path, text, sha256 });
     }, (error) => {
       const detail = typeof error === "string" ? error : error instanceof Error ? error.message : String(error);
       if (detail.includes("embedded vault asset server unavailable")) legacyFallback();

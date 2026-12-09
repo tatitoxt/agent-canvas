@@ -179,7 +179,7 @@ describe("Tauri PTY startup replay", () => {
       if (cmd === "vault_read_ticket") return Promise.resolve({ port: 48991, token: "read-ticket" });
       return Promise.resolve(null);
     });
-    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, status: 200, text: async () => "# note\n" }) as unknown as Response));
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, status: 200, headers: new Headers({ "x-canvas-vault-sha256": "4874464a2b14eef4bf671cccfe7fbbfb60bc99c5fd166c320299c59f5e1061f6" }), text: async () => "# note\n" }) as unknown as Response));
     const controls: unknown[] = [];
     const client = new TauriCanvasClient({ onControl: (message) => controls.push(message), onPty: () => {} });
     await client.whenOpen();
@@ -191,6 +191,63 @@ describe("Tauri PTY startup replay", () => {
       expect(tauriMocks.invoke).toHaveBeenCalledWith("vault_read_ticket", { dir: "/vault", path: "notes/big.md" });
       expect(vi.mocked(fetch)).toHaveBeenCalledWith("http://127.0.0.1:48991/api/vault-read?ticket=read-ticket");
       expect(tauriMocks.invoke.mock.calls.some(([cmd]) => cmd === "vault_read")).toBe(false);
+    } finally {
+      client.dispose();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("hydrates a pin even when the same note was explicitly read first", async () => {
+    tauriMocks.listen.mockResolvedValue(() => {});
+    tauriMocks.invoke.mockImplementation((cmd: string) => {
+      if (cmd === "snapshot") return Promise.resolve({ type: "snapshot" });
+      if (cmd === "vault_read_ticket") return Promise.resolve({ port: 48991, token: "read-ticket" });
+      return Promise.resolve(null);
+    });
+    const digest = "4874464a2b14eef4bf671cccfe7fbbfb60bc99c5fd166c320299c59f5e1061f6";
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, status: 200, headers: new Headers({ "x-canvas-vault-sha256": digest }), text: async () => "# note\n" }) as unknown as Response));
+    const controls: unknown[] = [];
+    const client = new TauriCanvasClient({ onControl: (message) => controls.push(message), onPty: () => {} });
+    await client.whenOpen();
+    try {
+      await client.vaultRead("/vault", "note.md", "read-1");
+      await vi.waitFor(() => expect(controls.some((msg) => (msg as { type?: string }).type === "vault_read_result")).toBe(true));
+      vi.mocked(fetch).mockClear();
+      tauriMocks.invoke.mockClear();
+      controls.length = 0;
+
+      client.vaultPeek("/vault", "note.md");
+      await vi.waitFor(() => expect(controls).toContainEqual({ type: "vault_peeked", dir: "/vault", path: "note.md", text: "# note\n", sha256: digest }));
+      expect(tauriMocks.invoke).toHaveBeenCalledWith("vault_read_ticket", { dir: "/vault", path: "note.md" });
+      expect(tauriMocks.invoke.mock.calls.some(([cmd]) => cmd === "vault_peek")).toBe(false);
+    } finally {
+      client.dispose();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("uses digest-only invokes for unchanged pinned note refreshes", async () => {
+    tauriMocks.listen.mockResolvedValue(() => {});
+    tauriMocks.invoke.mockImplementation((cmd: string) => {
+      if (cmd === "snapshot") return Promise.resolve({ type: "snapshot" });
+      if (cmd === "vault_read_ticket") return Promise.resolve({ port: 48991, token: "read-ticket" });
+      return Promise.resolve(null);
+    });
+    const digest = "984db0b7dbc4dab40ff4e0e7569c814e14ca5d1aa7af9226047d69d16c301721";
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, status: 200, headers: new Headers({ "x-canvas-vault-sha256": digest }), text: async () => "peeked" }) as unknown as Response));
+    const controls: unknown[] = [];
+    const client = new TauriCanvasClient({ onControl: (message) => controls.push(message), onPty: () => {} });
+    await client.whenOpen();
+    try {
+      client.vaultPeek("/vault", "note.md");
+      await vi.waitFor(() => expect(controls).toContainEqual({ type: "vault_peeked", dir: "/vault", path: "note.md", text: "peeked", sha256: digest }));
+      vi.mocked(fetch).mockClear();
+      tauriMocks.invoke.mockClear();
+
+      client.vaultPeek("/vault", "note.md");
+      await vi.waitFor(() => expect(tauriMocks.invoke).toHaveBeenCalledWith("vault_peek", { dir: "/vault", path: "note.md", baseSha256: digest }));
+      expect(tauriMocks.invoke.mock.calls.some(([cmd]) => cmd === "vault_read_ticket")).toBe(false);
+      expect(vi.mocked(fetch)).not.toHaveBeenCalled();
     } finally {
       client.dispose();
       vi.unstubAllGlobals();

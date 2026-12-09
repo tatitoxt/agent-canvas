@@ -180,7 +180,7 @@ export type ServerMsg =
   | { type: "vault_file"; dir?: string | null; path: string; text: string }
   | { type: "vault_file_changed"; dir?: string | null; path: string; size: number; sha256: string }
   | { type: "vault_read_result"; request_id: string; dir: string; path: string; text: string | null; error: string | null }
-  | { type: "vault_peeked"; dir?: string | null; path: string; text: string }
+  | { type: "vault_peeked"; dir?: string | null; path: string; text: string; sha256?: string | null }
   | { type: "vault_asset_data"; dir?: string | null; path: string; mime: string; data: string; encoding?: "base64" | "url" }
   | { type: "vault_hits"; dir: string; query: string; hits: { path: string; line: number; text: string }[] }
   | { type: "vault_graph"; dir: string; nodes: string[]; edges: [string, string][] }
@@ -305,10 +305,12 @@ export class CanvasClient {
   private supportsVaultWriteDigest = false;
   private supportsVaultWriteHttp = false;
   private supportsVaultReadHttp = false;
+  private supportsVaultPeekDigest = false;
   private supportsVaultCreateExclusive = false;
   private supportsMemoryWriteAck = false;
   private supportsMemoryCards = false;
   private vaultAssetTokens = 7.5 * 1024 * 1024;
+  private vaultContentDigests = new Map<string, string>();
   private vaultAssetTokenAt = performance.now();
 
   constructor(token: string, handlers: Handlers) {
@@ -340,9 +342,13 @@ export class CanvasClient {
           this.supportsVaultWriteDigest = msg.features?.includes("vault_write_digest") ?? false;
           this.supportsVaultWriteHttp = msg.features?.includes("vault_write_http") ?? false;
           this.supportsVaultReadHttp = msg.features?.includes("vault_read_http") ?? false;
+          this.supportsVaultPeekDigest = msg.features?.includes("vault_peek_digest") ?? false;
           this.supportsVaultCreateExclusive = msg.features?.includes("vault_create_exclusive") ?? false;
           this.supportsMemoryWriteAck = msg.features?.includes("memory_write_ack") ?? false;
           this.supportsMemoryCards = msg.features?.includes("memory_cards") ?? false;
+        }
+        if (msg.type === "vault_peeked" && msg.sha256) {
+          this.rememberVaultContentDigest(msg.dir ?? "", msg.path, msg.sha256);
         }
         if (msg.type === "vault_write_result") {
           const pending = this.pendingVaultWrites.get(msg.request_id);
@@ -552,8 +558,16 @@ export class CanvasClient {
     return this.send({ cmd: "vault_read", dir, path, request_id: requestId });
   }
 
-  private vaultHttpUrl(route: string, dir: string, path: string): string {
-    const query = new URLSearchParams({ dir, path });
+  private vaultContentDigestKey(dir: string, path: string): string {
+    return JSON.stringify([dir, path]);
+  }
+
+  private rememberVaultContentDigest(dir: string, path: string, sha256: string) {
+    this.vaultContentDigests.set(this.vaultContentDigestKey(dir, path), sha256);
+  }
+
+  private vaultHttpUrl(route: string, dir: string, path: string, extra?: Record<string, string>): string {
+    const query = new URLSearchParams({ dir, path, ...extra });
     const base = this.customDaemon ? `http://${this.daemonHost}` : "";
     return `${base}/api/${route}?${query}`;
   }
@@ -574,12 +588,13 @@ export class CanvasClient {
         throw new Error(message);
       }
       if (!response.ok) throw new Error((await response.text()).trim() || `vault read failed (${response.status})`);
+      const text = await response.text();
       this.handlers.onControl({
         type: "vault_read_result",
         request_id: requestId,
         dir,
         path,
-        text: await response.text(),
+        text,
         error: null,
       });
     } catch (error) {
@@ -596,14 +611,20 @@ export class CanvasClient {
 
   vaultPeek(dir: string, path: string) {
     if (!this.supportsVaultReadHttp) {
-      this.send({ cmd: "vault_peek", dir, path });
+      const baseSha256 = this.supportsVaultPeekDigest ? this.vaultContentDigests.get(this.vaultContentDigestKey(dir, path)) : undefined;
+      this.send({ cmd: "vault_peek", dir, path, base_sha256: baseSha256 ?? null });
       return;
     }
-    const legacyFallback = () => this.send({ cmd: "vault_peek", dir, path });
-    void fetch(this.vaultHttpUrl("vault-read", dir, path), {
+    const key = this.vaultContentDigestKey(dir, path);
+    const knownSha256 = this.vaultContentDigests.get(key);
+    const baseSha256 = this.supportsVaultPeekDigest ? knownSha256 : undefined;
+    const extra = baseSha256 ? { base_sha256: baseSha256 } : undefined;
+    const legacyFallback = () => this.send({ cmd: "vault_peek", dir, path, base_sha256: baseSha256 ?? null });
+    void fetch(this.vaultHttpUrl("vault-read", dir, path, extra), {
       headers: { Authorization: `Bearer ${this.token}` },
       cache: "no-store",
     }).then(async (response) => {
+      if (response.status === 204) return;
       if (response.status === 404) {
         const message = (await response.text()).trim();
         if (!message) {
@@ -613,7 +634,10 @@ export class CanvasClient {
         throw new Error(message);
       }
       if (!response.ok) throw new Error((await response.text()).trim() || `vault read failed (${response.status})`);
-      this.handlers.onControl({ type: "vault_peeked", dir, path, text: await response.text() });
+      const text = await response.text();
+      const sha256 = response.headers.get("x-canvas-vault-sha256") ?? await sha256Hex(text);
+      this.rememberVaultContentDigest(dir, path, sha256);
+      this.handlers.onControl({ type: "vault_peeked", dir, path, text, sha256 });
     }).catch((error) => {
       this.handlers.onError?.(`Vault note could not be loaded: ${error instanceof Error ? error.message : String(error)}`);
     });

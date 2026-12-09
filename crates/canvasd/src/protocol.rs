@@ -199,6 +199,10 @@ pub enum ClientMsg {
     VaultPeek {
         dir: String,
         path: String,
+        /// Digest of the markdown copy the client already has. When it still
+        /// matches disk, the daemon omits the full-content answer entirely.
+        #[serde(default)]
+        base_sha256: Option<String>,
     },
     /// Read a binary vault asset (image) as base64 — powers `![[image.png]]`.
     /// Allowed extensions only (png/jpg/jpeg/gif/webp/svg/ico), root-scoped.
@@ -944,6 +948,10 @@ pub enum ServerMsg {
         dir: Option<String>,
         path: String,
         text: String,
+        /// Digest of `text`, letting pollers validate future refreshes
+        /// without receiving unchanged markdown again.
+        #[serde(default)]
+        sha256: Option<String>,
     },
     /// Binary vault asset (VaultAsset answer): base64 body + mime.
     VaultAssetData {

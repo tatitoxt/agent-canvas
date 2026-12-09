@@ -1374,6 +1374,7 @@ fn vault_peek(
     state: State<'_, CanvasState>,
     dir: String,
     path: String,
+    base_sha256: Option<String>,
 ) -> Result<(), String> {
     if !path.ends_with(".md") {
         return Err("not a markdown file in the vault".into());
@@ -1383,12 +1384,18 @@ fn vault_peek(
         return Err("not a markdown file in the vault".into());
     }
     let text = std::fs::read_to_string(&file).map_err(|e| e.to_string())?;
+    use sha2::{Digest, Sha256};
+    let sha256 = format!("{:x}", Sha256::digest(text.as_bytes()));
+    if base_sha256.as_deref() == Some(sha256.as_str()) {
+        return Ok(());
+    }
     emit_control(
         &app,
         &ServerMsg::VaultPeeked {
             dir: Some(dir),
             path,
             text,
+            sha256: Some(sha256),
         },
     );
     Ok(())
@@ -3326,6 +3333,8 @@ async fn embedded_vault_read(
         )
             .into_response();
     }
+    use sha2::{Digest, Sha256};
+    let sha256 = format!("{:x}", Sha256::digest(&bytes));
     let len = bytes.len() as u64;
     axum::response::Response::builder()
         .status(axum::http::StatusCode::OK)
@@ -3334,6 +3343,7 @@ async fn embedded_vault_read(
             "text/plain; charset=utf-8",
         )
         .header(axum::http::header::CONTENT_LENGTH, len)
+        .header("x-canvas-vault-sha256", sha256)
         .header(axum::http::header::X_CONTENT_TYPE_OPTIONS, "nosniff")
         .body(axum::body::Body::from(bytes))
         .unwrap_or_else(|_| {

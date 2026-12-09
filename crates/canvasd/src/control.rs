@@ -603,6 +603,7 @@ fn snapshot_features() -> Vec<String> {
         "vault_write_digest".to_string(),
         "vault_write_http".to_string(),
         "vault_read_http".to_string(),
+        "vault_peek_digest".to_string(),
         "vault_file_changed".to_string(),
         "vault_create_exclusive".to_string(),
         "vault_mutation_ack".to_string(),
