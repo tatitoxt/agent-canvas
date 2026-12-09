@@ -1227,6 +1227,11 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
     setGenOpen(false);
   };
 
+  // In compact mode an expanded explorer is a temporary full-width picker,
+  // like Obsidian mobile. Keeping the reader mounted-but-hidden preserves
+  // Source/Split editor state while the picker gets the whole narrow panel.
+  const compactPickerMode = compactVault && !explorerCollapsed;
+
   return (
     <div ref={rootRef} style={{ ...panelRoot, flexDirection: "row" }}>
       <style>{VAULT_EXPLORER_CSS}</style>
@@ -1263,9 +1268,9 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
         data-panel="vault-explorer"
         className={compactVault ? "vp-compact" : undefined}
         style={{
-          width: compactVault ? 132 : "32%",
-          minWidth: compactVault ? 112 : 170,
-          flexShrink: 0,
+          width: compactPickerMode ? "100%" : compactVault ? 132 : "32%",
+          minWidth: compactPickerMode ? 0 : compactVault ? 112 : 170,
+          flex: compactPickerMode ? "1 1 auto" : "0 0 auto",
           height: "100%",
           display: "flex",
           flexDirection: "column",
@@ -1273,7 +1278,7 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
           // no overflow hidden here — the tree scrollbox clips itself, and
           // the header dropdowns must be free to overlap the reader pane
           // (a narrower clip would cut their text off mid-row).
-          borderRight: "1px solid var(--cv-glass-edge)",
+          borderRight: compactPickerMode ? "none" : "1px solid var(--cv-glass-edge)",
           transition: "width 140ms ease",
         }}
       >
@@ -1687,7 +1692,7 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
             flex: 1,
             minWidth: 0,
             height: "100%",
-            display: "flex",
+            display: compactPickerMode ? "none" : "flex",
             flexDirection: "column",
             padding: "14px 16px 10px",
             overflowX: "hidden",
@@ -1975,7 +1980,7 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
           )}
         </div>
       ) : (
-        <div style={{ flex: 1, display: "flex", flexDirection: "column", minWidth: 0 }}>
+        <div style={{ flex: 1, display: compactPickerMode ? "none" : "flex", flexDirection: "column", minWidth: 0 }}>
           <EmptyState icon="ph-file" title="No note open">
             Pick a note from the explorer — or open today's daily note.
           </EmptyState>
