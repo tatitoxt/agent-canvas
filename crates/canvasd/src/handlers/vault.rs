@@ -146,7 +146,7 @@ pub(crate) fn handle_vault_delete(
     let file = vault_sandbox_resolve(state, &dir, &path);
     let root = vault_sandbox_dir(state, &dir);
     let result = match (file, root) {
-        (Ok(file), Ok(root)) if path.ends_with(".md") && file.is_file() => {
+        (Ok(file), Ok(root)) if file.is_file() => {
             // Obsidian-style trash: move to <vault>/.trash/ instead of
             // unlinking, so a delete is always recoverable.
             let trash = root.join(".trash");
@@ -191,7 +191,11 @@ pub(crate) fn handle_vault_graph(
             return;
         }
     };
-    let nodes = vault_list_entries(&root).unwrap_or_default();
+    let nodes = vault_list_entries(&root)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|entry| entry.ends_with(".md"))
+        .collect::<Vec<_>>();
     let resolve = |name: &str| -> Option<String> {
         let n = name.trim();
         nodes
@@ -422,18 +426,9 @@ pub(crate) fn handle_vault_asset(
     path: String,
 ) {
     let file = vault_sandbox_resolve(state, &dir, &path);
-    let ext = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
-    let mime = match ext.as_str() {
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "gif" => "image/gif",
-        "webp" => "image/webp",
-        "svg" => "image/svg+xml",
-        "ico" => "image/x-icon",
-        _ => "",
-    };
+    let mime = canvasd::vault::asset_mime(&path);
     match file {
-        Ok(file) if !mime.is_empty() && file.is_file() => match std::fs::read(&file) {
+        Ok(file) if file.is_file() => match std::fs::read(&file) {
             Ok(bytes) if bytes.len() <= 8 * 1024 * 1024 => {
                 let data = base64::engine::general_purpose::STANDARD.encode(bytes);
                 send_control(ServerMsg::VaultAssetData {

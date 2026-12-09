@@ -430,6 +430,62 @@ describe("CanvasClient vault rename/delete acknowledgements", () => {
   });
 });
 
+describe("CanvasClient vault attachment transport", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  function createClient() {
+    vi.stubGlobal("WebSocket", MockWebSocket);
+    const messages: unknown[] = [];
+    const errors: string[] = [];
+    const handlers: Handlers = {
+      onControl: (message) => messages.push(message),
+      onPty: () => {},
+      onError: (message) => errors.push(message),
+    };
+    const client = new CanvasClient("test-token", handlers);
+    const socket = MockWebSocket.instance;
+    socket.readyState = MockWebSocket.OPEN;
+    return { client, socket, messages, errors };
+  }
+
+  it("streams attachments over authenticated HTTP and emits an object URL", async () => {
+    const { client, messages, errors } = createClient();
+    const fetchMock = vi.fn(async () => new Response(new Blob(["%PDF"]), { status: 200, headers: { "content-type": "application/pdf" } }));
+    vi.stubGlobal("fetch", fetchMock);
+    vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:mock-pdf");
+
+    client.vaultAsset("/vault", "assets/report.pdf");
+    await vi.waitFor(() => expect(messages).toContainEqual({
+      type: "vault_asset_data",
+      dir: "/vault",
+      path: "assets/report.pdf",
+      mime: "application/pdf",
+      data: "blob:mock-pdf",
+      encoding: "url",
+    }));
+
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toContain("/api/vault-asset?");
+    expect(url).toContain("dir=%2Fvault");
+    expect(url).toContain("path=assets%2Freport.pdf");
+    expect(init.headers).toEqual({ Authorization: "Bearer test-token" });
+    expect(errors).toEqual([]);
+  });
+
+  it("falls back to the websocket asset command on a daemon without the HTTP endpoint", async () => {
+    const { client, socket } = createClient();
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("", { status: 404 })));
+
+    client.vaultAsset("/vault", "assets/report.pdf");
+    await vi.waitFor(() => {
+      expect(socket.send.mock.calls.some(([raw]) => JSON.parse(raw as string).cmd === "vault_asset")).toBe(true);
+    });
+  });
+});
+
 describe("CanvasClient project memory acknowledgements", () => {
   afterEach(() => {
     vi.unstubAllGlobals();

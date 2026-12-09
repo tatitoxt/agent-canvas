@@ -68,7 +68,7 @@ afterEach(() => {
 });
 
 const click = async (button: HTMLElement) => { await act(async () => button.click()); };
-const button = (label: string) => [...host.querySelectorAll("button")].find((el) => el.textContent === label)!;
+const button = (label: string) => [...document.body.querySelectorAll("button")].find((el) => el.textContent === label)!;
 
 function change(input: HTMLTextAreaElement | HTMLInputElement, value: string) {
   const prototype = input instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;

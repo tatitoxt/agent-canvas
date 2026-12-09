@@ -159,6 +159,24 @@ ReadingView.scopeN = 0;
 /** Reading view styled on real Obsidian: amber headings, amber link underlines,
  * bullet/numbered lists, tasks, blockquotes, fenced code. */
 export const IMAGE_RE = /\.(png|jpe?g|gif|webp|svg|ico)$/i;
+const AUDIO_RE = /\.(mp3|wav|ogg|oga|m4a|flac|aac)$/i;
+const VIDEO_RE = /\.(mp4|webm|mov|m4v|ogv)$/i;
+const PDF_RE = /\.pdf$/i;
+
+type AttachmentKind = "image" | "pdf" | "audio" | "video" | "file";
+
+function attachmentKind(path: string): AttachmentKind {
+  if (IMAGE_RE.test(path)) return "image";
+  if (PDF_RE.test(path)) return "pdf";
+  if (AUDIO_RE.test(path)) return "audio";
+  if (VIDEO_RE.test(path)) return "video";
+  return "file";
+}
+
+function attachmentName(path: string): string {
+  const name = path.split("/").pop() ?? path;
+  try { return decodeURIComponent(name); } catch { return name; }
+}
 
 export function ReadingView({ ref, text, onLink, onTag, onToggleTask, depth = 0, embedLookup, embedFetch, embedAsset, embedAssetFetch, entries, onOpenExternal }: {
   ref?: React.Ref<HTMLDivElement>;
@@ -321,7 +339,7 @@ export function ReadingView({ ref, text, onLink, onTag, onToggleTask, depth = 0,
       continue;
     }
     const mdImg = l.match(/^\s*!\[([^\]]*)\]\(([^)\s]+)(?:\s+["'][^"']*["'])?\)\s*$/);
-    if (mdImg && (isExternalMarkdownHref(mdImg[2]) || IMAGE_RE.test(mdImg[2].split("?")[0].split("#")[0]))) {
+    if (mdImg) {
       els.push(
         <MarkdownImage
           key={i}
@@ -554,8 +572,85 @@ function sectionSlice(text: string, section: string): string {
   return lines.slice(idx, end).join("\n");
 }
 
-/** Standard Markdown image embed (`![alt](image.png)`). Internal paths use
- * the same vault asset channel as ![[image.png]]; external image URLs render
+export function AttachmentPreview({ path, src, alt, external = false }: {
+  path: string;
+  src: string;
+  alt?: string;
+  external?: boolean;
+}) {
+  const name = attachmentName(path);
+  const label = alt || name;
+  const kind = attachmentKind(path);
+  const downloadProps = external
+    ? { target: "_blank", rel: "noreferrer" }
+    : { download: name };
+
+  if (kind === "image") {
+    return (
+      <div style={{ margin: "10px 0", maxWidth: 640 }}>
+        <img
+          src={src}
+          alt={label}
+          title={path}
+          style={{ maxWidth: "100%", maxHeight: 420, borderRadius: 8, border: "1px solid var(--cv-hairline)", display: "block" }}
+        />
+      </div>
+    );
+  }
+
+  if (kind === "audio" || kind === "video") {
+    return (
+      <div style={{ margin: "10px 0", maxWidth: 640, borderRadius: 8, border: "1px solid var(--cv-hairline)", background: "var(--cv-ink-fill-subtle)", padding: "8px 10px" }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, marginBottom: 6, fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)" }}>
+          <span title={path} style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontWeight: 650 }}>{label}</span>
+          <a href={src} {...downloadProps} style={{ color: "var(--cv-accent)", textDecoration: "none", flex: "0 0 auto" }}>download</a>
+        </div>
+        {kind === "audio" ? (
+          <audio controls preload="metadata" src={src} aria-label={label} style={{ width: "100%", display: "block" }} />
+        ) : (
+          <video controls preload="metadata" src={src} aria-label={label} style={{ width: "100%", maxHeight: 420, borderRadius: 6, display: "block", background: "#000" }} />
+        )}
+      </div>
+    );
+  }
+
+  if (kind === "pdf") {
+    return (
+      <div style={{ margin: "10px 0", maxWidth: 640, borderRadius: 8, border: "1px solid var(--cv-hairline)", background: "var(--cv-ink-fill-subtle)", overflow: "hidden" }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, padding: "7px 10px", fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)", borderBottom: "1px solid var(--cv-hairline)" }}>
+          <span title={path} style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontWeight: 650 }}>{label}</span>
+          <a href={src} {...downloadProps} style={{ color: "var(--cv-accent)", textDecoration: "none", flex: "0 0 auto" }}>download</a>
+        </div>
+        <object data={src} type="application/pdf" aria-label={label} style={{ width: "100%", height: 420, display: "block", background: "var(--cv-base)" }}>
+          <div style={{ padding: 12, fontSize: "var(--cv-text-xs)", color: "var(--cv-ink-faint)" }}>
+            PDF preview unavailable. <a href={src} {...downloadProps} style={{ color: "var(--cv-accent)" }}>Download {name}</a>
+          </div>
+        </object>
+      </div>
+    );
+  }
+
+  return (
+    <div style={{ margin: "10px 0", maxWidth: 640 }}>
+      <a
+        href={src}
+        {...downloadProps}
+        title={path}
+        style={{
+          display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10,
+          borderRadius: 8, border: "1px solid var(--cv-hairline)", background: "var(--cv-ink-fill-subtle)",
+          padding: "9px 11px", color: "var(--cv-ink)", textDecoration: "none", fontSize: "var(--cv-text-xs)",
+        }}
+      >
+        <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontWeight: 650 }}>{label}</span>
+        <span style={{ color: "var(--cv-accent)", flex: "0 0 auto" }}>download</span>
+      </a>
+    </div>
+  );
+}
+
+/** Standard Markdown attachment embed (`![alt](image.png)`). Internal paths
+ * use the same vault asset channel as ![[attachment]]; external URLs render
  * directly like they do in Obsidian. */
 function MarkdownImage({ href, alt, lookup, assetSrc, assetFetch }: {
   href: string;
@@ -568,6 +663,7 @@ function MarkdownImage({ href, alt, lookup, assetSrc, assetFetch }: {
   const clean = href.split("#")[0].split("?")[0];
   const hit = external ? null : (lookup?.(clean) ?? null);
   const path = hit?.path;
+  const shownPath = external ? clean : path;
   const src = external ? href : path ? assetSrc?.(path) : undefined;
   useEffect(() => {
     if (!external && path && src === undefined) assetFetch?.(path);
@@ -576,28 +672,17 @@ function MarkdownImage({ href, alt, lookup, assetSrc, assetFetch }: {
   if (!external && !hit) {
     return (
       <div style={{ margin: "6px 0", fontSize: "var(--cv-text-xs)", color: "var(--cv-ink-faint)", fontStyle: "italic" }}>
-        {alt || clean} — image not found
+        {alt || clean} — attachment not found
       </div>
     );
   }
-  if (!external && path && !IMAGE_RE.test(path)) {
-    return (
-      <div style={{ margin: "6px 0", fontSize: "var(--cv-text-xs)", color: "var(--cv-ink-faint)", fontStyle: "italic" }}>
-        {alt || clean} — attachment embeds are not supported yet
-      </div>
-    );
-  }
+  if (!shownPath) return null;
   return (
-    <div style={{ margin: "10px 0", maxWidth: 640 }}>
+    <div>
       {src === undefined ? (
-        <div style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)", fontStyle: "italic" }}>loading image…</div>
+        <div style={{ margin: "10px 0", fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)", fontStyle: "italic" }}>loading attachment…</div>
       ) : (
-        <img
-          src={src}
-          alt={alt || path || clean}
-          title={path || clean}
-          style={{ maxWidth: "100%", maxHeight: 420, borderRadius: 8, border: "1px solid var(--cv-hairline)", display: "block" }}
-        />
+        <AttachmentPreview path={shownPath} src={src} alt={alt} external={external} />
       )}
     </div>
   );
@@ -615,13 +700,13 @@ function NoteEmbed({ name, section, lookup, fetchPath, onLink, onTag, assetSrc, 
   assetFetch?: (p: string) => void;
 }) {
   const hit = lookup(name);
-  const isImg = !!hit && IMAGE_RE.test(hit.path);
-  const src = hit && isImg ? assetSrc?.(hit.path) : undefined;
-  const missing = hit ? (isImg ? src === undefined : hit.text === undefined) : false;
+  const isAttachment = !!hit && !hit.path.toLowerCase().endsWith(".md");
+  const src = hit && isAttachment ? assetSrc?.(hit.path) : undefined;
+  const missing = hit ? (isAttachment ? src === undefined : hit.text === undefined) : false;
   useEffect(() => {
     if (!hit) return;
-    if (isImg && src === undefined) assetFetch?.(hit.path);
-    else if (!isImg && hit.text === undefined) fetchPath?.(hit.path);
+    if (isAttachment && src === undefined) assetFetch?.(hit.path);
+    else if (!isAttachment && hit.text === undefined) fetchPath?.(hit.path);
   }, [hit?.path, hit?.text === undefined, src === undefined]);
   if (!hit) {
     return (
@@ -630,20 +715,11 @@ function NoteEmbed({ name, section, lookup, fetchPath, onLink, onTag, assetSrc, 
       </div>
     );
   }
-  if (isImg) {
-    return (
-      <div style={{ margin: "10px 0", maxWidth: 640 }}>
-        {src === undefined ? (
-          <div style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)", fontStyle: "italic" }}>loading image…</div>
-        ) : (
-          <img
-            src={src}
-            alt={hit.path}
-            title={hit.path}
-            style={{ maxWidth: "100%", maxHeight: 420, borderRadius: 8, border: "1px solid var(--cv-hairline)", display: "block" }}
-          />
-        )}
-      </div>
+  if (isAttachment) {
+    return src === undefined ? (
+      <div style={{ margin: "10px 0", fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)", fontStyle: "italic" }}>loading attachment…</div>
+    ) : (
+      <AttachmentPreview path={hit.path} src={src} />
     );
   }
   return (

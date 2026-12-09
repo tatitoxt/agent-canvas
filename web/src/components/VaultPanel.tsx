@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { panelRoot, actionBtn } from "./panelChrome";
 import { useBoard } from "../store/board";
 import { isTauri } from "../daemon/tauriClient";
@@ -6,7 +7,7 @@ import { downloadPdf } from "../lib/pdf";
 import { buildDoc, buildAskDoc } from "../lib/boardDocs";
 import { Icon } from "./icons";
 import { EmptyState } from "./EmptyState";
-import { ReadingView, IMAGE_RE } from "./noteView";
+import { ReadingView, IMAGE_RE, AttachmentPreview } from "./noteView";
 import { isExternalMarkdownHref, resolveMarkdownNotePath, resolveNotePath, resolveVaultFilePath } from "./notePath";
 import { GeneratePdfMenu } from "./GeneratePdfMenu";
 import { createVaultDraftLock, isVaultDraftRegistered, saveVaultDraftEditors, vaultDraftEditors, vaultDraftSavers } from "../board/vaultDraftRegistry";
@@ -103,13 +104,23 @@ function GraphView({ text, path, entries, onOpen }: {
   const [hover, setHover] = useState<string | null>(null);
   type Link = { name: string; label: string; kind: "wiki" | "markdown"; hit: string | null };
   const links: Link[] = [...new Set(
-    [...text.matchAll(/\[\[([^\]|]+)(?:\|[^\]]*)?\]\]/g)].map((m) => m[1].trim()),
-  )].map((name) => ({
-    name,
-    label: name,
-    kind: "wiki" as const,
-    hit: resolveNotePath(entries, name.split("#")[0]),
-  }));
+    [...text.matchAll(/\[\[([^\]|]+)(?:\|[^\]]*)?\]\]/g)]
+      // `![[asset.pdf]]` is an embed, not a note link. The leading bang is
+      // outside the wikilink match, so inspect the preceding character.
+      .filter((m) => m.index === 0 || text[m.index - 1] !== "!")
+      .map((m) => m[1].trim()),
+  )].flatMap((name) => {
+    const hit = resolveNotePath(entries, name.split("#")[0]);
+    // Binary vault files are indexed so attachments can embed and open, but
+    // the note graph stays an Obsidian-style map of notes only.
+    if (hit && !hit.toLowerCase().endsWith(".md")) return [];
+    return [{
+      name,
+      label: name,
+      kind: "wiki" as const,
+      hit,
+    }];
+  });
   const mdLinks: Link[] = [...new Set(
     [...text.matchAll(/\[([^\]]+)\]\(([^)]+\.md(?:[?#][^)]*)?)\)/gi)].map((m) => m[2].trim()),
   )]
@@ -363,16 +374,18 @@ function FileTree({ entries, collapsed, toggle, vaultFile, onOpen, onPin, onBook
             >
               ★
             </span>
-            <span
-              role="button" title="pin as live card on the board"
-              onClick={(ev) => { ev.stopPropagation(); onPin(e); }}
-              style={{ color: "var(--cv-ink-faint)", cursor: "pointer", padding: "0 3px" }}
-            >
-              ⌖
-            </span>
+            {e.toLowerCase().endsWith(".md") && (
+              <span
+                role="button" title="pin as live card on the board"
+                onClick={(ev) => { ev.stopPropagation(); onPin(e); }}
+                style={{ color: "var(--cv-ink-faint)", cursor: "pointer", padding: "0 3px" }}
+              >
+                ⌖
+              </span>
+            )}
             <span
               role="button"
-              title={armedDel === e ? "click again to delete for real" : "delete this note (removes the real file)"}
+              title={armedDel === e ? "click again to delete for real" : e.toLowerCase().endsWith(".md") ? "delete this note (moves it to .trash)" : "delete this attachment (moves it to .trash)"}
               onClick={(ev) => { ev.stopPropagation(); onDelete(e); }}
               style={{ color: armedDel === e ? "#e07070" : "var(--cv-ink-faint)", cursor: "pointer", padding: "0 3px", fontSize: "var(--cv-text-xxs)", fontWeight: armedDel === e ? 700 : 400 }}
             >
@@ -798,13 +811,16 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
   const [outlineOpen, setOutlineOpen] = useState(false);
   const [backlinksOpen, setBacklinksOpen] = useState(false);
   const [imgView, setImgView] = useState<string | null>(null);
+  const [attachmentView, setAttachmentView] = useState<string | null>(null);
   const [pendingAnchor, setPendingAnchor] = useState<string | null>(null);
 
-  // Click in the tree: .md opens the reader, an image opens a lightbox.
+  // Click in the tree: .md opens the reader, an image opens a lightbox,
+  // and other binary attachments open in the attachment viewer.
   const openEntry = (e: string) => {
     if (useBoard.getState().vaultDir !== vaultDir) return;
     if (IMAGE_RE.test(e)) { setImgView(e); vaultAsset(e); }
-    else void openNote(e);
+    else if (e.toLowerCase().endsWith(".md")) void openNote(e);
+    else { setAttachmentView(e); vaultAsset(e); }
   };
 
   const changeVault = async (nextDir: string) => {
@@ -1293,7 +1309,7 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
           <input
             value={filter}
             onChange={(e) => setFilter(e.target.value)}
-            placeholder={`${vaultEntries.length} notes — filter or search inside…`}
+            placeholder={`${vaultEntries.length} files — filter or search inside…`}
             style={{ width: "100%", boxSizing: "border-box", background: "var(--cv-glass-hi)", border: "1px solid var(--cv-glass-edge)", borderRadius: 999, padding: "5px 12px 5px 26px", fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink)", outline: "none" }}
           />
         </div>
@@ -1786,7 +1802,7 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
           </EmptyState>
         </div>
       )}
-      {ctxMenu && (
+      {ctxMenu && createPortal(
         <>
           <div
             style={{ position: "fixed", inset: 0, zIndex: 90 }}
@@ -1804,18 +1820,20 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
               {ctxMenu.path}
             </div>
             {[
-              { label: IMAGE_RE.test(ctxMenu.path) ? "Open image" : "Open note", fn: () => openEntry(ctxMenu.path) },
-              { label: "Pin to board", fn: () => useBoard.getState().mdNodeAdd(ctxMenu.path) },
-              { label: "Run as task", fn: () => {
-                const title = ctxMenu.path.replace(/\.md$/, "").split("/").pop() ?? "note";
-                const abs = `${vaultDir.replace(/\/+$/, "")}/${ctxMenu.path}`;
-                useBoard.getState().spawn(
-                  `task-${title.toLowerCase().replace(/[^\w-]+/g, "-").slice(0, 24)}`,
-                  "claude", undefined, undefined, undefined,
-                  `Work from this vault note: ${abs} — read the file first, then act on it.`,
-                );
-                notify(`spawned agent from "${title}"`);
-              } },
+              { label: IMAGE_RE.test(ctxMenu.path) ? "Open image" : ctxMenu.path.toLowerCase().endsWith(".md") ? "Open note" : "Open attachment", fn: () => openEntry(ctxMenu.path) },
+              ...(ctxMenu.path.toLowerCase().endsWith(".md") ? [
+                { label: "Pin to board", fn: () => useBoard.getState().mdNodeAdd(ctxMenu.path) },
+                { label: "Run as task", fn: () => {
+                  const title = ctxMenu.path.replace(/\.md$/, "").split("/").pop() ?? "note";
+                  const abs = `${vaultDir.replace(/\/+$/, "")}/${ctxMenu.path}`;
+                  useBoard.getState().spawn(
+                    `task-${title.toLowerCase().replace(/[^\w-]+/g, "-").slice(0, 24)}`,
+                    "claude", undefined, undefined, undefined,
+                    `Work from this vault note: ${abs} — read the file first, then act on it.`,
+                  );
+                  notify(`spawned agent from "${title}"`);
+                } },
+              ] : []),
               { label: bookmarks.has(ctxMenu.path) ? "Remove bookmark" : "Bookmark", fn: () => toggleBookmark(ctxMenu.path) },
               { label: "Copy wikilink", fn: () => { const n = ctxMenu.path.replace(/\.md$/, "").split("/").pop()!; void navigator.clipboard?.writeText(`[[${n}]]`).catch(() => {}); notify(`[[${n}]] copied`); } },
             ].map((it) => (
@@ -1836,9 +1854,36 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
               {armedDel === ctxMenu.path ? "Confirm delete → .trash" : "Move to .trash"}
             </button>
           </div>
-        </>
+        </>,
+        document.body,
       )}
-      {imgView && (
+      {attachmentView && createPortal(
+        <div
+          onClick={() => setAttachmentView(null)}
+          style={{
+            position: "fixed", inset: 0, zIndex: 60, display: "grid", placeItems: "center",
+            background: "rgba(0,0,0,0.72)",
+          }}
+        >
+          <div
+            className="glass"
+            onClick={(e) => e.stopPropagation()}
+            style={{ width: "min(760px, 84vw)", maxHeight: "84vh", overflow: "auto", padding: 14, borderRadius: 14 }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, marginBottom: 8 }}>
+              <span style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{attachmentView}</span>
+              <button aria-label="Close attachment preview" style={{ border: "none", background: "none", color: "var(--cv-ink-dim)", cursor: "pointer", fontSize: "var(--cv-text-md)" }} onClick={() => setAttachmentView(null)}>×</button>
+            </div>
+            {vaultAssets[attachmentView] ? (
+              <AttachmentPreview path={attachmentView} src={vaultAssets[attachmentView]} />
+            ) : (
+              <div style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)", fontStyle: "italic", padding: 20 }}>loading attachment…</div>
+            )}
+          </div>
+        </div>,
+        document.body,
+      )}
+      {imgView && createPortal(
         <div
           onClick={() => setImgView(null)}
           style={{
@@ -1861,7 +1906,8 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
               <div style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)", fontStyle: "italic", padding: 20 }}>loading image…</div>
             )}
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
     </div>
   );

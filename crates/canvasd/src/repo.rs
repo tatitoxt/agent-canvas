@@ -10,9 +10,10 @@ use std::path::{Path, PathBuf};
 use crate::paths::{expand_tilde, wire_rel_path};
 use crate::store::Store;
 
-/// Recursively list `.md` files under a vault root. Skips dotfiles,
+/// Recursively list notes and attachments under a vault root. Skips dotfiles,
 /// node_modules/target/dist/build, never follows symlinks, caps the
-/// traversal at 5000 pending+found paths.
+/// traversal at 5000 pending+found paths. Obsidian's explorer shows binary
+/// attachments beside notes, and embed resolution depends on those paths.
 pub fn vault_list_entries(root: &PathBuf) -> std::io::Result<Vec<String>> {
     let mut entries = Vec::new();
     let mut stack = vec![root.clone()];
@@ -37,7 +38,7 @@ pub fn vault_list_entries(root: &PathBuf) -> std::io::Result<Vec<String>> {
                 }
                 if p.is_dir() && stack.len() + entries.len() < 5000 {
                     stack.push(p);
-                } else if name.ends_with(".md") || is_vault_image(&name) {
+                } else if p.is_file() {
                     if let Ok(rel) = p.strip_prefix(root) {
                         // Wire format is forward-slash on every platform —
                         // the client splits/matches on `/` (Obsidian style).
@@ -49,19 +50,6 @@ pub fn vault_list_entries(root: &PathBuf) -> std::io::Result<Vec<String>> {
     }
     entries.sort();
     Ok(entries)
-}
-
-/// Image attachments Obsidian shows in the file explorer — listed beside
-/// the notes so `![[img.png]]` embeds can resolve them.
-fn is_vault_image(name: &str) -> bool {
-    matches!(
-        name.rsplit('.')
-            .next()
-            .unwrap_or("")
-            .to_ascii_lowercase()
-            .as_str(),
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "ico"
-    )
 }
 
 /// Recursively list ALL files under a repo root for the explorer panel.
