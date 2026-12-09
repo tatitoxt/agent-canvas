@@ -12,7 +12,11 @@ import {
   type CoordinatorInputResult,
   type Handlers,
   type SnapshotMemoryCard,
+  sha256Hex,
 } from "./client";
+
+const TAURI_VAULT_WRITE_TICKET_TEXT_BYTES = 1024 * 1024;
+const TAURI_VAULT_WRITE_MAX_BYTES = 64 * 1024 * 1024;
 
 const b64encode = (bytes: Uint8Array) => {
   let bin = "";
@@ -391,18 +395,90 @@ export class TauriCanvasClient {
     void invoke("repo_write", { dir, path, text, baseText }).catch(console.error);
   }
 
-  vaultRead(dir: string, path: string, requestId?: string): boolean {
+  private legacyVaultRead(dir: string, path: string, requestId?: string) {
     void invoke("vault_read", { dir, path, requestId }).catch((error) => {
       if (requestId) this.handlers.onControl({
         type: "vault_read_result", request_id: requestId, dir, path, text: null, error: String(error),
       });
       else this.reportFailure("vault_read", error);
     });
+  }
+
+  vaultRead(dir: string, path: string, requestId?: string): boolean {
+    if (!requestId) {
+      this.legacyVaultRead(dir, path, requestId);
+      return true;
+    }
+    const legacyFallback = () => this.legacyVaultRead(dir, path, requestId);
+    const emitError = (error: unknown) => {
+      const detail = typeof error === "string" ? error : error instanceof Error ? error.message : String(error);
+      this.handlers.onControl({
+        type: "vault_read_result", request_id: requestId, dir, path, text: null, error: detail,
+      });
+    };
+    void invoke<VaultAssetTicket>("vault_read_ticket", { dir, path }).then(async (ticket) => {
+      const url = `http://127.0.0.1:${ticket.port}/api/vault-read?ticket=${encodeURIComponent(ticket.token)}`;
+      let response: Response;
+      try {
+        response = await fetch(url);
+      } catch {
+        // Reads are idempotent, so a dead embedded server can safely fall
+        // back to the legacy invoke without risking a double write.
+        legacyFallback();
+        return;
+      }
+      if (!response.ok) {
+        emitError((await response.text().catch(() => "")).trim() || `vault read failed (${response.status})`);
+        return;
+      }
+      let text: string;
+      try {
+        text = await response.text();
+      } catch {
+        legacyFallback();
+        return;
+      }
+      this.handlers.onControl({
+        type: "vault_read_result", request_id: requestId, dir, path, text, error: null,
+      });
+    }, (error) => {
+      const detail = typeof error === "string" ? error : error instanceof Error ? error.message : String(error);
+      if (detail.includes("embedded vault asset server unavailable")) legacyFallback();
+      else emitError(detail);
+    });
     return true;
   }
 
   vaultPeek(dir: string, path: string) {
-    void invoke("vault_peek", { dir, path }).catch(console.error);
+    const legacyFallback = () => {
+      void invoke("vault_peek", { dir, path }).catch(console.error);
+    };
+    void invoke<VaultAssetTicket>("vault_read_ticket", { dir, path }).then(async (ticket) => {
+      const url = `http://127.0.0.1:${ticket.port}/api/vault-read?ticket=${encodeURIComponent(ticket.token)}`;
+      let response: Response;
+      try {
+        response = await fetch(url);
+      } catch {
+        legacyFallback();
+        return;
+      }
+      if (!response.ok) {
+        this.handlers.onError?.((await response.text().catch(() => "")).trim() || `vault note failed (${response.status})`);
+        return;
+      }
+      let text: string;
+      try {
+        text = await response.text();
+      } catch {
+        legacyFallback();
+        return;
+      }
+      this.handlers.onControl({ type: "vault_peeked", dir, path, text });
+    }, (error) => {
+      const detail = typeof error === "string" ? error : error instanceof Error ? error.message : String(error);
+      if (detail.includes("embedded vault asset server unavailable")) legacyFallback();
+      else this.handlers.onError?.(`Vault note could not be loaded: ${detail}`);
+    });
   }
 
   vaultAsset(dir: string, path: string) {
@@ -449,7 +525,39 @@ export class TauriCanvasClient {
     return true;
   }
 
-  async vaultWrite(dir: string, path: string, text: string, baseText?: string, createOnly = false, recreateMissing?: boolean): Promise<boolean> {
+  async vaultWrite(dir: string, path: string, text: string, baseText?: string, createOnly = false, recreateMissing = false): Promise<boolean> {
+    const textBytes = new TextEncoder().encode(text);
+    if (textBytes.byteLength > TAURI_VAULT_WRITE_TICKET_TEXT_BYTES) {
+      if (textBytes.byteLength > TAURI_VAULT_WRITE_MAX_BYTES) {
+        throw new Error("Vault notes over 64 MiB cannot be saved from the board yet.");
+      }
+      const baseSha256 = baseText === undefined ? undefined : await sha256Hex(baseText);
+      if (baseText === undefined || baseSha256) {
+        let ticket: VaultAssetTicket;
+        try {
+          ticket = await invoke<VaultAssetTicket>("vault_write_ticket", {
+            dir, path, baseSha256: baseSha256 ?? null, createOnly, recreateMissing,
+          });
+        } catch (error) {
+          const detail = typeof error === "string" ? error : error instanceof Error ? error.message : String(error);
+          if (!detail.includes("embedded vault asset server unavailable")) throw error;
+          await invoke("vault_write", { dir, path, text, baseText: baseText ?? null, createOnly, recreateMissing });
+          return true;
+        }
+        const url = `http://127.0.0.1:${ticket.port}/api/vault-write?ticket=${encodeURIComponent(ticket.token)}`;
+        const response = await fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "text/plain; charset=utf-8" },
+          body: textBytes,
+          cache: "no-store",
+        });
+        if (!response.ok) {
+          const detail = (await response.text().catch(() => "")).trim();
+          throw new Error(detail || `Vault note could not be saved (HTTP ${response.status}).`);
+        }
+        return true;
+      }
+    }
     await invoke("vault_write", { dir, path, text, baseText: baseText ?? null, createOnly, recreateMissing });
     return true;
   }
