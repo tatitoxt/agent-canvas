@@ -166,6 +166,17 @@ test("Canvas Bridge installs, reads official plugin state and queues note comman
   }));
   await expect(page.locator(".react-flow__node[data-id='panel-vault']")).toContainText("Updated inside official Obsidian", { timeout: 10_000 });
 
+  writeFileSync(join(isolated, "Follow target.md"), "# Follow target\n\nOpened automatically from Obsidian.\n");
+  await page.locator("button[title*='vault menu']").first().click();
+  await page.locator(".vp-menuitem", { hasText: "Follow Obsidian note changes" }).click();
+  writeFileSync(join(pluginDir, "bridge-state.json"), JSON.stringify({
+    protocol: 1,
+    activeFile: "Follow target.md",
+    heartbeatAt: new Date().toISOString(),
+    reason: "file-open",
+  }));
+  await expect(page.locator(".react-flow__node[data-id='panel-vault']")).toContainText("Opened automatically from Obsidian", { timeout: 10_000 });
+
   await page.locator(".react-flow__node[data-id='panel-vault'] .vault-file", { hasText: "Bridge target" }).first().click();
   const handoff = page.locator("button", { hasText: "Obsidian" }).first();
   await expect(handoff).toBeVisible({ timeout: 8_000 });

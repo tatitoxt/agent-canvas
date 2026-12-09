@@ -3,7 +3,7 @@ const fs = require("fs");
 const path = require("path");
 
 const PROTOCOL = 1;
-const VERSION = "0.1.1";
+const VERSION = "0.1.2";
 const PLUGIN_ID = "canvas-bridge";
 const HEARTBEAT_MS = 5000;
 const GRAPH_DEBOUNCE_MS = 1500;
@@ -87,7 +87,10 @@ module.exports = class CanvasBridgePlugin extends Plugin {
   }
 
   recordVaultEvent(kind, file, oldPath) {
-    if (!isMarkdownFile(file)) return;
+    // Content mirroring only cares about markdown modifications, but folder
+    // and attachment create/rename/delete events still change the vault tree
+    // Canvas lists. Record those structural events as well.
+    if (kind === "modify" && !isMarkdownFile(file)) return;
     this.lastVaultEvent = {
       kind,
       path: file.path,
@@ -95,7 +98,7 @@ module.exports = class CanvasBridgePlugin extends Plugin {
       at: new Date().toISOString(),
     };
     this.writeGraphSoon();
-    void this.writeState(`vault-${kind}`);
+    this.writeStateSoon(`vault-${kind}`);
   }
 
   writeGraphSoon() {

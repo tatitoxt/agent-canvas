@@ -734,6 +734,8 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
   const obsidianBridgeStatus = useBoard((s) => s.obsidianBridgeStatus);
   const obsidianBridgeOpen = useBoard((s) => s.obsidianBridgeOpen);
   const obsidianBridgeSync = useBoard((s) => s.obsidianBridgeSync);
+  const obsidianFollow = useBoard((s) => s.obsidianFollow);
+  const setObsidianFollow = useBoard((s) => s.setObsidianFollow);
   const mdNodeAdd = useBoard((s) => s.mdNodeAdd);
   const vaultWrite = useBoard((s) => s.vaultWrite);
   const vaultDelete = useBoard((s) => s.vaultDelete);
@@ -1455,6 +1457,10 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
             ...(bridgeConnected
               ? [{ label: "Sync Obsidian metadata now", fn: () => { obsidianBridgeSync(); setMoreOpen(false); } }]
               : []),
+            ...(vaultDir ? [{
+              label: `${obsidianFollow ? "✓ " : ""}Follow Obsidian note changes`,
+              fn: () => { setObsidianFollow(!obsidianFollow); setMoreOpen(false); },
+            }] : []),
             {
               label: "Detect vaults on this machine",
               fn: () => { vaultDiscover(); setSwitchOpen(true); setMoreOpen(false); },

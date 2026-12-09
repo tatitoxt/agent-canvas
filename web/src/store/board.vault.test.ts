@@ -97,6 +97,41 @@ describe("Obsidian bridge actions", () => {
       false,
     );
   });
+
+  it("follow mode persists and immediately opens the active Obsidian note", () => {
+    const original = useBoard.getState();
+    const open = vi.fn(async () => true);
+    localStorage.removeItem("cv-obsidian-follow");
+    useBoard.setState({
+      obsidianBridge: {
+        dir: "/vault",
+        installed: true,
+        version: "0.1.2",
+        state: { protocol: 1, activeFile: "Obsidian Note.md" },
+        graph: null,
+        outbox: [],
+      },
+      vaultFile: { path: "Current.md", text: "current" },
+      vaultOpenNote: open,
+    });
+    try {
+      useBoard.getState().setObsidianFollow(true);
+      expect(localStorage.getItem("cv-obsidian-follow")).toBe("1");
+      expect(useBoard.getState().obsidianFollow).toBe(true);
+      expect(open).toHaveBeenCalledWith("Obsidian Note.md");
+
+      useBoard.getState().setObsidianFollow(false);
+      expect(localStorage.getItem("cv-obsidian-follow")).toBeNull();
+    } finally {
+      useBoard.setState({
+        obsidianBridge: original.obsidianBridge,
+        obsidianFollow: original.obsidianFollow,
+        vaultFile: original.vaultFile,
+        vaultOpenNote: original.vaultOpenNote,
+      });
+      localStorage.removeItem("cv-obsidian-follow");
+    }
+  });
 });
 
 describe("vault pin hydration", () => {

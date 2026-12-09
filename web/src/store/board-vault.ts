@@ -140,6 +140,7 @@ export type ObsidianBridgeSnapshot = {
 export type VaultSliceState = {
   vaultDir: string;
   obsidianBridge: ObsidianBridgeSnapshot | null;
+  obsidianFollow: boolean;
   vaultEntries: string[];
   vaultListing: { dir: string; status: "loading" | "ready" } | { dir: string; status: "unavailable"; error: string } | null;
   vaultFileTarget: string | null;
@@ -179,6 +180,7 @@ export type VaultSliceActions = {
   obsidianBridgeStatus: () => boolean;
   obsidianBridgeOpen: (path: string, create?: boolean) => boolean;
   obsidianBridgeSync: () => boolean;
+  setObsidianFollow: (enabled: boolean) => void;
   openObsidian: (path: string) => Promise<void>;
   closeVaultFile: () => void;
   resizeMdNode: (id: string, w: number, h: number, persist?: boolean, boardId?: string, pos?: { x: number; y: number }) => void;
@@ -192,6 +194,9 @@ export function createVaultSlice(set: VaultSet, get: VaultGet, deps: VaultSliceD
   const initialState: VaultSliceState = {
     vaultDir: "",
     obsidianBridge: null,
+    obsidianFollow: (() => {
+      try { return localStorage.getItem("cv-obsidian-follow") === "1"; } catch { return false; }
+    })(),
     vaultEntries: [],
     vaultListing: null,
     vaultFileTarget: null,
@@ -487,6 +492,15 @@ export function createVaultSlice(set: VaultSet, get: VaultGet, deps: VaultSliceD
         window.setTimeout(() => get().obsidianBridgeStatus(), 2_000);
       }
       return sent;
+    },
+    setObsidianFollow: (enabled) => {
+      try {
+        if (enabled) localStorage.setItem("cv-obsidian-follow", "1");
+        else localStorage.removeItem("cv-obsidian-follow");
+      } catch { /* noop */ }
+      set({ obsidianFollow: enabled });
+      const activeFile = get().obsidianBridge?.state?.activeFile;
+      if (enabled && activeFile && get().vaultFile?.path !== activeFile) void get().vaultOpenNote(activeFile);
     },
     openObsidian: async (path) => {
       const vaultDir = get().vaultDir;

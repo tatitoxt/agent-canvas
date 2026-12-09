@@ -149,6 +149,12 @@ try {
   assert.equal(created.filter((notePath) => notePath === "Race.md").length, 1);
   second.onunload();
 
+  plugin.recordVaultEvent("rename", { path: "Folder" }, "Old Folder");
+  assert.equal(plugin.lastVaultEvent.kind, "rename");
+  assert.equal(plugin.lastVaultEvent.path, "Folder");
+  plugin.recordVaultEvent("modify", { path: "image.png", extension: "png" });
+  assert.equal(plugin.lastVaultEvent.path, "Folder");
+
   plugin.onunload();
   const unloaded = JSON.parse(fs.readFileSync(path.join(bridge, "bridge-state.json"), "utf8"));
   assert.equal(unloaded.reason, "unloaded");
