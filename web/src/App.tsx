@@ -43,7 +43,8 @@ import { checkForUpdatesOnLaunch } from "./lib/updater";
 import { registerLiveAgentCloseGuard } from "./daemon/liveAgentCloseGuard";
 import { TermNode } from "./board/TermNode";
 import { useBoard } from "./store/board";
-import { minimapNodeColor } from "./board/minimap";
+import { minimapNodeClassName, minimapNodeColor } from "./board/minimap";
+import { MiniMapNodeWithEdges } from "./board/MinimapNodeWithEdges";
 import { countRender } from "./lib/renderProbe";
 import { hasDirtyWindowVaultDrafts, saveWindowVaultDrafts } from "./board/vaultDraftRegistry";
 import type { BoardNodeData } from "./board/types";
@@ -62,6 +63,10 @@ const CardMenu = lazy(() => import("./components/CardMenu").then((m) => ({ defau
 const PaneMenu = lazy(() => import("./components/PaneMenu").then((m) => ({ default: m.PaneMenu })));
 const DigestPanel = lazy(() => import("./components/DigestPanel").then((m) => ({ default: m.DigestPanel })));
 const StudioPanel = lazy(() => import("./components/StudioPanel").then((m) => ({ default: m.StudioPanel })));
+
+const MINIMAP_RIGHT_GAP = 184;
+const MINIMAP_BOTTOM_GAP = 15;
+const MINIMAP_RESIZE_HIT = 18;
 
 /** One boundary per overlay: a first-open chunk fetch must never blank the
  * rest of the canvas chrome, so each lazy overlay suspends alone. */
@@ -582,17 +587,31 @@ function Board() {
         proOptions={{ hideAttribution: true }}
       >
         {/* resize grip at the minimap's top-left corner — drag to resize */}
-        <div
-          title="Resize minimap"
+        <button
+          type="button"
+          title="Resize minimap — drag or use arrow keys"
+          aria-label="Resize minimap"
+          className="cv-minimap-resize"
           style={{
             position: "absolute",
-            right: 10 + 84 + mmSize.w - 5,
-            bottom: 10 + mmSize.h - 5,
-            width: 10,
-            height: 10,
+            right: MINIMAP_RIGHT_GAP + mmSize.w - MINIMAP_RESIZE_HIT / 2,
+            width: MINIMAP_RESIZE_HIT,
+            "--cv-minimap-grip-bottom": `${MINIMAP_BOTTOM_GAP + mmSize.h - MINIMAP_RESIZE_HIT / 2}px`,
+            height: MINIMAP_RESIZE_HIT,
             cursor: "nwse-resize",
             zIndex: 10,
-            borderRadius: 2,
+          } as React.CSSProperties}
+          onKeyDown={(e) => {
+            const dw = e.key === "ArrowLeft" ? 8 : e.key === "ArrowRight" ? -8 : 0;
+            const dh = e.key === "ArrowUp" ? 8 : e.key === "ArrowDown" ? -8 : 0;
+            if (!dw && !dh) return;
+            e.preventDefault();
+            const next = {
+              w: Math.min(320, Math.max(96, mmSize.w + dw)),
+              h: Math.min(220, Math.max(64, mmSize.h + dh)),
+            };
+            setMmSize(next);
+            localStorage.setItem("cv-minimap-size", JSON.stringify(next));
           }}
           onPointerDown={(e) => {
             e.preventDefault();
@@ -600,22 +619,29 @@ function Board() {
             const sy = e.clientY;
             const sw = mmSize.w;
             const sh = mmSize.h;
+            let latest = { w: sw, h: sh };
             const move = (ev: PointerEvent) => {
-              const next = {
+              latest = {
                 w: Math.min(320, Math.max(96, sw + (sx - ev.clientX))),
                 h: Math.min(220, Math.max(64, sh + (sy - ev.clientY))),
               };
-              setMmSize(next);
-              localStorage.setItem("cv-minimap-size", JSON.stringify(next));
+              setMmSize(latest);
             };
             const up = () => {
+              localStorage.setItem("cv-minimap-size", JSON.stringify(latest));
               window.removeEventListener("pointermove", move);
               window.removeEventListener("pointerup", up);
+              window.removeEventListener("pointercancel", up);
             };
             window.addEventListener("pointermove", move);
             window.addEventListener("pointerup", up);
+            window.addEventListener("pointercancel", up);
           }}
-        />
+        >
+          <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
+            <path d="M4 14 L14 4 M7.5 14 L14 7.5 M4 10.5 L10.5 4" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
+          </svg>
+        </button>
         <MiniMap
           position="bottom-right"
           pannable
@@ -623,7 +649,7 @@ function Board() {
           style={{
             width: mmSize.w,
             height: mmSize.h,
-            marginRight: 184,
+            marginRight: MINIMAP_RIGHT_GAP,
             "--xy-minimap-mask-background-color": "var(--cv-minimap-mask)",
             "--xy-minimap-mask-stroke-color": "var(--cv-accent)",
             "--xy-minimap-node-stroke-color": "var(--cv-minimap-node-stroke)",
@@ -632,11 +658,28 @@ function Board() {
           maskStrokeWidth={1.5}
           nodeStrokeWidth={1}
           nodeColor={minimapNodeColor}
+          nodeClassName={minimapNodeClassName}
+          nodeComponent={MiniMapNodeWithEdges}
           onClick={(_e, pos) => setCenter(pos.x, pos.y, { zoom: getZoom(), duration: 250 })}
           onNodeClick={(_e, node) =>
             setCenter(node.position.x + (node.measured?.width ?? 0) / 2, node.position.y + (node.measured?.height ?? 0) / 2, { zoom: Math.max(getZoom(), 0.9), duration: 250 })
           }
         />
+        {boardEmpty && (
+          <div
+            className="cv-minimap-empty"
+            aria-hidden="true"
+            style={{
+              width: mmSize.w,
+              height: mmSize.h,
+              right: MINIMAP_RIGHT_GAP,
+              "--cv-minimap-empty-bottom": `${MINIMAP_BOTTOM_GAP}px`,
+            } as React.CSSProperties}
+          >
+            <Icon name="plus" size={12} />
+            <span>empty space</span>
+          </div>
+        )}
         <ViewportTracker />
         <AnchorCables nav={nav} />
         {dragGhost && (

@@ -548,12 +548,62 @@ body,
 .react-flow__minimap svg {
   display: block;
 }
+.cv-minimap-resize {
+  bottom: var(--cv-minimap-grip-bottom, 15px);
+  display: grid;
+  place-items: center;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--cv-ink) 16%, transparent);
+  background: color-mix(in srgb, var(--cv-glass) 82%, var(--cv-base));
+  color: color-mix(in srgb, var(--cv-ink) 66%, transparent);
+  opacity: 0.68;
+  transition: opacity var(--cv-motion-fast) var(--cv-ease-out), background var(--cv-motion-fast) var(--cv-ease-out), color var(--cv-motion-fast) var(--cv-ease-out);
+}
+.cv-minimap-resize:hover,
+.cv-minimap-resize:focus-visible {
+  opacity: 1;
+  color: var(--cv-ink);
+  background: var(--cv-glass-hi);
+}
+.cv-minimap-empty {
+  position: absolute;
+  bottom: var(--cv-minimap-empty-bottom, 15px);
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  pointer-events: none;
+  color: color-mix(in srgb, var(--cv-ink) 48%, transparent);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.cv-minimap-empty span {
+  max-width: calc(100% - 14px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .react-flow__minimap-node {
   cursor: pointer;
   rx: 2.5px;
   fill-opacity: 0.82;
   stroke-width: 0.8;
   transition: filter var(--cv-motion-fast) var(--cv-ease-out), fill-opacity var(--cv-motion-fast) var(--cv-ease-out);
+}
+.react-flow__minimap-node.cv-minimap-node-panel {
+  fill-opacity: 0.62;
+}
+.react-flow__minimap-node.cv-minimap-node-workspace {
+  fill-opacity: 0.58;
+}
+.react-flow__minimap-node.cv-minimap-node-agent,
+.react-flow__minimap-node.cv-minimap-node-term,
+.react-flow__minimap-node.cv-minimap-node-orchestrator {
+  fill-opacity: 0.9;
 }
 .react-flow__minimap-node:hover {
   fill-opacity: 0.96;
@@ -570,6 +620,12 @@ body,
      the minimap; lift the map above it instead of letting the two overlap. */
   .react-flow__minimap {
     bottom: 74px !important;
+  }
+  .cv-minimap-empty {
+    bottom: 89px;
+  }
+  .cv-minimap-resize {
+    bottom: calc(var(--cv-minimap-grip-bottom, 15px) + 74px);
   }
 }
 

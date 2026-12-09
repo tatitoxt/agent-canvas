@@ -44,6 +44,11 @@ export function minimapTypeColor(node: Node): string {
   return type ? MINIMAP_TYPE_COLORS[type] : MINIMAP_FALLBACK_COLOR;
 }
 
+export function minimapNodeClassName(node: Node): string {
+  const type = minimapTypeForNode(node);
+  return type ? `cv-minimap-node-${type}` : "";
+}
+
 /**
  * Minimap color is type-first. Selection does not replace the hue; it mixes
  * towards the theme foreground, so a selected amber terminal is still amber —
