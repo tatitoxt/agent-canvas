@@ -107,6 +107,43 @@ describe("panel nodes", () => {
     expect(saved.main["panel-vault"].y).toBe(96);
   });
 
+  it("shrinks a visible panel when the window viewport becomes short and narrow", () => {
+    const before = { left: 0, top: 72, right: 1280, bottom: 841 };
+    const after = { left: 0, top: 72, right: 884, bottom: 459 };
+    useBoard.getState().openPanelNode("vault", { x: 169, y: 110 });
+    useBoard.setState({ viewportRect: after, viewportZoom: 1, zoomPct: 100 });
+    useBoard.getState().fitPanelsToViewport(before);
+    const n = node("panel-vault")!;
+    expect(n.w).toBeLessThan(680);
+    expect(n.h).toBeLessThan(520);
+    expect(n.x + n.w).toBeLessThanOrEqual(after.right - (80 + 148 + 16) - 16 + 0.5);
+    expect(n.y + n.h).toBeLessThanOrEqual(after.bottom - 72 + 0.5);
+    expect(n.viewportFit?.original).toEqual({ x: 169, y: 110, w: 680, h: 520 });
+  });
+
+  it("restores the original panel rect when the viewport grows again", () => {
+    const before = { left: 0, top: 72, right: 1280, bottom: 841 };
+    const after = { left: 0, top: 72, right: 884, bottom: 459 };
+    useBoard.getState().openPanelNode("vault", { x: 169, y: 110 });
+    useBoard.setState({ viewportRect: after, viewportZoom: 1, zoomPct: 100 });
+    useBoard.getState().fitPanelsToViewport(before);
+    useBoard.setState({ viewportRect: before, viewportZoom: 1, zoomPct: 100 });
+    useBoard.getState().fitPanelsToViewport(after);
+    const n = node("panel-vault")!;
+    expect({ x: n.x, y: n.y, w: n.w, h: n.h }).toEqual({ x: 169, y: 110, w: 680, h: 520 });
+    expect(n.viewportFit).toBeUndefined();
+  });
+
+  it("does not teleport a panel that was already outside the viewport before resizing", () => {
+    const before = { left: 0, top: 72, right: 1280, bottom: 841 };
+    const after = { left: 0, top: 72, right: 884, bottom: 459 };
+    useBoard.getState().openPanelNode("vault", { x: 1100, y: 110 });
+    useBoard.setState({ viewportRect: after, viewportZoom: 1, zoomPct: 100 });
+    useBoard.getState().fitPanelsToViewport(before);
+    const n = node("panel-vault")!;
+    expect({ x: n.x, y: n.y, w: n.w, h: n.h }).toEqual({ x: 1100, y: 110, w: 680, h: 520 });
+  });
+
   it("every panel card respects its PANEL_META minimums after any resize", () => {
     for (const [key, meta] of Object.entries(PANEL_META)) {
       reset();

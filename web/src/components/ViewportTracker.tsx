@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useViewport } from "@xyflow/react";
 import { useBoard } from "../store/board";
 import { readSafeCanvasLeft, readSafeCanvasTop } from "../board/viewportChrome";
@@ -7,6 +7,12 @@ import { readSafeCanvasLeft, readSafeCanvasTop } from "../board/viewportChrome";
 export function ViewportTracker() {
   const { zoom, x: vpX, y: vpY } = useViewport();
   const [winSize, setWinSize] = useState(() => ({ w: window.innerWidth, h: window.innerHeight }));
+  const previous = useRef<{ winSize: { w: number; h: number }; rect: { left: number; top: number; right: number; bottom: number } } | null>(null);
+  const resizeBaseRect = useRef<{ left: number; top: number; right: number; bottom: number } | null>(null);
+  const fitTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    if (fitTimer.current) clearTimeout(fitTimer.current);
+  }, []);
   useEffect(() => {
     const onResize = () => setWinSize({ w: window.innerWidth, h: window.innerHeight });
     window.addEventListener("resize", onResize);
@@ -33,7 +39,19 @@ export function ViewportTracker() {
       right: (bounds.right - vpX) / zoom,
       bottom: (bounds.bottom - vpY) / zoom,
     };
+    const prior = previous.current;
     useBoard.setState({ viewportRect, viewportZoom: zoom });
+    if (prior && (prior.winSize.w !== winSize.w || prior.winSize.h !== winSize.h)) {
+      if (!resizeBaseRect.current) resizeBaseRect.current = prior.rect;
+      if (fitTimer.current) clearTimeout(fitTimer.current);
+      const baseRect = resizeBaseRect.current;
+      fitTimer.current = setTimeout(() => {
+        useBoard.getState().fitPanelsToViewport(baseRect);
+        resizeBaseRect.current = null;
+        fitTimer.current = null;
+      }, 90);
+    }
+    previous.current = { winSize, rect: viewportRect };
   }, [vpX, vpY, zoom, winSize]);
   useEffect(() => {
     useBoard.setState({ zoomPct: Math.round(zoom * 100) });

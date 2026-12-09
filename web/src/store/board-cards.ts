@@ -73,11 +73,35 @@ function readLiveViewport(): { rect: { left: number; top: number; right: number;
 }
 
 type CardRect = { x: number; y: number; w: number; h: number };
+type ViewportRect = { left: number; top: number; right: number; bottom: number };
 
 function overlapArea(a: CardRect, b: CardRect, gap = 0) {
   const x = Math.max(0, Math.min(a.x + a.w, b.x + b.w + gap) - Math.max(a.x, b.x - gap));
   const y = Math.max(0, Math.min(a.y + a.h, b.y + b.h + gap) - Math.max(a.y, b.y - gap));
   return x * y;
+}
+
+function panelSafeViewport(viewport: ViewportRect, measuredZoom: number, zoomPct: number) {
+  const zoom = Math.min(2, Math.max(0.2, measuredZoom || (zoomPct || 100) / 100));
+  const px = (screenPx: number) => screenPx / zoom;
+  const sidePad = px(16);
+  const minimapReserve = px(readMinimapRightGap() + (minimapHiddenForWidth() ? 0 : readMinimapSize().w) + 16);
+  return {
+    left: viewport.left + sidePad,
+    top: viewport.top + px(8),
+    right: viewport.right - minimapReserve - sidePad,
+    bottom: viewport.bottom - px(72),
+  };
+}
+
+function rectInside(rect: CardRect, safe: { left: number; top: number; right: number; bottom: number }) {
+  const eps = 0.5;
+  return rect.x >= safe.left - eps && rect.y >= safe.top - eps && rect.x + rect.w <= safe.right + eps && rect.y + rect.h <= safe.bottom + eps;
+}
+
+function sameRect(a: CardRect, b: CardRect) {
+  const eps = 0.5;
+  return Math.abs(a.x - b.x) <= eps && Math.abs(a.y - b.y) <= eps && Math.abs(a.w - b.w) <= eps && Math.abs(a.h - b.h) <= eps;
 }
 
 /** Visible floating cards a new panel should not open on top of. Coordinates
@@ -107,7 +131,7 @@ function occupiedCardRects(state: BoardState, board: string): CardRect[] {
   return rects;
 }
 
-export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState, "webNodes" | "webNodeSizes" | "resizeWebNode" | "explorerDir" | "explorerRequestSequence" | "explorerRequest" | "openExplorer" | "acknowledgeExplorerRequest" | "webNodeAdd" | "webNodeRemove" | "panelNodes" | "openPanelNode" | "closePanelNode" | "movePanelNode" | "resizePanelNode" | "collapsePanelNode" | "maximizePanelNode" | "termNodes" | "pendingTermPositions" | "spawnTerminalAt" | "openTermNode" | "closeTermNode" | "moveTermNode" | "resizeTermNode" | "collapseTermNode" | "maximizeTermNode" | "splitPanelCard" | "cardZ" | "toggleCardLock" | "bringCardToFront" | "sendCardToBack" | "closeAllCards" | "moveCardToBoard"> {
+export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState, "webNodes" | "webNodeSizes" | "resizeWebNode" | "explorerDir" | "explorerRequestSequence" | "explorerRequest" | "openExplorer" | "acknowledgeExplorerRequest" | "webNodeAdd" | "webNodeRemove" | "panelNodes" | "openPanelNode" | "closePanelNode" | "movePanelNode" | "resizePanelNode" | "fitPanelsToViewport" | "collapsePanelNode" | "maximizePanelNode" | "termNodes" | "pendingTermPositions" | "spawnTerminalAt" | "openTermNode" | "closeTermNode" | "moveTermNode" | "resizeTermNode" | "collapseTermNode" | "maximizeTermNode" | "splitPanelCard" | "cardZ" | "toggleCardLock" | "bringCardToFront" | "sendCardToBack" | "closeAllCards" | "moveCardToBoard"> {
   return {
   webNodes: {},
   webNodeSizes: {},
@@ -180,20 +204,17 @@ export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState,
       const measuredZoom = liveViewport?.zoom ?? get().viewportZoom;
       const zoom = Math.min(2, Math.max(0.2, measuredZoom || (get().zoomPct || 100) / 100));
       const px = (screenPx: number) => screenPx / zoom;
-      const sidePad = px(16);
-      const topPad = px(8);
-      const bottomPad = px(72);
-      const minimapReserve = px(readMinimapRightGap() + (minimapHiddenForWidth() ? 0 : readMinimapSize().w) + 16);
+      const safe = panelSafeViewport(viewport, measuredZoom, get().zoomPct);
       if (!size) {
-        const availableW = viewport.right - viewport.left - sidePad * 2 - minimapReserve;
-        const availableH = viewport.bottom - viewport.top - topPad - bottomPad;
+        const availableW = safe.right - safe.left;
+        const availableH = safe.bottom - safe.top;
         w = Math.max(meta?.minW ?? 240, Math.min(w, availableW));
         h = Math.max(meta?.minH ?? 180, Math.min(h, availableH));
       }
-      const minX = viewport.left + sidePad;
-      const maxX = viewport.right - minimapReserve - sidePad - w;
-      const minY = viewport.top + topPad;
-      const maxY = viewport.bottom - bottomPad - h;
+      const minX = safe.left;
+      const maxX = safe.right - w;
+      const minY = safe.top;
+      const maxY = safe.bottom - h;
       if (!pos && maxX >= minX && maxY >= minY) {
         // Default openings belong in the usable viewport, not at a legacy
         // fixed screen fraction. Center them in the safe area and cascade
@@ -285,6 +306,66 @@ export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState,
     const cw = Math.max(w, meta?.minW ?? 0);
     const ch = Math.max(h, meta?.minH ?? 0);
     const next = { ...get().panelNodes, [board]: { ...get().panelNodes[board], [id]: { ...n, ...(pos ?? {}), w: cw, h: ch } } };
+    persistCanvasValue("cv-panelnodes", get().canvasId, next);
+    set({ panelNodes: next });
+  },
+  fitPanelsToViewport: (previousViewport = null) => {
+    const viewport = get().viewportRect;
+    if (!viewport) return;
+    const board = get().activeBoard;
+    const currentNodes = get().panelNodes[board] ?? {};
+    const ids = Object.keys(currentNodes);
+    if (!ids.length) return;
+    const safe = panelSafeViewport(viewport, get().viewportZoom, get().zoomPct);
+    const previousSafe = previousViewport ? panelSafeViewport(previousViewport, get().viewportZoom, get().zoomPct) : null;
+    let changed = false;
+    const fitted = { ...currentNodes };
+    for (const id of ids) {
+      let n = fitted[id];
+      const current = { x: n.x, y: n.y, w: n.w, h: n.h };
+
+      // A temporary fit is reversible only while the user has not manually
+      // moved or resized the auto-fitted card. Once they touch it, their rect
+      // becomes the source of truth and the backup is obsolete.
+      if (n.viewportFit && !sameRect(current, n.viewportFit.applied)) {
+        const { viewportFit: _viewportFit, ...withoutFit } = n;
+        n = withoutFit;
+        fitted[id] = n;
+        changed = true;
+      } else if (n.viewportFit && rectInside(n.viewportFit.original, safe)) {
+        const { viewportFit: _viewportFit, ...withoutFit } = n;
+        n = { ...withoutFit, ...n.viewportFit.original };
+        fitted[id] = n;
+        changed = true;
+        continue;
+      }
+
+      // Window resizing must not teleport cards the operator had already
+      // parked partly or wholly outside the visible canvas. Only cards that
+      // were fully visible just before the resize are candidates.
+      if (!previousSafe || !rectInside(current, previousSafe) || rectInside(current, safe)) continue;
+
+      const meta = PANEL_META[n.panel];
+      const availableW = Math.max(1, safe.right - safe.left);
+      const availableH = Math.max(1, safe.bottom - safe.top);
+      let w = Math.min(current.w, availableW);
+      let h = n.collapsed ? current.h : Math.min(current.h, availableH);
+      w = Math.max(w, meta?.minW ?? 240);
+      if (!n.collapsed) h = Math.max(h, meta?.minH ?? 180);
+      const x = Math.min(Math.max(current.x, safe.left), Math.max(safe.left, safe.right - w));
+      const y = Math.min(Math.max(current.y, safe.top), Math.max(safe.top, safe.bottom - h));
+      const applied = { x, y, w, h };
+      if (sameRect(applied, current)) continue;
+      const original = n.viewportFit?.original ?? current;
+      fitted[id] = {
+        ...n,
+        ...applied,
+        viewportFit: sameRect(applied, original) ? undefined : { original, applied },
+      };
+      changed = true;
+    }
+    if (!changed) return;
+    const next = { ...get().panelNodes, [board]: fitted };
     persistCanvasValue("cv-panelnodes", get().canvasId, next);
     set({ panelNodes: next });
   },

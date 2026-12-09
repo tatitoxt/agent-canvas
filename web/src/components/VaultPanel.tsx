@@ -971,6 +971,28 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
   const [imgView, setImgView] = useState<string | null>(null);
   const [attachmentView, setAttachmentView] = useState<string | null>(null);
   const [pendingAnchor, setPendingAnchor] = useState<string | null>(null);
+  const closeHeaderMenus = useCallback(() => {
+    setGenOpen(false);
+    setNewNote(false);
+    setMoreOpen(false);
+  }, []);
+  useEffect(() => {
+    if (!(genOpen || newNote || moreOpen)) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target?.closest?.("[data-vault-header-popups]")) return;
+      closeHeaderMenus();
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") closeHeaderMenus();
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [genOpen, newNote, moreOpen, closeHeaderMenus]);
 
   // Click in the tree: .md opens the reader, an image opens a lightbox,
   // and other binary attachments open in the attachment viewer.
@@ -1354,7 +1376,7 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
           The dropdowns anchor to this wrapper's bottom edge (whatever the
           wrap state) and open rightward over the reader pane, the way a
           menu is meant to overlap — the column itself must not clip them. */}
-      <div style={{ position: "relative", flexShrink: 0 }}>
+      <div data-vault-header-popups style={{ position: "relative", flexShrink: 0 }}>
       <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", columnGap: 2, rowGap: 3, padding: "0 2px 7px" }}>
         <span
           title={vaultDir ? vaultDir : undefined}

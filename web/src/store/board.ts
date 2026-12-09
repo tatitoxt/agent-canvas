@@ -831,11 +831,12 @@ export type BoardState = {
   /** Tool panels living ON the canvas as nodes (Deska "Add to board") —
    * each renders the live panel UI inside a card: movable, resizable,
    * closable. Keyed per board; node id is `panel-<key>`. */
-  panelNodes: Record<string, Record<string, { panel: string; x: number; y: number; w: number; h: number; collapsed?: boolean; expandH?: number; locked?: boolean; maximized?: boolean; prevRect?: { x: number; y: number; w: number; h: number } }>>;
+  panelNodes: Record<string, Record<string, { panel: string; x: number; y: number; w: number; h: number; collapsed?: boolean; expandH?: number; locked?: boolean; maximized?: boolean; prevRect?: { x: number; y: number; w: number; h: number }; viewportFit?: { original: { x: number; y: number; w: number; h: number }; applied: { x: number; y: number; w: number; h: number } } }>>;
   openPanelNode: (panel: string, pos?: { x: number; y: number }, size?: { w: number; h: number }) => void;
   closePanelNode: (id: string, draftsSaved?: boolean) => void;
   movePanelNode: (id: string, x: number, y: number) => void;
   resizePanelNode: (id: string, w: number, h: number, pos?: { x: number; y: number }) => void;
+  fitPanelsToViewport: (previousViewport?: { left: number; top: number; right: number; bottom: number } | null) => void;
   collapsePanelNode: (id: string) => void;
   maximizePanelNode: (id: string, viewRect?: { x: number; y: number; w: number; h: number }) => void;
   /** Live terminals living ON the canvas as cards — `term-<agentId>` per

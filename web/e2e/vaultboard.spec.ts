@@ -114,6 +114,50 @@ test("reader hands off the active note to the official Obsidian app URI", async 
   );
 });
 
+test("vault menus close predictably and an open panel refits when the window shrinks", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 841 });
+  await boot(page);
+  await page.locator("button[title*='your real vault']").first().click();
+  const panel = page.locator(".react-flow__node[data-id='panel-vault']");
+  await expect(panel).toBeVisible({ timeout: 8_000 });
+
+  const menuButton = page.locator("button[title*='vault menu']").first();
+  const followItem = page.locator(".vp-menuitem", { hasText: "Follow Obsidian note changes" });
+  await menuButton.click();
+  await expect(followItem).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(followItem).toHaveCount(0);
+
+  await menuButton.click();
+  await expect(followItem).toBeVisible();
+  const panelBox = await panel.boundingBox();
+  expect(panelBox).toBeTruthy();
+  await page.mouse.click(panelBox!.x + panelBox!.width / 2, panelBox!.y + panelBox!.height - 12);
+  await expect(followItem).toHaveCount(0);
+
+  const before = await panel.boundingBox();
+  expect(before).toBeTruthy();
+  await page.setViewportSize({ width: 884, height: 459 });
+  await expect.poll(async () => {
+    const box = await panel.boundingBox();
+    return Boolean(box && box.width < before!.width && box.height < before!.height && box.y + box.height <= 459);
+  }, { timeout: 5_000 }).toBe(true);
+  const after = await panel.boundingBox();
+  expect(after).toBeTruthy();
+  expect(after!.width).toBeLessThan(before!.width);
+  expect(after!.height).toBeLessThan(before!.height);
+  expect(after!.y + after!.height).toBeLessThanOrEqual(459);
+
+  const minimap = page.locator(".react-flow__minimap");
+  if (await minimap.isVisible()) {
+    const mm = await minimap.boundingBox();
+    expect(mm).toBeTruthy();
+    const overlapX = Math.max(0, Math.min(after!.x + after!.width, mm!.x + mm!.width) - Math.max(after!.x, mm!.x));
+    const overlapY = Math.max(0, Math.min(after!.y + after!.height, mm!.y + mm!.height) - Math.max(after!.y, mm!.y));
+    expect(overlapX * overlapY).toBe(0);
+  }
+});
+
 test("Canvas Bridge installs, reads official plugin state and queues note commands", async ({ page }) => {
   const { vault } = stack();
   const isolated = join(vault, `obsidian-bridge-${Date.now()}`);
