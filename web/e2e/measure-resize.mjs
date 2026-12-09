@@ -176,7 +176,7 @@ async function run() {
   await panelCard.waitFor({ timeout: 8_000 });
 
   // Pin the seeded note onto the canvas as an md card.
-  const fileRow = page.locator(".react-flow__node-panel [data-panel='vault']").first().locator("button.vault-file").filter({ hasText: "Canvas E2E note" });
+  const fileRow = page.locator(".react-flow__node-panel [data-panel='vault']").first().locator(".vault-file").filter({ hasText: "Canvas E2E note" });
   await fileRow.waitFor({ timeout: 10_000 });
   await fileRow.click();
   const reader = page.locator(".react-flow__node-panel [data-panel='vault']").filter({ hasText: "Canvas E2E note" }).last();

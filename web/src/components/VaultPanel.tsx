@@ -390,55 +390,65 @@ function FileTree({ entries, collapsed, toggle, vaultFile, onOpen, onPin, onBook
         );
       })}
       {entries.files.sort((a, b) => a.localeCompare(b)).map((e) => (
-        <button
+        <div
           key={e}
-          onClick={() => onOpen(e)}
           onContextMenu={(ev) => { ev.preventDefault(); ev.stopPropagation(); onContext(e, ev.clientX, ev.clientY); }}
           className={`vault-file vp-row${vaultFile?.path === e ? " vp-active" : ""}`}
-          style={{
-            display: "flex", alignItems: "center", gap: 4, width: "100%",
-            textAlign: "left", border: "none",
-            background: "transparent",
-            color: vaultFile?.path === e ? "var(--cv-ink)" : "var(--cv-ink-dim)",
-            fontSize: "var(--cv-text-xs)", padding: "3px 6px", paddingLeft: pad + 15,
-            borderRadius: 5, cursor: "pointer",
-          }}
         >
-          <Icon
-            name="ph-file"
-            size={12}
-            color={vaultFile?.path === e ? "var(--cv-accent)" : "var(--cv-ink-faint)"}
-          />
-          <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-            {e.split("/").pop()!.replace(/\.md$/, "")}
-          </span>
-          <span className="vault-file-actions" style={{ gap: 2 }}>
-            <span
-              role="button" title={bookmarks.has(e) ? "unbookmark" : "bookmark — pin to the top"}
+          <button
+            type="button"
+            onClick={() => onOpen(e)}
+            className="vault-file-open"
+            style={{
+              display: "flex", alignItems: "center", gap: 4, width: "100%",
+              textAlign: "left", border: "none",
+              background: "transparent",
+              color: vaultFile?.path === e ? "var(--cv-ink)" : "var(--cv-ink-dim)",
+              fontSize: "var(--cv-text-xs)", padding: "3px 6px", paddingLeft: pad + 15,
+              borderRadius: 5, cursor: "pointer",
+            }}
+          >
+            <Icon
+              name="ph-file"
+              size={12}
+              color={vaultFile?.path === e ? "var(--cv-accent)" : "var(--cv-ink-faint)"}
+            />
+            <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+              {e.split("/").pop()!.replace(/\.md$/, "")}
+            </span>
+          </button>
+          <div className="vault-file-actions" style={{ gap: 2 }}>
+            <button
+              type="button"
+              aria-label={bookmarks.has(e) ? `unbookmark ${e}` : `bookmark ${e}`}
+              title={bookmarks.has(e) ? "unbookmark" : "bookmark — pin to the top"}
               onClick={(ev) => { ev.stopPropagation(); onBookmark(e); }}
-              style={{ color: bookmarks.has(e) ? "var(--cv-accent)" : "var(--cv-ink-faint)", cursor: "pointer", padding: "0 3px", fontSize: "var(--cv-text-xxs)" }}
+              style={{ border: "none", background: "transparent", color: bookmarks.has(e) ? "var(--cv-accent)" : "var(--cv-ink-faint)", cursor: "pointer", padding: "0 3px", fontSize: "var(--cv-text-xxs)" }}
             >
               ★
-            </span>
+            </button>
             {e.toLowerCase().endsWith(".md") && (
-              <span
-                role="button" title="pin as live card on the board"
+              <button
+                type="button"
+                aria-label={`pin ${e} as live card on the board`}
+                title="pin as live card on the board"
                 onClick={(ev) => { ev.stopPropagation(); onPin(e); }}
-                style={{ color: "var(--cv-ink-faint)", cursor: "pointer", padding: "0 3px" }}
+                style={{ border: "none", background: "transparent", color: "var(--cv-ink-faint)", cursor: "pointer", padding: "0 3px" }}
               >
                 ⌖
-              </span>
+              </button>
             )}
-            <span
-              role="button"
+            <button
+              type="button"
+              aria-label={armedDel === e ? `confirm delete ${e}` : `delete ${e}`}
               title={armedDel === e ? "click again to delete for real" : e.toLowerCase().endsWith(".md") ? "delete this note (moves it to .trash)" : "delete this attachment (moves it to .trash)"}
               onClick={(ev) => { ev.stopPropagation(); onDelete(e); }}
-              style={{ color: armedDel === e ? "#e07070" : "var(--cv-ink-faint)", cursor: "pointer", padding: "0 3px", fontSize: "var(--cv-text-xxs)", fontWeight: armedDel === e ? 700 : 400 }}
+              style={{ border: "none", background: "transparent", color: armedDel === e ? "#e07070" : "var(--cv-ink-faint)", cursor: "pointer", padding: "0 3px", fontSize: "var(--cv-text-xxs)", fontWeight: armedDel === e ? 700 : 400 }}
             >
               {armedDel === e ? "×?" : "×"}
-            </span>
-          </span>
-        </button>
+            </button>
+          </div>
+        </div>
       ))}
     </>
   );
