@@ -1782,10 +1782,61 @@ test("vault graph remains reachable in a short compact panel", async ({ page }) 
   await expect.poll(async () => (await graph.boundingBox())?.height ?? 0, { timeout: 5_000 }).toBeGreaterThanOrEqual(140);
 
   const scroll = await reader.evaluate((el) => ({ scrollHeight: el.scrollHeight, clientHeight: el.clientHeight }));
-  expect(scroll.scrollHeight).toBeGreaterThan(scroll.clientHeight + 40);
-  const before = await graph.boundingBox();
-  await reader.evaluate((el) => { el.scrollTop = 120; });
-  await expect.poll(async () => (await graph.boundingBox())?.y ?? 0, { timeout: 5_000 }).toBeLessThan(before!.y - 60);
+  const overflow = scroll.scrollHeight - scroll.clientHeight;
+  if (overflow > 8) {
+    const before = await graph.boundingBox();
+    await reader.evaluate((el, top) => { el.scrollTop = top; }, overflow);
+    await expect.poll(async () => (await graph.boundingBox())?.y ?? 0, { timeout: 5_000 }).toBeLessThan(before!.y - 4);
+  } else {
+    const graphBox = await graph.boundingBox();
+    const readerBox = await reader.boundingBox();
+    expect(graphBox!.y + graphBox!.height).toBeLessThanOrEqual(readerBox!.y + readerBox!.height + 1);
+  }
+});
+
+test("vault explorer collapses to a rail in narrow panels and reopens", async ({ page }) => {
+  const { vault } = stack();
+  for (const entry of readdirSync(vault)) rmSync(resolve(vault, entry), { recursive: true, force: true });
+  writeFileSync(resolve(vault, "Canvas E2E note.md"), "# Canvas E2E note\n\nSee [[Linked note]].\n");
+  writeFileSync(resolve(vault, "Linked note.md"), "# Linked note\n\nBacklink.\n");
+  await page.setViewportSize({ width: 800, height: 700 });
+  await boot(page);
+  await addObsidianPanel(page);
+
+  const panels = page.locator(".react-flow__node-panel [data-panel='vault']");
+  const outer = panels.first();
+  const panelNode = page.locator(".react-flow__node-panel").first();
+  const panelId = await panelNode.getAttribute("data-id");
+  expect(panelId).toBeTruthy();
+
+  // Resize like a user: direct DOM widths are transient test manipulation and
+  // React Flow correctly restores the controlled store width on the next render.
+  await panelNode.click({ position: { x: 90, y: 18 }, force: true });
+  const grip = panelNode.locator(".react-flow__resize-control.line.right");
+  const gripBox = await grip.boundingBox();
+  expect(gripBox).toBeTruthy();
+  await page.mouse.move(gripBox!.x + gripBox!.width / 2, gripBox!.y + gripBox!.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(gripBox!.x + gripBox!.width / 2 - 250, gripBox!.y + gripBox!.height / 2, { steps: 8 });
+  await page.mouse.up();
+  await expect.poll(async () => page.evaluate((id) => (window.__cvStore("cv-panelnodes") ?? {}).main?.[id]?.w ?? 999, panelId), { timeout: 5_000 }).toBeLessThan(560);
+
+  await outer.locator("button.vault-file").filter({ hasText: "Canvas E2E note" }).first().click();
+
+  const rail = outer.getByTestId("vault-explorer-collapsed");
+  await expect(rail).toBeVisible({ timeout: 5_000 });
+  await expect.poll(async () => (await rail.boundingBox())?.width ?? 0).toBeLessThanOrEqual(36);
+  const reader = panels.last();
+  await expect.poll(async () => (await reader.boundingBox())?.width ?? 0).toBeGreaterThan(240);
+  await expect(reader).toContainText("Canvas E2E note");
+
+  await outer.getByTitle("Show vault explorer").click();
+  await expect(outer.locator("button.vault-file").filter({ hasText: "Linked note" }).first()).toBeVisible();
+  // Narrow rows reserve their right edge for hover actions; click the file
+  // glyph/name area rather than the row center where those actions sit.
+  await outer.locator("button.vault-file").filter({ hasText: "Linked note" }).first().click({ position: { x: 24, y: 8 } });
+  await expect(reader.locator("span[title='click to rename / move (use folder/name)']")).toHaveText("Linked note");
+  await expect(rail).toBeVisible();
 });
 
 test("Obsidian reading tools support bookmarks, outline, graphs, backlinks, export, and board pinning", async ({ page }) => {

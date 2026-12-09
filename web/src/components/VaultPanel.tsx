@@ -320,6 +320,7 @@ function sortDir(d: TreeDir): TreeDir[] {
 const BOOKMARKS_KEY = "cv-vault-bookmarks";
 const RECENT_KEY = "cv-vault-recent";
 const COLLAPSED_KEY = "cv-vault-collapsed";
+const EXPLORER_COLLAPSED_KEY = "cv-vault-explorer-collapsed";
 
 function FileTree({ entries, collapsed, toggle, vaultFile, onOpen, onPin, onBookmark, onDelete, onContext, armedDel, bookmarks, depth = 0 }: {
   entries: TreeDir;
@@ -713,6 +714,24 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
   const activeVault = vaultKnown.find((v) => v.path === vaultDir);
   const [rootRef, rootBox] = useMeasuredBox(680, 520);
   const compactVault = rootBox.w < 560;
+  const [explorerPreference, setExplorerPreference] = useState<boolean | null>(() => {
+    try {
+      const raw = localStorage.getItem(EXPLORER_COLLAPSED_KEY);
+      return raw == null ? null : raw === "true";
+    } catch {
+      return null;
+    }
+  });
+  // Narrow panels behave like Obsidian on mobile: opening a note gives the
+  // reader the pane by default, while the slim rail keeps the file list one
+  // click away. Manual show/hide wins until a compact picker selection
+  // returns the space to reading.
+  const explorerCollapsed = explorerPreference ?? (compactVault && vaultFile != null);
+  const toggleExplorerCollapsed = () => {
+    const next = !explorerCollapsed;
+    setExplorerPreference(next);
+    try { localStorage.setItem(EXPLORER_COLLAPSED_KEY, JSON.stringify(next)); } catch { /* noop */ }
+  };
 
   const [bookmarks, setBookmarks] = useState<Set<string>>(() => {
     try { return new Set(JSON.parse(localStorage.getItem(BOOKMARKS_KEY) ?? "[]")); } catch { return new Set(); }
@@ -830,8 +849,19 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
     }
   };
   const openNote = async (path: string) => {
-    if (useBoard.getState().vaultFile?.path === path) return;
+    const collapseCompactPicker = () => {
+      if (!compactVault) return;
+      setExplorerPreference(null);
+      try { localStorage.removeItem(EXPLORER_COLLAPSED_KEY); } catch { /* noop */ }
+    };
+    if (useBoard.getState().vaultFile?.path === path) {
+      collapseCompactPicker();
+      return;
+    }
     await useBoard.getState().vaultOpenNote(path);
+    // In a narrow panel the expanded explorer is a temporary file picker:
+    // choosing the note hands the space back to reading, like Obsidian mobile.
+    collapseCompactPicker();
   };
   const [genOpen, setGenOpen] = useState(false);
   const [newNote, setNewNote] = useState(false);
@@ -1159,6 +1189,36 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
 
   return (
     <div ref={rootRef} style={{ ...panelRoot, flexDirection: "row" }}>
+      <style>{VAULT_EXPLORER_CSS}</style>
+      {explorerCollapsed ? (
+        <div
+          data-panel="vault-explorer"
+          data-testid="vault-explorer-collapsed"
+          style={{
+            width: 34,
+            minWidth: 34,
+            flexShrink: 0,
+            height: "100%",
+            display: "flex",
+            flexDirection: "column",
+            alignItems: "center",
+            padding: "10px 2px 8px",
+            borderRight: "1px solid var(--cv-glass-edge)",
+            transition: "width 140ms ease",
+          }}
+        >
+          <IconBtn
+            icon="sidebar"
+            label="Show vault explorer"
+            text="show explorer"
+            size={14}
+            onClick={toggleExplorerCollapsed}
+          />
+          <div title={vaultDir ? vaultName : "Vault"} style={{ flex: 1, display: "grid", placeItems: "center", color: "var(--cv-ink-faint)" }}>
+            <Icon name="ph-folder" size={14} />
+          </div>
+        </div>
+      ) : (
       <div
         data-panel="vault-explorer"
         style={{
@@ -1173,9 +1233,9 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
           // the header dropdowns must be free to overlap the reader pane
           // (a narrower clip would cut their text off mid-row).
           borderRight: "1px solid var(--cv-glass-edge)",
+          transition: "width 140ms ease",
         }}
       >
-      <style>{VAULT_EXPLORER_CSS}</style>
       {/* Explorer header — the vault's name plus one compact row of icon
           actions, Obsidian-style. The actions group is a single flex item
           inside a wrapping row: when the column gets too narrow the whole
@@ -1198,6 +1258,13 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
           {vaultDir ? vaultName : "Vault"}
         </span>
         <div style={{ flex: "0 0 auto", marginLeft: "auto", display: "flex", alignItems: "center", gap: 1 }}>
+          <IconBtn
+            icon="collapse"
+            label="Hide vault explorer"
+            text="hide explorer"
+            size={13}
+            onClick={toggleExplorerCollapsed}
+          />
           {vaultDir && (
             <IconBtn icon="ph-calendar" label="open today's daily note (creates Daily/YYYY-MM-DD.md)" text="today" size={13} onClick={openDaily} />
           )}
@@ -1570,6 +1637,7 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
         )}
       </div>
       </div>
+      )}
       {vaultFile ? (
         <div
           data-panel="vault"
