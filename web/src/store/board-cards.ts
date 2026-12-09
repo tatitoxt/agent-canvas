@@ -2,7 +2,8 @@
  * canvas. Extracted from board.ts; behavior identical, state composed into
  * the same useBoard store. */
 import { PANEL_META } from "../components/panelMeta";
-import { readMinimapRightGap, readMinimapSize } from "../board/minimapLayout";
+import { minimapHiddenForWidth, readMinimapRightGap, readMinimapSize } from "../board/minimapLayout";
+import { readSafeCanvasLeft, readSafeCanvasTop } from "../board/viewportChrome";
 import {
   hasDirtyVaultPins,
   saveVaultDraftEditors,
@@ -54,10 +55,9 @@ function readLiveViewport(): { rect: { left: number; top: number; right: number;
   }
   if (!Number.isFinite(zoom) || zoom <= 0) return null;
   const canvasBounds = canvas.getBoundingClientRect();
-  const topbarBottom = document.querySelector<HTMLElement>(".cv-topbar-fuse")?.getBoundingClientRect().bottom;
   const bounds = {
-    left: canvasBounds.left,
-    top: Math.max(canvasBounds.top, (topbarBottom ?? canvasBounds.top) + 24),
+    left: readSafeCanvasLeft(canvasBounds),
+    top: readSafeCanvasTop(canvasBounds),
     right: canvasBounds.right,
     bottom: canvasBounds.bottom,
   };
@@ -183,7 +183,7 @@ export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState,
       const sidePad = px(16);
       const topPad = px(8);
       const bottomPad = px(72);
-      const minimapReserve = px(readMinimapRightGap() + readMinimapSize().w + 16);
+      const minimapReserve = px(readMinimapRightGap() + (minimapHiddenForWidth() ? 0 : readMinimapSize().w) + 16);
       if (!size) {
         const availableW = viewport.right - viewport.left - sidePad * 2 - minimapReserve;
         const availableH = viewport.bottom - viewport.top - topPad - bottomPad;

@@ -5,7 +5,14 @@ import { useBoard } from "../store/board";
 import { MdNode } from "./MdNode";
 import { VaultPanel } from "./VaultPanel";
 
-vi.mock("@xyflow/react", () => ({ NodeResizer: () => null }));
+vi.mock("@xyflow/react", () => ({
+  NodeResizer: () => null,
+  useReactFlow: () => ({
+    getInternalNode: () => undefined,
+    getViewport: () => ({ zoom: 1 }),
+    flowToScreenPosition: (point: { x: number; y: number }) => point,
+  }),
+}));
 vi.mock("./noteView", () => ({ ReadingView: () => null }));
 
 const pin = "md-pin";

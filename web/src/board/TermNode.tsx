@@ -8,6 +8,7 @@ import { CliMark } from "../components/CliMark";
 import { CardChrome, CardChromeButton } from "../components/CardChrome";
 import { STATUS_COLOR, STATUS_LABEL, StatusBars, cliMeta } from "./nodes";
 import { countRender } from "../lib/renderProbe";
+import { useChromeResizeGuard } from "./chromeResizeGuard";
 import type { AgentStatus } from "./types";
 
 // CSI + OSC escape sequences — good enough to copy a readable transcript.
@@ -18,6 +19,7 @@ const ANSI = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[\[\]()#;?]*[0-9;]*[ -\/]*[@
 export const TermNode = memo(function TermNode({ id, selected, width }: NodeProps) {
   countRender("TermNode", id);
   const rf = useReactFlow();
+  const chromeResizeGuard = useChromeResizeGuard(id);
   const n = useBoard((s) => s.termNodes[s.activeBoard]?.[id]);
   const agentId = id.slice(5); // term-<agentId>
   const agent = useBoard((s) => s.agents[agentId]);
@@ -50,6 +52,7 @@ export const TermNode = memo(function TermNode({ id, selected, width }: NodeProp
         isVisible={selected}
         minWidth={320}
         minHeight={120}
+        shouldResize={chromeResizeGuard}
         handleClassName="cv-node-resize-handle"
         lineClassName="cv-node-resize-line"
         onResizeEnd={(_, p) =>

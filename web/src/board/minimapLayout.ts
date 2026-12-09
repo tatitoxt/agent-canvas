@@ -1,6 +1,7 @@
 export const MINIMAP_RIGHT_GAP = 184;
 export const MINIMAP_RIGHT_GAP_COMPACT = 80;
 export const MINIMAP_COMPACT_WIDTH = 1080;
+export const MINIMAP_HIDDEN_WIDTH = 700;
 export const MINIMAP_BOTTOM_GAP = 15;
 export const MINIMAP_RESIZE_HIT = 18;
 export const MINIMAP_MIN_WIDTH = 96;
@@ -31,4 +32,10 @@ export function readMinimapSize(): { w: number; h: number } {
 export function readMinimapRightGap() {
   if (typeof window === "undefined") return MINIMAP_RIGHT_GAP;
   return window.innerWidth <= MINIMAP_COMPACT_WIDTH ? MINIMAP_RIGHT_GAP_COMPACT : MINIMAP_RIGHT_GAP;
+}
+
+/** At phone-width the minimap costs more usable board than it provides. CSS
+ * hides it there; placement logic must not keep reserving its width. */
+export function minimapHiddenForWidth() {
+  return typeof window !== "undefined" && window.innerWidth <= MINIMAP_HIDDEN_WIDTH;
 }
