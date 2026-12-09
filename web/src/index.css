@@ -13,6 +13,7 @@
    ============================================================ */
 
 :root {
+  --cv-minimap-right-gap: 184px;
   /* Deska dark theme, extracted from the real app over CDP. */
   --cv-base: #0a0b0e;
   --cv-bg: var(--cv-base);
@@ -619,6 +620,7 @@ body,
   filter: brightness(1.22) saturate(1.08) drop-shadow(0 0 1px var(--cv-ink));
 }
 @media (max-width: 1080px) {
+  :root { --cv-minimap-right-gap: 80px; }
   /* The centered bottom dock widens enough on narrower screens to pass beneath
      the minimap; lift the map above it instead of letting the two overlap. */
   .react-flow__minimap {
@@ -1389,4 +1391,37 @@ button.cv-card-close:hover,
 }
 .cv-toast-in {
   animation: cv-toast-in-kf var(--cv-motion-slow) var(--cv-ease-out);
+}
+
+/* First-run layout in compact windows: the bottom dock/Ask Clave move under
+   the topbar, so the empty-board invitation must start below that control
+   cluster instead of centering behind it. An empty minimap is only noise in
+   this configuration; hide it until the first real card exists. */
+.cv-canvas-empty-card {
+  width: min(352px, calc(100vw - 48px));
+  transform: translateY(-4vh);
+}
+@media (max-width: 700px) {
+  .cv-board-empty .react-flow__minimap,
+  .cv-board-empty .cv-minimap-empty,
+  .cv-board-empty .cv-minimap-resize {
+    display: none !important;
+  }
+  .cv-canvas-empty {
+    padding-top: 168px !important;
+    padding-bottom: 52px !important;
+  }
+  .cv-canvas-empty-card {
+    width: min(320px, calc(100vw - 96px));
+    transform: none;
+  }
+}
+@media (max-width: 700px) and (max-height: 560px) {
+  .cv-canvas-empty-card {
+    padding-top: 18px !important;
+    padding-bottom: 16px !important;
+  }
+  .cv-canvas-empty-hints {
+    display: none !important;
+  }
 }

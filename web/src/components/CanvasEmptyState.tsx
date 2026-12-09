@@ -29,9 +29,8 @@ export function CanvasEmptyState() {
       }}
     >
       <div
-        className="glass"
+        className="glass cv-canvas-empty-card"
         style={{
-          width: "min(352px, calc(100vw - 48px))",
           boxSizing: "border-box",
           borderRadius: 24,
           padding: "24px 24px 22px",
@@ -39,7 +38,6 @@ export function CanvasEmptyState() {
           flexDirection: "column",
           alignItems: "center",
           textAlign: "center",
-          transform: "translateY(-4vh)",
         }}
       >
         <div
@@ -102,7 +100,7 @@ export function CanvasEmptyState() {
         >
           spawn an agent
         </button>
-        <div style={{ marginTop: 17, display: "flex", flexDirection: "column", alignItems: "flex-start" }}>
+        <div className="cv-canvas-empty-hints" style={{ marginTop: 17, display: "flex", flexDirection: "column", alignItems: "flex-start" }}>
           <div style={hintRow}>
             <span style={{ color: "var(--cv-ink-dim)", minWidth: 88, textAlign: "right" }}>double-click</span>
             <span style={{ color: "var(--cv-ink-faint)" }}>works here too</span>

@@ -2,7 +2,7 @@
  * canvas. Extracted from board.ts; behavior identical, state composed into
  * the same useBoard store. */
 import { PANEL_META } from "../components/panelMeta";
-import { MINIMAP_RIGHT_GAP, readMinimapSize } from "../board/minimapLayout";
+import { readMinimapRightGap, readMinimapSize } from "../board/minimapLayout";
 import {
   hasDirtyVaultPins,
   saveVaultDraftEditors,
@@ -183,7 +183,7 @@ export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState,
       const sidePad = px(16);
       const topPad = px(8);
       const bottomPad = px(72);
-      const minimapReserve = px(MINIMAP_RIGHT_GAP + readMinimapSize().w + 16);
+      const minimapReserve = px(readMinimapRightGap() + readMinimapSize().w + 16);
       if (!size) {
         const availableW = viewport.right - viewport.left - sidePad * 2 - minimapReserve;
         const availableH = viewport.bottom - viewport.top - topPad - bottomPad;

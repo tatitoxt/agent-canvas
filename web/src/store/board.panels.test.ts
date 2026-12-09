@@ -27,11 +27,11 @@ describe("panel nodes", () => {
     useBoard.setState({ viewportRect: { left: 0, top: 72, right: 892, bottom: 463 }, zoomPct: 100 });
     useBoard.getState().openPanelNode("usage");
     const n = node("panel-usage")!;
-    expect(n.x).toBe(62);
+    expect(n.x).toBe(114);
     expect(n.y).toBe(80);
     expect(n.w).toBe(420);
     expect(n.h).toBe(311);
-    expect(n.x + n.w).toBeLessThanOrEqual(892 - (184 + 148 + 16));
+    expect(n.x + n.w).toBeLessThanOrEqual(892 - (80 + 148 + 16));
     expect(n.y + n.h).toBeLessThanOrEqual(463 - 72);
   });
 
@@ -39,7 +39,7 @@ describe("panel nodes", () => {
     useBoard.setState({ viewportRect: { left: 0, top: 72, right: 892, bottom: 463 }, zoomPct: 100 });
     useBoard.getState().openPanelNode("inbox", { x: 700, y: 400 });
     const n = node("panel-inbox")!;
-    expect(n.x).toBe(208);
+    expect(n.x).toBe(312);
     expect(n.y).toBe(80);
     expect(n.h).toBe(311);
   });
