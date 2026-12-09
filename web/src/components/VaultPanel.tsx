@@ -23,6 +23,9 @@ const tabBtn = (on: boolean, compact = false): React.CSSProperties => ({
   cursor: "pointer",
 });
 
+const countLabel = (count: number, singular: string, plural = `${singular}s`) =>
+  `${count.toLocaleString()} ${count === 1 ? singular : plural}`;
+
 const compactMenuItem: React.CSSProperties = {
   display: "block",
   width: "100%",
@@ -961,6 +964,14 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
     if (!backlinksOpen || !noteTitle) return [] as typeof vaultHits;
     return vaultHits.filter((h) => h.text.includes(noteTitle) && !h.text.includes(`[[${noteTitle}`));
   }, [vaultHits, noteTitle, backlinksOpen]);
+  const outgoingLinkCount = useMemo(
+    () => vaultFile ? [...vaultFile.text.matchAll(/\[\[([^\]|]+)(?:\|[^\]]*)?\]\]/g)].length : 0,
+    [vaultFile?.path, vaultFile?.text],
+  );
+  const wordCount = useMemo(
+    () => vaultFile ? vaultFile.text.split(/\s+/).filter(Boolean).length : 0,
+    [vaultFile?.path, vaultFile?.text],
+  );
 
   /** Headings of the open note for the Outline dropdown (Obsidian's Outline
    * panel): skips frontmatter and fenced code, keeps the line index used by
@@ -1767,7 +1778,7 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
                       role="menu"
                       aria-label="Note actions"
                       className="cv-menu"
-                      style={{ position: "absolute", top: "calc(100% + 6px)", right: 18, zIndex: 50, minWidth: 138, borderRadius: 9, padding: 4, background: "var(--cv-surface-1)" }}
+                      style={{ position: "absolute", top: "calc(100% + 6px)", right: 18, zIndex: 50, minWidth: 158, borderRadius: 9, padding: 4, background: "var(--cv-surface-1)" }}
                     >
                       <button type="button" role="menuitem" style={compactMenuItem} onClick={(e) => { setCompactActionsOpen(false); void pinCurrentNote(e); }}>
                         Pin to board
@@ -1778,6 +1789,20 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
                       <button type="button" role="menuitem" style={compactMenuItem} onClick={() => { setCompactActionsOpen(false); exportFile(); }}>
                         Export PDF
                       </button>
+                      {view !== "graph" && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          aria-expanded={backlinksOpen}
+                          style={{ ...compactMenuItem, borderTop: "1px solid var(--cv-glass-edge)", marginTop: 3, paddingTop: 7 }}
+                          onClick={() => { setCompactActionsOpen(false); setBacklinksOpen((open) => !open); }}
+                        >
+                          <span style={{ display: "block" }}>{backlinksOpen ? "Hide" : "Show"} backlinks ({backlinks.length})</span>
+                          <span style={{ display: "block", marginTop: 2, fontSize: "10px", fontWeight: 400, color: "var(--cv-ink-faint)" }}>
+                            {countLabel(outgoingLinkCount, "link")} · {countLabel(wordCount, "word")} · {vaultFile.text.length.toLocaleString()} chars
+                          </span>
+                        </button>
+                      )}
                     </div>
                   )}
                 </>
@@ -1971,7 +1996,7 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
               ))}
             </div>
           )}
-          {view !== "graph" && (
+          {view !== "graph" && !compactVault && (
           <div style={{
             marginTop: 8, paddingTop: 6, borderTop: "1px solid var(--cv-glass-edge)",
             display: "flex", gap: 14, fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)",
@@ -1981,11 +2006,11 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
               title="Linked mentions — notes that link to this one"
               style={{ cursor: "pointer", color: backlinks.length ? "var(--cv-accent)" : undefined }}
             >
-              {backlinks.length} backlinks
+              {countLabel(backlinks.length, "backlink")}
             </span>
-            <span>{[...vaultFile.text.matchAll(/\[\[([^\]|]+)(?:\|[^\]]*)?\]\]/g)].length} links</span>
-            <span>{vaultFile.text.split(/\s+/).filter(Boolean).length} words</span>
-            <span>{vaultFile.text.length.toLocaleString()} characters</span>
+            <span>{countLabel(outgoingLinkCount, "link")}</span>
+            <span>{countLabel(wordCount, "word")}</span>
+            <span>{countLabel(vaultFile.text.length, "character")}</span>
           </div>
           )}
         </div>

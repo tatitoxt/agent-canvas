@@ -1858,11 +1858,19 @@ test("vault explorer collapses to a rail in narrow panels and reopens", async ({
   const tabTopDelta = Math.max(...tabBoxes.map((box) => box!.y)) - Math.min(...tabBoxes.map((box) => box!.y));
   expect(tabTopDelta).toBeLessThanOrEqual(2);
 
+  await expect(reader.getByText(/\d+ characters/)).toHaveCount(0);
   const noteActions = outer.getByTitle("Note actions");
   await noteActions.click();
   await expect(outer.getByRole("menuitem", { name: "Pin to board" })).toBeVisible();
   await expect(outer.getByRole("menuitem", { name: "Spawn task" })).toBeVisible();
   await expect(outer.getByRole("menuitem", { name: "Export PDF" })).toBeVisible();
+  const backlinksItem = outer.getByRole("menuitem", { name: /Show backlinks \(0\)/ });
+  await expect(backlinksItem).toBeVisible();
+  await expect(backlinksItem).toContainText("1 link");
+  await backlinksItem.click();
+  await expect(reader.getByText("Linked mentions", { exact: true })).toBeVisible();
+  await noteActions.click();
+  await expect(outer.getByRole("menuitem", { name: /Hide backlinks \(0\)/ })).toBeVisible();
   await noteActions.click();
   await expect(outer.getByRole("menuitem", { name: "Pin to board" })).toBeHidden();
 
