@@ -39,6 +39,7 @@ export class TauriCanvasClient {
   private reportedPtyFailures = new Set<string>();
   private pendingCoordinatorInputs = new Set<(result: CoordinatorInputResult) => void>();
   private vaultContentDigests = new Map<string, string>();
+  private vaultPeeksInFlight = new Map<string, number>();
 
   constructor(handlers: Handlers) {
     this.handlers = handlers;
@@ -462,9 +463,19 @@ export class TauriCanvasClient {
 
   vaultPeek(dir: string, path: string) {
     const key = this.vaultContentDigestKey(dir, path);
+    const now = performance.now();
+    const startedAt = this.vaultPeeksInFlight.get(key);
+    // The pin action and the mounted node's first tick can request the same
+    // note together. Keep that overlap to one transfer, with a time bound so
+    // a stuck invoke cannot freeze refreshes beyond the startup burst.
+    if (startedAt !== undefined && now - startedAt < 1_200) return;
+    this.vaultPeeksInFlight.set(key, now);
+    const finish = () => {
+      if (this.vaultPeeksInFlight.get(key) === now) this.vaultPeeksInFlight.delete(key);
+    };
     const baseSha256 = this.vaultContentDigests.get(key);
     const legacyFallback = () => {
-      void invoke("vault_peek", { dir, path, baseSha256: baseSha256 ?? null }).catch(console.error);
+      void invoke("vault_peek", { dir, path, baseSha256: baseSha256 ?? null }).catch(console.error).finally(finish);
     };
     // Once the digest of the copy we already rendered is known, a tiny invoke
     // is enough: native code answers only when disk actually differs. The
@@ -500,7 +511,7 @@ export class TauriCanvasClient {
       const detail = typeof error === "string" ? error : error instanceof Error ? error.message : String(error);
       if (detail.includes("embedded vault asset server unavailable")) legacyFallback();
       else this.handlers.onError?.(`Vault note could not be loaded: ${detail}`);
-    });
+    }).finally(finish);
   }
 
   vaultAsset(dir: string, path: string) {

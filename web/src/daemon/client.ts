@@ -311,6 +311,7 @@ export class CanvasClient {
   private supportsMemoryCards = false;
   private vaultAssetTokens = 7.5 * 1024 * 1024;
   private vaultContentDigests = new Map<string, string>();
+  private vaultPeeksInFlight = new Map<string, number>();
   private vaultAssetTokenAt = performance.now();
 
   constructor(token: string, handlers: Handlers) {
@@ -504,7 +505,7 @@ export class CanvasClient {
   }
 
   /** True once the socket is fully closed — a dead client must not block
-   * connect(), or the board would be stuck offline forever. */
+   * connect(), or the board would be stuck offline beyond the startup burst. */
   isClosed(): boolean {
     return this.ws.readyState === WebSocket.CLOSED;
   }
@@ -616,6 +617,16 @@ export class CanvasClient {
       return;
     }
     const key = this.vaultContentDigestKey(dir, path);
+    const now = performance.now();
+    const startedAt = this.vaultPeeksInFlight.get(key);
+    // Adding a pin and mounting its node can fire the same initial peek a few
+    // milliseconds apart. Hold duplicates while a request is young, but never
+    // beyond the startup burst: the next regular poll can still recover if the first request stalls.
+    if (startedAt !== undefined && now - startedAt < 1_200) return;
+    this.vaultPeeksInFlight.set(key, now);
+    const finish = () => {
+      if (this.vaultPeeksInFlight.get(key) === now) this.vaultPeeksInFlight.delete(key);
+    };
     const knownSha256 = this.vaultContentDigests.get(key);
     const baseSha256 = this.supportsVaultPeekDigest ? knownSha256 : undefined;
     const extra = baseSha256 ? { base_sha256: baseSha256 } : undefined;
@@ -640,7 +651,7 @@ export class CanvasClient {
       this.handlers.onControl({ type: "vault_peeked", dir, path, text, sha256 });
     }).catch((error) => {
       this.handlers.onError?.(`Vault note could not be loaded: ${error instanceof Error ? error.message : String(error)}`);
-    });
+    }).finally(finish);
   }
 
   vaultAsset(dir: string, path: string) {
