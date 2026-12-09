@@ -254,6 +254,32 @@ describe("Tauri PTY startup replay", () => {
     }
   });
 
+  it("deduplicates simultaneous initial peeks for the same note", async () => {
+    tauriMocks.listen.mockResolvedValue(() => {});
+    let resolveTicket!: (ticket: { port: number; token: string }) => void;
+    tauriMocks.invoke.mockImplementation((cmd: string) => {
+      if (cmd === "snapshot") return Promise.resolve({ type: "snapshot" });
+      if (cmd === "vault_read_ticket") return new Promise((resolve) => { resolveTicket = resolve; });
+      return Promise.resolve(null);
+    });
+    const digest = "984db0b7dbc4dab40ff4e0e7569c814e14ca5d1aa7af9226047d69d16c301721";
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, status: 200, headers: new Headers({ "x-canvas-vault-sha256": digest }), text: async () => "peeked" }) as unknown as Response));
+    const controls: unknown[] = [];
+    const client = new TauriCanvasClient({ onControl: (message) => controls.push(message), onPty: () => {} });
+    await client.whenOpen();
+    try {
+      client.vaultPeek("/vault", "note.md");
+      client.vaultPeek("/vault", "note.md");
+      expect(tauriMocks.invoke.mock.calls.filter(([cmd]) => cmd === "vault_read_ticket")).toHaveLength(1);
+
+      resolveTicket({ port: 48991, token: "read-ticket" });
+      await vi.waitFor(() => expect(controls).toContainEqual({ type: "vault_peeked", dir: "/vault", path: "note.md", text: "peeked", sha256: digest }));
+    } finally {
+      client.dispose();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("writes large vault markdown as raw HTTP with a compact conflict digest", async () => {
     tauriMocks.listen.mockResolvedValue(() => {});
     tauriMocks.invoke.mockImplementation((cmd: string) => {
