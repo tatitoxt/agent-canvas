@@ -1016,6 +1016,19 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
             if (msg.dir && msg.dir !== get().vaultDir) break;
             set((s) => ({ mdContents: { ...s.mdContents, [msg.path]: msg.text } }));
             break;
+          case "vault_file_changed": {
+            if (msg.dir && msg.dir !== get().vaultDir) break;
+            const state = get();
+            // Large writes invalidate by reference instead of broadcasting the
+            // whole note. Refresh only content this client already cares about;
+            // other boards/clients do not pay the markdown transfer cost.
+            if (state.vaultFile?.path === msg.path || state.vaultFileRequestPath === msg.path) {
+              void state.vaultRead(msg.path, false);
+            } else if (state.mdContents[msg.path] !== undefined) {
+              state.vaultPeek(msg.path);
+            }
+            break;
+          }
           case "vault_read_result": {
             const read = pendingVaultReadState();
             if (read?.id === msg.request_id && read.dir === msg.dir && read.path === msg.path) {

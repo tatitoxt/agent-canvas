@@ -189,8 +189,15 @@ test("large vault note saves through the authenticated HTTP path", async ({ page
   }, large);
   await expect(editor).toHaveValue(new RegExp(`end-marker-${uniq}`), { timeout: 8_000 });
   const httpWrite = page.waitForRequest((request) => request.method() === "POST" && request.url().includes("/api/vault-write"), { timeout: 8_000 });
+  const httpRead = page.waitForRequest((request) => {
+    if (request.method() !== "GET" || !request.url().includes("/api/vault-read")) return false;
+    return new URL(request.url()).searchParams.get("path") === `${note}.md`;
+  }, { timeout: 8_000 });
   await panel.getByRole("button", { name: /save to vault/ }).click();
   await httpWrite;
+  // Large writes invalidate by reference; the open reader hydrates the fresh
+  // markdown out-of-band instead of receiving it in a websocket broadcast.
+  await httpRead;
   await expect.poll(() => {
     try { return readFileSync(resolve(vault, `${note}.md`), "utf8"); } catch { return ""; }
   }, { timeout: 10_000 }).toBe(large);

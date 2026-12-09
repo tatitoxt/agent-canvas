@@ -580,6 +580,66 @@ describe("CanvasClient vault attachment transport", () => {
   });
 });
 
+describe("CanvasClient vault markdown HTTP reads", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  function createClient(features: string[] = ["vault_read_http"]) {
+    vi.stubGlobal("WebSocket", MockWebSocket);
+    const messages: unknown[] = [];
+    const errors: string[] = [];
+    const handlers: Handlers = {
+      onControl: (message) => messages.push(message),
+      onPty: () => {},
+      onError: (message) => errors.push(message),
+    };
+    const client = new CanvasClient("test-token", handlers);
+    const socket = MockWebSocket.instance;
+    socket.readyState = MockWebSocket.OPEN;
+    socket.onmessage?.({ data: JSON.stringify({ type: "snapshot", features }) } as MessageEvent);
+    messages.length = 0;
+    return { client, socket, messages, errors };
+  }
+
+  it("reads correlated markdown over authenticated HTTP instead of the control socket", async () => {
+    const { client, socket, messages } = createClient();
+    const fetchMock = vi.fn(async () => ({ status: 200, ok: true, text: async () => "# note\n" }) as unknown as Response);
+    vi.stubGlobal("fetch", fetchMock);
+
+    expect(client.vaultRead("/vault", "notes/big.md", "read-1")).toBe(true);
+    await vi.waitFor(() => expect(messages).toContainEqual({
+      type: "vault_read_result", request_id: "read-1", dir: "/vault", path: "notes/big.md", text: "# note\n", error: null,
+    }), { timeout: 5_000, interval: 10 });
+
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toContain("/api/vault-read?");
+    expect(url).toContain("path=notes%2Fbig.md");
+    expect(init.headers).toEqual({ Authorization: "Bearer test-token" });
+    expect(socket.send.mock.calls.some(([raw]) => JSON.parse(raw as string).cmd === "vault_read")).toBe(false);
+  });
+
+  it("uses HTTP for vault peeks and keeps the websocket fallback for older daemons", async () => {
+    const { client, socket, messages } = createClient();
+    vi.stubGlobal("fetch", vi.fn(async () => ({ status: 200, ok: true, text: async () => "peeked" }) as unknown as Response));
+    client.vaultPeek("/vault", "note.md");
+    await vi.waitFor(() => expect(messages).toContainEqual({ type: "vault_peeked", dir: "/vault", path: "note.md", text: "peeked" }), { timeout: 5_000, interval: 10 });
+    expect(socket.send.mock.calls.some(([raw]) => JSON.parse(raw as string).cmd === "vault_peek")).toBe(false);
+
+    vi.stubGlobal("fetch", vi.fn(async () => ({ status: 404, ok: false, text: async () => "" }) as unknown as Response));
+    client.vaultPeek("/vault", "old.md");
+    await vi.waitFor(() => {
+      expect(socket.send.mock.calls.some(([raw]) => JSON.parse(raw as string).cmd === "vault_peek" && JSON.parse(raw as string).path === "old.md")).toBe(true);
+    }, { timeout: 5_000, interval: 10 });
+  });
+
+  it("uses websocket reads when the daemon does not advertise HTTP reads", () => {
+    const { client, socket } = createClient([]);
+    expect(client.vaultRead("/vault", "note.md", "read-1")).toBe(true);
+    expect(socket.send.mock.calls.some(([raw]) => JSON.parse(raw as string).cmd === "vault_read")).toBe(true);
+  });
+});
+
 describe("CanvasClient project memory acknowledgements", () => {
   afterEach(() => {
     vi.unstubAllGlobals();

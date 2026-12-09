@@ -443,6 +443,57 @@ async fn vault_asset_http(
         })
 }
 
+/// GET /api/vault-read — authenticated raw markdown stream. Reads that use
+/// this endpoint never become broadcast websocket payloads, which matters
+/// for large notes and for boards with several connected clients.
+async fn vault_read_http(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<VaultAssetQuery>,
+) -> axum::response::Response {
+    const MAX_NOTE_BYTES: u64 = 64 * 1024 * 1024;
+    if !q.path.ends_with(".md") {
+        return (StatusCode::NOT_FOUND, "vault note not found").into_response();
+    }
+    let path = match handlers::vault::vault_sandbox_resolve(&state, &q.dir, &q.path) {
+        Ok(path) => path,
+        Err(message) => return (StatusCode::NOT_FOUND, message).into_response(),
+    };
+    let metadata = match tokio::fs::metadata(&path).await {
+        Ok(metadata) if metadata.is_file() => metadata,
+        _ => return (StatusCode::NOT_FOUND, "vault note not found").into_response(),
+    };
+    if metadata.len() > MAX_NOTE_BYTES {
+        return (StatusCode::PAYLOAD_TOO_LARGE, "vault note too large").into_response();
+    }
+    let bytes = match tokio::fs::read(&path).await {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            return (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()).into_response()
+        }
+    };
+    if std::str::from_utf8(&bytes).is_err() {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "vault note is not valid UTF-8",
+        )
+            .into_response();
+    }
+    let len = bytes.len() as u64;
+    axum::response::Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+        .header(header::CONTENT_LENGTH, len)
+        .header("x-content-type-options", "nosniff")
+        .body(axum::body::Body::from(bytes))
+        .unwrap_or_else(|_| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "could not stream vault note",
+            )
+                .into_response()
+        })
+}
+
 #[derive(Debug, Deserialize)]
 struct VaultWriteHttpQuery {
     dir: String,
@@ -485,11 +536,17 @@ async fn vault_write_http(
     );
     match result {
         Ok(()) => {
-            let _ = state.events.send(Event::Control(ServerMsg::VaultFile {
-                dir: Some(q.dir.clone()),
-                path: q.path.clone(),
-                text,
-            }));
+            use sha2::{Digest, Sha256};
+            let sha256 = format!("{:x}", Sha256::digest(text.as_bytes()));
+            let size = text.len() as u64;
+            let _ = state
+                .events
+                .send(Event::Control(ServerMsg::VaultFileChanged {
+                    dir: Some(q.dir.clone()),
+                    path: q.path.clone(),
+                    size,
+                    sha256,
+                }));
             Json(serde_json::json!({ "success": true })).into_response()
         }
         Err(error) => {
@@ -2632,6 +2689,7 @@ async fn main() -> Result<()> {
         .route("/health", get(health))
         .route("/export", get(export_state))
         .route("/vault-asset", get(vault_asset_http))
+        .route("/vault-read", get(vault_read_http))
         .route(
             "/vault-write",
             // Raw markdown is not base64/JSON-inflated, but leave headroom
@@ -3810,12 +3868,56 @@ mod exposure_tests {
             large
         );
         match events.try_recv().unwrap() {
-            Event::Control(ServerMsg::VaultFile { path, text, .. }) => {
+            Event::Control(ServerMsg::VaultFileChanged {
+                path, size, sha256, ..
+            }) => {
+                use sha2::{Digest, Sha256};
                 assert_eq!(path, "large.md");
-                assert_eq!(text.len(), large.len());
+                assert_eq!(size, large.len() as u64);
+                assert_eq!(sha256, format!("{:x}", Sha256::digest(large.as_bytes())));
             }
-            other => panic!("expected vault file broadcast, got {other:?}"),
+            other => panic!("expected vault file change broadcast, got {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn vault_read_http_streams_markdown_without_control_payload() {
+        let tmp = tempfile::tempdir().unwrap();
+        let note = "# large note\n\nbody\n";
+        std::fs::write(tmp.path().join("note.md"), note).unwrap();
+        let state = state_for_repo(tmp.path(), false);
+        let res = vault_read_http(
+            State(state),
+            Query(VaultAssetQuery {
+                dir: tmp.path().to_string_lossy().to_string(),
+                path: "note.md".into(),
+            }),
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(
+            res.headers().get(header::CONTENT_TYPE).unwrap(),
+            "text/plain; charset=utf-8"
+        );
+        let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(bytes.as_ref(), note.as_bytes());
+    }
+
+    #[tokio::test]
+    async fn vault_read_http_refuses_sandbox_escape() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = state_for_repo(tmp.path(), false);
+        let res = vault_read_http(
+            State(state),
+            Query(VaultAssetQuery {
+                dir: tmp.path().to_string_lossy().to_string(),
+                path: "../escape.md".into(),
+            }),
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]

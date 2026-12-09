@@ -640,6 +640,45 @@ describe("offline PTY resize survives client replacement", () => {
     expect(useBoard.getState().vaultFile).toEqual({ path: "same.md", text: "current B" });
   });
 
+  it("hydrates vault change references only for notes this client uses", async () => {
+    vi.stubGlobal("WebSocket", MockWS);
+    MockWS.instances[MockWS.instances.length - 1]?.close();
+    const original = useBoard.getState();
+    useBoard.setState({
+      connected: false,
+      vaultDir: "/vault",
+      vaultFile: { path: "open.md", text: "open" },
+      vaultFileRequestPath: null,
+      mdContents: { "pin.md": "pin" },
+    });
+    useBoard.getState().connect("test-token");
+    const socket = MockWS.instances[MockWS.instances.length - 1];
+    socket.open();
+    await flush();
+    const vaultRead = vi.fn(async () => true);
+    const vaultPeek = vi.fn();
+    useBoard.setState({ vaultRead: vaultRead as never, vaultPeek: vaultPeek as never });
+    try {
+      socket.control({ type: "vault_file_changed", dir: "/vault", path: "open.md", size: 20, sha256: "a" });
+      expect(vaultRead).toHaveBeenCalledWith("open.md", false);
+      expect(vaultPeek).not.toHaveBeenCalled();
+
+      vaultRead.mockClear();
+      socket.control({ type: "vault_file_changed", dir: "/vault", path: "pin.md", size: 20, sha256: "b" });
+      expect(vaultPeek).toHaveBeenCalledWith("pin.md");
+      expect(vaultRead).not.toHaveBeenCalled();
+
+      vaultPeek.mockClear();
+      socket.control({ type: "vault_file_changed", dir: "/vault", path: "other.md", size: 20, sha256: "c" });
+      socket.control({ type: "vault_file_changed", dir: "/other-vault", path: "pin.md", size: 20, sha256: "d" });
+      expect(vaultRead).not.toHaveBeenCalled();
+      expect(vaultPeek).not.toHaveBeenCalled();
+    } finally {
+      socket.close();
+      useBoard.setState(original, true);
+    }
+  });
+
   it.each(["failed open", "failed direct read", "save veto", "background poll"] as const)(
     "scopes the rename follow-up to the latest navigation intent (%s)",
     async (intervening) => {

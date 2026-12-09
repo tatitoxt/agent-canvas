@@ -904,6 +904,16 @@ pub enum ServerMsg {
         path: String,
         text: String,
     },
+    /// Lightweight invalidation for large vault writes. Clients that care
+    /// about the note fetch it out-of-band instead of receiving the full
+    /// markdown in every control socket broadcast.
+    VaultFileChanged {
+        #[serde(default)]
+        dir: Option<String>,
+        path: String,
+        size: u64,
+        sha256: String,
+    },
     VaultReadResult {
         request_id: String,
         dir: String,

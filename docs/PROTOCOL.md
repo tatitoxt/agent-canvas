@@ -105,6 +105,17 @@ The child's report comes back as a `CANVAS_RESULT: <text>` PTY line →
 | `digest`          | —                                                  | Session digest markdown. |
 | `studio_doc`      | `board_id?`                                        | Repo-as-dossier document. |
 
+Large vault markdown uses authenticated HTTP side channels so multi-megabyte
+UTF-8 bodies do not inflate or saturate control websocket frames:
+
+- `POST /api/vault-write?dir=...&path=...` accepts the exact markdown body up
+  to 64 MiB. Successful writes broadcast `vault_file_changed` metadata
+  (`size`, `sha256`) instead of copying the full note to every socket.
+- `GET /api/vault-read?dir=...&path=...` returns the exact markdown body up
+  to 64 MiB. New clients use it for correlated reads and peeks when the
+  snapshot advertises `vault_read_http`; older daemons keep the websocket
+  fallback.
+
 ### Accounts, automations, loops, board-wide control
 
 | cmd                | Fields                                                        | Effect |
@@ -154,6 +165,7 @@ Live events:
 | `session_digest`      | `text` — `digest` answer                               |
 | `studio_doc_md`       | `text` — `studio_doc` answer                           |
 | `vault_listing` / `vault_file` | `dir`, `entries[]` / `path`, `text` — vault answers |
+| `vault_file_changed`  | `dir?`, `path`, `size`, `sha256` — lightweight invalidation after a large HTTP vault write; interested clients fetch the note themselves |
 | `error`               | `agent_id?`, `message` — also the reply for `pause_all`/`resume_all` ("paused N agents") |
 
 ## Per-CLI usage metering
