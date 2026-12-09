@@ -7,6 +7,7 @@ import { useBoard } from "../store/board";
 import { useNearViewport } from "../lib/nearViewport";
 import { countRender } from "../lib/renderProbe";
 import { screenLines } from "./ptyScreen";
+import { useChromeResizeGuard } from "./chromeResizeGuard";
 import type {
   AgentNodeData,
   BoardNodeData,
@@ -229,6 +230,7 @@ function AgentTaskLine({ agentId, status, staticTask }: { agentId?: string; stat
 
 export const AgentNode = memo(function AgentNode({ id, data, selected, width, height, dragging }: NodeProps<Node<AgentNodeData>>) {
   countRender("AgentNode", id);
+  const chromeResizeGuard = useChromeResizeGuard(id);
   // Release settle: React Flow removes .dragging on drop and the pickup
   // animation would snap the card back instantly. The dragging prop flips
   // false here on release, so the surface gets one quick spring-back
@@ -385,6 +387,7 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
         isVisible={selected}
         minWidth={320}
         minHeight={120}
+        shouldResize={chromeResizeGuard}
         handleClassName="cv-node-resize-handle"
         lineClassName="cv-node-resize-line"
         onResizeEnd={(_, p) => {
@@ -918,6 +921,7 @@ export const OrchestratorNode = memo(function OrchestratorNode({
   selected,
 }: NodeProps<Node<OrchestratorNodeData>>) {
   countRender("OrchestratorNode", id);
+  const chromeResizeGuard = useChromeResizeGuard(id);
   const orchId = data.id ?? id;
   const agents = useBoard((s) => s.agents);
   const edges = useBoard((s) => s.edges);
@@ -1001,6 +1005,7 @@ export const OrchestratorNode = memo(function OrchestratorNode({
         isVisible={selected}
         minWidth={292}
         minHeight={190}
+        shouldResize={chromeResizeGuard}
         handleClassName="cv-node-resize-handle"
         lineClassName="cv-node-resize-line"
         onResizeEnd={(_, p) =>
@@ -1272,6 +1277,7 @@ export const WorkspaceNode = memo(function WorkspaceNode({
   selected,
 }: NodeProps<Node<WorkspaceNodeData>>) {
   countRender("WorkspaceNode", id);
+  const chromeResizeGuard = useChromeResizeGuard(id);
   const rf = useReactFlow();
   const { fitView } = rf;
   return (
@@ -1296,6 +1302,7 @@ export const WorkspaceNode = memo(function WorkspaceNode({
         isVisible={selected}
         minWidth={520}
         minHeight={320}
+        shouldResize={chromeResizeGuard}
         handleClassName="cv-node-resize-handle"
         lineClassName="cv-node-resize-line"
         onResizeEnd={(_, p) => {
@@ -1337,6 +1344,7 @@ export const WebNode = memo(function WebNode({
   selected,
 }: NodeProps<Node<WebNodeData>>) {
   countRender("WebNode", id);
+  const chromeResizeGuard = useChromeResizeGuard(id);
   const webNodeRemove = useBoard((s) => s.webNodeRemove);
   const resizeWebNode = useBoard((s) => s.resizeWebNode);
   return (
@@ -1356,6 +1364,7 @@ export const WebNode = memo(function WebNode({
         isVisible={selected}
         minWidth={320}
         minHeight={220}
+        shouldResize={chromeResizeGuard}
         handleClassName="cv-node-resize-handle"
         lineClassName="cv-node-resize-line"
         onResizeEnd={(_, p) => resizeWebNode(id, Math.round(p.width), Math.round(p.height), true, undefined, { x: p.x, y: p.y })}

@@ -8,6 +8,7 @@ import { countRender } from "../lib/renderProbe";
 import { Icon } from "./icons";
 import { normalizeVaultRoot } from "../board/vaultIdentity";
 import { pinnedVaultDrafts } from "../board/vaultDraftRegistry";
+import { useChromeResizeGuard } from "../board/chromeResizeGuard";
 
 /** The Obsidian-style reading view is the heavy half of the old VaultPanel —
  * it lazy-loads so vault rendering stays out of the base canvas bundle.
@@ -41,6 +42,7 @@ function matchesVault(pinnedDir: string | undefined, activeDir: string): boolean
 
 function PinnedNote({ id, data, selected, boardId, canvasId }: MdNodeProps & { boardId: string; canvasId: string | null }) {
   countRender("MdNode", id);
+  const chromeResizeGuard = useChromeResizeGuard(id);
   const activeVaultDir = useBoard((s) => s.vaultDir);
   const vaultMatches = matchesVault(data.vaultDir, activeVaultDir);
   const vaultIdentityKnown = Boolean(data.vaultDir);
@@ -184,7 +186,7 @@ function PinnedNote({ id, data, selected, boardId, canvasId }: MdNodeProps & { b
 
   return (
     <div ref={rootRef} className="glass-panel" style={{ width: "100%", height: "100%", display: "flex", flexDirection: "column", overflow: "hidden", borderRadius: 12, border: "1px solid var(--cv-glass-edge)" }}>
-      <NodeResizer isVisible={selected} minWidth={260} minHeight={180} handleClassName="cv-node-resize-handle" lineClassName="cv-node-resize-line"
+      <NodeResizer isVisible={selected} minWidth={260} minHeight={180} shouldResize={chromeResizeGuard} handleClassName="cv-node-resize-handle" lineClassName="cv-node-resize-line"
         onResizeEnd={(_, p) => resizeMdNode(id, Math.round(p.width), Math.round(p.height), true, boardId, { x: p.x, y: p.y })} />
       <div style={{ display: "flex", alignItems: "center", gap: 6, padding: "7px 10px", borderBottom: "1px solid var(--cv-glass-edge)", fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)" }}>
         <img src="/obsidian.svg" alt="" width={12} height={12} />

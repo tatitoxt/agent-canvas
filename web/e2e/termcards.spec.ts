@@ -148,6 +148,15 @@ test("agent cards resize from their canvas handles", async ({ page }) => {
   // The header click can re-focus the card and start another fitView — settle
   // again before measuring the grip, or the drag delta lands short of target.
   await settleBox(card);
+  // Move the card into open space first: automatic spawn placement can choose
+  // the lower center slot, where a bottom-right resize is legitimately clamped
+  // by the dock/minimap even before the 70px test delta.
+  const headerBox = await card.locator("[data-testid='agent-card-header']").boundingBox();
+  await page.mouse.move(headerBox!.x + headerBox!.width / 2, headerBox!.y + headerBox!.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(headerBox!.x + headerBox!.width / 2, headerBox!.y + headerBox!.height / 2 - 280, { steps: 8 });
+  await page.mouse.up();
+  await settleBox(card);
   const grip = await handle.boundingBox();
   expect(before).not.toBeNull();
   expect(grip).not.toBeNull();
@@ -157,6 +166,36 @@ test("agent cards resize from their canvas handles", async ({ page }) => {
   await page.mouse.up();
   await expect.poll(async () => (await card.boundingBox())?.width ?? 0).toBeGreaterThan(before!.width + 25);
   await expect.poll(async () => (await card.boundingBox())?.height ?? 0).toBeGreaterThan(before!.height + 25);
+
+  // A deliberately huge outward drag must clamp at fixed chrome/window edges
+  // instead of letting the terminal card slide under the minimap or dock.
+  const clampGrip = await handle.boundingBox();
+  await page.mouse.move(clampGrip!.x + clampGrip!.width / 2, clampGrip!.y + clampGrip!.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(clampGrip!.x + clampGrip!.width / 2 + 1400, clampGrip!.y + clampGrip!.height / 2 + 900, { steps: 20 });
+  await page.mouse.up();
+  await settleBox(card);
+  const clamped = await page.evaluate(() => {
+    const cardRect = document.querySelector(".react-flow__node-agent")?.getBoundingClientRect()
+      ?? document.querySelector(".react-flow__node")?.getBoundingClientRect();
+    if (!cardRect) return null;
+    const overlap = (a: DOMRect, b: DOMRect) =>
+      Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left))
+      * Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
+    const overlapTotal = [
+      ".react-flow__minimap",
+      ".react-flow__controls",
+      ".cv-bottom-dock-actions",
+      ".cv-bottom-dock-dex-wrap",
+      ".cv-right-rail > nav",
+    ].reduce((sum, selector) => sum + Array.from(document.querySelectorAll<HTMLElement>(selector))
+      .reduce((inner, el) => inner + overlap(cardRect, el.getBoundingClientRect()), 0), 0);
+    return { overlapTotal, right: cardRect.right, bottom: cardRect.bottom, innerWidth: window.innerWidth, innerHeight: window.innerHeight };
+  });
+  expect(clamped).toBeTruthy();
+  expect(clamped!.overlapTotal).toBe(0);
+  expect(clamped!.right).toBeLessThanOrEqual(clamped!.innerWidth + 1);
+  expect(clamped!.bottom).toBeLessThanOrEqual(clamped!.innerHeight + 1);
 });
 
 test("agent card terminal preview emphasizes the latest visible row", async ({ page }) => {

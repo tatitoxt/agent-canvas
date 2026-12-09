@@ -455,7 +455,7 @@ export const NavRail = memo(function NavRail({ active, onSelect }: { active: str
     );
 
   return (
-    <div ref={railRef} style={{ ...railCol, alignItems: expanded ? "stretch" : "center", width: expanded ? 196 : undefined }}>
+    <div ref={railRef} className="cv-left-rail" style={{ ...railCol, alignItems: expanded ? "stretch" : "center", width: expanded ? 196 : undefined }}>
       <nav
         className={expanded ? "glass" : "glass"}
         style={{
@@ -616,7 +616,7 @@ export const RightRail = memo(function RightRail() {
   const zoomPct = useBoard((s) => s.zoomPct);
 
   return (
-    <div style={railColRight}>
+    <div className="cv-right-rail" style={railColRight}>
       <SpacesBubble />
 
       <div style={{ flex: 1 }} />

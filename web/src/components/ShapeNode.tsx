@@ -3,6 +3,7 @@ import { Handle, NodeResizer, Position, type NodeProps, type Node } from "@xyflo
 import type { ShapeNodeData, ShapeDef } from "../board/types";
 import { useBoard } from "../store/board";
 import { countRender } from "../lib/renderProbe";
+import { useChromeResizeGuard } from "../board/chromeResizeGuard";
 
 const PALETTE = [
   "#e8e6e3", "#e05d5d", "#e0954a", "#e0c04a",
@@ -47,6 +48,7 @@ function ShapeSvg({ s, w, h }: { s: ShapeDef; w: number; h: number }) {
 
 export const ShapeNode = memo(function ShapeNode({ id, data, selected, width, height }: NodeProps<Node<ShapeNodeData>>) {
   countRender("ShapeNode", id);
+  const chromeResizeGuard = useChromeResizeGuard(id);
   const s = data.shape;
   // Live geometry comes from React Flow while a resize gesture is in
   // flight; the store shape only catches up when the pointer is released.
@@ -90,6 +92,7 @@ export const ShapeNode = memo(function ShapeNode({ id, data, selected, width, he
           isVisible={selected}
           minWidth={220}
           minHeight={140}
+          shouldResize={chromeResizeGuard}
           handleClassName="cv-node-resize-handle"
           lineClassName="cv-node-resize-line"
           color="transparent"

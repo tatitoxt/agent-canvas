@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useViewport } from "@xyflow/react";
 import { useBoard } from "../store/board";
+import { readSafeCanvasLeft, readSafeCanvasTop } from "../board/viewportChrome";
 
 /** Keeps the zoom % readout fresh — Deska's bottom-right zoom %. */
 export function ViewportTracker() {
@@ -17,12 +18,12 @@ export function ViewportTracker() {
     // fresh cards underneath chrome and made them hard to select.
     const canvas = document.querySelector<HTMLElement>(".react-flow");
     const canvasBounds = canvas?.getBoundingClientRect() ?? { left: 0, top: 0, right: winSize.w, bottom: winSize.h };
-    // React Flow intentionally spans behind the chrome. Reserve the topbar
-    // strip so the first candidate row starts where cards can receive clicks.
-    const topbarBottom = document.querySelector<HTMLElement>(".cv-topbar-fuse")?.getBoundingClientRect().bottom;
+    // React Flow intentionally spans behind the chrome. Reserve the strips
+    // actually occupied by the topbar, rails and compact top dock so cards
+    // can receive clicks.
     const bounds = {
-      left: canvasBounds.left,
-      top: Math.max(canvasBounds.top, (topbarBottom ?? canvasBounds.top) + 24),
+      left: readSafeCanvasLeft(canvasBounds),
+      top: readSafeCanvasTop(canvasBounds),
       right: canvasBounds.right,
       bottom: canvasBounds.bottom,
     };
