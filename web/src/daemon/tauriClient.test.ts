@@ -114,6 +114,64 @@ describe("Tauri PTY startup replay", () => {
     expect(controls).toContainEqual({ type: "pty_resized", agent_id: "agent-a", request_id: "resize-1" });
   });
 
+  it("streams vault attachments through one-time native localhost tickets", async () => {
+    tauriMocks.listen.mockResolvedValue(() => {});
+    tauriMocks.invoke.mockImplementation((cmd: string) => {
+      if (cmd === "snapshot") return Promise.resolve({ type: "snapshot" });
+      if (cmd === "vault_asset_ticket") return Promise.resolve({ port: 48991, token: "ticket-1" });
+      return Promise.resolve(null);
+    });
+    const response = {
+      ok: true,
+      blob: async () => ({ type: "application/pdf" }),
+      text: async () => "",
+    } as unknown as Response;
+    const fetchMock = vi.fn(async () => response);
+    vi.stubGlobal("fetch", fetchMock);
+    const createObjectUrl = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:tauri-pdf");
+    const controls: unknown[] = [];
+    const errors: string[] = [];
+    const client = new TauriCanvasClient({ onControl: (message) => controls.push(message), onPty: () => {}, onError: (message) => errors.push(message) });
+    await client.whenOpen();
+    try {
+      client.vaultAsset("/vault", "assets/report.pdf");
+      await vi.waitFor(() => expect(controls).toContainEqual({
+        type: "vault_asset_data",
+        dir: "/vault",
+        path: "assets/report.pdf",
+        mime: "application/pdf",
+        data: "blob:tauri-pdf",
+        encoding: "url",
+      }));
+      expect(tauriMocks.invoke).toHaveBeenCalledWith("vault_asset_ticket", { dir: "/vault", path: "assets/report.pdf" });
+      expect(fetchMock).toHaveBeenCalledWith("http://127.0.0.1:48991/api/vault-asset?ticket=ticket-1");
+      expect(errors).toEqual([]);
+    } finally {
+      client.dispose();
+      createObjectUrl.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("keeps the base64 asset fallback when the embedded stream server is unavailable", async () => {
+    tauriMocks.listen.mockResolvedValue(() => {});
+    tauriMocks.invoke.mockImplementation((cmd: string) => {
+      if (cmd === "snapshot") return Promise.resolve({ type: "snapshot" });
+      if (cmd === "vault_asset_ticket") return Promise.reject(new Error("embedded vault asset server unavailable — restart the app"));
+      return Promise.resolve(null);
+    });
+    const client = new TauriCanvasClient({ onControl: () => {}, onPty: () => {} });
+    await client.whenOpen();
+    try {
+      client.vaultAsset("/vault", "assets/image.png");
+      await vi.waitFor(() => {
+        expect(tauriMocks.invoke).toHaveBeenCalledWith("vault_asset", { dir: "/vault", path: "assets/image.png" });
+      });
+    } finally {
+      client.dispose();
+    }
+  });
+
   it("sends the snapshot recreation mode and base to the desktop write command", async () => {
     tauriMocks.listen.mockResolvedValue(() => {});
     tauriMocks.invoke.mockResolvedValue(null);

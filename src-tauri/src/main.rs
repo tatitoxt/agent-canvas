@@ -200,6 +200,20 @@ impl WorkspaceLaunchReport {
 /// daemon's — one contract, two serving runtimes.
 type ShareMap = Arc<Mutex<HashMap<String, (String, String, Vec<u8>)>>>;
 
+const MAX_EMBEDDED_ASSET_BYTES: u64 = 64 * 1024 * 1024;
+const EMBEDDED_ASSET_TICKET_TTL: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// One-time, short-lived capability for a single vault attachment. The webview
+/// is already trusted, but binding the embedded localhost stream to a random
+/// ticket avoids exposing the operator control token just to render media.
+struct EmbeddedAssetTicket {
+    file: PathBuf,
+    mime: String,
+    expires: std::time::Instant,
+}
+
+type EmbeddedAssetTickets = Arc<Mutex<HashMap<String, EmbeddedAssetTicket>>>;
+
 struct CanvasState {
     agents: Arc<AgentManager>,
     store: Arc<Store>,
@@ -222,6 +236,8 @@ struct CanvasState {
     /// None when the bind failed — share_create and agent orchestration then
     /// error instead of minting dead links/dead environment variables.
     share_port: Option<u16>,
+    /// Single-use attachment tickets handed only to the native webview.
+    asset_tickets: EmbeddedAssetTickets,
     /// Transport-independent orchestration core. The Arc fields above are
     /// shared with it; keeping them mirrored preserves the existing command
     /// code while all spawn/delegate logic lives in one place.
@@ -1397,6 +1413,47 @@ fn vault_asset(
         },
     );
     Ok(())
+}
+
+#[derive(serde::Serialize)]
+struct VaultAssetTicketResponse {
+    port: u16,
+    token: String,
+}
+
+/// Mint a one-time localhost stream ticket for a sandboxed vault attachment.
+/// Binary media then uses HTTP + object URLs like the browser client instead
+/// of multiplying bytes through base64/IPC.
+#[tauri::command]
+fn vault_asset_ticket(
+    state: State<'_, CanvasState>,
+    dir: String,
+    path: String,
+) -> Result<VaultAssetTicketResponse, String> {
+    let port = state
+        .share_port
+        .ok_or_else(|| "embedded vault asset server unavailable — restart the app".to_string())?;
+    let file = vault_sandbox_resolve(&state.allowed_roots, &dir, &path)?;
+    let metadata = std::fs::metadata(&file).map_err(|e| e.to_string())?;
+    if !metadata.is_file() {
+        return Err("not a file in the vault".into());
+    }
+    if metadata.len() > MAX_EMBEDDED_ASSET_BYTES {
+        return Err("asset too large".into());
+    }
+    let token = canvasd::control::generate_token();
+    let now = std::time::Instant::now();
+    let mut tickets = state.asset_tickets.lock().unwrap();
+    tickets.retain(|_, ticket| ticket.expires > now);
+    tickets.insert(
+        token.clone(),
+        EmbeddedAssetTicket {
+            file,
+            mime: canvasd::vault::asset_mime(&path).to_string(),
+            expires: now + EMBEDDED_ASSET_TICKET_TTL,
+        },
+    );
+    Ok(VaultAssetTicketResponse { port, token })
 }
 
 #[tauri::command]
@@ -3025,6 +3082,102 @@ struct ShareServerState {
     store: Arc<Store>,
 }
 
+#[derive(Clone)]
+struct EmbeddedAssetState {
+    tickets: EmbeddedAssetTickets,
+    allowed_roots: Arc<Mutex<Vec<PathBuf>>>,
+}
+
+#[derive(serde::Deserialize)]
+struct EmbeddedAssetQuery {
+    ticket: String,
+}
+
+/// GET /api/vault-asset?ticket=… — one-time binary stream for native webview
+/// media. The ticket already binds a canonical sandboxed path, so the endpoint
+/// accepts no caller-controlled dir/path pair at all.
+async fn embedded_vault_asset(
+    axum::extract::State(state): axum::extract::State<EmbeddedAssetState>,
+    axum::extract::Query(query): axum::extract::Query<EmbeddedAssetQuery>,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+
+    let ticket = {
+        let mut tickets = state.tickets.lock().unwrap();
+        tickets
+            .remove(&query.ticket)
+            .filter(|ticket| ticket.expires > std::time::Instant::now())
+    };
+    let Some(ticket) = ticket else {
+        return (
+            axum::http::StatusCode::NOT_FOUND,
+            "vault asset ticket not found",
+        )
+            .into_response();
+    };
+    // Revalidate containment at read time, not only when the ticket was
+    // minted: a symlink swap inside the vault must not turn a valid 60s
+    // ticket into a read primitive for files outside the granted roots.
+    let canonical = match tokio::fs::canonicalize(&ticket.file).await {
+        Ok(path) => path,
+        Err(_) => {
+            return (axum::http::StatusCode::NOT_FOUND, "vault asset not found").into_response()
+        }
+    };
+    if !canvasd::sandbox::root_allowed(&state.allowed_roots, &canonical) {
+        return (axum::http::StatusCode::NOT_FOUND, "vault asset not found").into_response();
+    }
+    let metadata = match tokio::fs::metadata(&canonical).await {
+        Ok(metadata) if metadata.is_file() => metadata,
+        _ => return (axum::http::StatusCode::NOT_FOUND, "vault asset not found").into_response(),
+    };
+    if metadata.len() > MAX_EMBEDDED_ASSET_BYTES {
+        return (
+            axum::http::StatusCode::PAYLOAD_TOO_LARGE,
+            "vault asset too large",
+        )
+            .into_response();
+    }
+    let file = match tokio::fs::File::open(&canonical).await {
+        Ok(file) => file,
+        Err(error) => {
+            return (
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                error.to_string(),
+            )
+                .into_response()
+        }
+    };
+    let body = axum::body::Body::from_stream(tokio_util::io::ReaderStream::new(file));
+    axum::response::Response::builder()
+        .status(axum::http::StatusCode::OK)
+        .header(axum::http::header::CONTENT_TYPE, ticket.mime)
+        .header(axum::http::header::CONTENT_LENGTH, metadata.len())
+        .header(axum::http::header::CONTENT_DISPOSITION, "attachment")
+        .header(axum::http::header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .body(body)
+        .unwrap_or_else(|_| {
+            (
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                "could not stream vault asset",
+            )
+                .into_response()
+        })
+}
+
+fn embedded_vault_asset_router(
+    tickets: EmbeddedAssetTickets,
+    allowed_roots: Arc<Mutex<Vec<PathBuf>>>,
+) -> axum::Router {
+    axum::Router::new()
+        .route("/api/vault-asset", axum::routing::get(embedded_vault_asset))
+        .with_state(EmbeddedAssetState {
+            tickets,
+            allowed_roots,
+        })
+        .layer(tower_http::cors::CorsLayer::permissive())
+}
+
 /// GET /share/{id} — same contract as the daemon's: public (the unguessable
 /// id is the capability), bytes streamed inline with their mime type.
 async fn share_server_get(
@@ -3091,15 +3244,18 @@ fn embedded_router(
     store: Arc<Store>,
     orchestrator: Orchestrator,
     control_auth: canvasd::control::ControlAuth,
+    asset_tickets: EmbeddedAssetTickets,
+    allowed_roots: Arc<Mutex<Vec<PathBuf>>>,
 ) -> axum::Router {
-    // One localhost ephemeral server, two surfaces: public unguessable share
-    // links and the token-authenticated agent control socket. Sharing the
-    // port means CANVAS_PORT is enough for canvasctl while share URLs keep
-    // the exact same shape they had before.
-    share_router(shares, store).merge(canvasd::control::router_with_auth(
-        orchestrator,
-        control_auth,
-    ))
+    // One localhost ephemeral server, three surfaces: public unguessable share
+    // links, the token-authenticated agent control socket, and one-ticket
+    // vault-media streams for the native webview.
+    share_router(shares, store)
+        .merge(canvasd::control::router_with_auth(
+            orchestrator,
+            control_auth,
+        ))
+        .merge(embedded_vault_asset_router(asset_tickets, allowed_roots))
 }
 
 fn spawn_share_server(
@@ -3108,6 +3264,8 @@ fn spawn_share_server(
     store: Arc<Store>,
     orchestrator: Orchestrator,
     control_auth: canvasd::control::ControlAuth,
+    asset_tickets: EmbeddedAssetTickets,
+    allowed_roots: Arc<Mutex<Vec<PathBuf>>>,
 ) {
     if let Err(e) = listener.set_nonblocking(true) {
         warn!(error = %e, "share server could not go non-blocking — sharing disabled");
@@ -3123,7 +3281,14 @@ fn spawn_share_server(
         };
         if let Err(e) = axum::serve(
             listener,
-            embedded_router(shares, store, orchestrator, control_auth),
+            embedded_router(
+                shares,
+                store,
+                orchestrator,
+                control_auth,
+                asset_tickets,
+                allowed_roots,
+            ),
         )
         .await
         {
@@ -3689,6 +3854,52 @@ mod share_server_tests {
     }
 
     #[tokio::test]
+    async fn vault_asset_ticket_streams_bytes_once_with_mime() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("clip.mp4");
+        std::fs::write(&file, b"video-bytes").unwrap();
+        let tickets: super::EmbeddedAssetTickets =
+            Arc::new(Mutex::new(std::collections::HashMap::new()));
+        tickets.lock().unwrap().insert(
+            "ticket-1".to_string(),
+            super::EmbeddedAssetTicket {
+                file,
+                mime: "video/mp4".to_string(),
+                expires: std::time::Instant::now() + std::time::Duration::from_secs(30),
+            },
+        );
+        let state = super::EmbeddedAssetState {
+            tickets,
+            allowed_roots: Arc::new(Mutex::new(vec![std::fs::canonicalize(tmp.path()).unwrap()])),
+        };
+        let response = super::embedded_vault_asset(
+            AxumState(state.clone()),
+            axum::extract::Query(super::EmbeddedAssetQuery {
+                ticket: "ticket-1".to_string(),
+            }),
+        )
+        .await
+        .into_response();
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        assert_eq!(response.headers()["content-type"], "video/mp4");
+        assert_eq!(response.headers()["content-length"], "11");
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(&body[..], b"video-bytes");
+
+        let second = super::embedded_vault_asset(
+            AxumState(state),
+            axum::extract::Query(super::EmbeddedAssetQuery {
+                ticket: "ticket-1".to_string(),
+            }),
+        )
+        .await
+        .into_response();
+        assert_eq!(second.status(), axum::http::StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
     async fn export_answers_the_versioned_state_dump() {
         let (state, _, _tmp) = fixture();
         let axum::Json(dump) = share_server_export(AxumState(state)).await;
@@ -3790,6 +4001,43 @@ mod share_server_tests {
     }
 
     #[tokio::test]
+    async fn embedded_asset_route_roundtrips_over_a_real_socket() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("voice.m4a");
+        std::fs::write(&file, b"audio-bytes").unwrap();
+        let tickets: super::EmbeddedAssetTickets =
+            Arc::new(Mutex::new(std::collections::HashMap::new()));
+        tickets.lock().unwrap().insert(
+            "socket-ticket".to_string(),
+            super::EmbeddedAssetTicket {
+                file,
+                mime: "audio/mp4".to_string(),
+                expires: std::time::Instant::now() + std::time::Duration::from_secs(30),
+            },
+        );
+        let router = super::embedded_vault_asset_router(
+            tickets,
+            Arc::new(Mutex::new(vec![std::fs::canonicalize(tmp.path()).unwrap()])),
+        );
+        let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0u16))
+            .await
+            .unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            axum::serve(listener, router).await.unwrap();
+        });
+
+        let res = raw_get(port, "/api/vault-asset?ticket=socket-ticket").await;
+        assert!(res.starts_with("HTTP/1.1 200"), "got: {res}");
+        assert!(res.contains("content-type: audio/mp4"), "got: {res}");
+        assert!(res.contains("access-control-allow-origin: *"), "got: {res}");
+        assert!(res.ends_with("audio-bytes"), "got: {res}");
+
+        let res = raw_get(port, "/api/vault-asset?ticket=socket-ticket").await;
+        assert!(res.starts_with("HTTP/1.1 404"), "got: {res}");
+    }
+
+    #[tokio::test]
     async fn embedded_router_mounts_share_and_control_socket_together() {
         let (state, shares, tmp) = fixture();
         shares.lock().unwrap().insert(
@@ -3813,6 +4061,8 @@ mod share_server_tests {
             state.store.clone(),
             orchestrator,
             canvasd::control::ControlAuth::new("secret".to_string()),
+            Arc::new(Mutex::new(std::collections::HashMap::new())),
+            Arc::new(Mutex::new(vec![std::fs::canonicalize(tmp.path()).unwrap()])),
         );
         let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0u16))
             .await
@@ -4371,7 +4621,7 @@ fn main() {
                     "could not install canvasctl shim — in-PTY orchestration may be unavailable"
                 ),
             }
-            let allowed_roots = initial_allowed_roots(&repo_root, &store);
+            let allowed_roots = Arc::new(Mutex::new(initial_allowed_roots(&repo_root, &store)));
 
             // Transport-independent orchestration core. Tauri commands can be
             // invoked outside a tokio thread-local context, so the core gets
@@ -4391,6 +4641,7 @@ fn main() {
             // real control port. Ephemeral only: the daemon owns 4242, and a
             // fixed port here would make coexisting runtimes fight over it.
             let shares: ShareMap = Arc::new(Mutex::new(HashMap::new()));
+            let asset_tickets: EmbeddedAssetTickets = Arc::new(Mutex::new(HashMap::new()));
             let (share_listener, share_port) =
                 match std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0u16))
                     .and_then(|listener| listener.local_addr().map(|addr| (listener, addr.port())))
@@ -4420,9 +4671,10 @@ fn main() {
                 pending_results: orchestrator.pending_results.clone(),
                 pending_inputs: orchestrator.pending_inputs.clone(),
                 pending_fallbacks: orchestrator.pending_fallbacks.clone(),
-                allowed_roots: Arc::new(Mutex::new(allowed_roots)),
+                allowed_roots: allowed_roots.clone(),
                 shares: shares.clone(),
                 share_port,
+                asset_tickets: asset_tickets.clone(),
                 orchestrator: orchestrator.clone(),
                 control_events: orchestrator.control_sender(),
                 pty_events: orchestrator.pty_sender(),
@@ -4435,6 +4687,8 @@ fn main() {
                     store,
                     orchestrator.clone(),
                     control_auth.clone(),
+                    asset_tickets.clone(),
+                    allowed_roots.clone(),
                 );
             }
 
@@ -4765,6 +5019,7 @@ fn main() {
             vault_read,
             vault_peek,
             vault_asset,
+            vault_asset_ticket,
             vault_append,
             vault_write,
             vault_write_asset,
