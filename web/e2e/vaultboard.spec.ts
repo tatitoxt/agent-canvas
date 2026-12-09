@@ -1,6 +1,6 @@
 import { test, expect } from "./fixtures.mjs";
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import WebSocket from "ws";
 
 const stack = () => JSON.parse(readFileSync(resolve(import.meta.dirname, ".e2e-stack.json"), "utf8"));
@@ -29,9 +29,19 @@ async function savedPosition(port: number, token: string, nodeId: string): Promi
   });
 }
 
-async function boot(page: import("@playwright/test").Page) {
+async function boot(page: import("@playwright/test").Page, captureObsidian = false, vaultDir?: string) {
   const { port, token, vault, repo } = stack();
-  await page.addInitScript((v) => localStorage.setItem("cv-vault-dir", v), vault);
+  await page.addInitScript((v) => localStorage.setItem("cv-vault-dir", v), vaultDir ?? vault);
+  if (captureObsidian) {
+    await page.addInitScript(() => {
+      const win = window as Window & { __obsidianOpenUri?: string };
+      win.__obsidianOpenUri = undefined;
+      window.open = (url) => {
+        win.__obsidianOpenUri = String(url);
+        return null;
+      };
+    });
+  }
   await page.goto(`http://127.0.0.1:${port}/?token=${token}`);
   await expect(page.locator(".react-flow")).toBeVisible({ timeout: 15_000 });
   return { port, token, vault, repo };
@@ -83,4 +93,23 @@ test("Add to Board: popover closes, live note window appears, survives reload", 
   const after = await savedPosition(port, token, nodeId!);
   expect(after[0], `board x changed ${before[0]} → ${after[0]}`).toBe(before[0]);
   expect(after[1], `board y changed ${before[1]} → ${after[1]}`).toBe(before[1]);
+});
+
+test("reader hands off the active note to the official Obsidian app URI", async ({ page }) => {
+  const { vault } = stack();
+  // Use a fresh nested vault. Other specs can still flush delayed vault events
+  // for the shared root after they finish; a distinct mounted dir keeps those
+  // broadcasts out of this assertion without weakening the product path.
+  const isolated = join(vault, `obsidian-handoff-${Date.now()}`);
+  mkdirSync(isolated, { recursive: true });
+  writeFileSync(join(isolated, "Official handoff.md"), "# Official handoff\n\nOpen me in Obsidian.\n");
+  await boot(page, true, isolated);
+  await page.locator("button[title*='your real vault']").first().click();
+  await page.locator(".react-flow__node[data-id='panel-vault'] .vault-file", { hasText: "Official handoff" }).first().click();
+  const handoff = page.locator("button", { hasText: "Obsidian" }).first();
+  await expect(handoff).toBeVisible({ timeout: 8_000 });
+  await handoff.click();
+  await expect.poll(async () => page.evaluate(() => (window as Window & { __obsidianOpenUri?: string }).__obsidianOpenUri)).toBe(
+    `obsidian://open?path=${encodeURIComponent(`${isolated}/Official handoff.md`)}`,
+  );
 });
