@@ -1050,6 +1050,11 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
               const at = ack.at ? Date.parse(ack.at) : Number.NaN;
               return !Number.isFinite(at) || Date.now() - at < 30_000;
             });
+            const freshSyncs = (msg.outbox ?? []).filter((ack) => {
+              if (!ack.ok || ack.type !== "sync_now" || previousAcks.has(ack.id)) return false;
+              const at = ack.at ? Date.parse(ack.at) : Number.NaN;
+              return !Number.isFinite(at) || Date.now() - at < 30_000;
+            });
             const snapshot = {
               dir: msg.dir,
               installed: msg.installed,
@@ -1094,16 +1099,19 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
             });
             if (isNewVaultEvent && vaultEvent?.path) {
               // The plugin sees official-Obsidian vault events before the next
-              // manual refresh. Mirror them conservatively: listings always
-              // refresh; open notes reload only when they are the modified
-              // path, and pinned/embed copies use digest-validated peeks.
-              get().vaultList(msg.dir);
+              // manual refresh. Structural events refresh listings; modify
+              // events only reload content, so active typing in Obsidian does
+              // not make Canvas rescan the whole vault every few seconds.
+              if (vaultEvent.kind !== "modify") get().vaultList(msg.dir);
               if (vaultEvent.kind === "modify") {
                 if (get().vaultFile?.path === vaultEvent.path) void get().vaultRead(vaultEvent.path, false);
                 if (get().mdContents[vaultEvent.path] !== undefined && get().vaultFile?.path !== vaultEvent.path) {
                   get().vaultPeek(vaultEvent.path);
                 }
               }
+            }
+            for (const ack of freshSyncs) {
+              if (ack.result?.synced === true) get().notify("Obsidian metadata synced");
             }
             for (const ack of freshErrors) {
               get().notify(`Obsidian Bridge command failed: ${ack.error ?? "unknown error"}`);

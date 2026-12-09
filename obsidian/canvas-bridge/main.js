@@ -3,7 +3,7 @@ const fs = require("fs");
 const path = require("path");
 
 const PROTOCOL = 1;
-const VERSION = "0.1.0";
+const VERSION = "0.1.1";
 const PLUGIN_ID = "canvas-bridge";
 const HEARTBEAT_MS = 5000;
 const GRAPH_DEBOUNCE_MS = 1500;
@@ -80,8 +80,10 @@ module.exports = class CanvasBridgePlugin extends Plugin {
       void this.processInbox();
       void this.writeState("heartbeat");
       this.pruneOutbox();
+      this.pruneClaims();
     }, HEARTBEAT_MS));
     void this.processInbox();
+    this.pruneClaims();
   }
 
   recordVaultEvent(kind, file, oldPath) {
@@ -184,9 +186,34 @@ module.exports = class CanvasBridgePlugin extends Plugin {
     throw new Error(`unsupported command: ${String(command.type)}`);
   }
 
+  claimInboxFile(file) {
+    const claim = `${file}.claim`;
+    try {
+      fs.closeSync(fs.openSync(claim, "wx"));
+      return claim;
+    } catch {
+      try {
+        const age = Date.now() - fs.statSync(claim).mtimeMs;
+        if (age > 60_000) {
+          fs.unlinkSync(claim);
+          fs.closeSync(fs.openSync(claim, "wx"));
+          return claim;
+        }
+      } catch {
+        // Another plugin instance is processing this command, or the stale
+        // claim disappeared while it was being inspected.
+      }
+      return null;
+    }
+  }
+
   async processInbox() {
-    if (this.processingInbox) return;
+    if (this.processingInbox) {
+      this.inboxPending = true;
+      return;
+    }
     this.processingInbox = true;
+    this.inboxPending = false;
     let names;
     try {
       names = fs.readdirSync(this.inboxDir).filter((name) => name.endsWith(".json")).sort().slice(0, 20);
@@ -197,6 +224,8 @@ module.exports = class CanvasBridgePlugin extends Plugin {
     try {
       for (const name of names) {
         const file = path.join(this.inboxDir, name);
+        const claim = this.claimInboxFile(file);
+        if (!claim) continue;
         let command = null;
         let error = null;
         try {
@@ -223,6 +252,7 @@ module.exports = class CanvasBridgePlugin extends Plugin {
         const ack = {
           protocol: PROTOCOL,
           id,
+          type: command && typeof command.type === "string" ? command.type : "invalid",
           ok: !error,
           ...(error ? { error } : {}),
           ...(command && command.result ? { result: command.result } : {}),
@@ -242,10 +272,28 @@ module.exports = class CanvasBridgePlugin extends Plugin {
         } catch (caught) {
           console.error("Canvas Bridge acknowledgement failed", caught);
         }
+        try {
+          fs.unlinkSync(claim);
+        } catch {
+          // A missing claim is harmless; the next stale-claim pass can clean it.
+        }
         void this.writeState("command");
       }
     } finally {
       this.processingInbox = false;
+      if (this.inboxPending) void this.processInbox();
+    }
+  }
+
+  pruneClaims() {
+    try {
+      for (const name of fs.readdirSync(this.inboxDir).filter((entry) => entry.endsWith(".json.claim"))) {
+        const file = path.join(this.inboxDir, name);
+        const commandFile = file.slice(0, -".claim".length);
+        if (!fs.existsSync(commandFile)) fs.unlinkSync(file);
+      }
+    } catch {
+      // Best-effort cleanup only.
     }
   }
 

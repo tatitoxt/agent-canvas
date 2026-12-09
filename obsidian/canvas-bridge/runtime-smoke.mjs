@@ -134,7 +134,20 @@ try {
   await plugin.processInbox();
   const syncAck = JSON.parse(fs.readFileSync(path.join(bridge, "outbox", "sync.json"), "utf8"));
   assert.equal(syncAck.ok, true);
+  assert.equal(syncAck.type, "sync_now");
   assert.equal(syncAck.result.synced, true);
+
+  const second = new BridgePlugin(app, {});
+  second.loadData = async () => [];
+  second.saveData = async () => {};
+  await second.onload();
+  fs.writeFileSync(
+    path.join(bridge, "inbox", "race.json"),
+    JSON.stringify({ protocol: 1, id: "race", type: "create_or_open_note", path: "Race.md" }),
+  );
+  await Promise.all([plugin.processInbox(), second.processInbox()]);
+  assert.equal(created.filter((notePath) => notePath === "Race.md").length, 1);
+  second.onunload();
 
   plugin.onunload();
   const unloaded = JSON.parse(fs.readFileSync(path.join(bridge, "bridge-state.json"), "utf8"));

@@ -650,7 +650,7 @@ mod bridge_tests {
     fn install_writes_plugin_assets_and_status_reads_state_graph_and_outbox() {
         let dir = tempfile::tempdir().unwrap();
         let version = install_bridge(dir.path()).unwrap();
-        assert_eq!(version, "0.1.0");
+        assert_eq!(version, "0.1.1");
         let plugin = dir.path().join(".obsidian/plugins/canvas-bridge");
         assert!(plugin.join("manifest.json").is_file());
         assert!(plugin.join("main.js").is_file());
@@ -675,7 +675,7 @@ mod bridge_tests {
 
         let status = bridge_status(dir.path());
         assert_eq!(status["installed"], true);
-        assert_eq!(status["version"], "0.1.0");
+        assert_eq!(status["version"], "0.1.1");
         assert_eq!(status["state"]["activeFile"], "A.md");
         assert_eq!(status["graph"]["edges"][0][0], "A.md");
         assert_eq!(status["graph"]["edges"][0][1], "B.md");
