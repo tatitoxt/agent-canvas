@@ -600,6 +600,9 @@ body,
 .react-flow__minimap-node.cv-minimap-node-workspace {
   fill-opacity: 0.58;
 }
+.react-flow__minimap-node.cv-minimap-node-shape {
+  fill-opacity: 0.68;
+}
 .react-flow__minimap-node.cv-minimap-node-agent,
 .react-flow__minimap-node.cv-minimap-node-term,
 .react-flow__minimap-node.cv-minimap-node-orchestrator {
