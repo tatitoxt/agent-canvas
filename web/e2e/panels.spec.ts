@@ -1830,6 +1830,23 @@ test("vault explorer collapses to a rail in narrow panels and reopens", async ({
   await expect.poll(async () => (await reader.boundingBox())?.width ?? 0).toBeGreaterThan(240);
   await expect(reader).toContainText("Canvas E2E note");
 
+  const tabBoxes = [];
+  for (const name of ["Reading", "Source", "Split", "Graph", "Outline"]) {
+    const tab = reader.getByRole("button", { name, exact: true });
+    await expect(tab).toBeVisible();
+    tabBoxes.push(await tab.boundingBox());
+  }
+  const tabTopDelta = Math.max(...tabBoxes.map((box) => box!.y)) - Math.min(...tabBoxes.map((box) => box!.y));
+  expect(tabTopDelta).toBeLessThanOrEqual(2);
+
+  const noteActions = outer.getByTitle("Note actions");
+  await noteActions.click();
+  await expect(outer.getByRole("menuitem", { name: "Pin to board" })).toBeVisible();
+  await expect(outer.getByRole("menuitem", { name: "Spawn task" })).toBeVisible();
+  await expect(outer.getByRole("menuitem", { name: "Export PDF" })).toBeVisible();
+  await noteActions.click();
+  await expect(outer.getByRole("menuitem", { name: "Pin to board" })).toBeHidden();
+
   await outer.getByTitle("Show vault explorer").click();
   await expect(outer.locator("button.vault-file").filter({ hasText: "Linked note" }).first()).toBeVisible();
   const activeRow = outer.locator("button.vault-file.vp-active").first();

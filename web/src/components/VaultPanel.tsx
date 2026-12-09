@@ -12,16 +12,29 @@ import { isExternalMarkdownHref, resolveMarkdownNotePath, resolveNotePath, resol
 import { GeneratePdfMenu } from "./GeneratePdfMenu";
 import { createVaultDraftLock, isVaultDraftRegistered, saveVaultDraftEditors, vaultDraftEditors, vaultDraftSavers } from "../board/vaultDraftRegistry";
 
-const tabBtn = (on: boolean): React.CSSProperties => ({
+const tabBtn = (on: boolean, compact = false): React.CSSProperties => ({
   border: "none",
   background: on ? "var(--cv-glass-hi)" : "transparent",
   color: on ? "var(--cv-accent)" : "var(--cv-ink-dim)",
   fontSize: "var(--cv-text-xxs)",
   fontWeight: 600,
-  padding: "4px 10px",
+  padding: compact ? "4px 7px" : "4px 10px",
   borderRadius: 8,
   cursor: "pointer",
 });
+
+const compactMenuItem: React.CSSProperties = {
+  display: "block",
+  width: "100%",
+  border: "none",
+  borderRadius: 6,
+  background: "transparent",
+  color: "var(--cv-ink)",
+  cursor: "pointer",
+  fontSize: "var(--cv-text-xxs)",
+  padding: "6px 9px",
+  textAlign: "left",
+};
 
 /** Visually hidden text — screen readers (and text-based test selectors)
  * still find it, sighted users see only the icon. */
@@ -714,6 +727,25 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
   const activeVault = vaultKnown.find((v) => v.path === vaultDir);
   const [rootRef, rootBox] = useMeasuredBox(680, 520);
   const compactVault = rootBox.w < 560;
+  const [compactActionsOpen, setCompactActionsOpen] = useState(false);
+  useEffect(() => {
+    if (!compactVault) setCompactActionsOpen(false);
+  }, [compactVault]);
+  useEffect(() => {
+    if (!compactActionsOpen) return;
+    const close = (event: PointerEvent) => {
+      if (!(event.target as HTMLElement | null)?.closest?.("[data-vault-compact-actions]")) setCompactActionsOpen(false);
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setCompactActionsOpen(false);
+    };
+    document.addEventListener("pointerdown", close);
+    document.addEventListener("keydown", escape);
+    return () => {
+      document.removeEventListener("pointerdown", close);
+      document.removeEventListener("keydown", escape);
+    };
+  }, [compactActionsOpen]);
   const [explorerPreference, setExplorerPreference] = useState<boolean | null>(() => {
     try {
       const raw = localStorage.getItem(EXPLORER_COLLAPSED_KEY);
@@ -1101,6 +1133,14 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
       notify("Added the live note window to the board.");
     });
   };
+  const spawnTaskFromCurrentNote = () => {
+    if (!vaultFile) return;
+    const title = vaultFile.path.replace(/\.md$/, "").split("/").pop() ?? "note";
+    const brief = `Work from this vault note (${vaultFile.path}):\n\n${vaultFile.text}`;
+    useBoard.getState().spawn(`task-${title.toLowerCase().replace(/[^\w-]+/g, "-").slice(0, 24)}`, "claude", undefined, undefined, undefined, brief);
+    useBoard.getState().notify(`spawned agent from "${title}"`);
+  };
+
   const openByName = async (name: string, kind: "wiki" | "markdown" = "wiki") => {
     // [[note#heading]] — Obsidian opens the note and scrolls to the heading.
     const [base, ...rest] = name.split("#");
@@ -1697,26 +1737,53 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
                 Could not read {vaultReadFailure.path}. <button className="cv-mini-btn" style={actionBtn} title={vaultReadFailure.message} onClick={() => void useBoard.getState().vaultOpenNote(vaultReadFailure.path, true)}>Retry</button>
               </span>
             )}
-            <div style={{ display: "flex", gap: 5, alignItems: "center", flexWrap: "wrap", flex: "0 1 auto", marginLeft: "auto" }}>
-              <button className="vault-board-action cv-mini-btn" style={actionBtn} title="Pin this live note as a resizable window on the board" onClick={pinCurrentNote}>
-                {compactVault ? "Pin" : "Add to Board"}
-              </button>
-              <button
-                className="cv-mini-btn"
-                style={actionBtn}
-                title="Spawn a Claude agent whose first instruction is this note"
-                onClick={() => {
-                  const title = vaultFile.path.replace(/\.md$/, "").split("/").pop() ?? "note";
-                  const brief = `Work from this vault note (${vaultFile.path}):\n\n${vaultFile.text}`;
-                  useBoard.getState().spawn(`task-${title.toLowerCase().replace(/[^\w-]+/g, "-").slice(0, 24)}`, "claude", undefined, undefined, undefined, brief);
-                  useBoard.getState().notify(`spawned agent from "${title}"`);
-                }}
-              >
-                ▶ task
-              </button>
-              <button className="cv-mini-btn" style={actionBtn} title="Export as PDF (saved to artifacts)" onClick={exportFile}>
-                <Icon name="ph-export" size={11} />{compactVault ? null : " Export PDF"}
-              </button>
+            <div data-vault-compact-actions style={{ position: "relative", display: "flex", gap: 5, alignItems: "center", flexWrap: "wrap", flex: "0 1 auto", marginLeft: "auto" }}>
+              {compactVault ? (
+                <>
+                  <IconBtn
+                    icon="ph-dots"
+                    label="Note actions"
+                    size={15}
+                    active={compactActionsOpen}
+                    onClick={() => setCompactActionsOpen((open) => !open)}
+                  />
+                  {compactActionsOpen && (
+                    <div
+                      role="menu"
+                      aria-label="Note actions"
+                      className="cv-menu"
+                      style={{ position: "absolute", top: "calc(100% + 6px)", right: 18, zIndex: 50, minWidth: 138, borderRadius: 9, padding: 4, background: "var(--cv-surface-1)" }}
+                    >
+                      <button type="button" role="menuitem" style={compactMenuItem} onClick={(e) => { setCompactActionsOpen(false); void pinCurrentNote(e); }}>
+                        Pin to board
+                      </button>
+                      <button type="button" role="menuitem" style={compactMenuItem} onClick={() => { setCompactActionsOpen(false); spawnTaskFromCurrentNote(); }}>
+                        Spawn task
+                      </button>
+                      <button type="button" role="menuitem" style={compactMenuItem} onClick={() => { setCompactActionsOpen(false); exportFile(); }}>
+                        Export PDF
+                      </button>
+                    </div>
+                  )}
+                </>
+              ) : (
+                <>
+                  <button className="vault-board-action cv-mini-btn" style={actionBtn} title="Pin this live note as a resizable window on the board" onClick={pinCurrentNote}>
+                    Add to Board
+                  </button>
+                  <button
+                    className="cv-mini-btn"
+                    style={actionBtn}
+                    title="Spawn a Claude agent whose first instruction is this note"
+                    onClick={spawnTaskFromCurrentNote}
+                  >
+                    ▶ task
+                  </button>
+                  <button className="cv-mini-btn" style={actionBtn} title="Export as PDF (saved to artifacts)" onClick={exportFile}>
+                    <Icon name="ph-export" size={11} /> Export PDF
+                  </button>
+                </>
+              )}
               <button
                 title="Close note (save unsaved changes first)"
                 style={{ border: "none", background: "none", color: "var(--cv-ink-dim)", cursor: "pointer", fontSize: "var(--cv-text-md)" }}
@@ -1732,16 +1799,16 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
             </div>
           </div>
           <div style={{ display: "flex", flexWrap: "wrap", gap: 4, marginBottom: 8 }}>
-            <button style={tabBtn(view === "reading")} onClick={() => setView("reading")}>Reading</button>
-            <button style={tabBtn(view === "source")} onClick={() => setView("source")}>Source</button>
-            <button style={tabBtn(view === "split")} onClick={() => setView("split")}>Split</button>
-            <button style={tabBtn(view === "graph")} onClick={() => setView("graph")}>Graph</button>
+            <button aria-label="Reading" title="Reading" style={tabBtn(view === "reading", compactVault)} onClick={() => setView("reading")}>{compactVault ? "Read" : "Reading"}</button>
+            <button style={tabBtn(view === "source", compactVault)} onClick={() => setView("source")}>Source</button>
+            <button style={tabBtn(view === "split", compactVault)} onClick={() => setView("split")}>Split</button>
+            <button style={tabBtn(view === "graph", compactVault)} onClick={() => setView("graph")}>Graph</button>
             {view === "graph" && (
               <>
                 <span style={{ width: 1, background: "var(--cv-glass-edge)", margin: "2px 2px" }} />
-                <button style={tabBtn(graphScope === "local")} onClick={() => setGraphScope("local")}>note</button>
+                <button style={tabBtn(graphScope === "local", compactVault)} onClick={() => setGraphScope("local")}>note</button>
                 <button
-                  style={tabBtn(graphScope === "vault")}
+                  style={tabBtn(graphScope === "vault", compactVault)}
                   title="whole-vault graph — every note and every [[link]] between them"
                   onClick={() => { setGraphScope("vault"); vaultGraphReq(); }}
                 >
@@ -1754,11 +1821,12 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
                 <span style={{ width: 1, background: "var(--cv-glass-edge)", margin: "2px 2px" }} />
                 <div style={{ position: "relative" }}>
                   <button
-                    style={tabBtn(outlineOpen)}
+                    aria-label="Outline"
+                    style={tabBtn(outlineOpen, compactVault)}
                     title="Outline — jump to a heading (Obsidian's Outline panel)"
                     onClick={() => setOutlineOpen((o) => !o)}
                   >
-                    outline
+                    {compactVault ? "Outl" : "outline"}
                   </button>
                   {outlineOpen && (
                     <div
