@@ -1669,7 +1669,7 @@ test("Obsidian creates, opens, renames, and trashes a note from Files", async ({
   const renamedRow = explorer.locator("button.vault-file").filter({ hasText: `${noteName}-renamed` });
   await expect(renamedRow).toBeVisible();
   await renamedRow.hover();
-  const armDelete = renamedRow.getByTitle("delete this note (removes the real file)");
+  const armDelete = renamedRow.getByTitle("delete this note (moves it to .trash)");
   await expect(armDelete).toBeVisible({ timeout: 2_000 });
   await armDelete.click({ timeout: 2_000 });
   const confirmDelete = renamedRow.getByTitle("click again to delete for real");
