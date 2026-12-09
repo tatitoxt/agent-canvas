@@ -355,6 +355,94 @@ describe("CanvasClient vault markdown write acknowledgements", () => {
     await expect(saved).resolves.toBe(true);
   });
 
+  it("uses the authenticated HTTP write path for large notes instead of a control frame", async () => {
+    vi.stubGlobal("WebSocket", MockWebSocket);
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ success: true }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const { client, socket } = createClient();
+    socket.onmessage?.({
+      data: JSON.stringify({
+        type: "snapshot",
+        features: ["vault_write_ack", "vault_write_conflict_check", "vault_write_digest", "vault_write_http", "vault_create_exclusive"],
+      }),
+    } as MessageEvent);
+
+    const text = "x".repeat(1024 * 1024 + 1);
+    await expect(client.vaultWrite("/vault", "large.md", text, "original")).resolves.toBe(true);
+    expect(socket.send).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    const parsed = new URL(url);
+    expect(parsed.pathname).toBe("/api/vault-write");
+    expect(parsed.searchParams.get("dir")).toBe("/vault");
+    expect(parsed.searchParams.get("path")).toBe("large.md");
+    expect(parsed.searchParams.get("base_sha256")).toBe("0682c5f2076f099c34cfdd15a9e063849ed437a49677e6fcc5b4198c76575be5");
+    expect((init.headers as Record<string, string>).Authorization).toBe("Bearer test-token");
+    expect((init.body as Uint8Array).byteLength).toBe(text.length);
+  });
+
+  it("uses HTTP creation metadata for a large new note", async () => {
+    vi.stubGlobal("WebSocket", MockWebSocket);
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ success: true }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const { client } = createClient();
+    MockWebSocket.instance.readyState = MockWebSocket.OPEN;
+    MockWebSocket.instance.onmessage?.({
+      data: JSON.stringify({ type: "snapshot", features: ["vault_write_ack", "vault_write_http", "vault_create_exclusive"] }),
+    } as MessageEvent);
+
+    const text = `# note\n${"body".repeat(300_000)}`;
+    await expect(client.vaultWrite("/vault", "new.md", text, undefined, true)).resolves.toBe(true);
+    const [url] = fetchMock.mock.calls[0] as [string, RequestInit];
+    const parsed = new URL(url);
+    expect(parsed.searchParams.get("create_only")).toBe("true");
+    expect(parsed.searchParams.get("base_sha256")).toBeNull();
+  });
+
+  it("refuses a large write when the daemon cannot accept it without dropping the socket", async () => {
+    vi.stubGlobal("WebSocket", MockWebSocket);
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const { client, socket } = createClient();
+    socket.onmessage?.({
+      data: JSON.stringify({ type: "snapshot", features: ["vault_write_ack", "vault_write_conflict_check", "vault_write_digest"] }),
+    } as MessageEvent);
+
+    await expect(client.vaultWrite("/vault", "large.md", "x".repeat(1024 * 1024 + 1), "original")).rejects.toThrow("cannot safely save notes over 1 MiB");
+    expect(socket.send).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("surfaces daemon conflicts from the HTTP write path", async () => {
+    vi.stubGlobal("WebSocket", MockWebSocket);
+    const fetchMock = vi.fn().mockResolvedValue(new Response("file changed on disk; reload before saving", { status: 409 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const { client } = createClient();
+    MockWebSocket.instance.readyState = MockWebSocket.OPEN;
+    MockWebSocket.instance.onmessage?.({
+      data: JSON.stringify({ type: "snapshot", features: ["vault_write_ack", "vault_write_conflict_check", "vault_write_digest", "vault_write_http"] }),
+    } as MessageEvent);
+
+    await expect(client.vaultWrite("/vault", "large.md", "x".repeat(1024 * 1024 + 1), "original")).rejects.toThrow("file changed on disk; reload before saving");
+  });
+
+  it("still sends a digest when WebCrypto is unavailable on a plain-http LAN page", async () => {
+    vi.stubGlobal("WebSocket", MockWebSocket);
+    vi.stubGlobal("crypto", {});
+    const { client, socket } = createClient();
+    socket.onmessage?.({
+      data: JSON.stringify({ type: "snapshot", features: ["vault_write_ack", "vault_write_conflict_check", "vault_write_digest"] }),
+    } as MessageEvent);
+
+    const saved = client.vaultWrite("/vault", "note.md", "draft", "original");
+    await vi.waitFor(() => expect(socket.send).toHaveBeenCalled());
+    const request = JSON.parse(socket.send.mock.calls[0][0] as string) as { request_id: string };
+    expect(request).toMatchObject({ base_sha256: "0682c5f2076f099c34cfdd15a9e063849ed437a49677e6fcc5b4198c76575be5" });
+    expect(request).not.toHaveProperty("base_text");
+    socket.onmessage?.({ data: JSON.stringify({ type: "vault_write_result", request_id: request.request_id, success: true }) } as MessageEvent);
+    await expect(saved).resolves.toBe(true);
+  });
+
   it("sends snapshot recreation with the guarded base and waits for acknowledgement", async () => {
     vi.stubGlobal("WebSocket", MockWebSocket);
     const { client, socket } = createClient();

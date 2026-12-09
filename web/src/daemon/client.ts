@@ -1,6 +1,9 @@
 // Typed WebSocket client for canvasd.
 // Control frames: JSON text. PTY frames: binary [id_len][id][payload].
 
+import { bytesToHex } from "@noble/hashes/utils";
+import { sha256 } from "@noble/hashes/sha256";
+
 export type SessionDescriptor = {
   provider: string;
   adapter_version: number;
@@ -18,12 +21,20 @@ export type SnapshotCoordinatorInput = {
 };
 
 export const COORDINATOR_INPUT_TIMEOUT_MS = 5_000;
+const VAULT_WRITE_WS_SAFE_TEXT_BYTES = 1024 * 1024;
+const VAULT_WRITE_HTTP_MAX_BYTES = 64 * 1024 * 1024;
 
-async function sha256Hex(text: string): Promise<string | null> {
+async function sha256Hex(text: string): Promise<string> {
+  const bytes = new TextEncoder().encode(text);
   const subtle = globalThis.crypto?.subtle;
-  if (!subtle) return null;
-  const digest = await subtle.digest("SHA-256", new TextEncoder().encode(text));
-  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  if (subtle) {
+    const digest = await subtle.digest("SHA-256", bytes);
+    return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  }
+  // canvasd can serve the board to another LAN device over plain http, where
+  // WebCrypto is unavailable. Conflict protection must not silently degrade
+  // there; the noble implementation produces the same digest.
+  return bytesToHex(sha256(bytes));
 }
 
 export function coordinatorInputRequestId(): string {
@@ -291,6 +302,7 @@ export class CanvasClient {
   supportsVaultListResult = false;
   private supportsVaultWriteConflictCheck = false;
   private supportsVaultWriteDigest = false;
+  private supportsVaultWriteHttp = false;
   private supportsVaultCreateExclusive = false;
   private supportsMemoryWriteAck = false;
   private supportsMemoryCards = false;
@@ -324,6 +336,7 @@ export class CanvasClient {
           this.supportsVaultListResult = msg.features?.includes("vault_list_result") ?? false;
           this.supportsVaultWriteConflictCheck = msg.features?.includes("vault_write_conflict_check") ?? false;
           this.supportsVaultWriteDigest = msg.features?.includes("vault_write_digest") ?? false;
+          this.supportsVaultWriteHttp = msg.features?.includes("vault_write_http") ?? false;
           this.supportsVaultCreateExclusive = msg.features?.includes("vault_create_exclusive") ?? false;
           this.supportsMemoryWriteAck = msg.features?.includes("memory_write_ack") ?? false;
           this.supportsMemoryCards = msg.features?.includes("memory_cards") ?? false;
@@ -587,11 +600,22 @@ export class CanvasClient {
     if (baseText !== undefined && this.supportsVaultWriteDigest) {
       const digest = await sha256Hex(baseText);
       // The digest keeps large-note saves under the control-frame budget by
-      // avoiding a second copy of the note. In non-secure browser contexts
-      // WebCrypto can be unavailable; the legacy base still protects correctness.
-      if (digest) base = { base_sha256: digest };
+      // avoiding a second copy of the note. A pure-JS fallback keeps this
+      // available on plain-http LAN pages where WebCrypto is unavailable.
+      base = { base_sha256: digest };
     }
     const creation = exclusive ? { create_only: true } : recreateMissing ? { recreate_missing: true } : {};
+    const textBytes = new TextEncoder().encode(text);
+    if (textBytes.byteLength > VAULT_WRITE_WS_SAFE_TEXT_BYTES) {
+      const digest = base.base_sha256;
+      if (textBytes.byteLength > VAULT_WRITE_HTTP_MAX_BYTES) {
+        throw new Error("Vault notes over 64 MiB cannot be saved from the board yet.");
+      }
+      if (this.supportsVaultWriteHttp && (baseText === undefined || digest)) {
+        return this.vaultWriteHttp(dir, path, textBytes, digest, exclusive, recreateMissing);
+      }
+      throw new Error("This daemon cannot safely save notes over 1 MiB; restart it before saving.");
+    }
     if (!this.supportsVaultWriteAck) {
       // Older daemons can accept the write, but cannot prove that it reached disk.
       if (!this.send({ cmd: "vault_write", dir, path, text, ...base, ...creation }, false)) {
@@ -616,6 +640,42 @@ export class CanvasClient {
         reject(new Error("Vault connection is offline; note was not sent."));
       }
     });
+  }
+
+  private async vaultWriteHttp(
+    dir: string,
+    path: string,
+    textBytes: Uint8Array,
+    baseSha256: string | undefined,
+    createOnly: boolean,
+    recreateMissing: boolean,
+  ): Promise<boolean> {
+    const params = new URLSearchParams({ dir, path });
+    if (baseSha256) params.set("base_sha256", baseSha256);
+    if (createOnly) params.set("create_only", "true");
+    if (recreateMissing) params.set("recreate_missing", "true");
+    let response: Response;
+    try {
+      response = await fetch(`http://${this.daemonHost}/api/vault-write?${params.toString()}`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${this.token}`,
+          "Content-Type": "text/plain; charset=utf-8",
+        },
+        body: textBytes,
+        cache: "no-store",
+      });
+    } catch (error) {
+      throw new Error(`Vault connection is offline; note was not sent. ${error instanceof Error ? error.message : String(error)}`);
+    }
+    if (!response.ok) {
+      const detail = (await response.text().catch(() => "")).trim();
+      if (response.status === 404 || response.status === 405) {
+        throw new Error("This daemon cannot save large vault notes over HTTP; restart it before saving.");
+      }
+      throw new Error(detail || `Vault note could not be saved (HTTP ${response.status}).`);
+    }
+    return true;
   }
 
   private async waitForVaultAssetBudget(frameBytes: number) {

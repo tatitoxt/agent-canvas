@@ -444,6 +444,69 @@ async fn vault_asset_http(
 }
 
 #[derive(Debug, Deserialize)]
+struct VaultWriteHttpQuery {
+    dir: String,
+    path: String,
+    base_sha256: Option<String>,
+    #[serde(default)]
+    create_only: bool,
+    #[serde(default)]
+    recreate_missing: bool,
+}
+
+/// POST /api/vault-write — authenticated large-markdown write. Control
+/// websocket frames cap at 8 MiB, while vault notes are plain UTF-8 text;
+/// the body therefore travels once over HTTP instead of being embedded in a
+/// JSON control frame. Query metadata is small, and the body is the exact
+/// note contents. Observer credentials are rejected by the API middleware
+/// because this is a POST.
+async fn vault_write_http(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<VaultWriteHttpQuery>,
+    text: String,
+) -> axum::response::Response {
+    const MAX_NOTE_BYTES: usize = 64 * 1024 * 1024;
+    if text.len() > MAX_NOTE_BYTES {
+        return (
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "vault note exceeds the 64 MiB write limit",
+        )
+            .into_response();
+    }
+    let result = handlers::vault::write_vault_text(
+        &state,
+        &q.dir,
+        &q.path,
+        &text,
+        None,
+        q.base_sha256.as_deref(),
+        q.create_only,
+        q.recreate_missing,
+    );
+    match result {
+        Ok(()) => {
+            let _ = state.events.send(Event::Control(ServerMsg::VaultFile {
+                dir: Some(q.dir.clone()),
+                path: q.path.clone(),
+                text,
+            }));
+            Json(serde_json::json!({ "success": true })).into_response()
+        }
+        Err(error) => {
+            let conflict = error.contains("file changed on disk")
+                || error.contains("already exists")
+                || error.contains("invalid vault base digest");
+            let status = if conflict {
+                StatusCode::CONFLICT
+            } else {
+                StatusCode::BAD_REQUEST
+            };
+            (status, error).into_response()
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
 struct ShareGetQuery {
     token: Option<String>,
     key: Option<String>,
@@ -2569,6 +2632,14 @@ async fn main() -> Result<()> {
         .route("/health", get(health))
         .route("/export", get(export_state))
         .route("/vault-asset", get(vault_asset_http))
+        .route(
+            "/vault-write",
+            // Raw markdown is not base64/JSON-inflated, but leave headroom
+            // over the endpoint's explicit 64 MiB note cap for framing and
+            // extractor accounting.
+            axum::routing::post(vault_write_http)
+                .layer(axum::extract::DefaultBodyLimit::max(68 * 1024 * 1024)),
+        )
         .route("/github/{*rest}", get(github_proxy))
         .route("/tokens", axum::routing::post(token_mint))
         .route("/tokens/revoke", axum::routing::post(token_revoke))
@@ -3713,6 +3784,92 @@ mod exposure_tests {
             try_acquire_ws_slot(&state).is_some(),
             "disconnecting frees the slot"
         );
+    }
+
+    #[tokio::test]
+    async fn vault_write_http_writes_a_note_larger_than_a_control_frame() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = state_for_repo(tmp.path(), false);
+        let mut events = state.events.subscribe();
+        let large = format!("{}\n", "x".repeat(8 * 1024 * 1024 + 1));
+        let res = vault_write_http(
+            State(state.clone()),
+            Query(VaultWriteHttpQuery {
+                dir: tmp.path().to_string_lossy().to_string(),
+                path: "large.md".into(),
+                base_sha256: None,
+                create_only: true,
+                recreate_missing: false,
+            }),
+            large.clone(),
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(
+            std::fs::read_to_string(tmp.path().join("large.md")).unwrap(),
+            large
+        );
+        match events.try_recv().unwrap() {
+            Event::Control(ServerMsg::VaultFile { path, text, .. }) => {
+                assert_eq!(path, "large.md");
+                assert_eq!(text.len(), large.len());
+            }
+            other => panic!("expected vault file broadcast, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn vault_write_http_enforces_digest_conflicts() {
+        use sha2::{Digest, Sha256};
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("note.md"), "original").unwrap();
+        let state = state_for_repo(tmp.path(), false);
+        let digest = format!("{:x}", Sha256::digest(b"original"));
+        let query = |base_sha256| VaultWriteHttpQuery {
+            dir: tmp.path().to_string_lossy().to_string(),
+            path: "note.md".into(),
+            base_sha256,
+            create_only: false,
+            recreate_missing: false,
+        };
+        let res = vault_write_http(
+            State(state.clone()),
+            Query(query(Some(digest.clone()))),
+            "draft".into(),
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(
+            std::fs::read_to_string(tmp.path().join("note.md")).unwrap(),
+            "draft"
+        );
+
+        let res = vault_write_http(State(state), Query(query(Some(digest))), "stale".into()).await;
+        assert_eq!(res.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            std::fs::read_to_string(tmp.path().join("note.md")).unwrap(),
+            "draft"
+        );
+    }
+
+    #[tokio::test]
+    async fn vault_write_http_refuses_sandbox_escape() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = state_for_repo(tmp.path(), false);
+        let res = vault_write_http(
+            State(state),
+            Query(VaultWriteHttpQuery {
+                dir: tmp.path().to_string_lossy().to_string(),
+                path: "../outside.md".into(),
+                base_sha256: None,
+                create_only: true,
+                recreate_missing: false,
+            }),
+            "bad".into(),
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+        assert!(!tmp.path().parent().unwrap().join("outside.md").exists());
     }
 
     #[tokio::test]
