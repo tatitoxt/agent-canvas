@@ -10,6 +10,7 @@ import {
   vaultDraftSavers,
 } from "../board/vaultDraftRegistry";
 import { persistCanvasValue, persistOrchestrators } from "./board-persist";
+import { DEFAULT_AGENT_CARD_SIZE } from "./spawnLayout";
 import { getDaemonClient } from "./board-connect";
 import type { BoardState } from "./board";
 
@@ -69,6 +70,41 @@ function readLiveViewport(): { rect: { left: number; top: number; right: number;
     },
     zoom,
   };
+}
+
+type CardRect = { x: number; y: number; w: number; h: number };
+
+function overlapArea(a: CardRect, b: CardRect, gap = 0) {
+  const x = Math.max(0, Math.min(a.x + a.w, b.x + b.w + gap) - Math.max(a.x, b.x - gap));
+  const y = Math.max(0, Math.min(a.y + a.h, b.y + b.h + gap) - Math.max(a.y, b.y - gap));
+  return x * y;
+}
+
+/** Visible floating cards a new panel should not open on top of. Coordinates
+ * are already React Flow units, same as panelNodes. Workspace members are
+ * nested inside their workspace card rather than independent floating cards. */
+function occupiedCardRects(state: BoardState, board: string): CardRect[] {
+  const rects: CardRect[] = [];
+  for (const agent of Object.values(state.agents)) {
+    if ((agent.board_id ?? "main") !== board || agent.workspace_id) continue;
+    const pos = state.positions[agent.id];
+    if (!pos) continue;
+    rects.push({
+      x: pos.x,
+      y: pos.y,
+      w: state.agentSizes[agent.id]?.w ?? DEFAULT_AGENT_CARD_SIZE.w,
+      h: state.agentSizes[agent.id]?.h ?? DEFAULT_AGENT_CARD_SIZE.h,
+    });
+  }
+  for (const n of Object.values(state.panelNodes[board] ?? {})) rects.push({ x: n.x, y: n.y, w: n.w, h: n.h });
+  for (const n of Object.values(state.termNodes[board] ?? {})) rects.push({ x: n.x, y: n.y, w: n.w ?? 560, h: n.h ?? 320 });
+  for (const id of Object.keys(state.webNodes[board] ?? {})) {
+    const pos = state.positions[id];
+    if (!pos) continue;
+    const size = state.webNodeSizes[`${board}:${id}`] ?? { w: 640, h: 420 };
+    rects.push({ x: pos.x, y: pos.y, w: size.w, h: size.h });
+  }
+  return rects;
 }
 
 export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState, "webNodes" | "webNodeSizes" | "resizeWebNode" | "explorerDir" | "explorerRequestSequence" | "explorerRequest" | "openExplorer" | "acknowledgeExplorerRequest" | "webNodeAdd" | "webNodeRemove" | "panelNodes" | "openPanelNode" | "closePanelNode" | "movePanelNode" | "resizePanelNode" | "collapsePanelNode" | "maximizePanelNode" | "termNodes" | "pendingTermPositions" | "spawnTerminalAt" | "openTermNode" | "closeTermNode" | "moveTermNode" | "resizeTermNode" | "collapseTermNode" | "maximizeTermNode" | "splitPanelCard" | "cardZ" | "toggleCardLock" | "bringCardToFront" | "sendCardToBack" | "closeAllCards" | "moveCardToBoard"> {
@@ -165,8 +201,37 @@ export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState,
         const openCount = Object.keys(get().panelNodes[board] ?? {}).length;
         const cascade = (openCount % 4) * 24;
         const centeredX = minX + (maxX - minX) / 2;
-        x = panel === "inbox" ? maxX : centeredX + cascade;
-        y = minY + (maxY - minY) * 0.12 + cascade;
+        const preferredX = panel === "inbox" ? maxX : centeredX + cascade;
+        const preferredY = minY + (maxY - minY) * 0.12 + cascade;
+
+        // Opening a tool must not cover an agent the operator is about to
+        // steer. The preferred placement stays stable when the canvas is
+        // empty; otherwise probe the safe rectangle and choose the visible
+        // slot with no overlap, falling back to the least overlap when the
+        // viewport is too crowded.
+        const occupied = occupiedCardRects(get(), board);
+        if (occupied.length) {
+          const clampX = (v: number) => Math.min(Math.max(v, minX), maxX);
+          const clampY = (v: number) => Math.min(Math.max(v, minY), maxY);
+          const xChoices = [preferredX, minX, maxX, minX + (maxX - minX) / 4, centeredX, minX + (maxX - minX) * 0.75].map(clampX);
+          const yChoices = [preferredY, minY, maxY, minY + (maxY - minY) / 3, minY + (maxY - minY) / 2, minY + (maxY - minY) * 0.8].map(clampY);
+          let best = { x: clampX(preferredX), y: clampY(preferredY), overlap: Number.POSITIVE_INFINITY, distance: Number.POSITIVE_INFINITY };
+          for (const cx of xChoices) {
+            for (const cy of yChoices) {
+              const rect = { x: cx, y: cy, w, h };
+              const overlap = occupied.reduce((sum, other) => sum + overlapArea(rect, other, px(12)), 0);
+              const distance = Math.abs(cx - preferredX) + Math.abs(cy - preferredY);
+              if (overlap < best.overlap - 0.5 || (Math.abs(overlap - best.overlap) <= 0.5 && distance < best.distance)) {
+                best = { x: cx, y: cy, overlap, distance };
+              }
+            }
+          }
+          x = best.x;
+          y = best.y;
+        } else {
+          x = preferredX;
+          y = preferredY;
+        }
       }
       x = maxX >= minX ? Math.min(Math.max(x, minX), maxX) : minX;
       y = maxY >= minY ? Math.min(Math.max(y, minY), maxY) : minY;
