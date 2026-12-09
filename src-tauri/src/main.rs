@@ -821,8 +821,8 @@ fn repo_write(
 #[cfg(test)]
 mod repo_explorer_tests {
     use super::{
-        existing_default_vault, expand_home_path, read_repo_file, repo_tree_entries,
-        resolve_registered_repo_dir, uri_component, write_repo_file,
+        existing_default_vault, expand_home_path, obsidian_open_uri, read_repo_file,
+        repo_tree_entries, resolve_registered_repo_dir, uri_component, write_repo_file,
     };
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -1003,6 +1003,14 @@ mod repo_explorer_tests {
     }
 
     #[test]
+    fn obsidian_open_uri_uses_the_absolute_note_path() {
+        assert_eq!(
+            obsidian_open_uri(Path::new("/home/tester/Team Notes/folder/visión & plan.md")),
+            "obsidian://open?path=%2Fhome%2Ftester%2FTeam%20Notes%2Ffolder%2Fvisi%C3%B3n%20%26%20plan.md"
+        );
+    }
+
+    #[test]
     fn resolves_relative_worktrees_only_inside_registered_roots() {
         let root = temp_root();
         let worktree = root.join(".canvas-worktrees/agent-1");
@@ -1131,6 +1139,13 @@ fn uri_component(value: &str) -> String {
     out
 }
 
+fn obsidian_open_uri(path: &Path) -> String {
+    format!(
+        "obsidian://open?path={}",
+        uri_component(&path.to_string_lossy())
+    )
+}
+
 #[tauri::command]
 fn open_obsidian(
     state: State<'_, CanvasState>,
@@ -1142,22 +1157,19 @@ fn open_obsidian(
     if !root.is_dir() {
         return Err("Obsidian vault folder is unavailable".into());
     }
-    if !path.trim().is_empty() {
+    let target = if path.trim().is_empty() {
+        root
+    } else {
         let target = vault_sandbox_resolve(&state.allowed_roots, &vault_dir, &path)?;
         if !target.is_file() {
             return Err("note path must stay inside the selected vault".into());
         }
-    }
-    let vault_name = root
-        .file_name()
-        .and_then(|n| n.to_str())
-        .filter(|n| !n.is_empty())
-        .ok_or_else(|| "could not determine the Obsidian vault name".to_string())?;
-    let mut uri = format!("obsidian://open?vault={}", uri_component(vault_name));
-    if !path.trim().is_empty() {
-        let file = path.strip_suffix(".md").unwrap_or(&path);
-        uri.push_str(&format!("&file={}", uri_component(file)));
-    }
+        target
+    };
+    // The absolute-path form lets Obsidian pick the most specific registered
+    // vault containing the file, so duplicate vault folder names cannot open
+    // the wrong note.
+    let uri = obsidian_open_uri(&target);
 
     #[cfg(target_os = "macos")]
     let result = std::process::Command::new("open").arg(&uri).spawn();

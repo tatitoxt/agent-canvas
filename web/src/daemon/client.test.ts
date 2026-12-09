@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { CanvasClient, type Handlers } from "./client";
+import { CanvasClient, obsidianOpenUri, type Handlers } from "./client";
 
 class MockWebSocket {
   static readonly CONNECTING = 0;
@@ -21,6 +21,21 @@ class MockWebSocket {
     MockWebSocket.instance = this;
   }
 }
+
+
+describe("obsidianOpenUri", () => {
+  it("uses an encoded absolute note path so duplicate vault names cannot collide", () => {
+    expect(obsidianOpenUri("/home/tester/Team Notes", "folder/visión & plan.md")).toBe(
+      "obsidian://open?path=%2Fhome%2Ftester%2FTeam%20Notes%2Ffolder%2Fvisi%C3%B3n%20%26%20plan.md",
+    );
+  });
+
+  it("preserves Windows separators in absolute note paths", () => {
+    expect(obsidianOpenUri("C:\\Users\\tester\\Team Notes", "folder\\note.md")).toBe(
+      "obsidian://open?path=C%3A%5CUsers%5Ctester%5CTeam%20Notes%5Cfolder%5Cnote.md",
+    );
+  });
+});
 
 describe("CanvasClient coordinator input receipts", () => {
   afterEach(() => {

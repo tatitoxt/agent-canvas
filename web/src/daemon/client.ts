@@ -41,6 +41,17 @@ export function coordinatorInputRequestId(): string {
   return globalThis.crypto?.randomUUID?.() ?? `coordinator-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
 
+/** Build the official Obsidian `open` URI. Absolute paths avoid depending on
+ * a vault basename that may be duplicated on the same machine. */
+export function obsidianOpenUri(vaultDir: string, path: string): string {
+  const root = vaultDir.replace(/[\\/]+$/, "");
+  const windows = /^[A-Za-z]:[\\/]/.test(root) || root.startsWith("\\\\");
+  const separator = windows ? "\\" : "/";
+  const relative = path.replace(/^[\\/]+/, "").split(/[\\/]+/).filter(Boolean).join(separator);
+  const absolute = relative ? `${root}${separator}${relative}` : root;
+  return `obsidian://open?path=${encodeURIComponent(absolute)}`;
+}
+
 export function encodePtyInput(bytes: Uint8Array): string {
   let binary = "";
   bytes.forEach((byte) => { binary += String.fromCharCode(byte); });
@@ -906,9 +917,7 @@ export class CanvasClient {
     this.send({ cmd: "vault_register", dir });
   }
   openObsidian(vaultDir: string, path: string) {
-    const vault = vaultDir.replace(/\/+$/, "").split("/").pop() ?? "";
-    const file = path.replace(/\.md$/, "");
-    window.open(`obsidian://open?vault=${encodeURIComponent(vault)}&file=${encodeURIComponent(file)}`, "_blank", "noopener");
+    window.open(obsidianOpenUri(vaultDir, path), "_blank", "noopener");
   }
   defaultVaultDir(): Promise<string | null> {
     return Promise.resolve(null);

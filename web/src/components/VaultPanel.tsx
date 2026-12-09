@@ -728,6 +728,7 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
   const vaultKnown = useBoard((s) => s.vaultKnown);
   const vaultDiscover = useBoard((s) => s.vaultDiscover);
   const vaultRegister = useBoard((s) => s.vaultRegister);
+  const openObsidian = useBoard((s) => s.openObsidian);
   const mdNodeAdd = useBoard((s) => s.mdNodeAdd);
   const vaultWrite = useBoard((s) => s.vaultWrite);
   const vaultDelete = useBoard((s) => s.vaultDelete);
@@ -1789,6 +1790,9 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
                       <button type="button" role="menuitem" style={compactMenuItem} onClick={() => { setCompactActionsOpen(false); exportFile(); }}>
                         Export PDF
                       </button>
+                      <button type="button" role="menuitem" style={compactMenuItem} onClick={() => { setCompactActionsOpen(false); void openObsidian(vaultFile.path); }}>
+                        Open in Obsidian
+                      </button>
                       {view !== "graph" && (
                         <button
                           type="button"
@@ -1821,6 +1825,9 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
                   </button>
                   <button className="cv-mini-btn" style={actionBtn} title="Export as PDF (saved to artifacts)" onClick={exportFile}>
                     <Icon name="ph-export" size={11} /> Export PDF
+                  </button>
+                  <button className="cv-mini-btn" style={actionBtn} title="Open this note in the official Obsidian app" onClick={() => void openObsidian(vaultFile.path)}>
+                    <img src="/obsidian.svg" alt="" width={11} height={11} /> Obsidian
                   </button>
                 </>
               )}
