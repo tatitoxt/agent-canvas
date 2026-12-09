@@ -1348,6 +1348,38 @@ test("Add to canvas closes Tools and mounts a live Inbox panel", async ({ page }
   await expect(page.locator(".react-flow__node-panel [data-panel='inbox']").first()).toBeVisible();
 });
 
+test("dense panel openings use free viewport slots without covering each other", async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 1000 });
+  await boot(page);
+  const panels = [
+    ["Inbox", "inbox"],
+    ["Automations", "automations"],
+    ["Loops", "loops"],
+  ] as const;
+  for (const [label, key] of panels) {
+    await page.locator("button[title^='Tools —']").click();
+    const dock = page.getByRole("dialog", { name: "Tools panel" });
+    await expect(dock).toBeVisible();
+    await dock.getByRole("button", { name: `Add ${label} to canvas` }).click();
+    await expect(page.locator(`.react-flow__node-panel [data-panel='${key}']`).first()).toBeVisible();
+  }
+  const boxes: Record<string, NonNullable<Awaited<ReturnType<typeof settleNodeBox>>>> = {};
+  for (const [, key] of panels) {
+    const box = await settleNodeBox(page.locator(`.react-flow__node-panel:has([data-panel='${key}'])`).first());
+    expect(box).not.toBeNull();
+    boxes[key] = box!;
+  }
+  for (let i = 0; i < panels.length; i++) {
+    for (let j = i + 1; j < panels.length; j++) {
+      const a = boxes[panels[i][1]];
+      const b = boxes[panels[j][1]];
+      const overlapX = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x);
+      const overlapY = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y);
+      expect(overlapX > 1 && overlapY > 1, `${panels[i][1]} and ${panels[j][1]} overlap: ${JSON.stringify({ a, b })}`).toBe(false);
+    }
+  }
+});
+
 test("Memory panel saves and reloads shared repo context", async ({ page }) => {
   const { repo } = await boot(page);
   await page.locator("button[title^='Tools —']").click();
