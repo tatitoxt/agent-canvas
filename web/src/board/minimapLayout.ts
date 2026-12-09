@@ -1,4 +1,6 @@
 export const MINIMAP_RIGHT_GAP = 184;
+export const MINIMAP_RIGHT_GAP_COMPACT = 80;
+export const MINIMAP_COMPACT_WIDTH = 1080;
 export const MINIMAP_BOTTOM_GAP = 15;
 export const MINIMAP_RESIZE_HIT = 18;
 export const MINIMAP_MIN_WIDTH = 96;
@@ -22,4 +24,11 @@ export function readMinimapSize(): { w: number; h: number } {
   } catch {
     return DEFAULT_MINIMAP_SIZE;
   }
+}
+
+/** Desktop keeps the minimap left of the zoom pill. In compact layouts it is
+ * already lifted above that control, so only the right rail needs clearance. */
+export function readMinimapRightGap() {
+  if (typeof window === "undefined") return MINIMAP_RIGHT_GAP;
+  return window.innerWidth <= MINIMAP_COMPACT_WIDTH ? MINIMAP_RIGHT_GAP_COMPACT : MINIMAP_RIGHT_GAP;
 }

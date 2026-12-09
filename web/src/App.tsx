@@ -53,7 +53,6 @@ import {
   MINIMAP_MIN_HEIGHT,
   MINIMAP_MIN_WIDTH,
   MINIMAP_RESIZE_HIT,
-  MINIMAP_RIGHT_GAP,
   readMinimapSize,
 } from "./board/minimapLayout";
 import { countRender } from "./lib/renderProbe";
@@ -539,6 +538,7 @@ function Board() {
       )}
       {!chromeHidden && <SpawnBar />}
       <ReactFlow
+        className={boardEmpty ? "cv-board-empty" : undefined}
         nodes={rfNodes}
         edges={edges}
         nodeTypes={nodeTypes}
@@ -610,7 +610,7 @@ function Board() {
           className="cv-minimap-resize"
           style={{
             position: "absolute",
-            right: MINIMAP_RIGHT_GAP + mmSize.w - MINIMAP_RESIZE_HIT / 2,
+            right: `calc(var(--cv-minimap-right-gap) + ${mmSize.w - MINIMAP_RESIZE_HIT / 2}px)`,
             width: MINIMAP_RESIZE_HIT,
             "--cv-minimap-grip-bottom": `${MINIMAP_BOTTOM_GAP + mmSize.h - MINIMAP_RESIZE_HIT / 2}px`,
             height: MINIMAP_RESIZE_HIT,
@@ -665,7 +665,7 @@ function Board() {
           style={{
             width: mmSize.w,
             height: mmSize.h,
-            marginRight: MINIMAP_RIGHT_GAP,
+            marginRight: "var(--cv-minimap-right-gap)",
             "--xy-minimap-mask-background-color": "var(--cv-minimap-mask)",
             "--xy-minimap-mask-stroke-color": "var(--cv-accent)",
             "--xy-minimap-node-stroke-color": "var(--cv-minimap-node-stroke)",
@@ -688,7 +688,7 @@ function Board() {
             style={{
               width: mmSize.w,
               height: mmSize.h,
-              right: MINIMAP_RIGHT_GAP,
+              right: "var(--cv-minimap-right-gap)",
               "--cv-minimap-empty-bottom": `${MINIMAP_BOTTOM_GAP}px`,
             } as React.CSSProperties}
           >

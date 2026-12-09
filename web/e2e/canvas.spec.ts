@@ -85,6 +85,34 @@ test("empty boards explain the blank minimap state", async ({ page }) => {
   }).toEqual({ dx: 0, dy: 0 });
 });
 
+test("first-run empty state stays clear of compact chrome", async ({ page }) => {
+  await boot(page);
+  const card = page.locator("[data-testid='canvas-empty-state'] > div");
+  await expect(card).toBeVisible();
+
+  for (const viewport of [{ width: 892, height: 463 }, { width: 640, height: 463 }]) {
+    await page.setViewportSize(viewport);
+    await expect.poll(async () => page.evaluate(() => {
+      const rectOf = (sel) => document.querySelector(sel)?.getBoundingClientRect();
+      const overlap = (a, b) => a && b
+        ? Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left))
+          * Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top))
+        : 0;
+      const cardRect = rectOf("[data-testid='canvas-empty-state'] > div");
+      return {
+        minimap: overlap(cardRect, rectOf(".react-flow__minimap")),
+        dock: overlap(cardRect, rectOf(".cv-bottom-dock-shortcuts-wrap")),
+        ask: overlap(cardRect, rectOf(".cv-bottom-dock-dex-wrap")),
+        zoom: overlap(cardRect, rectOf(".react-flow__controls")),
+      };
+    })).toEqual({ minimap: 0, dock: 0, ask: 0, zoom: 0 });
+
+    const minimap = page.locator(".react-flow__minimap");
+    if (viewport.width <= 700) await expect(minimap).toBeHidden();
+    else await expect(minimap).toBeVisible();
+  }
+});
+
 test("offline demo does not loop while React Flow reports selection", async ({ page }) => {
   const updateDepthErrors: string[] = [];
   page.on("console", (message) => {
