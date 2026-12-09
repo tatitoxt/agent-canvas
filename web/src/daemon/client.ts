@@ -158,6 +158,7 @@ export type ObsidianBridgeGraph = {
 export type ObsidianBridgeAck = {
   protocol?: number;
   id: string;
+  type?: string;
   ok: boolean;
   error?: string;
   result?: Record<string, unknown>;

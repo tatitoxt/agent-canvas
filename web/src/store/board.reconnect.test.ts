@@ -717,11 +717,23 @@ describe("offline PTY resize survives client replacement", () => {
     };
     try {
       socket.control(status);
-      expect(vaultList).toHaveBeenCalledTimes(1);
+      expect(vaultList).not.toHaveBeenCalled();
       expect(vaultRead).toHaveBeenCalledWith("open.md", false);
       expect(vaultPeek).not.toHaveBeenCalled();
 
       socket.control(status);
+      expect(vaultList).not.toHaveBeenCalled();
+      expect(vaultRead).toHaveBeenCalledTimes(1);
+
+      const created = {
+        ...status,
+        state: {
+          ...status.state,
+          heartbeatAt: new Date().toISOString(),
+          lastVaultEvent: { kind: "create", path: "new.md", at: "2026-12-09T00:00:01.000Z" },
+        },
+      };
+      socket.control(created);
       expect(vaultList).toHaveBeenCalledTimes(1);
       expect(vaultRead).toHaveBeenCalledTimes(1);
     } finally {
@@ -730,6 +742,35 @@ describe("offline PTY resize survives client replacement", () => {
         vaultRead: original.vaultRead,
         vaultPeek: original.vaultPeek,
       });
+    }
+  });
+
+  it("notifies once when Obsidian acknowledges a manual metadata sync", async () => {
+    vi.stubGlobal("WebSocket", MockWS);
+    MockWS.instances[MockWS.instances.length - 1]?.close();
+    useBoard.setState({ connected: false, vaultDir: "/vault", obsidianBridge: null, notices: [], notice: null });
+    useBoard.getState().connect("test-token");
+    const socket = MockWS.instances[MockWS.instances.length - 1];
+    socket.open();
+    await flush();
+
+    const status = {
+      type: "obsidian_bridge_status",
+      dir: "/vault",
+      installed: true,
+      version: "0.1.0",
+      state: { protocol: 1, heartbeatAt: new Date().toISOString(), reason: "command" },
+      graph: null,
+      outbox: [{ id: "sync-1", type: "sync_now", ok: true, result: { synced: true }, at: new Date().toISOString() }],
+    };
+    try {
+      socket.control(status);
+      expect(useBoard.getState().notices.map((notice) => notice.text)).toContain("Obsidian metadata synced");
+      useBoard.setState({ notices: [], notice: null });
+      socket.control(status);
+      expect(useBoard.getState().notices).toHaveLength(0);
+    } finally {
+      useBoard.setState({ notices: [], notice: null });
     }
   });
 
