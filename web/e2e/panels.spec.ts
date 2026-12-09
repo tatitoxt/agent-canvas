@@ -1848,6 +1848,8 @@ test("vault explorer collapses to a rail in narrow panels and reopens", async ({
   await expect(outer.getByRole("menuitem", { name: "Pin to board" })).toBeHidden();
 
   await outer.getByTitle("Show vault explorer").click();
+  await expect(reader).toBeHidden();
+  await expect.poll(async () => (await outer.locator("[data-panel='vault-explorer']").boundingBox())?.width ?? 0).toBeGreaterThan(240);
   await expect(outer.locator("button.vault-file").filter({ hasText: "Linked note" }).first()).toBeVisible();
   const activeRow = outer.locator("button.vault-file.vp-active").first();
   const activeActions = activeRow.locator(".vault-file-actions");
@@ -1857,6 +1859,7 @@ test("vault explorer collapses to a rail in narrow panels and reopens", async ({
   // Narrow rows reserve their right edge for hover actions; click the file
   // glyph/name area rather than the row center where those actions sit.
   await outer.locator("button.vault-file").filter({ hasText: "Linked note" }).first().click({ position: { x: 24, y: 8 } });
+  await expect(reader).toBeVisible();
   await expect(reader.locator("span[title='click to rename / move (use folder/name)']")).toHaveText("Linked note");
   await expect(rail).toBeVisible();
 });
