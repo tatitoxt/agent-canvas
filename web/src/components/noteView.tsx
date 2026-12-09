@@ -178,6 +178,35 @@ function attachmentName(path: string): string {
   try { return decodeURIComponent(name); } catch { return name; }
 }
 
+const LARGE_NOTE_CHARS = 500_000;
+const LARGE_NOTE_LINES = 5_000;
+
+/** Keep heading anchors addressable in the plain large-note path without
+ * wrapping every source line in DOM. Text slices concatenate byte-for-byte;
+ * only heading lines get a tiny anchor span at their start. */
+function plainTextWithHeadingAnchors(text: string, lines: string[]): React.ReactNode[] {
+  const headingLines = new Set<number>();
+  let inCode = false;
+  lines.forEach((line, index) => {
+    if (/^\s*```/.test(line)) { inCode = !inCode; return; }
+    if (!inCode && /^(#{1,6})\s+/.test(line)) headingLines.add(index);
+  });
+  if (!headingLines.size) return [text];
+  const out: React.ReactNode[] = [];
+  let textPos = 0;
+  let linePos = 0;
+  lines.forEach((line, index) => {
+    if (headingLines.has(index)) {
+      out.push(text.slice(textPos, linePos));
+      out.push(<span key={`vh-${index}`} id={`vh-${index}`} style={{ display: "inline-block", width: 0, height: "1em" }} />);
+      textPos = linePos;
+    }
+    linePos += line.length + 1;
+  });
+  out.push(text.slice(textPos));
+  return out;
+}
+
 export function ReadingView({ ref, text, onLink, onTag, onToggleTask, depth = 0, embedLookup, embedFetch, embedAsset, embedAssetFetch, entries, onOpenExternal }: {
   ref?: React.Ref<HTMLDivElement>;
   text: string;
@@ -193,10 +222,15 @@ export function ReadingView({ ref, text, onLink, onTag, onToggleTask, depth = 0,
   onOpenExternal?: (url: string) => void;
 }) {
   const lines = text.split("\n");
+  const largeNote = text.length > LARGE_NOTE_CHARS || lines.length > LARGE_NOTE_LINES;
+  const displayLineCount = text.endsWith("\n") ? lines.length - 1 : lines.length;
+  const [formattedLarge, setFormattedLarge] = useState(false);
+  const plainLarge = largeNote && !formattedLarge;
   // Heading folding (Obsidian): chevron on each heading collapses the body
   // until the next same-or-higher-level heading.
   const [folded, setFolded] = useState<Set<number>>(() => new Set());
   const { hidden } = useMemo(() => {
+    if (plainLarge) return { folds: new Map<number, number>(), hidden: new Set<number>() };
     const heads: [number, number][] = [];
     let code = false;
     lines.forEach((l, i) => {
@@ -219,7 +253,7 @@ export function ReadingView({ ref, text, onLink, onTag, onToggleTask, depth = 0,
       for (let i = f + 1; i < end; i++) hidden.add(i);
     });
     return { folds, hidden };
-  }, [text, folded]);
+  }, [text, folded, plainLarge]);
   const toggleFold = (i: number) =>
     setFolded((s) => {
       const n = new Set(s);
@@ -247,7 +281,7 @@ export function ReadingView({ ref, text, onLink, onTag, onToggleTask, depth = 0,
   // Footnotes: [^id] refs get a superscript number (ordered by first
   // reference, like Obsidian) that jumps to the [^id]: def section below.
   const fnDefs = new Map<string, string>();
-  {
+  if (!plainLarge) {
     let code = false;
     for (const l of lines) {
       if (/^\s*```/.test(l)) { code = !code; continue; }
@@ -280,7 +314,26 @@ export function ReadingView({ ref, text, onLink, onTag, onToggleTask, depth = 0,
   }
   const fns = new Map(fnOrder.map((id, i) => [id, i + 1]));
   const fnScope = useRef(`fn${++ReadingView.scopeN}-`).current;
+  if (plainLarge) {
+    return (
+      <div ref={ref} style={{ flex: 1, overflow: "auto", padding: "10px 18px", color: "var(--cv-ink)" }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, margin: "0 0 10px", padding: "7px 10px", border: "1px solid var(--cv-hairline)", borderRadius: 8, background: "var(--cv-ink-fill-subtle)", fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)" }}>
+          <span>Large note · plain mode · {displayLineCount} lines</span>
+          {depth === 0 && <button type="button" onClick={() => setFormattedLarge(true)} style={{ border: "1px solid var(--cv-glass-edge)", borderRadius: 999, padding: "3px 9px", background: "var(--cv-glass-hi)", color: "var(--cv-text-main)", fontSize: "var(--cv-text-xxs)", cursor: "pointer", whiteSpace: "nowrap" }} title="Formatted rendering may be slow for a very large note">Render formatted</button>}
+        </div>
+        <pre style={{ margin: 0, whiteSpace: "pre-wrap", font: "13px/1.65 var(--cv-font-mono, ui-monospace, monospace)" }}>{plainTextWithHeadingAnchors(text, lines)}</pre>
+      </div>
+    );
+  }
   const els: React.ReactNode[] = [];
+  if (largeNote) {
+    els.push(
+      <div key="large-mode" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, margin: "0 0 10px", padding: "7px 10px", border: "1px solid var(--cv-hairline)", borderRadius: 8, background: "var(--cv-ink-fill-subtle)", fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)" }}>
+        <span>Large note · formatted rendering can be slow</span>
+        <button type="button" onClick={() => setFormattedLarge(false)} style={{ border: "1px solid var(--cv-glass-edge)", borderRadius: 999, padding: "3px 9px", background: "var(--cv-glass-hi)", color: "var(--cv-text-main)", fontSize: "var(--cv-text-xxs)", cursor: "pointer" }}>Use fast plain view</button>
+      </div>,
+    );
+  }
   if (props.length) {
     els.push(
       <div
