@@ -120,6 +120,26 @@ test("perimeter resize works from all four edges and corners without panning the
 
     // The resize gesture must never pan the canvas.
     expect(await viewportTransform(page), `${label}: viewport did not pan`).toBe(vpBefore);
+
+    // Return to the starting rect before probing the opposite side. The old
+    // cumulative-outward sequence only stayed inside the window because the
+    // initial camera fit happened to zoom it out; smart panel placement now
+    // starts at the real viewport scale, where eight outward expansions would
+    // deliberately run into the window chrome.
+    await dragZoneCenter(page, grip, -zone.dx, -zone.dy);
+    await expect
+      .poll(
+        async () => {
+          const g = await panelGeom(page, panelId);
+          return g
+            && Math.abs(g.w - before.w) <= 3
+            && Math.abs(g.h - before.h) <= 3
+            && Math.abs(g.x - before.x) <= 3
+            && Math.abs(g.y - before.y) <= 3;
+        },
+        { timeout: 5_000 },
+      )
+      .toBe(true);
   }
 });
 

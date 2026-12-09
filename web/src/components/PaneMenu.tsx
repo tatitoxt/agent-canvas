@@ -116,7 +116,7 @@ export function PaneMenu({ x, y, onClose }: { x: number; y: number; onClose: () 
           key={key}
           onClick={() => {
             const p = screenToFlowPosition({ x, y });
-            useBoard.getState().openPanelNode(key, clampToView(p, def.w ?? 380, def.h ?? 320), { w: def.w, h: def.h });
+            useBoard.getState().openPanelNode(key, clampToView(p, def.w ?? 380, def.h ?? 320));
             onClose();
           }}
           style={{

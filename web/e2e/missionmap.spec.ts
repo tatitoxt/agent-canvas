@@ -61,6 +61,28 @@ test("Mission Map groups board agents by mission state with live activity", asyn
   expect(scrollMetrics.scrollHeight).toBeGreaterThan(scrollMetrics.clientHeight);
 });
 
+test("Mission Map opens clear of the minimap in a narrow short viewport", async ({ page }) => {
+  await page.setViewportSize({ width: 892, height: 463 });
+  await boot(page);
+  await page.getByRole("button", { name: /Mission Map.*live/ }).click();
+  const panel = page.locator(".react-flow__node-panel").filter({ hasText: "Mission Map" }).first();
+  await expect(panel).toBeVisible({ timeout: 8_000 });
+  const minimap = page.locator(".react-flow__minimap");
+  await expect(minimap).toBeVisible();
+
+  const overlap = await page.evaluate(() => {
+    const panelEl = document.querySelector(".react-flow__node-panel");
+    const minimapEl = document.querySelector(".react-flow__minimap");
+    if (!panelEl || !minimapEl) return -1;
+    const a = panelEl.getBoundingClientRect();
+    const b = minimapEl.getBoundingClientRect();
+    const x = Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left));
+    const y = Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
+    return x * y;
+  });
+  expect(overlap).toBe(0);
+});
+
 test("quickRequest 'mission map' and the usage alias land on the same Mission Map panel", async ({ page }) => {
   await boot(page);
   // typing the command routes through quickRequest's alias table

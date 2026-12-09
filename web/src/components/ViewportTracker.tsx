@@ -32,7 +32,7 @@ export function ViewportTracker() {
       right: (bounds.right - vpX) / zoom,
       bottom: (bounds.bottom - vpY) / zoom,
     };
-    useBoard.setState({ viewportRect });
+    useBoard.setState({ viewportRect, viewportZoom: zoom });
   }, [vpX, vpY, zoom, winSize]);
   useEffect(() => {
     useBoard.setState({ zoomPct: Math.round(zoom * 100) });

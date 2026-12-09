@@ -5,7 +5,7 @@ import { createVaultDraftLock, vaultDraftSavers } from "../board/vaultDraftRegis
 
 const reset = () => {
   localStorage.clear();
-  useBoard.setState({ panelNodes: {}, termNodes: {}, workspaceSizes: {}, mdNodeSizes: {}, webNodes: {}, webNodeSizes: {}, positions: {}, activeBoard: "main", canvasId: "test-canvas" });
+  useBoard.setState({ panelNodes: {}, termNodes: {}, workspaceSizes: {}, mdNodeSizes: {}, webNodes: {}, webNodeSizes: {}, positions: {}, agents: {}, agentSizes: {}, activeBoard: "main", canvasId: "test-canvas", viewportRect: null, viewportZoom: 1, zoomPct: 100 });
 };
 
 const node = (id: string, board = "main") => useBoard.getState().panelNodes[board]?.[id];
@@ -21,6 +21,45 @@ describe("panel nodes", () => {
     expect(n!.y).toBe(200);
     expect(n!.w).toBe(PANEL_META.inbox.w);
     expect(n!.h).toBe(PANEL_META.inbox.h);
+  });
+
+  it("clamps default placement inside a narrow viewport clear of the minimap", () => {
+    useBoard.setState({ viewportRect: { left: 0, top: 72, right: 892, bottom: 463 }, zoomPct: 100 });
+    useBoard.getState().openPanelNode("usage");
+    const n = node("panel-usage")!;
+    expect(n.x).toBe(62);
+    expect(n.y).toBe(80);
+    expect(n.w).toBe(420);
+    expect(n.h).toBe(311);
+    expect(n.x + n.w).toBeLessThanOrEqual(892 - (184 + 148 + 16));
+    expect(n.y + n.h).toBeLessThanOrEqual(463 - 72);
+  });
+
+  it("keeps explicit opening positions inside the safe viewport", () => {
+    useBoard.setState({ viewportRect: { left: 0, top: 72, right: 892, bottom: 463 }, zoomPct: 100 });
+    useBoard.getState().openPanelNode("inbox", { x: 700, y: 400 });
+    const n = node("panel-inbox")!;
+    expect(n.x).toBe(208);
+    expect(n.y).toBe(80);
+    expect(n.h).toBe(311);
+  });
+
+  it("moves a default panel opening clear of an occupied agent card", () => {
+    useBoard.setState({
+      viewportRect: { left: 0, top: 84, right: 1440, bottom: 900 },
+      viewportZoom: 1,
+      agents: {
+        a1: { id: "a1", name: "terminal", command: "bash", status: "waiting", board_id: "main" } as never,
+      },
+      positions: { a1: { x: 560, y: 484 } },
+      agentSizes: { a1: { w: 460, h: 425.6 } },
+    });
+    useBoard.getState().openPanelNode("inbox");
+    const n = node("panel-inbox")!;
+    const gap = 12;
+    const clearHorizontally = n.x + n.w <= 560 - gap || n.x >= 560 + 460 + gap;
+    const clearVertically = n.y + n.h <= 484 - gap || n.y >= 484 + 425.6 + gap;
+    expect(clearHorizontally || clearVertically).toBe(true);
   });
 
   it("re-opening the same panel focuses instead of duplicating", () => {

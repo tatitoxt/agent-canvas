@@ -2,6 +2,7 @@
  * canvas. Extracted from board.ts; behavior identical, state composed into
  * the same useBoard store. */
 import { PANEL_META } from "../components/panelMeta";
+import { MINIMAP_RIGHT_GAP, readMinimapSize } from "../board/minimapLayout";
 import {
   hasDirtyVaultPins,
   saveVaultDraftEditors,
@@ -9,6 +10,7 @@ import {
   vaultDraftSavers,
 } from "../board/vaultDraftRegistry";
 import { persistCanvasValue, persistOrchestrators } from "./board-persist";
+import { DEFAULT_AGENT_CARD_SIZE } from "./spawnLayout";
 import { getDaemonClient } from "./board-connect";
 import type { BoardState } from "./board";
 
@@ -24,6 +26,86 @@ const daemon = {
     return getDaemonClient();
   },
 };
+
+// ViewportTracker publishes viewportRect asynchronously after mount. Placement
+// can happen in that first interaction frame, so read the already-applied
+// React Flow transform directly as a fallback.
+function readLiveViewport(): { rect: { left: number; top: number; right: number; bottom: number }; zoom: number } | null {
+  if (typeof document === "undefined" || typeof window === "undefined") return null;
+  const canvas = document.querySelector<HTMLElement>(".react-flow");
+  const flowViewport = document.querySelector<HTMLElement>(".react-flow__viewport");
+  if (!canvas || !flowViewport) return null;
+  const transform = flowViewport.style.transform || "";
+  let vpX = 0;
+  let vpY = 0;
+  let zoom = 1;
+  const translated = transform.match(/translate\(\s*(-?[\d.]+)px\s*,\s*(-?[\d.]+)px\s*\)\s*scale\(\s*([\d.]+)\s*\)/);
+  const matrix = transform.match(/matrix\(\s*([\d.]+)\s*,\s*[-\d.]+\s*,\s*[-\d.]+\s*,\s*([\d.]+)\s*,\s*(-?[\d.]+)\s*,\s*(-?[\d.]+)\s*\)/);
+  if (translated) {
+    vpX = Number(translated[1]);
+    vpY = Number(translated[2]);
+    zoom = Number(translated[3]);
+  } else if (matrix) {
+    zoom = Number(matrix[1]);
+    vpX = Number(matrix[3]);
+    vpY = Number(matrix[4]);
+  } else if (!transform) {
+    return null;
+  }
+  if (!Number.isFinite(zoom) || zoom <= 0) return null;
+  const canvasBounds = canvas.getBoundingClientRect();
+  const topbarBottom = document.querySelector<HTMLElement>(".cv-topbar-fuse")?.getBoundingClientRect().bottom;
+  const bounds = {
+    left: canvasBounds.left,
+    top: Math.max(canvasBounds.top, (topbarBottom ?? canvasBounds.top) + 24),
+    right: canvasBounds.right,
+    bottom: canvasBounds.bottom,
+  };
+  return {
+    rect: {
+      left: (bounds.left - vpX) / zoom,
+      top: (bounds.top - vpY) / zoom,
+      right: (bounds.right - vpX) / zoom,
+      bottom: (bounds.bottom - vpY) / zoom,
+    },
+    zoom,
+  };
+}
+
+type CardRect = { x: number; y: number; w: number; h: number };
+
+function overlapArea(a: CardRect, b: CardRect, gap = 0) {
+  const x = Math.max(0, Math.min(a.x + a.w, b.x + b.w + gap) - Math.max(a.x, b.x - gap));
+  const y = Math.max(0, Math.min(a.y + a.h, b.y + b.h + gap) - Math.max(a.y, b.y - gap));
+  return x * y;
+}
+
+/** Visible floating cards a new panel should not open on top of. Coordinates
+ * are already React Flow units, same as panelNodes. Workspace members are
+ * nested inside their workspace card rather than independent floating cards. */
+function occupiedCardRects(state: BoardState, board: string): CardRect[] {
+  const rects: CardRect[] = [];
+  for (const agent of Object.values(state.agents)) {
+    if ((agent.board_id ?? "main") !== board || agent.workspace_id) continue;
+    const pos = state.positions[agent.id];
+    if (!pos) continue;
+    rects.push({
+      x: pos.x,
+      y: pos.y,
+      w: state.agentSizes[agent.id]?.w ?? DEFAULT_AGENT_CARD_SIZE.w,
+      h: state.agentSizes[agent.id]?.h ?? DEFAULT_AGENT_CARD_SIZE.h,
+    });
+  }
+  for (const n of Object.values(state.panelNodes[board] ?? {})) rects.push({ x: n.x, y: n.y, w: n.w, h: n.h });
+  for (const n of Object.values(state.termNodes[board] ?? {})) rects.push({ x: n.x, y: n.y, w: n.w ?? 560, h: n.h ?? 320 });
+  for (const id of Object.keys(state.webNodes[board] ?? {})) {
+    const pos = state.positions[id];
+    if (!pos) continue;
+    const size = state.webNodeSizes[`${board}:${id}`] ?? { w: 640, h: 420 };
+    rects.push({ x: pos.x, y: pos.y, w: size.w, h: size.h });
+  }
+  return rects;
+}
 
 export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState, "webNodes" | "webNodeSizes" | "resizeWebNode" | "explorerDir" | "explorerRequestSequence" | "explorerRequest" | "openExplorer" | "acknowledgeExplorerRequest" | "webNodeAdd" | "webNodeRemove" | "panelNodes" | "openPanelNode" | "closePanelNode" | "movePanelNode" | "resizePanelNode" | "collapsePanelNode" | "maximizePanelNode" | "termNodes" | "pendingTermPositions" | "spawnTerminalAt" | "openTermNode" | "closeTermNode" | "moveTermNode" | "resizeTermNode" | "collapseTermNode" | "maximizeTermNode" | "splitPanelCard" | "cardZ" | "toggleCardLock" | "bringCardToFront" | "sendCardToBack" | "closeAllCards" | "moveCardToBoard"> {
   return {
@@ -86,7 +168,75 @@ export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState,
     if (existing) { get().requestFocus(id); return; }
     const meta = PANEL_META[panel];
     const def = size ?? { w: meta?.w ?? 340, h: meta?.h ?? 440 };
-    const m = { ...(get().panelNodes[board] ?? {}), [id]: { panel, x: pos?.x ?? 380 + Math.random() * 120, y: pos?.y ?? 140 + Math.random() * 80, ...def } };
+    let { w, h } = def;
+    let x = pos?.x ?? 380 + Math.random() * 120;
+    let y = pos?.y ?? 140 + Math.random() * 80;
+    const liveViewport = get().viewportRect ? null : readLiveViewport();
+    const viewport = get().viewportRect ?? liveViewport?.rect ?? null;
+    if (viewport) {
+      // Screen chrome (minimap/dock) is fixed in px while panel geometry is
+      // stored in flow units. viewportZoom is written atomically with
+      // viewportRect; the live transform covers the first interaction frame.
+      const measuredZoom = liveViewport?.zoom ?? get().viewportZoom;
+      const zoom = Math.min(2, Math.max(0.2, measuredZoom || (get().zoomPct || 100) / 100));
+      const px = (screenPx: number) => screenPx / zoom;
+      const sidePad = px(16);
+      const topPad = px(8);
+      const bottomPad = px(72);
+      const minimapReserve = px(MINIMAP_RIGHT_GAP + readMinimapSize().w + 16);
+      if (!size) {
+        const availableW = viewport.right - viewport.left - sidePad * 2 - minimapReserve;
+        const availableH = viewport.bottom - viewport.top - topPad - bottomPad;
+        w = Math.max(meta?.minW ?? 240, Math.min(w, availableW));
+        h = Math.max(meta?.minH ?? 180, Math.min(h, availableH));
+      }
+      const minX = viewport.left + sidePad;
+      const maxX = viewport.right - minimapReserve - sidePad - w;
+      const minY = viewport.top + topPad;
+      const maxY = viewport.bottom - bottomPad - h;
+      if (!pos && maxX >= minX && maxY >= minY) {
+        // Default openings belong in the usable viewport, not at a legacy
+        // fixed screen fraction. Center them in the safe area and cascade
+        // additional panels just enough that their headers remain reachable.
+        const openCount = Object.keys(get().panelNodes[board] ?? {}).length;
+        const cascade = (openCount % 4) * 24;
+        const centeredX = minX + (maxX - minX) / 2;
+        const preferredX = panel === "inbox" ? maxX : centeredX + cascade;
+        const preferredY = minY + (maxY - minY) * 0.12 + cascade;
+
+        // Opening a tool must not cover an agent the operator is about to
+        // steer. The preferred placement stays stable when the canvas is
+        // empty; otherwise probe the safe rectangle and choose the visible
+        // slot with no overlap, falling back to the least overlap when the
+        // viewport is too crowded.
+        const occupied = occupiedCardRects(get(), board);
+        if (occupied.length) {
+          const clampX = (v: number) => Math.min(Math.max(v, minX), maxX);
+          const clampY = (v: number) => Math.min(Math.max(v, minY), maxY);
+          const xChoices = [preferredX, minX, maxX, minX + (maxX - minX) / 4, centeredX, minX + (maxX - minX) * 0.75].map(clampX);
+          const yChoices = [preferredY, minY, maxY, minY + (maxY - minY) / 3, minY + (maxY - minY) / 2, minY + (maxY - minY) * 0.8].map(clampY);
+          let best = { x: clampX(preferredX), y: clampY(preferredY), overlap: Number.POSITIVE_INFINITY, distance: Number.POSITIVE_INFINITY };
+          for (const cx of xChoices) {
+            for (const cy of yChoices) {
+              const rect = { x: cx, y: cy, w, h };
+              const overlap = occupied.reduce((sum, other) => sum + overlapArea(rect, other, px(12)), 0);
+              const distance = Math.abs(cx - preferredX) + Math.abs(cy - preferredY);
+              if (overlap < best.overlap - 0.5 || (Math.abs(overlap - best.overlap) <= 0.5 && distance < best.distance)) {
+                best = { x: cx, y: cy, overlap, distance };
+              }
+            }
+          }
+          x = best.x;
+          y = best.y;
+        } else {
+          x = preferredX;
+          y = preferredY;
+        }
+      }
+      x = maxX >= minX ? Math.min(Math.max(x, minX), maxX) : minX;
+      y = maxY >= minY ? Math.min(Math.max(y, minY), maxY) : minY;
+    }
+    const m = { ...(get().panelNodes[board] ?? {}), [id]: { panel, x, y, w, h } };
     const next = { ...get().panelNodes, [board]: m };
     persistCanvasValue("cv-panelnodes", get().canvasId, next);
     set({ panelNodes: next });
