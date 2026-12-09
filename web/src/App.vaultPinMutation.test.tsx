@@ -84,7 +84,7 @@ async function editPin() {
 }
 
 async function trash() {
-  const row = [...host.querySelectorAll(".vault-file")].find((el) => el.firstElementChild?.nextElementSibling?.textContent === "Ideas")!;
+  const row = [...host.querySelectorAll(".vault-file")].find((el) => el.querySelector(".vault-file-open")?.textContent?.includes("Ideas"))!;
   act(() => row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })));
   await click(button("Move to .trash"));
   await click(button("Confirm delete → .trash"));

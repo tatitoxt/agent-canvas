@@ -23,7 +23,7 @@ async function openVaultPanelSource(page: import("@playwright/test").Page, note:
   await page.locator("button[title*='your real vault']").click();
   const explorer = page.locator(".react-flow__node-panel [data-panel='vault']").first();
   await expect(explorer).toBeVisible();
-  const fileRow = explorer.locator("button.vault-file").filter({ hasText: note });
+  const fileRow = explorer.locator(".vault-file").filter({ hasText: note });
   await expect(fileRow).toBeVisible({ timeout: 10_000 });
   await fileRow.click();
   const reader = page.locator(".react-flow__node-panel [data-panel='vault']").filter({ hasText: note }).last();

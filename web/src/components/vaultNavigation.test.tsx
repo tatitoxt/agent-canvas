@@ -17,7 +17,7 @@ it("keeps the current vault tree usable when a vault switch fails offline", asyn
   useBoard.setState({ vaultDir: "/vault-a", vaultEntries: ["shared.md"], vaultRead: read });
   try {
     act(() => root.render(<VaultPanel />));
-    const row = () => host.querySelector<HTMLButtonElement>("button.vault-file");
+    const row = () => host.querySelector<HTMLButtonElement>(".vault-file-open");
     expect(row()?.textContent).toContain("shared");
     await act(async () => { await useBoard.getState().vaultList("/vault-b"); });
     await act(async () => row()?.click());

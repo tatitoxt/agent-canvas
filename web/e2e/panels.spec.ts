@@ -1498,6 +1498,25 @@ test("Add Obsidian to canvas closes Tools and mounts the live vault explorer", a
   expect(vault).toContain("canvas-e2e-vault-");
 });
 
+test("vault row actions are keyboard-focusable buttons without opening the note", async ({ page }) => {
+  const { vault } = stack();
+  writeFileSync(resolve(vault, "keyboard-accessibility.md"), "# Keyboard accessibility\n");
+  await boot(page);
+  await addObsidianPanel(page);
+  const panel = page.locator(".react-flow__node-panel [data-panel='vault']").first();
+  const row = panel.locator(".vault-file").filter({ hasText: "keyboard-accessibility" }).first();
+  await expect(row).toBeVisible({ timeout: 8_000 });
+  const actions = row.locator(".vault-file-actions");
+  await expect(actions).toHaveCSS("opacity", "0");
+
+  const bookmark = row.getByRole("button", { name: "bookmark keyboard-accessibility.md" });
+  await bookmark.focus();
+  await expect(actions).toHaveCSS("opacity", "1");
+  await page.keyboard.press("Enter");
+  await expect(row.getByRole("button", { name: "unbookmark keyboard-accessibility.md" })).toBeVisible();
+  await expect(panel.getByRole("button", { name: "Reading", exact: true })).toHaveCount(0);
+});
+
 test("vault attachment drops pace large frames and report each saved file", async ({ page }) => {
   const { vault } = await boot(page);
   await addObsidianPanel(page);
@@ -1542,7 +1561,7 @@ test("vault renders PDF, audio, and generic attachments through authenticated st
   await boot(page);
   await addObsidianPanel(page);
   const explorer = page.locator(".react-flow__node-panel [data-panel='vault']").first();
-  const row = explorer.locator("button.vault-file").filter({ hasText: "Attachment embeds" });
+  const row = explorer.locator(".vault-file").filter({ hasText: "Attachment embeds" });
   await expect(row).toBeVisible({ timeout: 8_000 });
   await row.click();
   const reader = page.locator(".react-flow__node-panel [data-panel='vault']").last();
@@ -1554,7 +1573,7 @@ test("vault renders PDF, audio, and generic attachments through authenticated st
   await expect(reader.locator("svg text").filter({ hasText: "voice.mp3" })).toHaveCount(0);
   await expect(reader.locator("svg text").filter({ hasText: "archive.zip" })).toHaveCount(0);
 
-  const archiveRow = explorer.locator("button.vault-file").filter({ hasText: "archive.zip" });
+  const archiveRow = explorer.locator(".vault-file").filter({ hasText: "archive.zip" });
   await archiveRow.click();
   const closePreview = page.getByRole("button", { name: "Close attachment preview" });
   await expect(closePreview).toBeVisible({ timeout: 8_000 });
@@ -1592,7 +1611,7 @@ test("pinned Obsidian note edits and saves back to the real vault", async ({ pag
   // it listed before clicking so a scan failure surfaces HERE (with the
   // panel state in the error context) instead of as an opaque test timeout
   // inside a bare click().
-  const fileRow = explorer.locator("button.vault-file").filter({ hasText: "Canvas E2E note" });
+  const fileRow = explorer.locator(".vault-file").filter({ hasText: "Canvas E2E note" });
   await expect(fileRow).toBeVisible({ timeout: 10_000 });
   await fileRow.click();
   const reader = page.locator(".react-flow__node-panel [data-panel='vault']").filter({ hasText: "Canvas E2E note" }).last();
@@ -1632,7 +1651,7 @@ test("Obsidian creates, opens, renames, and trashes a note from Files", async ({
     try { return readFileSync(resolve(vault, `${noteName}.md`), "utf8"); } catch { return ""; }
   }).toContain(`# ${noteName}`);
 
-  const row = explorer.locator("button.vault-file").filter({ hasText: noteName });
+  const row = explorer.locator(".vault-file").filter({ hasText: noteName });
   await expect(row).toBeVisible({ timeout: 8_000 });
   await row.click();
   const reader = panels.last();
@@ -1666,7 +1685,7 @@ test("Obsidian creates, opens, renames, and trashes a note from Files", async ({
   }, { timeout: 8_000 }).toContain(`# ${noteName}`);
   await expect.poll(() => existsSync(resolve(vault, `${noteName}.md`))).toBe(false);
 
-  const renamedRow = explorer.locator("button.vault-file").filter({ hasText: `${noteName}-renamed` });
+  const renamedRow = explorer.locator(".vault-file").filter({ hasText: `${noteName}-renamed` });
   await expect(renamedRow).toBeVisible();
   await renamedRow.hover();
   const armDelete = renamedRow.getByTitle("delete this note (moves it to .trash)");
@@ -1686,7 +1705,7 @@ test("Obsidian blur does not rename an untouched title containing punctuation", 
   await boot(page);
   await addObsidianPanel(page);
   const panel = page.locator(".react-flow__node-panel [data-panel='vault']").first();
-  const row = panel.locator("button.vault-file").filter({ hasText: "Projects: Q4" });
+  const row = panel.locator(".vault-file").filter({ hasText: "Projects: Q4" });
   await row.click();
   const reader = page.locator(".react-flow__node-panel [data-panel='vault']").last();
   const title = reader.locator("span[title='click to rename / move (use folder/name)']");
@@ -1708,7 +1727,7 @@ test("Obsidian reading tabs wrap inside the panel instead of clipping outline", 
   await boot(page);
   await addObsidianPanel(page);
   const explorer = page.locator(".react-flow__node-panel [data-panel='vault']").first();
-  const row = explorer.locator("button.vault-file").filter({ hasText: "Tab wrap note" });
+  const row = explorer.locator(".vault-file").filter({ hasText: "Tab wrap note" });
   await expect(row).toBeVisible({ timeout: 8_000 });
   await row.click();
   const reader = page.locator(".react-flow__node-panel [data-panel='vault']").last();
@@ -1738,7 +1757,7 @@ test("vault graphs scale inside narrow reading cards", async ({ page }) => {
 
   const panels = page.locator(".react-flow__node-panel [data-panel='vault']");
   const explorer = panels.first();
-  await explorer.locator("button.vault-file").filter({ hasText: "Canvas E2E note" }).first().click();
+  await explorer.locator(".vault-file").filter({ hasText: "Canvas E2E note" }).first().click();
   const reader = panels.last();
   await reader.getByRole("button", { name: "Graph", exact: true }).click();
 
@@ -1774,7 +1793,7 @@ test("vault graph remains reachable in a short compact panel", async ({ page }) 
   await addObsidianPanel(page);
 
   const panels = page.locator(".react-flow__node-panel [data-panel='vault']");
-  await panels.first().locator("button.vault-file").filter({ hasText: "Canvas E2E note" }).first().click();
+  await panels.first().locator(".vault-file").filter({ hasText: "Canvas E2E note" }).first().click();
   const reader = panels.last();
   await reader.getByRole("button", { name: "Graph", exact: true }).click();
   const graph = reader.getByTestId("vault-local-graph");
@@ -1821,7 +1840,7 @@ test("vault explorer collapses to a rail in narrow panels and reopens", async ({
   await page.mouse.up();
   await expect.poll(async () => page.evaluate((id) => (window.__cvStore("cv-panelnodes") ?? {}).main?.[id]?.w ?? 999, panelId), { timeout: 5_000 }).toBeLessThan(560);
 
-  await outer.locator("button.vault-file").filter({ hasText: "Canvas E2E note" }).first().click();
+  await outer.locator(".vault-file").filter({ hasText: "Canvas E2E note" }).first().click();
 
   const rail = outer.getByTestId("vault-explorer-collapsed");
   await expect(rail).toBeVisible({ timeout: 5_000 });
@@ -1850,15 +1869,15 @@ test("vault explorer collapses to a rail in narrow panels and reopens", async ({
   await outer.getByTitle("Show vault explorer").click();
   await expect(reader).toBeHidden();
   await expect.poll(async () => (await outer.locator("[data-panel='vault-explorer']").boundingBox())?.width ?? 0).toBeGreaterThan(240);
-  await expect(outer.locator("button.vault-file").filter({ hasText: "Linked note" }).first()).toBeVisible();
-  const activeRow = outer.locator("button.vault-file.vp-active").first();
+  await expect(outer.locator(".vault-file").filter({ hasText: "Linked note" }).first()).toBeVisible();
+  const activeRow = outer.locator(".vault-file.vp-active").first();
   const activeActions = activeRow.locator(".vault-file-actions");
-  await expect(activeActions).toBeHidden();
+  await expect(activeActions).toHaveCSS("opacity", "0");
   await activeRow.hover();
-  await expect(activeActions).toBeVisible();
+  await expect(activeActions).toHaveCSS("opacity", "1");
   // Narrow rows reserve their right edge for hover actions; click the file
   // glyph/name area rather than the row center where those actions sit.
-  await outer.locator("button.vault-file").filter({ hasText: "Linked note" }).first().click({ position: { x: 24, y: 8 } });
+  await outer.locator(".vault-file").filter({ hasText: "Linked note" }).first().click({ position: { x: 24, y: 8 } });
   await expect(reader).toBeVisible();
   await expect(reader.locator("span[title='click to rename / move (use folder/name)']")).toHaveText("Linked note");
   await expect(rail).toBeVisible();
@@ -1876,7 +1895,7 @@ test("Obsidian reading tools support bookmarks, outline, graphs, backlinks, expo
   await addObsidianPanel(page);
   const panels = page.locator(".react-flow__node-panel [data-panel='vault']");
   const explorer = panels.first();
-  const file = (name: string) => explorer.locator("button.vault-file").filter({ hasText: name }).first();
+  const file = (name: string) => explorer.locator(".vault-file").filter({ hasText: name }).first();
   await expect(file("Canvas E2E note")).toBeVisible({ timeout: 8_000 });
   await expect(file("Linked note")).toBeVisible({ timeout: 8_000 });
 
