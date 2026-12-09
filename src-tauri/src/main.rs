@@ -3329,7 +3329,10 @@ async fn embedded_vault_read(
     let len = bytes.len() as u64;
     axum::response::Response::builder()
         .status(axum::http::StatusCode::OK)
-        .header(axum::http::header::CONTENT_TYPE, "text/plain; charset=utf-8")
+        .header(
+            axum::http::header::CONTENT_TYPE,
+            "text/plain; charset=utf-8",
+        )
         .header(axum::http::header::CONTENT_LENGTH, len)
         .header(axum::http::header::X_CONTENT_TYPE_OPTIONS, "nosniff")
         .body(axum::body::Body::from(bytes))
@@ -4271,7 +4274,9 @@ mod share_server_tests {
         assert_eq!(response.status(), axum::http::StatusCode::OK);
         assert_eq!(std::fs::read_to_string(&file).unwrap(), large);
         match events.try_recv().unwrap() {
-            canvasd::protocol::ServerMsg::VaultFileChanged { path, size, sha256, .. } => {
+            canvasd::protocol::ServerMsg::VaultFileChanged {
+                path, size, sha256, ..
+            } => {
                 assert_eq!(path, "large.md");
                 assert_eq!(size, large.len() as u64);
                 assert_eq!(sha256, format!("{:x}", Sha256::digest(large.as_bytes())));
