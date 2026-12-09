@@ -8,7 +8,7 @@ import {
   vaultDraftSavers,
   vaultPinDraft,
 } from "../board/vaultDraftRegistry";
-import type { CanvasClient } from "../daemon/client";
+import type { CanvasClient, ObsidianBridgeAck, ObsidianBridgeGraph, ObsidianBridgeState } from "../daemon/client";
 import type { TauriCanvasClient } from "../daemon/tauriClient";
 import type { BoardState } from "./board";
 
@@ -128,8 +128,18 @@ export type VaultSliceDeps = {
 type VaultSet = (partial: Partial<BoardState> | ((state: BoardState) => Partial<BoardState>)) => void;
 type VaultGet = () => BoardState;
 
+export type ObsidianBridgeSnapshot = {
+  dir: string;
+  installed: boolean;
+  version: string | null;
+  state: ObsidianBridgeState | null;
+  graph: ObsidianBridgeGraph | null;
+  outbox: ObsidianBridgeAck[];
+};
+
 export type VaultSliceState = {
   vaultDir: string;
+  obsidianBridge: ObsidianBridgeSnapshot | null;
   vaultEntries: string[];
   vaultListing: { dir: string; status: "loading" | "ready" } | { dir: string; status: "unavailable"; error: string } | null;
   vaultFileTarget: string | null;
@@ -165,6 +175,10 @@ export type VaultSliceActions = {
   vaultGraphReq: () => void;
   vaultDiscover: () => void;
   vaultRegister: (dir: string) => void;
+  obsidianBridgeInstall: () => boolean;
+  obsidianBridgeStatus: () => boolean;
+  obsidianBridgeOpen: (path: string, create?: boolean) => boolean;
+  obsidianBridgeSync: () => boolean;
   openObsidian: (path: string) => Promise<void>;
   closeVaultFile: () => void;
   resizeMdNode: (id: string, w: number, h: number, persist?: boolean, boardId?: string, pos?: { x: number; y: number }) => void;
@@ -177,6 +191,7 @@ export type VaultSliceActions = {
 export function createVaultSlice(set: VaultSet, get: VaultGet, deps: VaultSliceDeps): VaultSliceState & VaultSliceActions {
   const initialState: VaultSliceState = {
     vaultDir: "",
+    obsidianBridge: null,
     vaultEntries: [],
     vaultListing: null,
     vaultFileTarget: null,
@@ -246,7 +261,7 @@ export function createVaultSlice(set: VaultSet, get: VaultGet, deps: VaultSliceD
             vaultListing: { dir, status: "ready" },
             ...(changingRoot ? {
               vaultHits: [], vaultGraph: null, vaultFile: null, vaultFileRequestPath: null,
-              vaultReadFailure: null, mdContents: {}, vaultAssets: {},
+              vaultReadFailure: null, mdContents: {}, vaultAssets: {}, obsidianBridge: null,
             } : {}),
           });
           resolve(true);
@@ -420,6 +435,59 @@ export function createVaultSlice(set: VaultSet, get: VaultGet, deps: VaultSliceD
     vaultSearch: (query) => deps.getClient()?.vaultSearch(get().vaultDir, query),
     vaultDiscover: () => deps.getClient()?.vaultDiscover(),
     vaultRegister: (dir) => deps.getClient()?.vaultRegister(dir),
+    obsidianBridgeInstall: () => {
+      const vaultDir = get().vaultDir;
+      const client = deps.getClient();
+      if (!client || !vaultDir) {
+        get().notify("Open a vault before installing Canvas Bridge.");
+        return false;
+      }
+      const sent = client.obsidianBridgeInstall(vaultDir);
+      if (!sent) {
+        get().notify("This Canvas backend does not support Canvas Bridge yet; restart or update it.");
+        return false;
+      }
+      get().notify("Installing Canvas Bridge files…");
+      window.setTimeout(() => get().obsidianBridgeStatus(), 350);
+      return true;
+    },
+    obsidianBridgeStatus: () => {
+      const vaultDir = get().vaultDir;
+      const client = deps.getClient();
+      return Boolean(client && vaultDir && client.obsidianBridgeStatus(vaultDir));
+    },
+    obsidianBridgeOpen: (path, create = false) => {
+      const vaultDir = get().vaultDir;
+      const client = deps.getClient();
+      if (!client || !vaultDir) {
+        get().notify("Open a vault before using Canvas Bridge.");
+        return false;
+      }
+      const id = globalThis.crypto?.randomUUID?.() ?? `bridge-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      const commandType = create ? "create_or_open_note" : "open_note";
+      const sent = client.obsidianBridgeCommand(vaultDir, id, commandType, path, create);
+      if (!sent) {
+        get().notify("Canvas Bridge command was not sent; update the Canvas backend or install the bridge first.");
+        return false;
+      }
+      get().notify("Command sent to Obsidian through Canvas Bridge.");
+      window.setTimeout(() => get().obsidianBridgeStatus(), 500);
+      window.setTimeout(() => get().obsidianBridgeStatus(), 1_500);
+      window.setTimeout(() => get().obsidianBridgeStatus(), 3_500);
+      return true;
+    },
+    obsidianBridgeSync: () => {
+      const vaultDir = get().vaultDir;
+      const client = deps.getClient();
+      if (!client || !vaultDir) return false;
+      const id = globalThis.crypto?.randomUUID?.() ?? `bridge-sync-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      const sent = client.obsidianBridgeCommand(vaultDir, id, "sync_now", undefined, false);
+      if (sent) {
+        window.setTimeout(() => get().obsidianBridgeStatus(), 500);
+        window.setTimeout(() => get().obsidianBridgeStatus(), 2_000);
+      }
+      return sent;
+    },
     openObsidian: async (path) => {
       const vaultDir = get().vaultDir;
       const client = deps.getClient();

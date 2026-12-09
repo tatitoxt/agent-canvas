@@ -614,6 +614,7 @@ fn snapshot_features() -> Vec<String> {
         "status_source".to_string(),
         "coordinator_input_ack".to_string(),
         "coordinator_input_recovery".to_string(),
+        "obsidian_bridge".to_string(),
     ];
     #[cfg(unix)]
     features.push("process_suspend".to_string());
@@ -1673,6 +1674,15 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
         ClientMsg::VaultSearch { .. } => unsupported(orchestrator, "vault_search"),
         ClientMsg::VaultDiscover => unsupported(orchestrator, "vault_discover"),
         ClientMsg::VaultRegister { .. } => unsupported(orchestrator, "vault_register"),
+        ClientMsg::ObsidianBridgeInstall { .. } => {
+            unsupported(orchestrator, "obsidian_bridge_install")
+        }
+        ClientMsg::ObsidianBridgeStatus { .. } => {
+            unsupported(orchestrator, "obsidian_bridge_status")
+        }
+        ClientMsg::ObsidianBridgeCommand { .. } => {
+            unsupported(orchestrator, "obsidian_bridge_command")
+        }
         ClientMsg::GitPush { .. } => unsupported(orchestrator, "git_push"),
         ClientMsg::StudioDoc { .. } => unsupported(orchestrator, "studio_doc"),
         ClientMsg::CreateAccount { .. } => unsupported(orchestrator, "create_account"),

@@ -354,6 +354,435 @@ pub fn move_note_to_trash(source: &Path, trash_dir: &Path) -> Result<PathBuf, St
     Err("could not reserve a unique vault trash path".into())
 }
 
+// Canvas Bridge is an official-Obsidian community plugin installed inside
+// the selected vault. The filesystem channel is intentionally boring: it
+// works identically for the daemon and the native shell, keeps the vault as
+// the source of truth, and does not require reverse-engineering Sync.
+pub const BRIDGE_PLUGIN_ID: &str = "canvas-bridge";
+pub const BRIDGE_PROTOCOL: u64 = 1;
+const BRIDGE_MANIFEST: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../obsidian/canvas-bridge/manifest.json"
+));
+const BRIDGE_MAIN: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../obsidian/canvas-bridge/main.js"
+));
+
+fn bridge_plugin_dir(root: &Path) -> PathBuf {
+    root.join(".obsidian")
+        .join("plugins")
+        .join(BRIDGE_PLUGIN_ID)
+}
+
+/// Resolve the hidden plugin directory without following a symlink outside
+/// the vault. Bridge installation/status intentionally operate on hidden
+/// Obsidian config, so the ordinary markdown path validator cannot protect
+/// this location by itself.
+fn bridge_plugin_dir_checked(root: &Path) -> Result<PathBuf, String> {
+    let canon_root = std::fs::canonicalize(root).map_err(|error| error.to_string())?;
+    let candidate = crate::sandbox::canon_through_missing(&bridge_plugin_dir(&canon_root))
+        .ok_or_else(|| "could not resolve Canvas Bridge directory".to_string())?;
+    if candidate.starts_with(&canon_root) {
+        Ok(candidate)
+    } else {
+        Err("access denied: Canvas Bridge path escapes the vault".into())
+    }
+}
+
+fn bridge_child_dir_checked(root: &Path, child: &str) -> Result<PathBuf, String> {
+    let canon_root = std::fs::canonicalize(root).map_err(|error| error.to_string())?;
+    let candidate =
+        crate::sandbox::canon_through_missing(&bridge_plugin_dir(&canon_root).join(child))
+            .ok_or_else(|| "could not resolve Canvas Bridge directory".to_string())?;
+    if candidate.starts_with(&canon_root) {
+        Ok(candidate)
+    } else {
+        Err("access denied: Canvas Bridge path escapes the vault".into())
+    }
+}
+
+fn write_if_changed(path: &Path, text: &str) -> Result<(), String> {
+    if std::fs::read_to_string(path)
+        .map(|current| current == text)
+        .unwrap_or(false)
+    {
+        return Ok(());
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| "invalid bridge asset file name".to_string())?;
+    let tmp = path.with_file_name(format!(".{file_name}.tmp-{}", uuid::Uuid::new_v4()));
+    let write_result = std::fs::write(&tmp, text)
+        .map_err(|error| error.to_string())
+        .and_then(|()| std::fs::rename(&tmp, path).map_err(|error| error.to_string()));
+    if write_result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    write_result
+}
+
+/// Install or update the bridge assets inside a vault. This never edits
+/// `community-plugins.json`: enabling a community plugin is a trust decision
+/// that must remain visible in Obsidian's own settings UI.
+pub fn install_bridge(root: &Path) -> Result<String, String> {
+    if !root.is_dir() {
+        return Err(format!("not a directory: {}", root.display()));
+    }
+    let plugin_dir = bridge_plugin_dir_checked(root)?;
+    std::fs::create_dir_all(bridge_child_dir_checked(root, "inbox")?)
+        .map_err(|error| error.to_string())?;
+    std::fs::create_dir_all(bridge_child_dir_checked(root, "outbox")?)
+        .map_err(|error| error.to_string())?;
+    write_if_changed(&plugin_dir.join("manifest.json"), BRIDGE_MANIFEST)?;
+    write_if_changed(&plugin_dir.join("main.js"), BRIDGE_MAIN)?;
+    let manifest: serde_json::Value =
+        serde_json::from_str(BRIDGE_MANIFEST).map_err(|error| error.to_string())?;
+    manifest
+        .get("version")
+        .and_then(|version| version.as_str())
+        .map(str::to_string)
+        .ok_or_else(|| "bridge manifest has no version".to_string())
+}
+
+fn read_json_file(path: &Path) -> Option<serde_json::Value> {
+    serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
+}
+
+fn read_bridge_json_file(root: &Path, path: &Path) -> Option<serde_json::Value> {
+    let canon_root = std::fs::canonicalize(root).ok()?;
+    let contained = crate::sandbox::canon_through_missing(path)?;
+    if !contained.starts_with(canon_root) {
+        return None;
+    }
+    if std::fs::metadata(&contained).ok()?.len() > 8 * 1024 * 1024 {
+        return None;
+    }
+    read_json_file(&contained)
+}
+
+fn bridge_graph_payload(root: &Path) -> Option<serde_json::Value> {
+    let graph = read_bridge_json_file(
+        root,
+        &bridge_plugin_dir_checked(root)
+            .ok()?
+            .join("bridge-graph.json"),
+    )?;
+    let mut nodes = std::collections::BTreeSet::new();
+    let mut edges = std::collections::BTreeSet::new();
+    for (source, targets) in graph
+        .get("resolvedLinks")
+        .and_then(|links| links.as_object())
+        .into_iter()
+        .flatten()
+    {
+        if !source.to_ascii_lowercase().ends_with(".md") {
+            continue;
+        }
+        nodes.insert(source.clone());
+        if let Some(targets) = targets.as_object() {
+            for target in targets.keys() {
+                if !target.to_ascii_lowercase().ends_with(".md") {
+                    continue;
+                }
+                nodes.insert(target.clone());
+                edges.insert((source.clone(), target.clone()));
+            }
+        }
+    }
+    let truncated = nodes.len() > 2_500 || edges.len() > 2_500;
+    Some(serde_json::json!({
+        "updatedAt": graph.get("updatedAt").cloned().unwrap_or(serde_json::Value::Null),
+        "nodes": nodes.into_iter().take(2_500).collect::<Vec<_>>(),
+        "edges": edges.into_iter().take(2_500).map(|(source, target)| [source, target]).collect::<Vec<_>>(),
+        "truncated": truncated,
+    }))
+}
+
+fn bridge_outbox_payload(root: &Path) -> Vec<serde_json::Value> {
+    let Ok(outbox) = bridge_child_dir_checked(root, "outbox") else {
+        return Vec::new();
+    };
+    let mut entries = std::fs::read_dir(outbox)
+        .map(|read_dir| {
+            read_dir
+                .flatten()
+                .filter_map(|entry| {
+                    let path = entry.path();
+                    if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+                        return None;
+                    }
+                    let modified = entry.metadata().and_then(|meta| meta.modified()).ok()?;
+                    read_bridge_json_file(root, &path).map(|value| (modified, value))
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    entries.sort_by_key(|(modified, _)| *modified);
+    entries
+        .into_iter()
+        .rev()
+        .take(20)
+        .map(|(_, value)| value)
+        .collect()
+}
+
+/// Read-only bridge snapshot. State is the plugin heartbeat; graph is the
+/// real Obsidian metadata cache serialized by the plugin, converted to the
+/// shape Canvas already renders.
+pub fn bridge_status(root: &Path) -> serde_json::Value {
+    let Some(plugin_dir) = bridge_plugin_dir_checked(root).ok() else {
+        return serde_json::json!({
+            "installed": false,
+            "version": null,
+            "state": null,
+            "graph": null,
+            "outbox": [],
+        });
+    };
+    let manifest_path = plugin_dir.join("manifest.json");
+    let installed = manifest_path.is_file() && plugin_dir.join("main.js").is_file();
+    let manifest = read_bridge_json_file(root, &manifest_path);
+    let version = manifest
+        .as_ref()
+        .and_then(|value| value.get("version"))
+        .and_then(|version| version.as_str())
+        .map(str::to_string);
+    let state = read_bridge_json_file(root, &plugin_dir.join("bridge-state.json"));
+    serde_json::json!({
+        "installed": installed,
+        "version": version,
+        "state": state,
+        "graph": bridge_graph_payload(root),
+        "outbox": bridge_outbox_payload(root),
+    })
+}
+
+fn validate_bridge_note_path(path: &str) -> Result<String, String> {
+    let rel = Path::new(path);
+    if rel.is_absolute()
+        || rel.components().any(|component| {
+            matches!(
+                component,
+                std::path::Component::Prefix(_)
+                    | std::path::Component::RootDir
+                    | std::path::Component::ParentDir
+            )
+        })
+        || path
+            .split(['/', '\\'])
+            .any(|part| part.starts_with('.') || part.eq_ignore_ascii_case(".obsidian"))
+    {
+        return Err("access denied: bridge command path escapes the vault".into());
+    }
+    let normalized = path.replace('\\', "/");
+    let normalized = normalized.trim_matches('/').to_string();
+    if normalized.is_empty() {
+        return Err("bridge command path must not be empty".into());
+    }
+    if !normalized.to_ascii_lowercase().ends_with(".md") {
+        return Err("bridge commands may only target markdown notes".into());
+    }
+    Ok(normalized)
+}
+
+/// Queue a command for the plugin using an atomic rename, so Obsidian never
+/// reads a partially-written JSON command.
+pub fn queue_bridge_command(
+    root: &Path,
+    id: &str,
+    command_type: &str,
+    path: Option<&str>,
+    create: bool,
+) -> Result<(), String> {
+    if !matches!(
+        command_type,
+        "open_note" | "create_or_open_note" | "sync_now"
+    ) {
+        return Err(format!("unsupported bridge command: {command_type}"));
+    }
+    if id.is_empty()
+        || !id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+    {
+        return Err("invalid bridge command id".into());
+    }
+    let path = path.map(validate_bridge_note_path).transpose()?;
+    if matches!(command_type, "open_note" | "create_or_open_note") && path.is_none() {
+        return Err("bridge open command requires a note path".into());
+    }
+    let inbox = bridge_child_dir_checked(root, "inbox")?;
+    if !inbox.is_dir() {
+        return Err("Canvas Bridge is not installed in this vault".into());
+    }
+    let command = serde_json::json!({
+        "protocol": BRIDGE_PROTOCOL,
+        "id": id,
+        "type": command_type,
+        "path": path,
+        "create": create,
+    });
+    let tmp = inbox.join(format!(".{id}.tmp-{}", uuid::Uuid::new_v4()));
+    let write_result = std::fs::write(
+        &tmp,
+        serde_json::to_string_pretty(&command).map_err(|error| error.to_string())?,
+    )
+    .map_err(|error| error.to_string())
+    .and_then(|()| {
+        std::fs::rename(&tmp, inbox.join(format!("{id}.json"))).map_err(|error| error.to_string())
+    });
+    if write_result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    write_result
+}
+
+#[cfg(test)]
+mod bridge_tests {
+    use super::{bridge_status, install_bridge, queue_bridge_command};
+
+    #[test]
+    fn install_writes_plugin_assets_and_status_reads_state_graph_and_outbox() {
+        let dir = tempfile::tempdir().unwrap();
+        let version = install_bridge(dir.path()).unwrap();
+        assert_eq!(version, "0.1.0");
+        let plugin = dir.path().join(".obsidian/plugins/canvas-bridge");
+        assert!(plugin.join("manifest.json").is_file());
+        assert!(plugin.join("main.js").is_file());
+        assert!(plugin.join("inbox").is_dir());
+        assert!(plugin.join("outbox").is_dir());
+
+        std::fs::write(
+            plugin.join("bridge-state.json"),
+            r#"{"protocol":1,"activeFile":"A.md","heartbeatAt":"2026-12-09T00:00:00Z"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            plugin.join("bridge-graph.json"),
+            r#"{"resolvedLinks":{"A.md":{"B.md":2,"image.png":1},"B.md":{}},"unresolvedLinks":{}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            plugin.join("outbox/cmd-1.json"),
+            r#"{"protocol":1,"id":"cmd-1","ok":true}"#,
+        )
+        .unwrap();
+
+        let status = bridge_status(dir.path());
+        assert_eq!(status["installed"], true);
+        assert_eq!(status["version"], "0.1.0");
+        assert_eq!(status["state"]["activeFile"], "A.md");
+        assert_eq!(status["graph"]["edges"][0][0], "A.md");
+        assert_eq!(status["graph"]["edges"][0][1], "B.md");
+        assert!(!status["graph"]["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|node| node == "image.png"));
+        assert_eq!(status["outbox"][0]["id"], "cmd-1");
+    }
+
+    #[test]
+    fn queued_commands_are_atomic_json_and_note_paths_are_validated() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(queue_bridge_command(
+            dir.path(),
+            "cmd-1",
+            "open_note",
+            Some("folder/note.md"),
+            false
+        )
+        .unwrap_err()
+        .contains("not installed"));
+        install_bridge(dir.path()).unwrap();
+
+        queue_bridge_command(
+            dir.path(),
+            "cmd-1",
+            "open_note",
+            Some("folder\\note.md"),
+            false,
+        )
+        .unwrap();
+        let inbox = dir
+            .path()
+            .join(".obsidian/plugins/canvas-bridge/inbox/cmd-1.json");
+        let command: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(inbox).unwrap()).unwrap();
+        assert_eq!(command["protocol"], 1);
+        assert_eq!(command["type"], "open_note");
+        assert_eq!(command["path"], "folder/note.md");
+
+        for bad in [
+            "../outside.md",
+            ".obsidian/plugins/x.md",
+            "folder/note.txt",
+            "/absolute.md",
+        ] {
+            assert!(
+                queue_bridge_command(dir.path(), "bad-1", "open_note", Some(bad), false).is_err()
+            );
+        }
+        assert!(queue_bridge_command(
+            dir.path(),
+            "bad-2",
+            "reveal_in_finder",
+            Some("note.md"),
+            false
+        )
+        .is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bridge_status_does_not_read_symlinked_state_outside_the_vault() {
+        let dir = tempfile::tempdir().unwrap();
+        install_bridge(dir.path()).unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let secret = outside.path().join("secret.json");
+        std::fs::write(&secret, r#"{"activeFile":"secret.md"}"#).unwrap();
+        let state_link = dir
+            .path()
+            .join(".obsidian/plugins/canvas-bridge/bridge-state.json");
+        std::os::unix::fs::symlink(&secret, state_link).unwrap();
+
+        assert!(bridge_status(dir.path())["state"].is_null());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bridge_install_refuses_an_inbox_symlink_escape() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let plugin = dir.path().join(".obsidian/plugins/canvas-bridge");
+        std::fs::create_dir_all(&plugin).unwrap();
+        std::os::unix::fs::symlink(outside.path(), plugin.join("inbox")).unwrap();
+
+        assert!(install_bridge(dir.path()).is_err());
+        assert!(!outside.path().join("cmd-1.json").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bridge_install_refuses_a_hidden_config_symlink_escape() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(outside.path(), dir.path().join(".obsidian")).unwrap();
+
+        assert!(install_bridge(dir.path()).is_err());
+        assert!(!outside
+            .path()
+            .join("plugins/canvas-bridge/main.js")
+            .exists());
+        assert_eq!(bridge_status(dir.path())["installed"], false);
+    }
+}
+
 #[cfg(test)]
 mod checked_write_tests {
     use super::{

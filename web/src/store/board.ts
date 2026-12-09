@@ -13,6 +13,7 @@ import {
   createVaultSlice,
   invalidateVaultReads,
   vaultSessionNow,
+  type ObsidianBridgeSnapshot,
 } from "./board-vault";
 import { createCardsSlice } from "./board-cards";
 import { createLayoutSlice } from "./board-layout";
@@ -654,6 +655,8 @@ export type BoardState = {
   dismissTerminalError: (agentId: string) => void;
   /** Obsidian-style vault browser state. */
   vaultDir: string;
+  /** Latest Canvas Bridge heartbeat/metadata for the mounted vault. */
+  obsidianBridge: ObsidianBridgeSnapshot | null;
   vaultEntries: string[];
   vaultListing: { dir: string; status: "loading" | "ready" } | { dir: string; status: "unavailable"; error: string } | null;
   /** Repository listings keyed by their requested directory so separate
@@ -795,6 +798,10 @@ export type BoardState = {
   vaultGraph: { nodes: string[]; edges: [string, string][] } | null;
   vaultDiscover: () => void;
   vaultRegister: (dir: string) => void;
+  obsidianBridgeInstall: () => boolean;
+  obsidianBridgeStatus: () => boolean;
+  obsidianBridgeOpen: (path: string, create?: boolean) => boolean;
+  obsidianBridgeSync: () => boolean;
   openObsidian: (path: string) => Promise<void>;
   closeVaultFile: () => void;
   webNodeAdd: (url: string) => void;

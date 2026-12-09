@@ -1147,6 +1147,83 @@ fn obsidian_open_uri(path: &Path) -> String {
 }
 
 #[tauri::command]
+fn obsidian_bridge_install(
+    app: AppHandle,
+    state: State<'_, CanvasState>,
+    dir: String,
+) -> Result<(), String> {
+    let root = vault_sandbox_dir(&state.allowed_roots, &dir)?;
+    let version = canvasd::vault::install_bridge(&root)?;
+    emit_control(&app, &ServerMsg::ObsidianBridgeInstalled { dir, version });
+    Ok(())
+}
+
+#[tauri::command]
+fn obsidian_bridge_status(
+    app: AppHandle,
+    state: State<'_, CanvasState>,
+    dir: String,
+) -> Result<(), String> {
+    let root = vault_sandbox_dir(&state.allowed_roots, &dir)?;
+    let status = canvasd::vault::bridge_status(&root);
+    emit_control(
+        &app,
+        &ServerMsg::ObsidianBridgeStatus {
+            dir,
+            installed: status
+                .get("installed")
+                .and_then(|value| value.as_bool())
+                .unwrap_or(false),
+            version: status
+                .get("version")
+                .and_then(|value| value.as_str())
+                .map(str::to_string),
+            state: status
+                .get("state")
+                .cloned()
+                .filter(|value| !value.is_null()),
+            graph: status
+                .get("graph")
+                .cloned()
+                .filter(|value| !value.is_null()),
+            outbox: status
+                .get("outbox")
+                .and_then(|value| value.as_array())
+                .cloned()
+                .unwrap_or_default(),
+        },
+    );
+    Ok(())
+}
+
+#[tauri::command]
+fn obsidian_bridge_command(
+    app: AppHandle,
+    state: State<'_, CanvasState>,
+    dir: String,
+    id: String,
+    command_type: String,
+    path: Option<String>,
+    create: bool,
+) -> Result<(), String> {
+    let root = vault_sandbox_dir(&state.allowed_roots, &dir)?;
+    if let Some(path) = path.as_deref() {
+        vault_sandbox_resolve(&state.allowed_roots, &dir, path)?;
+    }
+    canvasd::vault::queue_bridge_command(&root, &id, &command_type, path.as_deref(), create)?;
+    emit_control(
+        &app,
+        &ServerMsg::ObsidianBridgeCommandQueued {
+            dir,
+            id,
+            command_type,
+            path,
+        },
+    );
+    Ok(())
+}
+
+#[tauri::command]
 fn open_obsidian(
     state: State<'_, CanvasState>,
     vault_dir: String,
@@ -5502,6 +5579,9 @@ fn main() {
             vault_graph,
             vault_discover,
             vault_register,
+            obsidian_bridge_install,
+            obsidian_bridge_status,
+            obsidian_bridge_command,
             open_obsidian,
             default_vault_dir,
             create_workspace,

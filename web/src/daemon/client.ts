@@ -135,6 +135,36 @@ export type SnapshotAccount = {
 
 export type AgentUsage = { input_tokens: number; output_tokens: number };
 
+export type ObsidianBridgeState = {
+  protocol?: number;
+  plugin?: string;
+  version?: string;
+  vaultName?: string;
+  heartbeatAt?: string;
+  reason?: string;
+  activeFile?: string | null;
+  capabilities?: string[];
+  lastVaultEvent?: { kind?: string; path?: string; oldPath?: string; at?: string } | null;
+  lastCommand?: { id?: string; type?: string; ok?: boolean; error?: string; at?: string } | null;
+};
+
+export type ObsidianBridgeGraph = {
+  updatedAt?: string | null;
+  nodes: string[];
+  edges: [string, string][];
+  truncated?: boolean;
+};
+
+export type ObsidianBridgeAck = {
+  protocol?: number;
+  id: string;
+  ok: boolean;
+  error?: string;
+  result?: Record<string, unknown>;
+  activeFile?: string | null;
+  at?: string;
+};
+
 export type ServerMsg =
   | { type: "notice"; message: string }
   | { type: "spawned"; agent_id: string; name: string; command?: string; permission?: string; workspace_id?: string | null; board_id?: string | null; fallback_from?: string | null; worktree?: string | null; session?: SessionDescriptor | null }
@@ -196,6 +226,9 @@ export type ServerMsg =
   | { type: "vault_hits"; dir: string; query: string; hits: { path: string; line: number; text: string }[] }
   | { type: "vault_graph"; dir: string; nodes: string[]; edges: [string, string][] }
   | { type: "vault_discovered"; vaults: { name: string; path: string }[] }
+  | { type: "obsidian_bridge_installed"; dir: string; version: string }
+  | { type: "obsidian_bridge_status"; dir: string; installed: boolean; version?: string | null; state?: ObsidianBridgeState | null; graph?: ObsidianBridgeGraph | null; outbox: ObsidianBridgeAck[] }
+  | { type: "obsidian_bridge_command_queued"; dir: string; id: string; command_type: string; path?: string | null }
   | { type: "delegation"; request_id?: string | null; edge_id: string; from: string; to: string; task: string }
   | { type: "delegation_already_accepted"; request_id: string; edge_id: string; from: string; to: string }
   | { type: "delegation_dispatch_uncertain"; request_id: string; from: string; name: string; message: string }
@@ -320,6 +353,7 @@ export class CanvasClient {
   private supportsVaultCreateExclusive = false;
   private supportsMemoryWriteAck = false;
   private supportsMemoryCards = false;
+  private supportsObsidianBridge = false;
   private vaultAssetTokens = 7.5 * 1024 * 1024;
   private vaultContentDigests = new Map<string, string>();
   private vaultPeeksInFlight = new Map<string, number>();
@@ -358,6 +392,7 @@ export class CanvasClient {
           this.supportsVaultCreateExclusive = msg.features?.includes("vault_create_exclusive") ?? false;
           this.supportsMemoryWriteAck = msg.features?.includes("memory_write_ack") ?? false;
           this.supportsMemoryCards = msg.features?.includes("memory_cards") ?? false;
+          this.supportsObsidianBridge = msg.features?.includes("obsidian_bridge") ?? false;
         }
         if (msg.type === "vault_peeked" && msg.sha256) {
           this.rememberVaultContentDigest(msg.dir ?? "", msg.path, msg.sha256);
@@ -915,6 +950,15 @@ export class CanvasClient {
   }
   vaultRegister(dir: string) {
     this.send({ cmd: "vault_register", dir });
+  }
+  obsidianBridgeInstall(dir: string): boolean {
+    return this.supportsObsidianBridge && this.send({ cmd: "obsidian_bridge_install", dir });
+  }
+  obsidianBridgeStatus(dir: string): boolean {
+    return this.supportsObsidianBridge && this.send({ cmd: "obsidian_bridge_status", dir }, false);
+  }
+  obsidianBridgeCommand(dir: string, id: string, commandType: "open_note" | "create_or_open_note" | "sync_now", path?: string, create = false): boolean {
+    return this.supportsObsidianBridge && this.send({ cmd: "obsidian_bridge_command", dir, id, command_type: commandType, path: path ?? null, create });
   }
   openObsidian(vaultDir: string, path: string) {
     window.open(obsidianOpenUri(vaultDir, path), "_blank", "noopener");

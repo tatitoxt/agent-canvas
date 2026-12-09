@@ -729,6 +729,11 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
   const vaultDiscover = useBoard((s) => s.vaultDiscover);
   const vaultRegister = useBoard((s) => s.vaultRegister);
   const openObsidian = useBoard((s) => s.openObsidian);
+  const obsidianBridge = useBoard((s) => s.obsidianBridge);
+  const obsidianBridgeInstall = useBoard((s) => s.obsidianBridgeInstall);
+  const obsidianBridgeStatus = useBoard((s) => s.obsidianBridgeStatus);
+  const obsidianBridgeOpen = useBoard((s) => s.obsidianBridgeOpen);
+  const obsidianBridgeSync = useBoard((s) => s.obsidianBridgeSync);
   const mdNodeAdd = useBoard((s) => s.mdNodeAdd);
   const vaultWrite = useBoard((s) => s.vaultWrite);
   const vaultDelete = useBoard((s) => s.vaultDelete);
@@ -822,6 +827,42 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
     if (saved) vaultList(saved);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [vaultDir]);
+
+  // The bridge heartbeat is the only reliable signal that the official
+  // Obsidian app has the plugin enabled. Poll lightly while the panel lives;
+  // payloads are tiny metadata snapshots, not note content.
+  useEffect(() => {
+    if (!vaultDir) return;
+    obsidianBridgeStatus();
+    const interval = window.setInterval(() => obsidianBridgeStatus(), 4_000);
+    return () => window.clearInterval(interval);
+  }, [vaultDir, obsidianBridgeStatus]);
+
+  const bridgeHeartbeatMs = obsidianBridge?.dir === vaultDir && obsidianBridge.state?.heartbeatAt
+    ? Date.parse(obsidianBridge.state.heartbeatAt)
+    : Number.NaN;
+  const bridgeConnected = Boolean(
+    obsidianBridge?.dir === vaultDir &&
+    obsidianBridge.installed &&
+    obsidianBridge.state &&
+    obsidianBridge.state.protocol === 1 &&
+    obsidianBridge.state.reason !== "unloaded" &&
+    Number.isFinite(bridgeHeartbeatMs) &&
+    Date.now() - bridgeHeartbeatMs < 14_000,
+  );
+  const bridgeLabel = !obsidianBridge?.installed
+    ? "bridge off"
+    : bridgeConnected
+      ? "bridge linked"
+      : obsidianBridge.state?.protocol !== undefined && obsidianBridge.state.protocol !== 1
+        ? "update bridge"
+        : obsidianBridge.state
+          ? "bridge idle"
+          : "enable in Obsidian";
+  const openActiveInObsidian = (path: string) => {
+    if (bridgeConnected && obsidianBridgeOpen(path)) return;
+    void openObsidian(path);
+  };
 
   // Debounced full-text search — filename filter stays instant, content
   // hits arrive via `vault_hits`.
@@ -1407,6 +1448,13 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
             ...(vaultDir && !activeVault
               ? [{ label: "Register in Obsidian's vault list", fn: () => { vaultRegister(vaultDir); notify("registered in Obsidian's vault list"); setMoreOpen(false); } }]
               : []),
+            ...(vaultDir ? [{
+              label: obsidianBridge?.installed ? "Update Canvas Bridge plugin" : "Install Canvas Bridge plugin",
+              fn: () => { obsidianBridgeInstall(); setMoreOpen(false); },
+            }] : []),
+            ...(bridgeConnected
+              ? [{ label: "Sync Obsidian metadata now", fn: () => { obsidianBridgeSync(); setMoreOpen(false); } }]
+              : []),
             {
               label: "Detect vaults on this machine",
               fn: () => { vaultDiscover(); setSwitchOpen(true); setMoreOpen(false); },
@@ -1473,6 +1521,42 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
               <img src="/obsidian.svg" alt="" width={10} height={10} /> {v.name}
             </button>
           ))}
+        </div>
+      )}
+      {vaultDir && (
+        <div
+          data-testid="obsidian-bridge-status"
+          title={bridgeConnected
+            ? `Canvas Bridge connected${obsidianBridge?.state?.activeFile ? ` — Obsidian is viewing ${obsidianBridge.state.activeFile}` : ""}`
+            : "Canvas Bridge connects Canvas with the official Obsidian app"}
+          style={{ display: "flex", alignItems: "center", gap: 5, minWidth: 0, margin: "0 2px 7px", padding: "4px 7px", border: "1px solid var(--cv-hairline)", borderRadius: 8, background: bridgeConnected ? "var(--cv-ink-fill-subtle)" : "transparent", color: bridgeConnected ? "var(--cv-ink)" : "var(--cv-ink-faint)", fontSize: "var(--cv-text-xxs)" }}
+        >
+          <img src="/obsidian.svg" alt="" width={10} height={10} style={{ flexShrink: 0, opacity: bridgeConnected ? 1 : 0.55 }} />
+          <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+            {bridgeLabel}{bridgeConnected && obsidianBridge?.state?.activeFile ? ` · ${obsidianBridge.state.activeFile.replace(/\.md$/i, "").split("/").pop()}` : ""}
+          </span>
+          {bridgeConnected && obsidianBridge?.state?.activeFile && obsidianBridge.state.activeFile !== vaultFile?.path && (
+            <button
+              type="button"
+              className="cv-mini-btn"
+              onClick={() => void useBoard.getState().vaultOpenNote(obsidianBridge.state?.activeFile ?? "")}
+              title={`Open the note Obsidian is viewing in Canvas: ${obsidianBridge.state.activeFile}`}
+              style={{ flexShrink: 0, padding: "2px 7px", fontSize: "var(--cv-text-xxs)" }}
+            >
+              open
+            </button>
+          )}
+          {!bridgeConnected && (
+            <button
+              type="button"
+              className="cv-mini-btn"
+              onClick={obsidianBridgeInstall}
+              title="Install or update the Canvas Bridge plugin inside this vault"
+              style={{ flexShrink: 0, padding: "2px 7px", fontSize: "var(--cv-text-xxs)" }}
+            >
+              {obsidianBridge?.installed ? "update" : "install"}
+            </button>
+          )}
         </div>
       )}
       {vaultEntries.length > 0 && (
@@ -1790,7 +1874,7 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
                       <button type="button" role="menuitem" style={compactMenuItem} onClick={() => { setCompactActionsOpen(false); exportFile(); }}>
                         Export PDF
                       </button>
-                      <button type="button" role="menuitem" style={compactMenuItem} onClick={() => { setCompactActionsOpen(false); void openObsidian(vaultFile.path); }}>
+                      <button type="button" role="menuitem" style={compactMenuItem} onClick={() => { setCompactActionsOpen(false); openActiveInObsidian(vaultFile.path); }}>
                         Open in Obsidian
                       </button>
                       {view !== "graph" && (
@@ -1826,7 +1910,7 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
                   <button className="cv-mini-btn" style={actionBtn} title="Export as PDF (saved to artifacts)" onClick={exportFile}>
                     <Icon name="ph-export" size={11} /> Export PDF
                   </button>
-                  <button className="cv-mini-btn" style={actionBtn} title="Open this note in the official Obsidian app" onClick={() => void openObsidian(vaultFile.path)}>
+                  <button className="cv-mini-btn" style={actionBtn} title="Open this note in the official Obsidian app" onClick={() => openActiveInObsidian(vaultFile.path)}>
                     <img src="/obsidian.svg" alt="" width={11} height={11} /> Obsidian
                   </button>
                 </>

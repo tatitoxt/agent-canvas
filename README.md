@@ -30,7 +30,7 @@ Current builds are **not code-signed with Apple Developer or Microsoft certifica
 - **Live status and previews.** Cards expose process state, terminal activity, permission level, branch, token usage where available, and the latest visible output line.
 - **Durable board state.** Agents, workspaces, delegations, panels, notes, artifacts, and positions persist in SQLite; reconnecting replays the board instead of losing it.
 - **Terminal control.** Open a full xterm.js terminal for any live agent, type into it, resize it, pause/resume where supported, or respawn dead sessions.
-- **Local vault.** Notes and artifacts are Markdown files on disk, compatible with Obsidian instead of locked into a cloud service.
+- **Local vault plus official Obsidian integration.** Notes and artifacts are Markdown files on disk. Canvas can also install a small Canvas Bridge plugin into a vault so the official Obsidian app reports its active note, file events and real metadata graph; Canvas mirrors those events into open/pinned notes and can ask Obsidian to open notes through safe acknowledged commands.
 - **Backups and restore.** Export database snapshots, inspect them before restoring, and quarantine damaged SQLite files instead of overwriting them silently.
 - **Desktop auto-updates.** Release builds can download signed updater artifacts when the release-signing secrets are configured.
 
@@ -42,6 +42,7 @@ A local Rust daemon (`canvasd`) owns the privileged work — PTY sessions, git w
 web/                Vite + React 19 + TypeScript strict + React Flow + xterm.js + Zustand
 crates/canvasd/     Rust daemon: tokio + axum + portable-pty + rusqlite
 src-tauri/          Tauri shell embedding the same canvasd core
+obsidian/           Canvas Bridge plugin source installed into user vaults
 landing/            Static marketing/download page
 ```
 
@@ -56,6 +57,7 @@ The wire protocol is versioned: JSON control frames plus binary PTY frames `[id_
 - Shim-backed shells keep control tokens out of child process environment where possible.
 - Destructive operations use explicit confirmation messages rather than prompt-text inference.
 - Agent permission levels are normalized server-side and clamped on delegation: a supervised parent cannot silently spawn a more autonomous child.
+- Canvas Bridge installation writes only the plugin folder inside the selected vault. Enabling a community plugin remains the user's explicit trust decision inside Obsidian; commands are validated to markdown notes inside that vault and acknowledgements are file-based, with no reverse-engineered Obsidian Sync access.
 
 See [`docs/EXPOSING.md`](docs/EXPOSING.md) before exposing the daemon beyond localhost.
 
