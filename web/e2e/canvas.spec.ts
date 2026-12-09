@@ -12,6 +12,79 @@ async function boot(page: import("@playwright/test").Page) {
   return { port, token, vault };
 }
 
+test("minimap shows relationships and a positioned resize control", async ({ page }) => {
+  const { port } = stack();
+  await page.goto(`http://127.0.0.1:${port}/`);
+  await expect(page.locator(".react-flow__minimap")).toBeVisible({ timeout: 15_000 });
+  await expect(page.locator(".react-flow__minimap line")).toHaveCount(4);
+
+  const minimap = page.locator(".react-flow__minimap");
+  const grip = page.getByRole("button", { name: "Resize minimap" });
+  await expect(grip).toBeVisible();
+  const mapBox = await minimap.boundingBox();
+  const gripBox = await grip.boundingBox();
+  expect(mapBox).not.toBeNull();
+  expect(gripBox).not.toBeNull();
+  expect(Math.abs((gripBox!.x + gripBox!.width / 2) - mapBox!.x)).toBeLessThanOrEqual(2);
+  expect(Math.abs((gripBox!.y + gripBox!.height / 2) - mapBox!.y)).toBeLessThanOrEqual(2);
+
+  const gripCenter = { x: gripBox!.x + gripBox!.width / 2, y: gripBox!.y + gripBox!.height / 2 };
+  await page.mouse.move(gripCenter.x, gripCenter.y);
+  await page.mouse.down();
+  await page.mouse.move(gripCenter.x - 20, gripCenter.y - 12, { steps: 4 });
+  await page.mouse.up();
+  await expect.poll(async () => {
+    const next = await minimap.boundingBox();
+    return next ? { w: next.width, h: next.height } : null;
+  }).toEqual({ w: mapBox!.width + 20, h: mapBox!.height + 12 });
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("cv-minimap-size") ?? "null"))).toEqual({
+    w: mapBox!.width + 20,
+    h: mapBox!.height + 12,
+  });
+
+  await grip.press("ArrowLeft");
+  await grip.press("ArrowUp");
+  await expect.poll(async () => {
+    const next = await minimap.boundingBox();
+    return next ? { w: next.width, h: next.height } : null;
+  }).toEqual({ w: mapBox!.width + 28, h: mapBox!.height + 20 });
+  await expect(page.locator(".cv-minimap-node-agent").first()).toBeVisible();
+  await expect(page.locator(".cv-minimap-node-workspace").first()).toBeVisible();
+
+  await page.setViewportSize({ width: 892, height: 459 });
+  await expect.poll(async () => {
+    const map = await minimap.boundingBox();
+    const handle = await grip.boundingBox();
+    if (!map || !handle) return null;
+    return {
+      dx: Math.abs((handle.x + handle.width / 2) - map.x),
+      dy: Math.abs((handle.y + handle.height / 2) - map.y),
+    };
+  }).toEqual({ dx: 0, dy: 0 });
+});
+
+test("empty boards explain the blank minimap state", async ({ page }) => {
+  await boot(page);
+  const minimap = page.locator(".react-flow__minimap");
+  const empty = page.locator(".cv-minimap-empty");
+  await expect(empty).toBeVisible();
+  await expect(empty).toContainText("empty space");
+  const mapBox = await minimap.boundingBox();
+  const emptyBox = await empty.boundingBox();
+  expect(mapBox).not.toBeNull();
+  expect(emptyBox).not.toBeNull();
+  expect(Math.abs(emptyBox!.x - mapBox!.x)).toBeLessThanOrEqual(1);
+  expect(Math.abs(emptyBox!.y - mapBox!.y)).toBeLessThanOrEqual(1);
+
+  await page.setViewportSize({ width: 892, height: 459 });
+  await expect.poll(async () => {
+    const map = await minimap.boundingBox();
+    const overlay = await empty.boundingBox();
+    if (!map || !overlay) return null;
+    return { dx: Math.abs(overlay.x - map.x), dy: Math.abs(overlay.y - map.y) };
+  }).toEqual({ dx: 0, dy: 0 });
+});
+
 test("offline demo does not loop while React Flow reports selection", async ({ page }) => {
   const updateDepthErrors: string[] = [];
   page.on("console", (message) => {

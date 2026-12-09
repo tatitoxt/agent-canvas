@@ -4,6 +4,7 @@ import type { BoardNodeData, ShapeKind } from "./types";
 import {
   MINIMAP_FALLBACK_COLOR,
   MINIMAP_TYPE_COLORS,
+  minimapNodeClassName,
   minimapNodeColor,
   minimapTypeColor,
   minimapTypeForNode,
@@ -88,6 +89,12 @@ describe("minimap type colors", () => {
       "color-mix(in srgb, var(--cv-ink) 32%, var(--cv-minimap-node-term))",
     );
     expect(minimapNodeColor(nodeFor("term"))).toBe("var(--cv-minimap-node-term)");
+  });
+
+  it("adds a hierarchy class so broad card types do not dominate the map", () => {
+    expect(minimapNodeClassName(nodeFor("term"))).toBe("cv-minimap-node-term");
+    expect(minimapNodeClassName(nodeFor("panel"))).toBe("cv-minimap-node-panel");
+    expect(minimapNodeClassName(nodeFor("md"))).toBe("cv-minimap-node-note");
   });
 
   it("uses a neutral fallback for unknown node types", () => {
