@@ -23,6 +23,8 @@ const b64encode = (bytes: Uint8Array) => {
 const b64decode = (s: string) =>
   Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 
+type VaultAssetTicket = { port: number; token: string };
+
 export class TauriCanvasClient {
   private unlistens: UnlistenFn[] = [];
   private handlers: Handlers;
@@ -404,7 +406,40 @@ export class TauriCanvasClient {
   }
 
   vaultAsset(dir: string, path: string) {
-    void invoke("vault_asset", { dir, path }).catch(console.error);
+    const legacyFallback = () => {
+      void invoke("vault_asset", { dir, path }).catch((error) => this.reportFailure("vault_asset", error));
+    };
+    void invoke<VaultAssetTicket>("vault_asset_ticket", { dir, path }).then(
+      (ticket) => {
+        const url = `http://127.0.0.1:${ticket.port}/api/vault-asset?ticket=${encodeURIComponent(ticket.token)}`;
+        void fetch(url)
+          .then(async (response) => {
+            if (!response.ok) throw new Error((await response.text()).trim() || `vault asset failed (${response.status})`);
+            const blob = await response.blob();
+            const objectUrl = URL.createObjectURL(blob);
+            this.handlers.onControl({
+              type: "vault_asset_data",
+              dir,
+              path,
+              mime: blob.type || "application/octet-stream",
+              data: objectUrl,
+              encoding: "url",
+            });
+          })
+          .catch((error) => {
+            console.warn("[tauri] vault asset stream failed; trying base64 fallback", error);
+            legacyFallback();
+          });
+      },
+      (error) => {
+        const detail = typeof error === "string" ? error : error instanceof Error ? error.message : String(error);
+        if (detail.includes("embedded vault asset server unavailable")) {
+          legacyFallback();
+          return;
+        }
+        this.handlers.onError?.(`Vault attachment could not be loaded: ${detail}`);
+      },
+    );
   }
 
   vaultAppend(dir: string, path: string, text: string): boolean {
