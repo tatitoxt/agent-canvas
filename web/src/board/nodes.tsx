@@ -1370,8 +1370,13 @@ export const WebNode = memo(function WebNode({
         setPickerOpen(false);
       }
     };
+    const closeOnIframeFocus = () => setPickerOpen(false);
     document.addEventListener("pointerdown", closeOnOutsidePress, true);
-    return () => document.removeEventListener("pointerdown", closeOnOutsidePress, true);
+    window.addEventListener("blur", closeOnIframeFocus);
+    return () => {
+      document.removeEventListener("pointerdown", closeOnOutsidePress, true);
+      window.removeEventListener("blur", closeOnIframeFocus);
+    };
   }, [pickerOpen]);
   const availableAgents = useMemo(() => Object.values(agents)
     .filter((agent) => (agent.board_id ?? "main") === activeBoard && agent.status !== "exited" && agent.status !== "done")

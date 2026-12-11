@@ -140,10 +140,65 @@ function occupiedCardRects(state: BoardState, board: string): CardRect[] {
   for (const id of Object.keys(state.webNodes[board] ?? {})) {
     const pos = state.positions[id];
     if (!pos) continue;
-    const size = state.webNodeSizes[`${board}:${id}`] ?? { w: 640, h: 420 };
+    const size = state.webNodeSizes[`${board}:${id}`] ?? { w: 520, h: 340 };
     rects.push({ x: pos.x, y: pos.y, w: size.w, h: size.h });
   }
   return rects;
+}
+
+/** Choose a visible slot with no overlap when possible, or the least-bad
+ * slot when the viewport is crowded. Shared by tool panels and web previews. */
+function scanClearPosition(
+  state: BoardState,
+  board: string,
+  safe: { left: number; top: number; right: number; bottom: number },
+  w: number,
+  h: number,
+  preferredX: number,
+  preferredY: number,
+  measuredZoom: number,
+  zoomPct: number,
+) {
+  const zoom = Math.min(2, Math.max(0.2, measuredZoom || (zoomPct || 100) / 100));
+  const px = (screenPx: number) => screenPx / zoom;
+  const minX = safe.left;
+  const maxX = safe.right - w;
+  const minY = safe.top;
+  const maxY = safe.bottom - h;
+  if (maxX < minX || maxY < minY) return { x: minX, y: minY };
+  const clampX = (v: number) => Math.min(Math.max(v, minX), maxX);
+  const clampY = (v: number) => Math.min(Math.max(v, minY), maxY);
+  const occupied = occupiedCardRects(state, board);
+  if (!occupied.length) return { x: clampX(preferredX), y: clampY(preferredY) };
+  const step = Math.max(px(16), 16);
+  const gap = px(12);
+  const xs = new Set<number>([clampX(preferredX), minX, maxX]);
+  const ys = new Set<number>([clampY(preferredY), minY, maxY]);
+  for (const other of occupied) {
+    xs.add(clampX(other.x - w - gap));
+    xs.add(clampX(other.x + other.w + gap));
+    ys.add(clampY(other.y - h - gap));
+    ys.add(clampY(other.y + other.h + gap));
+  }
+  for (let cx = minX; cx < maxX; cx += step) xs.add(cx);
+  for (let cy = minY; cy < maxY; cy += step) ys.add(cy);
+  let best = { x: clampX(preferredX), y: clampY(preferredY), hardOverlap: Number.POSITIVE_INFINITY, softOverlap: Number.POSITIVE_INFINITY, distance: Number.POSITIVE_INFINITY };
+  for (const cx of xs) {
+    for (const cy of ys) {
+      const rect = { x: cx, y: cy, w, h };
+      const hardOverlap = occupied.reduce((sum, other) => sum + overlapArea(rect, other), 0);
+      const softOverlap = occupied.reduce((sum, other) => sum + overlapArea(rect, other, gap), 0);
+      const distance = Math.abs(cx - preferredX) + Math.abs(cy - preferredY);
+      if (
+        hardOverlap < best.hardOverlap - 0.5 ||
+        (Math.abs(hardOverlap - best.hardOverlap) <= 0.5 && softOverlap < best.softOverlap - 0.5) ||
+        (Math.abs(hardOverlap - best.hardOverlap) <= 0.5 && Math.abs(softOverlap - best.softOverlap) <= 0.5 && distance < best.distance)
+      ) {
+        best = { x: cx, y: cy, hardOverlap, softOverlap, distance };
+      }
+    }
+  }
+  return { x: best.x, y: best.y };
 }
 
 export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState, "webNodes" | "webNodeSizes" | "resizeWebNode" | "explorerDir" | "explorerRequestSequence" | "explorerRequest" | "openExplorer" | "acknowledgeExplorerRequest" | "webNodeAdd" | "webNodeRemove" | "panelNodes" | "openPanelNode" | "closePanelNode" | "movePanelNode" | "resizePanelNode" | "fitPanelsToViewport" | "collapsePanelNode" | "maximizePanelNode" | "termNodes" | "pendingTermPositions" | "spawnTerminalAt" | "openTermNode" | "closeTermNode" | "moveTermNode" | "resizeTermNode" | "collapseTermNode" | "maximizeTermNode" | "splitPanelCard" | "cardZ" | "toggleCardLock" | "bringCardToFront" | "sendCardToBack" | "closeAllCards" | "moveCardToBoard"> {
@@ -183,12 +238,51 @@ export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState,
       return;
     }
     const id = `web-${Math.random().toString(16).slice(2, 10)}`;
+    let x = 300 + Math.random() * 200;
+    let y = 140 + Math.random() * 160;
+    let w = 520;
+    let h = 340;
+    const liveViewport = get().viewportRect ? null : readLiveViewport();
+    const viewport = get().viewportRect ?? liveViewport?.rect ?? null;
+    if (viewport) {
+      const measuredZoom = liveViewport?.zoom ?? get().viewportZoom;
+      const safe = panelSafeViewport(viewport, measuredZoom, get().zoomPct);
+      const availableW = safe.right - safe.left;
+      const availableH = safe.bottom - safe.top;
+      w = Math.max(320, Math.min(w, availableW));
+      h = Math.max(220, Math.min(h, availableH));
+      const minX = safe.left;
+      const maxX = safe.right - w;
+      const minY = safe.top;
+      const maxY = safe.bottom - h;
+      const preferredX = minX + Math.max(0, maxX - minX) / 2;
+      const preferredY = minY + Math.max(0, maxY - minY) * 0.12;
+      // The canvas is infinite and every newly opened preview receives focus,
+      // so do not force it into the currently visible rectangle. Dense boards
+      // often cannot fit an agent card and a preview inside one viewport; scan
+      // the surrounding canvas as well and let focus pan to the clear slot.
+      const spanX = viewport.right - viewport.left;
+      const spanY = viewport.bottom - viewport.top;
+      const scanSafe = {
+        left: Math.min(safe.left, viewport.left - spanX),
+        top: Math.min(safe.top, viewport.top - spanY * 0.75),
+        right: Math.max(safe.right, viewport.right + spanX),
+        bottom: Math.max(safe.bottom, viewport.bottom + spanY),
+      };
+      const clear = scanClearPosition(get(), board, scanSafe, w, h, preferredX, preferredY, measuredZoom, get().zoomPct);
+      x = clear.x;
+      y = clear.y;
+    }
+    const sizeKey = `${board}:${id}`;
     set((st) => ({
       webNodes: { ...st.webNodes, [board]: { ...(st.webNodes[board] ?? {}), [id]: url } },
+      webNodeSizes: { ...st.webNodeSizes, [sizeKey]: { w, h } },
+      positions: { ...st.positions, [id]: { x, y } },
     }));
-    const next = get().webNodes;
-    persistCanvasValue("cv-webnodes", get().canvasId, next);
-    daemon.client?.moveNode(id, 300 + Math.random() * 200, 140 + Math.random() * 160);
+    persistCanvasValue("cv-webnodes", get().canvasId, get().webNodes);
+    persistCanvasValue("cv-webnodesizes", get().canvasId, get().webNodeSizes);
+    daemon.client?.moveNode(id, x, y);
+    get().bringCardToFront(id);
     get().requestFocus(id);
   },
   webNodeRemove: (id) => {
@@ -227,8 +321,6 @@ export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState,
       // stored in flow units. viewportZoom is written atomically with
       // viewportRect; the live transform covers the first interaction frame.
       const measuredZoom = liveViewport?.zoom ?? get().viewportZoom;
-      const zoom = Math.min(2, Math.max(0.2, measuredZoom || (get().zoomPct || 100) / 100));
-      const px = (screenPx: number) => screenPx / zoom;
       const safe = panelSafeViewport(viewport, measuredZoom, get().zoomPct);
       if (!size) {
         const availableW = safe.right - safe.left;
@@ -250,49 +342,9 @@ export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState,
         const preferredX = panel === "inbox" ? maxX : centeredX + cascade;
         const preferredY = minY + (maxY - minY) * 0.12 + cascade;
 
-        // Opening a tool must not cover an agent the operator is about to
-        // steer. The preferred placement stays stable when the canvas is
-        // empty; otherwise probe the safe rectangle and choose the visible
-        // slot with no overlap, falling back to the least overlap when the
-        // viewport is too crowded.
-        const occupied = occupiedCardRects(get(), board);
-        if (occupied.length) {
-          const clampX = (v: number) => Math.min(Math.max(v, minX), maxX);
-          const clampY = (v: number) => Math.min(Math.max(v, minY), maxY);
-          const step = Math.max(px(16), 16);
-          const gap = px(12);
-          const xs = new Set<number>([clampX(preferredX), minX, maxX]);
-          const ys = new Set<number>([clampY(preferredY), minY, maxY]);
-          for (const other of occupied) {
-            xs.add(clampX(other.x - w - gap));
-            xs.add(clampX(other.x + other.w + gap));
-            ys.add(clampY(other.y - h - gap));
-            ys.add(clampY(other.y + other.h + gap));
-          }
-          for (let cx = minX; cx < maxX; cx += step) xs.add(cx);
-          for (let cy = minY; cy < maxY; cy += step) ys.add(cy);
-          let best = { x: clampX(preferredX), y: clampY(preferredY), hardOverlap: Number.POSITIVE_INFINITY, softOverlap: Number.POSITIVE_INFINITY, distance: Number.POSITIVE_INFINITY };
-          for (const cx of xs) {
-            for (const cy of ys) {
-              const rect = { x: cx, y: cy, w, h };
-              const hardOverlap = occupied.reduce((sum, other) => sum + overlapArea(rect, other), 0);
-              const softOverlap = occupied.reduce((sum, other) => sum + overlapArea(rect, other, gap), 0);
-              const distance = Math.abs(cx - preferredX) + Math.abs(cy - preferredY);
-              if (
-                hardOverlap < best.hardOverlap - 0.5 ||
-                (Math.abs(hardOverlap - best.hardOverlap) <= 0.5 && softOverlap < best.softOverlap - 0.5) ||
-                (Math.abs(hardOverlap - best.hardOverlap) <= 0.5 && Math.abs(softOverlap - best.softOverlap) <= 0.5 && distance < best.distance)
-              ) {
-                best = { x: cx, y: cy, hardOverlap, softOverlap, distance };
-              }
-            }
-          }
-          x = best.x;
-          y = best.y;
-        } else {
-          x = preferredX;
-          y = preferredY;
-        }
+        const clear = scanClearPosition(get(), board, safe, w, h, preferredX, preferredY, measuredZoom, get().zoomPct);
+        x = clear.x;
+        y = clear.y;
       }
       x = maxX >= minX ? Math.min(Math.max(x, minX), maxX) : minX;
       y = maxY >= minY ? Math.min(Math.max(y, minY), maxY) : minY;
