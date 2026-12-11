@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useBoard } from "../store/board";
+import { DiffView } from "./DiffView";
 
 const field: React.CSSProperties = {
   fontSize: "var(--cv-text-xxs)",
@@ -211,24 +212,19 @@ function DiffBlock({ agentId }: { agentId: string }) {
         {open ? "hide diff ▾" : "view diff ▸"}
       </button>
       {open && (
-        <pre
+        <div
           style={{
             marginTop: 6,
-            fontSize: "var(--cv-text-xxs)",
-            fontFamily: "var(--cv-font-mono)",
-            color: "var(--cv-ink-dim)",
-            background: "rgba(0,0,0,0.3)",
+            background: "rgba(0,0,0,0.18)",
             border: "1px solid var(--cv-glass-edge)",
             borderRadius: 8,
-            padding: "8px 10px",
-            maxHeight: 240,
-            overflow: "auto",
-            whiteSpace: "pre",
-            lineHeight: 1.5,
+            padding: "4px 6px",
+            height: 240,
+            overflow: "hidden",
           }}
         >
-          {diff ?? "loading…"}
-        </pre>
+          <DiffView diff={diff} />
+        </div>
       )}
     </div>
   );

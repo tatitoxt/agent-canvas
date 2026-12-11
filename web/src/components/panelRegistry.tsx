@@ -60,6 +60,7 @@ const SettingsPanel = lazyPanel(async () => ({ default: (await import("./Setting
 const SkillsPanel = lazyPanel(async () => ({ default: (await import("./SkillsPanel")).SkillsPanel }));
 const HistoryPanel = lazyPanel(async () => ({ default: (await import("./HistoryPanel")).HistoryPanel }));
 const SourceControlPanel = lazyPanel(async () => ({ default: (await import("./SourceControlPanel")).SourceControlPanel }));
+const ReviewPanel = lazyPanel(async () => ({ default: (await import("./ReviewPanel")).ReviewPanel }));
 const DevTicketsPanel = lazyPanel(async () => ({ default: (await import("./DevTicketsPanel")).DevTicketsPanel }));
 const RepoExplorerPanel = lazyPanel(async () => ({ default: (await import("./RepoExplorerPanel")).RepoExplorerPanel }));
 const FilesPanel = lazyPanel(async () => ({ default: (await import("./FilesPanel")).FilesPanel }));
@@ -100,6 +101,7 @@ export const PANEL_DEFS: Record<string, PanelDef> = {
   skills: { ...PANEL_META.skills, render: () => <SkillsPanel /> },
   history: { ...PANEL_META.history, render: () => <HistoryNode /> },
   sc: { ...PANEL_META.sc, render: () => <SourceControlPanel /> },
+  review: { ...PANEL_META.review, render: () => <ReviewPanel /> },
   tickets: { ...PANEL_META.tickets, render: () => <DevTicketsPanel /> },
   explorer: { ...PANEL_META.explorer, render: () => <RepoExplorerPanel /> },
   files: { ...PANEL_META.files, render: () => <FilesPanel /> },

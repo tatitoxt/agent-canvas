@@ -31,6 +31,7 @@ export const PANEL_META: Record<string, PanelMeta> = {
   skills: { title: "Skills", icon: "skills", w: 340, h: 440 },
   history: { title: "Tasks", icon: "tasks", w: 360, h: 440 },
   sc: { title: "Source Control", icon: "git", w: 340, h: 440 },
+  review: { title: "Review", icon: "pr", w: 620, h: 520, minW: 380, minH: 320 },
   explorer: { title: "Code Editor", icon: "code", w: 700, h: 520, minW: 460, minH: 320 },
   files: { title: "Files", icon: "files", w: 420, h: 480, minW: 300, minH: 220 },
   tickets: { title: "Clave Tickets", icon: "ticket", w: 380, h: 460 },

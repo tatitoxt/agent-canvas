@@ -230,6 +230,18 @@ export function CommandCenterPanel() {
                 push
               </button>
             )}
+            {(agent.files ?? 0) > 0 && (
+              <button
+                className="cv-mini-btn"
+                title={`review ${agent.name}'s uncommitted diff`}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  useBoard.getState().openReview(agent.id);
+                }}
+              >
+                review
+              </button>
+            )}
             <button
               className="cv-mini-btn"
               title={`open ${agent.name}'s terminal`}
