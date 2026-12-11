@@ -138,7 +138,7 @@ export function SourceControlPanel() {
               ) : (
                 <div style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)" }}>clean tree</div>
               )}
-              <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 6 }}>
+              <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6, marginTop: 6 }}>
                 {(a.files ?? 0) > 0 && (
                   <input
                     value={messageDrafts[a.id] ?? ""}
@@ -146,7 +146,8 @@ export function SourceControlPanel() {
                     placeholder="commit message"
                     aria-label={`commit message for ${a.name}`}
                     style={{
-                      width: "100%",
+                      flex: "1 1 180px",
+                      minWidth: 0,
                       boxSizing: "border-box",
                       border: "1px solid var(--cv-hairline)",
                       borderRadius: 8,
@@ -158,7 +159,7 @@ export function SourceControlPanel() {
                     }}
                   />
                 )}
-                <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 6, flex: "none" }}>
                   {(a.files ?? 0) > 0 && (
                     <button
                       className="cv-mini-btn"

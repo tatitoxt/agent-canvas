@@ -1454,13 +1454,23 @@ export const useBoard = create<BoardState>((set, get) => ({
     try {
       const result = await daemon.client.gitShip(agentId, target, message);
       clear();
+      if (result.committed) {
+        set((st) => {
+          const agent = st.agents[agentId];
+          if (!agent) return st;
+          return { agents: { ...st.agents, [agentId]: { ...agent, files: 0, paths: [] } } };
+        });
+      }
       if (!result.success) {
-        get().notify(`git ${result.stage} failed — ${result.error || result.output || "unknown error"}`);
+        const detail = (result.error || result.output || "unknown error").replace(/\s+/g, " ").trim();
+        get().notify(`git ${result.stage} failed — ${detail.length > 240 ? `${detail.slice(0, 240)}…` : detail}`);
         return false;
       }
+      const sha = result.commit_sha?.slice(0, 7);
       if (result.pr_url) get().notify(`PR ready — ${result.pr_url}`);
-      else if (target === "commit") get().notify(`commit complete — ${result.output || "done"}`);
-      else get().notify(`git ${target} complete — ${result.output || "done"}`);
+      else if (target === "commit") get().notify(sha ? `committed ${sha}` : "worktree already clean");
+      else if (target === "push") get().notify(sha ? `committed and pushed ${sha}` : "worktree pushed");
+      else get().notify("branch pushed; pull request ready");
       return true;
     } catch (error) {
       clear();
