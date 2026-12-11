@@ -944,6 +944,7 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
               orchestrators: loadOrchestratorsForCanvas(snapshotCanvasId, previousCanvasId, get().orchestrators),
               webNodes: loadCanvasValue("cv-webnodes", snapshotCanvasId, previousCanvasId, get().webNodes),
               webNodeSizes: loadCanvasValue("cv-webnodesizes", snapshotCanvasId, previousCanvasId, get().webNodeSizes),
+              previewUrls: loadCanvasValue("cv-previewurls", snapshotCanvasId, previousCanvasId, get().previewUrls) ?? {},
               agentSizes: loadCanvasValue("cv-agentsizes", snapshotCanvasId, previousCanvasId, get().agentSizes),
               workspaceSizes: loadCanvasValue("cv-workspacesizes", snapshotCanvasId, previousCanvasId, get().workspaceSizes),
               mdNodes: loadCanvasValue("cv-mdnodes", snapshotCanvasId, previousCanvasId, get().mdNodes),

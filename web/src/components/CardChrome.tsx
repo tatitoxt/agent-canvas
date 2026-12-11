@@ -7,6 +7,7 @@ export type CardChromeIcon =
   | "terminal"
   | "files"
   | "copy"
+  | "thread"
   | "open"
   | "collapse"
   | "expand"
@@ -18,6 +19,7 @@ const CHROME_ICONS: Record<CardChromeIcon, string> = {
   terminal: "ph-terminal",
   files: "ph-folder-chrome",
   copy: "ph-copy",
+  thread: "thread",
   open: "ph-open-external",
   collapse: "ph-min",
   expand: "ph-caret-right",

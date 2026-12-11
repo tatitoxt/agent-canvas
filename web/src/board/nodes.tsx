@@ -8,6 +8,7 @@ import { useNearViewport } from "../lib/nearViewport";
 import { countRender } from "../lib/renderProbe";
 import { screenLines } from "./ptyScreen";
 import { useChromeResizeGuard } from "./chromeResizeGuard";
+import { buildPreviewPrompt } from "../lib/preview";
 import type {
   AgentNodeData,
   BoardNodeData,
@@ -257,6 +258,7 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
   const [steeringState, setSteeringState] = useState<"idle" | "sent">("idle");
   const connected = useBoard((s) => s.connected);
   const agentStatus = useBoard((s) => data.id ? s.agents[data.id]?.status : undefined);
+  const previewUrl = useBoard((s) => data.id ? s.previewUrls[data.id] : undefined);
   const liveStatus = agentStatus ?? (data.status === "done" ? "exited" : data.status);
   const canSteer = connected && Boolean(data.id) && liveStatus !== "exited" && liveStatus !== "done";
   const steeringTimer = useRef<number | undefined>(undefined);
@@ -511,6 +513,14 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
           </span>
         </div>
         <CardChrome style={{ flex: "none", gap: tightHeader ? 1 : 4, marginLeft: "auto" }}>
+          {previewUrl && (
+            <CardChromeButton
+              icon="open"
+              title={`Open preview — ${previewUrl}`}
+              className={tightHeader ? "compact" : ""}
+              onClick={() => useBoard.getState().webNodeAdd(previewUrl)}
+            />
+          )}
           <CardChromeButton
             icon="terminal"
             title="Open terminal"
@@ -1347,6 +1357,35 @@ export const WebNode = memo(function WebNode({
   const chromeResizeGuard = useChromeResizeGuard(id);
   const webNodeRemove = useBoard((s) => s.webNodeRemove);
   const resizeWebNode = useBoard((s) => s.resizeWebNode);
+  const sendAgentMessage = useBoard((s) => s.sendAgentMessage);
+  const notify = useBoard((s) => s.notify);
+  const activeBoard = useBoard((s) => s.activeBoard);
+  const agents = useBoard((s) => s.agents);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const headerRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!pickerOpen) return;
+    const closeOnOutsidePress = (event: PointerEvent) => {
+      if (!(event.target instanceof Node) || !headerRef.current?.contains(event.target)) {
+        setPickerOpen(false);
+      }
+    };
+    const closeOnIframeFocus = () => setPickerOpen(false);
+    document.addEventListener("pointerdown", closeOnOutsidePress, true);
+    window.addEventListener("blur", closeOnIframeFocus);
+    return () => {
+      document.removeEventListener("pointerdown", closeOnOutsidePress, true);
+      window.removeEventListener("blur", closeOnIframeFocus);
+    };
+  }, [pickerOpen]);
+  const availableAgents = useMemo(() => Object.values(agents)
+    .filter((agent) => (agent.board_id ?? "main") === activeBoard && agent.status !== "exited" && agent.status !== "done")
+    .sort((a, b) => a.name.localeCompare(b.name)), [agents, activeBoard]);
+  const sendToAgent = (agentId: string, agentName: string) => {
+    const sent = sendAgentMessage(agentId, buildPreviewPrompt(data.url));
+    setPickerOpen(false);
+    notify(sent ? `preview sent to ${agentName}` : `preview not sent to ${agentName}`);
+  };
   return (
     <div
       className="glass-panel"
@@ -1370,7 +1409,9 @@ export const WebNode = memo(function WebNode({
         onResizeEnd={(_, p) => resizeWebNode(id, Math.round(p.width), Math.round(p.height), true, undefined, { x: p.x, y: p.y })}
       />
       <div
+        ref={headerRef}
         style={{
+          position: "relative",
           display: "flex",
           alignItems: "center",
           gap: 8,
@@ -1389,6 +1430,11 @@ export const WebNode = memo(function WebNode({
         </span>
         <CardChrome>
           <CardChromeButton
+            icon="thread"
+            title="send page to agent"
+            onClick={() => setPickerOpen((open) => !open)}
+          />
+          <CardChromeButton
             icon="open"
             title="open in browser"
             onClick={() => window.open(data.url, "_blank")}
@@ -1399,6 +1445,61 @@ export const WebNode = memo(function WebNode({
             onClick={() => webNodeRemove(id)}
           />
         </CardChrome>
+        {pickerOpen && (
+          <div
+            className="nodrag nokey"
+            role="menu"
+            aria-label="Send page to agent"
+            style={{
+              position: "absolute",
+              top: "calc(100% + 6px)",
+              right: 8,
+              zIndex: 20,
+              width: "min(280px, calc(100% - 16px))",
+              padding: 6,
+              borderRadius: 12,
+              border: "1px solid var(--cv-glass-edge)",
+              background: "var(--cv-panel-bg)",
+              boxShadow: "var(--cv-card-shadow)",
+              backdropFilter: "blur(18px)",
+            }}
+          >
+            <div style={{ padding: "5px 8px 7px", fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)" }}>
+              Send this page for review
+            </div>
+            {availableAgents.length === 0 ? (
+              <div style={{ padding: "6px 8px 8px", fontSize: "var(--cv-text-xs)", color: "var(--cv-ink-dim)" }}>
+                No running agents on this board
+              </div>
+            ) : availableAgents.map((agent) => (
+              <button
+                key={agent.id}
+                type="button"
+                role="menuitem"
+                className="nodrag nokey"
+                onClick={() => sendToAgent(agent.id, agent.name)}
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 8,
+                  width: "100%",
+                  padding: "7px 8px",
+                  border: "none",
+                  borderRadius: 8,
+                  background: "transparent",
+                  color: "var(--cv-text-main)",
+                  fontSize: "var(--cv-text-xs)",
+                  textAlign: "left",
+                  cursor: "pointer",
+                }}
+              >
+                <Icon name="terminal" size={12} color="var(--cv-ink-dim)" />
+                <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{agent.name}</span>
+                <span style={{ flex: "none", fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)" }}>{agent.status}</span>
+              </button>
+            ))}
+          </div>
+        )}
       </div>
       <iframe
         src={data.url}
