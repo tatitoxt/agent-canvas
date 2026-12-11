@@ -82,6 +82,27 @@ describe("panel nodes", () => {
     expect(overlapX * overlapY).toBe(0);
   });
 
+  it("avoids workspace member cards even when the workspace fills the viewport", () => {
+    useBoard.setState({
+      viewportRect: { left: 0, top: 84, right: 1280, bottom: 841 },
+      viewportZoom: 1,
+      workspaces: {
+        "workspace-1": { id: "workspace-1", name: "project", repo: "/repo", board_id: "main" } as never,
+      },
+      agents: {
+        child: { id: "child", name: "child", command: "bash", status: "waiting", board_id: "main", workspace_id: "workspace-1" } as never,
+      },
+      positions: { "workspace-1": { x: 0, y: 84 }, child: { x: 500, y: 220 } },
+      workspaceSizes: { "workspace-1": { w: 1280, h: 757 } },
+      agentSizes: { child: { w: 460, h: 425.6 } },
+    });
+    useBoard.getState().openPanelNode("command");
+    const n = node("panel-command")!;
+    const overlapX = Math.max(0, Math.min(n.x + n.w, 960) - Math.max(n.x, 500));
+    const overlapY = Math.max(0, Math.min(n.y + n.h, 645.6) - Math.max(n.y, 220));
+    expect(overlapX * overlapY).toBe(0);
+  });
+
   it("scans dense safe-viewport slots instead of only fixed placement presets", () => {
     useBoard.setState({
       viewportRect: { left: 0, top: 80, right: 1280, bottom: 800 },

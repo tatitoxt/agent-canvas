@@ -105,12 +105,14 @@ function sameRect(a: CardRect, b: CardRect) {
 }
 
 /** Visible floating cards a new panel should not open on top of. Coordinates
- * are already React Flow units, same as panelNodes. Workspace members are
- * nested inside their workspace card rather than independent floating cards. */
+ * are already React Flow units, same as panelNodes. Workspace frames are
+ * obstacles too, but member cards still count independently: when a large
+ * workspace leaves no clear slot, the panel can at least avoid the agents
+ * inside it. */
 function occupiedCardRects(state: BoardState, board: string): CardRect[] {
   const rects: CardRect[] = [];
   for (const agent of Object.values(state.agents)) {
-    if ((agent.board_id ?? "main") !== board || agent.workspace_id) continue;
+    if ((agent.board_id ?? "main") !== board) continue;
     const pos = state.positions[agent.id];
     if (!pos) continue;
     rects.push({
