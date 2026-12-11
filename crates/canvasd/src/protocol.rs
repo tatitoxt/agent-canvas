@@ -303,6 +303,21 @@ pub enum ClientMsg {
     GitPush {
         agent_id: String,
     },
+    /// Run the ship pipeline for an agent worktree: commit dirty files when
+    /// needed, push the branch, and optionally ensure a pull request exists.
+    GitShip {
+        agent_id: String,
+        /// "commit" | "push" | "pr".
+        target: String,
+        #[serde(default)]
+        message: Option<String>,
+        #[serde(default)]
+        title: Option<String>,
+        #[serde(default)]
+        body: Option<String>,
+        #[serde(default)]
+        request_id: Option<String>,
+    },
     /// Register an artifact (an agent's deliverable — a report, plan,
     /// exported file). Agents emit these via canvasctl.
     ArtifactCreate {
@@ -895,6 +910,20 @@ pub enum ServerMsg {
     GitPushed {
         agent_id: String,
         output: String,
+    },
+    /// Correlated result for a GitShip request.
+    GitShipResult {
+        request_id: Option<String>,
+        agent_id: String,
+        target: String,
+        success: bool,
+        stage: String,
+        committed: bool,
+        pushed: bool,
+        output: String,
+        commit_sha: Option<String>,
+        pr_url: Option<String>,
+        error: Option<String>,
     },
     /// Vault file listing (VaultList answer): "sub/path.md" entries.
     /// Vault/repo-relative paths are always forward-slash joined on the

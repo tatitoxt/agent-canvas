@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { createConnectionSlice, getDaemonClient, getPendingCanvasClient, TOKEN } from "./board-connect";
 import { createDexSlice } from "./board-dex";
-import type { CoordinatorInputResult, SessionDescriptor, SnapshotMemoryCard } from "../daemon/client";
+import type { CoordinatorInputResult, GitShipTarget, SessionDescriptor, SnapshotMemoryCard } from "../daemon/client";
 import { isTauri } from "../daemon/tauriClient";
 import type { AgentStatus, StatusSource } from "../board/types";
 import { PANEL_META } from "../components/panelMeta";
@@ -771,6 +771,8 @@ export type BoardState = {
   noteDelete: (noteId: string) => void;
   artifactCreate: (kind: string, title: string, path?: string, text?: string) => Promise<boolean>;
   gitPush: (agentId: string) => void;
+  gitShip: (agentId: string, target: GitShipTarget, message?: string) => Promise<boolean>;
+  gitShipStates: Record<string, { target: GitShipTarget; startedAt: number }>;
   notify: (text: string) => void;
   dismissNotice: (id: number) => void;
   vaultList: (dir: string) => Promise<boolean>;
@@ -1184,6 +1186,7 @@ export const useBoard = create<BoardState>((set, get) => ({
   digestBoardId: null,
   notice: null,
   notices: [],
+  gitShipStates: {},
   onboardingWelcomeDismissed: loadOnboardingState().welcomeDismissed,
   onboardingHintsSeen: loadOnboardingState().hints,
   onboardingHint: null,
@@ -1439,6 +1442,31 @@ export const useBoard = create<BoardState>((set, get) => ({
   gitPush: (agentId) => {
     if (!daemon.client) { get().notify("daemon offline"); return; }
     daemon.client.gitPush(agentId);
+  },
+  gitShip: async (agentId, target, message) => {
+    if (!daemon.client) { get().notify("daemon offline"); return false; }
+    set((st) => ({ gitShipStates: { ...st.gitShipStates, [agentId]: { target, startedAt: Date.now() } } }));
+    const clear = () => set((st) => {
+      const gitShipStates = { ...st.gitShipStates };
+      delete gitShipStates[agentId];
+      return { gitShipStates };
+    });
+    try {
+      const result = await daemon.client.gitShip(agentId, target, message);
+      clear();
+      if (!result.success) {
+        get().notify(`git ${result.stage} failed — ${result.error || result.output || "unknown error"}`);
+        return false;
+      }
+      if (result.pr_url) get().notify(`PR ready — ${result.pr_url}`);
+      else if (target === "commit") get().notify(`commit complete — ${result.output || "done"}`);
+      else get().notify(`git ${target} complete — ${result.output || "done"}`);
+      return true;
+    } catch (error) {
+      clear();
+      get().notify(`git ship failed — ${error instanceof Error ? error.message : String(error)}`);
+      return false;
+    }
   },
   notify: (text) =>
     set((s) => ({

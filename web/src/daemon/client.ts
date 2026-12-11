@@ -166,6 +166,22 @@ export type ObsidianBridgeAck = {
   at?: string;
 };
 
+export type GitShipTarget = "commit" | "push" | "pr";
+
+export type GitShipResult = {
+  request_id?: string | null;
+  agent_id: string;
+  target: string;
+  success: boolean;
+  stage: string;
+  committed: boolean;
+  pushed: boolean;
+  output: string;
+  commit_sha?: string | null;
+  pr_url?: string | null;
+  error?: string | null;
+};
+
 export type ServerMsg =
   | { type: "notice"; message: string }
   | { type: "spawned"; agent_id: string; name: string; command?: string; permission?: string; workspace_id?: string | null; board_id?: string | null; fallback_from?: string | null; worktree?: string | null; session?: SessionDescriptor | null }
@@ -214,6 +230,7 @@ export type ServerMsg =
   | { type: "artifact_created"; artifact: SnapshotArtifact }
   | { type: "artifact_deleted"; artifact_id: string }
   | { type: "git_pushed"; agent_id: string; output: string }
+  | ({ type: "git_ship_result" } & GitShipResult)
   | { type: "studio_doc_md"; text: string }
   | { type: "vault_listing"; dir: string; entries: string[] }
   | { type: "vault_list_result"; dir: string; request_id: string; entries: string[] | null; error: string | null }
@@ -342,6 +359,7 @@ export class CanvasClient {
   private pendingVaultMutations = new Map<string, { resolve: () => void; reject: (error: Error) => void; timeout: number }>();
   private pendingMemoryWrites = new Map<string, { nodeId: string; text: string; resolve: () => void; reject: (error: Error) => void; timeout: number }>();
   private pendingMemoryCardWrites = new Map<string, { resolve: () => void; reject: (error: Error) => void; timeout: number }>();
+  private pendingGitShips = new Map<string, { resolve: (result: GitShipResult) => void; reject: (error: Error) => void; timeout: number }>();
   private supportsVaultAssetAck = false;
   private supportsVaultWriteAck = false;
   private supportsVaultMutationAck = false;
@@ -355,6 +373,7 @@ export class CanvasClient {
   private supportsMemoryWriteAck = false;
   private supportsMemoryCards = false;
   private supportsObsidianBridge = false;
+  private supportsGitShip = false;
   private vaultAssetTokens = 7.5 * 1024 * 1024;
   private vaultContentDigests = new Map<string, string>();
   private vaultPeeksInFlight = new Map<string, number>();
@@ -394,6 +413,7 @@ export class CanvasClient {
           this.supportsMemoryWriteAck = msg.features?.includes("memory_write_ack") ?? false;
           this.supportsMemoryCards = msg.features?.includes("memory_cards") ?? false;
           this.supportsObsidianBridge = msg.features?.includes("obsidian_bridge") ?? false;
+          this.supportsGitShip = msg.features?.includes("git_ship") ?? false;
         }
         if (msg.type === "vault_peeked" && msg.sha256) {
           this.rememberVaultContentDigest(msg.dir ?? "", msg.path, msg.sha256);
@@ -446,6 +466,13 @@ export class CanvasClient {
             this.pendingMemoryCardWrites.delete(msg.request_id);
             if (msg.success) pending.resolve();
             else pending.reject(new Error(msg.error || "Memory cards could not be saved."));
+          }
+        } else if (msg.type === "git_ship_result" && msg.request_id) {
+          const pending = this.pendingGitShips.get(msg.request_id);
+          if (pending) {
+            clearTimeout(pending.timeout);
+            this.pendingGitShips.delete(msg.request_id);
+            pending.resolve(msg);
           }
         } else if (msg.type === "memory" && !this.supportsMemoryWriteAck) {
           for (const [requestId, pending] of this.pendingMemoryWrites) {
@@ -501,6 +528,11 @@ export class CanvasClient {
         clearTimeout(pending.timeout);
         pending.reject(new Error("Connection closed before memory cards were confirmed."));
         this.pendingMemoryCardWrites.delete(id);
+      }
+      for (const [id, pending] of this.pendingGitShips) {
+        clearTimeout(pending.timeout);
+        pending.reject(new Error("Connection closed before git ship finished; check the worktree before retrying."));
+        this.pendingGitShips.delete(id);
       }
       this.handlers.onClose?.();
     };
@@ -974,6 +1006,25 @@ export class CanvasClient {
 
   gitPush(agentId: string) {
     this.send({ cmd: "git_push", agent_id: agentId });
+  }
+
+
+  gitShip(agentId: string, target: GitShipTarget, message?: string): Promise<GitShipResult> {
+    if (!this.supportsGitShip) return Promise.reject(new Error("This Canvas daemon does not support git ship yet; restart it before shipping."));
+    if (this.ws.readyState !== WebSocket.OPEN) return Promise.reject(new Error("Canvas is offline; git ship was not sent."));
+    const requestId = globalThis.crypto?.randomUUID?.() ?? `git-ship-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    return new Promise((resolve, reject) => {
+      const timeout = window.setTimeout(() => {
+        this.pendingGitShips.delete(requestId);
+        reject(new Error("Timed out waiting for git ship; check the worktree before retrying."));
+      }, 30_000);
+      this.pendingGitShips.set(requestId, { resolve, reject, timeout });
+      if (!this.send({ cmd: "git_ship", agent_id: agentId, target, message: message?.trim() || null, request_id: requestId }, false)) {
+        clearTimeout(timeout);
+        this.pendingGitShips.delete(requestId);
+        reject(new Error("Canvas is offline; git ship was not sent."));
+      }
+    });
   }
 
   async artifactCreate(boardId: string | undefined, kind: string, title: string, path?: string, text?: string): Promise<boolean> {
