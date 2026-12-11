@@ -1992,24 +1992,62 @@ mod vault_write_asset_sandbox_tests {
     }
 }
 
+fn tauri_agent_worktree(state: &State<'_, CanvasState>, agent_id: &str) -> Result<PathBuf, String> {
+    let repo = state
+        .store
+        .agent_repo(agent_id)
+        .map_err(|e| e.to_string())?;
+    let worktree = state
+        .store
+        .agent_worktree(agent_id)
+        .map_err(|e| e.to_string())?;
+    canvasd::gitship::worktree_for_agent(&state.repo_root, repo, worktree)
+        .ok_or_else(|| "no worktree for agent".to_string())
+}
+
+#[tauri::command]
+fn git_ship(
+    state: State<'_, CanvasState>,
+    agent_id: String,
+    target: String,
+    message: Option<String>,
+    title: Option<String>,
+    body: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let target = canvasd::gitship::ShipTarget::parse(&target).map_err(|e| e.to_string())?;
+    let wt = tauri_agent_worktree(&state, &agent_id)?;
+    let request = canvasd::gitship::ShipRequest {
+        target,
+        message,
+        title,
+        body,
+    };
+    match canvasd::gitship::ship(&wt, &request) {
+        Ok(outcome) => Ok(serde_json::json!({
+            "success": true,
+            "stage": target.as_str(),
+            "committed": outcome.committed,
+            "pushed": outcome.pushed,
+            "output": outcome.output,
+            "commit_sha": outcome.commit_sha,
+            "pr_url": outcome.pr_url,
+        })),
+        Err(error) => Ok(serde_json::json!({
+            "success": false,
+            "stage": error.stage,
+            "committed": error.committed,
+            "pushed": error.pushed,
+            "output": error.output,
+            "commit_sha": error.commit_sha,
+            "pr_url": null,
+            "error": error.message,
+        })),
+    }
+}
+
 #[tauri::command]
 fn git_push(app: AppHandle, state: State<'_, CanvasState>, agent_id: String) -> Result<(), String> {
-    let wt = state
-        .store
-        .agent_worktree(&agent_id)
-        .map_err(|e| e.to_string())?
-        .map(|w| {
-            state
-                .store
-                .agent_repo(&agent_id)
-                .ok()
-                .flatten()
-                .map(PathBuf::from)
-                .unwrap_or_else(|| state.repo_root.clone())
-                .join(&w)
-        })
-        .filter(|p| p.is_dir())
-        .ok_or("no worktree for agent")?;
+    let wt = tauri_agent_worktree(&state, &agent_id)?;
     let out = canvasd::git::command()
         .and_then(|mut command| {
             command
@@ -5559,6 +5597,7 @@ fn main() {
             artifact_create,
             artifact_delete,
             git_push,
+            git_ship,
             studio_doc,
             vault_list,
             repo_tree,

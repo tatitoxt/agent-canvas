@@ -812,3 +812,50 @@ describe("CanvasClient Obsidian bridge", () => {
     expect(sent()).toEqual([]);
   });
 });
+
+describe("CanvasClient git ship", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  function createClient(features: string[]) {
+    vi.stubGlobal("WebSocket", MockWebSocket);
+    const client = new CanvasClient("test-token", { onControl: () => {}, onPty: () => {} });
+    const socket = MockWebSocket.instance;
+    socket.readyState = MockWebSocket.OPEN;
+    socket.onmessage?.({ data: JSON.stringify({ type: "snapshot", features }) } as MessageEvent);
+    socket.send.mockClear();
+    return { client, socket };
+  }
+
+  it("sends a correlated ship request and resolves its matching result", async () => {
+    const { client, socket } = createClient(["git_ship"]);
+    const shipped = client.gitShip("agent-a", "push", "ship feature");
+    const request = JSON.parse(socket.send.mock.calls[0][0] as string) as { request_id?: string };
+    expect(request).toMatchObject({ cmd: "git_ship", agent_id: "agent-a", target: "push", message: "ship feature" });
+    expect(request.request_id).toBeTruthy();
+
+    socket.onmessage?.({
+      data: JSON.stringify({
+        type: "git_ship_result",
+        request_id: request.request_id,
+        agent_id: "agent-a",
+        target: "push",
+        success: true,
+        stage: "push",
+        committed: true,
+        pushed: true,
+        output: "done",
+        commit_sha: "abc",
+        pr_url: null,
+        error: null,
+      }),
+    } as MessageEvent);
+
+    await expect(shipped).resolves.toMatchObject({ success: true, committed: true, pushed: true, output: "done" });
+  });
+
+  it("rejects git ship before sending when the daemon does not advertise it", async () => {
+    const { client, socket } = createClient([]);
+    await expect(client.gitShip("agent-a", "commit", "message")).rejects.toThrow("does not support git ship");
+    expect(socket.send).not.toHaveBeenCalled();
+  });
+});

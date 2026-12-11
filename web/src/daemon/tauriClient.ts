@@ -10,6 +10,8 @@ import {
   encodePtyInput,
   parseCoordinatorInputResult,
   type CoordinatorInputResult,
+  type GitShipResult,
+  type GitShipTarget,
   type Handlers,
   type SnapshotMemoryCard,
   sha256Hex,
@@ -644,6 +646,18 @@ export class TauriCanvasClient {
 
   gitPush(agentId: string) {
     void invoke("git_push", { agentId }).catch(console.error);
+  }
+
+
+  async gitShip(agentId: string, target: GitShipTarget, message?: string): Promise<GitShipResult> {
+    const result = await invoke<Omit<GitShipResult, "agent_id" | "target" | "request_id">>("git_ship", {
+      agentId,
+      target,
+      message: message?.trim() || null,
+      title: null,
+      body: null,
+    });
+    return { ...result, agent_id: agentId, target, request_id: null };
   }
 
   async artifactCreate(boardId: string | undefined, kind: string, title: string, path?: string, text?: string): Promise<boolean> {

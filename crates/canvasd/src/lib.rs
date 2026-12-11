@@ -12,6 +12,7 @@ pub mod detect;
 pub mod export;
 pub mod git;
 pub mod github;
+pub mod gitship;
 pub mod orchestrate;
 pub mod paths;
 pub mod protocol;

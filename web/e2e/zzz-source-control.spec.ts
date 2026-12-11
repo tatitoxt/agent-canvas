@@ -47,15 +47,26 @@ test("Source Control lists a workspace shell worktree and opens its terminal", a
   await expect(sourceControl).toContainText("1 changed", { timeout: 8_000 });
   await expect(sourceControl).toContainText("e2e-dirty.txt", { timeout: 8_000 });
   const branch = await sourceControl.locator("span[title]").first().textContent();
-  const push = sourceControl.locator("button[title^='push ']");
+  const messageInput = sourceControl.getByPlaceholder("commit message");
+  await expect(messageInput).toBeVisible();
+  await messageInput.fill("e2e: commit dirty file");
+  await sourceControl.locator("button[title^='commit canvas/']").click();
+  await expect(sourceControl).toContainText("clean tree", { timeout: 8_000 });
+  expect(execFileSync("git", ["-C", worktree!, "log", "-1", "--pretty=%s"], { encoding: "utf8" }).trim()).toBe("e2e: commit dirty file");
+
+  writeFileSync(resolve(worktree!, "e2e-ship.txt"), "ship me\n");
+  await expect(sourceControl).toContainText("e2e-ship.txt", { timeout: 8_000 });
+  await sourceControl.getByPlaceholder("commit message").fill("e2e: ship dirty file");
+  const push = sourceControl.locator("button[title^='commit if needed and push ']");
   await expect(push).toBeVisible();
+  await expect(sourceControl.locator("button[title^='commit if needed, push and open a pull request ']")).toBeVisible();
   await push.click();
+  await expect(sourceControl).toContainText("clean tree", { timeout: 8_000 });
   await expect.poll(
     () => execFileSync("git", ["--git-dir", bareOrigin, "branch", "--list"], { encoding: "utf8" }),
     { timeout: 8_000 },
   ).toContain(branch!.trim());
-  // Pushing publishes committed HEAD only; this uncommitted file stays dirty.
-  await expect(sourceControl).toContainText("e2e-dirty.txt");
+  expect(execFileSync("git", ["-C", worktree!, "log", "-1", "--pretty=%s"], { encoding: "utf8" }).trim()).toBe("e2e: ship dirty file");
   await sourceControl.locator("button[title^='open ']").click();
   await expect(page.locator(".terminal-drawer .xterm")).toBeVisible({ timeout: 8_000 });
 });

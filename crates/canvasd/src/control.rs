@@ -615,6 +615,7 @@ fn snapshot_features() -> Vec<String> {
         "coordinator_input_ack".to_string(),
         "coordinator_input_recovery".to_string(),
         "obsidian_bridge".to_string(),
+        "git_ship".to_string(),
     ];
     #[cfg(unix)]
     features.push("process_suspend".to_string());
@@ -1684,6 +1685,7 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
             unsupported(orchestrator, "obsidian_bridge_command")
         }
         ClientMsg::GitPush { .. } => unsupported(orchestrator, "git_push"),
+        ClientMsg::GitShip { .. } => unsupported(orchestrator, "git_ship"),
         ClientMsg::StudioDoc { .. } => unsupported(orchestrator, "studio_doc"),
         ClientMsg::CreateAccount { .. } => unsupported(orchestrator, "create_account"),
         ClientMsg::DeleteAccount { .. } => unsupported(orchestrator, "delete_account"),

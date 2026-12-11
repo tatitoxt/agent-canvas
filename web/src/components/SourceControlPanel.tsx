@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { useBoard } from "../store/board";
 import { panelRoot } from "./panelChrome";
 import { EmptyState } from "./EmptyState";
@@ -46,6 +47,19 @@ export function SourceControlPanel() {
   const agents = useBoard((s) => s.agents);
   const { openTerm } = usePanelActions();
   const activeBoard = useBoard((s) => s.activeBoard);
+  const shipStates = useBoard((s) => s.gitShipStates);
+  const [messageDrafts, setMessageDrafts] = useState<Record<string, string>>({});
+
+  const ship = (agentId: string, target: "commit" | "push" | "pr") => {
+    void useBoard.getState().gitShip(agentId, target, messageDrafts[agentId]).then((ok) => {
+      if (!ok) return;
+      setMessageDrafts((drafts) => {
+        const next = { ...drafts };
+        delete next[agentId];
+        return next;
+      });
+    });
+  };
 
   const trees = Object.values(agents)
     .filter((a) => (a.board_id ?? "main") === activeBoard)
@@ -81,7 +95,7 @@ export function SourceControlPanel() {
       <div style={{ flex: 1, overflowY: "auto" }}>
         {trees.length === 0 && (
           <EmptyState compact icon="worktrees" title="No worktrees in flight">
-            Spawn an agent in a workspace and its branch shows up here — dirty files, push and all.
+            Spawn an agent in a workspace and its branch shows up here — dirty files, commit, push and PR.
           </EmptyState>
         )}
         {trees.map((a) => (
@@ -104,14 +118,6 @@ export function SourceControlPanel() {
                 <span style={{ ...mono, flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={a.branch}>
                   {a.branch ?? "—"}
                 </span>
-                <button
-                  className="cv-mini-btn"
-                  title={`push ${a.branch ?? a.name}`}
-                  onClick={() => useBoard.getState().gitPush(a.id)}
-                  style={{ flex: "none" }}
-                >
-                  push
-                </button>
               </div>
               <div style={{ ...mono, fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={a.worktree}>
                 {a.worktree}
@@ -132,6 +138,59 @@ export function SourceControlPanel() {
               ) : (
                 <div style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)" }}>clean tree</div>
               )}
+              <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6, marginTop: 6 }}>
+                {(a.files ?? 0) > 0 && (
+                  <input
+                    value={messageDrafts[a.id] ?? ""}
+                    onChange={(event) => setMessageDrafts((drafts) => ({ ...drafts, [a.id]: event.target.value }))}
+                    placeholder="commit message"
+                    aria-label={`commit message for ${a.name}`}
+                    style={{
+                      flex: "1 1 180px",
+                      minWidth: 0,
+                      boxSizing: "border-box",
+                      border: "1px solid var(--cv-hairline)",
+                      borderRadius: 8,
+                      background: "var(--cv-ink-fill-control)",
+                      color: "var(--cv-ink)",
+                      fontSize: "var(--cv-text-xxs)",
+                      padding: "6px 8px",
+                      outline: "none",
+                    }}
+                  />
+                )}
+                <div style={{ display: "flex", alignItems: "center", gap: 6, flex: "none" }}>
+                  {(a.files ?? 0) > 0 && (
+                    <button
+                      className="cv-mini-btn"
+                      disabled={Boolean(shipStates[a.id])}
+                      title={`commit ${a.branch ?? a.name}`}
+                      onClick={() => ship(a.id, "commit")}
+                      style={{ flex: "none" }}
+                    >
+                      {shipStates[a.id]?.target === "commit" ? "committing…" : "commit"}
+                    </button>
+                  )}
+                  <button
+                    className="cv-mini-btn"
+                    disabled={Boolean(shipStates[a.id])}
+                    title={`commit if needed and push ${a.branch ?? a.name}`}
+                    onClick={() => ship(a.id, "push")}
+                    style={{ flex: "none" }}
+                  >
+                    {shipStates[a.id]?.target === "push" ? "pushing…" : "push"}
+                  </button>
+                  <button
+                    className="cv-mini-btn"
+                    disabled={Boolean(shipStates[a.id])}
+                    title={`commit if needed, push and open a pull request for ${a.branch ?? a.name}`}
+                    onClick={() => ship(a.id, "pr")}
+                    style={{ flex: "none" }}
+                  >
+                    {shipStates[a.id]?.target === "pr" ? "shipping…" : "PR"}
+                  </button>
+                </div>
+              </div>
               <button
                 title={`open ${a.name}'s terminal`}
                 onClick={() => openTerm({ id: a.id, name: a.name })}

@@ -749,6 +749,119 @@ pub(crate) fn handle_transcript(
     }
 }
 
+fn agent_worktree_dir(state: &Arc<AppState>, agent_id: &str) -> Option<PathBuf> {
+    let repo = state.store.agent_repo(agent_id).ok().flatten();
+    let worktree = state.store.agent_worktree(agent_id).ok().flatten();
+    canvasd::gitship::worktree_for_agent(&state.repo_root, repo, worktree)
+}
+
+pub(crate) struct GitShipParams {
+    pub target: String,
+    pub message: Option<String>,
+    pub title: Option<String>,
+    pub body: Option<String>,
+    pub request_id: Option<String>,
+}
+
+pub(crate) fn handle_git_ship(
+    state: &Arc<AppState>,
+    send_control: &impl Fn(ServerMsg),
+    agent_id: String,
+    params: GitShipParams,
+) {
+    let GitShipParams {
+        target,
+        message,
+        title,
+        body,
+        request_id,
+    } = params;
+    let finish = |target_name: &str,
+                  success: bool,
+                  stage: String,
+                  committed: bool,
+                  pushed: bool,
+                  output: String,
+                  commit_sha: Option<String>,
+                  pr_url: Option<String>,
+                  error: Option<String>| {
+        send_control(ServerMsg::GitShipResult {
+            request_id: request_id.clone(),
+            agent_id: agent_id.clone(),
+            target: target_name.to_string(),
+            success,
+            stage,
+            committed,
+            pushed,
+            output,
+            commit_sha,
+            pr_url,
+            error,
+        });
+    };
+    let target = match canvasd::gitship::ShipTarget::parse(&target) {
+        Ok(target) => target,
+        Err(error) => {
+            finish(
+                "unknown",
+                false,
+                error.stage.to_string(),
+                false,
+                false,
+                String::new(),
+                None,
+                None,
+                Some(error.message),
+            );
+            return;
+        }
+    };
+    let Some(dir) = agent_worktree_dir(state, &agent_id) else {
+        finish(
+            target.as_str(),
+            false,
+            "worktree".into(),
+            false,
+            false,
+            String::new(),
+            None,
+            None,
+            Some("no worktree for agent".into()),
+        );
+        return;
+    };
+    let request = canvasd::gitship::ShipRequest {
+        target,
+        message,
+        title,
+        body,
+    };
+    match canvasd::gitship::ship(&dir, &request) {
+        Ok(outcome) => finish(
+            target.as_str(),
+            true,
+            target.as_str().into(),
+            outcome.committed,
+            outcome.pushed,
+            outcome.output,
+            outcome.commit_sha,
+            outcome.pr_url,
+            None,
+        ),
+        Err(error) => finish(
+            target.as_str(),
+            false,
+            error.stage.to_string(),
+            error.committed,
+            error.pushed,
+            error.output,
+            error.commit_sha,
+            None,
+            Some(error.message),
+        ),
+    }
+}
+
 pub(crate) fn handle_git_push(
     state: &Arc<AppState>,
     send_control: &impl Fn(ServerMsg),
@@ -756,20 +869,7 @@ pub(crate) fn handle_git_push(
 ) {
     // Resolve under the agent's own workspace repo — an agent in an
     // external workspace pushes its branch there, not under CANVAS_REPO.
-    let repo = state
-        .store
-        .agent_repo(&agent_id)
-        .ok()
-        .flatten()
-        .map(PathBuf::from)
-        .unwrap_or_else(|| state.repo_root.clone());
-    let wt = state
-        .store
-        .agent_worktree(&agent_id)
-        .ok()
-        .flatten()
-        .map(|w| repo.join(&w))
-        .filter(|p| p.is_dir());
+    let wt = agent_worktree_dir(state, &agent_id);
     match wt {
         Some(dir) => {
             let out = canvasd::git::command().and_then(|mut command| {

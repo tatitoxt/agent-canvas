@@ -2166,6 +2166,25 @@ fn handle_client_msg_scoped(
         ClientMsg::GitPush { agent_id } => {
             handlers::agents::handle_git_push(state, send_control, agent_id)
         }
+        ClientMsg::GitShip {
+            agent_id,
+            target,
+            message,
+            title,
+            body,
+            request_id,
+        } => handlers::agents::handle_git_ship(
+            state,
+            send_control,
+            agent_id,
+            handlers::agents::GitShipParams {
+                target,
+                message,
+                title,
+                body,
+                request_id,
+            },
+        ),
         ClientMsg::ArtifactCreate {
             board_id,
             agent_id,
