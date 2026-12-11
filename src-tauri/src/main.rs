@@ -2049,65 +2049,14 @@ fn fork_output(
         .map(PathBuf::from)
         .unwrap_or_else(|| state.repo_root.clone());
     let fork_name = format!("{source_name} fork");
-    let spawned = state.orchestrator.spawn(
+    let prepared = match canvasd::fork::prepare_copy(
+        &state.orchestrator.agents,
+        &repo_root,
+        &source_worktree,
         &fork_name,
-        &command,
-        &source_cwd,
-        workspace_id.as_deref(),
-        &permission,
-        board_id.as_deref(),
-        account_id.as_deref(),
-        None,
-        Some(vec![command.clone()]),
-        None,
-    );
-    let (forked_id, board, ready) = match spawned {
-        Ok(spawned) => spawned,
-        Err(error) => return failure(error),
-    };
-    let target_worktree = state
-        .store
-        .agent_worktree_abs(&forked_id, &state.repo_root)
-        .ok()
-        .flatten()
-        .unwrap_or_else(|| repo_root.join(".canvas-worktrees").join(&forked_id));
-    match canvasd::fork::copy_output(&source_worktree, &target_worktree) {
-        Ok(outcome) => {
-            let _ = ready.send(());
-            emit_control(
-                &app,
-                &ServerMsg::Spawned {
-                    agent_id: forked_id.clone(),
-                    name: fork_name,
-                    command,
-                    permission,
-                    workspace_id,
-                    board_id: board,
-                    fallback_from: None,
-                    worktree: Some(target_worktree.to_string_lossy().to_string()),
-                    session: state.store.agent_session(&forked_id).ok().flatten(),
-                },
-            );
-            let paths = dirty_files(&target_worktree);
-            emit_control(
-                &app,
-                &ServerMsg::Diff {
-                    agent_id: forked_id.clone(),
-                    files: paths.len() as u32,
-                    paths,
-                    branch: worktree_branch(&target_worktree),
-                },
-            );
-            Ok(serde_json::json!({
-                "success": true,
-                "forked_agent_id": forked_id,
-                "output": outcome.output,
-                "error": null,
-            }))
-        }
+    ) {
+        Ok(prepared) => prepared,
         Err(error) => {
-            let _ = state.orchestrator.confirm_destructive(&forked_id, "forget");
-            let _ = canvasd::fork::remove_failed_worktree(&repo_root, &target_worktree);
             emit_control(
                 &app,
                 &ServerMsg::ForkOutputResult {
@@ -2119,9 +2068,61 @@ fn fork_output(
                     error: Some(error.to_string()),
                 },
             );
-            failure(error.to_string())
+            return failure(error.to_string());
         }
-    }
+    };
+    let target_worktree = prepared.target_worktree.clone();
+    let spawned = state.orchestrator.spawn_preallocated(
+        &prepared.agent_id,
+        &fork_name,
+        &command,
+        &source_cwd,
+        workspace_id.as_deref(),
+        &permission,
+        board_id.as_deref(),
+        account_id.as_deref(),
+        None,
+        None,
+    );
+    let (forked_id, board, ready) = match spawned {
+        Ok(spawned) => spawned,
+        Err(error) => {
+            let _ = state.orchestrator.agents.kill(&prepared.agent_id);
+            let _ = canvasd::fork::discard_prepared(&repo_root, &prepared);
+            return failure(error);
+        }
+    };
+    let _ = ready.send(());
+    emit_control(
+        &app,
+        &ServerMsg::Spawned {
+            agent_id: forked_id.clone(),
+            name: fork_name,
+            command,
+            permission,
+            workspace_id,
+            board_id: board,
+            fallback_from: None,
+            worktree: Some(target_worktree.to_string_lossy().to_string()),
+            session: state.store.agent_session(&forked_id).ok().flatten(),
+        },
+    );
+    let paths = dirty_files(&target_worktree);
+    emit_control(
+        &app,
+        &ServerMsg::Diff {
+            agent_id: forked_id.clone(),
+            files: paths.len() as u32,
+            paths,
+            branch: worktree_branch(&target_worktree),
+        },
+    );
+    Ok(serde_json::json!({
+        "success": true,
+        "forked_agent_id": forked_id,
+        "output": prepared.outcome.output,
+        "error": null,
+    }))
 }
 
 #[tauri::command]

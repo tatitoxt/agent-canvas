@@ -578,6 +578,15 @@ pub struct AutoMeta {
 
 type AgentEnvHook = Arc<dyn Fn(&str) -> Vec<(String, String)> + Send + Sync>;
 
+/// A fresh agent identity whose git worktree already exists, but whose PTY
+/// has not started yet. Fork-style callers use this gap to prepare files in
+/// the target before the agent process can write there.
+#[derive(Clone, Debug)]
+pub struct PreparedWorktree {
+    pub agent_id: AgentId,
+    pub path: PathBuf,
+}
+
 pub struct AgentManager {
     agents: Mutex<HashMap<AgentId, Agent>>,
     automation_meta: Mutex<HashMap<AgentId, AutoMeta>>,
@@ -1554,6 +1563,16 @@ impl AgentManager {
             Ok(Some((_, shim_root))) => Some(shim_root),
             _ => None,
         }
+    }
+
+    /// Reserve a fresh agent identity and create its git worktree without
+    /// starting a process. The caller must either spawn that identity or
+    /// remove the worktree; this is the preparation half of copy-before-launch
+    /// flows such as forking output.
+    pub fn prepare_worktree(&self, repo_root: &Path, branch: &str) -> Result<PreparedWorktree> {
+        let agent_id = uuid_like();
+        let path = ensure_worktree(repo_root, &agent_id, branch)?;
+        Ok(PreparedWorktree { agent_id, path })
     }
 
     /// Spawn `command` in a PTY inside a fresh worktree of `repo_root`.

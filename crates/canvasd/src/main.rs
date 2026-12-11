@@ -747,6 +747,7 @@ fn spawn_agent(
     spawn_agent_inner(
         state,
         None,
+        None,
         name,
         command,
         cwd,
@@ -756,6 +757,41 @@ fn spawn_agent(
         account_id,
         initial_input,
         chain_override,
+        automation,
+    )
+}
+
+/// Spawn a fresh agent using an identity/worktree reserved before launch.
+/// Fork output uses this gap to copy files before the process can write.
+#[allow(clippy::too_many_arguments)]
+fn spawn_agent_preallocated(
+    state: &Arc<AppState>,
+    agent_id: &str,
+    name: &str,
+    command: &str,
+    cwd: &str,
+    workspace_id: Option<&str>,
+    permission: &str,
+    board_id: Option<&str>,
+    account_id: Option<&str>,
+    initial_input: Option<&str>,
+    automation: Option<(u64, bool)>,
+) -> Result<(String, Option<String>, RegistrationGate)> {
+    spawn_agent_inner(
+        state,
+        None,
+        Some(agent_id),
+        name,
+        command,
+        cwd,
+        workspace_id,
+        permission,
+        board_id,
+        account_id,
+        initial_input,
+        // Preallocated spawns are exact relaunches: fallback would move the
+        // replacement into a different worktree than the prepared copy.
+        Some(vec![command.to_string()]),
         automation,
     )
 }
@@ -774,6 +810,7 @@ fn cleanup_unregistered_agent(state: &Arc<AppState>, id: &str) {
 fn spawn_agent_inner(
     state: &Arc<AppState>,
     existing_id: Option<&str>,
+    preallocated_id: Option<&str>,
     name: &str,
     command: &str,
     cwd: &str,
@@ -1058,6 +1095,18 @@ fn spawn_agent_inner(
                 exit_tx.clone(),
                 &pty_env,
             )
+        } else if let Some(preallocated_id) = preallocated_id {
+            state.agents.spawn_with_id(
+                preallocated_id,
+                name,
+                &cmd_attempt,
+                cwd,
+                &repo_root,
+                permission,
+                out_tx.clone(),
+                exit_tx.clone(),
+                &pty_env,
+            )
         } else {
             state.agents.spawn(
                 name,
@@ -1194,6 +1243,7 @@ fn respawn_agent(state: &Arc<AppState>, agent_id: &str) -> Result<()> {
     let (id, board, ready) = spawn_agent_inner(
         state,
         Some(&id),
+        None,
         &name,
         &command,
         &spawn_rel,
