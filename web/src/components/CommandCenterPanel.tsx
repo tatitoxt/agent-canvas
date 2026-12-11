@@ -117,6 +117,7 @@ export function CommandCenterPanel() {
   const requestFocus = useBoard((s) => s.requestFocus);
   const setActiveBoard = useBoard((s) => s.setActiveBoard);
   const gitPush = useBoard((s) => s.gitPush);
+  const bringCardToFront = useBoard((s) => s.bringCardToFront);
   const { openTerm } = usePanelActions();
   const [query, setQuery] = useState("");
 
@@ -154,11 +155,15 @@ export function CommandCenterPanel() {
   const jumpToAgent = (agent: LiveAgent) => {
     const boardId = agent.board_id ?? "main";
     if (boardId === activeBoard) {
+      bringCardToFront(agent.id);
       requestFocus(agent.id);
       return;
     }
     void Promise.resolve(setActiveBoard(boardId)).then((changed) => {
-      if (changed !== false) window.setTimeout(() => requestFocus(agent.id), 90);
+      if (changed !== false) window.setTimeout(() => {
+        bringCardToFront(agent.id);
+        requestFocus(agent.id);
+      }, 90);
     });
   };
 
@@ -188,7 +193,10 @@ export function CommandCenterPanel() {
             style={{ width: 7, height: 7, borderRadius: 99, background: STATUS_COLOR[status] ?? "var(--cv-idle)" }}
           />
           <button
-            onClick={() => jumpToAgent(agent)}
+            onClick={(e) => {
+              e.stopPropagation();
+              jumpToAgent(agent);
+            }}
             title={`focus ${agent.name} on the canvas`}
             style={{
               border: "none",

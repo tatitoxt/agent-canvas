@@ -137,6 +137,12 @@ test("Command Center groups workspace agents and opens their terminal", async ({
 
   const agentTestId = await panel.locator("[data-testid^='command-agent-']").first().getAttribute("data-testid");
   expect(agentTestId).toBeTruthy();
+  await panel.locator("button[title^='focus ']").first().click();
+  await expect.poll(async () => {
+    const agentZ = await page.locator(".react-flow__node-agent").first().evaluate((el) => Number(getComputedStyle(el).zIndex));
+    const panelZ = await panel.evaluate((el) => Number(getComputedStyle(el).zIndex));
+    return agentZ > panelZ;
+  }, { timeout: 5_000 }).toBe(true);
   await panel.locator("button[title$='terminal']").first().click();
   await expect(page.locator(".terminal-drawer .xterm")).toBeVisible({ timeout: 8_000 });
 
