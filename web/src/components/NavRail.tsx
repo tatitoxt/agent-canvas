@@ -615,13 +615,50 @@ export const RightRail = memo(function RightRail() {
   const summaries = useBoard((s) => s.panelSummaries);
   const zoomPct = useBoard((s) => s.zoomPct);
   const commandDockOpen = useBoard((s) => s.commandDockOpen);
+  const spacesRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const el = spacesRef.current;
+    if (!el) return;
+    const publish = () => {
+      // The rail is anchored 8px from the screen edge; include that inset in
+      // the lane a docked canvas must reserve. Spaces tiles intentionally
+      // expand with the active board name, so this width is variable.
+      useBoard.getState().setRightRailLane(Math.ceil(el.getBoundingClientRect().width) + 8);
+    };
+    publish();
+    const observer = new ResizeObserver(publish);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
 
   return (
     <div className="cv-right-rail" style={railColRight}>
-      <SpacesBubble />
+      <div ref={spacesRef} data-testid="spaces-rail" style={{ display: "flex", justifyContent: "flex-end", maxWidth: "100%", pointerEvents: "none" }}>
+        <SpacesBubble />
+      </div>
 
       <div style={{ flex: 1 }} />
 
+      <button
+        className="glass-pill"
+        title="Command Center dock — projects and agents in a persistent side panel"
+        aria-label="Toggle Command Center dock"
+        aria-pressed={commandDockOpen}
+        onClick={() => useBoard.getState().toggleCommandDock()}
+        style={{
+          width: 30,
+          height: 30,
+          display: "grid",
+          placeItems: "center",
+          marginBottom: 6,
+          cursor: "pointer",
+          pointerEvents: "auto",
+          color: commandDockOpen ? "var(--cv-accent)" : "var(--cv-ink-dim)",
+        }}
+      >
+        <Icon name="sidebar" size={12} color={commandDockOpen ? "var(--cv-accent)" : "var(--cv-ink-dim)"} />
+      </button>
       <nav className="glass" style={{ ...bubbleRow, padding: "3px 4px", gap: 1, borderRadius: 999, pointerEvents: "auto" }}>
         <button title="Zoom out" onClick={() => useBoard.getState().requestZoom(-1)} style={tinyBtn(false)}>
           <Icon name="minus" size={11} />
@@ -637,15 +674,6 @@ export const RightRail = memo(function RightRail() {
         </span>
         <button title="Zoom to fit — frame the whole board" onClick={() => useBoard.getState().requestView()} style={tinyBtn(false)}>
           <Icon name="zoom" size={11} />
-        </button>
-        <button
-          title="Command Center dock — projects and agents in a persistent side panel"
-          aria-label="Toggle Command Center dock"
-          aria-pressed={commandDockOpen}
-          onClick={() => useBoard.getState().toggleCommandDock()}
-          style={tinyBtn(commandDockOpen)}
-        >
-          <Icon name="sidebar" size={11} color={commandDockOpen ? "var(--cv-ink)" : "var(--cv-ink-faint)"} />
         </button>
         <button
           title="Hide panels and menus — chrome away, canvas only"

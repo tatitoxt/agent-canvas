@@ -5,7 +5,7 @@ import { Icon } from "./icons";
 /** Screen-edge Command Center. On wide screens the board reserves this lane,
  * so the dock behaves like a project sidebar rather than another floating
  * card; on narrow screens it intentionally becomes an overlay. */
-export function CommandDock({ docked }: { docked: boolean }) {
+export function CommandDock({ docked, railLane }: { docked: boolean; railLane: number }) {
   const closeDock = useBoard((s) => s.setCommandDockOpen);
   const openPanelNode = useBoard((s) => s.openPanelNode);
 
@@ -18,7 +18,7 @@ export function CommandDock({ docked }: { docked: boolean }) {
         position: "absolute",
         top: 62,
         bottom: 76,
-        right: docked ? 52 : 8,
+        right: docked ? railLane : 8,
         width: docked ? 320 : "min(320px, calc(100vw - 16px))",
         zIndex: docked ? 19 : 45,
         display: "flex",

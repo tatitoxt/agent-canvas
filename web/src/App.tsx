@@ -160,6 +160,7 @@ function Board() {
   }, [zoomN, getZoom, zoomTo]);
   const chromeHidden = useBoard((s) => s.chromeHidden);
   const commandDockOpen = useBoard((s) => s.commandDockOpen);
+  const rightRailLane = useBoard((s) => s.rightRailLane);
   const [windowWidth, setWindowWidth] = useState(() => window.innerWidth);
   useEffect(() => {
     const onResize = () => setWindowWidth(window.innerWidth);
@@ -167,7 +168,7 @@ function Board() {
     return () => window.removeEventListener("resize", onResize);
   }, []);
   const dockedCommandCenter = commandDockOpen && !chromeHidden && windowWidth >= 900;
-  const commandDockLane = dockedCommandCenter ? 372 : 0;
+  const commandDockLane = dockedCommandCenter ? 320 + rightRailLane : 0;
   const navRequest = useBoard((s) => s.navRequest);
   useEffect(() => {
     if (navRequest) setNav(navRequest.key);
@@ -728,7 +729,7 @@ function Board() {
       </ReactFlow>
       </div>
       {commandDockOpen && !chromeHidden && (
-        <Overlay><CommandDock docked={dockedCommandCenter} /></Overlay>
+        <Overlay><CommandDock docked={dockedCommandCenter} railLane={rightRailLane} /></Overlay>
       )}
       {boardEmpty && !chromeHidden && !onboardingOpen && <CanvasEmptyState />}
       {connected === false && null}

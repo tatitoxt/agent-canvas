@@ -110,7 +110,12 @@ test("Command Center dock reserves a persistent project lane", async ({ page }) 
   const dockedBox = await page.locator(".react-flow").boundingBox();
   expect(dockedBox).toBeTruthy();
   expect(dockedBox!.width).toBeLessThan(viewportWidth - 300);
-  expect(dockedBox!.width).toBeGreaterThan(viewportWidth - 400);
+  expect(dockedBox!.width).toBeGreaterThan(viewportWidth - 470);
+  const dockBox = await dock.boundingBox();
+  const spacesBox = await page.getByTestId("spaces-rail").boundingBox();
+  expect(dockBox).toBeTruthy();
+  expect(spacesBox).toBeTruthy();
+  expect(spacesBox!.x).toBeGreaterThanOrEqual(dockBox!.x + dockBox!.width - 1);
 
   await page.reload();
   await expect(dock).toBeVisible({ timeout: 8_000 });
