@@ -2088,6 +2088,16 @@ fn fork_output(
                     session: state.store.agent_session(&forked_id).ok().flatten(),
                 },
             );
+            let paths = dirty_files(&target_worktree);
+            emit_control(
+                &app,
+                &ServerMsg::Diff {
+                    agent_id: forked_id.clone(),
+                    files: paths.len() as u32,
+                    paths,
+                    branch: worktree_branch(&target_worktree),
+                },
+            );
             Ok(serde_json::json!({
                 "success": true,
                 "forked_agent_id": forked_id,

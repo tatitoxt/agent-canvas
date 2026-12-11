@@ -148,6 +148,8 @@ test("Review renders a workspace worktree diff by file and opens from Source Con
 
     await review.getByRole("button", { name: "fork output" }).click();
     await expect(page.locator(".glass-pill").filter({ hasText: "forked" })).toBeVisible({ timeout: 8_000 });
+    const forkChipText = await review.locator("button[title='review amp fork']").textContent();
+    expect(forkChipText).toContain("1 changed");
     await expect(review).toContainText("2 worktrees", { timeout: 8_000 });
     const snapshot = await snapshotOf(port, token);
     const workspaceId = (snapshot.workspaces ?? []).find((workspace: { name?: string; workspace_id?: string }) => workspace.name === workspaceName)?.workspace_id;
