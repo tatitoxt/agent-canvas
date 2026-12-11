@@ -88,3 +88,68 @@ test("agent localhost output opens a preview that can be sent back for review", 
   await expect(terminalRows).toContainText("Review this web preview opened in Canvas", { timeout: 8_000 });
   await expect(terminalRows).toContainText(`\"url\":\"${url}\"`, { timeout: 8_000 });
 });
+
+test("annotate a scrolled localhost preview, cancel replacement, send and clear", async ({ page }, info) => {
+  const { createServer } = await import("node:http");
+  const server = createServer((_, res) => {
+    res.setHeader("Content-Type", "text/html");
+    res.end('<body style="margin:0;font:18px system-ui;background:#eef2f5"><div style="height:150px">Overview</div><main style="padding:30px;height:1200px;background:#143148;color:white"><h1>Activity</h1>Recent changes</main>');
+  });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const { port, token } = await boot(page);
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Expected a loopback port");
+    const url = `http://127.0.0.1:${address.port}/`;
+    const name = "region-" + Date.now();
+    await spawnPreviewAgent(port, token, name, url);
+    const agent = page.locator(".agent-card").filter({ hasText: name });
+    await agent.getByTestId("agent-card-header").click();
+    await agent.getByTitle(`Open preview — ${url}`).click();
+    const web = page.locator(".react-flow__node[data-id^='web-']").filter({ hasText: url });
+    const frame = web.frameLocator("iframe");
+    await frame.locator("main").evaluate(el => el.scrollIntoView());
+    await expect(frame.locator("h1")).toBeInViewport();
+    await web.locator(".glass-panel > div").filter({ hasText: url }).first().click();
+    const initialWidth = (await web.boundingBox())!.width;
+    await page.getByTitle("Zoom out", { exact: true }).click();
+    await expect.poll(async () => (await web.boundingBox())!.width).toBeLessThan(initialWidth - 10);
+    await web.getByTitle("annotate region").click();
+    const capturedWidth = await web.locator("iframe").evaluate(el => el.clientWidth);
+    const surface = web.getByLabel("Draw preview region");
+    // Wait for the animated canvas zoom to settle before sampling screen coordinates.
+    await surface.hover({ trial: true });
+    const box = (await surface.boundingBox())!;
+    await page.mouse.move(box.x + box.width * .65, box.y + box.height * .45);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width * .04, box.y + box.height * .08, { steps: 5 });
+    await page.mouse.up();
+    await web.getByLabel("Region comment").fill("Check heading alignment");
+    await web.getByRole("button", { name: "Save", exact: true }).click();
+    const region = web.getByTestId("preview-region");
+    expect((await region.boundingBox())!.width / box.width).toBeCloseTo(.61, 2);
+    await web.getByTitle("replace region").click();
+    await page.keyboard.press("Escape");
+    await expect(web.getByText(/Annotated region.*Check heading/)).toBeVisible();
+    const grip = (await web.locator(".react-flow__resize-control.handle.bottom.right").boundingBox())!;
+    await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(grip.x + 90, grip.y + 60, { steps: 8 });
+    await page.mouse.up();
+    const resized = (await web.locator("iframe").boundingBox())!;
+    expect(resized.width).toBeGreaterThan(box.width + 30);
+    expect((await region.boundingBox())!.width / resized.width).toBeCloseTo(.61, 2);
+    await web.screenshot({ path: info.outputPath("region.png") });
+    await web.getByTitle("send page to agent").click();
+    await web.getByRole("menuitem", { name: new RegExp(name) }).click();
+    await web.getByRole("button", { name: "Clear", exact: true }).click();
+    await expect(region).toHaveCount(0);
+    await agent.locator("[title='Open terminal']").evaluate((el: HTMLButtonElement) => el.click());
+    const rows = page.locator(".terminal-drawer .xterm-rows").first();
+    await expect(rows).toContainText('"comment":"Check heading alignment"');
+    await expect(rows).toContainText(`"viewport":{"width":${capturedWidth},`);
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
+});
