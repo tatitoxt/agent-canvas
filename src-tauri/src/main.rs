@@ -2025,11 +2025,18 @@ fn fork_output(
         Ok(None) => return failure("agent session not found".to_string()),
         Err(error) => return failure(error.to_string()),
     };
-    let (_, source_name, command, source_cwd, _, workspace_id, permission, board_id, account_id) = row;
+    let (_, source_name, command, source_cwd, _, workspace_id, permission, board_id, account_id) =
+        row;
     let Some(source_worktree) = canvasd::gitship::worktree_for_agent(
         &state.repo_root,
-        state.store.agent_repo(&agent_id).map_err(|error| error.to_string())?,
-        state.store.agent_worktree(&agent_id).map_err(|error| error.to_string())?,
+        state
+            .store
+            .agent_repo(&agent_id)
+            .map_err(|error| error.to_string())?,
+        state
+            .store
+            .agent_worktree(&agent_id)
+            .map_err(|error| error.to_string())?,
     ) else {
         return failure("no worktree for agent".to_string());
     };
