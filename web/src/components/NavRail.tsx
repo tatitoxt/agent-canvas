@@ -107,7 +107,7 @@ const hoverRow = (e: React.MouseEvent<HTMLButtonElement>, on: boolean) => {
 
 /** Board tiles — Deska's Spaces list. `menuSide` is which edge the
  * (future) flyouts open toward; today only tiles render. */
-function SpacesBubble() {
+function SpacesBubble({ navRef }: { navRef: React.RefObject<HTMLElement | null> }) {
   const boards = useBoard((s) => s.boards);
   const activeBoard = useBoard((s) => s.activeBoard);
   const setActiveBoard = useBoard((s) => s.setActiveBoard);
@@ -162,6 +162,8 @@ function SpacesBubble() {
 
   return (
     <nav
+      ref={navRef}
+      data-testid="spaces-rail"
       className="glass cv-menu-scroll"
       style={{
         ...bubble,
@@ -614,13 +616,49 @@ function OrchestratorsBubble() {
 export const RightRail = memo(function RightRail() {
   const summaries = useBoard((s) => s.panelSummaries);
   const zoomPct = useBoard((s) => s.zoomPct);
+  const commandDockOpen = useBoard((s) => s.commandDockOpen);
+  const spacesRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    const el = spacesRef.current;
+    if (!el) return;
+    const publish = () => {
+      // The rail is anchored 8px from the screen edge; include that inset in
+      // the lane a docked canvas must reserve. Spaces tiles intentionally
+      // expand with the active board name, so this width is variable.
+      useBoard.getState().setRightRailLane(Math.ceil(el.getBoundingClientRect().width) + 8);
+    };
+    publish();
+    const observer = new ResizeObserver(publish);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
 
   return (
     <div className="cv-right-rail" style={railColRight}>
-      <SpacesBubble />
+      <SpacesBubble navRef={spacesRef} />
 
       <div style={{ flex: 1 }} />
 
+      <button
+        className="glass-pill"
+        title="Command Center dock — projects and agents in a persistent side panel"
+        aria-label="Toggle Command Center dock"
+        aria-pressed={commandDockOpen}
+        onClick={() => useBoard.getState().toggleCommandDock()}
+        style={{
+          width: 30,
+          height: 30,
+          display: "grid",
+          placeItems: "center",
+          marginBottom: 6,
+          cursor: "pointer",
+          pointerEvents: "auto",
+          color: commandDockOpen ? "var(--cv-accent)" : "var(--cv-ink-dim)",
+        }}
+      >
+        <Icon name="sidebar" size={12} color={commandDockOpen ? "var(--cv-accent)" : "var(--cv-ink-dim)"} />
+      </button>
       <nav className="glass" style={{ ...bubbleRow, padding: "3px 4px", gap: 1, borderRadius: 999, pointerEvents: "auto" }}>
         <button title="Zoom out" onClick={() => useBoard.getState().requestZoom(-1)} style={tinyBtn(false)}>
           <Icon name="minus" size={11} />

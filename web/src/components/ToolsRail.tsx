@@ -108,6 +108,8 @@ export function ToolsMenu({
   const gatherLoose = useBoard((s) => s.gatherLoose);
   const summaries = useBoard((s) => s.panelSummaries);
   const togglePanelSummaries = useBoard((s) => s.togglePanelSummaries);
+  const commandDockOpen = useBoard((s) => s.commandDockOpen);
+  const toggleCommandDock = useBoard((s) => s.toggleCommandDock);
   const createWorkspace = useBoard((s) => s.createWorkspace);
   const addShape = useBoard((s) => s.addShape);
 
@@ -199,6 +201,7 @@ export function ToolsMenu({
           ))}
           <div style={{ height: 1, margin: "8px 10px", background: "var(--cv-glass-edge)" }} />
           <div className="cv-section-label" style={sectionLabel}>Board</div>
+          {item("sidebar", "Command dock", () => { toggleCommandDock(); dismiss(); }, commandDockOpen ? "persistent project sidebar on" : "projects and agents in a persistent side panel", commandDockOpen)}
           {item("automations", "New orchestrator", () => { spawnOrchestrator(); dismiss(); }, "wire consoles, command all")}
           {item("accounts", "Team builder", () => { setTeamOpen(true); dismiss(); }, "roles × one CLI")}
           {item("shape", "Add shape", () => setSub((s) => (s === "shape" ? null : "shape")), "whiteboard", undefined, true)}

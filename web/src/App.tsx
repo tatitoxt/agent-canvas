@@ -73,6 +73,7 @@ const CardMenu = lazy(() => import("./components/CardMenu").then((m) => ({ defau
 const PaneMenu = lazy(() => import("./components/PaneMenu").then((m) => ({ default: m.PaneMenu })));
 const DigestPanel = lazy(() => import("./components/DigestPanel").then((m) => ({ default: m.DigestPanel })));
 const StudioPanel = lazy(() => import("./components/StudioPanel").then((m) => ({ default: m.StudioPanel })));
+const CommandDock = lazy(() => import("./components/CommandDock").then((m) => ({ default: m.CommandDock })));
 
 /** One boundary per overlay: a first-open chunk fetch must never blank the
  * rest of the canvas chrome, so each lazy overlay suspends alone. */
@@ -158,6 +159,16 @@ function Board() {
     if (zoomN.n > 0) zoomTo(getZoom() * (zoomN.dir > 0 ? 1.3 : 0.77), { duration: 160 });
   }, [zoomN, getZoom, zoomTo]);
   const chromeHidden = useBoard((s) => s.chromeHidden);
+  const commandDockOpen = useBoard((s) => s.commandDockOpen);
+  const rightRailLane = useBoard((s) => s.rightRailLane);
+  const [windowWidth, setWindowWidth] = useState(() => window.innerWidth);
+  useEffect(() => {
+    const onResize = () => setWindowWidth(window.innerWidth);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+  const dockedCommandCenter = commandDockOpen && !chromeHidden && windowWidth >= 900;
+  const commandDockLane = dockedCommandCenter ? 320 + rightRailLane : 0;
   const navRequest = useBoard((s) => s.navRequest);
   useEffect(() => {
     if (navRequest) setNav(navRequest.key);
@@ -537,6 +548,7 @@ function Board() {
         />
       )}
       {!chromeHidden && <SpawnBar />}
+      <div style={{ position: "absolute", top: 0, bottom: 0, left: 0, right: commandDockLane, zIndex: 0 }}>
       <ReactFlow
         className={boardEmpty ? "cv-board-empty" : undefined}
         nodes={rfNodes}
@@ -715,6 +727,10 @@ function Board() {
           </ViewportPortal>
         )}
       </ReactFlow>
+      </div>
+      {commandDockOpen && !chromeHidden && (
+        <Overlay><CommandDock docked={dockedCommandCenter} railLane={rightRailLane} /></Overlay>
+      )}
       {boardEmpty && !chromeHidden && !onboardingOpen && <CanvasEmptyState />}
       {connected === false && null}
       <OnboardingHint />

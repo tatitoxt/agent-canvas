@@ -963,6 +963,16 @@ export type BoardState = {
    * bubble) collapses to a single restore button. */
   chromeHidden: boolean;
   toggleChrome: () => void;
+  /** Persistent screen-edge Command Center dock. Unlike the floating panel,
+   * the dock reserves canvas width on wide screens. */
+  commandDockOpen: boolean;
+  toggleCommandDock: () => void;
+  setCommandDockOpen: (open: boolean) => void;
+  /** Measured width of the variable Spaces rail plus its right inset. The
+   * docked canvas lane reserves exactly this much chrome instead of assuming
+   * the rail is always its collapsed width. */
+  rightRailLane: number;
+  setRightRailLane: (width: number) => void;
   /** Bump counter → zoom the canvas in (1) or out (-1). */
   zoomN: { dir: number; n: number };
   /** Live canvas zoom percent (synced from the viewport) — the % readout. */
@@ -1838,6 +1848,21 @@ export const useBoard = create<BoardState>((set, get) => ({
   focusSpawn: () => set({ spawnOpen: true }),
   chromeHidden: false,
   toggleChrome: () => set((s) => ({ chromeHidden: !s.chromeHidden })),
+  commandDockOpen: localStorage.getItem("cv-command-dock") === "true",
+  toggleCommandDock: () => {
+    const commandDockOpen = !get().commandDockOpen;
+    localStorage.setItem("cv-command-dock", String(commandDockOpen));
+    set({ commandDockOpen });
+  },
+  setCommandDockOpen: (commandDockOpen) => {
+    localStorage.setItem("cv-command-dock", String(commandDockOpen));
+    set({ commandDockOpen });
+  },
+  rightRailLane: 136,
+  setRightRailLane: (rightRailLane) => {
+    if (Math.abs(get().rightRailLane - rightRailLane) < 1) return;
+    set({ rightRailLane });
+  },
   zoomN: { dir: 0, n: 0 },
   zoomPct: 100,
   viewportZoom: 1,

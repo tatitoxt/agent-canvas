@@ -95,6 +95,35 @@ async function cleanupWorkspace(port: number, token: string, workspaceName: stri
   });
 }
 
+test("Command Center dock reserves a persistent project lane", async ({ page }) => {
+  const { port, token } = stack();
+  await page.goto(`http://127.0.0.1:${port}/?token=${token}`);
+  await expect(page.locator(".react-flow")).toBeVisible({ timeout: 15_000 });
+
+  await page.getByRole("button", { name: "Toggle Command Center dock" }).click();
+  const dock = page.getByTestId("command-dock");
+  await expect(dock).toBeVisible();
+  await expect(dock).toContainText("Command Center");
+  await expect(dock.getByLabel("Filter projects and agents")).toBeVisible();
+
+  const viewportWidth = page.viewportSize()?.width ?? 1280;
+  const dockedBox = await page.locator(".react-flow").boundingBox();
+  expect(dockedBox).toBeTruthy();
+  expect(dockedBox!.width).toBeLessThan(viewportWidth - 300);
+  expect(dockedBox!.width).toBeGreaterThan(viewportWidth - 470);
+  const dockBox = await dock.boundingBox();
+  const spacesBox = await page.getByTestId("spaces-rail").boundingBox();
+  expect(dockBox).toBeTruthy();
+  expect(spacesBox).toBeTruthy();
+  expect(spacesBox!.x).toBeGreaterThanOrEqual(dockBox!.x + dockBox!.width - 1);
+
+  await page.reload();
+  await expect(dock).toBeVisible({ timeout: 8_000 });
+  await dock.getByRole("button", { name: "Close Command Center dock" }).click();
+  await expect(dock).toBeHidden();
+  await expect.poll(async () => (await page.locator(".react-flow").boundingBox())?.width ?? 0).toBeGreaterThan(viewportWidth - 8);
+});
+
 test("Command Center groups workspace agents and opens their terminal", async ({ page }) => {
   const { port, token, vault, repo } = stack();
   await page.addInitScript((v) => localStorage.setItem("cv-vault-dir", v), vault);
