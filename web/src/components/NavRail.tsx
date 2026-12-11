@@ -107,7 +107,7 @@ const hoverRow = (e: React.MouseEvent<HTMLButtonElement>, on: boolean) => {
 
 /** Board tiles — Deska's Spaces list. `menuSide` is which edge the
  * (future) flyouts open toward; today only tiles render. */
-function SpacesBubble() {
+function SpacesBubble({ navRef }: { navRef: React.RefObject<HTMLElement | null> }) {
   const boards = useBoard((s) => s.boards);
   const activeBoard = useBoard((s) => s.activeBoard);
   const setActiveBoard = useBoard((s) => s.setActiveBoard);
@@ -162,6 +162,8 @@ function SpacesBubble() {
 
   return (
     <nav
+      ref={navRef}
+      data-testid="spaces-rail"
       className="glass cv-menu-scroll"
       style={{
         ...bubble,
@@ -615,7 +617,7 @@ export const RightRail = memo(function RightRail() {
   const summaries = useBoard((s) => s.panelSummaries);
   const zoomPct = useBoard((s) => s.zoomPct);
   const commandDockOpen = useBoard((s) => s.commandDockOpen);
-  const spacesRef = useRef<HTMLDivElement>(null);
+  const spacesRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     const el = spacesRef.current;
@@ -634,9 +636,7 @@ export const RightRail = memo(function RightRail() {
 
   return (
     <div className="cv-right-rail" style={railColRight}>
-      <div ref={spacesRef} data-testid="spaces-rail" style={{ display: "flex", justifyContent: "flex-end", maxWidth: "100%", pointerEvents: "none" }}>
-        <SpacesBubble />
-      </div>
+      <SpacesBubble navRef={spacesRef} />
 
       <div style={{ flex: 1 }} />
 
