@@ -788,8 +788,14 @@ pub(crate) fn handle_fork_output(
             return;
         }
     };
-    let (_, source_name, command, source_cwd, _, workspace_id, permission, board_id, account_id) =
-        row;
+    let (_, source_name, command, _, _, workspace_id, permission, board_id, account_id) = row;
+    let source_cwd = match state.store.agent_cwd(&agent_id) {
+        Ok(cwd) => cwd,
+        Err(error) => {
+            finish(false, None, String::new(), Some(error.to_string()));
+            return;
+        }
+    };
     let Some(source_worktree) = agent_worktree_dir(state, &agent_id) else {
         finish(
             false,
