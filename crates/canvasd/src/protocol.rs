@@ -318,6 +318,14 @@ pub enum ClientMsg {
         #[serde(default)]
         request_id: Option<String>,
     },
+    /// Fork an agent's git-visible output into a fresh worktree/agent. This
+    /// copies files and branch state only; it never claims to fork provider
+    /// conversation state.
+    ForkOutput {
+        agent_id: String,
+        #[serde(default)]
+        request_id: Option<String>,
+    },
     /// Register an artifact (an agent's deliverable — a report, plan,
     /// exported file). Agents emit these via canvasctl.
     ArtifactCreate {
@@ -923,6 +931,17 @@ pub enum ServerMsg {
         output: String,
         commit_sha: Option<String>,
         pr_url: Option<String>,
+        error: Option<String>,
+    },
+    /// Correlated result for a ForkOutput request. `agent_id` is the source;
+    /// `forked_agent_id` appears only after the fresh fork was spawned and its
+    /// output copy completed.
+    ForkOutputResult {
+        request_id: Option<String>,
+        agent_id: String,
+        forked_agent_id: Option<String>,
+        success: bool,
+        output: String,
         error: Option<String>,
     },
     /// Vault file listing (VaultList answer): "sub/path.md" entries.

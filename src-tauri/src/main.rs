@@ -317,6 +317,7 @@ fn spawn_agent(
         board_id,
         account_id,
         initial_input,
+        chain_override: None,
     })
 }
 
@@ -2003,6 +2004,114 @@ fn tauri_agent_worktree(state: &State<'_, CanvasState>, agent_id: &str) -> Resul
         .map_err(|e| e.to_string())?;
     canvasd::gitship::worktree_for_agent(&state.repo_root, repo, worktree)
         .ok_or_else(|| "no worktree for agent".to_string())
+}
+
+#[tauri::command]
+fn fork_output(
+    app: AppHandle,
+    state: State<'_, CanvasState>,
+    agent_id: String,
+) -> Result<serde_json::Value, String> {
+    let failure = |message: String| {
+        Ok(serde_json::json!({
+            "success": false,
+            "forked_agent_id": null,
+            "output": "",
+            "error": message,
+        }))
+    };
+    let row = match state.store.agent_record(&agent_id) {
+        Ok(Some(row)) => row,
+        Ok(None) => return failure("agent session not found".to_string()),
+        Err(error) => return failure(error.to_string()),
+    };
+    let (_, source_name, command, _, _, workspace_id, permission, board_id, account_id) = row;
+    let source_cwd = match state.store.agent_cwd(&agent_id) {
+        Ok(cwd) => cwd,
+        Err(error) => return failure(error.to_string()),
+    };
+    let Some(source_worktree) = canvasd::gitship::worktree_for_agent(
+        &state.repo_root,
+        state
+            .store
+            .agent_repo(&agent_id)
+            .map_err(|error| error.to_string())?,
+        state
+            .store
+            .agent_worktree(&agent_id)
+            .map_err(|error| error.to_string())?,
+    ) else {
+        return failure("no worktree for agent".to_string());
+    };
+    let repo_root = workspace_id
+        .as_deref()
+        .and_then(|workspace| state.store.workspace_repo(workspace).ok().flatten())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| state.repo_root.clone());
+    let fork_name = format!("{source_name} fork");
+    let spawned = state.orchestrator.spawn(
+        &fork_name,
+        &command,
+        &source_cwd,
+        workspace_id.as_deref(),
+        &permission,
+        board_id.as_deref(),
+        account_id.as_deref(),
+        None,
+        Some(vec![command.clone()]),
+        None,
+    );
+    let (forked_id, board, ready) = match spawned {
+        Ok(spawned) => spawned,
+        Err(error) => return failure(error),
+    };
+    let target_worktree = state
+        .store
+        .agent_worktree_abs(&forked_id, &state.repo_root)
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| repo_root.join(".canvas-worktrees").join(&forked_id));
+    match canvasd::fork::copy_output(&source_worktree, &target_worktree) {
+        Ok(outcome) => {
+            let _ = ready.send(());
+            emit_control(
+                &app,
+                &ServerMsg::Spawned {
+                    agent_id: forked_id.clone(),
+                    name: fork_name,
+                    command,
+                    permission,
+                    workspace_id,
+                    board_id: board,
+                    fallback_from: None,
+                    worktree: Some(target_worktree.to_string_lossy().to_string()),
+                    session: state.store.agent_session(&forked_id).ok().flatten(),
+                },
+            );
+            Ok(serde_json::json!({
+                "success": true,
+                "forked_agent_id": forked_id,
+                "output": outcome.output,
+                "error": null,
+            }))
+        }
+        Err(error) => {
+            let _ = state.orchestrator.confirm_destructive(&forked_id, "forget");
+            let _ = canvasd::fork::remove_failed_worktree(&repo_root, &target_worktree);
+            emit_control(
+                &app,
+                &ServerMsg::ForkOutputResult {
+                    request_id: None,
+                    agent_id: agent_id.clone(),
+                    forked_agent_id: None,
+                    success: false,
+                    output: String::new(),
+                    error: Some(error.to_string()),
+                },
+            );
+            failure(error.to_string())
+        }
+    }
 }
 
 #[tauri::command]
@@ -5598,6 +5707,7 @@ fn main() {
             artifact_delete,
             git_push,
             git_ship,
+            fork_output,
             studio_doc,
             vault_list,
             repo_tree,

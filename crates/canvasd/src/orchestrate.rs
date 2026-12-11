@@ -81,6 +81,10 @@ pub struct SpawnParams {
     pub board_id: Option<String>,
     pub account_id: Option<String>,
     pub initial_input: Option<String>,
+    /// Explicit CLI fallback chain. Respawn/fork-style exact relaunches pass
+    /// the launch command here so a missing CLI does not silently turn into a
+    /// different agent implementation.
+    pub chain_override: Option<Vec<String>>,
 }
 
 /// Inputs for an edge-owned delegation spawn.
@@ -1092,7 +1096,7 @@ impl Orchestrator {
             params.board_id.as_deref(),
             params.account_id.as_deref(),
             params.initial_input.as_deref(),
-            None,
+            params.chain_override,
             None,
         )?;
         if let Some(text) = params.initial_input.clone() {

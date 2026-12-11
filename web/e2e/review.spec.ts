@@ -45,8 +45,10 @@ async function cleanupWorkspace(port: number, token: string, workspaceName: stri
   const initial = await snapshotOf(port, token);
   const workspaceId = (initial.workspaces ?? []).find((workspace: { name?: string; workspace_id?: string }) => workspace.name === workspaceName)?.workspace_id;
   if (!workspaceId) return;
-  const resolvedAgentId = agentId ?? (initial.agents ?? []).find((agent: { workspace_id?: string }) => agent.workspace_id === workspaceId)?.agent_id;
-  if (resolvedAgentId) {
+  const resolvedAgentIds = agentId
+    ? [agentId]
+    : (initial.agents ?? []).filter((agent: { workspace_id?: string }) => agent.workspace_id === workspaceId).map((agent: { agent_id?: string }) => agent.agent_id).filter(Boolean) as string[];
+  for (const resolvedAgentId of resolvedAgentIds) {
     await controlSocket<void>(port, token, (ws, _snapshot, done, fail) => {
       ws.send(JSON.stringify({ cmd: "confirm_destructive", agent_id: resolvedAgentId, action: "forget" }));
       const onMessage = (data: WebSocket.RawData) => {
@@ -143,6 +145,24 @@ test("Review renders a workspace worktree diff by file and opens from Source Con
     await expect(review.locator("button[title='send this hunk of e2e-review.txt as review context']")).toBeVisible();
     await addFile.click();
     await expect(page.locator(".glass-pill").filter({ hasText: "review context queued" })).toBeVisible({ timeout: 3_000 });
+
+    await review.getByRole("button", { name: "fork output" }).click();
+    await expect(page.locator(".glass-pill").filter({ hasText: "forked" })).toBeVisible({ timeout: 8_000 });
+    await expect(review).toContainText("2 worktrees", { timeout: 8_000 });
+    const snapshot = await snapshotOf(port, token);
+    const workspaceId = (snapshot.workspaces ?? []).find((workspace: { name?: string; workspace_id?: string }) => workspace.name === workspaceName)?.workspace_id;
+    const forked = (snapshot.agents ?? []).find((agent: { workspace_id?: string; name?: string }) => agent.workspace_id === workspaceId && agent.name?.endsWith(" fork"));
+    expect(forked?.agent_id).toBeTruthy();
+    const source = (snapshot.agents ?? []).find((agent: { workspace_id?: string; name?: string }) => agent.workspace_id === workspaceId && !agent.name?.endsWith(" fork"));
+    expect(source?.agent_id).toBeTruthy();
+    const sourceBox = await page.locator(`.react-flow__node[data-id='${source.agent_id}']`).boundingBox();
+    const forkBox = await page.locator(`.react-flow__node[data-id='${forked.agent_id}']`).boundingBox();
+    expect(sourceBox).toBeTruthy();
+    expect(forkBox).toBeTruthy();
+    const overlapX = Math.max(0, Math.min(sourceBox!.x + sourceBox!.width, forkBox!.x + forkBox!.width) - Math.max(sourceBox!.x, forkBox!.x));
+    const overlapY = Math.max(0, Math.min(sourceBox!.y + sourceBox!.height, forkBox!.y + forkBox!.height) - Math.max(sourceBox!.y, forkBox!.y));
+    expect(overlapX * overlapY).toBe(0);
+    expect(readFileSync(resolve(repo, ".canvas-worktrees", forked.agent_id, "e2e-review.txt"), "utf8")).toBe("hello review\nsecond line\n");
   } finally {
     await cleanupWorkspace(port, token, workspaceName);
   }

@@ -2185,6 +2185,10 @@ fn handle_client_msg_scoped(
                 request_id,
             },
         ),
+        ClientMsg::ForkOutput {
+            agent_id,
+            request_id,
+        } => handlers::agents::handle_fork_output(state, send_control, agent_id, request_id),
         ClientMsg::ArtifactCreate {
             board_id,
             agent_id,

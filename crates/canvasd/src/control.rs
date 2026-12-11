@@ -616,6 +616,7 @@ fn snapshot_features() -> Vec<String> {
         "coordinator_input_recovery".to_string(),
         "obsidian_bridge".to_string(),
         "git_ship".to_string(),
+        "fork_output".to_string(),
     ];
     #[cfg(unix)]
     features.push("process_suspend".to_string());
@@ -1236,6 +1237,7 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
                 board_id,
                 account_id,
                 initial_input,
+                chain_override: None,
             };
             if let ControlIdentity::Agent(caller) = identity {
                 // A child can never climb above the authenticated caller. If
@@ -1686,6 +1688,7 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
         }
         ClientMsg::GitPush { .. } => unsupported(orchestrator, "git_push"),
         ClientMsg::GitShip { .. } => unsupported(orchestrator, "git_ship"),
+        ClientMsg::ForkOutput { .. } => unsupported(orchestrator, "fork_output"),
         ClientMsg::StudioDoc { .. } => unsupported(orchestrator, "studio_doc"),
         ClientMsg::CreateAccount { .. } => unsupported(orchestrator, "create_account"),
         ClientMsg::DeleteAccount { .. } => unsupported(orchestrator, "delete_account"),

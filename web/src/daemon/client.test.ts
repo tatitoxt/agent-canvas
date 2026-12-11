@@ -858,4 +858,32 @@ describe("CanvasClient git ship", () => {
     await expect(client.gitShip("agent-a", "commit", "message")).rejects.toThrow("does not support git ship");
     expect(socket.send).not.toHaveBeenCalled();
   });
+
+  it("sends a correlated fork output request and resolves its matching result", async () => {
+    const { client, socket } = createClient(["fork_output"]);
+    const forked = client.forkOutput("agent-a");
+    const request = JSON.parse(socket.send.mock.calls[0][0] as string) as { request_id?: string };
+    expect(request).toMatchObject({ cmd: "fork_output", agent_id: "agent-a" });
+    expect(request.request_id).toBeTruthy();
+
+    socket.onmessage?.({
+      data: JSON.stringify({
+        type: "fork_output_result",
+        request_id: request.request_id,
+        agent_id: "agent-a",
+        forked_agent_id: "agent-b",
+        success: true,
+        output: "copied",
+        error: null,
+      }),
+    } as MessageEvent);
+
+    await expect(forked).resolves.toMatchObject({ success: true, forked_agent_id: "agent-b", output: "copied" });
+  });
+
+  it("rejects fork output before sending when the daemon does not advertise it", async () => {
+    const { client, socket } = createClient([]);
+    await expect(client.forkOutput("agent-a")).rejects.toThrow("does not support fork output");
+    expect(socket.send).not.toHaveBeenCalled();
+  });
 });

@@ -23,6 +23,8 @@ export function ReviewPanel() {
   const reviewAgentId = useBoard((s) => s.reviewAgentId);
   const setReviewAgent = useBoard((s) => s.setReviewAgent);
   const sendAgentMessage = useBoard((s) => s.sendAgentMessage);
+  const forkOutput = useBoard((s) => s.forkOutput);
+  const forkOutputStates = useBoard((s) => s.forkOutputStates);
   const notify = useBoard((s) => s.notify);
   const { openTerm } = usePanelActions();
 
@@ -56,6 +58,13 @@ export function ReviewPanel() {
     const sent = sendAgentMessage(selectedId, buildReviewPrompt(file, hunk));
     notify(sent ? `review context queued for ${selectedName ?? "agent"}` : "review context was not sent");
   }, [selectedId, selectedName, sendAgentMessage, notify]);
+  const forkPending = selectedId ? Boolean(forkOutputStates[selectedId]) : false;
+  const forkSelectedOutput = useCallback(() => {
+    if (!selectedId || forkPending) return;
+    void forkOutput(selectedId).then((forkedId) => {
+      if (forkedId) setReviewAgent(forkedId);
+    });
+  }, [selectedId, forkPending, forkOutput, setReviewAgent]);
 
   return (
     <div style={{ ...panelRoot, padding: "10px 12px" }}>
@@ -81,6 +90,14 @@ export function ReviewPanel() {
               onClick={() => requestDiff(selected.id)}
             >
               refresh
+            </button>
+            <button
+              className="cv-mini-btn"
+              title={`fork ${selected.name}'s files into a fresh worktree/agent (conversation is not copied)`}
+              disabled={forkPending}
+              onClick={forkSelectedOutput}
+            >
+              {forkPending ? "forking…" : "fork output"}
             </button>
             <button
               className="cv-mini-btn"

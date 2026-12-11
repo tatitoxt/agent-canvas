@@ -54,6 +54,7 @@ type ConnectionSliceDeps = {
     origin?: Point | null,
   ) => Point[];
   DEFAULT_AGENT_CARD_SIZE: { w: number; h: number };
+  AGENT_CARD_GAP: number;
   sysNotify: (title: string, body: string, focusId?: string) => void;
   persistCanvasValue: <T>(baseKey: string, canvasId: string | null | undefined, value: T) => boolean;
   loadCanvasValue: <T>(baseKey: string, canvasId: string | null, previousCanvasId: string | null, current: T, mergePendingValues?: (restored: T, pending: T) => T) => T;
@@ -119,6 +120,38 @@ function restoreCoordinatorReceipts(
   return log;
 }
 
+function workspaceSpawnPlacement(
+  state: BoardState,
+  agentId: string,
+  workspaceId: string,
+  size: { w: number; h: number },
+  gap: number,
+): { x: number; y: number; row: number } | null {
+  const stepY = size.h + gap;
+  const siblings = Object.values(state.agents)
+    .filter((a) => a.id !== agentId && a.workspace_id === workspaceId)
+    .map((agent, index) => ({ agent, index }))
+    .sort((a, b) => (a.agent.seenAt ?? 0) - (b.agent.seenAt ?? 0) || a.index - b.index)
+    .map(({ agent }) => agent);
+  const occupied = siblings.map((a, index) => {
+    const explicit = state.positions[a.id];
+    const position = explicit ?? { x: 24, y: 64 + index * stepY };
+    return {
+      ...position,
+      w: state.agentSizes[a.id]?.w ?? size.w,
+      h: state.agentSizes[a.id]?.h ?? size.h,
+    };
+  });
+  const fits = (x: number, y: number) => !occupied.some((r) =>
+    x < r.x + r.w + 18 && x + size.w + 18 > r.x && y < r.y + r.h + 18 && y + size.h + 18 > r.y,
+  );
+  for (let row = 0; row < 200; row += 1) {
+    const candidate = { x: 24, y: 64 + row * stepY, row };
+    if (fits(candidate.x, candidate.y)) return candidate;
+  }
+  return null;
+}
+
 export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, deps: ConnectionSliceDeps): Pick<BoardState, "connect"> {
   const {
     clearPendingAgentName,
@@ -127,6 +160,7 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
     ptySkipBytes,
     getAgentSpawnPositions,
     DEFAULT_AGENT_CARD_SIZE,
+    AGENT_CARD_GAP,
     sysNotify,
     persistCanvasValue,
     loadCanvasValue,
@@ -215,14 +249,25 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
               set({ pendingSpawnPositions });
               get().moveNode(msg.agent_id, namedSpawn.x, namedSpawn.y);
             }
-            // An unclaimed loose spawn still needs a STABLE birth position.
-            // The canvas fallback grid is viewport-relative and re-evaluated
-            // on every board recompute, so a card left implicit teleports
-            // into the current view as soon as any store write lands mid-pan
-            // (PTY output flushes several times a second) — dragging the
-            // card back into the viewport halo and waking its suspended
-            // terminal/preview. Freeze the in-view birth position once, here,
-            // so every spawn path (dock, thread, quick spawn) stays put.
+            // Workspace children need a frozen birth position. Their implicit
+            // fallback is a vertical stack, so a child inserted after an
+            // explicitly-positioned sibling otherwise reuses row zero and lands
+            // exactly on top of it (the fork-output audit caught this).
+            if (!pSpawn && !namedSpawn && msg.workspace_id && !get().positions[msg.agent_id]) {
+              const st = get();
+              const spot = workspaceSpawnPlacement(st, msg.agent_id, msg.workspace_id, DEFAULT_AGENT_CARD_SIZE, AGENT_CARD_GAP);
+              if (spot) {
+                const wsSize = st.workspaceSizes[msg.workspace_id] ?? { w: 900, h: 540 };
+                const neededHeight = 100 + (spot.row + 1) * (DEFAULT_AGENT_CARD_SIZE.h + AGENT_CARD_GAP);
+                if (neededHeight > wsSize.h) {
+                  get().resizeWorkspace(msg.workspace_id, Math.max(wsSize.w, 520), neededHeight);
+                }
+                get().moveNode(msg.agent_id, spot.x, spot.y, false);
+              }
+            }
+            // An unclaimed loose spawn also needs a stable birth position;
+            // the viewport-relative fallback otherwise re-evaluates on every
+            // board recompute and can teleport the card during PTY flushes.
             if (!pSpawn && !namedSpawn && !msg.workspace_id && !get().positions[msg.agent_id]) {
               const st = get();
               const spawnBoard = msg.board_id ?? "main";
