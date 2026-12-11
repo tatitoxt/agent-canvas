@@ -1,5 +1,5 @@
 import { useEffect, useMemo } from "react";
-import { useBoard } from "../store/board";
+import { orderedAgents, useBoard } from "../store/board";
 import { panelRoot } from "./panelChrome";
 import { EmptyState } from "./EmptyState";
 import { usePanelActions } from "./panelCtx";
@@ -24,10 +24,9 @@ export function ReviewPanel() {
 
   const trees = useMemo(
     () =>
-      Object.values(agents)
+      orderedAgents(Object.values(agents))
         .filter((agent) => (agent.board_id ?? "main") === activeBoard)
-        .filter((agent) => (agent.worktree || agent.branch) && (agent.status !== "exited" || (agent.files ?? 0) > 0))
-        .sort((a, b) => (b.files ?? 0) - (a.files ?? 0) || a.name.localeCompare(b.name)),
+        .filter((agent) => (agent.worktree || agent.branch) && (agent.status !== "exited" || (agent.files ?? 0) > 0)),
     [agents, activeBoard],
   );
 

@@ -201,7 +201,10 @@ export function SourceControlPanel() {
                 </button>
                 <button
                   title={`review ${a.name}'s uncommitted diff`}
-                  onClick={() => useBoard.getState().openReview(a.id)}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    useBoard.getState().openReview(a.id);
+                  }}
                   style={{ border: "none", background: "transparent", color: "var(--cv-accent)", fontSize: "var(--cv-text-xxs)", fontWeight: 600, padding: 0, cursor: "pointer" }}
                 >
                   review diff

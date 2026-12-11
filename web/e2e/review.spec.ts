@@ -127,6 +127,11 @@ test("Review renders a workspace worktree diff by file and opens from Source Con
 
     const review = page.locator(".react-flow__node[data-id='panel-review']");
     await expect(review).toBeVisible();
+    await expect.poll(async () => {
+      const reviewZ = await review.evaluate((el) => Number(getComputedStyle(el).zIndex));
+      const sourceZ = await sourceControl.evaluate((el) => Number(getComputedStyle(el).zIndex));
+      return reviewZ > sourceZ;
+    }, { timeout: 5_000 }).toBe(true);
     await expect(review).toContainText("1 worktree", { timeout: 8_000 });
     await expect(review).toContainText("e2e-review.txt", { timeout: 8_000 });
     await expect(review).toContainText("hello review", { timeout: 8_000 });
