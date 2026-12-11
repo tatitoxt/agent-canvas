@@ -1,5 +1,5 @@
 import { test, expect } from "./fixtures.mjs";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import WebSocket from "ws";
 
@@ -92,13 +92,16 @@ async function cleanupWorkspace(port: number, token: string, workspaceName: stri
 }
 
 test("Review renders a workspace worktree diff by file and opens from Source Control", async ({ page }) => {
-  const { port, token, vault, repo } = stack();
+  const { port, token, vault, repo, home } = stack();
   const workspaceName = `Review E2E ${Date.now()}`;
-  await page.addInitScript((v) => localStorage.setItem("cv-vault-dir", v), vault);
-  await page.goto(`http://127.0.0.1:${port}/?token=${token}`);
-  await expect(page.locator(".react-flow")).toBeVisible({ timeout: 15_000 });
-
+  const ampPath = resolve(home, "bin", "amp");
+  const originalAmp = readFileSync(ampPath, "utf8");
+  writeFileSync(ampPath, "#!/bin/sh\nprintf 'fake Amp session\\n'\nprintf 'process write\\n' > process-startup.txt\nsleep 30\n");
   try {
+    await page.addInitScript((v) => localStorage.setItem("cv-vault-dir", v), vault);
+    await page.goto(`http://127.0.0.1:${port}/?token=${token}`);
+    await expect(page.locator(".react-flow")).toBeVisible({ timeout: 15_000 });
+
     await page.locator("button[title^='Tools —']").click();
     const tools = page.getByRole("dialog", { name: "Tools panel" });
     await tools.getByRole("button", { name: "New workspace" }).click();
@@ -122,6 +125,7 @@ test("Review renders a workspace worktree diff by file and opens from Source Con
     await expect(sourceControl).toBeVisible();
     const worktree = await sourceControl.locator("div[title]").first().getAttribute("title");
     expect(worktree).toBeTruthy();
+    await expect.poll(() => existsSync(resolve(worktree!, "process-startup.txt")), { timeout: 5_000 }).toBe(true);
 
     writeFileSync(resolve(worktree!, "e2e-review.txt"), "hello review\nsecond line\n");
     await expect(sourceControl).toContainText("e2e-review.txt", { timeout: 8_000 });
@@ -149,7 +153,7 @@ test("Review renders a workspace worktree diff by file and opens from Source Con
     await review.getByRole("button", { name: "fork output" }).click();
     await expect(page.locator(".glass-pill").filter({ hasText: "forked" })).toBeVisible({ timeout: 8_000 });
     const forkChipText = await review.locator("button[title='review amp fork']").textContent();
-    expect(forkChipText).toContain("1 changed");
+    expect(forkChipText).toContain("2 changed");
     await expect(review).toContainText("2 worktrees", { timeout: 8_000 });
     const snapshot = await snapshotOf(port, token);
     const workspaceId = (snapshot.workspaces ?? []).find((workspace: { name?: string; workspace_id?: string }) => workspace.name === workspaceName)?.workspace_id;
@@ -165,7 +169,9 @@ test("Review renders a workspace worktree diff by file and opens from Source Con
     const overlapY = Math.max(0, Math.min(sourceBox!.y + sourceBox!.height, forkBox!.y + forkBox!.height) - Math.max(sourceBox!.y, forkBox!.y));
     expect(overlapX * overlapY).toBe(0);
     expect(readFileSync(resolve(repo, ".canvas-worktrees", forked.agent_id, "e2e-review.txt"), "utf8")).toBe("hello review\nsecond line\n");
+    expect(readFileSync(resolve(repo, ".canvas-worktrees", forked.agent_id, "process-startup.txt"), "utf8")).toBe("process write\n");
   } finally {
+    writeFileSync(ampPath, originalAmp);
     await cleanupWorkspace(port, token, workspaceName);
   }
 });

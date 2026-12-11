@@ -24,6 +24,16 @@ pub struct ForkError {
     pub message: String,
 }
 
+/// A fork target whose worktree and file output are fully prepared while its
+/// agent process has not started yet. Callers pass `agent_id` to the exact
+/// preallocated spawn path; on spawn failure they discard the prepared fork.
+#[derive(Clone, Debug)]
+pub struct PreparedFork {
+    pub agent_id: String,
+    pub target_worktree: PathBuf,
+    pub outcome: ForkCopyOutcome,
+}
+
 impl ForkError {
     fn new(stage: &'static str, message: impl Into<String>) -> Self {
         Self {
@@ -247,7 +257,7 @@ fn copy_untracked_file(source: &Path, target: &Path, relative: &Path) -> Result<
 /// Copy the source worktree's git-visible output into `target`. The target
 /// must be clean and is expected to be a freshly-created Canvas worktree;
 /// this guard prevents the operation from erasing unrelated operator work.
-pub fn copy_output(source: &Path, target: &Path) -> Result<ForkCopyOutcome, ForkError> {
+fn copy_output(source: &Path, target: &Path) -> Result<ForkCopyOutcome, ForkError> {
     if !source.is_dir() {
         return Err(ForkError::new("validate", "source worktree does not exist"));
     }
@@ -321,9 +331,45 @@ pub fn copy_output(source: &Path, target: &Path) -> Result<ForkCopyOutcome, Fork
     })
 }
 
+/// Reserve the fork identity/worktree and copy the source output before any
+/// process can write into the target. Copy failures clean up the reservation;
+/// spawn failures remain the caller's responsibility because the process may
+/// already exist and must be stopped before discarding the worktree.
+pub fn prepare_copy(
+    agents: &crate::agent::AgentManager,
+    repo_root: &Path,
+    source_worktree: &Path,
+    fork_name: &str,
+) -> Result<PreparedFork, ForkError> {
+    let prepared = agents
+        .prepare_worktree(repo_root, fork_name)
+        .map_err(|error| ForkError::new("prepare", format!("{error:#}")))?;
+    match copy_output(source_worktree, &prepared.path) {
+        Ok(outcome) => Ok(PreparedFork {
+            agent_id: prepared.agent_id,
+            target_worktree: prepared.path,
+            outcome,
+        }),
+        Err(error) => {
+            let _ = remove_failed_worktree(repo_root, &prepared.path);
+            Err(error)
+        }
+    }
+}
+
+/// Remove the reserved worktree/branch for a fork whose process never became
+/// a registered agent. The caller stops any partial process separately.
+pub fn discard_prepared(repo_root: &Path, prepared: &PreparedFork) -> Result<(), ForkError> {
+    remove_failed_worktree(repo_root, &prepared.target_worktree)
+}
+
 /// Remove a worktree created by a failed fork attempt. This is intentionally
 /// a separate small interface so callers only pay for cleanup on the error path.
-pub fn remove_failed_worktree(repo_root: &Path, worktree: &Path) -> Result<(), ForkError> {
+fn remove_failed_worktree(repo_root: &Path, worktree: &Path) -> Result<(), ForkError> {
+    let branch = output(worktree, &["rev-parse", "--abbrev-ref", "HEAD"], "cleanup")
+        .ok()
+        .map(|output| stdout_text(&output))
+        .filter(|branch| branch != "HEAD" && !branch.is_empty());
     output(
         repo_root,
         &[
@@ -336,12 +382,17 @@ pub fn remove_failed_worktree(repo_root: &Path, worktree: &Path) -> Result<(), F
         ],
         "cleanup",
     )?;
+    if let Some(branch) = branch {
+        // Failed forks create a single-purpose branch. Removing it is
+        // best-effort cleanup; the worktree itself is already gone.
+        let _ = output(repo_root, &["branch", "-D", branch.as_str()], "cleanup");
+    }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::copy_output;
+    use super::{copy_output, remove_failed_worktree};
     use std::path::Path;
     use std::process::Command;
 
@@ -471,5 +522,14 @@ mod tests {
             std::fs::read_to_string(target.join("operator.txt")).unwrap(),
             "do not erase\n"
         );
+    }
+
+    #[test]
+    fn failed_fork_cleanup_removes_the_worktree_branch() {
+        let (_tmp, _source, target) = fixture();
+        let root = target.parent().unwrap();
+        remove_failed_worktree(root, &target).unwrap();
+        assert!(!target.exists());
+        assert_eq!(git(root, &["branch", "--list", "fork-target"]), "");
     }
 }

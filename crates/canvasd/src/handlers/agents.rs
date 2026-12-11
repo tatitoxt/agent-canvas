@@ -134,6 +134,7 @@ pub(crate) fn handle_resume_agent(
     match spawn_agent_inner(
         state,
         Some(&row.0),
+        None,
         &row.1,
         &resume_command,
         ".",
@@ -215,6 +216,7 @@ pub(crate) fn handle_fresh_agent_session(
     match spawn_agent_inner(
         state,
         Some(&row.0),
+        None,
         &row.1,
         &launch_command,
         ".",
@@ -811,8 +813,22 @@ pub(crate) fn handle_fork_output(
         .map(PathBuf::from)
         .unwrap_or_else(|| state.repo_root.clone());
     let fork_name = format!("{source_name} fork");
-    match spawn_agent(
+    let prepared = match canvasd::fork::prepare_copy(
+        &state.agents,
+        &repo_root,
+        &source_worktree,
+        &fork_name,
+    ) {
+        Ok(prepared) => prepared,
+        Err(error) => {
+            finish(false, None, String::new(), Some(error.to_string()));
+            return;
+        }
+    };
+    let target_worktree = prepared.target_worktree.clone();
+    match spawn_agent_preallocated(
         state,
+        &prepared.agent_id,
         &fork_name,
         &command,
         &source_cwd,
@@ -821,51 +837,39 @@ pub(crate) fn handle_fork_output(
         board_id.as_deref(),
         account_id.as_deref(),
         None,
-        Some(vec![command.clone()]),
         None,
     ) {
         Ok((forked_id, board, ready)) => {
-            let target_worktree = state
+            let _ = ready.send(());
+            let worktree = state
                 .agents
                 .worktree(&forked_id)
-                .unwrap_or_else(|| repo_root.join(".canvas-worktrees").join(&forked_id));
-            match canvasd::fork::copy_output(&source_worktree, &target_worktree) {
-                Ok(outcome) => {
-                    let _ = ready.send(());
-                    let worktree = state
-                        .agents
-                        .worktree(&forked_id)
-                        .map(|path| path.to_string_lossy().to_string());
-                    send_control(ServerMsg::Spawned {
-                        agent_id: forked_id.clone(),
-                        name: fork_name,
-                        command,
-                        permission,
-                        workspace_id,
-                        board_id: board,
-                        fallback_from: None,
-                        worktree,
-                        session: state.store.agent_session(&forked_id).ok().flatten(),
-                    });
-                    let paths = crate::dirty_files(&target_worktree);
-                    send_control(ServerMsg::Diff {
-                        agent_id: forked_id.clone(),
-                        files: paths.len() as u32,
-                        paths,
-                        branch: crate::worktree_branch(&target_worktree),
-                    });
-                    finish(true, Some(forked_id), outcome.output, None);
-                }
-                Err(error) => {
-                    cleanup_unregistered_agent(state, &forked_id);
-                    let _ = state.store.remove_agent(&forked_id);
-                    let _ = canvasd::fork::remove_failed_worktree(&repo_root, &target_worktree);
-                    drop(ready);
-                    finish(false, None, String::new(), Some(error.to_string()));
-                }
-            }
+                .map(|path| path.to_string_lossy().to_string());
+            send_control(ServerMsg::Spawned {
+                agent_id: forked_id.clone(),
+                name: fork_name,
+                command,
+                permission,
+                workspace_id,
+                board_id: board,
+                fallback_from: None,
+                worktree,
+                session: state.store.agent_session(&forked_id).ok().flatten(),
+            });
+            let paths = crate::dirty_files(&target_worktree);
+            send_control(ServerMsg::Diff {
+                agent_id: forked_id.clone(),
+                files: paths.len() as u32,
+                paths,
+                branch: crate::worktree_branch(&target_worktree),
+            });
+            finish(true, Some(forked_id), prepared.outcome.output, None);
         }
-        Err(error) => finish(false, None, String::new(), Some(error.to_string())),
+        Err(error) => {
+            let _ = state.agents.kill(&prepared.agent_id);
+            let _ = canvasd::fork::discard_prepared(&repo_root, &prepared);
+            finish(false, None, String::new(), Some(error.to_string()));
+        }
     }
 }
 

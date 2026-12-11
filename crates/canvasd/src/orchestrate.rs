@@ -444,6 +444,7 @@ impl Orchestrator {
     ) -> Result<(String, Option<String>, RegistrationGate), String> {
         self.spawn_internal(
             None,
+            None,
             name,
             command,
             cwd,
@@ -457,10 +458,47 @@ impl Orchestrator {
         )
     }
 
+    /// Spawn a fresh agent using an identity/worktree reserved before launch.
+    /// The id must come from `AgentManager::prepare_worktree`; callers use
+    /// this when files must be copied into the target before the process can
+    /// write there.
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_preallocated(
+        &self,
+        agent_id: &str,
+        name: &str,
+        command: &str,
+        cwd: &str,
+        workspace_id: Option<&str>,
+        permission: &str,
+        board_id: Option<&str>,
+        account_id: Option<&str>,
+        initial_input: Option<&str>,
+        automation: Option<(u64, bool)>,
+    ) -> Result<(String, Option<String>, RegistrationGate), String> {
+        self.spawn_internal(
+            None,
+            Some(agent_id),
+            name,
+            command,
+            cwd,
+            workspace_id,
+            permission,
+            board_id,
+            account_id,
+            initial_input,
+            // Preallocated spawns are exact relaunches: fallback would move the
+            // replacement into a different worktree than the prepared copy.
+            Some(vec![command.to_string()]),
+            automation,
+        )
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn spawn_internal(
         &self,
         existing_id: Option<&str>,
+        preallocated_id: Option<&str>,
         name: &str,
         command: &str,
         cwd: &str,
@@ -540,6 +578,18 @@ impl Orchestrator {
             let spawned = if let Some(existing_id) = existing_id {
                 self.agents.spawn_with_id(
                     existing_id,
+                    name,
+                    &cmd_attempt,
+                    cwd,
+                    &repo_root,
+                    permission,
+                    out_tx.clone(),
+                    exit_tx.clone(),
+                    &pty_env,
+                )
+            } else if let Some(preallocated_id) = preallocated_id {
+                self.agents.spawn_with_id(
+                    preallocated_id,
                     name,
                     &cmd_attempt,
                     cwd,
@@ -916,6 +966,7 @@ impl Orchestrator {
             .unwrap_or_else(|| ".".to_string());
         let (id, board, ready) = self.spawn_internal(
             Some(&id),
+            None,
             &name,
             &command,
             &spawn_rel,
@@ -979,6 +1030,7 @@ impl Orchestrator {
             .map_err(|e| e.to_string())?;
         let resumed = self.spawn_internal(
             Some(&row.0),
+            None,
             &row.1,
             &command,
             &cwd,
@@ -1041,6 +1093,7 @@ impl Orchestrator {
             .map_err(|e| e.to_string())?;
         let resumed = self.spawn_internal(
             Some(&row.0),
+            None,
             &row.1,
             launch_command,
             &cwd,
