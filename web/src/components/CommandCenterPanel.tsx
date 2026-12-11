@@ -108,6 +108,12 @@ function groupAgents(
  * projects/worktrees first, agents/chats underneath, with fast jump and ship
  * actions. It complements Mission Map instead of replacing it. */
 export function CommandCenterPanel() {
+  return <CommandCenterContent style={{ ...panelRoot, padding: "12px 10px" }} />;
+}
+
+/** Shared command-center body. The canvas panel supplies the floating-panel
+ * frame; the dock supplies a fixed screen-edge frame. */
+export function CommandCenterContent({ style }: { style: React.CSSProperties }) {
   const agentsRecord = useBoard((s) => s.agents);
   const workspaces = useBoard((s) => s.workspaces);
   const boards = useBoard((s) => s.boards);
@@ -286,7 +292,7 @@ export function CommandCenterPanel() {
   };
 
   return (
-    <div style={{ ...panelRoot, padding: "12px 10px" }}>
+    <div style={style}>
       <div style={{ padding: "0 12px 8px", flexShrink: 0 }}>
         <input
           aria-label="Filter projects and agents"

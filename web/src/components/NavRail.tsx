@@ -614,6 +614,7 @@ function OrchestratorsBubble() {
 export const RightRail = memo(function RightRail() {
   const summaries = useBoard((s) => s.panelSummaries);
   const zoomPct = useBoard((s) => s.zoomPct);
+  const commandDockOpen = useBoard((s) => s.commandDockOpen);
 
   return (
     <div className="cv-right-rail" style={railColRight}>
@@ -636,6 +637,15 @@ export const RightRail = memo(function RightRail() {
         </span>
         <button title="Zoom to fit — frame the whole board" onClick={() => useBoard.getState().requestView()} style={tinyBtn(false)}>
           <Icon name="zoom" size={11} />
+        </button>
+        <button
+          title="Command Center dock — projects and agents in a persistent side panel"
+          aria-label="Toggle Command Center dock"
+          aria-pressed={commandDockOpen}
+          onClick={() => useBoard.getState().toggleCommandDock()}
+          style={tinyBtn(commandDockOpen)}
+        >
+          <Icon name="sidebar" size={11} color={commandDockOpen ? "var(--cv-ink)" : "var(--cv-ink-faint)"} />
         </button>
         <button
           title="Hide panels and menus — chrome away, canvas only"
