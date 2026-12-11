@@ -8,6 +8,7 @@ const WebLauncher = lazy(() => import("./WebLauncher").then((m) => ({ default: m
 import { useBoard } from "../store/board";
 
 const PANEL_ITEMS = [
+  { key: "command", icon: "panels", label: "Command Center", hint: "projects, agents and worktrees" },
   { key: "inbox", icon: "inbox", label: "Inbox", hint: "tasks and agent requests" },
   { key: "sc", icon: "git", label: "Source Control", hint: "branches, changed files and push" },
   { key: "prs", icon: "github", label: "Pull requests", hint: "review and merge requests" },

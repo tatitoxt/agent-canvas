@@ -99,6 +99,7 @@ function describeDexHelp() {
 
 const DEX_PANEL_ALIASES: Record<string, string> = {
   ...Object.fromEntries(Object.keys(PANEL_META).map((panel) => [panel, panel])),
+  command: "command", "command center": "command", projects: "command", control: "command",
   inbox: "inbox", notifications: "inbox",
   automations: "automations", automation: "automations",
   loops: "loops", loop: "loops",

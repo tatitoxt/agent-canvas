@@ -5,7 +5,7 @@ import { createVaultDraftLock, vaultDraftSavers } from "../board/vaultDraftRegis
 
 const reset = () => {
   localStorage.clear();
-  useBoard.setState({ panelNodes: {}, termNodes: {}, workspaceSizes: {}, mdNodeSizes: {}, webNodes: {}, webNodeSizes: {}, positions: {}, agents: {}, agentSizes: {}, activeBoard: "main", canvasId: "test-canvas", viewportRect: null, viewportZoom: 1, zoomPct: 100 });
+  useBoard.setState({ panelNodes: {}, termNodes: {}, workspaceSizes: {}, mdNodeSizes: {}, webNodes: {}, webNodeSizes: {}, positions: {}, agents: {}, workspaces: {}, agentSizes: {}, activeBoard: "main", canvasId: "test-canvas", viewportRect: null, viewportZoom: 1, zoomPct: 100 });
 };
 
 const node = (id: string, board = "main") => useBoard.getState().panelNodes[board]?.[id];
@@ -60,6 +60,47 @@ describe("panel nodes", () => {
     const clearHorizontally = n.x + n.w <= 560 - gap || n.x >= 560 + 460 + gap;
     const clearVertically = n.y + n.h <= 484 - gap || n.y >= 484 + 425.6 + gap;
     expect(clearHorizontally || clearVertically).toBe(true);
+  });
+
+  it("moves a default panel opening clear of a workspace frame", () => {
+    useBoard.setState({
+      viewportRect: { left: 0, top: 84, right: 1600, bottom: 1000 },
+      viewportZoom: 1,
+      workspaces: {
+        "workspace-1": { id: "workspace-1", name: "project", repo: "/repo", board_id: "main" } as never,
+      },
+      agents: {
+        child: { id: "child", name: "child", command: "bash", status: "waiting", board_id: "main", workspace_id: "workspace-1" } as never,
+      },
+      positions: { "workspace-1": { x: 600, y: 300 } },
+      workspaceSizes: { "workspace-1": { w: 520, h: 320 } },
+    });
+    useBoard.getState().openPanelNode("command");
+    const n = node("panel-command")!;
+    const overlapX = Math.max(0, Math.min(n.x + n.w, 1120) - Math.max(n.x, 600));
+    const overlapY = Math.max(0, Math.min(n.y + n.h, 620) - Math.max(n.y, 300));
+    expect(overlapX * overlapY).toBe(0);
+  });
+
+  it("avoids workspace member cards even when the workspace fills the viewport", () => {
+    useBoard.setState({
+      viewportRect: { left: 0, top: 84, right: 1280, bottom: 841 },
+      viewportZoom: 1,
+      workspaces: {
+        "workspace-1": { id: "workspace-1", name: "project", repo: "/repo", board_id: "main" } as never,
+      },
+      agents: {
+        child: { id: "child", name: "child", command: "bash", status: "waiting", board_id: "main", workspace_id: "workspace-1" } as never,
+      },
+      positions: { "workspace-1": { x: 0, y: 84 }, child: { x: 500, y: 220 } },
+      workspaceSizes: { "workspace-1": { w: 1280, h: 757 } },
+      agentSizes: { child: { w: 460, h: 425.6 } },
+    });
+    useBoard.getState().openPanelNode("command");
+    const n = node("panel-command")!;
+    const overlapX = Math.max(0, Math.min(n.x + n.w, 960) - Math.max(n.x, 500));
+    const overlapY = Math.max(0, Math.min(n.y + n.h, 645.6) - Math.max(n.y, 220));
+    expect(overlapX * overlapY).toBe(0);
   });
 
   it("scans dense safe-viewport slots instead of only fixed placement presets", () => {

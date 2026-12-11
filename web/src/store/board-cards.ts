@@ -11,7 +11,7 @@ import {
   vaultDraftSavers,
 } from "../board/vaultDraftRegistry";
 import { persistCanvasValue, persistOrchestrators } from "./board-persist";
-import { DEFAULT_AGENT_CARD_SIZE } from "./spawnLayout";
+import { AGENT_CARD_GAP, DEFAULT_AGENT_CARD_SIZE } from "./spawnLayout";
 import { getDaemonClient } from "./board-connect";
 import type { BoardState } from "./board";
 
@@ -105,12 +105,14 @@ function sameRect(a: CardRect, b: CardRect) {
 }
 
 /** Visible floating cards a new panel should not open on top of. Coordinates
- * are already React Flow units, same as panelNodes. Workspace members are
- * nested inside their workspace card rather than independent floating cards. */
+ * are already React Flow units, same as panelNodes. Workspace frames are
+ * obstacles too, but member cards still count independently: when a large
+ * workspace leaves no clear slot, the panel can at least avoid the agents
+ * inside it. */
 function occupiedCardRects(state: BoardState, board: string): CardRect[] {
   const rects: CardRect[] = [];
   for (const agent of Object.values(state.agents)) {
-    if ((agent.board_id ?? "main") !== board || agent.workspace_id) continue;
+    if ((agent.board_id ?? "main") !== board) continue;
     const pos = state.positions[agent.id];
     if (!pos) continue;
     rects.push({
@@ -118,6 +120,19 @@ function occupiedCardRects(state: BoardState, board: string): CardRect[] {
       y: pos.y,
       w: state.agentSizes[agent.id]?.w ?? DEFAULT_AGENT_CARD_SIZE.w,
       h: state.agentSizes[agent.id]?.h ?? DEFAULT_AGENT_CARD_SIZE.h,
+    });
+  }
+  for (const workspace of Object.values(state.workspaces)) {
+    if ((workspace.board_id ?? "main") !== board) continue;
+    const pos = state.positions[workspace.id];
+    if (!pos) continue;
+    const fallbackMembers = Object.values(state.agents).filter((agent) => agent.workspace_id === workspace.id && !state.positions[agent.id]).length;
+    const size = state.workspaceSizes[workspace.id] ?? { w: 900, h: 540 };
+    rects.push({
+      x: pos.x,
+      y: pos.y,
+      w: size.w,
+      h: Math.max(size.h, 100 + fallbackMembers * (DEFAULT_AGENT_CARD_SIZE.h + AGENT_CARD_GAP)),
     });
   }
   for (const n of Object.values(state.panelNodes[board] ?? {})) rects.push({ x: n.x, y: n.y, w: n.w, h: n.h });
