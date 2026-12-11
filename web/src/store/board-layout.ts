@@ -155,12 +155,12 @@ export function createLayoutSlice(set: SliceSet, get: SliceGet): Pick<BoardState
     // below when those stationary cards become obstacles.
     const workspaceOffsets = new Map<string, number>();
     for (const a of boardAgents) {
-      if (positions[a.id]) {
-        fallbackPos.set(a.id, positions[a.id]);
-      } else if (a.workspace_id) {
+      if (a.workspace_id) {
         const offset = workspaceOffsets.get(a.workspace_id) ?? 0;
         workspaceOffsets.set(a.workspace_id, offset + 1);
-        fallbackPos.set(a.id, { x: 24, y: 64 + offset * (DEFAULT_AGENT_CARD_SIZE.h + AGENT_CARD_GAP) });
+        fallbackPos.set(a.id, positions[a.id] ?? { x: 24, y: 64 + offset * (DEFAULT_AGENT_CARD_SIZE.h + AGENT_CARD_GAP) });
+      } else if (positions[a.id]) {
+        fallbackPos.set(a.id, positions[a.id]);
       } else {
         fallbackPos.set(a.id, fallbackById.get(a.id) ?? { x: 24, y: 64 });
       }

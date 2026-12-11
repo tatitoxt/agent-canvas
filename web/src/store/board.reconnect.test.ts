@@ -1017,6 +1017,51 @@ describe("offline PTY resize survives client replacement", () => {
     }
   });
 
+  it("freezes an unclaimed workspace spawn below an occupied sibling", async () => {
+    vi.stubGlobal("WebSocket", MockWS);
+    MockWS.instances[MockWS.instances.length - 1]?.close();
+    useBoard.setState({
+      connected: false,
+      agents: {},
+      workspaces: {},
+      positions: {},
+      workspaceSizes: {},
+      pendingSpawnPos: null,
+      pendingSpawnPositions: {},
+      canvasId: "test-canvas",
+    });
+    useBoard.getState().connect("test-token");
+    const socket = MockWS.instances[MockWS.instances.length - 1];
+    socket.open();
+    await flush();
+    socket.control(snapshotMsg([]));
+    await flush();
+
+    useBoard.setState({
+      workspaces: { ws: { id: "ws", name: "Repo", repo: "/repo", board_id: "main" } },
+      workspaceSizes: { ws: { w: 900, h: 540 } },
+      agents: {
+        source: {
+          id: "source",
+          name: "amp",
+          command: "amp",
+          permission: "auto",
+          status: "working",
+          workspace_id: "ws",
+          board_id: "main",
+          seenAt: 1,
+        },
+      },
+      positions: { source: { x: 24, y: 64 } },
+    });
+
+    socket.control({ type: "spawned", agent_id: "fork", name: "amp fork", command: "amp", board_id: "main", workspace_id: "ws" });
+
+    expect(useBoard.getState().positions.fork).toEqual({ x: 24, y: 452 });
+    expect(useBoard.getState().workspaceSizes.ws).toEqual({ w: 900, h: 876 });
+    expect(socket.commands()).toContainEqual({ cmd: "move_node", agent_id: "fork", x: 24, y: 452 });
+  });
+
   it("announces a delegated worker after the daemon's spawned-then-delegation event order", async () => {
     vi.stubGlobal("WebSocket", MockWS);
     MockWS.instances[MockWS.instances.length - 1]?.close();

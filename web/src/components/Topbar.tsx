@@ -216,10 +216,11 @@ export const Topbar = memo(function Topbar({
   const workspaceFallbackById = new Map<string, { x: number; y: number }>();
   const workspaceOffsets = new Map<string, number>();
   for (const a of boardAgents) {
-    if (!a.workspace_id || positions[a.id]) continue;
+    if (!a.workspace_id) continue;
     const offset = workspaceOffsets.get(a.workspace_id) ?? 0;
-    workspaceFallbackById.set(a.id, { x: 24, y: 64 + offset * (DEFAULT_AGENT_CARD_SIZE.h + AGENT_CARD_GAP) });
     workspaceOffsets.set(a.workspace_id, offset + 1);
+    if (positions[a.id]) continue;
+    workspaceFallbackById.set(a.id, { x: 24, y: 64 + offset * (DEFAULT_AGENT_CARD_SIZE.h + AGENT_CARD_GAP) });
   }
   boardAgents.forEach((a) => {
     // Agents inside a workspace keep positions RELATIVE to the parent node —

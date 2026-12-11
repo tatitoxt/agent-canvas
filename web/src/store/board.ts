@@ -42,7 +42,7 @@ import {
   type Guardrails,
   type ThreadLine,
 } from "./board-persist";
-import { DEFAULT_AGENT_CARD_SIZE, getAgentSpawnPositions } from "./spawnLayout";
+import { AGENT_CARD_GAP, DEFAULT_AGENT_CARD_SIZE, getAgentSpawnPositions } from "./spawnLayout";
 import { loadOnboardingState, persistOnboardingPatch, type OnboardingHintKind, type OnboardingHints } from "../lib/onboarding";
 export { vaultPinMutationKey } from "./board-vault";
 export { AGENT_CARD_GAP, DEFAULT_AGENT_CARD_SIZE, getAgentSpawnPositions } from "./spawnLayout";
@@ -1124,6 +1124,7 @@ const connectionSliceDeps = {
   ptySkipBytes,
   getAgentSpawnPositions,
   DEFAULT_AGENT_CARD_SIZE,
+  AGENT_CARD_GAP,
   sysNotify,
   persistCanvasValue,
   loadCanvasValue,
