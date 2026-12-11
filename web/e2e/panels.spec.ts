@@ -1862,7 +1862,9 @@ test("vault explorer collapses to a rail in narrow panels and reopens", async ({
 
   // Resize like a user: direct DOM widths are transient test manipulation and
   // React Flow correctly restores the controlled store width on the next render.
-  await panelNode.click({ position: { x: 90, y: 18 }, force: true });
+  await settleNodeBox(panelNode);
+  await panelNode.click({ position: { x: 90, y: 18 } });
+  await expect(panelNode).toHaveClass(/\bselected\b/);
   const grip = panelNode.locator(".react-flow__resize-control.line.right");
   const gripBox = await grip.boundingBox();
   expect(gripBox).toBeTruthy();

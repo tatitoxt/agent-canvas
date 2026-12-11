@@ -8,7 +8,9 @@ import { useNearViewport } from "../lib/nearViewport";
 import { countRender } from "../lib/renderProbe";
 import { screenLines } from "./ptyScreen";
 import { useChromeResizeGuard } from "./chromeResizeGuard";
-import { buildPreviewPrompt } from "../lib/preview";
+import { isChatAgentCommand } from "../agentChoices";
+import { PreviewRegion } from "../components/PreviewRegion";
+import { buildPreviewPrompt, type PreviewAnnotation } from "../lib/preview";
 import type {
   AgentNodeData,
   BoardNodeData,
@@ -1361,6 +1363,8 @@ export const WebNode = memo(function WebNode({
   const notify = useBoard((s) => s.notify);
   const activeBoard = useBoard((s) => s.activeBoard);
   const agents = useBoard((s) => s.agents);
+  const [annotation, setAnnotation] = useState<PreviewAnnotation | null>(null);
+  const [drawing, setDrawing] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
   const headerRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -1379,12 +1383,12 @@ export const WebNode = memo(function WebNode({
     };
   }, [pickerOpen]);
   const availableAgents = useMemo(() => Object.values(agents)
-    .filter((agent) => (agent.board_id ?? "main") === activeBoard && agent.status !== "exited" && agent.status !== "done")
+    .filter((agent) => (agent.board_id ?? "main") === activeBoard && agent.status !== "exited" && agent.status !== "done" && isChatAgentCommand(agent.command))
     .sort((a, b) => a.name.localeCompare(b.name)), [agents, activeBoard]);
   const sendToAgent = (agentId: string, agentName: string) => {
-    const sent = sendAgentMessage(agentId, buildPreviewPrompt(data.url));
+    const sent = sendAgentMessage(agentId, buildPreviewPrompt(data.url, annotation ?? undefined));
     setPickerOpen(false);
-    notify(sent ? `preview sent to ${agentName}` : `preview not sent to ${agentName}`);
+    notify(sent ? `preview queued for ${agentName}` : `preview not sent to ${agentName}`);
   };
   return (
     <div
@@ -1430,10 +1434,15 @@ export const WebNode = memo(function WebNode({
         </span>
         <CardChrome>
           <CardChromeButton
+            icon="annotate"
+            title={drawing ? "cancel annotation" : annotation ? "replace region" : "annotate region"}
+            onClick={() => { setPickerOpen(false); setDrawing(!drawing); }}
+          />
+          {!drawing && <CardChromeButton
             icon="thread"
             title="send page to agent"
             onClick={() => setPickerOpen((open) => !open)}
-          />
+          />}
           <CardChromeButton
             icon="open"
             title="open in browser"
@@ -1455,6 +1464,7 @@ export const WebNode = memo(function WebNode({
               top: "calc(100% + 6px)",
               right: 8,
               zIndex: 20,
+              maxHeight: 150, overflowY: "auto",
               width: "min(280px, calc(100% - 16px))",
               padding: 6,
               borderRadius: 12,
@@ -1465,11 +1475,11 @@ export const WebNode = memo(function WebNode({
             }}
           >
             <div style={{ padding: "5px 8px 7px", fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)" }}>
-              Send this page for review
+              {annotation ? "Send annotated region for review" : "Send this page for review"}
             </div>
             {availableAgents.length === 0 ? (
               <div style={{ padding: "6px 8px 8px", fontSize: "var(--cv-text-xs)", color: "var(--cv-ink-dim)" }}>
-                No running agents on this board
+                No running chat agents on this board
               </div>
             ) : availableAgents.map((agent) => (
               <button
@@ -1501,12 +1511,18 @@ export const WebNode = memo(function WebNode({
           </div>
         )}
       </div>
-      <iframe
-        src={data.url}
-        title={data.url}
-        className="nodrag"
-        style={{ flex: 1, border: "none", background: "#fff" }}
-      />
+      <div className="cv-preview-body">
+        <iframe
+          src={data.url}
+          title={data.url}
+          className="nodrag nowheel"
+          style={{ border: "none", background: "#fff" }}
+          onLoad={() => { setAnnotation(null); setDrawing(false); }}
+        />
+        <PreviewRegion key={drawing ? "draw" : "saved"} drawing={drawing} saved={annotation}
+          cancel={() => setDrawing(false)}
+          commit={value => { setAnnotation(value); setDrawing(false); }} />
+      </div>
     </div>
   );
 });
