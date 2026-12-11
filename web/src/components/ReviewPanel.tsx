@@ -54,7 +54,7 @@ export function ReviewPanel() {
   const addToChat = useCallback((file: DiffFile, hunk?: DiffHunk) => {
     if (!selectedId) return;
     const sent = sendAgentMessage(selectedId, buildReviewPrompt(file, hunk));
-    notify(sent ? `review context sent to ${selectedName ?? "agent"}` : "review context was not sent");
+    notify(sent ? `review context queued for ${selectedName ?? "agent"}` : "review context was not sent");
   }, [selectedId, selectedName, sendAgentMessage, notify]);
 
   return (

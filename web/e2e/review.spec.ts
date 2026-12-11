@@ -142,7 +142,7 @@ test("Review renders a workspace worktree diff by file and opens from Source Con
     await expect(addFile).toBeVisible();
     await expect(review.locator("button[title='send this hunk of e2e-review.txt as review context']")).toBeVisible();
     await addFile.click();
-    await expect(page.locator(".glass-pill").filter({ hasText: "review context sent" })).toBeVisible({ timeout: 3_000 });
+    await expect(page.locator(".glass-pill").filter({ hasText: "review context queued" })).toBeVisible({ timeout: 3_000 });
   } finally {
     await cleanupWorkspace(port, token, workspaceName);
   }
