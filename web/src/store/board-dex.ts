@@ -1,7 +1,7 @@
 import { describeAgentCommands, resolveAgentCommand } from "../agentChoices";
 import { ptyBufferCursor, ptyBufferWindow } from "../board/ptyBufferMeta";
 import { coordinatorInputRequestId, type CoordinatorInputResult } from "../daemon/client";
-import { claimCoordinatorInput, forgetCoordinatorReceipt, holdCoordinatorInputWatch, markCoordinatorUnconfirmed, pendingCoordinatorReceipts, releaseCoordinatorInput, rememberCoordinatorReceipt } from "./coordinatorRequests";
+import { coordinatorInputInFlight, claimCoordinatorInput, forgetCoordinatorReceipt, holdCoordinatorInputWatch, markCoordinatorUnconfirmed, pendingCoordinatorReceipts, releaseCoordinatorInput, rememberCoordinatorReceipt } from "./coordinatorRequests";
 import type { BoardState, LiveAgent } from "./board";
 
 type DexSet = (partial: Partial<BoardState> | ((state: BoardState) => Partial<BoardState>)) => void;
@@ -151,6 +151,12 @@ export function createDexSlice(set: DexSet, get: DexGet, deps: DexSliceDeps): Pi
     }
     if (agent.status === "exited") {
       post(`${agent.name} already exited`, agentId);
+      return false;
+    }
+    // A direct review action must not report an occupied target as queued.
+    const canvasId = get().canvasId;
+    if (canvasId !== null && get().coordinatorInputAckSupported && coordinatorInputInFlight(canvasId, agentId)) {
+      post(`${agent.name}: awaiting a delivery receipt for the previous input.`, agentId);
       return false;
     }
     return submitInput(post, agent, agent.name, input, new TextEncoder().encode(`${input}\r`));

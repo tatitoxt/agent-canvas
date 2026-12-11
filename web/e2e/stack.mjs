@@ -32,7 +32,7 @@ export async function startStack() {
   // Fake Gemini CLI for continuation UI E2E.
   writeFileSync(join(cliBin, "gemini"), "#!/bin/sh\nprintf 'fake Gemini invocation: %s\\n' \"$*\"\nprintf 'fake Gemini cwd: %s\\n' \"$PWD\"\nsleep 6\n", { mode: 0o755 });
   // Fake Amp CLI stays alive long enough for review-action E2E input.
-  writeFileSync(join(cliBin, "amp"), "#!/bin/sh\nprintf 'fake Amp session\\n'\nsleep 30\n", { mode: 0o755 });
+  writeFileSync(join(cliBin, "amp"), "#!/bin/sh\nprintf 'fake Amp session\\n'\nif [ \"$1\" = --fixture-preview ]; then printf 'Local: %s\\n' \"$2\"; exec cat; fi\nsleep 30\n", { mode: 0o755 });
   writeFileSync(join(vault, "Canvas E2E note.md"), "# Canvas E2E note\n\nOriginal vault text.\n");
   // Keep the daemon's persistent state and Vault allowlist out of the real
   // user profile. Each run starts with no restored sessions or user settings.

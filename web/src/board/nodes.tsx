@@ -8,6 +8,7 @@ import { useNearViewport } from "../lib/nearViewport";
 import { countRender } from "../lib/renderProbe";
 import { screenLines } from "./ptyScreen";
 import { useChromeResizeGuard } from "./chromeResizeGuard";
+import { isChatAgentCommand } from "../agentChoices";
 import { PreviewRegion } from "../components/PreviewRegion";
 import { buildPreviewPrompt, type PreviewAnnotation } from "../lib/preview";
 import type {
@@ -1382,12 +1383,12 @@ export const WebNode = memo(function WebNode({
     };
   }, [pickerOpen]);
   const availableAgents = useMemo(() => Object.values(agents)
-    .filter((agent) => (agent.board_id ?? "main") === activeBoard && agent.status !== "exited" && agent.status !== "done")
+    .filter((agent) => (agent.board_id ?? "main") === activeBoard && agent.status !== "exited" && agent.status !== "done" && isChatAgentCommand(agent.command))
     .sort((a, b) => a.name.localeCompare(b.name)), [agents, activeBoard]);
   const sendToAgent = (agentId: string, agentName: string) => {
     const sent = sendAgentMessage(agentId, buildPreviewPrompt(data.url, annotation ?? undefined));
     setPickerOpen(false);
-    notify(sent ? `preview sent to ${agentName}` : `preview not sent to ${agentName}`);
+    notify(sent ? `preview queued for ${agentName}` : `preview not sent to ${agentName}`);
   };
   return (
     <div
@@ -1478,7 +1479,7 @@ export const WebNode = memo(function WebNode({
             </div>
             {availableAgents.length === 0 ? (
               <div style={{ padding: "6px 8px 8px", fontSize: "var(--cv-text-xs)", color: "var(--cv-ink-dim)" }}>
-                No running agents on this board
+                No running chat agents on this board
               </div>
             ) : availableAgents.map((agent) => (
               <button

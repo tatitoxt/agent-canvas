@@ -199,6 +199,8 @@ describe("coordinator terminal delivery", () => {
   it("sendAgentMessage delivers operator text through the acknowledged coordinator path", async () => {
     const socket = await connect(snapshot("coordinator-direct-send", "direct-builder"));
     expect(useBoard.getState().sendAgentMessage("direct-builder", "review this output")).toBe(true);
+    expect(useBoard.getState().sendAgentMessage("direct-builder", "second review")).toBe(false);
+    expect(socket.coordinatorRequests()).toHaveLength(1);
     const [request] = socket.coordinatorRequests();
     expect(request.agent_id).toBe("direct-builder");
     expect(request.board_id).toBe("main");

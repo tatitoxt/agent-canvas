@@ -42,7 +42,7 @@ async function spawnPreviewAgent(port: number, token: string, name: string, url:
   });
   ws.send(JSON.stringify({ cmd: "authenticate", token }));
   await nextJsonMessage(ws, (msg) => msg.type === "snapshot");
-  const command = `sh -c 'printf "Local: ${url}\\n"; exec cat'`;
+  const command = `amp --fixture-preview ${url}`;
   ws.send(JSON.stringify({
     cmd: "spawn_agent",
     name,
@@ -77,11 +77,14 @@ test("agent localhost output opens a preview that can be sent back for review", 
   await openPreview.evaluate((element: HTMLButtonElement) => element.click());
   await expect(page.locator(".react-flow__node[data-id^='web-']").filter({ hasText: url })).toHaveCount(1);
 
+  await page.getByTitle("Terminal — spawn a plain shell", { exact: true }).first().click();
+  await expect(page.locator(".agent-card")).toHaveCount(2);
   await web.getByRole("button", { name: "send page to agent" }).evaluate((element: HTMLButtonElement) => element.click());
   const menu = page.getByRole("menu", { name: "Send page to agent" });
   await expect(menu).toBeVisible();
+  await expect(menu.getByRole("menuitem")).toHaveCount(1);
   await menu.getByRole("menuitem", { name: new RegExp(name) }).evaluate((element: HTMLButtonElement) => element.click());
-  await expect(page.locator(".glass-pill").filter({ hasText: `preview sent to ${name}` }).last()).toBeVisible({ timeout: 5_000 });
+  await expect(page.locator(".glass-pill").filter({ hasText: `preview queued for ${name}` }).last()).toBeVisible({ timeout: 5_000 });
 
   await agent.locator("[title='Open terminal']").evaluate((element: HTMLButtonElement) => element.click());
   const terminalRows = page.locator(".terminal-drawer .xterm-rows").first();
