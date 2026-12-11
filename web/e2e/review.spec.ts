@@ -1,5 +1,5 @@
 import { test, expect } from "./fixtures.mjs";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import WebSocket from "ws";
 
@@ -125,6 +125,7 @@ test("Review renders a workspace worktree diff by file and opens from Source Con
     await expect(sourceControl).toBeVisible();
     const worktree = await sourceControl.locator("div[title]").first().getAttribute("title");
     expect(worktree).toBeTruthy();
+    await expect.poll(() => existsSync(resolve(worktree!, "process-startup.txt")), { timeout: 5_000 }).toBe(true);
 
     writeFileSync(resolve(worktree!, "e2e-review.txt"), "hello review\nsecond line\n");
     await expect(sourceControl).toContainText("e2e-review.txt", { timeout: 8_000 });
