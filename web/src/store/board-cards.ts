@@ -176,6 +176,12 @@ export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState,
   ),
   webNodeAdd: (url) => {
     const board = get().activeBoard;
+    const existingId = Object.entries(get().webNodes[board] ?? {}).find(([, existingUrl]) => existingUrl === url)?.[0];
+    if (existingId) {
+      get().bringCardToFront(existingId);
+      get().requestFocus(existingId);
+      return;
+    }
     const id = `web-${Math.random().toString(16).slice(2, 10)}`;
     set((st) => ({
       webNodes: { ...st.webNodes, [board]: { ...(st.webNodes[board] ?? {}), [id]: url } },

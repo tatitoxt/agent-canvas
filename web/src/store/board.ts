@@ -7,6 +7,7 @@ import type { AgentStatus, StatusSource } from "../board/types";
 import { PANEL_META } from "../components/panelMeta";
 import { ptyBufferCursor, ptyBufferWindow, recordPtyBuffer } from "../board/ptyBufferMeta";
 import { hasDirtyVaultPins, saveVaultDraftEditors, vaultDraftSavers } from "../board/vaultDraftRegistry";
+import { detectPreviewUrl } from "../lib/preview";
 import { DELEGATION_REQUEST_TTL_MS, rememberDelegationRequest, takeDelegationRequest } from "./delegationRequests";
 import { describeAgentCommands } from "../agentChoices";
 import {
@@ -728,6 +729,8 @@ export type BoardState = {
   /** Rolling PTY scrollback per agent (~64KB) — transcript shown when a
    * terminal opens, and rebuilt from the daemon's replay on reconnect. */
   ptyBuffers: Record<string, Uint8Array>;
+  /** Latest loopback preview URL discovered in each agent's PTY output. */
+  previewUrls: Record<string, string>;
   /** Last known PTY size per agent (daemon default 80×24). */
   ptySize: Record<string, { cols: number; rows: number }>;
   /** Resizes queued while the socket was down. The client queues them
@@ -1074,6 +1077,8 @@ function mergedPtyBytes(prev: Uint8Array | undefined, chunks: Uint8Array[]): Uin
   return merged.length > 65_536 ? merged.subarray(merged.length - 65_536) : merged;
 }
 
+const ptyTextDecoder = new TextDecoder();
+
 function flushPendingPtyState(get: () => BoardState, apply: (patch: Partial<BoardState>) => void) {
   if (ptyStateFlush) {
     clearTimeout(ptyStateFlush);
@@ -1081,14 +1086,30 @@ function flushPendingPtyState(get: () => BoardState, apply: (patch: Partial<Boar
   }
   if (pendingPtyChunks.size === 0) return;
   const ptyBuffers = { ...get().ptyBuffers };
+  const previewUrls = { ...get().previewUrls };
+  let previewsChanged = false;
   for (const [agentId, chunks] of pendingPtyChunks) {
     const prev = ptyBuffers[agentId];
     const merged = mergedPtyBytes(prev, chunks);
     recordPtyBuffer(agentId, prev, chunks, merged);
     ptyBuffers[agentId] = merged;
+    // Scan only newly appended output plus a short carry, not the whole 64KB
+    // ring on every flush. 256 bytes is enough to reassemble a split URL.
+    const carry = prev?.subarray(Math.max(0, prev.length - 256));
+    const scanBytes = mergedPtyBytes(carry, chunks);
+    const previewUrl = detectPreviewUrl(ptyTextDecoder.decode(scanBytes));
+    if (previewUrl && previewUrls[agentId] !== previewUrl) {
+      previewUrls[agentId] = previewUrl;
+      previewsChanged = true;
+    }
   }
   pendingPtyChunks.clear();
-  apply({ ptyBuffers });
+  const patch: Partial<BoardState> = { ptyBuffers };
+  if (previewsChanged) {
+    patch.previewUrls = previewUrls;
+    persistCanvasValue("cv-previewurls", get().canvasId, previewUrls);
+  }
+  apply(patch);
 }
 
 // Metering needs byte-accurate totals, not byte-accurate React state. Fold
@@ -1268,6 +1289,7 @@ export const useBoard = create<BoardState>((set, get) => ({
   attention: {},
   ptyListeners: {},
   ptyBuffers: {},
+  previewUrls: {},
   ptySize: {},
   offlinePtyResizes: {},
   pendingPtyResize: {},
