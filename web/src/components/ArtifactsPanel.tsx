@@ -7,6 +7,7 @@ import { downloadPdf } from "../lib/pdf";
 import { shareArtifactPdf } from "../lib/share";
 import { buildDoc, buildAskDoc } from "../lib/boardDocs";
 import { GeneratePdfMenu } from "./GeneratePdfMenu";
+import { DocumentReview } from "./DocumentReview";
 import { Icon } from "./icons";
 import { artifactDraftStorageKey, legacyArtifactDraftScope, recoverySourceForScope } from "../lib/artifactDraft";
 import { resolveNotePath } from "./notePath";
@@ -616,6 +617,7 @@ export function ArtifactsPanel() {
                     fontSize: "var(--cv-text-xs)",
                   }}
                 >
+                  <DocumentReview kind="artifact" source={a.title} text={a.text} />
                   <Suspense fallback={<div style={{ color: "var(--cv-ink-faint)", fontSize: "var(--cv-text-xxs)" }}>Loading preview…</div>}>
                     <ReadingView
                       text={a.text}

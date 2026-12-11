@@ -156,3 +156,52 @@ test("annotate a scrolled localhost preview, cancel replacement, send and clear"
     server.close();
   }
 });
+
+for (const kind of ["note", "artifact"] as const) {
+  test(`review a saved ${kind} through the selected chat PTY`, async ({ page }, info) => {
+    const name = "review-" + Date.now();
+    const title = "Scope-" + Date.now();
+    const body = "Focus on the heading";
+    if (kind === "note") {
+      const { writeFileSync } = await import("node:fs");
+      writeFileSync(resolve(stack().vault, title + ".md"), body);
+    }
+    const { port, token } = await boot(page);
+    await spawnPreviewAgent(port, token, name, "http://localhost:5080/");
+    const agent = page.locator(".agent-card").filter({ hasText: name });
+    await expect(agent).toBeVisible();
+    if (kind === "note") {
+      await page.locator("button[title*='your real vault']").first().click();
+      await page.locator(".vault-file").filter({ hasText: title }).first().click();
+      await page.getByTitle("Review saved note with agent").click();
+    } else {
+      await page.locator("button[title^='Tools —']").click();
+      await page.getByRole("button", { name: "Add Artifacts to canvas" }).click();
+      const panel = page.locator("[data-panel='artifacts']").first();
+      await panel.getByRole("button", { name: "+ new" }).click();
+      await panel.getByPlaceholder("title").fill(title);
+      await panel.getByPlaceholder("contents (optional)").fill(body);
+      await panel.getByRole("button", { name: "create" }).click();
+      await panel.getByText(title, { exact: true }).first().click();
+      await panel.getByTitle("Review artifact with agent").click();
+    }
+    const dialog = page.getByRole("dialog", { name: "Review document" });
+    const send = dialog.getByRole("button", { name: "Send for review" });
+    await expect(send).toBeDisabled();
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await expect(dialog).toHaveCount(0);
+    await page.getByTitle(kind === "note" ? "Review saved note with agent" : "Review artifact with agent").click();
+    await expect(send).toBeDisabled();
+    await expect(dialog.locator("pre")).toHaveText(body);
+    await expect(dialog.locator("h3")).toContainText(title);
+    await dialog.getByRole("combobox").selectOption({ index: 1 });
+    await expect(dialog.locator("option:checked")).toContainText(name);
+    await dialog.screenshot({ path: info.outputPath("document.png") });
+    await send.click();
+    await expect(dialog).toHaveCount(0);
+    await agent.locator("[title='Open terminal']").evaluate((el: HTMLButtonElement) => el.click());
+    const rows = page.locator(".terminal-drawer .xterm-rows").first();
+    await expect(rows).toContainText(`"kind":"${kind}"`);
+    await expect(rows).toContainText(`"excerpt":"${body}"`);
+  });
+}

@@ -185,6 +185,18 @@ test("delegation edges do not re-render for selection-only changes", async ({ pa
   expect(counts.DelegationEdge ?? 0, "selection metadata must not rerun edge routing").toBe(0);
 });
 
+async function waitForCamera(node: import("@playwright/test").Locator) {
+  let stableSamples = 0;
+  let previousRect = "";
+  await expect.poll(async () => {
+    const rect = await node.boundingBox();
+    const current = rect ? `${rect.x.toFixed(1)}:${rect.y.toFixed(1)}:${rect.width.toFixed(1)}` : "";
+    stableSamples = current && current === previousRect ? stableSamples + 1 : 0;
+    previousRect = current;
+    return stableSamples;
+  }, { intervals: [100, 100, 100, 100, 100, 100], timeout: 4_000 }).toBeGreaterThanOrEqual(4);
+}
+
 test("overlapping canvas windows keep a persistent click order", async ({ page }) => {
   const { port } = stack();
   await page.goto(`http://127.0.0.1:${port}/`);
@@ -193,20 +205,17 @@ test("overlapping canvas windows keep a persistent click order", async ({ page }
   await expect(a1).toBeVisible({ timeout: 15_000 });
   await expect(a2).toBeVisible({ timeout: 15_000 });
 
-  const a1Start = await a1.boundingBox();
-  const a2Box = await a2.boundingBox();
-  expect(a1Start).not.toBeNull();
-  expect(a2Box).not.toBeNull();
-  // Drag relative to the live layout rather than by a fixed delta: fitView can
-  // shift the offline fixture by a few dozen pixels with viewport/browser chrome,
-  // and fixed deltas sometimes miss the overlap entirely.
-  const startX = a2Box!.x + 80;
-  const startY = a2Box!.y + 35;
-  await page.mouse.move(startX, startY);
+  // Let fitView finish, then leave both headers exposed for real clicks.
+  await waitForCamera(a2);
+  const header1 = a1.getByTestId("agent-card-header");
+  const header2 = a2.getByTestId("agent-card-header");
+  const target = (await header1.boundingBox())!;
+  const source = (await header2.boundingBox())!;
+  await page.mouse.move(source.x + source.width * 0.2, source.y + source.height / 2);
   await page.mouse.down();
-  await page.mouse.move(a1Start!.x + 72, a1Start!.y + 28, { steps: 10 });
+  await page.mouse.move(target.x + target.width * 0.75, target.y + target.height / 2, { steps: 10 });
   await page.mouse.up();
-  await page.waitForTimeout(300);
+  await waitForCamera(a2);
   const firstBox = await a1.boundingBox();
   const secondBox = await a2.boundingBox();
   expect(firstBox).not.toBeNull();
@@ -220,17 +229,13 @@ test("overlapping canvas windows keep a persistent click order", async ({ page }
     id,
     Number((document.querySelector(`.react-flow__node[data-id="${id}"]`) as HTMLElement | null)?.style.zIndex ?? 0),
   ])));
-  const clickNode = (id: string) => page.locator(`.react-flow__node[data-id="${id}"]`).evaluate((element) => {
-    element.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-  });
-
-  await clickNode("a2");
+  await header2.click();
   await expect.poll(async () => {
     const z = await zIndexes();
     return z.a2 > z.a1;
   }, { timeout: 5_000 }).toBe(true);
 
-  await clickNode("a1");
+  await page.mouse.click(target.x + target.width * 0.2, target.y + target.height / 2);
   await expect.poll(async () => {
     const z = await zIndexes();
     return z.a1 > z.a2;
@@ -383,15 +388,7 @@ test("Add to Board pins the active Obsidian note as a live canvas window", async
   // fitView; reopening the vault mid-animation would plant the panel at
   // coordinates computed against a moving viewport (and virtualized nodes
   // unmount while offscreen), so wait for the camera to settle first.
-  let stableSamples = 0;
-  let previousRect = "";
-  await expect.poll(async () => {
-    const rect = await page.locator(".react-flow__node-md").filter({ hasText: name }).boundingBox();
-    const current = rect ? `${rect.x.toFixed(1)}:${rect.y.toFixed(1)}` : "";
-    stableSamples = current && current === previousRect ? stableSamples + 1 : 0;
-    previousRect = current;
-    return stableSamples;
-  }, { intervals: [100, 100, 100, 100, 100, 100], timeout: 4_000 }).toBeGreaterThanOrEqual(4);
+  await waitForCamera(noteWindow);
   await page.locator("button[title*='your real vault']").first().click();
   const reopen = page.locator(".react-flow__node-panel [data-panel='vault']").first();
   await expect(reopen).toBeVisible({ timeout: 8_000 });
