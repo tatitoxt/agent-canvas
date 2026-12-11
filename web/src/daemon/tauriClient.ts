@@ -10,6 +10,7 @@ import {
   encodePtyInput,
   parseCoordinatorInputResult,
   type CoordinatorInputResult,
+  type ForkOutputResult,
   type GitShipResult,
   type GitShipTarget,
   type Handlers,
@@ -658,6 +659,11 @@ export class TauriCanvasClient {
       body: null,
     });
     return { ...result, agent_id: agentId, target, request_id: null };
+  }
+
+  async forkOutput(agentId: string): Promise<ForkOutputResult> {
+    const result = await invoke<Omit<ForkOutputResult, "agent_id" | "request_id">>("fork_output", { agentId });
+    return { ...result, agent_id: agentId, request_id: null };
   }
 
   async artifactCreate(boardId: string | undefined, kind: string, title: string, path?: string, text?: string): Promise<boolean> {

@@ -755,6 +755,107 @@ fn agent_worktree_dir(state: &Arc<AppState>, agent_id: &str) -> Option<PathBuf> 
     canvasd::gitship::worktree_for_agent(&state.repo_root, repo, worktree)
 }
 
+pub(crate) fn handle_fork_output(
+    state: &Arc<AppState>,
+    send_control: &impl Fn(ServerMsg),
+    agent_id: String,
+    request_id: Option<String>,
+) {
+    let finish =
+        |success: bool, forked_agent_id: Option<String>, output: String, error: Option<String>| {
+            send_control(ServerMsg::ForkOutputResult {
+                request_id: request_id.clone(),
+                agent_id: agent_id.clone(),
+                forked_agent_id,
+                success,
+                output,
+                error,
+            });
+        };
+    let row = match state.store.agent_record(&agent_id) {
+        Ok(Some(row)) => row,
+        Ok(None) => {
+            finish(
+                false,
+                None,
+                String::new(),
+                Some("agent session not found".into()),
+            );
+            return;
+        }
+        Err(error) => {
+            finish(false, None, String::new(), Some(error.to_string()));
+            return;
+        }
+    };
+    let (_, source_name, command, source_cwd, _, workspace_id, permission, board_id, account_id) =
+        row;
+    let Some(source_worktree) = agent_worktree_dir(state, &agent_id) else {
+        finish(
+            false,
+            None,
+            String::new(),
+            Some("no worktree for agent".into()),
+        );
+        return;
+    };
+    let repo_root = workspace_id
+        .as_deref()
+        .and_then(|workspace| state.store.workspace_repo(workspace).ok().flatten())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| state.repo_root.clone());
+    let fork_name = format!("{source_name} fork");
+    match spawn_agent(
+        state,
+        &fork_name,
+        &command,
+        &source_cwd,
+        workspace_id.as_deref(),
+        &permission,
+        board_id.as_deref(),
+        account_id.as_deref(),
+        None,
+        Some(vec![command.clone()]),
+        None,
+    ) {
+        Ok((forked_id, board, ready)) => {
+            let target_worktree = state
+                .agents
+                .worktree(&forked_id)
+                .unwrap_or_else(|| repo_root.join(".canvas-worktrees").join(&forked_id));
+            match canvasd::fork::copy_output(&source_worktree, &target_worktree) {
+                Ok(outcome) => {
+                    let _ = ready.send(());
+                    let worktree = state
+                        .agents
+                        .worktree(&forked_id)
+                        .map(|path| path.to_string_lossy().to_string());
+                    send_control(ServerMsg::Spawned {
+                        agent_id: forked_id.clone(),
+                        name: fork_name,
+                        command,
+                        permission,
+                        workspace_id,
+                        board_id: board,
+                        fallback_from: None,
+                        worktree,
+                        session: state.store.agent_session(&forked_id).ok().flatten(),
+                    });
+                    finish(true, Some(forked_id), outcome.output, None);
+                }
+                Err(error) => {
+                    cleanup_unregistered_agent(state, &forked_id);
+                    let _ = state.store.remove_agent(&forked_id);
+                    let _ = canvasd::fork::remove_failed_worktree(&repo_root, &target_worktree);
+                    drop(ready);
+                    finish(false, None, String::new(), Some(error.to_string()));
+                }
+            }
+        }
+        Err(error) => finish(false, None, String::new(), Some(error.to_string())),
+    }
+}
+
 pub(crate) struct GitShipParams {
     pub target: String,
     pub message: Option<String>,

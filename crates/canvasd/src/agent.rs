@@ -726,6 +726,26 @@ pub fn ensure_initial_commit(repo_root: &Path) {
     });
 }
 
+fn worktree_branch_component(branch: &str) -> String {
+    let mut out = String::new();
+    let mut last_dash = false;
+    for ch in branch.chars() {
+        if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_') {
+            out.push(ch);
+            last_dash = false;
+        } else if !last_dash {
+            out.push('-');
+            last_dash = true;
+        }
+    }
+    let trimmed = out.trim_matches(|ch| ch == '-' || ch == '_');
+    if trimmed.is_empty() {
+        "agent".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
 /// Create (or reuse) a git worktree for the agent under
 /// `<repo>/.canvas-worktrees/<agent_id>`.
 fn ensure_worktree(repo_root: &Path, agent_id: &str, branch: &str) -> Result<PathBuf> {
@@ -806,7 +826,7 @@ fn ensure_worktree(repo_root: &Path, agent_id: &str, branch: &str) -> Result<Pat
             "worktree",
             "add",
             "-b",
-            &format!("canvas/{branch}-{agent_id}"),
+            &format!("canvas/{}-{agent_id}", worktree_branch_component(branch)),
             dir.to_str().context("non-utf8 worktree path")?,
             "HEAD",
         ])
@@ -3075,6 +3095,19 @@ mod tests {
         assert_eq!(
             String::from_utf8_lossy(&branch.stdout).trim(),
             "canvas/Terminal-testagent01"
+        );
+        std::fs::remove_dir_all(&repo).unwrap();
+    }
+
+    #[test]
+    fn worktree_branch_sanitizes_display_names_with_spaces() {
+        let repo = git_temp_root();
+        assert!(git(&["init"], &repo).status.success());
+        let wt = ensure_worktree(&repo, "testagent02", "amp fork").unwrap();
+        let branch = git(&["rev-parse", "--abbrev-ref", "HEAD"], &wt);
+        assert_eq!(
+            String::from_utf8_lossy(&branch.stdout).trim(),
+            "canvas/amp-fork-testagent02"
         );
         std::fs::remove_dir_all(&repo).unwrap();
     }

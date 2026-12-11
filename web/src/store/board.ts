@@ -777,6 +777,11 @@ export type BoardState = {
   gitPush: (agentId: string) => void;
   gitShip: (agentId: string, target: GitShipTarget, message?: string) => Promise<boolean>;
   gitShipStates: Record<string, { target: GitShipTarget; startedAt: number }>;
+  /** Fork an agent's git-visible output into a fresh agent/worktree. Returns
+   * the forked agent id on success. This is file output, not provider
+   * conversation state. */
+  forkOutput: (agentId: string) => Promise<string | null>;
+  forkOutputStates: Record<string, { startedAt: number }>;
   notify: (text: string) => void;
   dismissNotice: (id: number) => void;
   vaultList: (dir: string) => Promise<boolean>;
@@ -1204,6 +1209,7 @@ export const useBoard = create<BoardState>((set, get) => ({
   notice: null,
   notices: [],
   gitShipStates: {},
+  forkOutputStates: {},
   onboardingWelcomeDismissed: loadOnboardingState().welcomeDismissed,
   onboardingHintsSeen: loadOnboardingState().hints,
   onboardingHint: null,
@@ -1499,6 +1505,31 @@ export const useBoard = create<BoardState>((set, get) => ({
       clear();
       get().notify(`git ship failed — ${error instanceof Error ? error.message : String(error)}`);
       return false;
+    }
+  },
+  forkOutput: async (agentId) => {
+    if (!daemon.client) { get().notify("daemon offline"); return null; }
+    set((st) => ({ forkOutputStates: { ...st.forkOutputStates, [agentId]: { startedAt: Date.now() } } }));
+    const clear = () => set((st) => {
+      const forkOutputStates = { ...st.forkOutputStates };
+      delete forkOutputStates[agentId];
+      return { forkOutputStates };
+    });
+    try {
+      const result = await daemon.client.forkOutput(agentId);
+      clear();
+      if (!result.success || !result.forked_agent_id) {
+        const detail = (result.error || result.output || "unknown error").replace(/\s+/g, " ").trim();
+        get().notify(`fork output failed — ${detail.length > 240 ? `${detail.slice(0, 240)}…` : detail}`);
+        return null;
+      }
+      const sourceName = get().agents[agentId]?.name ?? "agent";
+      get().notify(`forked ${sourceName}'s output`);
+      return result.forked_agent_id;
+    } catch (error) {
+      clear();
+      get().notify(`fork output failed — ${error instanceof Error ? error.message : String(error)}`);
+      return null;
     }
   },
   notify: (text) =>
