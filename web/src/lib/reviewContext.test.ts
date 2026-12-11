@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { isChatAgentCommand } from "../agentChoices";
-import { buildReviewPrompt, diffFileText, diffHunkText } from "./reviewContext";
+import { prepareDocumentReview, buildReviewPrompt, diffFileText, diffHunkText } from "./reviewContext";
 import { parseUnifiedDiff } from "./unifiedDiff";
 
 const sample = `diff --git a/src/app.ts b/src/app.ts
@@ -58,5 +58,29 @@ describe("chat agent detection", () => {
     [undefined, false],
   ])("classifies %j as chat-capable=%s", (command, expected) => {
     expect(isChatAgentCommand(command)).toBe(expected);
+  });
+});
+
+describe("document review", () => {
+  it("serializes the source and saved content as one record", () => {
+    const text = "one\n\ntwo\r\n\"quoted\"";
+    const context = prepareDocumentReview({ kind: "note", source: "team/a.md", text })!;
+    expect(context.prompt).not.toMatch(/[\r\n]/);
+    expect(JSON.parse(context.prompt.split("Payload: ")[1])).toEqual({
+      kind: "note", source: "team/a.md", excerpt: text, truncated: false,
+    });
+  });
+  it("bounds the escaped UTF-8 prompt without splitting a code point", () => {
+    const text = "🧭\n".repeat(10000);
+    const context = prepareDocumentReview({ kind: "artifact", source: "report", text })!;
+    expect(context.truncated).toBe(true);
+    expect(context.bytes).toBeLessThanOrEqual(3600);
+    expect(context.bytes).toBe(new TextEncoder().encode(context.prompt).length);
+    expect(context.excerpt).not.toMatch(/[\ud800-\udbff]$/);
+    expect(text.startsWith(context.excerpt)).toBe(true);
+  });
+  it("declines empty documents and oversized source labels", () => {
+    expect(prepareDocumentReview({ kind: "note", source: "a.md", text: "" })).toBeNull();
+    expect(prepareDocumentReview({ kind: "artifact", source: "a".repeat(4000), text: "x" })).toBeNull();
   });
 });

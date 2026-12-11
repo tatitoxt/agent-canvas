@@ -5,6 +5,7 @@ import { useBoard } from "../store/board";
 import { isTauri } from "../daemon/tauriClient";
 import { downloadPdf } from "../lib/pdf";
 import { buildDoc, buildAskDoc } from "../lib/boardDocs";
+import { DocumentReview } from "./DocumentReview";
 import { Icon } from "./icons";
 import { EmptyState } from "./EmptyState";
 import { ReadingView, IMAGE_RE, AttachmentPreview } from "./noteView";
@@ -1877,6 +1878,7 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
               </span>
             )}
             <div data-vault-compact-actions style={{ position: "relative", display: "flex", gap: 5, alignItems: "center", flexWrap: "wrap", flex: "0 1 auto", marginLeft: "auto" }}>
+              <DocumentReview kind="note" source={vaultFile.path} text={vaultFile.text} />
               {compactVault ? (
                 <>
                   <IconBtn
