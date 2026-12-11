@@ -847,6 +847,13 @@ pub(crate) fn handle_fork_output(
                         worktree,
                         session: state.store.agent_session(&forked_id).ok().flatten(),
                     });
+                    let paths = crate::dirty_files(&target_worktree);
+                    send_control(ServerMsg::Diff {
+                        agent_id: forked_id.clone(),
+                        files: paths.len() as u32,
+                        paths,
+                        branch: crate::worktree_branch(&target_worktree),
+                    });
                     finish(true, Some(forked_id), outcome.output, None);
                 }
                 Err(error) => {
