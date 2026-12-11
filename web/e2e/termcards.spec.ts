@@ -496,11 +496,10 @@ test("split down stacks a second live pane below the first", async ({ page }) =>
   await expect(panes).toHaveCount(2, { timeout: 6_000 });
   // down = vertical arrangement: the second pane sits BELOW the first,
   // not beside it — that's what distinguishes it from split right.
-  const b0 = await panes.nth(0).boundingBox();
-  const b1 = await panes.nth(1).boundingBox();
-  expect(b0).not.toBeNull();
-  expect(b1).not.toBeNull();
-  expect(b1!.y).toBeGreaterThan(b0!.y + b0!.height - 40);
+  // Measure both panes in the same frame after xterm refits the split.
+  await expect.poll(() => panes.evaluateAll(([first, second]) =>
+    second.getBoundingClientRect().top - first.getBoundingClientRect().bottom
+  )).toBeGreaterThanOrEqual(0);
   // PTY-level: typing into the second pane produces output in ITS rows,
   // and the first pane stays clean — the panes are independent sessions.
   await panes.nth(1).click();
