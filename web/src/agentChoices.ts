@@ -44,3 +44,30 @@ export function describeAgentCommands(): string {
     .map((choice) => choice.cmd === "bash" ? "terminal" : choice.cmd)
     .join(", ");
 }
+
+const CHAT_COMMANDS = new Set<string>(
+  AGENT_CHOICES
+    .filter((choice) => choice.cmd !== "custom" && choice.cmd !== "bash")
+    .map((choice) => choice.cmd),
+);
+
+function commandBinary(command: string): string {
+  const words = command.trim().split(/\s+/).filter(Boolean);
+  let index = 0;
+  while (index < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[index])) index += 1;
+  let binary = words[index] ?? "";
+  if (["npx", "bunx", "uvx", "pnpm", "yarn"].includes(binary.split("/").pop()?.toLowerCase() ?? "")) {
+    index += 1;
+    while (index < words.length && words[index].startsWith("-")) index += 1;
+    binary = words[index] ?? binary;
+  }
+  return (binary.split("/").pop() ?? binary).toLowerCase().replace(/\.(exe|cmd|bat)$/i, "");
+}
+
+/** Whether a spawn command is a known conversational coding CLI. Shells and
+ * custom unknown commands stay excluded because pasted review context must
+ * never become executable shell input. */
+export function isChatAgentCommand(command?: string): boolean {
+  if (!command?.trim()) return false;
+  return CHAT_COMMANDS.has(commandBinary(command));
+}

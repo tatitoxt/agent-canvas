@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { diffSummary, parseUnifiedDiff, type DiffFile } from "../lib/unifiedDiff";
+import { diffSummary, parseUnifiedDiff, type DiffFile, type DiffHunk } from "../lib/unifiedDiff";
 
 const mono: React.CSSProperties = {
   fontFamily: "var(--cv-mono, ui-monospace, monospace)",
@@ -25,7 +25,7 @@ function statusLabel(file: DiffFile): string {
   return "modified";
 }
 
-function FileDiff({ file, defaultOpen }: { file: DiffFile; defaultOpen: boolean }) {
+function FileDiff({ file, defaultOpen, onAddToChat }: { file: DiffFile; defaultOpen: boolean; onAddToChat?: (file: DiffFile, hunk?: DiffHunk) => void }) {
   const [open, setOpen] = useState(defaultOpen);
   return (
     <section
@@ -36,30 +36,44 @@ function FileDiff({ file, defaultOpen }: { file: DiffFile; defaultOpen: boolean 
         overflow: "hidden",
       }}
     >
-      <button
-        onClick={() => setOpen((value) => !value)}
-        aria-expanded={open}
-        style={{
-          width: "100%",
-          display: "flex",
-          alignItems: "center",
-          gap: 8,
-          border: "none",
-          background: "rgba(255,255,255,0.025)",
-          color: "var(--cv-ink)",
-          padding: "7px 9px",
-          cursor: "pointer",
-          textAlign: "left",
-        }}
-      >
-        <span style={{ color: "var(--cv-ink-faint)", fontSize: "var(--cv-text-xxs)", flex: "none" }}>{open ? "▾" : "▸"}</span>
-        <span style={{ ...mono, flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={file.path}>
-          {file.path}
-        </span>
-        <span style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)", flex: "none" }}>{statusLabel(file)}</span>
-        <span style={{ ...mono, color: "var(--cv-done)", flex: "none" }}>+{file.additions}</span>
-        <span style={{ ...mono, color: "var(--cv-blocked)", flex: "none" }}>-{file.deletions}</span>
-      </button>
+      <div style={{ display: "flex", alignItems: "center", background: "rgba(255,255,255,0.025)" }}>
+        <button
+          onClick={() => setOpen((value) => !value)}
+          aria-expanded={open}
+          style={{
+            flex: 1,
+            minWidth: 0,
+            display: "flex",
+            alignItems: "center",
+            gap: 8,
+            border: "none",
+            background: "transparent",
+            color: "var(--cv-ink)",
+            padding: "7px 4px 7px 9px",
+            cursor: "pointer",
+            textAlign: "left",
+          }}
+        >
+          <span style={{ color: "var(--cv-ink-faint)", fontSize: "var(--cv-text-xxs)", flex: "none" }}>{open ? "▾" : "▸"}</span>
+          <span style={{ ...mono, flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={file.path}>
+            {file.path}
+          </span>
+        </button>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, paddingRight: 8, flex: "none" }}>
+          <span style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)", flex: "none" }}>{statusLabel(file)}</span>
+          <span style={{ ...mono, color: "var(--cv-done)", flex: "none" }}>+{file.additions}</span>
+          <span style={{ ...mono, color: "var(--cv-blocked)", flex: "none" }}>-{file.deletions}</span>
+          {onAddToChat && (
+            <button
+              className="cv-mini-btn"
+              title={`send ${file.path} as review context`}
+              onClick={() => onAddToChat(file)}
+            >
+              add file
+            </button>
+          )}
+        </div>
+      </div>
       {open && (
         <div style={{ borderTop: "1px solid var(--cv-glass-edge)" }}>
           {file.hunks.length === 0 && (
@@ -72,14 +86,25 @@ function FileDiff({ file, defaultOpen }: { file: DiffFile; defaultOpen: boolean 
               <div
                 style={{
                   ...mono,
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 8,
                   padding: "5px 9px",
                   color: "var(--cv-ink-faint)",
                   background: "rgba(255,255,255,0.025)",
                   borderTop: hunkIndex > 0 ? "1px solid var(--cv-glass-edge)" : "none",
-                  whiteSpace: "pre",
                 }}
               >
-                {hunk.header}
+                <span style={{ flex: 1, minWidth: 0, whiteSpace: "pre" }}>{hunk.header}</span>
+                {onAddToChat && (
+                  <button
+                    className="cv-mini-btn"
+                    title={`send this hunk of ${file.path} as review context`}
+                    onClick={() => onAddToChat(file, hunk)}
+                  >
+                    add hunk
+                  </button>
+                )}
               </div>
               <div style={{ minWidth: "max-content", paddingBottom: 3 }}>
                 {hunk.lines.map((line, index) => (
@@ -113,7 +138,7 @@ function FileDiff({ file, defaultOpen }: { file: DiffFile; defaultOpen: boolean 
 /** File-centric unified diff viewer shared by Review and delegation detail.
  * Keeps the transport simple (one unified diff string) while making the
  * output reviewable as files, hunks and added/deleted lines. */
-export function DiffView({ diff, emptyLabel = "clean tree" }: { diff?: string | null; emptyLabel?: string }) {
+export function DiffView({ diff, emptyLabel = "clean tree", onAddToChat }: { diff?: string | null; emptyLabel?: string; onAddToChat?: (file: DiffFile, hunk?: DiffHunk) => void }) {
   const parsed = useMemo(() => parseUnifiedDiff(diff ?? ""), [diff]);
   if (diff == null) {
     return <div style={{ padding: 18, fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)" }}>loading diff…</div>;
@@ -142,7 +167,7 @@ export function DiffView({ diff, emptyLabel = "clean tree" }: { diff?: string | 
       </div>
       <div style={{ flex: 1, minHeight: 0, overflowY: "auto", display: "flex", flexDirection: "column", gap: 7, paddingBottom: 4 }}>
         {parsed.files.map((file, index) => (
-          <FileDiff key={`${file.path}-${index}`} file={file} defaultOpen={index === 0 || parsed.files.length <= 3} />
+          <FileDiff key={`${file.path}-${index}`} file={file} defaultOpen={index === 0 || parsed.files.length <= 3} onAddToChat={onAddToChat} />
         ))}
       </div>
     </div>

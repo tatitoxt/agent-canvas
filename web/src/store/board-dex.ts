@@ -37,7 +37,7 @@ type DexSliceDeps = {
   ANSI_RX: RegExp;
 };
 
-export function createDexSlice(set: DexSet, get: DexGet, deps: DexSliceDeps): Pick<BoardState, "commandAgents" | "quickRequest" | "threadSend"> {
+export function createDexSlice(set: DexSet, get: DexGet, deps: DexSliceDeps): Pick<BoardState, "commandAgents" | "quickRequest" | "threadSend" | "sendAgentMessage"> {
   const {
     coordinatorInput,
     activeReplyWatches,
@@ -138,6 +138,23 @@ export function createDexSlice(set: DexSet, get: DexGet, deps: DexSliceDeps): Pi
     return true;
   };
   return {
+  sendAgentMessage: (agentId, text) => {
+    const input = text.trim();
+    const agent = get().agents[agentId];
+    if (!input || !agent) return false;
+    const threadKey = threadKeyForCanvas(get().canvasId);
+    const post = (r: string, aid?: string, receiptId?: string) =>
+      set((s) => dexReplyPatch(s, threadKey, r, aid, receiptId));
+    if (!get().connected) {
+      post("terminal connection is offline; message not sent", agentId);
+      return false;
+    }
+    if (agent.status === "exited") {
+      post(`${agent.name} already exited`, agentId);
+      return false;
+    }
+    return submitInput(post, agent, agent.name, input, new TextEncoder().encode(`${input}\r`));
+  },
   commandAgents: (orchId, text) => {
     const cur = get().orchestrators[orchId];
     if (!cur || !text.trim()) return;

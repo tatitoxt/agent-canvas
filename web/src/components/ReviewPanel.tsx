@@ -1,9 +1,12 @@
-import { useEffect, useMemo } from "react";
+import { useCallback, useEffect, useMemo } from "react";
 import { orderedAgents, useBoard } from "../store/board";
 import { panelRoot } from "./panelChrome";
 import { EmptyState } from "./EmptyState";
 import { usePanelActions } from "./panelCtx";
 import { DiffView } from "./DiffView";
+import { buildReviewPrompt } from "../lib/reviewContext";
+import { isChatAgentCommand } from "../agentChoices";
+import type { DiffFile, DiffHunk } from "../lib/unifiedDiff";
 
 const mono: React.CSSProperties = {
   fontFamily: "var(--cv-mono, ui-monospace, monospace)",
@@ -19,6 +22,7 @@ export function ReviewPanel() {
   const requestDiff = useBoard((s) => s.requestDiff);
   const reviewAgentId = useBoard((s) => s.reviewAgentId);
   const setReviewAgent = useBoard((s) => s.setReviewAgent);
+  const sendAgentMessage = useBoard((s) => s.sendAgentMessage);
   const notify = useBoard((s) => s.notify);
   const { openTerm } = usePanelActions();
 
@@ -45,6 +49,13 @@ export function ReviewPanel() {
 
   const diff = selected ? diffTexts[selected.id] : undefined;
   const dirty = trees.reduce((count, agent) => count + (agent.files ?? 0), 0);
+  const selectedName = selected?.name;
+  const canChat = selected ? isChatAgentCommand(selected.command) : false;
+  const addToChat = useCallback((file: DiffFile, hunk?: DiffHunk) => {
+    if (!selectedId) return;
+    const sent = sendAgentMessage(selectedId, buildReviewPrompt(file, hunk));
+    notify(sent ? `review context sent to ${selectedName ?? "agent"}` : "review context was not sent");
+  }, [selectedId, selectedName, sendAgentMessage, notify]);
 
   return (
     <div style={{ ...panelRoot, padding: "10px 12px" }}>
@@ -148,7 +159,7 @@ export function ReviewPanel() {
             })}
           </div>
           <div style={{ flex: 1, minHeight: 0, overflow: "hidden" }}>
-            <DiffView diff={diff} emptyLabel={selected ? "clean tree" : "select a worktree"} />
+            <DiffView diff={diff} emptyLabel={selected ? "clean tree" : "select a worktree"} onAddToChat={canChat ? addToChat : undefined} />
           </div>
         </>
       )}
