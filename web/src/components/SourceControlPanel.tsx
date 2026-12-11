@@ -191,13 +191,25 @@ export function SourceControlPanel() {
                   </button>
                 </div>
               </div>
-              <button
-                title={`open ${a.name}'s terminal`}
-                onClick={() => openTerm({ id: a.id, name: a.name })}
-                style={{ alignSelf: "flex-start", border: "none", background: "transparent", color: "var(--cv-accent)", fontSize: "var(--cv-text-xxs)", fontWeight: 600, padding: 0, cursor: "pointer" }}
-              >
-                open terminal →
-              </button>
+              <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                <button
+                  title={`open ${a.name}'s terminal`}
+                  onClick={() => openTerm({ id: a.id, name: a.name })}
+                  style={{ border: "none", background: "transparent", color: "var(--cv-accent)", fontSize: "var(--cv-text-xxs)", fontWeight: 600, padding: 0, cursor: "pointer" }}
+                >
+                  open terminal →
+                </button>
+                <button
+                  title={`review ${a.name}'s uncommitted diff`}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    useBoard.getState().openReview(a.id);
+                  }}
+                  style={{ border: "none", background: "transparent", color: "var(--cv-accent)", fontSize: "var(--cv-text-xxs)", fontWeight: 600, padding: 0, cursor: "pointer" }}
+                >
+                  review diff
+                </button>
+              </div>
             </div>
           </div>
         ))}

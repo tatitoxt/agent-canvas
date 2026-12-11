@@ -204,7 +204,11 @@ export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState,
     const board = get().activeBoard;
     const id = `panel-${panel}`;
     const existing = get().panelNodes[board]?.[id];
-    if (existing) { get().requestFocus(id); return; }
+    if (existing) {
+      get().bringCardToFront(id);
+      get().requestFocus(id);
+      return;
+    }
     const meta = PANEL_META[panel];
     const def = size ?? { w: meta?.w ?? 340, h: meta?.h ?? 440 };
     let { w, h } = def;

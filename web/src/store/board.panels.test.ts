@@ -23,6 +23,14 @@ describe("panel nodes", () => {
     expect(n!.h).toBe(PANEL_META.inbox.h);
   });
 
+  it("reopening an existing panel brings it back to the front", () => {
+    useBoard.getState().openPanelNode("inbox", { x: 100, y: 200 });
+    useBoard.getState().openPanelNode("settings", { x: 140, y: 220 });
+    useBoard.setState({ cardZ: { "panel-inbox": 1, "panel-settings": 10 } });
+    useBoard.getState().openPanelNode("inbox");
+    expect(useBoard.getState().cardZ["panel-inbox"]).toBeGreaterThan(useBoard.getState().cardZ["panel-settings"]);
+  });
+
   it("clamps default placement inside a narrow viewport clear of the minimap", () => {
     useBoard.setState({ viewportRect: { left: 0, top: 72, right: 892, bottom: 463 }, zoomPct: 100 });
     useBoard.getState().openPanelNode("usage");

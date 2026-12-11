@@ -756,6 +756,10 @@ export type BoardState = {
   /** agent_id → latest fetched unified diff text. */
   diffTexts: Record<string, string>;
   requestDiff: (agentId: string) => void;
+  /** Worktree currently selected in the Review panel. */
+  reviewAgentId: string | null;
+  setReviewAgent: (agentId: string) => void;
+  openReview: (agentId?: string) => void;
   spawn: (name: string, command: string, workspaceId?: string, permission?: string, accountId?: string, initialInput?: string) => boolean;
   resumeAgent: (agentId: string) => void;
   freshAgentSession: (agentId: string) => void;
@@ -1324,6 +1328,12 @@ export const useBoard = create<BoardState>((set, get) => ({
   deleteWorkspace: (workspaceId) => daemon.client?.deleteWorkspace(workspaceId),
   diffTexts: {},
   requestDiff: (agentId) => daemon.client?.diffDetail(agentId),
+  reviewAgentId: null,
+  setReviewAgent: (agentId) => set({ reviewAgentId: agentId }),
+  openReview: (agentId) => {
+    if (agentId) set({ reviewAgentId: agentId });
+    get().openPanelNode("review");
+  },
 
   spawn: (name, command, workspaceId, permission, accountId, initialInput) => {
     if (!daemon.client) {

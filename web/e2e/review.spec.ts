@@ -1,0 +1,144 @@
+import { test, expect } from "./fixtures.mjs";
+import { readFileSync, writeFileSync } from "node:fs";
+import { resolve } from "node:path";
+import WebSocket from "ws";
+
+const stack = () => JSON.parse(readFileSync(resolve(import.meta.dirname, ".e2e-stack.json"), "utf8"));
+
+async function controlSocket<T>(port: number, token: string, run: (ws: WebSocket, snapshot: any, done: (value: T) => void, fail: (error: Error) => void) => void): Promise<T> {
+  return new Promise<T>((resolvePromise, rejectPromise) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
+    const timer = setTimeout(() => fail(new Error("timed out waiting for canvasd control socket")), 8_000);
+    const done = (value: T) => {
+      clearTimeout(timer);
+      try { ws.close(); } catch { /* already closed */ }
+      resolvePromise(value);
+    };
+    const fail = (error: Error) => {
+      clearTimeout(timer);
+      try { ws.close(); } catch { /* already closed */ }
+      rejectPromise(error);
+    };
+    ws.on("error", (error) => fail(error instanceof Error ? error : new Error(String(error))));
+    ws.on("open", () => ws.send(JSON.stringify({ cmd: "authenticate", token })));
+    ws.on("message", (data) => {
+      let msg: any;
+      try { msg = JSON.parse(data.toString()); } catch { return; }
+      try {
+        if (msg.type === "error") fail(new Error(msg.message ?? "canvasd control error"));
+        else if (msg.type === "snapshot") run(ws, msg, done, fail);
+      } catch (error) {
+        fail(error instanceof Error ? error : new Error(String(error)));
+      }
+    });
+  });
+}
+
+async function snapshotOf(port: number, token: string): Promise<any> {
+  return controlSocket<any>(port, token, (ws, snapshot, done) => {
+    ws.close();
+    done(snapshot);
+  });
+}
+
+async function cleanupWorkspace(port: number, token: string, workspaceName: string, agentId?: string) {
+  const initial = await snapshotOf(port, token);
+  const workspaceId = (initial.workspaces ?? []).find((workspace: { name?: string; workspace_id?: string }) => workspace.name === workspaceName)?.workspace_id;
+  if (!workspaceId) return;
+  const resolvedAgentId = agentId ?? (initial.agents ?? []).find((agent: { workspace_id?: string }) => agent.workspace_id === workspaceId)?.agent_id;
+  if (resolvedAgentId) {
+    await controlSocket<void>(port, token, (ws, _snapshot, done, fail) => {
+      ws.send(JSON.stringify({ cmd: "confirm_destructive", agent_id: resolvedAgentId, action: "forget" }));
+      const onMessage = (data: WebSocket.RawData) => {
+        try {
+          const msg = JSON.parse(data.toString());
+          if (msg.type === "status" && msg.agent_id === resolvedAgentId) {
+            ws.off("message", onMessage);
+            done();
+          } else if (msg.type === "error") {
+            ws.off("message", onMessage);
+            fail(new Error(msg.message ?? "forget failed"));
+          }
+        } catch { /* ignore binary frames */ }
+      };
+      ws.on("message", onMessage);
+    });
+    const deadline = Date.now() + 5_000;
+    for (;;) {
+      const snapshot = await snapshotOf(port, token);
+      if (!(snapshot.agents ?? []).some((agent: { agent_id?: string }) => agent.agent_id === resolvedAgentId)) break;
+      if (Date.now() > deadline) throw new Error(`agent still present after forget: ${resolvedAgentId}`);
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    }
+  }
+  await controlSocket<void>(port, token, (ws, _snapshot, done, fail) => {
+    ws.send(JSON.stringify({ cmd: "delete_workspace", workspace_id: workspaceId }));
+    const onMessage = (data: WebSocket.RawData) => {
+      try {
+        const msg = JSON.parse(data.toString());
+        if (msg.type === "workspace_deleted" && msg.workspace_id === workspaceId) {
+          ws.off("message", onMessage);
+          done();
+        } else if (msg.type === "error") {
+          ws.off("message", onMessage);
+          fail(new Error(msg.message ?? "workspace delete failed"));
+        }
+      } catch { /* ignore binary frames */ }
+    };
+    ws.on("message", onMessage);
+  });
+}
+
+test("Review renders a workspace worktree diff by file and opens from Source Control", async ({ page }) => {
+  const { port, token, vault, repo } = stack();
+  const workspaceName = `Review E2E ${Date.now()}`;
+  await page.addInitScript((v) => localStorage.setItem("cv-vault-dir", v), vault);
+  await page.goto(`http://127.0.0.1:${port}/?token=${token}`);
+  await expect(page.locator(".react-flow")).toBeVisible({ timeout: 15_000 });
+
+  try {
+    await page.locator("button[title^='Tools —']").click();
+    const tools = page.getByRole("dialog", { name: "Tools panel" });
+    await tools.getByRole("button", { name: "New workspace" }).click();
+    await page.getByPlaceholder("workspace name").fill(workspaceName);
+    const repoInput = page.getByPlaceholder("repo path (~/repos/my-app)");
+    await repoInput.fill(repo);
+    await repoInput.press("Enter");
+    await expect(tools).toBeHidden();
+
+    await page.locator("button[title*='New task']").first().click();
+    await page.locator("button[title='Terminal']").click();
+    await page.locator("select[title='spawn inside this workspace — own git worktree']").selectOption({ label: workspaceName });
+    await page.locator("button", { hasText: "+ spawn" }).last().click();
+    await expect(page.locator(".agent-card").first()).toBeVisible({ timeout: 10_000 });
+
+    await page.locator("button[title^='Tools —']").click();
+    const dock = page.getByRole("dialog", { name: "Tools panel" });
+    await dock.getByRole("button", { name: "Add Source Control to canvas" }).click();
+    await expect(dock).toBeHidden();
+    const sourceControl = page.locator(".react-flow__node[data-id='panel-sc']");
+    await expect(sourceControl).toBeVisible();
+    const worktree = await sourceControl.locator("div[title]").first().getAttribute("title");
+    expect(worktree).toBeTruthy();
+
+    writeFileSync(resolve(worktree!, "e2e-review.txt"), "hello review\nsecond line\n");
+    await expect(sourceControl).toContainText("e2e-review.txt", { timeout: 8_000 });
+    await sourceControl.locator("button[title^='review ']").click();
+
+    const review = page.locator(".react-flow__node[data-id='panel-review']");
+    await expect(review).toBeVisible();
+    await expect.poll(async () => {
+      const reviewZ = await review.evaluate((el) => Number(getComputedStyle(el).zIndex));
+      const sourceZ = await sourceControl.evaluate((el) => Number(getComputedStyle(el).zIndex));
+      return reviewZ > sourceZ;
+    }, { timeout: 5_000 }).toBe(true);
+    await expect(review).toContainText("1 worktree", { timeout: 8_000 });
+    await expect(review).toContainText("e2e-review.txt", { timeout: 8_000 });
+    await expect(review).toContainText("hello review", { timeout: 8_000 });
+    await expect(review).toContainText("second line");
+    await expect(review.locator("button[title^='reload diff']")).toBeVisible();
+    await expect(review.locator("button[title='copy the visible unified diff']")).toBeVisible();
+  } finally {
+    await cleanupWorkspace(port, token, workspaceName);
+  }
+});
