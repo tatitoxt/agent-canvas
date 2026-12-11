@@ -195,4 +195,20 @@ describe("coordinator terminal delivery", () => {
     expect(recovered).toHaveLength(2);
     expect(recovered.map((line) => line.coordinatorReceiptId)).toEqual(["repeat-1", "repeat-2"]);
   });
+
+  it("sendAgentMessage delivers operator text through the acknowledged coordinator path", async () => {
+    const socket = await connect(snapshot("coordinator-direct-send", "direct-builder"));
+    expect(useBoard.getState().sendAgentMessage("direct-builder", "review this output")).toBe(true);
+    const [request] = socket.coordinatorRequests();
+    expect(request.agent_id).toBe("direct-builder");
+    expect(request.board_id).toBe("main");
+    expect(atob(request.data)).toBe("review this output\r");
+
+    socket.control({
+      type: "coordinator_input_result", request_id: request.request_id,
+      agent_id: "direct-builder", status: "written",
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(threadText()).toContain("input queued by Canvas");
+  });
 });

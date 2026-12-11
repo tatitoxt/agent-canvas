@@ -107,7 +107,7 @@ test("Review renders a workspace worktree diff by file and opens from Source Con
     await expect(tools).toBeHidden();
 
     await page.locator("button[title*='New task']").first().click();
-    await page.locator("button[title='Terminal']").click();
+    await page.locator("button[title='Amp']").click();
     await page.locator("select[title='spawn inside this workspace — own git worktree']").selectOption({ label: workspaceName });
     await page.locator("button", { hasText: "+ spawn" }).last().click();
     await expect(page.locator(".agent-card").first()).toBeVisible({ timeout: 10_000 });
@@ -138,6 +138,11 @@ test("Review renders a workspace worktree diff by file and opens from Source Con
     await expect(review).toContainText("second line");
     await expect(review.locator("button[title^='reload diff']")).toBeVisible();
     await expect(review.locator("button[title='copy the visible unified diff']")).toBeVisible();
+    const addFile = review.locator("button[title='send e2e-review.txt as review context']");
+    await expect(addFile).toBeVisible();
+    await expect(review.locator("button[title='send this hunk of e2e-review.txt as review context']")).toBeVisible();
+    await addFile.click();
+    await expect(page.locator(".glass-pill").filter({ hasText: "review context queued" })).toBeVisible({ timeout: 3_000 });
   } finally {
     await cleanupWorkspace(port, token, workspaceName);
   }
