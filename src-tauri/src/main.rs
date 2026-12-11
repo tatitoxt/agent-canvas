@@ -2016,7 +2016,12 @@ fn git_ship(
 ) -> Result<serde_json::Value, String> {
     let target = canvasd::gitship::ShipTarget::parse(&target).map_err(|e| e.to_string())?;
     let wt = tauri_agent_worktree(&state, &agent_id)?;
-    let request = canvasd::gitship::ShipRequest { target, message, title, body };
+    let request = canvasd::gitship::ShipRequest {
+        target,
+        message,
+        title,
+        body,
+    };
     match canvasd::gitship::ship(&wt, &request) {
         Ok(outcome) => Ok(serde_json::json!({
             "success": true,
