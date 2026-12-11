@@ -139,7 +139,11 @@ export function createLayoutSlice(set: SliceSet, get: SliceGet): Pick<BoardState
 
     // Agents never dragged have no positions entry — snapshot the same
     // visible fallback layout used by the canvas instead of an offscreen grid.
-    const boardAgents = Object.values(agents).filter((a) => (a.board_id ?? "main") === activeBoard);
+    const boardAgents = Object.values(agents)
+      .filter((a) => (a.board_id ?? "main") === activeBoard)
+      .map((agent, index) => ({ agent, index }))
+      .sort((a, b) => (a.agent.seenAt ?? 0) - (b.agent.seenAt ?? 0) || a.index - b.index)
+      .map(({ agent }) => agent);
     const fallbackPos = new Map<string, { x: number; y: number }>();
     const looseAgents = boardAgents.filter((a) => !a.workspace_id);
     const explicitLoose = looseAgents.filter((a) => positions[a.id]);
