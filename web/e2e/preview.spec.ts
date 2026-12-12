@@ -215,6 +215,14 @@ test("Command Center keeps a separate thread for each chat CLI and restores mess
   const dock = page.getByTestId("command-dock");
   await expect(dock.locator("[data-testid^='command-agent-']")).toHaveCount(3);
   await expect(dock.getByRole("button", { name: /^Chat with/ })).toHaveCount(2);
+  const filter = dock.getByLabel("Filter projects and agents");
+  // Both agents start with --fixture-preview. Only the name Reviewer should match.
+  await filter.fill("Review");
+  await expect(dock.getByRole("button", { name: /^Chat with/ })).toHaveCount(1);
+  await expect(dock.getByRole("button", { name: "Chat with Reviewer" })).toBeVisible();
+  await filter.fill("amp");
+  await expect(dock.getByRole("button", { name: /^Chat with/ })).toHaveCount(2);
+  await filter.clear();
   const chat = (name: string) => dock.getByRole("button", { name: "Chat with " + name });
   const input = dock.getByRole("textbox", { name: /^Message / });
   await chat("Builder").click();

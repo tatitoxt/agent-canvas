@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { orderedAgents, useBoard, type LiveAgent, type LiveWorkspace } from "../store/board";
 import { ProjectThread } from "./ProjectThread";
-import { isChatAgentCommand } from "../agentChoices";
+import { commandBinary, isChatAgentCommand } from "../agentChoices";
 import { Icon } from "./icons";
 import { CliMark } from "./CliMark";
 import { cliMeta } from "../board/nodes";
@@ -137,26 +137,19 @@ function ProjectList({ style, canvas }: { style: React.CSSProperties; canvas: st
   const agents = useMemo(() => Object.values(agentsRecord), [agentsRecord]);
   const groups = useMemo(() => groupAgents(agents, workspaces, boards), [agents, workspaces, boards]);
   const needle = query.trim().toLowerCase();
-  const visibleGroups = useMemo(() => !needle ? groups : groups
-    .map((group) => {
-      const projectMatches = needle && `${group.title} ${group.subtitle}`.toLowerCase().includes(needle);
-      return {
-        ...group,
-        agents: needle && !projectMatches
-          ? group.agents.filter((agent) =>
-              [agent.name, agent.account_label ?? "", agent.command ?? "", agent.branch ?? "", agent.worktree ?? "", activityLines[agent.id] ?? agent.lastLine ?? ""]
-                .join(" ")
-                .toLowerCase()
-                .includes(needle),
-            )
-          : group.agents,
-      };
-    })
-    .filter((group) =>
-      !needle ||
-      group.agents.length > 0 ||
-      `${group.title} ${group.subtitle}`.toLowerCase().includes(needle),
-    ), [activityLines, groups, needle]);
+  const visibleGroups = useMemo(() => {
+    if (!needle) return groups;
+    return groups.flatMap(group => {
+      if (`${group.title} ${group.subtitle}`.toLowerCase().includes(needle)) return [group];
+      const matches = group.agents.filter(agent => {
+        // Search the CLI identity, not hidden flags, environment variables or prompts.
+        const cli = commandBinary(agent.command ?? "bash");
+        return [agent.name, agent.account_label, cli, cliMeta(cli).label, agent.branch, agent.worktree,
+          activityLines[agent.id] ?? agent.lastLine].some(value => value?.toLowerCase().includes(needle));
+      });
+      return matches.length ? [{ ...group, agents: matches }] : [];
+    });
+  }, [activityLines, groups, needle]);
 
   const totals = useMemo(() => ({
     projects: groups.length,
@@ -181,7 +174,7 @@ function ProjectList({ style, canvas }: { style: React.CSSProperties; canvas: st
   };
 
   const agentRow = (agent: LiveAgent) => {
-    const cli = (agent.command ?? "bash").split(/\s+/)[0];
+    const cli = commandBinary(agent.command ?? "bash");
     const meta = cliMeta(cli);
     const alert = attention[agent.id];
     const activity = activityLines[agent.id] ?? agent.lastLine;
