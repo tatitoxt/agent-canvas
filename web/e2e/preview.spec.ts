@@ -215,9 +215,26 @@ test("Command Center keeps a separate thread for each chat CLI and restores mess
   const dock = page.getByTestId("command-dock");
   await expect(dock.locator("[data-testid^='command-agent-']")).toHaveCount(3);
   await expect(dock.getByRole("button", { name: /^Chat with/ })).toHaveCount(2);
+  const filter = dock.getByLabel("Filter projects and agents");
+  // Both agents start with --fixture-preview. Only the name Reviewer should match.
+  await filter.fill("Review");
+  await expect(dock.getByRole("button", { name: /^Chat with/ })).toHaveCount(1);
+  await expect(dock.getByRole("button", { name: "Chat with Reviewer" })).toBeVisible();
+  await filter.fill("amp");
+  await expect(dock.getByRole("button", { name: /^Chat with/ })).toHaveCount(2);
+  await filter.clear();
   const chat = (name: string) => dock.getByRole("button", { name: "Chat with " + name });
   const input = dock.getByRole("textbox", { name: /^Message / });
   await chat("Builder").click();
+  await input.focus();
+  const composer = input.locator("..");
+  await expect(composer).toHaveCSS("outline-style", "none");
+  await expect(composer).toHaveCSS("border-radius", "18px");
+  const tool = dock.getByTitle("open Builder's terminal");
+  const before = await tool.boundingBox();
+  await tool.hover();
+  await expect(tool).toHaveAccessibleName("Open Builder's terminal");
+  expect(await tool.boundingBox()).toEqual(before);
   await input.fill("Review the sidebar spacing");
   const toggle = dock.getByRole("button", { name: /^Toggle .* agents/ }).first();
   await toggle.click();

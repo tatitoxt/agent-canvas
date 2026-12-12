@@ -1,5 +1,6 @@
 /** Minimal line icons (lucide-style, 24×24 stroke) for rails/topbar. */
 const PATHS: Record<string, string[]> = {
+  "center-agent": ["M12 2v4m0 12v4M2 12h4m12 0h4", "M20 12a8 8 0 1 1-16 0 8 8 0 1 1 16 0", "M14 12a2 2 0 1 1-4 0 2 2 0 1 1 4 0"],
   canvas: ["M3 3h7v7H3z", "M14 3h7v7h-7z", "M3 14h7v7H3z", "M14 14h7v7h-7z"],
   "mission-map": ["M3 18a9 9 0 0 1 18 0", "M7 18a5 5 0 0 1 10 0", "M12 18l4-7", "M12 21h.01"],
   thread: ["M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"],

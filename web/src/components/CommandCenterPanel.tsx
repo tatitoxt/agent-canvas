@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { orderedAgents, useBoard, type LiveAgent, type LiveWorkspace } from "../store/board";
 import { ProjectThread } from "./ProjectThread";
-import { isChatAgentCommand } from "../agentChoices";
+import { commandBinary, isChatAgentCommand } from "../agentChoices";
 import { Icon } from "./icons";
 import { CliMark } from "./CliMark";
 import { cliMeta } from "../board/nodes";
@@ -17,12 +17,6 @@ const STATUS_COLOR: Record<string, string> = {
   done: "var(--cv-done)",
   idle: "var(--cv-idle)",
   exited: "var(--cv-idle)",
-};
-
-const mono: React.CSSProperties = {
-  fontFamily: "var(--cv-font-mono)",
-  fontSize: "var(--cv-text-xxs)",
-  color: "var(--cv-ink-dim)",
 };
 
 type ProjectGroup = {
@@ -43,6 +37,7 @@ function repoLabel(repo?: string) {
 
 function statusRank(agent: LiveAgent, attention?: string) {
   if (attention) return 0;
+  if (agent.status === "blocked") return 0;
   if (agent.status === "waiting") return 1;
   if (agent.status === "working") return 2;
   if (agent.status === "paused") return 3;
@@ -124,7 +119,8 @@ export function CommandCenterContent({ style }: { style: React.CSSProperties }) 
 function ProjectList({ style, canvas }: { style: React.CSSProperties; canvas: string | null }) {
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [openThread, setOpenThread] = useState<string | null>(null);
-  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [drafts] = useState(() => new Map<string, string>());
+  const [gitAgent, setGitAgent] = useState<string | null>(null);
   const agentsRecord = useBoard((s) => s.agents);
   const workspaces = useBoard((s) => s.workspaces);
   const boards = useBoard((s) => s.boards);
@@ -141,26 +137,19 @@ function ProjectList({ style, canvas }: { style: React.CSSProperties; canvas: st
   const agents = useMemo(() => Object.values(agentsRecord), [agentsRecord]);
   const groups = useMemo(() => groupAgents(agents, workspaces, boards), [agents, workspaces, boards]);
   const needle = query.trim().toLowerCase();
-  const visibleGroups = useMemo(() => groups
-    .map((group) => {
-      const projectMatches = needle && `${group.title} ${group.subtitle}`.toLowerCase().includes(needle);
-      return {
-        ...group,
-        agents: needle && !projectMatches
-          ? group.agents.filter((agent) =>
-              [agent.name, agent.command ?? "", agent.branch ?? "", agent.worktree ?? "", activityLines[agent.id] ?? agent.lastLine ?? ""]
-                .join(" ")
-                .toLowerCase()
-                .includes(needle),
-            )
-          : group.agents,
-      };
-    })
-    .filter((group) =>
-      !needle ||
-      group.agents.length > 0 ||
-      `${group.title} ${group.subtitle}`.toLowerCase().includes(needle),
-    ), [activityLines, groups, needle]);
+  const visibleGroups = useMemo(() => {
+    if (!needle) return groups;
+    return groups.flatMap(group => {
+      if (`${group.title} ${group.subtitle}`.toLowerCase().includes(needle)) return [group];
+      const matches = group.agents.filter(agent => {
+        // Search the CLI identity, not hidden flags, environment variables or prompts.
+        const cli = commandBinary(agent.command ?? "bash");
+        return [agent.name, agent.account_label, cli, cliMeta(cli).label, agent.branch, agent.worktree,
+          activityLines[agent.id] ?? agent.lastLine].some(value => value?.toLowerCase().includes(needle));
+      });
+      return matches.length ? [{ ...group, agents: matches }] : [];
+    });
+  }, [activityLines, groups, needle]);
 
   const totals = useMemo(() => ({
     projects: groups.length,
@@ -185,221 +174,120 @@ function ProjectList({ style, canvas }: { style: React.CSSProperties; canvas: st
   };
 
   const agentRow = (agent: LiveAgent) => {
-    const cli = (agent.command ?? "bash").split(/\s+/)[0];
+    const cli = commandBinary(agent.command ?? "bash");
     const meta = cliMeta(cli);
     const alert = attention[agent.id];
     const activity = activityLines[agent.id] ?? agent.lastLine;
     const chat = isChatAgentCommand(agent.command);
     const expanded = chat && openThread === agent.id;
     const status = alert ? "blocked" : agent.status;
+    const files = agent.files ?? 0;
+    const canPush = Boolean(agent.branch || agent.worktree);
+    const hasGit = canPush || files > 0;
+    const showGit = hasGit && gitAgent === agent.id;
+    const terminal = () => openTerm({ id: agent.id, name: agent.name });
+    const gitLabel = agent.branch || agent.worktree || agent.name;
+    const summary = agent.branch || activity;
+    const account = [meta.label === agent.name ? null : meta.label, agent.account_label, agent.permission].filter(Boolean).join(" · ");
     return (
-      <div
-        key={agent.id}
-        data-testid={`command-agent-${agent.id}`}
-        style={{
-          border: "1px solid var(--cv-glass-edge)",
-          borderRadius: 10,
-          background: alert ? "color-mix(in srgb, var(--cv-blocked) 5%, transparent)" : "transparent",
-          padding: "7px 8px 7px 9px",
-          display: "flex",
-          flexDirection: "column",
-          gap: 5,
-        }}
-      >
-        <div style={{ display: "grid", gridTemplateColumns: "8px minmax(0,1fr) auto", alignItems: "center", gap: 8 }}>
-          <span
-            aria-label={status}
-            style={{ width: 7, height: 7, borderRadius: 99, background: STATUS_COLOR[status] ?? "var(--cv-idle)" }}
-          />
-          <button
-            onClick={(e) => {
-              e.stopPropagation();
-              jumpToAgent(agent);
-            }}
-            title={`focus ${agent.name} on the canvas`}
-            style={{
-              border: "none",
-              background: "transparent",
-              color: "var(--cv-ink)",
-              padding: 0,
-              minWidth: 0,
-              textAlign: "left",
-              cursor: "pointer",
-            }}
-          >
-            <div style={{ fontSize: "var(--cv-text-xs)", fontWeight: 600, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-              {agent.name}
-            </div>
-            <div style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-              <span style={{ display: "inline-flex", alignItems: "center", gap: 4, color: meta.color }}>
-                <CliMark cli={cli} color={meta.color} size={10} />
-                {meta.label}
-              </span>
-              {agent.permission ? ` · ${agent.permission}` : ""}
-              {agent.account_label ? ` · ${agent.account_label}` : ""}
-            </div>
+      <div key={agent.id} data-testid={`command-agent-${agent.id}`}
+        className="cv-agent-entry" data-active={expanded || showGit}>
+        <div className="cv-agent-line">
+          <button className="cv-agent-identity" type="button"
+            title={chat ? `Chat with ${agent.name}` : `open ${agent.name}'s terminal`}
+            aria-label={chat ? `Chat with ${agent.name}` : `Open ${agent.name}'s terminal`}
+            aria-expanded={chat ? expanded : undefined}
+            onClick={chat ? () => setOpenThread(expanded ? null : agent.id) : terminal}>
+            <CliMark cli={cli} color={meta.color} size={17} />
+            <span className="cv-agent-title">{agent.name}</span>
+            {chat && <Icon name="thread" size={13} />}
           </button>
-          <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
-            {(agent.branch || agent.worktree) && (
-              <button
-                className="cv-mini-btn"
-                title={`push ${agent.branch ?? agent.name}`}
-                onClick={() => gitPush(agent.id)}
-              >
-                push
-              </button>
-            )}
-            {(agent.files ?? 0) > 0 && (
-              <button
-                className="cv-mini-btn"
-                title={`review ${agent.name}'s uncommitted diff`}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  useBoard.getState().openReview(agent.id);
-                }}
-              >
-                review
-              </button>
-            )}
-            <button
-              className="cv-mini-btn"
-              title={`open ${agent.name}'s terminal`}
-              onClick={() => openTerm({ id: agent.id, name: agent.name })}
-            >
-              terminal
+          {hasGit && (
+            <button type="button" className="cv-project-tool" title={`Git actions for ${gitLabel}`}
+              aria-label={`Git actions for ${agent.name}`} aria-expanded={showGit}
+              onClick={() => setGitAgent(showGit ? null : agent.id)}>
+              <Icon name="git" size={15} />
+              {files > 0 && <span>{files > 99 ? "99+" : files}</span>}
             </button>
-          </div>
-        </div>
-        <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 6, minWidth: 0 }}>
-          {agent.branch && (
-            <span style={{ ...mono, maxWidth: "46%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={agent.branch}>
-              {agent.branch}
-            </span>
           )}
-          {(agent.files ?? 0) > 0 && (
-            <span style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-waiting)", flex: "none" }}>
-              {agent.files} file{agent.files === 1 ? "" : "s"}
-            </span>
-          )}
+          <button className="cv-project-tool" type="button" title={`focus ${agent.name} on the canvas`}
+            aria-label={`Focus ${agent.name} on the canvas`} onClick={event => { event.stopPropagation(); jumpToAgent(agent); }}>
+            <Icon name="center-agent" size={15} />
+          </button>
           {chat && (
-            <button className="cv-mini-btn" aria-label={`Chat with ${agent.name}`}
-              aria-expanded={expanded} onClick={() => setOpenThread(expanded ? null : agent.id)}
-              style={{ display: "inline-flex", alignItems: "center", gap: 4, color: expanded ? "var(--cv-accent)" : undefined }}>
-              <Icon name="thread" size={12} /> Chat
+            <button className="cv-project-tool" type="button" title={`open ${agent.name}'s terminal`}
+              aria-label={`Open ${agent.name}'s terminal`} onClick={terminal}>
+              <Icon name="terminal" size={16} />
             </button>
           )}
-          <span style={{ flex: 1 }} />
-          <span style={{ fontSize: "var(--cv-text-xxs)", color: alert ? "var(--cv-blocked)" : "var(--cv-ink-faint)", flex: "none" }}>
-            {alert ? "needs you" : status}
+        </div>
+        <div className="cv-agent-meta">
+          <span title={account}>{account}</span>
+          <span className="cv-agent-status" title={alert || status}>
+            <i style={{ backgroundColor: STATUS_COLOR[status] }} />{alert ? "needs you" : status}
           </span>
         </div>
-        {activity && (
-          <div
-            title={activity}
-            style={{
-              fontSize: "var(--cv-text-xxs)",
-              color: "var(--cv-ink-faint)",
-              whiteSpace: "nowrap",
-              overflow: "hidden",
-              textOverflow: "ellipsis",
-            }}
-          >
-            {activity}
+        {summary && !expanded && !showGit && (
+          <div className="cv-agent-output" title={[agent.branch, activity].filter(Boolean).join("\n")}>{summary}</div>
+        )}
+        {showGit && (
+          <div className="cv-agent-git" role="group" aria-label={`Git for ${agent.name}`}>
+            <span title={gitLabel}>{gitLabel}</span>
+            {files > 0 && <button className="cv-mini-btn" title={`review ${agent.name}'s uncommitted diff`}
+              onClick={event => { event.stopPropagation(); useBoard.getState().openReview(agent.id); }}>Review</button>}
+            {canPush && <button className="cv-mini-btn" title={`push ${gitLabel}`}
+              onClick={() => gitPush(agent.id)}>Push</button>}
           </div>
         )}
         {expanded && (
-          <ProjectThread agent={agent} canvas={canvas} draft={drafts[agent.id] ?? ""}
-            setDraft={text => setDrafts(prev => ({ ...prev, [agent.id]: text }))} />
+          <ProjectThread agent={agent} canvas={canvas} initialDraft={drafts.get(agent.id) ?? ""}
+            onDraft={text => { if (text) drafts.set(agent.id, text); else drafts.delete(agent.id); }} />
         )}
       </div>
     );
   };
 
   return (
-    <div style={style}>
-      <div style={{ padding: "0 12px 8px", flexShrink: 0 }}>
-        <input
-          aria-label="Filter projects and agents"
-          placeholder="filter projects, agents, branches…"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          style={{
-            width: "100%",
-            boxSizing: "border-box",
-            background: "var(--cv-ink-fill-control)",
-            border: "1px solid var(--cv-hairline)",
-            borderRadius: 9,
-            height: 30,
-            padding: "0 10px",
-            fontSize: "var(--cv-text-xs)",
-            color: "var(--cv-ink)",
-            outline: "none",
-          }}
-        />
-        <div style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)", paddingTop: 6 }}>
-          {totals.projects} project{totals.projects !== 1 && "s"} · {totals.agents} agent{totals.agents !== 1 && "s"} · {totals.live} live · {totals.files} changed file{totals.files !== 1 && "s"}
-        </div>
+    <div style={style} className="cv-projects">
+      <div className="cv-project-search">
+        <Icon name="search" size={15} />
+        <input aria-label="Filter projects and agents" placeholder="Find projects, agents or branches"
+          value={query} onChange={e => setQuery(e.target.value)} />
+        {query && <button className="cv-project-tool" aria-label="Clear filter" onClick={() => setQuery("")}>
+          <Icon name="x" size={13} />
+        </button>}
       </div>
-      <div data-testid="command-center-scroll" style={{ flex: 1, minHeight: 0, overflowY: "auto", display: "flex", flexDirection: "column", gap: 9, paddingBottom: 4 }}>
+      <div className="cv-project-summary">
+        {totals.projects} project{totals.projects !== 1 && "s"} · {totals.agents} agent{totals.agents !== 1 && "s"} · {totals.live} live
+        {totals.files > 0 && ` · ${totals.files} changed file${totals.files === 1 ? "" : "s"}`}
+      </div>
+      <div className="cv-project-scroll nowheel" data-testid="command-center-scroll">
         {visibleGroups.length === 0 && (
           <EmptyState compact icon="panels" title={needle ? "No matching projects" : "No projects yet"}>
             {needle ? "Clear the filter or try a branch, CLI, or agent name." : "Create a workspace or spawn an agent and it appears here."}
           </EmptyState>
         )}
-        {visibleGroups.map((group) => {
-          const live = group.agents.filter((a) => a.status === "working" || a.status === "waiting").length;
-          const files = group.agents.reduce((n, a) => n + (a.files ?? 0), 0);
+        {visibleGroups.map(group => {
           const folded = !!collapsed[group.key];
-          const toggle = () => setCollapsed(prev => ({ ...prev, [group.key]: !folded }));
-          const groupBoard = group.boardId ?? group.workspace?.board_id ?? group.agents[0]?.board_id ?? "main";
+          const board = group.boardId ?? group.workspace?.board_id ?? group.agents[0]?.board_id ?? "main";
           return (
-            <section key={group.key} data-testid={`command-project-${group.key}`} style={{ display: "flex", flexDirection: "column", gap: 5 }}>
-              <div style={{ display: "flex", alignItems: "center", gap: 2 }}>
-                <button type="button" className="cv-project-toggle" aria-label={`Toggle ${group.title} agents`}
-                  aria-expanded={!folded}
-                  onClick={toggle}>
+            <section key={group.key} data-testid={`command-project-${group.key}`}>
+              <div className="cv-project-head">
+                <button className="cv-project-toggle" aria-label={`Toggle ${group.title} agents`}
+                  title={group.repo ?? group.subtitle} aria-expanded={!folded}
+                  onClick={() => setCollapsed(prev => ({ ...prev, [group.key]: !folded }))}>
                   <Icon name="ph-caret-right" size={12} />
+                  <Icon name={folded ? "ph-folder" : "ph-folder-open"} size={16} />
+                  <strong>{group.title}</strong>
+                  <span>{group.agents.length}</span>
                 </button>
-                <button
-                  onClick={() => {
-                    if (groupBoard !== activeBoard) void setActiveBoard(groupBoard);
-                    else toggle();
-                  }}
-                  title={groupBoard === activeBoard ? `${folded ? "Expand" : "Collapse"} ${group.title}` : `switch to ${boards[groupBoard] ?? groupBoard}`}
-                  style={{
-                    border: "none",
-                    background: "transparent",
-                    padding: "2px 0 3px",
-                    minWidth: 0,
-                    flex: 1,
-                    textAlign: "left",
-                    cursor: "pointer",
-                  }}
-                >
-                  <div style={{ display: "flex", alignItems: "baseline", gap: 7, minWidth: 0 }}>
-                    <span style={{ fontSize: "var(--cv-text-xs)", fontWeight: 650, color: "var(--cv-ink)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                      {group.title}
-                    </span>
-                    {groupBoard !== activeBoard && (
-                      <span style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-accent)", flex: "none" }}>
-                        {boards[groupBoard] ?? groupBoard}
-                      </span>
-                    )}
-                  </div>
-                  <div style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={group.repo}>
-                    {group.subtitle || "project"} · {group.agents.length} agent{group.agents.length === 1 ? "" : "s"}
-                    {live ? ` · ${live} live` : ""}
-                    {files ? ` · ${files} file${files === 1 ? "" : "s"}` : ""}
-                  </div>
-                </button>
+                {board !== activeBoard && (
+                  <button className="cv-project-board" title={`switch to ${boards[board] ?? board}`}
+                    onClick={() => void setActiveBoard(board)}>{boards[board] ?? board}</button>
+                )}
               </div>
-              {folded ? null : group.agents.length === 0 ? (
-                <div style={{ margin: "0 12px", border: "1px dashed var(--cv-glass-edge)", borderRadius: 9, padding: "7px 9px", fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)" }}>
-                  No agents in this project yet.
-                </div>
-              ) : (
-                group.agents.map(agentRow)
-              )}
+              {!folded && (group.agents.length ? group.agents.map(agentRow) :
+                <div className="cv-project-empty">No agents in this project yet.</div>)}
             </section>
           );
         })}
