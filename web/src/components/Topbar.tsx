@@ -1,3 +1,4 @@
+import { inboxItems } from "../store/inbox";
 import { ChromeCount } from "./ChromeCount";
 import { memo, useEffect, useRef, useState } from "react";
 import { AGENT_CARD_GAP, DEFAULT_AGENT_CARD_SIZE, getAgentSpawnPositions, orderedAgents, useBoard } from "../store/board";
@@ -133,7 +134,9 @@ export const Topbar = memo(function Topbar({
   const workspaces = useBoard((s) => s.workspaces);
   const agents = useBoard((s) => s.agents);
   const edges = useBoard((s) => s.edges);
-  const approvals = useBoard((s) => s.approvals);
+  const attention = useBoard(s => s.attention);
+  const dismissedReturns = useBoard(s => s.dismissedReturns);
+  const approvals = useBoard(s => s.approvals);
   const activeBoard = useBoard((s) => s.activeBoard);
 
   const wsList = Object.values(workspaces);
@@ -144,12 +147,7 @@ export const Topbar = memo(function Topbar({
     (agents[e.from]?.board_id ?? agents[e.to]?.board_id ?? "main") === activeBoard,
   );
   const delegated = boardEdges.filter((e) => e.state === "delegated").length;
-  const waiting = liveAgents.filter((a) => a.status === "waiting").length;
-  const blockedN = liveAgents.filter((a) => a.status === "blocked").length;
-  const boardApprovals = Object.keys(approvals).filter(
-    (agentId) => agents[agentId] && (agents[agentId].board_id ?? "main") === activeBoard,
-  ).length;
-  const notifCount = boardApprovals + waiting + blockedN;
+  const notifCount = inboxItems({ agents, edges, approvals, attention, dismissedReturns }).pending;
 
   const shapes = useBoard((s) => s.shapes);
   const positions = useBoard((s) => s.positions);

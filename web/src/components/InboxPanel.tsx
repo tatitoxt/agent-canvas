@@ -1,3 +1,6 @@
+import { inboxItems } from "../store/inbox";
+import { Icon } from "./icons";
+import "./InboxPanel.css";
 import { useRef, useState } from "react";
 import { useBoard } from "../store/board";
 import { panelRoot } from "./panelChrome";
@@ -24,6 +27,23 @@ const groupLabel: React.CSSProperties = {
   color: "var(--cv-ink-faint)",
   padding: "10px 12px 4px",
 };
+
+function NotificationGroup({ label, count, actions, children }: {
+  label: string; count: number; actions?: React.ReactNode; children: React.ReactNode;
+}) {
+  const [open, setOpen] = useState(true);
+  return (
+    <section className="cv-inbox-section">
+      <div className="cv-inbox-heading">
+        <button type="button" onClick={() => setOpen(!open)} aria-expanded={open}>
+          <Icon name="bell" size={14} />{label}<span>{count}</span><Icon name="ph-caret-right" size={12} />
+        </button>
+        {open && actions}
+      </div>
+      {open ? <div className="cv-inbox-stream">{children}</div> : <div className="cv-inbox-folded" aria-hidden="true" />}
+    </section>
+  );
+}
 
 /** Deska-style inbox: work grouped by what it needs from you — agents
  * waiting on input, blocked runs, delegations still in flight. */
@@ -70,12 +90,8 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
       setBatchAction(null);
     }
   };
-  const needsYou = Object.values(agents).filter((a) => a.status === "blocked");
-  const possiblyWaiting = Object.values(agents).filter(
-    (a) => a.status === "waiting" && a.statusSource !== "process" && a.statusSource !== "canvas",
-  );
-  const inFlight = Object.values(edges).filter((e) => e.state === "delegated");
-  const done = Object.values(edges).filter((e) => e.state === "returned" && !Object.hasOwn(dismissedReturns, e.id));
+  const { needsYou, possiblyWaiting, inFlight, done } =
+    inboxItems({ agents, edges, approvals, attention, dismissedReturns });
   const empty =
     held.length === 0 && alerts.length === 0 && needsYou.length === 0 && possiblyWaiting.length === 0 &&
     inFlight.length === 0 && done.length === 0;
@@ -96,16 +112,12 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
           </EmptyState>
         )}
         {alerts.length > 0 && (
-          <>
-            <div style={{ ...groupLabel, color: "var(--cv-blocked)", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <span>Automation alerts</span>
-              <button
+          <NotificationGroup label="Automation alerts" count={alerts.length} actions={<button
                 style={{ background: "none", border: "none", color: "var(--cv-ink-faint)", fontSize: "var(--cv-text-xxs)", cursor: "pointer" }}
                 onClick={() => useBoard.getState().dismissAlert("*")}
               >
                 clear all
-              </button>
-            </div>
+              </button>}>
             {alerts.map((a) => (
               <div key={a.id} style={{ ...rowStyle, cursor: "default", position: "relative" }}>
                 <button
@@ -125,13 +137,10 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
                 </button>
               </div>
             ))}
-          </>
+          </NotificationGroup>
         )}
         {held.length > 0 && (
-          <>
-            <div style={{ ...groupLabel, color: "var(--cv-waiting)", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-              Approve commands
-              {held.length > 1 && (
+          <NotificationGroup label="Approve commands" count={held.length} actions={held.length > 1 && (
                 <span style={{ display: "flex", gap: 8 }}>
                   <button
                     title="approve every held command"
@@ -150,8 +159,7 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
                     {batchAction === "denyInput" ? "sending…" : "deny all"}
                   </button>
                 </span>
-              )}
-            </div>
+              )}>
             {held.map((h) => (
               <div key={h.id} style={{ ...rowStyle, cursor: "default" }}>
                 <button
@@ -168,27 +176,17 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
                   </span>
                   {h.pending && (
                     <span role="status" style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-waiting)" }}>
-                      awaiting daemon confirmation
+                      Awaiting confirmation
                     </span>
                   )}
-                  <span
-                    style={{
-                      fontSize: "var(--cv-text-xxs)",
-                      color: "var(--cv-ink-dim)",
-                      fontFamily: "var(--cv-font-mono)",
-                      overflow: "hidden",
-                      textOverflow: "ellipsis",
-                      whiteSpace: "nowrap",
-                      maxWidth: "100%",
-                      display: "block",
-                      textAlign: "left",
-                    }}
+                  <span className="cv-inbox-command"
+                    style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)", fontFamily: "var(--cv-font-mono)" }}
                     title={h.line}
                   >
                     {h.line}
                   </span>
                 </button>
-                <span style={{ display: "flex", gap: 6, marginTop: 4 }}>
+                <span className="cv-inbox-actions">
                   <button
                     className="cv-mini-btn"
                     title="center the canvas on this agent's card"
@@ -225,11 +223,10 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
                 </span>
               </div>
             ))}
-          </>
+          </NotificationGroup>
         )}
         {needsYou.length > 0 && (
-          <>
-            <div style={groupLabel}>Needs you</div>
+          <NotificationGroup label="Needs you" count={needsYou.length}>
             {needsYou.map((a) => (
               <div key={a.id} style={{ display: "flex", alignItems: "center", gap: 6 }}>
                 <button style={{ ...rowStyle, flex: 1 }} className="inbox-row" onClick={() => onOpenAgent(a.id)}>
@@ -263,12 +260,11 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
                 ))}
               </div>
             ))}
-          </>
+          </NotificationGroup>
         )}
         {possiblyWaiting.length > 0 && (
-          <>
-            <div style={{ ...groupLabel, color: "var(--cv-ink-faint)" }}>Possibly waiting</div>
-            <div style={{ ...groupLabel, paddingTop: 0, textTransform: "none", fontWeight: 400 }}>
+          <NotificationGroup label="Possibly waiting" count={possiblyWaiting.length}>
+            <div className="cv-inbox-caption" style={{ ...groupLabel, paddingTop: 0, textTransform: "none", fontWeight: 400 }}>
               Inferred from terminal output. Check the terminal before responding.
             </div>
             {possiblyWaiting.map((a) => (
@@ -279,11 +275,10 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
                 </span>
               </button>
             ))}
-          </>
+          </NotificationGroup>
         )}
         {inFlight.length > 0 && (
-          <>
-            <div style={groupLabel}>Delegations in flight</div>
+          <NotificationGroup label="Delegations in flight" count={inFlight.length}>
             {inFlight.map((e) => (
               <button
                 key={e.id}
@@ -296,20 +291,16 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
                 <span style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)" }}>delegated</span>
               </button>
             ))}
-          </>
+          </NotificationGroup>
         )}
         {done.length > 0 && (
-          <>
-            <div style={{ ...groupLabel, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <span>Returned</span>
-              <button
+          <NotificationGroup label="Returned" count={done.length} actions={<button
                 title="Hide these returns from Inbox without removing their history"
                 style={{ background: "none", border: "none", color: "var(--cv-ink-faint)", fontSize: "var(--cv-text-xxs)", cursor: "pointer" }}
                 onClick={() => useBoard.getState().clearReturned()}
               >
                 clear
-              </button>
-            </div>
+              </button>}>
             {done.map((e) => (
               <button
                 key={e.id}
@@ -324,7 +315,7 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
                 </span>
               </button>
             ))}
-          </>
+          </NotificationGroup>
         )}
       </div>
     </div>

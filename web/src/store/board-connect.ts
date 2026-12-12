@@ -542,7 +542,7 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
           case "needs_approval": {
             set({ approvals: { ...get().approvals, [msg.agent_id]: msg.line } });
             const name = get().agents[msg.agent_id]?.name ?? msg.agent_id;
-            sysNotify(`${name} needs approval`, msg.line, msg.agent_id);
+            sysNotify(`${name} needs approval`, "Review the pending command in Inbox.", msg.agent_id);
             break;
           }
           case "approval_resolved": {
@@ -697,7 +697,7 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
             const edge = edges[msg.edge_id];
             if (edge) {
               const to = get().agents[edge.to]?.name ?? edge.to;
-              sysNotify(`${to} returned`, msg.summary ?? "delegation done", edge.to);
+              sysNotify(`${to} returned`, "Open Inbox to review the result.", edge.to);
               const orchestrator = get().orchestrators[edge.from];
               if (orchestrator) {
                 set((s) => ({ threadLog: logLine(
