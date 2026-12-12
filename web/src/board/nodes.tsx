@@ -1,5 +1,6 @@
 import { Handle, Position, NodeResizer, useReactFlow, useStore, type NodeProps, type Node, type ReactFlowState } from "@xyflow/react";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ProjectThread } from "../components/ProjectThread";
 import { CliMark } from "../components/CliMark";
 import { CardChrome, CardChromeButton } from "../components/CardChrome";
 import { Icon } from "../components/icons";
@@ -256,6 +257,21 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
   // cards never re-render when one starts or ends a resize).
   const resizing = useBoard((s) => Boolean(s.resizingAgents[id]));
   const [collapsed, setCollapsed] = useState(false);
+  const canvas = useBoard(s => s.canvasId);
+  const chatAvailable = useBoard(s => !!data.id && isChatAgentCommand(s.agents[data.id]?.command));
+  const project = useBoard(s => {
+    const a = data.id && s.agents[data.id];
+    if (!a) return "";
+    return (a.workspace_id && s.workspaces[a.workspace_id]?.name) || s.boards[a.board_id ?? "main"] || "Main";
+  });
+  const hasReview = useBoard(s => {
+    const a = data.id && s.agents[data.id];
+    return !!a && !!(a.branch || a.worktree) && (a.status !== "exited" || !!a.files);
+  });
+  const sessionKey = JSON.stringify([canvas, data.id]);
+  const [chatSession, setChatSession] = useState<string | null>(null);
+  const chatOpen = chatAvailable && chatSession === sessionKey;
+  const chatDraft = useRef({ key: "", value: "" });
   const [steeringText, setSteeringText] = useState("");
   const [steeringState, setSteeringState] = useState<"idle" | "sent">("idle");
   const connected = useBoard((s) => s.connected);
@@ -561,18 +577,37 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
         }}
       >
       {/* Meta row — files / account / permission. */}
-      {(data.files || data.permission) && (
+      {(data.files || data.permission || chatAvailable || hasReview) && (
         <div
           style={{
             display: "flex",
             alignItems: "center",
             gap: 8,
-            marginTop: 6,
+            flexWrap: "wrap",
             fontSize: "var(--cv-text-xxs)",
             color: "var(--cv-ink-faint)",
           }}
         >
-          {data.files != null && data.files > 0 && (
+          {chatAvailable && (
+            <div className="cv-session-modes nodrag nopan" role="group" aria-label={`View for ${data.name}`}
+              onClick={event => event.stopPropagation()}>
+              <button type="button" aria-pressed={!chatOpen} onClick={() => setChatSession(null)}>
+                <Icon name="terminal" size={13} />Terminal
+              </button>
+              <button type="button" aria-pressed={chatOpen} onClick={() => setChatSession(sessionKey)}>
+                <Icon name="thread" size={13} />Chat
+              </button>
+            </div>
+          )}
+          {hasReview && data.id && (
+            <button className="cv-session-review nodrag nopan" type="button"
+              aria-label={`Review changes for ${data.name}`}
+              title={`Review ${data.branch ?? data.name}`}
+              onClick={event => { event.stopPropagation(); useBoard.getState().openReview(data.id); }}>
+              <Icon name="git" size={13} />Review{data.files ? ` · ${data.files}` : ""}
+            </button>
+          )}
+          {!hasReview && data.files != null && data.files > 0 && (
             <span title={data.paths?.length ? data.paths.join("\n") : "uncommitted changes in worktree"}>
               {data.files} file{data.files === 1 ? "" : "s"}
             </span>
@@ -604,6 +639,15 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
           )}
         </div>
       )}
+      {chatOpen && data.id ? (
+        <div className="cv-projects cv-canvas-thread nodrag nopan nokey nowheel"
+          style={{ "--cv-thread-height": `${explicitH ? Math.max(84, explicitH - 230) : 112}px` } as React.CSSProperties}
+          onClick={event => event.stopPropagation()}>
+          <ProjectThread key={sessionKey} agent={{ id: data.id, name: data.name }} canvas={canvas}
+            project={project} initialDraft={chatDraft.current.key === sessionKey ? chatDraft.current.value : ""}
+            onDraft={value => { chatDraft.current = { key: sessionKey, value }; }} />
+        </div>
+      ) : <>
       {summaries && (data.task || data.id) && (
         <AgentTaskLine agentId={data.id} status={data.status} staticTask={data.task} />
       )}
@@ -706,6 +750,7 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
           </button>
         </form>
       )}
+      </>}
       {data.pendingApproval && (
         <div
           className="nodrag"
@@ -795,6 +840,7 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
           <span
             style={{
               fontFamily: "var(--cv-font-mono)",
+              overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0,
               marginLeft: data.permission === "auto_accept" ? 8 : 0,
             }}
             title="worktree branch"

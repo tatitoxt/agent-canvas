@@ -619,20 +619,10 @@ body,
 .react-flow__minimap-node.selected:hover {
   filter: brightness(1.22) saturate(1.08) drop-shadow(0 0 1px var(--cv-ink));
 }
-@media (max-width: 1080px) {
-  :root { --cv-minimap-right-gap: 80px; }
-  /* The centered bottom dock widens enough on narrower screens to pass beneath
-     the minimap; lift the map above it instead of letting the two overlap. */
-  .react-flow__minimap {
-    bottom: 74px !important;
-  }
-  .cv-minimap-empty {
-    bottom: 89px;
-  }
-  .cv-minimap-resize {
-    bottom: calc(var(--cv-minimap-grip-bottom, 15px) + 74px);
-  }
-}
+/* Map, empty overlay and resize affordance share the very same offsets. */
+.react-flow__minimap.cv-minimap-shell { bottom: var(--cv-map-lift, 0px); }
+.cv-minimap-empty { bottom: calc(var(--cv-minimap-empty-bottom, 15px) + var(--cv-map-lift, 0px)); }
+.cv-minimap-resize { bottom: calc(var(--cv-minimap-grip-bottom, 15px) + var(--cv-map-lift, 0px)); }
 
 /* ---------- xterm ---------- */
 
@@ -1464,4 +1454,34 @@ button.cv-card-close:hover,
   .cv-canvas-empty-hints {
     display: none !important;
   }
+}
+
+/* Inset counters leave the icon and hit area stable on hover and focus. */
+.cv-chrome-count {
+  box-sizing: border-box;
+  position: absolute;
+  bottom: 1px;
+  right: 1px;
+  height: 14px;
+  min-width: 14px;
+  padding-inline: 3px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  font: 700 10px/1 var(--cv-font-ui);
+  font-variant-numeric: tabular-nums;
+  background: var(--cv-ink);
+  color: var(--cv-base);
+  box-shadow: 0 0 0 1.5px var(--cv-base);
+  border-radius: 999px;
+  pointer-events: none;
+}
+.cv-chrome-count[data-tone="attention"] { background: var(--cv-waiting); color: #171408; }
+.cv-chrome-count[data-tone="live"] { background: color-mix(in srgb, var(--cv-working) 16%, var(--cv-panel-bg)); color: var(--cv-ink); }
+.cv-chrome-count.is-inline { position: static; height: 17px; min-width: 17px; box-shadow: none; }
+button:has(> .cv-chrome-count:not(.is-inline)) > svg {
+  translate: -4px -4px;
+  width: 15px;
+  height: 15px;
 }

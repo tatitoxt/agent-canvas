@@ -1,0 +1,39 @@
+.cv-inbox-section { margin-bottom: 12px; padding: 0 2px; }
+.cv-inbox-heading {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+  gap: 4px; margin: 2px 0 6px;
+}
+.cv-inbox-heading > button:first-child {
+  background: transparent; border: none; display: inline-flex; align-items: center;
+  padding: 6px 4px; gap: 7px; font: 600 var(--cv-text-xs) var(--cv-font-ui);
+  color: var(--cv-ink); cursor: pointer; border-radius: 8px;
+}
+.cv-inbox-heading > button:first-child:hover { background: var(--cv-ink-fill-control); }
+.cv-inbox-heading > button[aria-expanded=true] svg:last-child { transform: rotate(90deg); }
+.cv-inbox-heading > button:first-child span {
+  background: var(--cv-ink-fill-active); border-radius: 15px; padding: 2px 6px;
+  font-size: var(--cv-text-xxs); font-variant-numeric: tabular-nums;
+}
+.cv-inbox-stream { display: grid; grid-template-columns: minmax(0,1fr); gap: 6px; }
+.cv-inbox-stream > :is(button,div):not(.cv-inbox-caption) {
+  border-radius: 15px !important;
+  border: 1px solid var(--cv-hairline) !important;
+  background: var(--cv-ink-fill-control) !important;
+  padding: 12px !important;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  box-sizing: border-box;
+}
+.cv-inbox-stream > :is(button,div):not(.cv-inbox-caption):hover {
+  border-color: var(--cv-hairline-strong) !important;
+  background: var(--cv-ink-fill-active) !important;
+}
+.cv-inbox-stream .inbox-row { min-width: 0; }
+.cv-inbox-stream .inbox-row > span { max-width: 100%; }
+.cv-inbox-stream > div > .inbox-row { padding: 0 !important; }
+.cv-inbox-stream .cv-inbox-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.cv-inbox-stream .cv-inbox-command { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.cv-inbox-folded { height: 7px; border-top: 2px solid var(--cv-hairline-strong); border-radius: 8px; margin-inline: 8px; box-shadow: 0 -2px 0 var(--cv-ink-fill-active); }
+@media (prefers-reduced-motion: no-preference) {
+  .cv-inbox-heading > button svg:last-child { transition: transform 120ms ease; }
+}

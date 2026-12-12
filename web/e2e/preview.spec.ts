@@ -1,5 +1,5 @@
 import { expect, test } from "./fixtures.mjs";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import WebSocket from "ws";
 
@@ -261,4 +261,83 @@ test("Command Center keeps a separate thread for each chat CLI and restores mess
   await expect(log).not.toContainText("Check the README");
   await dock.getByTestId("command-agent-" + builder).getByTitle("open Builder's terminal").click();
   await expect(page.locator(".terminal-drawer .xterm-rows").first()).toContainText("Review the sidebar spacing");
+});
+
+test("Agent counts stay inside the controls and the minimap clears Ask Clave with Command Center", async ({ page }) => {
+  const { port, token } = await boot(page);
+  for (const name of ["Builder", "Reviewer", "Docs"]) {
+    await spawnPreviewAgent(port, token, name, "http://localhost:5021/");
+  }
+  const dock = page.getByRole("button", { name: "Toggle Command Center dock" });
+  await expect(page.getByTestId("dock-terminal")).toContainText("3");
+  await expect(page.locator('[data-board-tab="main"]')).toContainText("3");
+  await expect(page.getByRole("button", { name: "Panels", exact: true })).toContainText("3");
+  await expect(page.locator(".cv-left-rail .cv-chrome-count").first()).toContainText("3");
+  for (const open of [false, true]) {
+    if (open) await dock.click();
+    for (const width of [1440, 1280, 1024, 892, 1600]) {
+      await page.setViewportSize({ width, height: 900 });
+      await expect.poll(() => page.evaluate(() => {
+        const rect = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
+        const map = rect(".react-flow__minimap");
+        const ask = rect(".cv-bottom-dock-dex");
+        const grip = rect(".cv-minimap-resize");
+        const overlap = (a: DOMRect, b: DOMRect) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+        const overflow = [...document.querySelectorAll(".cv-chrome-count, .cv-topbar-brand img, .cv-topbar-brand-label")].filter(el => {
+          const r = el.getBoundingClientRect();
+          const p = el.parentElement!.getBoundingClientRect();
+          return r.width && (r.x < p.x || r.right > p.right || r.y < p.y || r.bottom > p.bottom || el.scrollHeight > el.clientHeight + 1);
+        });
+        return [overflow.length, overlap(map, ask), Math.abs(grip.x + grip.width / 2 - map.x) > 1,
+          Math.abs(grip.y + grip.height / 2 - map.y) > 1,
+          innerWidth >= 1280 && map.left < ask.right + 10,
+          !!document.querySelector("[data-testid=command-dock]") && overlap(map, rect("[data-testid=command-dock]"))];
+      })).toEqual([0, false, false, false, false, false]);
+    }
+  }
+});
+
+test("Canvas agent conversations share a PTY with Terminal and open the correct review", async ({ page }, info) => {
+  const { port, token } = await boot(page);
+  const ampPath = resolve(stack().home, "bin", "amp");
+  const previous = readFileSync(ampPath, "utf8");
+  try {
+    writeFileSync(ampPath, "#!/bin/sh\nprintf 'Amp test session\\n'\nwhile IFS= read -r line; do printf 'The changes are ready for review.\\n> '; done\n");
+    const builderId = await spawnPreviewAgent(port, token, "Builder", "http://localhost:5021/");
+    const reviewerId = await spawnPreviewAgent(port, token, "Reviewer", "http://localhost:5022/");
+    const card = (id: string) => page.locator(`.react-flow__node[data-id="${id}"] .agent-card`);
+    const builder = card(builderId);
+    const reviewer = card(reviewerId);
+    await expect(builder.getByTestId("agent-terminal-preview")).toContainText("Amp test session");
+    await expect(reviewer.getByTestId("agent-terminal-preview")).toContainText("Amp test session");
+    for (const agent of [builder, reviewer]) await agent.getByRole("button", { name: "Chat", exact: true }).click();
+    const draft = reviewer.getByRole("textbox", { name: "Message Reviewer" });
+    await draft.fill("Check the changed files");
+    await reviewer.getByRole("button", { name: "Terminal", exact: true }).click();
+    await expect(reviewer.getByTestId("agent-terminal-preview")).toBeVisible();
+    await reviewer.getByRole("button", { name: "Chat", exact: true }).click();
+    await expect(draft).toHaveValue("Check the changed files");
+    const input = builder.getByRole("textbox", { name: "Message Builder" });
+    await expect(input).toHaveValue("");
+    await input.fill("Review the sidebar spacing");
+    await input.press("Enter");
+    const log = builder.getByRole("log");
+    await expect(log).toContainText("input queued by Canvas");
+    await expect(log).toContainText("The changes are ready for review.", { timeout: 14_000 });
+    await expect(reviewer.getByRole("log")).not.toContainText("sidebar spacing");
+    await expect(page.getByTestId("command-dock")).toHaveCount(0);
+    await expect(page.locator(".terminal-drawer")).toBeHidden();
+    await page.screenshot({ path: info.outputPath("canvas-thread.png") });
+    await builder.getByRole("button", { name: "Terminal", exact: true }).click();
+    await expect(builder.getByTestId("agent-terminal-preview")).toContainText("The changes are ready");
+    await builder.getByRole("button", { name: "Chat", exact: true }).click();
+    await expect(log).toContainText("Review the sidebar spacing");
+    await expect(page.locator(".agent-card")).toHaveCount(2);
+    await reviewer.getByRole("button", { name: "Review changes for Reviewer" }).click();
+    const review = page.locator(".react-flow__node[data-id='panel-review']");
+    await expect(review.getByTitle("reload diff for Reviewer")).toBeVisible();
+    await expect(review.getByTitle("reload diff for Builder")).toHaveCount(0);
+  } finally {
+    writeFileSync(ampPath, previous);
+  }
 });

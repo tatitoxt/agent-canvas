@@ -1,3 +1,4 @@
+import { ChromeCount } from "./ChromeCount";
 import { memo, useEffect, useRef, useState } from "react";
 import { useBoard } from "../store/board";
 import { Icon } from "./icons";
@@ -84,22 +85,6 @@ const menuRow: React.CSSProperties = {
   cursor: "pointer",
   borderRadius: 8,
 };
-
-const badge = (bg: string): React.CSSProperties => ({
-  position: "absolute",
-  top: 0,
-  right: 0,
-  minWidth: 13,
-  height: 13,
-  borderRadius: 999,
-  background: bg,
-  color: "var(--cv-base)",
-  fontSize: "var(--cv-text-xxs)",
-  fontWeight: 700,
-  display: "grid",
-  placeItems: "center",
-  padding: "0 3px",
-});
 
 const hoverRow = (e: React.MouseEvent<HTMLButtonElement>, on: boolean) => {
   e.currentTarget.style.background = on ? "var(--cv-glass-hi)" : "transparent";
@@ -215,16 +200,17 @@ function SpacesBubble({ navRef }: { navRef: React.RefObject<HTMLElement | null> 
               title={`${n} — double-click or F2 to rename${id !== "main" ? ", ⌫ deletes when empty" : ""}`}
               style={{
                 ...btn(active),
-                width: active ? "auto" : 32,
+                width: active || count > 0 ? "auto" : 32,
                 minWidth: 32,
-                maxWidth: active ? 118 : 32,
-                padding: active ? `0 ${id !== "main" ? (count > 0 ? 36 : 26) : count > 0 ? 22 : 10}px 0 10px` : 0,
+                maxWidth: active ? 118 : count > 0 ? 58 : 32,
+                padding: active ? `0 ${id !== "main" ? 22 : 8}px 0 9px` : "0 5px",
+                gap: 5,
                 fontSize: "var(--cv-text-xs)",
                 fontWeight: 700,
                 color: active ? "var(--cv-accent)" : "var(--cv-ink-dim)",
                 overflow: "hidden",
                 whiteSpace: "nowrap",
-                display: active ? "flex" : "grid",
+                display: "flex",
                 alignItems: "center",
                 justifyContent: "center",
               }}
@@ -233,7 +219,7 @@ function SpacesBubble({ navRef }: { navRef: React.RefObject<HTMLElement | null> 
                 {active ? n : n.slice(0, 1).toUpperCase()}
               </span>
               {count > 0 && (
-                <span style={{ ...badge("var(--cv-done)"), right: 2 }}>{count}</span>
+                <ChromeCount count={count} tone="live" inline label={`${count} agents in ${n}`} />
               )}
             </button>
             {id !== "main" && active && (
@@ -452,7 +438,7 @@ export const NavRail = memo(function NavRail({ active, onSelect }: { active: str
         ) : (
           <Icon name={t.icon!} color={t.color} />
         )}
-        {!!t.badgeN && <span style={badge("var(--cv-waiting)")}>{t.badgeN}</span>}
+        {!!t.badgeN && <ChromeCount count={t.badgeN} tone="attention" label={`${t.badgeN} agents with worktrees`} />}
       </button>
     );
 
@@ -556,7 +542,7 @@ function OrchestratorsBubble() {
       >
         <Icon name="orchestrator" />
         {list.length > 0 && (
-          <span style={badge("var(--cv-accent-dim)")}>{list.length}</span>
+          <ChromeCount count={list.length} tone="attention" label={`${list.length} orchestrators`} />
         )}
       </button>
       {open && (
@@ -769,7 +755,7 @@ export const BottomDock = memo(function BottomDock({ active, onSelect, onOpenFil
       style={{
         position: "absolute",
         left: 0,
-        right: 0,
+        right: "calc(2 * var(--cv-composer-shift, 0px))",
         bottom: 12,
         zIndex: 25,
         display: "grid",
@@ -813,7 +799,7 @@ export const BottomDock = memo(function BottomDock({ active, onSelect, onOpenFil
             style={{ ...btn(false), borderRadius: 999 }}
           >
             <Icon name="terminal" size={16} />
-            {terminalCount > 0 && <span aria-label={`${terminalCount} open terminal${terminalCount === 1 ? "" : "s"}`} style={badge("var(--cv-accent)")}>{terminalCount}</span>}
+            <ChromeCount count={terminalCount} label={`${terminalCount} open terminal${terminalCount === 1 ? "" : "s"}`} />
             <span className="cv-bottom-dock-label">Terminal</span>
             <span className="cv-dock-tooltip" aria-hidden="true">Terminal — spawn a plain shell</span>
           </button>
@@ -826,7 +812,7 @@ export const BottomDock = memo(function BottomDock({ active, onSelect, onOpenFil
             style={{ ...btn(active === "explorer"), borderRadius: 999 }}
           >
             <Icon name="code" size={16} />
-            {editorCount > 0 && <span aria-label={`${editorCount} open code editor${editorCount === 1 ? "" : "s"}`} style={{ ...badge("var(--cv-glass-hi)"), color: "var(--cv-ink)" }}>{editorCount}</span>}
+            <ChromeCount count={editorCount} label={`${editorCount} open code editor${editorCount === 1 ? "" : "s"}`} />
             <span className="cv-bottom-dock-label">Code editor</span>
             <span className="cv-dock-tooltip" aria-hidden="true">Code editor — open the workspace file tree and code viewer</span>
           </button>
