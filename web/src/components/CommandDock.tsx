@@ -42,9 +42,6 @@ export function CommandDock({ docked, railLane }: { docked: boolean; railLane: n
           <div style={{ fontSize: "var(--cv-text-sm)", fontWeight: 650, color: "var(--cv-ink)", lineHeight: 1.15 }}>
             Command Center
           </div>
-          <div style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-            projects, agents and reviews
-          </div>
         </div>
         <button
           className="glass-pill"

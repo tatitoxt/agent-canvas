@@ -4,12 +4,13 @@ import { projectMessageError, projectThreadBlock } from "../store/projectThread"
 import { Icon } from "./icons";
 import "./ProjectThread.css";
 
-export function ProjectThread({ agent, canvas, draft, setDraft }: {
+export function ProjectThread({ agent, canvas, initialDraft, onDraft }: {
   agent: LiveAgent;
   canvas: string | null;
-  draft: string;
-  setDraft: (text: string) => void;
+  initialDraft: string;
+  onDraft: (text: string) => void;
 }) {
+  const [draft, setDraft] = useState(initialDraft);
   const log = useBoard(s => s.threadLog);
   const block = useBoard(s => projectThreadBlock(s, agent.id, canvas));
   const [failed, setFailed] = useState(false);
@@ -34,15 +35,15 @@ export function ProjectThread({ agent, canvas, draft, setDraft }: {
         if (error || !draft.trim()) return;
         const sent = useBoard.getState().sendProjectMessage(canvas, agent.id, draft);
         setFailed(!sent);
-        if (sent) setDraft("");
+        if (sent) { setDraft(""); onDraft(""); }
       }}>
-        <input aria-label={`Message ${agent.name}`} placeholder="Message agent…" value={draft}
-          autoComplete="off" disabled={!!block} onChange={e => { setDraft(e.target.value); setFailed(false); }} />
+        <input aria-label={`Message ${agent.name}`} placeholder={`Message ${agent.name}…`} value={draft}
+          autoComplete="off" disabled={!!block} onChange={e => { setDraft(e.target.value); onDraft(e.target.value); setFailed(false); }} />
         <button type="submit" disabled={!!error || !draft.trim()} aria-label="Send message">
           <Icon name="arrowup" size={15} />
         </button>
       </form>
-      <small role="status">{error || (failed ? "Not queued. Check delivery before retrying." : "Via terminal · Recent history saved locally")}</small>
+      <small role="status">{error || (failed ? "Not queued. Check delivery before retrying." : "Via terminal · Local history")}</small>
     </section>
   );
 }

@@ -160,6 +160,15 @@ test("Command Center groups workspace agents and opens their terminal", async ({
     await expect(panel).toContainText(workspaceName);
     await expect(panel.locator("[data-testid^='command-agent-']").first()).toBeVisible({ timeout: 8_000 });
     await expect(panel).toContainText(/canvas\/bash-/);
+    const git = panel.getByRole("button", { name: "Git actions for bash" });
+    const push = panel.getByRole("button", { name: "Push", exact: true });
+    await expect(push).toHaveCount(0);
+    await git.click();
+    await expect(git).toHaveAttribute("aria-expanded", "true");
+    await expect(panel.getByRole("group", { name: "Git for bash" })).toContainText(/canvas\/bash-/);
+    await expect(push).toBeVisible();
+    await git.click();
+    await expect(push).toHaveCount(0);
     await expect(panel.locator("button[title$='terminal']").first()).toBeVisible();
 
     await panel.getByLabel("Filter projects and agents").fill("no-such-agent");

@@ -218,6 +218,15 @@ test("Command Center keeps a separate thread for each chat CLI and restores mess
   const chat = (name: string) => dock.getByRole("button", { name: "Chat with " + name });
   const input = dock.getByRole("textbox", { name: /^Message / });
   await chat("Builder").click();
+  await input.focus();
+  const composer = input.locator("..");
+  await expect(composer).toHaveCSS("outline-style", "none");
+  await expect(composer).toHaveCSS("border-radius", "18px");
+  const tool = dock.getByTitle("open Builder's terminal");
+  const before = await tool.boundingBox();
+  await tool.hover();
+  await expect(tool).toHaveAccessibleName("Open Builder's terminal");
+  expect(await tool.boundingBox()).toEqual(before);
   await input.fill("Review the sidebar spacing");
   const toggle = dock.getByRole("button", { name: /^Toggle .* agents/ }).first();
   await toggle.click();
