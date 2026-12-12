@@ -1304,13 +1304,17 @@ test("Canvas shot exports a PNG download", async ({ page }) => {
   await boot(page);
   await page.evaluate(() => localStorage.setItem("cv-panelnodes", JSON.stringify({ main: { "panel-inbox": { panel: "inbox", x: 120, y: 160, w: 460, h: 320 } } })));
   await page.reload();
-  await expect(page.locator(".react-flow__node-panel [data-panel='inbox']")).toBeVisible();
+  await expect(page.locator(".react-flow__node-panel > .glass-panel[data-panel='inbox']")).toBeVisible();
   await page.locator("button[title^='Tools —']").click();
   const dock = page.getByRole("dialog", { name: "Tools panel" });
   const download = page.waitForEvent("download");
   await dock.getByRole("button", { name: "Canvas shot" }).click();
   const file = await download;
   expect(file.suggestedFilename()).toMatch(/^canvas-.*\.png$/);
+  const png = readFileSync(await file.path());
+  expect(png.subarray(0, 8).toString("hex")).toBe("89504e470d0a1a0a");
+  expect(png.readUInt32BE(16)).toBeGreaterThan(0);
+  expect(png.readUInt32BE(20)).toBeGreaterThan(0);
 });
 
 test("Session digest and Studio doc render real daemon content", async ({ page }) => {
