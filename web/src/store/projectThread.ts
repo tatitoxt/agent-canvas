@@ -18,3 +18,11 @@ export function projectMessageError(text: string) {
   if (new TextEncoder().encode(text).length > 3600) return "Shorten the message to 3,600 bytes.";
   return "";
 }
+
+/** The shared log stores PTY replies separately from correlated delivery receipts.
+ * Never interpret operator text as output or a successful delivery. */
+export function threadEntryKind(line: { role: "you" | "thread"; text: string; coordinatorReceiptId?: string }) {
+  if (line.role === "you") return "message";
+  if (line.coordinatorReceiptId) return "receipt";
+  return line.text.startsWith("← ") ? "reply" : "activity";
+}
