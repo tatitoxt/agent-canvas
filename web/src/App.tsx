@@ -47,6 +47,7 @@ import { TOKEN } from "./store/board-connect";
 import { minimapNodeClassName, minimapNodeColor } from "./board/minimap";
 import { MiniMapNodeWithEdges } from "./board/MinimapNodeWithEdges";
 import {
+  bottomLayout,
   MINIMAP_BOTTOM_GAP,
   MINIMAP_MAX_HEIGHT,
   MINIMAP_MAX_WIDTH,
@@ -218,6 +219,8 @@ function Board() {
   const [paneMenu, setPaneMenu] = useState<{ x: number; y: number } | null>(null);
   const [shapeMenu, setShapeMenu] = useState<{ x: number; y: number; id: string } | null>(null);
   const [mmSize, setMmSize] = useState(readMinimapSize);
+  const bottom = bottomLayout(windowWidth, mmSize.w, commandDockLane,
+    commandDockOpen && !chromeHidden && !dockedCommandCenter ? 320 + rightRailLane : 0);
   const [sel, setSel] = useState<Array<{ id: string; x: number; y: number; w: number; h: number }>>([]);
   const { onBeforeDelete, onNodesDelete } = useVaultAwareDelete();
   const selRef = useRef(sel);
@@ -487,7 +490,11 @@ function Board() {
 
   return (
     <PanelActionsCtx.Provider value={panelActions}>
-    <div className="relative h-full w-full">
+    <div className="relative h-full w-full" style={{
+      "--cv-minimap-right-gap": `${bottom.right}px`,
+      "--cv-map-lift": `${bottom.lift}px`,
+      "--cv-composer-shift": `${bottom.shift}px`,
+    } as React.CSSProperties}>
       {!chromeHidden && (
         <>
           <NavRail

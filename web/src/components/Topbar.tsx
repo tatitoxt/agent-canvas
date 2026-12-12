@@ -1,3 +1,4 @@
+import { ChromeCount } from "./ChromeCount";
 import { memo, useEffect, useRef, useState } from "react";
 import { AGENT_CARD_GAP, DEFAULT_AGENT_CARD_SIZE, getAgentSpawnPositions, orderedAgents, useBoard } from "../store/board";
 import { isTauri } from "../daemon/tauriClient";
@@ -376,8 +377,8 @@ export const Topbar = memo(function Topbar({
           pointerEvents: "auto",
         }}
       >
-        <span className="cv-topbar-brand" style={{ ...pill, color: "var(--cv-accent)", fontWeight: 700, cursor: "default", display: "flex", alignItems: "center", gap: 5 }} title={PRODUCT_NAME}>
-          <img src="/favicon.svg" alt="" width={15} height={15} style={{ display: "block" }} />
+        <span className="cv-topbar-brand" style={{ ...pill, color: "var(--cv-ink)", padding: "0 10px 0 6px", fontSize: 14, fontWeight: 650, letterSpacing: "-0.02em", lineHeight: 1, height: 32, flexShrink: 0, cursor: "default", gap: 7 }} title={PRODUCT_NAME}>
+          <img src="/favicon.svg" alt="" width={22} height={22} style={{ display: "block", flexShrink: 0 }} />
           <span className="cv-topbar-brand-label">{PRODUCT_NAME}</span>
         </span>
         <div style={{ position: "relative" }}>
@@ -573,27 +574,7 @@ export const Topbar = memo(function Topbar({
             onClick={() => setMenu((m) => (m === "panels" ? null : "panels"))}
           >
             <Icon name="windows" size={15} color={menu === "panels" ? "var(--cv-accent)" : "var(--cv-ink-dim)"} />
-            {panelItems.length > 0 && (
-              <span
-                style={{
-                  position: "absolute",
-                  top: 1,
-                  right: 1,
-                  minWidth: 13,
-                  height: 13,
-                  borderRadius: 999,
-                  background: "var(--cv-glass-hi)",
-                  color: "var(--cv-ink)",
-                  fontSize: "var(--cv-text-xxs)",
-                  fontWeight: 700,
-                  display: "grid",
-                  placeItems: "center",
-                  padding: "0 3px",
-                }}
-              >
-                {panelItems.length}
-              </span>
-            )}
+            <ChromeCount count={panelItems.length} label={`${panelItems.length} panels`} />
             <span className="cv-topbar-tip" aria-hidden="true">Panels — windows on the canvas</span>
           </button>
           {drop("panels", (
@@ -706,27 +687,7 @@ export const Topbar = memo(function Topbar({
         >
           <Icon name="bell" size={16} color={nav === "inbox" ? "var(--cv-accent)" : "var(--cv-ink-dim)"} />
           <span className="cv-topbar-tip" aria-hidden="true">Inbox — approvals and agents that need you</span>
-          {notifCount > 0 && (
-            <span
-              style={{
-                position: "absolute",
-                top: 2,
-                right: 2,
-                minWidth: 13,
-                height: 13,
-                borderRadius: 999,
-                background: "var(--cv-waiting)",
-                color: "var(--cv-base)",
-                fontSize: "var(--cv-text-xxs)",
-                fontWeight: 700,
-                display: "grid",
-                placeItems: "center",
-                padding: "0 3px",
-              }}
-            >
-              {notifCount}
-            </span>
-          )}
+          <ChromeCount count={notifCount} tone="attention" label={`${notifCount} pending in Inbox`} />
         </button>
         <button
           className="glass-pill"

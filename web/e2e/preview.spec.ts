@@ -262,3 +262,37 @@ test("Command Center keeps a separate thread for each chat CLI and restores mess
   await dock.getByTestId("command-agent-" + builder).getByTitle("open Builder's terminal").click();
   await expect(page.locator(".terminal-drawer .xterm-rows").first()).toContainText("Review the sidebar spacing");
 });
+
+test("Agent counts stay inside the controls and the minimap clears Ask Clave with Command Center", async ({ page }) => {
+  const { port, token } = await boot(page);
+  for (const name of ["Builder", "Reviewer", "Docs"]) {
+    await spawnPreviewAgent(port, token, name, "http://localhost:5021/");
+  }
+  const dock = page.getByRole("button", { name: "Toggle Command Center dock" });
+  await expect(page.getByTestId("dock-terminal")).toContainText("3");
+  await expect(page.locator('[data-board-tab="main"]')).toContainText("3");
+  await expect(page.getByRole("button", { name: "Panels", exact: true })).toContainText("3");
+  await expect(page.locator(".cv-left-rail .cv-chrome-count").first()).toContainText("3");
+  for (const open of [false, true]) {
+    if (open) await dock.click();
+    for (const width of [1440, 1280, 1024, 892, 1600]) {
+      await page.setViewportSize({ width, height: 900 });
+      await expect.poll(() => page.evaluate(() => {
+        const rect = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
+        const map = rect(".react-flow__minimap");
+        const ask = rect(".cv-bottom-dock-dex");
+        const grip = rect(".cv-minimap-resize");
+        const overlap = (a: DOMRect, b: DOMRect) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+        const overflow = [...document.querySelectorAll(".cv-chrome-count, .cv-topbar-brand img, .cv-topbar-brand-label")].filter(el => {
+          const r = el.getBoundingClientRect();
+          const p = el.parentElement!.getBoundingClientRect();
+          return r.width && (r.x < p.x || r.right > p.right || r.y < p.y || r.bottom > p.bottom || el.scrollHeight > el.clientHeight + 1);
+        });
+        return [overflow.length, overlap(map, ask), Math.abs(grip.x + grip.width / 2 - map.x) > 1,
+          Math.abs(grip.y + grip.height / 2 - map.y) > 1,
+          innerWidth >= 1280 && map.left < ask.right + 10,
+          !!document.querySelector("[data-testid=command-dock]") && overlap(map, rect("[data-testid=command-dock]"))];
+      })).toEqual([0, false, false, false, false, false]);
+    }
+  }
+});
