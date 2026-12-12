@@ -1,3 +1,4 @@
+import { projectMessageError, projectThreadBlock } from "./projectThread";
 import { describeAgentCommands, resolveAgentCommand } from "../agentChoices";
 import { ptyBufferCursor, ptyBufferWindow } from "../board/ptyBufferMeta";
 import { coordinatorInputRequestId, type CoordinatorInputResult } from "../daemon/client";
@@ -37,7 +38,7 @@ type DexSliceDeps = {
   ANSI_RX: RegExp;
 };
 
-export function createDexSlice(set: DexSet, get: DexGet, deps: DexSliceDeps): Pick<BoardState, "commandAgents" | "quickRequest" | "threadSend" | "sendAgentMessage"> {
+export function createDexSlice(set: DexSet, get: DexGet, deps: DexSliceDeps): Pick<BoardState, "commandAgents" | "quickRequest" | "threadSend" | "sendAgentMessage" | "sendProjectMessage"> {
   const {
     coordinatorInput,
     activeReplyWatches,
@@ -138,6 +139,13 @@ export function createDexSlice(set: DexSet, get: DexGet, deps: DexSliceDeps): Pi
     return true;
   };
   return {
+  sendProjectMessage: (canvas, agentId, text) => {
+    const input = text.trim();
+    if (!input || projectMessageError(text) || projectThreadBlock(get(), agentId, canvas)) return false;
+    if (!get().sendAgentMessage(agentId, input)) return false;
+    set((s) => ({ threadLog: logLine(s.threadLog, "you", input, agentId, threadKeyForCanvas(canvas)) }));
+    return true;
+  },
   sendAgentMessage: (agentId, text) => {
     const input = text.trim();
     const agent = get().agents[agentId];

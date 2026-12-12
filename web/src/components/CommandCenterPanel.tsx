@@ -1,5 +1,8 @@
 import { useMemo, useState } from "react";
 import { orderedAgents, useBoard, type LiveAgent, type LiveWorkspace } from "../store/board";
+import { ProjectThread } from "./ProjectThread";
+import { isChatAgentCommand } from "../agentChoices";
+import { Icon } from "./icons";
 import { CliMark } from "./CliMark";
 import { cliMeta } from "../board/nodes";
 import { EmptyState } from "./EmptyState";
@@ -114,6 +117,14 @@ export function CommandCenterPanel() {
 /** Shared command-center body. The canvas panel supplies the floating-panel
  * frame; the dock supplies a fixed screen-edge frame. */
 export function CommandCenterContent({ style }: { style: React.CSSProperties }) {
+  const canvas = useBoard(s => s.canvasId);
+  return <ProjectList key={canvas} style={style} canvas={canvas} />;
+}
+
+function ProjectList({ style, canvas }: { style: React.CSSProperties; canvas: string | null }) {
+  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  const [openThread, setOpenThread] = useState<string | null>(null);
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
   const agentsRecord = useBoard((s) => s.agents);
   const workspaces = useBoard((s) => s.workspaces);
   const boards = useBoard((s) => s.boards);
@@ -178,6 +189,8 @@ export function CommandCenterContent({ style }: { style: React.CSSProperties }) 
     const meta = cliMeta(cli);
     const alert = attention[agent.id];
     const activity = activityLines[agent.id] ?? agent.lastLine;
+    const chat = isChatAgentCommand(agent.command);
+    const expanded = chat && openThread === agent.id;
     const status = alert ? "blocked" : agent.status;
     return (
       <div
@@ -257,7 +270,7 @@ export function CommandCenterContent({ style }: { style: React.CSSProperties }) 
             </button>
           </div>
         </div>
-        <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+        <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 6, minWidth: 0 }}>
           {agent.branch && (
             <span style={{ ...mono, maxWidth: "46%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={agent.branch}>
               {agent.branch}
@@ -267,6 +280,13 @@ export function CommandCenterContent({ style }: { style: React.CSSProperties }) 
             <span style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-waiting)", flex: "none" }}>
               {agent.files} file{agent.files === 1 ? "" : "s"}
             </span>
+          )}
+          {chat && (
+            <button className="cv-mini-btn" aria-label={`Chat with ${agent.name}`}
+              aria-expanded={expanded} onClick={() => setOpenThread(expanded ? null : agent.id)}
+              style={{ display: "inline-flex", alignItems: "center", gap: 4, color: expanded ? "var(--cv-accent)" : undefined }}>
+              <Icon name="thread" size={12} /> Chat
+            </button>
           )}
           <span style={{ flex: 1 }} />
           <span style={{ fontSize: "var(--cv-text-xxs)", color: alert ? "var(--cv-blocked)" : "var(--cv-ink-faint)", flex: "none" }}>
@@ -286,6 +306,10 @@ export function CommandCenterContent({ style }: { style: React.CSSProperties }) 
           >
             {activity}
           </div>
+        )}
+        {expanded && (
+          <ProjectThread agent={agent} canvas={canvas} draft={drafts[agent.id] ?? ""}
+            setDraft={text => setDrafts(prev => ({ ...prev, [agent.id]: text }))} />
         )}
       </div>
     );
@@ -313,7 +337,7 @@ export function CommandCenterContent({ style }: { style: React.CSSProperties }) 
           }}
         />
         <div style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)", paddingTop: 6 }}>
-          {totals.projects} projects · {totals.agents} agents · {totals.live} live · {totals.files} changed files
+          {totals.projects} project{totals.projects !== 1 && "s"} · {totals.agents} agent{totals.agents !== 1 && "s"} · {totals.live} live · {totals.files} changed file{totals.files !== 1 && "s"}
         </div>
       </div>
       <div data-testid="command-center-scroll" style={{ flex: 1, minHeight: 0, overflowY: "auto", display: "flex", flexDirection: "column", gap: 9, paddingBottom: 4 }}>
@@ -325,39 +349,51 @@ export function CommandCenterContent({ style }: { style: React.CSSProperties }) 
         {visibleGroups.map((group) => {
           const live = group.agents.filter((a) => a.status === "working" || a.status === "waiting").length;
           const files = group.agents.reduce((n, a) => n + (a.files ?? 0), 0);
+          const folded = !!collapsed[group.key];
+          const toggle = () => setCollapsed(prev => ({ ...prev, [group.key]: !folded }));
           const groupBoard = group.boardId ?? group.workspace?.board_id ?? group.agents[0]?.board_id ?? "main";
           return (
             <section key={group.key} data-testid={`command-project-${group.key}`} style={{ display: "flex", flexDirection: "column", gap: 5 }}>
-              <button
-                onClick={() => {
-                  if (groupBoard !== activeBoard) void setActiveBoard(groupBoard);
-                }}
-                title={groupBoard === activeBoard ? `${group.title} is active` : `switch to ${boards[groupBoard] ?? groupBoard}`}
-                style={{
-                  border: "none",
-                  background: "transparent",
-                  padding: "2px 12px 3px",
-                  textAlign: "left",
-                  cursor: groupBoard === activeBoard ? "default" : "pointer",
-                }}
-              >
-                <div style={{ display: "flex", alignItems: "baseline", gap: 7, minWidth: 0 }}>
-                  <span style={{ fontSize: "var(--cv-text-xs)", fontWeight: 650, color: "var(--cv-ink)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                    {group.title}
-                  </span>
-                  {groupBoard !== activeBoard && (
-                    <span style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-accent)", flex: "none" }}>
-                      {boards[groupBoard] ?? groupBoard}
+              <div style={{ display: "flex", alignItems: "center", gap: 2 }}>
+                <button type="button" className="cv-project-toggle" aria-label={`Toggle ${group.title} agents`}
+                  aria-expanded={!folded}
+                  onClick={toggle}>
+                  <Icon name="ph-caret-right" size={12} />
+                </button>
+                <button
+                  onClick={() => {
+                    if (groupBoard !== activeBoard) void setActiveBoard(groupBoard);
+                    else toggle();
+                  }}
+                  title={groupBoard === activeBoard ? `${folded ? "Expand" : "Collapse"} ${group.title}` : `switch to ${boards[groupBoard] ?? groupBoard}`}
+                  style={{
+                    border: "none",
+                    background: "transparent",
+                    padding: "2px 0 3px",
+                    minWidth: 0,
+                    flex: 1,
+                    textAlign: "left",
+                    cursor: "pointer",
+                  }}
+                >
+                  <div style={{ display: "flex", alignItems: "baseline", gap: 7, minWidth: 0 }}>
+                    <span style={{ fontSize: "var(--cv-text-xs)", fontWeight: 650, color: "var(--cv-ink)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      {group.title}
                     </span>
-                  )}
-                </div>
-                <div style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={group.repo}>
-                  {group.subtitle || "project"} · {group.agents.length} agent{group.agents.length === 1 ? "" : "s"}
-                  {live ? ` · ${live} live` : ""}
-                  {files ? ` · ${files} files` : ""}
-                </div>
-              </button>
-              {group.agents.length === 0 ? (
+                    {groupBoard !== activeBoard && (
+                      <span style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-accent)", flex: "none" }}>
+                        {boards[groupBoard] ?? groupBoard}
+                      </span>
+                    )}
+                  </div>
+                  <div style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={group.repo}>
+                    {group.subtitle || "project"} · {group.agents.length} agent{group.agents.length === 1 ? "" : "s"}
+                    {live ? ` · ${live} live` : ""}
+                    {files ? ` · ${files} file${files === 1 ? "" : "s"}` : ""}
+                  </div>
+                </button>
+              </div>
+              {folded ? null : group.agents.length === 0 ? (
                 <div style={{ margin: "0 12px", border: "1px dashed var(--cv-glass-edge)", borderRadius: 9, padding: "7px 9px", fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)" }}>
                   No agents in this project yet.
                 </div>

@@ -1,0 +1,20 @@
+import { isChatAgentCommand } from "../agentChoices";
+import type { BoardState } from "./board";
+
+// Run the same checks both while rendering and immediately before dispatch.
+export function projectThreadBlock(s: BoardState, id: string, canvas: string | null) {
+  const agent = s.agents[id];
+  if (!canvas || canvas !== s.canvasId || !s.connected) return "Reconnect to this canvas to send.";
+  if (!agent || !isChatAgentCommand(agent.command)) return "Chat unavailable.";
+  if ((agent.board_id ?? "main") !== s.activeBoard) return "Switch to this board to send.";
+  if (agent.status === "done" || agent.status === "exited") return "Session ended.";
+  if (agent.paused || agent.status === "paused") return "Resume this agent to send.";
+  if (s.approvals[id] != null || s.approvalRequests[id]) return "Resolve the pending approval first.";
+  return "";
+}
+
+export function projectMessageError(text: string) {
+  if (/[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(text)) return "Send one line without control characters.";
+  if (new TextEncoder().encode(text).length > 3600) return "Shorten the message to 3,600 bytes.";
+  return "";
+}

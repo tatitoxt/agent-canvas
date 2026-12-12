@@ -196,6 +196,48 @@ describe("coordinator terminal delivery", () => {
     expect(recovered.map((line) => line.coordinatorReceiptId)).toEqual(["repeat-1", "repeat-2"]);
   });
 
+  it("routes a project message once and keeps both sides of the exchange scoped", async () => {
+    const data = snapshot("project", "builder");
+    data.agents[0].command = "codex";
+    const socket = await connect(data);
+    const send = useBoard.getState().sendProjectMessage;
+    expect(send("project", "builder", "Review the README")).toBe(true);
+    expect(send("project", "builder", "Double send")).toBe(false);
+    expect(socket.coordinatorRequests()).toHaveLength(1);
+    const [request] = socket.coordinatorRequests();
+    expect(atob(request.data)).toBe("Review the README\r");
+    socket.control({ type: "coordinator_input_result", request_id: request.request_id,
+      agent_id: "builder", status: "denied" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(useBoard.getState().threadLog.filter(line => line.role === "you"))
+      .toEqual([{ agentId: "builder", role: "you", text: "Review the README" }]);
+    expect(useBoard.getState().threadLog.at(-1)).toMatchObject({
+      agentId: "builder", text: expect.stringContaining("denied"),
+    });
+  });
+
+  it("never sends a project message to a shell or stale session", async () => {
+    const socket = await connect(snapshot("project", "builder"));
+    const send = useBoard.getState().sendProjectMessage;
+    expect(send("project", "builder", "test")).toBe(false);
+    const agent = { ...useBoard.getState().agents.builder, command: "claude" };
+    useBoard.setState({ agents: { builder: agent } });
+    expect(send("other", "builder", "test")).toBe(false);
+    for (const input of ["  ", "one\ntwo", "one\rtwo", "\x1b[A", "🧭".repeat(901)]) {
+      expect(send("project", "builder", input)).toBe(false);
+    }
+    for (const patch of [{ paused: true }, { status: "exited" }, { status: "done" }, { board_id: "other" }] as const) {
+      useBoard.setState({ agents: { builder: { ...agent, ...patch } } });
+      expect(send("project", "builder", "test")).toBe(false);
+    }
+    useBoard.setState({ agents: { builder: agent }, approvals: { builder: "pending" } });
+    expect(send("project", "builder", "test")).toBe(false);
+    useBoard.setState({ approvals: {}, connected: false });
+    expect(send("project", "builder", "test")).toBe(false);
+    expect(socket.coordinatorRequests()).toHaveLength(0);
+    expect(threadText()).not.toContain("test");
+  });
+
   it("sendAgentMessage delivers operator text through the acknowledged coordinator path", async () => {
     const socket = await connect(snapshot("coordinator-direct-send", "direct-builder"));
     expect(useBoard.getState().sendAgentMessage("direct-builder", "review this output")).toBe(true);
