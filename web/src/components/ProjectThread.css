@@ -1,0 +1,80 @@
+.cv-project-thread {
+  border-top: 1px solid var(--cv-hairline);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 7px;
+  padding-top: 8px;
+  font-size: var(--cv-text-xs);
+  line-height: 1.45;
+}
+.cv-project-log {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 220px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  user-select: text;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--cv-ink-dim);
+}
+.cv-project-log [data-role="you"] {
+  align-self: flex-end;
+  max-width: 92%;
+  padding: 5px 9px;
+  border-radius: 10px 10px 3px 10px;
+  background: color-mix(in srgb, var(--cv-accent) 15%, transparent);
+  color: var(--cv-ink);
+}
+.cv-project-thread form {
+  display: flex;
+  gap: 4px;
+  padding: 3px 3px 3px 8px;
+  border: 1px solid var(--cv-glass-edge);
+  background: var(--cv-ink-fill-control);
+  border-radius: 10px;
+}
+.cv-project-thread form:has(input:focus-visible) {
+  outline: 2px solid var(--cv-accent);
+  outline-offset: 1px;
+}
+.cv-project-thread input:focus-visible { outline: none !important; }
+.cv-project-thread input {
+  min-width: 0;
+  flex: 1;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--cv-ink);
+  font: inherit;
+}
+.cv-project-thread button {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  border: 0;
+  background: var(--cv-accent);
+  color: var(--cv-bg);
+  cursor: pointer;
+}
+.cv-project-thread button:disabled { opacity: .4; cursor: default; }
+.cv-project-thread small { font-size: var(--cv-text-xxs); color: var(--cv-ink-dim); }
+.cv-project-toggle {
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--cv-ink-dim);
+  width: 24px;
+  height: 26px;
+  cursor: pointer;
+}
+.cv-project-toggle:hover { background: var(--cv-ink-fill-control); }
+.cv-project-toggle[aria-expanded="true"] svg { transform: rotate(90deg); }
+@media (prefers-reduced-motion: no-preference) {
+  .cv-project-toggle svg { transition: transform 120ms ease; }
+}

@@ -205,3 +205,43 @@ for (const kind of ["note", "artifact"] as const) {
     await expect(rows).toContainText(`"excerpt":"${body}"`);
   });
 }
+
+test("Command Center keeps a separate thread for each chat CLI and restores messages", async ({ page }, info) => {
+  const { port, token } = await boot(page);
+  const builder = await spawnPreviewAgent(port, token, "Builder", "http://localhost:5021/");
+  await spawnPreviewAgent(port, token, "Reviewer", "http://localhost:5022/");
+  await page.getByTitle("Terminal — spawn a plain shell", { exact: true }).first().click();
+  await page.getByRole("button", { name: "Toggle Command Center dock" }).click();
+  const dock = page.getByTestId("command-dock");
+  await expect(dock.locator("[data-testid^='command-agent-']")).toHaveCount(3);
+  await expect(dock.getByRole("button", { name: /^Chat with/ })).toHaveCount(2);
+  const chat = (name: string) => dock.getByRole("button", { name: "Chat with " + name });
+  const input = dock.getByRole("textbox", { name: /^Message / });
+  await chat("Builder").click();
+  await input.fill("Review the sidebar spacing");
+  const toggle = dock.getByRole("button", { name: /^Toggle .* agents/ }).first();
+  await toggle.click();
+  await expect(input).toHaveCount(0);
+  await toggle.click();
+  await chat("Reviewer").click();
+  await expect(input).toHaveValue("");
+  await input.fill("Check the README");
+  await chat("Builder").click();
+  await expect(input).toHaveValue("Review the sidebar spacing");
+  await input.press("Enter");
+  await expect(input).toHaveValue("");
+  const log = dock.getByRole("log");
+  await expect(log).toContainText("Review the sidebar spacing");
+  await expect(log).toContainText("input queued by Canvas");
+  await expect(page.locator(".terminal-drawer")).toBeHidden();
+  await dock.screenshot({ path: info.outputPath("project-thread.png") });
+  await chat("Reviewer").click();
+  await expect(input).toHaveValue("Check the README");
+  await expect(log).not.toContainText("Review the sidebar spacing");
+  await page.reload();
+  await chat("Builder").click();
+  await expect(log).toContainText("Review the sidebar spacing");
+  await expect(log).not.toContainText("Check the README");
+  await dock.getByTestId("command-agent-" + builder).getByTitle("open Builder's terminal").click();
+  await expect(page.locator(".terminal-drawer .xterm-rows").first()).toContainText("Review the sidebar spacing");
+});
