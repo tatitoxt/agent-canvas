@@ -915,6 +915,7 @@ export type BoardState = {
   attachPty: (agentId: string, cb: (bytes: Uint8Array | null) => void) => void;
   ptyBuffer: (agentId: string) => Uint8Array | undefined;
   detachPty: (agentId: string, cb?: (bytes: Uint8Array | null) => void) => void;
+  submitInstruction: (agentId: string, bytes: Uint8Array) => Promise<boolean>;
   sendInput: (agentId: string, bytes: Uint8Array) => boolean;
   resizePty: (agentId: string, cols: number, rows: number) => void;
   /** Ask the daemon to replay an exited agent's saved transcript. */
@@ -1952,6 +1953,18 @@ export const useBoard = create<BoardState>((set, get) => ({
       return { ptyListeners: set_.size ? { ...rest, [agentId]: set_ } : rest };
     }),
 
+  submitInstruction: async (agentId, bytes) => {
+    const client = daemon.client;
+    if (!client) return false;
+    // Native accepts the write asynchronously. WebSocket only confirms enqueue.
+    try {
+      return "submitPtyInput" in client
+        ? await client.submitPtyInput(agentId, bytes)
+        : client.ptyInput(agentId, bytes);
+    } catch {
+      return false;
+    }
+  },
   sendInput: (agentId, bytes) => daemon.client?.ptyInput(agentId, bytes) ?? false,
   resizePty: (agentId, cols, rows) => {
     const state = get();

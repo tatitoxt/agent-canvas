@@ -317,6 +317,7 @@ test("Canvas agent conversations share a PTY with Terminal and open the correct 
     await expect(reviewer.getByTestId("agent-terminal-preview")).toContainText("Amp test session");
     for (const agent of [builder, reviewer]) await agent.getByRole("button", { name: "Chat", exact: true }).click();
     const draft = reviewer.getByRole("textbox", { name: "Message Reviewer" });
+    await expect(draft).toBeFocused();
     await draft.fill("Check the changed files");
     const toggleDock = page.getByRole("button", { name: "Toggle Command Center dock" });
     await toggleDock.click();
@@ -328,6 +329,7 @@ test("Canvas agent conversations share a PTY with Terminal and open the correct 
     await expect(draft).toHaveValue("Check the changed files first");
     await toggleDock.click();
     await reviewer.getByRole("button", { name: "Terminal", exact: true }).click();
+    await expect(reviewer.getByTestId("agent-steering-input")).toBeFocused();
     await expect(reviewer.getByTestId("agent-terminal-preview")).toBeVisible();
     await reviewer.getByRole("button", { name: "Chat", exact: true }).click();
     await expect(draft).toHaveValue("Check the changed files first");

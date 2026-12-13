@@ -167,10 +167,21 @@ export class TauriCanvasClient {
   }
 
   ptyInput(agentId: string, bytes: Uint8Array): boolean {
-    void invoke("pty_input", { agentId, data: b64encode(bytes) })
-      .then(() => this.clearPtyFailures("pty_input", agentId))
-      .catch((error) => this.reportPtyFailure("pty_input", agentId, error));
+    if (this.disposed) return false;
+    void this.submitPtyInput(agentId, bytes);
     return true;
+  }
+
+  async submitPtyInput(agentId: string, bytes: Uint8Array): Promise<boolean> {
+    if (this.disposed) return false;
+    try {
+      await invoke("pty_input", { agentId, data: b64encode(bytes) });
+      this.clearPtyFailures("pty_input", agentId);
+      return true;
+    } catch (error) {
+      this.reportPtyFailure("pty_input", agentId, error);
+      return false;
+    }
   }
 
   coordinatorInput(agentId: string, canvasId: string, boardId: string, bytes: Uint8Array, requestId = coordinatorInputRequestId()): Promise<CoordinatorInputResult> {

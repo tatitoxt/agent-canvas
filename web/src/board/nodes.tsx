@@ -1,5 +1,6 @@
 import { Handle, Position, NodeResizer, useReactFlow, useStore, type NodeProps, type Node, type ReactFlowState } from "@xyflow/react";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { ProjectThread } from "../components/ProjectThread";
 import { CliMark } from "../components/CliMark";
 import { CardChrome, CardChromeButton } from "../components/CardChrome";
@@ -271,8 +272,15 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
   const sessionKey = JSON.stringify([canvas, data.id]);
   const [chatSession, setChatSession] = useState<string | null>(null);
   const chatOpen = chatAvailable && chatSession === sessionKey;
+  function chooseMode(button: HTMLButtonElement, chat: boolean) {
+    const card = button.closest(".agent-card");
+    flushSync(() => setChatSession(chat ? sessionKey : null));
+    const selector = chat ? ".cv-canvas-thread input" : "textarea[name=steering]";
+    card?.querySelector<HTMLElement>(selector)?.focus({ preventScroll: true });
+  }
   const [steeringText, setSteeringText] = useState("");
-  const [steeringState, setSteeringState] = useState<"idle" | "sent">("idle");
+  const [steeringState, setSteeringState] = useState<"idle" | "sending" | "sent" | "failed">("idle");
+  const submitting = useRef(false);
   const connected = useBoard((s) => s.connected);
   const agentStatus = useBoard((s) => data.id ? s.agents[data.id]?.status : undefined);
   const previewUrl = useBoard((s) => data.id ? s.previewUrls[data.id] : undefined);
@@ -590,10 +598,10 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
           {chatAvailable && (
             <div className="cv-session-modes nodrag nopan" role="group" aria-label={`View for ${data.name}`}
               onClick={event => event.stopPropagation()}>
-              <button type="button" aria-pressed={!chatOpen} onClick={() => setChatSession(null)}>
+              <button type="button" aria-pressed={!chatOpen} onClick={e => chooseMode(e.currentTarget, false)}>
                 <Icon name="terminal" size={13} />Terminal
               </button>
-              <button type="button" aria-pressed={chatOpen} onClick={() => setChatSession(sessionKey)}>
+              <button type="button" aria-pressed={chatOpen} onClick={e => chooseMode(e.currentTarget, true)}>
                 <Icon name="thread" size={13} />Chat
               </button>
             </div>
@@ -648,20 +656,27 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
           className="nodrag"
           aria-label={`Send instruction to ${termTitle}`}
           onClick={(e) => e.stopPropagation()}
-          onSubmit={(e) => {
+          onSubmit={async (e) => {
             e.preventDefault();
             // Read the submitted text from the form, not only from state:
             // under render pressure a controlled value can lag the DOM for a
             // frame and a fast type+Enter would otherwise submit an empty
             // (or stale) message and silently drop the input.
             const message = (new FormData(e.currentTarget).get("steering")?.toString() ?? steeringText).trim();
-            if (!message || !canSteer) return;
+            if (!message || !canSteer || submitting.current) return;
             // Raw PTYs submit on CR. LF is Ctrl+J in raw mode and may only
             // insert a newline into interactive CLIs such as Codex.
-            useBoard.getState().sendInput(data.id!, new TextEncoder().encode(`${message}\r`));
+            window.clearTimeout(steeringTimer.current);
+            submitting.current = true;
+            setSteeringState("sending");
+            const accepted = await useBoard.getState().submitInstruction(data.id!, new TextEncoder().encode(`${message}\r`));
+            submitting.current = false;
+            if (!accepted) {
+              setSteeringState("failed");
+              return;
+            }
             setSteeringText("");
             setSteeringState("sent");
-            window.clearTimeout(steeringTimer.current);
             steeringTimer.current = window.setTimeout(() => setSteeringState("idle"), 1800);
           }}
           style={{
@@ -683,6 +698,7 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
             rows={1}
             value={steeringText}
             disabled={!canSteer}
+            readOnly={steeringState === "sending"}
             placeholder={canSteer ? "Send a direction…" : "Session ended"}
             onPointerDown={(e) => e.stopPropagation()}
             onKeyDown={(e) => {
@@ -719,7 +735,7 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
             type="submit"
             aria-label={`Send instruction to ${termTitle}`}
             title={canSteer ? "Send instruction (Enter)" : "Session ended"}
-            disabled={!canSteer || !steeringText.trim()}
+            disabled={!canSteer || steeringState === "sending" || !steeringText.trim()}
             onPointerDown={(e) => e.stopPropagation()}
             style={{
               alignSelf: "flex-end",
@@ -736,9 +752,12 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
               opacity: canSteer && steeringText.trim() ? 1 : 0.48,
             }}
           >
-            {steeringState === "sent" ? "Sent" : "Send"}
+            {steeringState === "sending" ? "Sending…" : steeringState === "failed" ? "Retry" : steeringState === "sent" ? "Sent" : "Send"}
           </button>
         </form>
+      )}
+      {steeringState === "failed" && (
+        <small role="alert">Delivery unconfirmed. Check the terminal before retrying.</small>
       )}
       </>}
       {data.pendingApproval && (

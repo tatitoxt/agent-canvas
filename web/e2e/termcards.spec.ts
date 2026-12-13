@@ -299,6 +299,32 @@ test("supervised terminal input is denied or released only from the approval con
   await expect(terminalRows).toContainText(allowedMarker, { timeout: 8_000 });
 });
 
+test("inline steering preserves a refused write until an explicit retry", async ({ page }) => {
+  await boot(page);
+  await spawnTerm(page);
+  const card = page.locator(".agent-card").first();
+  const input = card.getByTestId("agent-steering-input");
+  const message = "echo retry-pty-ok";
+  await input.fill(message);
+  await page.evaluate(() => {
+    const send = WebSocket.prototype.send;
+    WebSocket.prototype.send = function (data) {
+      if (data instanceof Uint8Array) {
+        WebSocket.prototype.send = send;
+        throw new DOMException("Socket unavailable", "InvalidStateError");
+      }
+      return send.call(this, data);
+    };
+  });
+  await input.press("Enter");
+  await expect(input).toHaveValue(message);
+  await expect(card.getByRole("alert")).toContainText("Delivery unconfirmed");
+  await card.getByRole("button", { name: /Send instruction/ }).click();
+  await expect(input).toHaveValue("");
+  await expect(card.getByRole("alert")).toHaveCount(0);
+  await expect(card.getByTestId("agent-terminal-preview")).toContainText("retry-pty-ok");
+});
+
 test("inline steering does not submit while an IME candidate is composing", async ({ page }) => {
   await boot(page);
   await spawnTerm(page);

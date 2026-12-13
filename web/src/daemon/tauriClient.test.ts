@@ -588,7 +588,7 @@ describe("Tauri PTY startup replay", () => {
       onError: (message) => errors.push(message),
     });
 
-    client.ptyInput("agent-a", new TextEncoder().encode("ls\n"));
+    await expect(client.submitPtyInput("agent-a", new TextEncoder().encode("ls\n"))).resolves.toBe(false);
     await vi.waitFor(() => expect(errors).toEqual(["PTY write failed"]));
     expect(tauriMocks.invoke).toHaveBeenCalledWith("pty_input", {
       agentId: "agent-a",
