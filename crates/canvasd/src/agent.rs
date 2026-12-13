@@ -3224,7 +3224,7 @@ mod tests {
         assert!(git(&["init"], &repo).status.success());
         let pid_file = repo.join("descendant.pid");
         let command = format!(
-            "sh -c 'trap \"\" HUP; sleep 60 & echo $! > \"{}\"; wait'",
+            "sh -c 'trap \"\" HUP; sleep 60 & echo $! > \"{0}.tmp\" && mv \"{0}.tmp\" \"{0}\"; wait'",
             pid_file.display()
         );
         let mgr = AgentManager::new();
@@ -3284,7 +3284,7 @@ mod tests {
         assert!(git(&["init"], &repo).status.success());
         let pid_file = repo.join("descendant.pid");
         let command = format!(
-            "sh -c 'trap \"\" HUP; sleep 60 & echo $! > \"{}\"; wait'",
+            "sh -c 'trap \"\" HUP; sleep 60 & echo $! > \"{0}.tmp\" && mv \"{0}.tmp\" \"{0}\"; wait'",
             pid_file.display()
         );
         let mgr = AgentManager::new();
