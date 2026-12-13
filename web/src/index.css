@@ -1531,3 +1531,19 @@ button:has(> .cv-chrome-count) > svg { flex: none; }
 
 .cv-bottom-dock-actions .cv-chrome-count { min-width: 12px; padding: 0; background: transparent; }
 .cv-bottom-dock-actions button:has(> .cv-chrome-count) > svg { width: 15px; }
+
+.cv-artifact-results, .cv-artifact-notes summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px;
+  color: var(--cv-ink-dim);
+  font-size: var(--cv-text-xs);
+}
+.cv-artifact-results { justify-content: space-between; }
+.cv-artifact-notes { margin: 0 4px 10px; }
+.cv-artifact-notes details { border-bottom: 1px solid var(--cv-glass-edge); }
+.cv-artifact-notes summary { cursor: pointer; }
+.cv-artifact-notes summary:hover { background: var(--cv-glass-hi); }
+.cv-artifact-notes summary span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--cv-ink); }
+.cv-artifact-notes details > div { padding: 4px 12px 12px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--cv-text-xs); }

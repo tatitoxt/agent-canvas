@@ -1,4 +1,5 @@
-import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { lazy, Suspense, useMemo, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { searchLibrary } from "../lib/artifactSearch";
 import { panelRoot, iconBtn } from "./panelChrome";
 import { useBoard } from "../store/board";
 import { useNodeId, useReactFlow } from "@xyflow/react";
@@ -77,6 +78,7 @@ const SUGGESTIONS: { icon: string; color: string; label: string; dex: string }[]
 ];
 
 export function ArtifactsPanel() {
+  const notes = useBoard(s => s.notes);
   const artifacts = useBoard((s) => s.artifacts);
   const connected = useBoard((s) => s.connected);
   const snapshotPending = useBoard((s) => s.snapshotPending);
@@ -237,15 +239,19 @@ export function ArtifactsPanel() {
     setGenOpen(false);
   };
 
-  const list = Object.values(artifacts)
-    .filter((a) => a.board_id === (activeBoard ?? "main"))
-    .filter((a) => !query || a.title.toLowerCase().includes(query.toLowerCase()))
-    .sort((a, b) => b.created_at.localeCompare(a.created_at));
-  // Deska "From earlier tasks" — artifacts left behind on other boards.
-  const earlier = Object.values(artifacts)
-    .filter((a) => a.board_id !== (activeBoard ?? "main"))
-    .filter((a) => !query || a.title.toLowerCase().includes(query.toLowerCase()))
-    .sort((a, b) => b.created_at.localeCompare(a.created_at));
+  const { list, earlier, boardNotes, count } = useMemo(
+    () => searchLibrary(artifacts, notes, boardId, query),
+    [artifacts, notes, boardId, query],
+  );
+  const askClave = () => {
+    const question = query.trim();
+    if (!question || !connected || snapshotPending) return;
+    if (!(creating && (title.trim() || text.trim()))) closePanelNode(panelNodeId);
+    threadSend(question);
+    setQuery("");
+    useBoard.getState().openPanelNode("thread", screenToFlowPosition({ x: window.innerWidth * 0.42, y: window.innerHeight * 0.18 }));
+    requestNav("thread");
+  };
 
   return (
     <div
@@ -269,23 +275,21 @@ export function ArtifactsPanel() {
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && query.trim() && list.length === 0 && earlier.length === 0) {
-                e.preventDefault();
-                const question = query.trim();
-                const hasUnsavedDraft = creating && (title.trim().length > 0 || text.trim().length > 0);
-                if (!hasUnsavedDraft) closePanelNode("panel-artifacts");
-                threadSend(question);
+            onKeyDown={e => {
+              if (e.nativeEvent.isComposing) return;
+              if (e.key === "Escape" && query) {
+                e.stopPropagation();
                 setQuery("");
-                useBoard.getState().openPanelNode("thread", screenToFlowPosition({ x: window.innerWidth * 0.42, y: window.innerHeight * 0.18 }));
-                requestNav("thread");
               }
+              if (e.key === "Enter") e.preventDefault();
             }}
-            placeholder="Search artifacts (press Enter to ask Clave if none match)"
-            aria-label="Search artifacts or ask Clave when there are no matches"
+            placeholder="Search artifacts and board notes"
+            aria-label="Search artifacts and board notes"
             style={{ flex: 1, minWidth: 0, border: "none", background: "transparent", outline: "none", color: "var(--cv-ink)", fontSize: "var(--cv-text-xs)" }}
           />
-          <span style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)" }}>Filter as you type</span>
+          {query && <button className="cv-mini-btn" aria-label="Clear search" onClick={() => setQuery("")}>
+            <Icon name="x" size={13} />
+          </button>}
         </div>
       </div>
 
@@ -391,7 +395,7 @@ export function ArtifactsPanel() {
         </div>
       )}
 
-      {list.length === 0 && !creating && (
+      {!query.trim() && list.length === 0 && !creating && (
         <div style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", padding: "0 22px", gap: 14 }}>
           <div
             style={{
@@ -455,6 +459,25 @@ export function ArtifactsPanel() {
       )}
 
       <div style={{ flex: 1, overflowY: "auto", padding: "0 8px" }}>
+        {query.trim() && (
+          <div className="cv-artifact-results">
+            <span role="status">{count ? `${count} result${count === 1 ? "" : "s"}` : "No matches"}</span>
+            <button className="cv-mini-btn" onClick={askClave} disabled={!connected || snapshotPending}
+              title="Send this search to Clave as a command">Ask Clave</button>
+          </div>
+        )}
+        {boardNotes.length > 0 && (
+          <section aria-label="Matching board notes" className="cv-artifact-notes">
+            <div className="cv-section-label">Board notes</div>
+            {boardNotes.map(note => (
+              <details key={note.note_id}>
+                <summary><Icon name="notes" size={13} /><span>{note.text.split("\n")[0]}</span>
+                  <small>{note.col}</small></summary>
+                <div>{note.text}</div>
+              </details>
+            ))}
+          </section>
+        )}
         {list.map(renderRow)}
         {earlier.length > 0 && (
           <>
@@ -546,7 +569,7 @@ export function ArtifactsPanel() {
                 onClick={() => {
                   const zoom = getZoom();
                   pinArtifact(a, screenToFlowPosition(cleanPinSpot("artifacts", { x: 440 * zoom, y: 320 * zoom })));
-                  closePanelNode("panel-artifacts");
+                  closePanelNode(panelNodeId);
                   requestNav("canvas");
                   notify("Added the full artifact window to the board.");
                 }}

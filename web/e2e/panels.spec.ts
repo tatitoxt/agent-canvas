@@ -2030,13 +2030,15 @@ test("Add Artifacts to canvas closes Tools and mounts the interactive artifact l
   await expect(dock).toBeHidden();
   const artifacts = page.locator(".react-flow__node-panel [data-panel='artifacts']").first();
   await expect(artifacts).toBeVisible();
-  const search = artifacts.getByPlaceholder("Search artifacts (press Enter to ask Clave if none match)");
+  const search = artifacts.getByPlaceholder("Search artifacts and board notes");
   await expect(search).toBeVisible();
   await expect(artifacts.getByRole("button", { name: "+ new" })).toBeVisible();
 
   const question = `Dex question ${Date.now()}`;
   await search.fill(question);
   await search.press("Enter");
+  await expect(artifacts.getByText("No matches")).toBeVisible();
+  await artifacts.getByRole("button", { name: "Ask Clave" }).click();
   await expect(page.locator(".react-flow__node-panel [data-panel='artifacts']")).toHaveCount(0);
   await expect(page.locator(".react-flow__node-panel [data-panel='thread']")).toContainText(question);
   // Return to the artifact panel to exercise creation and Add to Board too.
@@ -2045,7 +2047,7 @@ test("Add Artifacts to canvas closes Tools and mounts the interactive artifact l
   await reopenedDock.getByRole("button", { name: "Add Artifacts to canvas" }).click();
   await expect(reopenedDock).toBeHidden();
   const artifactPanel = page.locator(".react-flow__node-panel [data-panel='artifacts']").first();
-  const reopenedSearch = artifactPanel.getByPlaceholder("Search artifacts (press Enter to ask Clave if none match)");
+  const reopenedSearch = artifactPanel.getByPlaceholder("Search artifacts and board notes");
 
   const title = `Canvas artifact ${Date.now()}`;
   const body = `artifact-body-${"x".repeat(400)}`;
@@ -2323,9 +2325,9 @@ test("Artifacts draft stays with its canvas database across a Clave handoff and 
   await panel.getByPlaceholder("title").fill(title);
   await panel.getByPlaceholder("contents (optional)").fill(body);
 
-  const search = panel.getByPlaceholder("Search artifacts (press Enter to ask Clave if none match)");
+  const search = panel.getByPlaceholder("Search artifacts and board notes");
   await search.fill(`ask Clave ${Date.now()}`);
-  await search.press("Enter");
+  await panel.getByRole("button", { name: "Ask Clave" }).click();
   await expect(panel.getByPlaceholder("title")).toHaveValue(title);
   await expect(panel.getByPlaceholder("contents (optional)")).toHaveValue(body);
 

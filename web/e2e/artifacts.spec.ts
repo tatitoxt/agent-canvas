@@ -42,3 +42,38 @@ test("artifact rows expand into a live markdown preview and collapse back", asyn
   await artifacts.getByText(title).first().click();
   await expect(artifacts.locator("[data-artifact-preview]")).toHaveCount(0);
 });
+
+test("library searches note text and artifact bodies without dispatching a command", async ({ page }) => {
+  const { port, token } = stack();
+  await page.goto(`http://127.0.0.1:${port}/?token=${token}`);
+  const tools = page.locator("button[title^='Tools —']");
+  const dock = page.getByRole("dialog", { name: "Tools panel" });
+  await tools.click();
+  await dock.getByRole("button", { name: "Add Board Notes to canvas" }).click();
+  const note = page.locator("[data-panel=notes]").getByPlaceholder("new card…");
+  const marker = `check-${Date.now()}`;
+  await note.fill("Task " + marker);
+  await note.press("Enter");
+  await expect(page.getByText("Task " + marker, { exact: true })).toBeVisible();
+  await tools.click();
+  await dock.getByRole("button", { name: "Add Artifacts to canvas" }).click();
+  const library = page.locator(".react-flow__node-panel [data-panel=artifacts]").first();
+  await library.getByRole("button", { name: "+ new" }).click();
+  const title = `Report ${Date.now()}`;
+  await library.getByPlaceholder("title").fill(title);
+  await library.getByPlaceholder("contents (optional)").fill("Review " + marker);
+  await library.getByRole("button", { name: "create" }).click();
+  await expect(library.getByText(title, { exact: true })).toBeVisible();
+  const search = library.getByRole("textbox", { name: "Search artifacts and board notes" });
+  await search.fill(marker.toUpperCase());
+  await expect(library.getByText("2 results")).toBeVisible();
+  await library.locator("summary").filter({ hasText: marker }).click();
+  await expect(library.locator("details[open] > div")).toHaveText("Task " + marker);
+  await search.fill("nonexistent-" + marker);
+  await search.press("Enter");
+  await expect(library.getByText("No matches")).toBeVisible();
+  await expect(page.locator("[data-panel=thread]")).toHaveCount(0);
+  await search.press("Escape");
+  await expect(search).toHaveValue("");
+  await expect(library.getByText(title, { exact: true })).toBeVisible();
+});
