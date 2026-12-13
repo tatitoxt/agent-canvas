@@ -5037,6 +5037,101 @@ fn restore_native_sessions(
 mod native_restart_tests {
     use super::*;
 
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn native_restart_restores_live_shell_and_refreshes_control_address() {
+        use canvasd::shim_proto::{runtime_path, shim_dir};
+        use std::time::Duration;
+
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        assert!(std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(root)
+            .status()
+            .unwrap()
+            .success());
+        let transcripts = root.join(".canvas/transcripts");
+        std::fs::create_dir_all(&transcripts).unwrap();
+        let id = "native-restart";
+        let worktree = root.join(".canvas-worktrees").join(id);
+        let manager = AgentManager::new();
+        manager.set_transcript_dir(transcripts.clone());
+        // Tauri copies the packaged sidecar beside the app, one level above deps.
+        let shim = std::env::current_exe()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("canvasd-agent-shim");
+        assert!(shim.is_file(), "missing bundled macOS supervisor");
+        manager.set_shim_exe(shim);
+        let (out, mut output) = tokio::sync::mpsc::channel(32);
+        let (exit, _exits) = tokio::sync::mpsc::unbounded_channel();
+        manager
+            .spawn_with_id(id, "worker", "sh", ".", root, "supervised", out, exit, &[])
+            .unwrap();
+        let store = Store::open(root).unwrap();
+        store
+            .agent_spawned(
+                id,
+                "worker",
+                "sh",
+                worktree.to_str().unwrap(),
+                None,
+                "supervised",
+                Some("main"),
+                None,
+            )
+            .unwrap();
+        manager
+            .write(id, b"saved=survived; echo before-$saved\r")
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let mut text = String::new();
+            while !text.contains("before-survived") {
+                let (_, chunk) = output.recv().await.unwrap();
+                text.push_str(&String::from_utf8_lossy(&chunk));
+            }
+        })
+        .await
+        .unwrap();
+        drop(manager);
+        drop(store);
+
+        let agents = Arc::new(AgentManager::new());
+        agents.set_transcript_dir(transcripts.clone());
+        let core = Orchestrator::new(
+            Arc::new(Store::open(root).unwrap()),
+            agents,
+            root.to_path_buf(),
+            canvasd::orchestrate::tokio_task_spawner(),
+        );
+        let auth = canvasd::control::ControlAuth::new(canvasd::control::generate_token());
+        let mut events = core.subscribe_pty();
+        restore_native_sessions(&core, Some(43127), &auth).unwrap();
+        core.agents.write(id, b"echo after-$saved\r").unwrap();
+        let result = tokio::time::timeout(Duration::from_secs(10), async {
+            let mut text = String::new();
+            while !text.contains("after-survived") {
+                let (source, chunk) = events.recv().await.unwrap();
+                assert_eq!(source, id);
+                text.push_str(&String::from_utf8_lossy(&chunk));
+            }
+        })
+        .await;
+        let runtime = std::fs::read(runtime_path(&shim_dir(&transcripts), id));
+        core.agents.kill(id).unwrap();
+        result.expect("native restore lost shell state or stopped forwarding output");
+        let runtime: serde_json::Value = serde_json::from_slice(&runtime.unwrap()).unwrap();
+        assert_eq!(runtime["port"], 43127);
+        assert_eq!(
+            auth.identity(runtime["token"].as_str().unwrap()),
+            Some(canvasd::control::ControlIdentity::Agent(id.to_string()))
+        );
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn rebuilds_pending_ticket_for_a_live_worker_only() {
