@@ -59,7 +59,9 @@ const PATHS: Record<string, string[]> = {
   /* GitHub's issue-opened octicon as a line glyph — outer ring + center dot,
      consistent with the thin stroke of the rest of the set. */
   "issue-open": ["M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z", "M12 13.5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3z"],
-  windows: ["M3 5h9v9H3z", "M15 5h6v5h-6z", "M15 12h6v7h-6z", "M3 16h9v3H3z"],
+  windows: ["M4 7h11a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2Z", "M7 3h13a2 2 0 0 1 2 2v11"],
+  "pr-branch": ["M5 8v8M19 16v-6a4 4 0 0 0-4-4h-4m3-3-3 3 3 3", "M5 8a2.5 2.5 0 1 1 0-5 2.5 2.5 0 1 1 0 5ZM5 21a2.5 2.5 0 1 1 0-5 2.5 2.5 0 1 1 0 5ZM19 21a2.5 2.5 0 1 1 0-5 2.5 2.5 0 1 1 0 5Z"],
+  "workflow-run": ["M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0Z", "M10 8v8l6-4Z"],
   orchestrator: ["M9 3h6v5H9z", "M3 16h6v5H3z", "M15 16h6v5h-6z", "M12 8v3", "M12 11H6v3", "M12 11h6v3"],
   ticket: ["M3 9V6a1 1 0 0 1 1-1h16a1 1 0 0 1 1 1v3a2 2 0 0 0 0 6v3a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-3a2 2 0 0 0 0-6Z", "M13 5v2", "M13 11v2", "M13 17v2"],
   obsidian: ["M12 2l8 6-8 14L4 8z", "M4 8h16", "M12 2L8 8l4 14 4-14z"],

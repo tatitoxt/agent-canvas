@@ -215,3 +215,5 @@
 .cv-canvas-thread small { overflow-wrap: anywhere; }
 .cv-thread-author { display: block; font-size: var(--cv-text-xxs); color: var(--cv-ink-dim); margin-bottom: 3px; }
 .cv-project-log summary { cursor: pointer; width: fit-content; }
+.cv-session-review { flex: none; padding: 4px 6px; color: var(--cv-ink); }
+.cv-session-modes button { min-width: 68px; }

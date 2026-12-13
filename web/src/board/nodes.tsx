@@ -599,14 +599,6 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
               </button>
             </div>
           )}
-          {hasReview && data.id && (
-            <button className="cv-session-review nodrag nopan" type="button"
-              aria-label={`Review changes for ${data.name}`}
-              title={`Review ${data.branch ?? data.name}`}
-              onClick={event => { event.stopPropagation(); useBoard.getState().openReview(data.id); }}>
-              <Icon name="git" size={13} />Review{data.files ? ` · ${data.files}` : ""}
-            </button>
-          )}
           {!hasReview && data.files != null && data.files > 0 && (
             <span title={data.paths?.length ? data.paths.join("\n") : "uncommitted changes in worktree"}>
               {data.files} file{data.files === 1 ? "" : "s"}
@@ -828,6 +820,14 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
           color: "var(--cv-ink-faint)",
         }}
       >
+          {hasReview && data.id && (
+            <button className="cv-session-review nodrag nopan" type="button"
+              aria-label={`Review changes for ${data.name}`}
+              title={`Review ${data.branch ?? data.name}`}
+              onClick={event => { event.stopPropagation(); useBoard.getState().openReview(data.id); }}>
+              <Icon name="git" size={13} />Review{data.files ? ` · ${data.files}` : ""}
+            </button>
+          )}
         {data.permission === "auto_accept" && (
           <span style={{ color: "var(--cv-perm)", fontWeight: 600 }}>▸ accept edits on</span>
         )}

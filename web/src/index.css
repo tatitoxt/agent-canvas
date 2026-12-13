@@ -1456,32 +1456,44 @@ button.cv-card-close:hover,
   }
 }
 
-/* Inset counters leave the icon and hit area stable on hover and focus. */
+/* Counts share the icon baseline. No absolute badges or shifted glyphs. */
 .cv-chrome-count {
   box-sizing: border-box;
-  position: absolute;
-  bottom: 1px;
-  right: 1px;
-  height: 14px;
-  min-width: 14px;
-  padding-inline: 3px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  flex: none;
-  font: 700 10px/1 var(--cv-font-ui);
+  min-width: 14px;
+  height: 16px;
+  padding-inline: 2px;
+  border-radius: 5px;
+  font: 600 10px/1 var(--cv-font-ui);
   font-variant-numeric: tabular-nums;
-  background: var(--cv-ink);
-  color: var(--cv-base);
-  box-shadow: 0 0 0 1.5px var(--cv-base);
-  border-radius: 999px;
+  background: var(--cv-ink-fill-active);
+  color: var(--cv-ink);
   pointer-events: none;
+  flex: none;
 }
-.cv-chrome-count[data-tone="attention"] { background: var(--cv-waiting); color: #171408; }
-.cv-chrome-count[data-tone="live"] { background: color-mix(in srgb, var(--cv-working) 16%, var(--cv-panel-bg)); color: var(--cv-ink); }
-.cv-chrome-count.is-inline { position: static; height: 17px; min-width: 17px; box-shadow: none; }
-button:has(> .cv-chrome-count:not(.is-inline)) > svg {
-  translate: -4px -4px;
-  width: 15px;
-  height: 15px;
+.cv-chrome-count[data-tone="attention"] { color: var(--cv-waiting); }
+.cv-chrome-count[data-tone="live"] { color: var(--cv-working); }
+button:has(> .cv-chrome-count:not(.is-inline)) {
+  display: inline-flex !important;
+  justify-content: center;
+  align-items: center;
+  gap: 2px;
+  padding-inline: 0 !important;
 }
+button:has(> .cv-chrome-count) > svg { flex: none; }
+.cv-left-rail button:has(> .cv-chrome-count) { gap: 1px; }
+.cv-left-rail button:has(> .cv-chrome-count) > svg { width: 14px; }
+.cv-left-rail .cv-chrome-count { padding-inline: 0; background: transparent; }
+@media (min-width: 641px) {
+  .cv-topbar-right button:has(> .cv-chrome-count) { width: 43px !important; gap: 4px; }
+
+}
+@media (max-width: 640px) {
+  button:has(> .cv-chrome-count:not(.is-inline)) > svg { width: 13px; }
+  .cv-chrome-count:not(.is-inline) { min-width: 12px; padding-inline: 0; font-size: 9px; }
+}
+
+.cv-bottom-dock-actions .cv-chrome-count { min-width: 12px; padding: 0; background: transparent; }
+.cv-bottom-dock-actions button:has(> .cv-chrome-count) > svg { width: 15px; }

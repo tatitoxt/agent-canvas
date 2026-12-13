@@ -5,5 +5,5 @@ export function ChromeCount({ count, label, tone = "neutral", inline = false }: 
 }) {
   if (count <= 0) return null;
   return <span className={"cv-chrome-count" + (inline ? " is-inline" : "")}
-    data-tone={tone} title={label} aria-label={label}>{count > 99 ? "99+" : count}</span>;
+    data-tone={tone} title={label} aria-label={label}>{!inline && count > 9 ? "9+" : count > 99 ? "99+" : count}</span>;
 }
