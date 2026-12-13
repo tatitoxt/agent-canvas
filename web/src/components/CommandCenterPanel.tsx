@@ -119,7 +119,6 @@ export function CommandCenterContent({ style }: { style: React.CSSProperties }) 
 function ProjectList({ style, canvas }: { style: React.CSSProperties; canvas: string | null }) {
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [openThread, setOpenThread] = useState<string | null>(null);
-  const [drafts] = useState(() => new Map<string, string>());
   const [gitAgent, setGitAgent] = useState<string | null>(null);
   const agentsRecord = useBoard((s) => s.agents);
   const workspaces = useBoard((s) => s.workspaces);
@@ -240,8 +239,7 @@ function ProjectList({ style, canvas }: { style: React.CSSProperties; canvas: st
           </div>
         )}
         {expanded && (
-          <ProjectThread agent={agent} canvas={canvas} initialDraft={drafts.get(agent.id) ?? ""}
-            onDraft={text => { if (text) drafts.set(agent.id, text); else drafts.delete(agent.id); }} />
+          <ProjectThread agent={agent} canvas={canvas} />
         )}
       </div>
     );

@@ -271,7 +271,6 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
   const sessionKey = JSON.stringify([canvas, data.id]);
   const [chatSession, setChatSession] = useState<string | null>(null);
   const chatOpen = chatAvailable && chatSession === sessionKey;
-  const chatDraft = useRef({ key: "", value: "" });
   const [steeringText, setSteeringText] = useState("");
   const [steeringState, setSteeringState] = useState<"idle" | "sent">("idle");
   const connected = useBoard((s) => s.connected);
@@ -636,8 +635,7 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
           style={{ "--cv-thread-height": `${explicitH ? Math.max(84, explicitH - 230) : 112}px` } as React.CSSProperties}
           onClick={event => event.stopPropagation()}>
           <ProjectThread key={sessionKey} agent={{ id: data.id, name: data.name }} canvas={canvas}
-            project={project} initialDraft={chatDraft.current.key === sessionKey ? chatDraft.current.value : ""}
-            onDraft={value => { chatDraft.current = { key: sessionKey, value }; }} />
+            project={project} />
         </div>
       ) : <>
       {summaries && (data.task || data.id) && (

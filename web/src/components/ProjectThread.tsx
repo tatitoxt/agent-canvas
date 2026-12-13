@@ -2,16 +2,15 @@ import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useBoard, type LiveAgent } from "../store/board";
 import { projectMessageError, projectThreadBlock, threadEntryKind } from "../store/projectThread";
 import { Icon } from "./icons";
+import { useThreadDraft } from "../store/threadDraft";
 import "./ProjectThread.css";
 
-export function ProjectThread({ agent, canvas, initialDraft, onDraft, project }: {
+export function ProjectThread({ agent, canvas, project }: {
   agent: Pick<LiveAgent, "id" | "name">;
   project?: string;
   canvas: string | null;
-  initialDraft: string;
-  onDraft: (text: string) => void;
 }) {
-  const [draft, setDraft] = useState(initialDraft);
+  const [draft, setDraft] = useThreadDraft(canvas, agent.id);
   const log = useBoard(s => s.threadLog);
   const block = useBoard(s => projectThreadBlock(s, agent.id, canvas));
   const [failed, setFailed] = useState(false);
@@ -56,10 +55,10 @@ export function ProjectThread({ agent, canvas, initialDraft, onDraft, project }:
         if (error || !draft.trim()) return;
         const sent = useBoard.getState().sendProjectMessage(canvas, agent.id, draft);
         setFailed(!sent);
-        if (sent) { setDraft(""); onDraft(""); }
+        if (sent) setDraft("");
       }}>
         <input aria-label={`Message ${agent.name}`} placeholder={`Message ${agent.name}…`} value={draft}
-          autoComplete="off" disabled={!!block} onChange={e => { setDraft(e.target.value); onDraft(e.target.value); setFailed(false); }} />
+          autoComplete="off" disabled={!!block} onChange={e => { setDraft(e.target.value); setFailed(false); }} />
         <button type="submit" disabled={!!error || !draft.trim()} aria-label="Send message">
           <Icon name="arrowup" size={15} />
         </button>
