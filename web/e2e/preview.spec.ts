@@ -263,6 +263,43 @@ test("Command Center keeps a separate thread for each chat CLI and restores mess
   await expect(page.locator(".terminal-drawer .xterm-rows").first()).toContainText("Review the sidebar spacing");
 });
 
+test("minimap keyboard navigation pans, zooms and refits without resizing", async ({ page }) => {
+  const { port, token } = await boot(page);
+  await spawnPreviewAgent(port, token, "Builder", "http://localhost:5021/");
+  const nav = page.getByRole("group", { name: "Minimap navigation" });
+  const camera = () => page.locator(".react-flow__viewport").evaluate(el => {
+    const m = new DOMMatrix(getComputedStyle(el).transform);
+    return { x: m.e, y: m.f, zoom: m.a };
+  });
+  const map = page.locator(".react-flow__minimap");
+  const bounds = await map.boundingBox();
+  await page.getByRole("button", { name: "Resize minimap" }).press("Tab");
+  await expect(nav).toBeFocused();
+  await expect(map).toHaveCSS("outline-style", "solid");
+  await nav.press("0");
+  await page.waitForTimeout(400);
+  const start = await camera();
+  await nav.press("ArrowRight");
+  await expect.poll(async () => (await camera()).x).toBeCloseTo(start.x - 64, 0);
+  await nav.press("Shift+ArrowDown");
+  await expect.poll(async () => (await camera()).y).toBeCloseTo(start.y - 240, 0);
+  await nav.press("-");
+  await expect.poll(async () => (await camera()).zoom).toBeLessThan(start.zoom);
+  await nav.press("=");
+  await expect.poll(async () => (await camera()).zoom).toBeCloseTo(start.zoom, 3);
+  await nav.press("0");
+  // The terminal can grow once its preview URL arrives. Fit the live node.
+  await expect.poll(() => page.evaluate(() => {
+    const node = document.querySelector(".agent-card")!.closest(".react-flow__node")!.getBoundingClientRect();
+    const pane = document.querySelector(".react-flow")!.getBoundingClientRect();
+    return Math.hypot(node.x + node.width / 2 - pane.x - pane.width / 2,
+      node.y + node.height / 2 - pane.y - pane.height / 2);
+  })).toBeLessThan(2);
+  expect(await map.boundingBox()).toEqual(bounds);
+  await page.setViewportSize({ width: 680, height: 800 });
+  await expect(nav).toBeHidden();
+});
+
 test("Agent counts stay inside the controls and the minimap clears Ask Clave with Command Center", async ({ page }) => {
   const { port, token } = await boot(page);
   for (const name of ["Builder", "Reviewer", "Docs"]) {

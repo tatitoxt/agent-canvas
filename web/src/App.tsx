@@ -112,7 +112,7 @@ function Board() {
   const studioOpen = useBoard((s) => s.studioDoc != null);
   const toggleWire = useBoard((s) => s.toggleWire);
   const setWiring = useBoard((s) => s.setWiring);
-  const { screenToFlowPosition, fitView, getNodes, getZoom, zoomTo, setNodes, setCenter } = useReactFlow();
+  const { screenToFlowPosition, fitView, getNodes, getZoom, zoomTo, setNodes, setCenter, getViewport, setViewport } = useReactFlow();
 
   const reportedWorkspaceCanvas = useRef<string | null>(null);
   useEffect(() => {
@@ -677,29 +677,52 @@ function Board() {
             <path d="M4 14 L14 4 M7.5 14 L14 7.5 M4 10.5 L10.5 4" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
           </svg>
         </button>
-        <MiniMap
-          position="bottom-right"
-          pannable
-          zoomable
-          style={{
-            width: mmSize.w,
-            height: mmSize.h,
-            marginRight: "var(--cv-minimap-right-gap)",
-            "--xy-minimap-mask-background-color": "var(--cv-minimap-mask)",
-            "--xy-minimap-mask-stroke-color": "var(--cv-accent)",
-            "--xy-minimap-node-stroke-color": "var(--cv-minimap-node-stroke)",
-          } as React.CSSProperties}
-          className="cv-minimap-shell"
-          maskStrokeWidth={1.5}
-          nodeStrokeWidth={1}
-          nodeColor={minimapNodeColor}
-          nodeClassName={minimapNodeClassName}
-          nodeComponent={MiniMapNodeWithEdges}
-          onClick={(_e, pos) => setCenter(pos.x, pos.y, { zoom: getZoom(), duration: 250 })}
-          onNodeClick={(_e, node) =>
-            setCenter(node.position.x + (node.measured?.width ?? 0) / 2, node.position.y + (node.measured?.height ?? 0) / 2, { zoom: Math.max(getZoom(), 0.9), duration: 250 })
-          }
-        />
+        <div
+          role="group"
+          aria-label="Minimap navigation"
+          aria-description="Arrow keys pan. Shift moves farther. Plus and minus zoom. Zero fits the canvas."
+          aria-keyshortcuts="ArrowUp ArrowDown ArrowLeft ArrowRight Plus - 0"
+          tabIndex={0}
+          className="cv-map-keys nokey"
+          onKeyDown={event => {
+            if (event.metaKey || event.ctrlKey || event.altKey) return;
+            const { x, y, zoom } = getViewport();
+            const step = event.shiftKey ? 240 : 64;
+            const dx = event.key === "ArrowRight" ? -step : event.key === "ArrowLeft" ? step : 0;
+            const dy = event.key === "ArrowDown" ? -step : event.key === "ArrowUp" ? step : 0;
+            if (dx || dy) void setViewport({ x: x + dx, y: y + dy, zoom });
+            else if (event.key === "+" || event.key === "=") void zoomTo(zoom * 1.2);
+            else if (event.key === "-") void zoomTo(zoom / 1.2);
+            else if (event.key === "0") useBoard.getState().requestView();
+            else return;
+            event.preventDefault();
+            event.stopPropagation();
+          }}
+        >
+          <MiniMap
+            position="bottom-right"
+            pannable
+            zoomable
+            style={{
+              width: mmSize.w,
+              height: mmSize.h,
+              marginRight: "var(--cv-minimap-right-gap)",
+              "--xy-minimap-mask-background-color": "var(--cv-minimap-mask)",
+              "--xy-minimap-mask-stroke-color": "var(--cv-accent)",
+              "--xy-minimap-node-stroke-color": "var(--cv-minimap-node-stroke)",
+            } as React.CSSProperties}
+            className="cv-minimap-shell"
+            maskStrokeWidth={1.5}
+            nodeStrokeWidth={1}
+            nodeColor={minimapNodeColor}
+            nodeClassName={minimapNodeClassName}
+            nodeComponent={MiniMapNodeWithEdges}
+            onClick={(_e, pos) => setCenter(pos.x, pos.y, { zoom: getZoom(), duration: 250 })}
+            onNodeClick={(_e, node) =>
+              setCenter(node.position.x + (node.measured?.width ?? 0) / 2, node.position.y + (node.measured?.height ?? 0) / 2, { zoom: Math.max(getZoom(), 0.9), duration: 250 })
+            }
+          />
+        </div>
         {boardEmpty && (
           <div
             className="cv-minimap-empty"
