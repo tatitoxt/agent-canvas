@@ -1424,7 +1424,7 @@ test("exited Gemini node continues its conversation in the same worktree", async
   }
 });
 
-test("PTY resize made while disconnected is replayed after reconnect", async ({ page }) => {
+async function trackTerminalSockets(page: import("@playwright/test").Page) {
   await page.addInitScript(() => {
     const NativeWebSocket = window.WebSocket;
     const sockets: WebSocket[] = [];
@@ -1437,6 +1437,43 @@ test("PTY resize made while disconnected is replayed after reconnect", async ({ 
       },
     });
   });
+}
+
+test("offline terminal keeps an editable draft and never replays it on reconnect", async ({ page, context }) => {
+  await trackTerminalSockets(page);
+  await boot(page);
+  await spawnTerm(page);
+  const card = page.locator(".agent-card").first();
+  const input = card.getByTestId("agent-steering-input");
+  const preview = card.getByTestId("agent-terminal-preview");
+  const send = card.getByRole("button", { name: /Send instruction/ });
+  await input.fill("saved=continuity; echo ready-$saved");
+  await input.press("Enter");
+  await expect(preview).toContainText("ready-continuity");
+  await input.fill("echo after-");
+  await context.setOffline(true);
+  try {
+    await page.evaluate(() => (window as any).__canvasSockets[0].close());
+    await expect(send).toBeDisabled();
+    await expect(input).toBeEditable();
+    await expect(card.getByRole("status").filter({ hasText: "Reconnecting" })).toBeVisible();
+    await input.press("End");
+    await input.pressSequentially("$saved");
+    await input.press("Enter");
+    await expect(input).toHaveValue("echo after-$saved");
+  } finally {
+    await context.setOffline(false);
+  }
+  await expect(send).toBeEnabled({ timeout: 15000 });
+  await expect(input).toHaveValue("echo after-$saved");
+  await expect(preview).not.toContainText("after-continuity");
+  await input.press("Enter");
+  await expect(preview).toContainText("after-continuity");
+  await expect(input).toHaveValue("");
+});
+
+test("PTY resize made while disconnected is replayed after reconnect", async ({ page }) => {
+  await trackTerminalSockets(page);
   await boot(page);
   await spawnTerm(page);
   await openDrawer(page);

@@ -2,15 +2,20 @@ import { isChatAgentCommand } from "../agentChoices";
 import type { BoardState } from "./board";
 
 // Run the same checks both while rendering and immediately before dispatch.
-export function projectThreadBlock(s: BoardState, id: string, canvas: string | null) {
+export function projectDraftBlock(s: BoardState, id: string, canvas: string | null) {
   const agent = s.agents[id];
-  if (!canvas || canvas !== s.canvasId || !s.connected) return "Reconnect to this canvas to send.";
+  if (!canvas || canvas !== s.canvasId) return "Reconnect to this canvas to send.";
   if (!agent || !isChatAgentCommand(agent.command)) return "Chat unavailable.";
   if ((agent.board_id ?? "main") !== s.activeBoard) return "Switch to this board to send.";
   if (agent.status === "done" || agent.status === "exited") return "Session ended.";
   if (agent.paused || agent.status === "paused") return "Resume this agent to send.";
   if (s.approvals[id] != null || s.approvalRequests[id]) return "Resolve the pending approval first.";
   return "";
+}
+
+export function projectThreadBlock(s: BoardState, id: string, canvas: string | null) {
+  return projectDraftBlock(s, id, canvas) ||
+    (!s.connected || s.snapshotPending ? "Reconnecting… Send when ready." : "");
 }
 
 export function projectMessageError(text: string) {

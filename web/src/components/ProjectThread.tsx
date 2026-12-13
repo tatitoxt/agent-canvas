@@ -1,6 +1,6 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useBoard, type LiveAgent } from "../store/board";
-import { projectMessageError, projectThreadBlock, threadEntryKind } from "../store/projectThread";
+import { projectDraftBlock, projectMessageError, projectThreadBlock, threadEntryKind } from "../store/projectThread";
 import { Icon } from "./icons";
 import { useThreadDraft } from "../store/threadDraft";
 import "./ProjectThread.css";
@@ -13,6 +13,7 @@ export function ProjectThread({ agent, canvas, project }: {
   const [draft, setDraft] = useThreadDraft(canvas, agent.id);
   const log = useBoard(s => s.threadLog);
   const block = useBoard(s => projectThreadBlock(s, agent.id, canvas));
+  const draftBlocked = useBoard(s => !!projectDraftBlock(s, agent.id, canvas));
   const [failed, setFailed] = useState(false);
   const scroll = useRef<HTMLDivElement>(null);
   const stickToBottom = useRef(true);
@@ -58,7 +59,7 @@ export function ProjectThread({ agent, canvas, project }: {
         if (sent) setDraft("");
       }}>
         <input aria-label={`Message ${agent.name}`} placeholder={`Message ${agent.name}…`} value={draft}
-          autoComplete="off" disabled={!!block} onChange={e => { setDraft(e.target.value); setFailed(false); }} />
+          autoComplete="off" disabled={draftBlocked} onChange={e => { setDraft(e.target.value); setFailed(false); }} />
         <button type="submit" disabled={!!error || !draft.trim()} aria-label="Send message">
           <Icon name="arrowup" size={15} />
         </button>

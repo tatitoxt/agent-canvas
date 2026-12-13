@@ -281,11 +281,13 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
   const [steeringText, setSteeringText] = useState("");
   const [steeringState, setSteeringState] = useState<"idle" | "sending" | "sent" | "failed">("idle");
   const submitting = useRef(false);
-  const connected = useBoard((s) => s.connected);
+  const ready = useBoard(s => s.connected && !s.snapshotPending);
   const agentStatus = useBoard((s) => data.id ? s.agents[data.id]?.status : undefined);
   const previewUrl = useBoard((s) => data.id ? s.previewUrls[data.id] : undefined);
   const liveStatus = agentStatus ?? (data.status === "done" ? "exited" : data.status);
-  const canSteer = connected && Boolean(data.id) && liveStatus !== "exited" && liveStatus !== "done";
+  const ended = liveStatus === "exited" || liveStatus === "done";
+  const reconnecting = !ended && !ready;
+  const canSteer = ready && Boolean(data.id) && !ended;
   const steeringTimer = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(steeringTimer.current), []);
   const statusColor = STATUS_COLOR[data.status];
@@ -697,9 +699,9 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
             className="nodrag nowheel"
             rows={1}
             value={steeringText}
-            disabled={!canSteer}
+            disabled={ended}
             readOnly={steeringState === "sending"}
-            placeholder={canSteer ? "Send a direction…" : "Session ended"}
+            placeholder={ended ? "Session ended" : reconnecting ? "Draft a direction…" : "Send a direction…"}
             onPointerDown={(e) => e.stopPropagation()}
             onKeyDown={(e) => {
               e.stopPropagation();
@@ -734,7 +736,7 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
           <button
             type="submit"
             aria-label={`Send instruction to ${termTitle}`}
-            title={canSteer ? "Send instruction (Enter)" : "Session ended"}
+            title={ended ? "Session ended" : reconnecting ? "Waiting for connection" : "Send instruction (Enter)"}
             disabled={!canSteer || steeringState === "sending" || !steeringText.trim()}
             onPointerDown={(e) => e.stopPropagation()}
             style={{
@@ -755,6 +757,9 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
             {steeringState === "sending" ? "Sending…" : steeringState === "failed" ? "Retry" : steeringState === "sent" ? "Sent" : "Send"}
           </button>
         </form>
+      )}
+      {reconnecting && (
+        <small role="status">Reconnecting… Drafts stay here until you send.</small>
       )}
       {steeringState === "failed" && (
         <small role="alert">Delivery unconfirmed. Check the terminal before retrying.</small>
