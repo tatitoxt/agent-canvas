@@ -908,6 +908,34 @@ button.cv-card-close:hover,
 .cv-menu button:hover {
   background: var(--cv-glass-hi) !important;
 }
+.cv-tool-row, .cv-tool-location, .cv-tool-icon {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.cv-tool-location, .cv-tool-icon {
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--cv-ink-dim);
+  cursor: pointer;
+  justify-content: center;
+  min-width: 30px;
+  min-height: 30px;
+  font-size: var(--cv-text-xxs);
+  white-space: nowrap;
+}
+.cv-tool-icon { width: 100%; height: 34px; position: relative; }
+.cv-tool-location:has(span), .cv-tool-icon[aria-pressed=true] { color: var(--cv-accent); }
+.cv-tool-icon[aria-pressed=true]::after {
+  content: "";
+  position: absolute;
+  right: 2px;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: currentColor;
+}
 .cv-menu-scroll {
   scrollbar-width: thin;
   scrollbar-color: color-mix(in srgb, var(--cv-ink) 22%, transparent) transparent;

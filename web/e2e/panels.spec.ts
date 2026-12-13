@@ -1352,6 +1352,27 @@ test("Add to canvas closes Tools and mounts a live Inbox panel", async ({ page }
   await expect(page.locator(".react-flow__node-panel [data-panel='inbox']").first()).toBeVisible();
 });
 
+test("Tools finds and restores the same minimized panel in either layout", async ({ page }) => {
+  await boot(page);
+  const tools = page.locator("button[title^='Tools —']");
+  const dock = page.getByRole("dialog", { name: "Tools panel" });
+  await tools.click();
+  await dock.getByRole("button", { name: "Add Inbox to canvas" }).click();
+  const panel = page.locator(".react-flow__node-panel:has([data-panel=inbox])");
+  await panel.click({ position: { x: 60, y: 14 } });
+  await panel.getByRole("button", { name: "Minimize panel" }).click();
+  await tools.click();
+  await expect(dock.getByRole("button", { name: "Restore Inbox on canvas" })).toBeVisible();
+  await dock.getByRole("button", { name: "Collapse Tools panel" }).click();
+  await dock.getByRole("button", { name: "Inbox", exact: true, pressed: true }).click();
+  await expect(panel.locator(".nodrag.nowheel")).toBeVisible();
+  await tools.click();
+  await dock.getByRole("button", { name: "Expand Tools panel" }).click();
+  await dock.getByRole("button", { name: "Go to Inbox on canvas" }).click();
+  await expect(panel).toHaveCount(1);
+  await expect(dock).toBeHidden();
+});
+
 test("dense panel openings use free viewport slots without covering each other", async ({ page }) => {
   await page.setViewportSize({ width: 1600, height: 1000 });
   await boot(page);
@@ -2312,7 +2333,7 @@ test("Artifacts draft stays with its canvas database across a Clave handoff and 
   await expect(page.locator(".react-flow")).toBeVisible({ timeout: 15_000 });
   await page.locator("button[title^='Tools —']").click();
   const reopenedDock = page.getByRole("dialog", { name: "Tools panel" });
-  await reopenedDock.getByRole("button", { name: "Add Artifacts to canvas" }).click();
+  await reopenedDock.getByRole("button", { name: "Go to Artifacts on canvas" }).click();
   const restored = page.locator(".react-flow__node-panel [data-panel='artifacts']").first();
   await expect(restored.getByPlaceholder("title")).toHaveValue(title);
   await expect(restored.getByPlaceholder("contents (optional)")).toHaveValue(body);
@@ -2562,7 +2583,7 @@ test("bottom Files opens its own workspace browser while Code editor and Obsidia
   await expect(page.locator(".react-flow__node-panel [data-panel='vault']").first()).toBeVisible();
   await toolsButton.click();
   await expect(dock).toBeVisible();
-  await expect(dock.getByRole("button", { name: "Add Obsidian to canvas" })).toBeVisible();
+  await expect(dock.getByRole("button", { name: "Go to Obsidian on canvas" })).toBeVisible();
   await page.locator("button[title='Code editor — open the workspace file tree and code viewer']").click();
   const codeEditor = page.locator(".react-flow__node-panel").filter({ has: page.locator("[data-panel='explorer']") });
   await expect(codeEditor).toHaveCount(1);

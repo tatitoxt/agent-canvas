@@ -705,7 +705,7 @@ export const Topbar = memo(function Topbar({
             <Icon name="history" size={16} color="var(--cv-accent)" />
           </button>
         )}
-        <ToolsMenu active={nav} onSelect={onNav} actions={tools} />
+        <ToolsMenu onSelect={onNav} actions={tools} />
         <UpdatePill onNav={onNav} />
         <button
           className="glass-pill"
