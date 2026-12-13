@@ -335,6 +335,8 @@ async fn authenticated_websocket_connections_share_one_control_budget() {
 
     // Consume the full burst on one connection and wait for each daemon
     // response so the next assertion cannot race server-side processing.
+    // Bound the possible refill during the first socket's round trips.
+    let started = std::time::Instant::now();
     for _ in 0..120 {
         first.send(Message::Text("not-json".into())).await.unwrap();
         let response = next_ctrl(&mut first, Duration::from_secs(2))
@@ -344,14 +346,35 @@ async fn authenticated_websocket_connections_share_one_control_budget() {
             .as_str()
             .unwrap_or_default()
             .contains("bad message"));
+        // Control replies are broadcast. Drain the mirror before counting
+        // replies to the second connection's own requests.
+        let mirror = next_ctrl(&mut second, Duration::from_secs(2))
+            .await
+            .unwrap();
+        assert_eq!(mirror, response);
     }
 
-    // A second valid-token socket cannot reset or multiply the process quota.
-    second.send(Message::Text("not-json".into())).await.unwrap();
+    // The shared bucket refills every 100 ms. On a loaded CI worker even
+    // 120 loopback round trips can cross a refill boundary. A fresh independent
+    // bucket would accept all these probes. Exact thresholds use a fixed
+    // clock in control.rs.
     let close_code = tokio::time::timeout(Duration::from_secs(2), async {
-        while let Some(Ok(message)) = second.next().await {
-            if let Message::Close(Some(frame)) = message {
-                return Some(frame.code);
+        for accepted in 0..24 {
+            second.send(Message::Text("not-json".into())).await.unwrap();
+            loop {
+                match second.next().await {
+                    Some(Ok(Message::Close(Some(frame)))) => return Some(frame.code),
+                    Some(Ok(Message::Text(text))) => {
+                        assert!(text.contains("bad message"));
+                        assert!(
+                            accepted < started.elapsed().as_millis() / 100,
+                            "second socket accepted more messages than could have refilled"
+                        );
+                        break;
+                    }
+                    Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
+                    _ => panic!("expected a control reply or a policy close"),
+                }
             }
         }
         None
