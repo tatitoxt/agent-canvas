@@ -1574,7 +1574,7 @@ mod resume_tests {
         );
 
         for _ in 0..100 {
-            if args_path.exists() {
+            if std::fs::read_to_string(&cwd_path).is_ok_and(|cwd| !cwd.trim().is_empty()) {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;

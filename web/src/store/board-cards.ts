@@ -1,3 +1,4 @@
+import { uuidV4 } from "../lib/uuid";
 /* Panel/terminal/web card actions — the floating windows living on the
  * canvas. Extracted from board.ts; behavior identical, state composed into
  * the same useBoard store. */
@@ -310,7 +311,7 @@ export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState,
   },
   openPanelNode: (panel, pos, size, task) => {
     const board = get().activeBoard;
-    const id = panel === "task" ? `panel-task-${crypto.randomUUID()}` : `panel-${panel}`;
+    const id = panel === "task" ? `panel-task-${uuidV4()}` : `panel-${panel}`;
     const existing = get().panelNodes[board]?.[id];
     if (existing) {
       get().bringCardToFront(id);

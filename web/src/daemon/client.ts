@@ -1,3 +1,4 @@
+import { uuidV4 } from "../lib/uuid";
 import type { BotAction, BotData } from "../store/bots";
 // Typed WebSocket client for canvasd.
 // Control frames: JSON text. PTY frames: binary [id_len][id][payload].
@@ -269,6 +270,7 @@ export type ServerMsg =
   | { type: "delegation_failed"; edge_id: string }
   | {
       type: "snapshot";
+      bot_access?: boolean;
       /** Additive protocol features let newer clients safely talk to older
        * daemons without waiting for acknowledgements they cannot send. */
       features?: string[];
@@ -358,6 +360,7 @@ export type Handlers = {
 };
 
 export class CanvasClient {
+  private botAccess = false;
   private ws: WebSocket;
   private handlers: Handlers;
   private token: string;
@@ -423,6 +426,7 @@ export class CanvasClient {
           return;
         }
         if (msg.type === "snapshot") {
+          this.botAccess = msg.bot_access === true;
           this.supportsVaultAssetAck = msg.features?.includes("vault_asset_ack") ?? false;
           this.supportsVaultWriteAck = msg.features?.includes("vault_write_ack") ?? false;
           this.supportsVaultMutationAck = msg.features?.includes("vault_mutation_ack") ?? false;
@@ -635,7 +639,8 @@ export class CanvasClient {
 
   private botRequests = new Map<string, (data: BotData | null, error: string | null) => void>();
   bots(board: string, action: BotAction): Promise<BotData> {
-    const request_id = crypto.randomUUID();
+    if (!this.botAccess) return Promise.reject(new Error("Bot profiles require an operator connection."));
+    const request_id = uuidV4();
     return new Promise((resolve, reject) => {
       const finish = (data: BotData | null, error: string | null) => {
         clearTimeout(timer);
@@ -651,7 +656,7 @@ export class CanvasClient {
 
   private branchRequests = new Map<string, (branches: string[], error?: string) => void>();
   taskBranches(workspaceId?: string): Promise<string[]> {
-    const id = crypto.randomUUID();
+    const id = uuidV4();
     return new Promise((resolve, reject) => {
       const finish = (branches: string[], error?: string) => {
         clearTimeout(timer);

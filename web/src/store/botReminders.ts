@@ -10,9 +10,9 @@ const useQueue = create<{ scope:string; items:Reminders }>(()=>({scope:"",items:
 let revision = 0;
 
 export function refreshBotReminders() {
-  const {activeBoard,canvasId,connected,snapshotPending} = useBoard.getState();
+  const {activeBoard,canvasId,connected,botAccess,snapshotPending} = useBoard.getState();
   const client = getDaemonClient();
-  if (!client || !connected || snapshotPending || !canvasId || !client.bots) return;
+  if (!botAccess || !client || !connected || snapshotPending || !canvasId || !client.bots) return;
   const scope = JSON.stringify([canvasId,activeBoard]);
   const request = ++revision;
   void client.bots(activeBoard,{kind:"due"}).then(({reminders})=>{
@@ -24,7 +24,7 @@ export function refreshBotReminders() {
 }
 
 export function useBotReminders(poll=false) {
-  const scope = useBoard(s=>s.connected && !s.snapshotPending && s.canvasId
+  const scope = useBoard(s=>s.botAccess && s.connected && !s.snapshotPending && s.canvasId
     ? JSON.stringify([s.canvasId,s.activeBoard]) : "");
   useEffect(()=>{
     if (!poll || !scope) return;
@@ -32,5 +32,5 @@ export function useBotReminders(poll=false) {
     const timer = window.setInterval(refreshBotReminders,15000);
     return ()=>{ ++revision; window.clearInterval(timer); useQueue.setState({scope:"",items:empty}); };
   },[scope,poll]);
-  return useQueue(s=>scope === s.scope ? s.items : empty);
+  return useQueue(s=>!poll && scope === s.scope ? s.items : empty);
 }

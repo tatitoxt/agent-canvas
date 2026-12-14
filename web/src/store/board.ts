@@ -1,3 +1,4 @@
+import { uuidV4 } from "../lib/uuid";
 import { taskOutput } from "./taskOutput";
 import { create } from "zustand";
 import { createConnectionSlice, getDaemonClient, getPendingCanvasClient, TOKEN } from "./board-connect";
@@ -606,6 +607,7 @@ export type BoardState = {
   approvalAckSupported: boolean;
   coordinatorInputAckSupported: boolean;
   /** A client exists and is waiting for its first snapshot (canvas identity included). */
+  botAccess: boolean;
   snapshotPending: boolean;
   agents: Record<string, LiveAgent>;
   /** Latest terminal activity line per agent. Kept outside `agents` so a busy
@@ -1217,6 +1219,7 @@ export const useBoard = create<BoardState>((set, get) => ({
   coordinatorInputAckSupported: false,
   // Don't allow create actions in the brief render before the initial daemon
   // snapshot establishes the active canvas/board identity.
+  botAccess: isTauri(),
   snapshotPending: Boolean(TOKEN) || isTauri(),
   agents: {},
   activityLines: {},
@@ -1990,7 +1993,7 @@ export const useBoard = create<BoardState>((set, get) => ({
     const state = get();
     const size = { cols, rows };
     const ptySize = { ...state.ptySize, [agentId]: size };
-    const requestId = crypto.randomUUID();
+    const requestId = uuidV4();
     const pendingPtyResize = { ...state.pendingPtyResize, [agentId]: { ...size, requestId } };
     const current = daemon.client;
     if (!current || !state.connected) {

@@ -1,3 +1,4 @@
+import { uuidV4 } from "../lib/uuid";
 import { taskCommand, taskPrompt } from "./canvasTask";
 import { besideTask } from "./spawnLayout";
 import { dispatchVaultResults } from "./vaultSearchResults";
@@ -920,6 +921,7 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
               get().ptyListeners[a.agent_id]?.forEach((cb) => cb(null));
             }
             set({
+              botAccess: isTauri() || msg.bot_access === true,
               snapshotPending: false,
               agents,
               pendingPtyResize,
@@ -1362,7 +1364,7 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
         pendingCanvasClient = null;
         deferredCanvasEvents = null;
         failPendingVaultReads();
-        set({ connected: false, snapshotPending: false });
+        set({ connected: false, botAccess: false, snapshotPending: false });
         // Auto-reconnect: a daemon restart or a page sleep shouldn't
         // strand the board in offline mode until a manual click.
         if (!canvasSwitchVetoed) setTimeout(() => {
@@ -1382,7 +1384,7 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
       const state = get();
       const pending = state.pendingPtyResize;
       for (const [agentId, size] of Object.entries(pending)) {
-        const requestId = crypto.randomUUID();
+        const requestId = uuidV4();
         if (!state.agents[agentId] || state.agents[agentId].status === "exited") {
           const rest = { ...get().pendingPtyResize };
           delete rest[agentId];

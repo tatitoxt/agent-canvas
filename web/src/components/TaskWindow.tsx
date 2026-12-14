@@ -1,3 +1,4 @@
+import { uuidV4 } from "../lib/uuid";
 import { BotFace } from "./BotIdentity";
 import { refreshBotReminders } from "../store/botReminders";
 import { TaskBranchPicker } from "./TaskBranchPicker";
@@ -78,7 +79,7 @@ export function TaskWindow({ id }: { id: string }) {
     const s = useBoard.getState();
     const current = s.panelNodes[board]?.[id];
     if (reading || !current || current.task?.run || !ready || error || !task.text.trim() || !canvas || canvas !== s.canvasId || board !== s.activeBoard) return;
-    const run = "Task " + crypto.randomUUID().slice(0, task.bot ? 12 : 8);
+    const run = "Task " + uuidV4().slice(0, task.bot ? 12 : 8);
     if (!save(id, { ...task, run, started: Date.now() })) {
       save(id, task);
       setNotice("Could not save task. Check storage before starting.");

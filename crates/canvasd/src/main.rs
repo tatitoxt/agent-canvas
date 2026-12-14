@@ -1453,6 +1453,16 @@ async fn handle_socket(
         canvasd::control::approval_lines(&state.pending_inputs),
     ) {
         Ok(snapshot) => {
+            #[derive(serde::Serialize)]
+            struct SocketSnapshot {
+                #[serde(flatten)]
+                snapshot: ServerMsg,
+                bot_access: bool,
+            }
+            let snapshot = SocketSnapshot {
+                snapshot,
+                bot_access: scope == TokenScope::Operator,
+            };
             if let Ok(text) = serde_json::to_string(&snapshot) {
                 let _ = socket.send(Message::Text(text.into())).await;
             }
@@ -1497,6 +1507,8 @@ async fn handle_socket(
     tokio::spawn(async move {
         loop {
             match rx.recv().await {
+                // A private profile must never be delivered by the shared event stream.
+                Ok(Event::Control(ServerMsg::Bots { .. })) => continue,
                 Ok(Event::Control(msg)) => {
                     let Ok(text) = serde_json::to_string(&msg) else {
                         continue;
@@ -1522,10 +1534,6 @@ async fn handle_socket(
         }
         drop(writer_state);
     });
-
-    let send_control = |msg: ServerMsg| {
-        let _ = state.events.send(Event::Control(msg));
-    };
 
     // Credentials are re-validated on a timer so an expiring or revoked
     // token cannot keep a live socket past its lifetime.
@@ -1579,7 +1587,21 @@ async fn handle_socket(
                         close_rate_limited_socket(&mut socket, "control input rate exceeded").await;
                         break;
                     }
-                    handle_client_msg_scoped(&text, &state, &send_control, scope);
+                    // RPC results belong to the requester, even when two clients
+                    // happen to choose the same request ID.
+                    let direct = std::cell::RefCell::new(Vec::new());
+                    handle_client_msg_scoped(&text, &state, &|msg| {
+                        if matches!(msg,ServerMsg::Bots{..}|ServerMsg::TaskBranches{..}|ServerMsg::Error{..}) {
+                            if let Ok(json)=serde_json::to_string(&msg) {
+                                direct.borrow_mut().push(Message::Text(json.into()));
+                            }
+                        } else {
+                            let _ = state.events.send(Event::Control(msg));
+                        }
+                    }, scope);
+                    for reply in direct.into_inner() {
+                        if socket.send(reply).await.is_err() {return;}
+                    }
                 }
                 Message::Binary(frame) => {
                     if !state.ws_ingress.allow_pty(frame.len()) {

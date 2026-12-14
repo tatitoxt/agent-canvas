@@ -346,12 +346,6 @@ async fn authenticated_websocket_connections_share_one_control_budget() {
             .as_str()
             .unwrap_or_default()
             .contains("bad message"));
-        // Control replies are broadcast. Drain the mirror before counting
-        // replies to the second connection's own requests.
-        let mirror = next_ctrl(&mut second, Duration::from_secs(2))
-            .await
-            .unwrap();
-        assert_eq!(mirror, response);
     }
 
     // The shared bucket refills every 100 ms. On a loaded CI worker even
@@ -2235,6 +2229,80 @@ fn api_call(
     let text = String::from_utf8_lossy(&out.stdout).to_string();
     let (body, status) = text.rsplit_once('\n').expect("curl -w status line");
     (status.trim().parse().unwrap(), body.to_string())
+}
+
+#[tokio::test]
+async fn bot_profiles_are_private_to_requesting_operator() {
+    let d = Daemon::start();
+    let (status, body) = api_call(
+        &d,
+        "POST",
+        "/api/tokens",
+        Some(&d.token),
+        Some(r#"{"scope":"observer"}"#),
+    );
+    assert_eq!(status, 200);
+    let token = serde_json::from_str::<Value>(&body).unwrap()["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (mut observer, _) = tokio_tungstenite::connect_async(d.ws_url(&token))
+        .await
+        .unwrap();
+    let (mut owner, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .unwrap();
+    let (mut other, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .unwrap();
+    let wait = Duration::from_secs(4);
+    assert_eq!(
+        next_ctrl(&mut observer, wait).await.unwrap()["bot_access"],
+        false
+    );
+    assert_eq!(
+        next_ctrl(&mut owner, wait).await.unwrap()["bot_access"],
+        true
+    );
+    assert_eq!(
+        next_ctrl(&mut other, wait).await.unwrap()["bot_access"],
+        true
+    );
+    let request = json!({"cmd":"bots","request_id":"private","board":"main","action":{"kind":"save","bot":{
+        "id":uuid::Uuid::new_v4().to_string(),"name":"Fixture","cli":"codex","workspace":"","instructions":"review","memory":"operator-only-fixture"}}});
+    owner
+        .send(Message::Text(request.to_string().into()))
+        .await
+        .unwrap();
+    let answer = next_ctrl(&mut owner, wait).await.unwrap();
+    assert_eq!(answer["data"]["bots"][0]["memory"], "operator-only-fixture");
+    observer
+        .send(Message::Text(
+            json!({"cmd":"bots","board":"main","request_id":"poll","action":{"kind":"due"}})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    let refused = next_ctrl(&mut observer, wait).await.unwrap();
+    assert_eq!(refused["type"], "error");
+    assert!(refused["message"].as_str().unwrap().contains("read-only"));
+    // The shared board creation event bounds the check without a timing sleep.
+    owner
+        .send(Message::Text(
+            json!({"cmd":"create_board","name":"marker"})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    for ws in [&mut owner, &mut observer, &mut other] {
+        let messages = collect_until(ws, wait, |m| m["type"] == "board_created").await;
+        assert!(messages.iter().any(|m| m["type"] == "board_created"));
+        assert!(messages.iter().all(|m| m["type"] != "bots"
+            && m["type"] != "error"
+            && !m.to_string().contains("operator-only-fixture")));
+    }
 }
 
 #[tokio::test]
