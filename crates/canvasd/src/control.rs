@@ -1218,7 +1218,9 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
         ClientMsg::Authenticate { .. } => {
             orchestrator.emit_error(None, "socket is already authenticated");
         }
+        ClientMsg::TaskBranches { .. } => unsupported(orchestrator, "task_branches"),
         ClientMsg::SpawnAgent {
+            base_ref,
             name,
             command,
             cwd,
@@ -1229,6 +1231,7 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
             initial_input,
         } => {
             let mut params = SpawnParams {
+                base_ref,
                 name,
                 command,
                 cwd,

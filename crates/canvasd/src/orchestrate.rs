@@ -73,6 +73,7 @@ pub struct FallbackState {
 /// Inputs for a normal node spawn. Optional fields mirror `ClientMsg::SpawnAgent`.
 #[derive(Debug, Clone)]
 pub struct SpawnParams {
+    pub base_ref: Option<String>,
     pub name: String,
     pub command: String,
     pub cwd: String,
@@ -1140,7 +1141,22 @@ impl Orchestrator {
     /// Normal node spawn: low-level spawn + quick-request injection + Spawned event.
     pub fn spawn_node(&self, params: SpawnParams) -> Result<String, String> {
         let level = protocol::normalize_permission(params.permission.as_deref());
-        let (id, board, ready) = self.spawn(
+        let prepared = params
+            .base_ref
+            .as_deref()
+            .map(|base| {
+                crate::agent::task_root(
+                    &self.store,
+                    &self.repo_root,
+                    params.workspace_id.as_deref(),
+                )
+                .and_then(|root| self.agents.prepare_task_base(&root, &params.name, base))
+            })
+            .transpose()
+            .map_err(|e| e.to_string())?;
+        let (id, board, ready) = self.spawn_internal(
+            None,
+            prepared.as_ref().map(|p| p.agent_id.as_str()),
             &params.name,
             &params.command,
             &params.cwd,
@@ -1149,7 +1165,10 @@ impl Orchestrator {
             params.board_id.as_deref(),
             params.account_id.as_deref(),
             params.initial_input.as_deref(),
-            params.chain_override,
+            prepared
+                .as_ref()
+                .map(|_| vec![params.command.clone()])
+                .or(params.chain_override),
             None,
         )?;
         if let Some(text) = params.initial_input.clone() {

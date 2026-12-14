@@ -1901,7 +1901,25 @@ fn handle_client_msg_scoped(
             workspace_id,
             chain,
         } => handlers::boards::handle_set_agent_chain(state, send_control, workspace_id, chain),
+        ClientMsg::TaskBranches {
+            request_id,
+            workspace_id,
+        } => {
+            let result =
+                canvasd::agent::task_root(&state.store, &state.repo_root, workspace_id.as_deref())
+                    .and_then(|root| canvasd::agent::task_branches(&root));
+            let (branches, error) = match result {
+                Ok(branches) => (branches, None),
+                Err(e) => (vec![], Some(e.to_string())),
+            };
+            send_control(ServerMsg::TaskBranches {
+                request_id,
+                branches,
+                error,
+            });
+        }
         ClientMsg::SpawnAgent {
+            base_ref,
             name,
             command,
             cwd,
@@ -1912,6 +1930,7 @@ fn handle_client_msg_scoped(
             initial_input,
         } => handlers::agents::handle_spawn_agent(
             state,
+            base_ref,
             send_control,
             name,
             command,

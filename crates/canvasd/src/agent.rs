@@ -755,9 +755,50 @@ fn worktree_branch_component(branch: &str) -> String {
     }
 }
 
-/// Create (or reuse) a git worktree for the agent under
-/// `<repo>/.canvas-worktrees/<agent_id>`.
+/// Resolve a registered task workspace without falling back to an unrelated repository.
+pub fn task_root(
+    store: &crate::store::Store,
+    root: &Path,
+    workspace: Option<&str>,
+) -> Result<PathBuf> {
+    match workspace {
+        Some(id) => Ok(PathBuf::from(
+            store
+                .workspace_repo(id)?
+                .context("Workspace no longer exists")?,
+        )),
+        None => Ok(root.to_owned()),
+    }
+}
+
+pub fn task_branches(root: &Path) -> Result<Vec<String>> {
+    let output = bootstrap_git(root)?
+        .args([
+            "for-each-ref",
+            "--format=%(refname)",
+            "refs/heads/",
+            "refs/remotes/",
+        ])
+        .output()?;
+    anyhow::ensure!(output.status.success(), "Could not list Git branches");
+    Ok(String::from_utf8(output.stdout)?
+        .lines()
+        .filter(|r| !r.ends_with("/HEAD"))
+        .map(str::to_owned)
+        .collect())
+}
+
+/// Create or reuse a worktree under `<repo>/.canvas-worktrees/<agent_id>`.
 fn ensure_worktree(repo_root: &Path, agent_id: &str, branch: &str) -> Result<PathBuf> {
+    ensure_worktree_from(repo_root, agent_id, branch, "HEAD")
+}
+
+fn ensure_worktree_from(
+    repo_root: &Path,
+    agent_id: &str,
+    branch: &str,
+    base: &str,
+) -> Result<PathBuf> {
     if !repo_root.is_dir() {
         anyhow::bail!(
             "project folder does not exist or is not a directory: {}",
@@ -837,7 +878,7 @@ fn ensure_worktree(repo_root: &Path, agent_id: &str, branch: &str) -> Result<Pat
             "-b",
             &format!("canvas/{}-{agent_id}", worktree_branch_component(branch)),
             dir.to_str().context("non-utf8 worktree path")?,
-            "HEAD",
+            base,
         ])
         .output()
         .context("failed to run git worktree add")?;
@@ -1572,6 +1613,21 @@ impl AgentManager {
     pub fn prepare_worktree(&self, repo_root: &Path, branch: &str) -> Result<PreparedWorktree> {
         let agent_id = uuid_like();
         let path = ensure_worktree(repo_root, &agent_id, branch)?;
+        Ok(PreparedWorktree { agent_id, path })
+    }
+
+    pub fn prepare_task_base(
+        &self,
+        root: &Path,
+        name: &str,
+        base: &str,
+    ) -> Result<PreparedWorktree> {
+        anyhow::ensure!(
+            task_branches(root)?.iter().any(|r| r == base),
+            "Base branch no longer exists"
+        );
+        let agent_id = uuid_like();
+        let path = ensure_worktree_from(root, &agent_id, name, base)?;
         Ok(PreparedWorktree { agent_id, path })
     }
 
@@ -3115,6 +3171,46 @@ mod tests {
             String::from_utf8_lossy(&branch.stdout).trim(),
             "canvas/Terminal-testagent01"
         );
+        std::fs::remove_dir_all(&repo).unwrap();
+    }
+
+    #[test]
+    fn task_base_uses_existing_branch_without_changing_checkout() {
+        let repo = git_temp_root();
+        assert!(git(&["init"], &repo).status.success());
+        ensure_initial_commit(&repo);
+        assert!(git(&["branch", "topic/review"], &repo).status.success());
+        std::fs::write(repo.join("only-head"), "local").unwrap();
+        assert!(git(&["add", "only-head"], &repo).status.success());
+        assert!(git(
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.org",
+                "commit",
+                "-m",
+                "head"
+            ],
+            &repo
+        )
+        .status
+        .success());
+        let manager = AgentManager::new();
+        for invalid in [
+            "--help",
+            "HEAD~1",
+            "refs/heads/missing",
+            "refs/heads/topic/review^",
+        ] {
+            assert!(manager.prepare_task_base(&repo, "draft", invalid).is_err());
+        }
+        let prepared = manager
+            .prepare_task_base(&repo, "draft", "refs/heads/topic/review")
+            .unwrap();
+        assert!(!prepared.path.join("only-head").exists());
+        assert!(repo.join("only-head").exists());
+        assert!(worktree_branch(&prepared.path).starts_with("canvas/draft-"));
         std::fs::remove_dir_all(&repo).unwrap();
     }
 

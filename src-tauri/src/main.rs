@@ -296,6 +296,16 @@ fn gated_write(state: &CanvasState, agent_id: &str, bytes: &[u8]) -> bool {
 }
 
 #[tauri::command]
+fn task_branches(
+    state: State<'_, CanvasState>,
+    workspace_id: Option<String>,
+) -> Result<Vec<String>, String> {
+    canvasd::agent::task_root(&state.store, &state.repo_root, workspace_id.as_deref())
+        .and_then(|root| canvasd::agent::task_branches(&root))
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 #[allow(clippy::too_many_arguments)]
 fn spawn_agent(
     state: State<'_, CanvasState>,
@@ -307,8 +317,10 @@ fn spawn_agent(
     board_id: Option<String>,
     account_id: Option<String>,
     initial_input: Option<String>,
+    base_ref: Option<String>,
 ) -> Result<String, String> {
     state.orchestrator.spawn_node(SpawnParams {
+        base_ref,
         name,
         command,
         cwd,
@@ -5791,6 +5803,7 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            task_branches,
             spawn_agent,
             respawn_agent,
             resume_agent,

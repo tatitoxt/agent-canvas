@@ -21,6 +21,7 @@ pub(crate) fn handle_set_permission(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn handle_spawn_agent(
     state: &Arc<AppState>,
+    base_ref: Option<String>,
     send_control: &impl Fn(ServerMsg),
     name: String,
     command: String,
@@ -32,8 +33,27 @@ pub(crate) fn handle_spawn_agent(
     initial_input: Option<String>,
 ) {
     let level = protocol::normalize_permission(permission.as_deref());
-    match spawn_agent(
+    let prepared = match base_ref
+        .as_deref()
+        .map(|base| {
+            canvasd::agent::task_root(&state.store, &state.repo_root, workspace_id.as_deref())
+                .and_then(|root| state.agents.prepare_task_base(&root, &name, base))
+        })
+        .transpose()
+    {
+        Ok(value) => value,
+        Err(err) => {
+            send_control(ServerMsg::Error {
+                agent_id: None,
+                message: format!("{name}: {err}"),
+            });
+            return;
+        }
+    };
+    match spawn_agent_inner(
         state,
+        None,
+        prepared.as_ref().map(|p| p.agent_id.as_str()),
         &name,
         &command,
         &cwd,
@@ -42,7 +62,7 @@ pub(crate) fn handle_spawn_agent(
         board_id.as_deref(),
         account_id.as_deref(),
         initial_input.as_deref(),
-        None,
+        prepared.as_ref().map(|_| vec![command.clone()]),
         None,
     ) {
         Ok((id, board, ready)) => {

@@ -62,6 +62,10 @@ impl CoordinatorInputReceipt {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum ClientMsg {
+    TaskBranches {
+        request_id: String,
+        workspace_id: Option<String>,
+    },
     /// First control frame on an otherwise unauthenticated WebSocket. The
     /// daemon accepts the legacy `?token=` upgrade parameter for one release,
     /// but clients should authenticate in-band so the credential never enters
@@ -70,6 +74,8 @@ pub enum ClientMsg {
         token: String,
     },
     SpawnAgent {
+        #[serde(default)]
+        base_ref: Option<String>,
         name: String,
         /// Command to run inside the PTY, e.g. "claude" or "bash".
         command: String,
@@ -606,6 +612,11 @@ pub fn clamp_to_parent<'a>(requested: &'a str, parent: Option<&str>) -> &'a str 
 // Snapshots carry the complete board; ordinary events use the same wire enum.
 #[allow(clippy::large_enum_variant)]
 pub enum ServerMsg {
+    TaskBranches {
+        request_id: String,
+        branches: Vec<String>,
+        error: Option<String>,
+    },
     Spawned {
         agent_id: String,
         name: String,
