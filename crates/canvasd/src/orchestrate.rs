@@ -739,24 +739,37 @@ impl Orchestrator {
     /// status, held-input cleanup and delegation tickets for each exit.
     fn watch_exits(
         &self,
-        mut exit_rx: mpsc::UnboundedReceiver<String>,
+        mut raw_exit_rx: mpsc::UnboundedReceiver<String>,
         ready_rx: tokio::sync::oneshot::Receiver<()>,
         original_workspace: Option<String>,
     ) {
+        // Timestamp exits before the registration gate. Registration can be
+        // slow under load; that delay must not make an immediate CLI death
+        // look too old for chain fallback when the gate finally opens.
+        let (timed_exit_tx, mut exit_rx) =
+            mpsc::unbounded_channel::<(String, std::time::Instant)>();
+        (self.spawner)(Box::pin(async move {
+            while let Some(id) = raw_exit_rx.recv().await {
+                if timed_exit_tx.send((id, std::time::Instant::now())).is_err() {
+                    break;
+                }
+            }
+        }));
         let watcher = self.clone();
         (self.spawner)(Box::pin(async move {
             // Hold exit processing until the spawning call signals that all
             // registration for this agent is complete. Dropping the sender
             // (spawn error paths) releases the watcher too.
             let _ = ready_rx.await;
-            while let Some(id) = exit_rx.recv().await {
+            while let Some((id, exited_at)) = exit_rx.recv().await {
                 // Chain fallback: a PTY dying within seconds of launch never
                 // gave the operator a working agent — retry the next CLI with
                 // the same parameters and announce the replacement.
                 let fb = watcher.pending_fallbacks.lock().unwrap().remove(&id);
                 let mut fell_back = false;
                 if let Some(fb) = fb {
-                    if fb.spawned_at.elapsed() < std::time::Duration::from_secs(5)
+                    if exited_at.saturating_duration_since(fb.spawned_at)
+                        < std::time::Duration::from_secs(5)
                         && !fb.remaining.is_empty()
                         && watcher
                             .agents

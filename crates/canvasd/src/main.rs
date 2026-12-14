@@ -851,7 +851,19 @@ fn spawn_agent_inner(
     automation: Option<(u64, bool)>,
 ) -> Result<(String, Option<String>, RegistrationGate)> {
     let (out_tx, mut out_rx) = mpsc::channel::<(String, Vec<u8>)>(256);
-    let (exit_tx, mut exit_rx) = mpsc::unbounded_channel::<String>();
+    let (exit_tx, mut raw_exit_rx) = mpsc::unbounded_channel::<String>();
+    // Timestamp exits before the registration gate. The gate can rightly
+    // delay processing while SQLite/pty registration finishes, but that
+    // transport delay must not make an immediate CLI death look old enough
+    // to skip chain fallback.
+    let (timed_exit_tx, mut exit_rx) = mpsc::unbounded_channel::<(String, std::time::Instant)>();
+    tokio::spawn(async move {
+        while let Some(id) = raw_exit_rx.recv().await {
+            if timed_exit_tx.send((id, std::time::Instant::now())).is_err() {
+                break;
+            }
+        }
+    });
     // The exit watcher waits on this gate before processing any exit —
     // the PTY reader can report a death before spawn even returns, and
     // without the gate that exit would be handled with fallback state,
@@ -869,14 +881,15 @@ fn spawn_agent_inner(
         // registration for this agent is complete. Dropping the sender
         // (spawn error paths) releases the watcher too.
         let _ = ready_rx.await;
-        while let Some(id) = exit_rx.recv().await {
+        while let Some((id, exited_at)) = exit_rx.recv().await {
             let mut fallback_started = false;
             // Chain fallback: a PTY dying within seconds of launch never gave
             // the user a working agent — retry the next CLI with the same
             // parameters and announce the replacement.
             let fb = state_fb.pending_fallbacks.lock().unwrap().remove(&id);
             if let Some(fb) = fb {
-                if fb.spawned_at.elapsed() < std::time::Duration::from_secs(5)
+                if exited_at.saturating_duration_since(fb.spawned_at)
+                    < std::time::Duration::from_secs(5)
                     && !fb.remaining.is_empty()
                     && agents3
                         .scrollback(&id)
