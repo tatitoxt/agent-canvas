@@ -259,6 +259,8 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
   const resizing = useBoard((s) => Boolean(s.resizingAgents[id]));
   const [collapsed, setCollapsed] = useState(false);
   const canvas = useBoard(s => s.canvasId);
+  const linkedTask = useBoard(s => data.id && Object.keys(s.panelNodes[s.activeBoard] ?? {}).find(key =>
+    s.panelNodes[s.activeBoard][key].task?.agentId === data.id));
   const chatAvailable = useBoard(s => !!data.id && isChatAgentCommand(s.agents[data.id]?.command));
   const project = useBoard(s => {
     const a = data.id && s.agents[data.id];
@@ -271,7 +273,7 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
   });
   const sessionKey = JSON.stringify([canvas, data.id]);
   const [chatSession, setChatSession] = useState<string | null>(null);
-  const chatOpen = chatAvailable && chatSession === sessionKey;
+  const chatOpen = !linkedTask && chatAvailable && chatSession === sessionKey;
   function chooseMode(button: HTMLButtonElement, chat: boolean) {
     const card = button.closest(".agent-card");
     flushSync(() => setChatSession(chat ? sessionKey : null));
@@ -597,7 +599,17 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
             color: "var(--cv-ink-faint)",
           }}
         >
-          {chatAvailable && (
+          {linkedTask ? (
+            <div className="cv-session-modes nodrag nopan">
+              <button type="button" onClick={e => {
+                e.stopPropagation();
+                const s = useBoard.getState();
+                if (s.panelNodes[s.activeBoard]?.[linkedTask]?.collapsed) s.collapsePanelNode(linkedTask);
+                s.bringCardToFront(linkedTask);
+                s.requestFocus(linkedTask);
+              }}><Icon name="newtask" size={13} />Show task</button>
+            </div>
+          ) : chatAvailable && (
             <div className="cv-session-modes nodrag nopan" role="group" aria-label={`View for ${data.name}`}
               onClick={event => event.stopPropagation()}>
               <button type="button" aria-pressed={!chatOpen} onClick={e => chooseMode(e.currentTarget, false)}>

@@ -769,14 +769,14 @@ export const BottomDock = memo(function BottomDock({ active, onSelect, onOpenFil
         <nav className="glass cv-bottom-dock-actions" aria-label="Canvas shortcuts" style={{ ...bubbleRow, padding: "4px 6px", gap: 4, borderRadius: 999 }}>
           <button
             className="cv-dock-shortcut"
-            title="New task — open the spawn chooser (lives on the Orchestrator)"
+            title="New task — draft on the canvas"
             aria-label="New task"
-            onClick={() => useBoard.getState().focusSpawn()}
+            onClick={() => useBoard.getState().openPanelNode("task")}
             style={{ ...btn(false), borderRadius: 999 }}
           >
             <Icon name="newtask" size={16} />
             <span className="cv-bottom-dock-label">New task</span>
-            <span className="cv-dock-tooltip" aria-hidden="true">New task — open the spawn chooser</span>
+            <span className="cv-dock-tooltip" aria-hidden="true">New task — draft on the canvas</span>
           </button>
           <button
             className="cv-dock-shortcut"

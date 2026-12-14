@@ -201,7 +201,7 @@ function scanClearPosition(
   return { x: best.x, y: best.y };
 }
 
-export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState, "webNodes" | "webNodeSizes" | "resizeWebNode" | "explorerDir" | "explorerRequestSequence" | "explorerRequest" | "openExplorer" | "acknowledgeExplorerRequest" | "webNodeAdd" | "webNodeRemove" | "panelNodes" | "openPanelNode" | "closePanelNode" | "movePanelNode" | "resizePanelNode" | "fitPanelsToViewport" | "collapsePanelNode" | "maximizePanelNode" | "termNodes" | "pendingTermPositions" | "spawnTerminalAt" | "openTermNode" | "closeTermNode" | "moveTermNode" | "resizeTermNode" | "collapseTermNode" | "maximizeTermNode" | "splitPanelCard" | "cardZ" | "toggleCardLock" | "bringCardToFront" | "sendCardToBack" | "closeAllCards" | "moveCardToBoard"> {
+export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState, "webNodes" | "webNodeSizes" | "resizeWebNode" | "explorerDir" | "explorerRequestSequence" | "explorerRequest" | "openExplorer" | "acknowledgeExplorerRequest" | "webNodeAdd" | "webNodeRemove" | "panelNodes" | "updateCanvasTask" | "openPanelNode" | "closePanelNode" | "movePanelNode" | "resizePanelNode" | "fitPanelsToViewport" | "collapsePanelNode" | "maximizePanelNode" | "termNodes" | "pendingTermPositions" | "spawnTerminalAt" | "openTermNode" | "closeTermNode" | "moveTermNode" | "resizeTermNode" | "collapseTermNode" | "maximizeTermNode" | "splitPanelCard" | "cardZ" | "toggleCardLock" | "bringCardToFront" | "sendCardToBack" | "closeAllCards" | "moveCardToBoard"> {
   return {
   webNodes: {},
   webNodeSizes: {},
@@ -300,9 +300,17 @@ export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState,
     set({ webNodeSizes: sizes });
   },
   panelNodes: {},
+  updateCanvasTask: (id, task) => {
+    const { activeBoard, canvasId, panelNodes } = get();
+    const panels = panelNodes[activeBoard];
+    if (panels?.[id]?.panel !== "task") return false;
+    const next = { ...panelNodes, [activeBoard]: { ...panels, [id]: { ...panels[id], task } } };
+    set({ panelNodes: next });
+    return persistCanvasValue("cv-panelnodes", canvasId, next);
+  },
   openPanelNode: (panel, pos, size) => {
     const board = get().activeBoard;
-    const id = `panel-${panel}`;
+    const id = panel === "task" ? `panel-task-${crypto.randomUUID()}` : `panel-${panel}`;
     const existing = get().panelNodes[board]?.[id];
     if (existing) {
       get().bringCardToFront(id);

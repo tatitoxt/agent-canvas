@@ -846,7 +846,8 @@ export type BoardState = {
   /** Tool panels living ON the canvas as nodes (Deska "Add to board") —
    * each renders the live panel UI inside a card: movable, resizable,
    * closable. Keyed per board; node id is `panel-<key>`. */
-  panelNodes: Record<string, Record<string, { panel: string; x: number; y: number; w: number; h: number; collapsed?: boolean; expandH?: number; locked?: boolean; maximized?: boolean; prevRect?: { x: number; y: number; w: number; h: number }; viewportFit?: { original: { x: number; y: number; w: number; h: number }; applied: { x: number; y: number; w: number; h: number } } }>>;
+  panelNodes: Record<string, Record<string, { panel: string; task?: import("./canvasTask").CanvasTask; x: number; y: number; w: number; h: number; collapsed?: boolean; expandH?: number; locked?: boolean; maximized?: boolean; prevRect?: { x: number; y: number; w: number; h: number }; viewportFit?: { original: { x: number; y: number; w: number; h: number }; applied: { x: number; y: number; w: number; h: number } } }>>;
+  updateCanvasTask: (id: string, task: import("./canvasTask").CanvasTask) => boolean;
   openPanelNode: (panel: string, pos?: { x: number; y: number }, size?: { w: number; h: number }) => void;
   closePanelNode: (id: string, draftsSaved?: boolean) => void;
   movePanelNode: (id: string, x: number, y: number) => void;

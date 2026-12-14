@@ -82,7 +82,7 @@ export const PanelNode = memo(function PanelNode({ id, selected }: NodeProps) {
         ) : (
           <Icon name={def.icon ?? "panels"} size={13} color="var(--cv-ink-dim)" />
         )}
-        <span style={{ fontSize: "var(--cv-text-sm)", fontWeight: 600, color: "var(--cv-text-main)" }}>{def.title}</span>
+        <span style={{ fontSize: "var(--cv-text-sm)", fontWeight: 600, color: "var(--cv-text-main)" }}>{n.task?.run ?? def.title}</span>
         <span style={{ flex: 1 }} />
         <CardChrome>
           <CardChromeButton

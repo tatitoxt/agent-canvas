@@ -1,0 +1,21 @@
+.cv-task { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: auto; background: var(--cv-panel-bg); color: var(--cv-ink); font: 400 12px/1.45 var(--cv-font-ui); }
+.cv-task header, .cv-task footer { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 9px 12px; }
+.cv-task header { border-bottom: 1px solid var(--cv-hairline-strong); color: var(--cv-ink-dim); }
+.cv-task header button, .cv-task footer button { margin-left: auto; }
+.cv-task :is(header, footer) :is(button, select), .cv-task > div[role=status] button { font: inherit; color: var(--cv-ink); background: var(--cv-ink-fill-control); border: 1px solid var(--cv-hairline-strong); border-radius: 8px; padding: 5px 8px; max-width: 44%; cursor: pointer; }
+.cv-task .cv-task-body { margin: auto 0; padding: 16px; }
+.cv-task h3 { font-size: 17px; text-align: center; margin: 0 0 14px; overflow-wrap: anywhere; }
+.cv-task em { font-style: normal; color: var(--cv-accent); }
+.cv-task-box { border: 1px solid var(--cv-hairline-strong); border-radius: 15px; background: var(--cv-ink-fill-control); }
+.cv-task-box:focus-within { border-color: var(--cv-accent); }
+.cv-task textarea { width: 100%; background: transparent; color: inherit; font: inherit; font-size: 14px; resize: none; padding: 12px; border: none; outline: none; box-sizing: border-box; }
+.cv-task footer button { background: var(--cv-ink); color: var(--cv-bg); font-weight: 600; padding-inline: 16px; }
+.cv-task button:disabled { opacity: .45; cursor: default; }
+.cv-task button:hover:enabled { filter: brightness(1.18); }
+.cv-task .cv-task-starters { justify-content: center; }
+.cv-task > p, .cv-task > div[role=status] { margin: 12px; overflow-wrap: anywhere; }
+.cv-task small { color: var(--cv-accent); }
+.cv-task > .cv-canvas-thread { flex: 1; display: flex; padding: 0 12px 12px; min-height: 145px; }
+.cv-task .cv-project-thread { flex: 1; grid-template-rows: minmax(48px, 1fr) auto auto; padding: 0; }
+.cv-task .cv-project-log { height: auto; min-height: 0; }
+.cv-task > p { align-self: flex-end; background: var(--cv-ink-fill-control); border-radius: 12px 12px 4px 12px; padding: 7px 11px; max-width: 85%; max-height: 30%; overflow: auto; flex-shrink: 0; }

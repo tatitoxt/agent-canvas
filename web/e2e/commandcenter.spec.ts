@@ -141,6 +141,7 @@ test("Command Center groups workspace agents and opens their terminal", async ({
   await expect(tools).toBeHidden();
 
   await page.locator("button[title*='New task']").first().click();
+  await page.getByRole("button", { name: "Advanced spawn" }).click();
   await page.locator("button[title='Terminal']").click();
   await page.locator("select[title='spawn inside this workspace — own git worktree']").selectOption({ label: workspaceName });
   await page.locator("button", { hasText: "+ spawn" }).last().click();

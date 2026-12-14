@@ -333,6 +333,7 @@ test("app boots connected against a live daemon", async ({ page }) => {
 test("spawn chooser opens and a Terminal agent lands on the canvas", async ({ page }) => {
   await boot(page);
   await page.locator("button[title*='New task']").first().click();
+  await page.getByRole("button", { name: "Advanced spawn" }).click();
   // CLI grid appears with the official choices (exact title — the rail has
   // its own 'Terminal — spawn a plain shell' quick button).
   await expect(page.getByTestId("spawn-bar").getByText("Spawn an agent", { exact: true })).toBeVisible();

@@ -215,8 +215,9 @@ describe("panel nodes", () => {
     for (const [key, meta] of Object.entries(PANEL_META)) {
       reset();
       useBoard.getState().openPanelNode(key, { x: 0, y: 0 });
-      useBoard.getState().resizePanelNode(`panel-${key}`, 1, 1);
-      const n = node(`panel-${key}`)!;
+      const [id] = Object.keys(useBoard.getState().panelNodes.main);
+      useBoard.getState().resizePanelNode(id, 1, 1);
+      const n = node(id)!;
       if (meta.minW) expect(n.w, `${key}.w`).toBeGreaterThanOrEqual(meta.minW);
       if (meta.minH) expect(n.h, `${key}.h`).toBeGreaterThanOrEqual(meta.minH);
     }

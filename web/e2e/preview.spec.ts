@@ -403,3 +403,62 @@ test("Canvas agent conversations share a PTY with Terminal and open the correct 
     writeFileSync(ampPath, previous);
   }
 });
+
+test("Task drafts survive reload independently and Start launches a single PTY", async ({ page }, info) => {
+  await boot(page);
+  const ampPath = resolve(stack().home, "bin", "amp");
+  const previous = readFileSync(ampPath, "utf8");
+  try {
+    writeFileSync(ampPath, "#!/bin/sh\nprintf 'Task session ready\\n'\nwhile IFS= read -r line; do printf 'Received %s\\n' \"$line\"; done\n");
+    const create = page.getByRole("button", { name: "New task", exact: true }).first();
+    const panels = page.locator('[data-panel="task"]');
+    const agents = page.locator(".react-flow__node-agent");
+    await create.click();
+    const one = panels.first();
+    await expect(one.getByRole("button", { name: "Start", exact: true })).toBeDisabled();
+    await one.getByLabel("Task agent").selectOption("amp");
+    await one.screenshot({ path: info.outputPath("draft.png") });
+    await one.getByText("Review a change").click();
+    await expect(one.getByRole("textbox")).toHaveValue("Review a change: ");
+    await one.getByRole("textbox").fill("Check the login flow");
+    await create.click();
+    await expect(panels).toHaveCount(2);
+    await panels.last().getByRole("textbox").fill("Second draft");
+    await page.reload();
+    await expect(panels).toHaveCount(2);
+    await expect(one.getByRole("textbox")).toHaveValue("Check the login flow");
+    await expect(panels.last().getByRole("textbox")).toHaveValue("Second draft");
+    await expect(agents).toHaveCount(0);
+    await panels.last().click({ position: { x: 60, y: 16 } });
+    await panels.last().getByRole("button", { name: "Close panel" }).click({ timeout: 4000 });
+    await one.getByRole("button", { name: "Start", exact: true }).click();
+    await expect(one.getByText("Show terminal")).toBeVisible();
+    await expect(agents).toHaveCount(1);
+    await expect(agents).toContainText("Received Check the login flow", { timeout: 12000 });
+    await expect(agents.getByText("Show task")).toBeVisible();
+    await agents.getByText("Show task").click();
+    await expect(agents).toHaveCount(1);
+    await page.getByTitle("Zoom to fit — frame the whole board").click();
+    await expect(agents).toBeInViewport({ ratio: 0.98 });
+    await expect(one).toBeInViewport({ ratio: 0.98 });
+    await page.locator(".react-flow__viewport").evaluate(async el => {
+      let previous = "";
+      for (let i = 0; i < 60; i++) {
+        await new Promise(requestAnimationFrame);
+        const current = getComputedStyle(el).transform;
+        if (previous === current && i > 12) break;
+        previous = current;
+      }
+    });
+    await page.screenshot({ path: info.outputPath("linked.png") });
+    await one.getByText("Show terminal").click();
+    await page.reload();
+    await expect(one.getByText("Show terminal")).toBeVisible();
+    await expect(agents).toHaveCount(1);
+    await page.getByTestId("dock-terminal").click();
+    await expect(agents).toHaveCount(2);
+    await expect(panels).toHaveCount(1);
+  } finally {
+    writeFileSync(ampPath, previous);
+  }
+});

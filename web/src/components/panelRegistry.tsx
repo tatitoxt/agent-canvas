@@ -1,6 +1,7 @@
 import type React from "react";
 import { lazy, Suspense, type ComponentType } from "react";
 import { usePanelActions } from "./panelCtx";
+import { TaskWindow } from "./TaskWindow";
 import { PANEL_META, type PanelMeta } from "./panelMeta";
 
 export interface PanelDef extends PanelMeta {
@@ -82,6 +83,7 @@ function HistoryNode() {
 /** Every tool panel, renderable inside a canvas node — Deska "Add to
  * board". The panel keeps its own UI; the node adds title bar + close. */
 export const PANEL_DEFS: Record<string, PanelDef> = {
+  task: { ...PANEL_META.task, render: id => id ? <TaskWindow id={id} /> : null },
   command: { ...PANEL_META.command, render: () => <CommandCenterPanel /> },
   inbox: { ...PANEL_META.inbox, render: () => <InboxNode /> },
   automations: { ...PANEL_META.automations, render: () => <AutomationsPanel /> },

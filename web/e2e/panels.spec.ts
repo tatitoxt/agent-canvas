@@ -892,6 +892,7 @@ test("machine menu marks This Mac as selected without exposing a dead action", a
 test("topbar labels Panels and opens Mission Map from its live summary", async ({ page }) => {
   await boot(page);
   await page.locator("button[title*='New task']").first().click();
+  await page.getByRole("button", { name: "Advanced spawn" }).click();
   await page.locator("button[title='Terminal']").click();
   await page.locator("button", { hasText: "+ spawn" }).last().click();
   await expect(page.locator(".react-flow__node-agent").first()).toBeVisible({ timeout: 10_000 });
@@ -2759,6 +2760,7 @@ test("short landscape spawn choices stay clickable above the dock", async ({ pag
   const spawn = page.getByTestId("spawn-bar");
   const newTask = page.getByRole("button", { name: "New task" });
   await newTask.click();
+  await page.getByRole("button", { name: "Advanced spawn" }).click();
   const claude = spawn.getByRole("button", { name: "Claude Code" });
   const claudeBox = await claude.boundingBox();
   expect(claudeBox).not.toBeNull();

@@ -159,6 +159,8 @@ export const Topbar = memo(function Topbar({
   // during canvas panning.
   const viewportRect = useBoard.getState().viewportRect;
   const panelNodes = useBoard((s) => s.panelNodes);
+  const tasks = Object.entries(panelNodes[activeBoard] ?? {}).filter(([, n]) => n.panel === "task");
+  const taskCount = delegated + tasks.length;
   const termNodes = useBoard((s) => s.termNodes);
   const mdNodes = useBoard((s) => s.mdNodes);
   const webNodes = useBoard((s) => s.webNodes);
@@ -254,8 +256,8 @@ export const Topbar = memo(function Topbar({
     panelItems.push({ id, icon: "terminal", label: no ? `Terminal ${no}` : "Terminal", sub: "popped out", hint: "popped-out terminal — click to focus", cx: n.x + n.w / 2, cy: n.y + n.h / 2 });
   }
   for (const [id, n] of Object.entries(panelNodes[activeBoard] ?? {})) {
-    const meta = PANEL_META[id.slice(6)];
-    panelItems.push({ id, icon: meta?.icon ?? "panels", label: meta?.title ?? id.slice(6), hint: "panel — click to focus", cx: n.x + n.w / 2, cy: n.y + n.h / 2 });
+    const meta = PANEL_META[n.panel];
+    panelItems.push({ id, icon: meta?.icon ?? "panels", label: n.task?.run ?? meta?.title ?? n.panel, hint: "panel — click to focus", cx: n.x + n.w / 2, cy: n.y + n.h / 2 });
   }
   for (const [id, path] of Object.entries(mdNodes[activeBoard] ?? {})) {
     const p = positions[id] ?? { x: 0, y: 0 };
@@ -497,29 +499,35 @@ export const Topbar = memo(function Topbar({
         <div style={{ position: "relative" }}>
           <button
             style={{ ...pill, border: "none", background: "transparent" }}
-            title={`Tasks — ${delegated} in flight`}
-            aria-label={`Tasks — ${delegated} in flight`}
+            title={`Tasks — ${taskCount} on board`}
+            aria-label={`Tasks — ${taskCount} on board`}
             onClick={() => setMenu((m) => (m === "tasks" ? null : "tasks"))}
           >
             <Icon name="tasks" size={13} color="var(--cv-ink-dim)" />
-            <span className="cv-topbar-label">Tasks{delegated > 0 ? ` ${delegated}` : ""}</span>
+            <span className="cv-topbar-label">Tasks{taskCount > 0 ? ` ${taskCount}` : ""}</span>
             <span className="cv-topbar-chevron" style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)" }}>▾</span>
           </button>
           {drop("tasks", (
             <>
               <div className="cv-section-label" style={sectionLabel}>Tasks</div>
-              {Object.values(edges).filter((e) => e.state === "delegated").length === 0 &&
+              {tasks.map(([id, n], i) => row("newtask", n.task?.run ?? `Draft ${i + 1}`, n.task?.text || "Open draft", () => {
+                const s = useBoard.getState();
+                if (n.collapsed) s.collapsePanelNode(id);
+                s.bringCardToFront(id);
+                s.requestFocus(id);
+              }))}
+              {taskCount === 0 &&
                 row("tasks", "no tasks in flight", "history lives in the Tasks panel", () => onNav("history"))}
-              {Object.values(edges)
+              {boardEdges
                 .filter((e) => e.state === "delegated")
                 .map((e) => {
                   const to = agents[e.to];
                   return row("tasks", `${to?.name ?? e.to} · ${e.task.slice(0, 28)}`, "click to focus the agent", () =>
                     useBoard.getState().requestFocus(e.to));
                 })}
-              {row("tasks", "＋ new task", "opens the spawn chooser", () => {
+              {row("tasks", "＋ new task", "draft on the canvas", () => {
                 setMenu(null);
-                useBoard.getState().focusSpawn();
+                useBoard.getState().openPanelNode("task");
               })}
               {row("tasks", "Open task history", "all delegated runs", () => onNav("history"))}
             </>
