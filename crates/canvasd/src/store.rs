@@ -1730,6 +1730,31 @@ impl Store {
         Ok(())
     }
 
+    /// Whether a bot reservation exists for this display run. Reservations are
+    /// created before spawn, which lets the daemon mark the terminal private
+    /// before its first output byte can be broadcast.
+    pub fn bot_run_reserved(&self, board_id: Option<&str>, run: &str) -> Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        let n: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM bot_runs WHERE board_id=COALESCE(?1,'main') AND run=?2",
+            (board_id, run),
+            |row| row.get(0),
+        )?;
+        Ok(n > 0)
+    }
+
+    /// Whether this agent is linked to a bot task reservation. The link is
+    /// durable, so respawns and daemon restarts keep the same privacy class.
+    pub fn bot_run_has_agent(&self, agent_id: &str) -> Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        let n: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM bot_runs WHERE agent_id=?1",
+            (agent_id,),
+            |row| row.get(0),
+        )?;
+        Ok(n > 0)
+    }
+
     pub fn workspace_created(
         &self,
         id: &str,

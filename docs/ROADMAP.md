@@ -11,7 +11,8 @@ files that implement it; "next" items are staged, not committed.
 - Scoped tokens: the per-launch token is a bootstrap `operator`
   credential; `POST /api/tokens` mints revocable `operator`/`observer`
   tokens with optional TTLs (observer = read-only, enforced on WS and
-  HTTP), `POST /api/tokens/revoke` kills them — `main.rs` (`token_mint`,
+  HTTP; private bot terminal output remains operator-only),
+  `POST /api/tokens/revoke` kills them — `main.rs` (`token_mint`,
   `token_revoke`, `resolve_scope`), `store.rs` (`tokens` table).
 - Exposed-mode hardening (`CANVASD_HOST` non-loopback): share links
   require a credential, CORS is deny-by-default

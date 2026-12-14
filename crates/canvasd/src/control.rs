@@ -467,6 +467,7 @@ pub fn snapshot_message(
                     paths,
                     branch,
                     resumable,
+                    private: store.bot_run_has_agent(&id).unwrap_or(false),
                     session: store.agent_session(&id).ok().flatten(),
                 }
             },

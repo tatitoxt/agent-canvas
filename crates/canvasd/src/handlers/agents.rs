@@ -94,6 +94,7 @@ pub(crate) fn handle_spawn_agent(
                 .worktree(&id)
                 .map(|p| p.to_string_lossy().to_string());
             send_control(ServerMsg::Spawned {
+                private: crate::agent_is_private(state, &id),
                 agent_id: id.clone(),
                 name,
                 command,
@@ -176,6 +177,7 @@ pub(crate) fn handle_resume_agent(
                 .worktree(&id)
                 .map(|p| p.to_string_lossy().to_string());
             send_control(ServerMsg::Spawned {
+                private: crate::agent_is_private(state, &id),
                 agent_id: id,
                 name: row.1,
                 command: row.2,
@@ -265,6 +267,7 @@ pub(crate) fn handle_fresh_agent_session(
                 .worktree(&id)
                 .map(|p| p.to_string_lossy().to_string());
             send_control(ServerMsg::Spawned {
+                private: crate::agent_is_private(state, &id),
                 agent_id: id,
                 name: row.1,
                 command: row.2,
@@ -423,6 +426,7 @@ pub(crate) fn handle_delegate(
                 .worktree(&id)
                 .map(|p| p.to_string_lossy().to_string());
             send_control(ServerMsg::Spawned {
+                private: crate::agent_is_private(state, &id),
                 agent_id: id.clone(),
                 name,
                 command,
@@ -767,7 +771,8 @@ pub(crate) fn handle_transcript(
     // transcript through the normal output channel.
     match state.agents.scrollback(&agent_id) {
         Some(buf) if !buf.is_empty() => {
-            let _ = state.events.send(Event::PtyOutput(agent_id, buf));
+            let private = crate::agent_is_private(state, &agent_id);
+            let _ = state.events.send(Event::PtyOutput(agent_id, buf, private));
         }
         _ => send_control(ServerMsg::Error {
             agent_id: Some(agent_id),
@@ -871,6 +876,7 @@ pub(crate) fn handle_fork_output(
                 .worktree(&forked_id)
                 .map(|path| path.to_string_lossy().to_string());
             send_control(ServerMsg::Spawned {
+                private: crate::agent_is_private(state, &forked_id),
                 agent_id: forked_id.clone(),
                 name: fork_name,
                 command,

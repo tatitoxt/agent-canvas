@@ -2306,6 +2306,194 @@ async fn bot_profiles_are_private_to_requesting_operator() {
 }
 
 #[tokio::test]
+async fn observer_does_not_receive_private_bot_terminal_output() {
+    let d = Daemon::start();
+    let (status, body) = api_call(
+        &d,
+        "POST",
+        "/api/tokens",
+        Some(&d.token),
+        Some(r#"{"scope":"observer"}"#),
+    );
+    assert_eq!(status, 200);
+    let observer_token = serde_json::from_str::<Value>(&body).unwrap()["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (mut observer, _) = tokio_tungstenite::connect_async(d.ws_url(&observer_token))
+        .await
+        .unwrap();
+    let (mut owner, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .unwrap();
+    let wait = Duration::from_secs(5);
+    assert_eq!(
+        next_ctrl(&mut observer, wait).await.unwrap()["type"],
+        "snapshot"
+    );
+    assert_eq!(
+        next_ctrl(&mut owner, wait).await.unwrap()["type"],
+        "snapshot"
+    );
+
+    let bot = json!({
+        "id":"7f4d1bc8-7c2e-4f39-a17f-bf038b3c6f11",
+        "name":"Private Scout",
+        "workspace":"",
+        "cli":"codex",
+        "instructions":"operator-only instructions",
+        "memory":"operator-only memory",
+        "paused":false,
+        "minutes":0,
+        "avatar":"",
+        "memory_off":false
+    });
+    for (request_id, action) in [
+        ("save-private", json!({"kind":"save","bot":bot})),
+        (
+            "reserve-private",
+            json!({
+                "kind":"reserve",
+                "bot":bot,
+                "ticket":null,
+                "task_id":"panel-task-private",
+                "run":"Task private-fixture"
+            }),
+        ),
+    ] {
+        owner
+            .send(Message::Text(
+                json!({"cmd":"bots","board":"main","request_id":request_id,"action":action})
+                    .to_string()
+                    .into(),
+            ))
+            .await
+            .unwrap();
+        let answer = collect_until(&mut owner, wait, |m| {
+            m["type"] == "bots" && m["request_id"] == request_id
+        })
+        .await;
+        assert!(
+            answer
+                .iter()
+                .any(|m| m["type"] == "bots" && m["request_id"] == request_id),
+            "bot action {request_id} was not acknowledged: {answer:?}"
+        );
+    }
+
+    owner
+        .send(Message::Text(
+            json!({
+                "cmd":"spawn_agent",
+                "name":"Task private-fixture",
+                "command":"bash",
+                "cwd":".",
+                "permission":"supervised",
+                "initial_input":"printf 'operator-secret-7f3\\n'",
+                "bot_task_id":"panel-task-private"
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let spawned = collect_until(&mut owner, wait, |m| m["type"] == "spawned").await;
+    let spawned = spawned
+        .iter()
+        .find(|m| m["type"] == "spawned")
+        .expect("private bot spawn must be announced");
+    assert_eq!(spawned["private"], true);
+    let agent_id = spawned["agent_id"].as_str().unwrap().to_string();
+    assert!(
+        collect_pty_until(&mut owner, Duration::from_secs(8), b"operator-secret-7f3").await,
+        "operator should receive the private terminal output"
+    );
+
+    owner
+        .send(Message::Text(
+            json!({"cmd":"create_board","name":"private-output-marker"})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    let deadline = Instant::now() + wait;
+    let mut observer_binary = Vec::new();
+    let mut saw_marker = false;
+    while Instant::now() < deadline && !saw_marker {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        match tokio::time::timeout(remaining, observer.next()).await {
+            Ok(Some(Ok(Message::Binary(bytes)))) => observer_binary.push(bytes.to_vec()),
+            Ok(Some(Ok(Message::Text(text)))) => {
+                if serde_json::from_str::<Value>(&text)
+                    .map(|m| m["type"] == "board_created")
+                    .unwrap_or(false)
+                {
+                    saw_marker = true;
+                }
+            }
+            Ok(Some(Ok(_))) => {}
+            _ => break,
+        }
+    }
+    assert!(
+        saw_marker,
+        "observer should still receive non-private board events"
+    );
+    assert!(
+        observer_binary.is_empty(),
+        "observer must not receive private bot PTY frames: {observer_binary:?}"
+    );
+
+    let (mut late_observer, _) = tokio_tungstenite::connect_async(d.ws_url(&observer_token))
+        .await
+        .unwrap();
+    let late_snapshot = next_ctrl(&mut late_observer, wait).await.unwrap();
+    let private_row = late_snapshot["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|agent| agent["agent_id"] == agent_id)
+        .expect("private bot agent should remain visible as board state");
+    assert_eq!(private_row["private"], true);
+    let replay_deadline = Instant::now() + Duration::from_millis(700);
+    let mut replayed_binary = false;
+    while Instant::now() < replay_deadline {
+        let remaining = replay_deadline.saturating_duration_since(Instant::now());
+        match tokio::time::timeout(remaining, late_observer.next()).await {
+            Ok(Some(Ok(Message::Binary(_)))) => replayed_binary = true,
+            Ok(Some(Ok(_))) => {}
+            _ => break,
+        }
+    }
+    assert!(
+        !replayed_binary,
+        "late observer must not replay private scrollback"
+    );
+
+    observer
+        .send(Message::Text(
+            json!({"cmd":"transcript","agent_id":agent_id})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    let refused = collect_until(&mut observer, wait, |m| {
+        m["type"] == "error"
+            && m["message"]
+                .as_str()
+                .unwrap_or("")
+                .contains("operator-only")
+    })
+    .await;
+    assert!(
+        refused.iter().any(|m| m["type"] == "error"),
+        "private transcript request must be rejected: {refused:?}"
+    );
+}
+
+#[tokio::test]
 async fn scoped_tokens_observer_read_only_and_expiry_revocation() {
     let d = Daemon::start();
 

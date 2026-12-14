@@ -651,6 +651,10 @@ pub enum ServerMsg {
         /// live spawns need it too or the client only learns it on reconnect.
         #[serde(default)]
         worktree: Option<String>,
+        /// Bot-launched task terminal: output may contain operator
+        /// instructions, so observer sockets receive state but not PTY bytes.
+        #[serde(default)]
+        private: bool,
         #[serde(default)]
         session: Option<crate::cli_session::SessionDescriptor>,
     },
@@ -1335,6 +1339,10 @@ pub struct SnapshotAgent {
     pub resumable: bool,
     #[serde(default)]
     pub session: Option<crate::cli_session::SessionDescriptor>,
+    /// Bot-launched task terminal: observers receive board state for it,
+    /// but transcript/output bytes stay operator-only.
+    #[serde(default)]
+    pub private: bool,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

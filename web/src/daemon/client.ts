@@ -94,6 +94,8 @@ export type SnapshotAgent = {
   branch?: string;
   /** Exited + worktree intact — the board offers one-click respawn. */
   resumable?: boolean;
+  /** Bot-launched terminal whose output is operator-only. */
+  private?: boolean;
   session?: SessionDescriptor | null;
 };
 
@@ -198,7 +200,7 @@ export type ServerMsg =
   | { type: "bots"; request_id: string; data: BotData | null; error: string | null }
   | { type: "task_branches"; request_id: string; branches: string[]; error?: string }
   | { type: "notice"; message: string }
-  | { type: "spawned"; agent_id: string; name: string; command?: string; permission?: string; workspace_id?: string | null; board_id?: string | null; fallback_from?: string | null; worktree?: string | null; session?: SessionDescriptor | null }
+  | { type: "spawned"; agent_id: string; name: string; command?: string; permission?: string; workspace_id?: string | null; board_id?: string | null; fallback_from?: string | null; worktree?: string | null; private?: boolean; session?: SessionDescriptor | null }
   | { type: "workspace_created"; workspace_id: string; name: string; repo: string; board_id?: string | null }
   | { type: "board_created"; board_id: string; name: string }
   | { type: "board_moved"; node_id: string; board_id: string }

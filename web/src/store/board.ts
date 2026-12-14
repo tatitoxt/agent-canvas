@@ -209,6 +209,8 @@ export type LiveAgent = {
   restored?: boolean;
   /** Exited agent whose worktree+command survived — one-click respawn. */
   resumable?: boolean;
+  /** Bot-launched terminal whose PTY output is operator-only. */
+  private?: boolean;
   output_bytes?: number;
   usage?: { input_tokens: number; output_tokens: number } | null;
   /** Client-side first-seen time — drives the elapsed chip on live agents. */

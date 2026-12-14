@@ -65,6 +65,9 @@ struct AppState {
     pending_fallbacks: Arc<std::sync::Mutex<std::collections::HashMap<String, FallbackState>>>,
     /// agent_id → held PTY input bytes a supervised agent needs approval for.
     pending_inputs: Arc<std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>>,
+    /// Lazily-cached durable privacy class: bot-launched task terminals may
+    /// contain operator instructions in their input echo and transcript.
+    private_agents: Arc<std::sync::Mutex<std::collections::HashMap<String, bool>>>,
     /// `loop_id:agent_id` → the match pattern was present on the previous
     /// tick — edge detection so a sticky pattern fires once per presence,
     /// and respawn can reset it for a revived agent.
@@ -286,7 +289,26 @@ fn write_approved_input(
 #[allow(clippy::large_enum_variant)]
 enum Event {
     Control(ServerMsg),
-    PtyOutput(AgentId, Vec<u8>),
+    /// Agent output plus its terminal privacy class. The flag travels with
+    /// the bytes because a fresh PTY can emit before its spawn transaction
+    /// has linked the bot reservation in SQLite.
+    PtyOutput(AgentId, Vec<u8>, bool),
+}
+
+/// Durable terminal privacy lookup, cached per agent id. Bot reservation
+/// links never move from one agent to an unrelated reused id, so negative
+/// answers are stable for the lifetime of that id.
+pub(crate) fn agent_is_private(state: &AppState, agent_id: &str) -> bool {
+    if let Some(private) = state.private_agents.lock().unwrap().get(agent_id) {
+        return *private;
+    }
+    let private = state.store.bot_run_has_agent(agent_id).unwrap_or(false);
+    state
+        .private_agents
+        .lock()
+        .unwrap()
+        .insert(agent_id.to_string(), private);
+    private
 }
 
 #[derive(Debug, Deserialize)]
@@ -835,12 +857,6 @@ fn spawn_agent_inner(
     // without the gate that exit would be handled with fallback state,
     // automation metadata, or delegation tickets not yet registered.
     let (ready_tx, ready_rx) = tokio::sync::oneshot::channel::<()>();
-    let ev = state.events.clone();
-    tokio::spawn(async move {
-        while let Some((id, bytes)) = out_rx.recv().await {
-            let _ = ev.send(Event::PtyOutput(id, bytes));
-        }
-    });
     let state_fb = state.clone();
     let ev2 = state.events.clone();
     let store2 = state.store.clone();
@@ -961,7 +977,9 @@ fn spawn_agent_inner(
                             .agents
                             .worktree(&new_id)
                             .map(|p| p.to_string_lossy().to_string());
+                        let private = agent_is_private(&state_fb, &new_id);
                         let _ = state_fb.events.send(Event::Control(ServerMsg::Spawned {
+                            private,
                             agent_id: new_id,
                             name: fb_nm,
                             command: fb_cmd,
@@ -1054,6 +1072,27 @@ fn spawn_agent_inner(
         ),
         None => state.repo_root.clone(),
     };
+    // Board: explicit, else the workspace's board, else 'main'. Resolve it
+    // before launch because bot reservations are keyed by board and the first
+    // PTY byte must already carry the right privacy class.
+    let board = board_id
+        .map(|b| b.to_string())
+        .or_else(|| workspace_id.and_then(|w| state.store.workspace_board(w).ok().flatten()));
+    let private = bot_task_id.is_some()
+        || state
+            .store
+            .bot_run_reserved(board.as_deref(), name)
+            .unwrap_or(false)
+        || existing_id
+            .or(preallocated_id)
+            .map(|id| state.store.bot_run_has_agent(id).unwrap_or(false))
+            .unwrap_or(false);
+    let ev = state.events.clone();
+    tokio::spawn(async move {
+        while let Some((id, bytes)) = out_rx.recv().await {
+            let _ = ev.send(Event::PtyOutput(id, bytes, private));
+        }
+    });
     // Named account: give the CLI its own config dir so several sign-ins
     // of the same agent coexist (e.g. two Codex accounts side by side).
     let pty_env: Vec<(String, String)> = account_id
@@ -1150,6 +1189,13 @@ fn spawn_agent_inner(
             }
         }
     };
+    if private {
+        state
+            .private_agents
+            .lock()
+            .unwrap()
+            .insert(id.clone(), true);
+    }
     // Automation guardrails attach here — inside the spawn, before the
     // registration gate fires — so even a PTY dying in the meantime is
     // handled with the policy in place, and the fallback state carries it
@@ -1186,10 +1232,6 @@ fn spawn_agent_inner(
         .as_ref()
         .map(|prepared| prepared.display_command.as_str())
         .unwrap_or(cmd_attempt.as_str());
-    // Board: explicit, else the workspace's board, else 'main'.
-    let board = board_id
-        .map(|b| b.to_string())
-        .or_else(|| workspace_id.and_then(|w| state.store.workspace_board(w).ok().flatten()));
     let persist_result = if existing_id.is_some() {
         state.store.agent_restarted(&id)
     } else {
@@ -1279,7 +1321,9 @@ fn respawn_agent(state: &Arc<AppState>, agent_id: &str) -> Result<()> {
     }
     // Registration is complete — release the exit watcher.
     let _ = ready.send(());
+    let private = agent_is_private(state, &id);
     let _ = state.events.send(Event::Control(ServerMsg::Spawned {
+        private,
         agent_id: id.clone(),
         name,
         command,
@@ -1296,7 +1340,10 @@ fn respawn_agent(state: &Arc<AppState>, agent_id: &str) -> Result<()> {
     // where loop tickers would re-match stale output.
     if let Some(bytes) = state.agents.scrollback(&id) {
         if !bytes.is_empty() {
-            let _ = state.events.send(Event::PtyOutput(id.clone(), bytes));
+            let private = agent_is_private(state, &id);
+            let _ = state
+                .events
+                .send(Event::PtyOutput(id.clone(), bytes, private));
         }
     }
     let _ = state.events.send(Event::Control(ServerMsg::Status {
@@ -1491,6 +1538,9 @@ async fn handle_socket(
     let mut replayed = std::collections::HashSet::new();
     for id in state.agents.list() {
         replayed.insert(id.clone());
+        if scope == TokenScope::Observer && agent_is_private(&state, &id) {
+            continue;
+        }
         if let Some(buf) = state.agents.scrollback(&id) {
             if !buf.is_empty() {
                 let _ = socket
@@ -1504,7 +1554,9 @@ async fn handle_socket(
     // board snapshot advertises. Replay those buffers too so a restored
     // terminal does not open as a blank pane after app restart.
     for (id, ..) in state.store.agents_snapshot().unwrap_or_default() {
-        if replayed.contains(&id) {
+        if replayed.contains(&id)
+            || (scope == TokenScope::Observer && agent_is_private(&state, &id))
+        {
             continue;
         }
         if let Some(buf) = state.agents.scrollback(&id) {
@@ -1519,12 +1571,25 @@ async fn handle_socket(
     // Fan-out task: broadcast events → socket (JSON for control, binary for PTY).
     let (out_tx, mut out_rx) = mpsc::channel::<Message>(256);
     let writer_state = state.clone();
+    let writer_scope = scope;
     tokio::spawn(async move {
         loop {
             match rx.recv().await {
                 // A private profile must never be delivered by the shared event stream.
                 Ok(Event::Control(ServerMsg::Bots { .. })) => continue,
                 Ok(Event::Control(msg)) => {
+                    if writer_scope == TokenScope::Observer {
+                        let private_terminal_event = match &msg {
+                            ServerMsg::Activity { agent_id, .. }
+                            | ServerMsg::NeedsApproval { agent_id, .. } => {
+                                agent_is_private(&writer_state, agent_id)
+                            }
+                            _ => false,
+                        };
+                        if private_terminal_event {
+                            continue;
+                        }
+                    }
                     let Ok(text) = serde_json::to_string(&msg) else {
                         continue;
                     };
@@ -1532,7 +1597,10 @@ async fn handle_socket(
                         break;
                     }
                 }
-                Ok(Event::PtyOutput(id, bytes)) => {
+                Ok(Event::PtyOutput(id, bytes, private)) => {
+                    if writer_scope == TokenScope::Observer && private {
+                        continue;
+                    }
                     if out_tx
                         .send(Message::Binary(encode_pty_frame(&id, &bytes).into()))
                         .await
@@ -1898,6 +1966,17 @@ fn handle_client_msg_scoped(
             message: OBSERVER_READ_ONLY.into(),
         });
         return;
+    }
+    if scope == TokenScope::Observer {
+        if let ClientMsg::Transcript { agent_id } = &msg {
+            if agent_is_private(state, agent_id) {
+                send_control(ServerMsg::Error {
+                    agent_id: Some(agent_id.clone()),
+                    message: "private bot terminal transcripts are operator-only".into(),
+                });
+                return;
+            }
+        }
     }
 
     match msg {
@@ -2498,7 +2577,9 @@ fn run_automation_row(state: &Arc<AppState>, row: store::AutomationRow, schedule
                 .agents
                 .worktree(&agent_id)
                 .map(|p| p.to_string_lossy().to_string());
+            let private = agent_is_private(state, &agent_id);
             let _ = state.events.send(Event::Control(ServerMsg::Spawned {
+                private,
                 agent_id: agent_id.clone(),
                 name,
                 command,
@@ -2887,6 +2968,7 @@ async fn main() -> Result<()> {
             std::collections::HashMap::new(),
         )),
         pending_inputs: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+        private_agents: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         match_seen: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         shares: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         allowed_roots: std::sync::Arc::new(std::sync::Mutex::new(allowed_roots)),
@@ -2999,9 +3081,11 @@ async fn main() -> Result<()> {
             }
             info!(agent_id = %id, "re-attached to supervised agent shell");
             let ev = state.events.clone();
+            let state_out = state.clone();
             tokio::spawn(async move {
                 while let Some((id, bytes)) = out_rx.recv().await {
-                    let _ = ev.send(Event::PtyOutput(id, bytes));
+                    let private = agent_is_private(&state_out, &id);
+                    let _ = ev.send(Event::PtyOutput(id, bytes, private));
                 }
             });
             let store2 = state.store.clone();
@@ -3501,6 +3585,7 @@ mod vault_write_asset_sandbox_tests {
             pending_results: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             pending_fallbacks: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             pending_inputs: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            private_agents: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             match_seen: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             shares: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             allowed_roots: Arc::new(std::sync::Mutex::new(vec![
@@ -3773,6 +3858,7 @@ mod scope_tests {
             pending_results: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             pending_fallbacks: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             pending_inputs: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            private_agents: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             match_seen: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             shares: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             allowed_roots: Arc::new(std::sync::Mutex::new(vec![
@@ -3922,6 +4008,7 @@ mod exposure_tests {
             pending_results: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             pending_fallbacks: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             pending_inputs: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            private_agents: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             match_seen: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             shares: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             allowed_roots: Arc::new(std::sync::Mutex::new(vec![

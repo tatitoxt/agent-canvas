@@ -38,6 +38,7 @@ export const TerminalPanel = memo(function TerminalPanel({ agentId, name, index 
   const pauseAgent = useBoard((s) => s.pauseAgent);
   const continueAgent = useBoard((s) => s.continueAgent);
   const processSuspendSupported = useBoard((s) => s.processSuspendSupported);
+  const botAccess = useBoard((s) => s.botAccess);
   const freshAgentSession = useBoard((s) => s.freshAgentSession);
   const [pos, setPos] = useState(DEFAULT_POS);
   const dragRef = useRef<{ dx: number; dy: number; cleanup?: () => void } | null>(null);
@@ -110,6 +111,7 @@ export const TerminalPanel = memo(function TerminalPanel({ agentId, name, index 
   const meta = cliMeta(cli);
   const statusColor = STATUS_COLOR[status];
   const model = announcedModel(ptyBuffer);
+  const privateOutputHidden = agent?.private === true && !botAccess;
 
 
 
@@ -613,7 +615,14 @@ export const TerminalPanel = memo(function TerminalPanel({ agentId, name, index 
             flex: split ? `0 0 calc(${splitRatio * 100}% - 3px)` : "1 1 0%",
           }}
         >
-          <TermHost agentId={agentId} />
+          {privateOutputHidden ? (
+            <div className="flex-1 grid place-items-center p-6 text-center text-[12px] leading-relaxed text-[var(--cv-ink-dim)]" data-testid="private-terminal-notice">
+              <div>
+                <div className="mb-1 font-medium text-[var(--cv-ink)]">Operator-only bot terminal</div>
+                Terminal output is hidden on observer connections because bot instructions can contain private context.
+              </div>
+            </div>
+          ) : <TermHost agentId={agentId} />}
         </div>
         {split && (
           <div

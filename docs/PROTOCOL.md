@@ -24,14 +24,17 @@ Every credential resolves to a scope at connect/request time:
 
 - **`operator`** — full control: every `ClientMsg`, PTY input, and every
   `/api/*` endpoint.
-- **`observer`** — read-only: receives the snapshot and live event stream,
-  may send read-only commands (`vault_list`, `vault_read`, `vault_peek`,
-  `vault_asset`, `vault_graph`, `vault_search`, `vault_discover`,
-  `repo_tree`, `repo_read`, `digest`, `studio_doc`, `memory_read`,
-  `memory_cards_read`, `transcript`, `diff_detail`) and call `GET`/`HEAD`
-  API endpoints. Mutate-type commands and PTY input are rejected with
-  `error: "forbidden: observer tokens are read-only"`; non-GET API calls
-  answer `403`.
+- **`observer`** — read-only: receives the snapshot and live board event
+  stream, may send read-only commands (`vault_list`, `vault_read`,
+  `vault_peek`, `vault_asset`, `vault_graph`, `vault_search`,
+  `vault_discover`, `repo_tree`, `repo_read`, `digest`, `studio_doc`,
+  `memory_read`, `memory_cards_read`, `transcript`, `diff_detail`) and call
+  `GET`/`HEAD` API endpoints. Mutate-type commands and PTY input are
+  rejected with `error: "forbidden: observer tokens are read-only"`;
+  non-GET API calls answer `403`. Bot-launched task terminals are marked
+  `private`: observers still see the agent card/status, but their PTY
+  scrollback, live output, output-derived activity lines and transcripts
+  stay operator-only because bot instructions can contain private context.
 
 The per-launch token printed at startup (`CANVASD_TOKEN=…`) is a bootstrap
 `operator` credential: it is not store-backed, never expires, cannot be

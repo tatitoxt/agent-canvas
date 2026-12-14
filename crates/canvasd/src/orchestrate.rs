@@ -853,6 +853,7 @@ impl Orchestrator {
                                 .worktree(&new_id)
                                 .map(|p| p.to_string_lossy().to_string());
                             watcher.emit_control(ServerMsg::Spawned {
+                                private: watcher.store.bot_run_has_agent(&new_id).unwrap_or(false),
                                 agent_id: new_id,
                                 name: fb.name.clone(),
                                 command: cmd.clone(),
@@ -999,6 +1000,7 @@ impl Orchestrator {
         let _ = ready.send(());
         let session = self.store.agent_session(&id).ok().flatten();
         self.emit_control(ServerMsg::Spawned {
+            private: self.store.bot_run_has_agent(&id).unwrap_or(false),
             agent_id: id.clone(),
             name,
             command,
@@ -1074,6 +1076,7 @@ impl Orchestrator {
             .worktree(&id)
             .map(|p| p.to_string_lossy().to_string());
         self.emit_control(ServerMsg::Spawned {
+            private: self.store.bot_run_has_agent(&id).unwrap_or(false),
             agent_id: id.clone(),
             name: row.1,
             command: row.2,
@@ -1143,6 +1146,7 @@ impl Orchestrator {
             .worktree(&id)
             .map(|p| p.to_string_lossy().to_string());
         self.emit_control(ServerMsg::Spawned {
+            private: self.store.bot_run_has_agent(&id).unwrap_or(false),
             agent_id: id.clone(),
             name: row.1,
             command: row.2,
@@ -1217,6 +1221,7 @@ impl Orchestrator {
             .worktree(&id)
             .map(|p| p.to_string_lossy().to_string());
         self.emit_control(ServerMsg::Spawned {
+            private: self.store.bot_run_has_agent(&id).unwrap_or(false),
             agent_id: id.clone(),
             name: params.name,
             command: params.command,
@@ -1340,6 +1345,7 @@ impl Orchestrator {
             .worktree(&id)
             .map(|p| p.to_string_lossy().to_string());
         self.emit_control(ServerMsg::Spawned {
+            private: self.store.bot_run_has_agent(&id).unwrap_or(false),
             agent_id: id.clone(),
             name: params.name,
             command: params.command,
