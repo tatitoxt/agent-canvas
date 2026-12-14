@@ -52,3 +52,12 @@ export function getAgentSpawnPositions(
   }
   return selected;
 }
+
+/** Keep a task's shell beside its conversation, even if fitting the pair needs a zoom out. */
+export function besideTask(task: CanvasRect, occupied: CanvasRect[]) {
+  const { w, h } = DEFAULT_AGENT_CARD_SIZE;
+  return [task.x + task.w + AGENT_CARD_GAP, task.x - w - AGENT_CARD_GAP]
+    .map(x => ({ x, y: task.y }))
+    .find(p => occupied.every(r => p.x >= r.x + r.w + 18 || p.x + w + 18 <= r.x ||
+      p.y >= r.y + r.h + 18 || p.y + h + 18 <= r.y));
+}

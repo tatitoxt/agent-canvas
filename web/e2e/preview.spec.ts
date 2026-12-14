@@ -450,6 +450,11 @@ test("Task drafts survive reload independently and Start launches a single PTY",
         previous = current;
       }
     });
+    const dock = (await page.locator(".cv-bottom-dock-actions").boundingBox())!;
+    const terminal = (await agents.boundingBox())!;
+    const task = (await one.boundingBox())!;
+    expect(terminal.y + terminal.height).toBeLessThan(dock.y);
+    expect(terminal.x).toBeGreaterThan(task.x + task.width);
     await page.screenshot({ path: info.outputPath("linked.png") });
     await one.getByText("Show terminal").click();
     await page.reload();

@@ -1,3 +1,4 @@
+import { besideTask } from "./spawnLayout";
 import { dispatchVaultResults } from "./vaultSearchResults";
 import { CanvasClient, type ServerMsg } from "../daemon/client";
 import { bootstrapToken } from "../lib/bootstrapToken";
@@ -279,7 +280,9 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
                 ...Object.values(st.panelNodes[spawnBoard] ?? {}).map((n) => ({ x: n.x, y: n.y, w: n.w ?? 320, h: n.h ?? 420 })),
                 ...Object.values(st.termNodes[spawnBoard] ?? {}).map((n) => ({ x: n.x, y: n.y, w: n.w ?? 560, h: n.h ?? 320 })),
               ];
-              const [spot] = getAgentSpawnPositions(1, st.viewportRect, occupied);
+              const task = Object.values(st.panelNodes[spawnBoard] ?? {}).find(n =>
+                n.task?.run === msg.name && n.task?.cli === msg.command);
+              const spot = (task && besideTask(task, occupied)) ?? getAgentSpawnPositions(1, st.viewportRect, occupied)[0];
               if (spot) get().moveNode(msg.agent_id, spot.x, spot.y, false);
             }
             get().queueOnboardingHint("spawn");

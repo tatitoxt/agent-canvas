@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import { blankTask, taskError } from "./canvasTask";
+import { besideTask } from "./spawnLayout";
 import { useBoard } from "./board";
 
 it("limits task input to supported agents and active workspaces", () => {
@@ -22,4 +23,11 @@ it("persists separate task panels and keeps other panels singletons", () => {
   const stored = JSON.parse(localStorage.getItem("cv-panelnodes:task-test")!).main;
   expect(stored[ids[0]].task.text).toBe("first");
   expect(stored[ids[1]].task).toBeUndefined();
+});
+it("places a terminal next to its task, falling back when both sides are taken", () => {
+  const task = { x: 0, y: 100, w: 520, h: 374 };
+  const right = { ...task, x: 548 };
+  expect(besideTask(task, [task])).toEqual({ x: 548, y: 100 });
+  expect(besideTask(task, [task, right])).toEqual({ x: -548, y: 100 });
+  expect(besideTask(task, [task, right, { ...task, x: -548 }])).toBeUndefined();
 });
