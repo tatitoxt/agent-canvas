@@ -1,3 +1,4 @@
+export type BotSkin = {shape:"orbit"|"pixel"|"lynx";colors:[string,string,string]};
 export interface Bot {
   id: string;
   name: string;
@@ -6,6 +7,7 @@ export interface Bot {
   instructions: string;
   memory: string;
   avatar?: string;
+  skin?: BotSkin | null;
   memory_off?: boolean;
   paused?: boolean;
   minutes?: number;

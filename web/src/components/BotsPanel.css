@@ -21,7 +21,7 @@
 .bot-profiles small{color:var(--cv-ink-dim);font-size:12px}
 .bot-profiles button{cursor:pointer;min-height:31px;font-size:12px}
 .bot-profiles button:enabled:hover,.bot-profiles [aria-pressed=true]{border-color:var(--cv-accent)}
-.bot-profiles .primary{background:var(--cv-accent);color:#191914;font-weight:650}
+.bot-profiles button.primary{background:var(--cv-ink);color:var(--cv-panel-bg);font-weight:650}
 .bot-profiles button:disabled{opacity:.5;cursor:default}
 .bot-profiles [role=alert]{color:#ff9676}
 .bot-profiles [role=status]{display:block;color:var(--cv-accent);margin:8px 0}
@@ -54,3 +54,18 @@
   .bot-profiles .bot-starters button{font-size:11px;padding-inline:6px}
   .bot-profiles .bot-run b{flex-basis:100%}
 }
+.bot-skins{border-block:1px solid var(--cv-hairline-strong);padding:9px 0}
+.bot-skins summary{cursor:pointer;font-size:12px;font-weight:550}
+.bot-skins summary span{float:right;color:var(--cv-ink-dim);text-transform:capitalize}
+.bot-skins>div{margin-top:10px}
+.bot-skins .bot-shapes button,.bot-skins .bot-palettes button{flex:1;display:flex;justify-content:center;align-items:center;gap:6px;text-transform:capitalize;flex-wrap:wrap}
+.bot-skins button[aria-pressed=true]{background:color-mix(in srgb,var(--cv-accent) 9%,transparent)}
+.bot-skins .bot-palettes button{padding-inline:2px;gap:0}
+.bot-palettes i{width:15px;height:15px;border-radius:50%;box-shadow:0 0 0 1px #ffffff25}
+.bot-palettes i+i{margin-left:-3px}
+.bot-profiles .bot-colors label{display:flex;align-items:center;justify-content:center;cursor:pointer}
+.bot-profiles .bot-colors input[type=color]{width:24px;height:24px;padding:0;border:0;border-radius:6px;overflow:hidden;cursor:pointer}
+.bot-colors input::-webkit-color-swatch-wrapper{padding:0}
+.bot-colors input::-webkit-color-swatch{border:0}
+@container(max-width:360px){.bot-skins .bot-shapes button{flex-direction:column;padding-inline:2px}}
+.bot-profiles button.primary:disabled{background:transparent;color:var(--cv-ink-dim);border-style:dashed;opacity:.58;cursor:not-allowed}

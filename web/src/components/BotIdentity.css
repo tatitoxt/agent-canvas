@@ -1,6 +1,9 @@
-.bot-face{display:inline-grid;place-items:center;flex:none;border-radius:32%;overflow:hidden;background:linear-gradient(145deg,#ffdb83,#efa121);color:#2c1d0b;box-shadow:inset 0 1px #ffffff55}
+.bot-face{display:inline-grid;place-items:center;flex:none;border-radius:30%;overflow:hidden;background-image:linear-gradient(150deg,#10101bc9,#080811ed);box-shadow:inset 0 0 0 1px #ffffff16}
 .bot-face img,.bot-face svg{width:100%;height:100%;display:block;object-fit:cover}
-.bot-face svg rect{fill:#ffce65}
+.bot-face svg{width:96%;height:96%}
+.bot-face[data-shape=pixel]{border-radius:18%}
+.bot-face[data-shape=orbit]{border-radius:50%}
+.bot-face img{border-radius:inherit}
 .bot-label,.bot-tag,.bot-float,.bot-float button{display:inline-flex;align-items:center;justify-content:center}
 .bot-label{min-width:0;max-width:100%;gap:7px;vertical-align:middle}
 .bot-label strong{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}

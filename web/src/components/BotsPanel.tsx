@@ -1,4 +1,5 @@
-import { BotFace, avatarFromFile, setPinnedBot, usePinnedId } from "./BotIdentity";
+import { uuidV4 } from "../lib/uuid";
+import { SkinEditor, BotFace, avatarFromFile, setPinnedBot, usePinnedId } from "./BotIdentity";
 import { refreshBotReminders } from "../store/botReminders";
 import { useEffect, useRef, useState } from "react";
 import { useBoard } from "../store/board";
@@ -13,6 +14,8 @@ export function BotsPanel() {
   const board = useBoard(s => s.activeBoard);
   const canvas = useBoard(s => s.canvasId);
   const ready = useBoard(s => s.connected && !s.snapshotPending);
+  const access = useBoard(s=>s.botAccess);
+  if (ready && !access) return <p>Bot profiles require an operator connection.</p>;
   return ready ? <Profiles key={JSON.stringify([canvas,board])} board={board}/> : <p>Connecting…</p>;
 }
 
@@ -67,6 +70,7 @@ function Profiles({board}: {board:string}) {
         <label>Name<input placeholder="e.g. Scout" required maxLength={80} value={draft.name} onChange={e=>edit({...draft,name:e.target.value})}/></label>
       </div>
       <div className="photo-help">{draft.avatar?<button type="button" onClick={()=>edit({...draft,avatar:""})}>Remove image</button>:<small>Choose a photo with + · PNG, JPEG or WebP up to 5 MB</small>}</div>
+      {draft.avatar ? <small>Remove the image to use a robot skin. Cancel keeps your saved photo.</small> : <SkinEditor bot={draft} change={edit}/>}
       <div className="profile-pair"><label>Agent<select value={draft.cli} onChange={e=>edit({...draft,cli:e.target.value})}>
         <option value="codex">Codex</option><option value="claude">Claude Code</option><option value="amp">Amp</option><option value="gemini">Gemini</option>
       </select></label>
@@ -91,9 +95,9 @@ function Profiles({board}: {board:string}) {
       <div className="bot-actions"><button disabled={busy} type="button" onClick={()=>{edit(undefined);fail("")}}>Cancel</button><button disabled={busy||!!invalid||!draft.name.trim()||!draft.instructions.trim()} className="primary">Save bot</button></div>
     </form> : <>
       <div><b>Project bots</b><button disabled={busy} onClick={()=>load()}>Refresh</button>
-      <button className="primary" disabled={busy||!data} onClick={()=>edit({id:crypto.randomUUID(),name:"",workspace:"",cli:"codex",instructions:"",memory:""})}>New bot</button></div>
+      <button className="primary" disabled={busy||!data} onClick={()=>edit({id:uuidV4(),name:"",workspace:"",cli:"codex",instructions:"",memory:""})}>New bot</button></div>
       <small>Supervised · Review each Task before starting it.</small>
-      {data && !data.bots.length && <div className="bot-empty"><BotFace bot={{id:"",name:"",workspace:"",cli:"",memory:"",instructions:""}} size={56}/><b>Create your first bot</b><small>Give it a role, choose an agent and review its tasks here.</small></div>}
+      {data && !data.bots.length && <div className="bot-empty"><BotFace bot={{}} size={56}/><b>Create your first bot</b><small>Give it a role, choose an agent and review its tasks here.</small></div>}
       {data?.bots.map(bot=><article key={bot.id}>
         <div className="bot-heading"><BotFace bot={bot} size={40}/><b title={bot.name}>{bot.name}</b>
         <button aria-pressed={pinned===bot.id} title="Keep one bot on screen for this board" onClick={()=>setPinnedBot(pinned===bot.id?"":bot.id)}>{pinned===bot.id?"Unpin":"Pin on screen"}</button></div>

@@ -11,6 +11,7 @@ async function boot(page: import("@playwright/test").Page) {
   return { port, token, vault, repo };
 }
 test("Scout drafts a supervised task, remembers edits and links a single run", async ({page},info)=>{
+  await page.addInitScript(()=>Object.defineProperty(Crypto.prototype,"randomUUID",{value:undefined}));
   await boot(page);
   const bin=resolve(stack().home,"bin","amp");
   const old=readFileSync(bin);
@@ -113,7 +114,12 @@ test("Inbox reminders stay supervised, reuse one draft and skip only one occurre
   await expect(pin).toHaveCount(0);
   await card.getByText("Edit",{exact:true}).click();
   await expect(panel.getByLabel("Include in tasks")).not.toBeChecked();
+  await expect(panel.locator(".bot-skins")).toHaveCount(0);
+  await panel.getByText("Remove image").click();
+  await panel.locator(".bot-skins summary").click();
+  await panel.getByLabel("pixel shape").click();
   await panel.getByText("Cancel",{exact:true}).click();
+  await expect(card.locator(".bot-face img")).toBeVisible();
   const bell=page.locator(".cv-topbar-fuse").getByRole("button",{name:"Inbox",exact:true});
   const badge=bell.getByTitle("1 pending in Inbox");
   const inbox=page.locator('.glass-panel[data-panel="inbox"]');
@@ -162,6 +168,7 @@ test("Bot editor fits narrow and wide windows with long labels",async({page},inf
   await expect(panel.getByRole("alert")).toContainText("2,400 bytes");
   await expect(panel.getByText("Save bot")).toBeDisabled();
   await panel.getByLabel("Instructions").fill("x".repeat(240));
+  await panel.locator(".bot-skins summary").click();
   for(const width of [320,460,700]){
     await editor.evaluate((el,w)=>{el.style.width=w+"px";el.style.maxWidth="none";},width);
     await expect.poll(()=>editor.evaluate(el=>el.scrollWidth-el.clientWidth)).toBeLessThanOrEqual(1);
@@ -182,6 +189,11 @@ test("Pinned bot opens a draft and Inbox remembers the sender after closing the 
   const panel=page.locator('[data-panel="bots"]');
   await panel.getByText("New bot").click();
   await panel.getByLabel("Name",{exact:true}).fill("Atlas");
+  await panel.locator(".bot-skins summary").click();
+  await panel.getByLabel("lynx shape").click();
+  await panel.getByLabel("Neon palette").click();
+  await panel.locator(".bot-profiles").evaluate(el=>el.scrollTop=0);
+  await panel.screenshot({path:info.outputPath("skin.png")});
   await panel.getByRole("combobox",{name:"Agent"}).selectOption("amp");
   await panel.getByText("Review code",{exact:true}).click();
   await panel.getByText("Save bot").click();
@@ -196,6 +208,7 @@ test("Pinned bot opens a draft and Inbox remembers the sender after closing the 
   const pin=page.getByLabel("Open Atlas task");
   await expect(pin).toBeVisible();
   expect((await pin.boundingBox())!.x).toBeGreaterThan(210);
+  await expect(pin.locator('[data-shape="lynx"]')).toBeVisible();
   await pin.click();
   const task=page.locator('[data-panel="task"]');
   await expect(task.getByText("Atlas",{exact:true})).toBeVisible();
@@ -215,6 +228,31 @@ test("Pinned bot opens a draft and Inbox remembers the sender after closing the 
   await expect(inbox.locator(".bot-label")).toContainText("Atlas");
   await expect(inbox.locator(".bot-tag")).toHaveText("bot");
   await inbox.screenshot({path:info.outputPath("approval.png")});
+  await inbox.getByRole("button",{name:"always",exact:true}).click();
+  await expect(inbox.getByText("Enable Auto")).toBeVisible();
+  await inbox.screenshot({path:info.outputPath("confirm.png")});
+  await inbox.getByText("Cancel",{exact:true}).click();
   await inbox.getByRole("button",{name:"deny",exact:true}).click();
   await expect(bell.locator(".cv-chrome-count")).toHaveCount(0);
+});
+
+test("observer never polls private bot profiles",async({page})=>{
+  const {port,token}=stack();
+  const base="http://127.0.0.1:"+port;
+  const response=await page.request.post(base+"/api/tokens",{
+    headers:{Authorization:"Bearer "+token},data:{scope:"observer"}
+  });
+  expect(response.status()).toBe(200);
+  const observer=await response.json();
+  let requests=0;
+  page.on("websocket",ws=>ws.on("framesent",({payload})=>{
+    if(typeof payload==="string" && payload.includes('"cmd":"bots"')) requests++;
+  }));
+  await page.goto(base+"/?token="+observer.token);
+  await expect(page.locator(".react-flow")).toBeVisible();
+  await page.locator("button[title^='Tools —']").click();
+  await page.getByRole("button",{name:"Add Bots to canvas"}).click();
+  await expect(page.getByText("Bot profiles require an operator connection.")).toBeVisible();
+  await page.waitForTimeout(15500);
+  expect(requests).toBe(0);
 });

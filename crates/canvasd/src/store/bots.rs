@@ -4,7 +4,26 @@ use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Deserialize, Serialize, Clone, PartialEq)]
+pub struct Skin {
+    pub shape: String,
+    pub colors: [String; 3],
+}
+
+impl Skin {
+    fn valid(&self) -> bool {
+        matches!(self.shape.as_str(), "orbit" | "pixel" | "lynx")
+            && self.colors.iter().all(|color| {
+                color.len() == 7
+                    && color.starts_with('#')
+                    && color.as_bytes()[1..].iter().all(u8::is_ascii_hexdigit)
+            })
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize, Clone, PartialEq)]
 pub struct Bot {
+    #[serde(default)]
+    pub skin: Option<Skin>,
     pub id: String,
     pub name: String,
     pub workspace: String,
@@ -72,6 +91,7 @@ impl Bot {
     fn same_settings(&self, other: &Self) -> bool {
         let mut current = self.clone();
         current.avatar.clone_from(&other.avatar);
+        current.skin.clone_from(&other.skin);
         current == *other
     }
 }
@@ -130,6 +150,10 @@ impl Store {
             )?;
         }
         if let BotAction::Save { bot } | BotAction::Reserve { bot, .. } = &action {
+            ensure!(
+                bot.skin.as_ref().is_none_or(Skin::valid),
+                "Invalid bot skin"
+            );
             ensure!(valid_avatar(&bot.avatar), "Choose a smaller JPEG avatar");
             ensure!(uuid::Uuid::parse_str(&bot.id).is_ok(), "Invalid bot ID");
             ensure!(
@@ -162,7 +186,7 @@ impl Store {
             match &action {
                 BotAction::Save { .. } => {
                     ensure!(profile.minutes <= 43200, "Choose up to 30 days");
-                    if !saved.as_ref().is_some_and(|b| b.same_settings(&profile)) {
+                    if saved.as_ref().map(|b| b.minutes) != Some(profile.minutes) {
                         tx.execute(
                             "DELETE FROM bot_reminders WHERE board_id=?1 AND bot_id=?2",
                             (board, &bot.id),
@@ -251,6 +275,20 @@ impl Store {
 mod tests {
     use super::*;
     #[test]
+    fn skins_only_accept_supported_shapes_and_hex_colors() {
+        let mut skin = Skin {
+            shape: "lynx".into(),
+            colors: ["#aB05f2", "#ffffff", "#F991c2"].map(String::from),
+        };
+        assert!(skin.valid());
+        skin.shape = "other".into();
+        assert!(!skin.valid());
+        skin.shape = "pixel".into();
+        skin.colors[1] = "url(x)".into();
+        assert!(!skin.valid());
+    }
+
+    #[test]
     fn avatar_rejects_remote_urls_vectors_and_oversized_payloads() {
         assert!(valid_avatar(""));
         assert!(!valid_avatar("https://example.org/avatar.jpg"));
@@ -275,6 +313,7 @@ mod tests {
             memory: String::new(),
             paused: false,
             minutes: 30,
+            skin: None,
             avatar: String::new(),
             memory_off: false,
         };
@@ -292,6 +331,13 @@ mod tests {
         let db = Store::open(root.path()).unwrap();
         let list = || db.bot_action("main", BotAction::Due).unwrap().reminders;
         let ticket = list()[0].ticket.clone();
+        let mut edited = bot.clone();
+        edited.instructions.push_str(" all files");
+        db.bot_action("main", BotAction::Save { bot: edited })
+            .unwrap();
+        assert_eq!(ticket, list()[0].ticket);
+        db.bot_action("main", BotAction::Save { bot: bot.clone() })
+            .unwrap();
         assert_eq!(ticket, list()[0].ticket);
         assert!(db
             .bot_action(
@@ -370,6 +416,7 @@ mod tests {
             memory: "Use Rust".into(),
             paused: false,
             minutes: 0,
+            skin: None,
             avatar: String::new(),
             memory_off: false,
         };

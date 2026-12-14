@@ -37,3 +37,20 @@
 @media (prefers-reduced-motion: no-preference) {
   .cv-inbox-heading > button svg:last-child { transition: transform 120ms ease; }
 }
+.approval-card{container-type:inline-size;font:13px/1.45 var(--cv-font-ui);color:var(--cv-ink)}
+.approval-title,.approval-buttons,.approval-card button{display:flex;align-items:center;gap:6px;min-width:0}
+.approval-card button{background:none;border:0;cursor:pointer;font:inherit;color:inherit;justify-content:center;padding:0;overflow-wrap:anywhere}
+.approval-card button:focus-visible{outline:2px solid var(--cv-accent);outline-offset:1px}
+.approval-title{justify-content:space-between}
+.approval-title .approval-sender{font-weight:600;text-align:left}
+.approval-title .approval-focus{flex:none;border-radius:7px;color:var(--cv-ink-dim);width:28px;height:28px}
+.approval-card small{display:block;font-size:11px;line-height:18px;color:var(--cv-ink-dim);margin-top:5px;text-transform:capitalize}
+.approval-card .cv-inbox-command{display:block;margin:8px 0 12px;padding:10px 11px;max-height:12em;overflow:auto;background:var(--cv-bg);border:1px solid var(--cv-hairline);border-radius:9px;font:12px/1.55 var(--cv-font-mono)}
+.approval-buttons{justify-content:space-between}
+.approval-buttons button{flex:1 1 0;min-height:32px;border-radius:9px;background:var(--cv-ink-fill-control);border:1px solid var(--cv-hairline-strong);font-size:12px;font-weight:550;text-transform:capitalize}
+.approval-buttons .approval-allow{color:var(--cv-done);background:color-mix(in srgb,var(--cv-done) 10%,transparent)}
+.approval-buttons .approval-deny{color:var(--cv-blocked);background:color-mix(in srgb,var(--cv-blocked) 9%,transparent)}
+.approval-buttons button:hover,.approval-focus:hover{background:var(--cv-ink-fill-active);border-color:currentColor}
+.approval-confirm p{margin:6px 0 12px;color:var(--cv-ink-dim)}
+.approval-confirm button:last-child{color:var(--cv-accent)}
+@container(max-width:210px){.approval-buttons{flex-direction:column;align-items:stretch}}

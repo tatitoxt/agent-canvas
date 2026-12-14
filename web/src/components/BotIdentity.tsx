@@ -3,19 +3,68 @@ import { createPortal } from "react-dom";
 import { useBoard } from "../store/board";
 import { getDaemonClient } from "../store/board-connect";
 import { blankTask } from "../store/canvasTask";
-import type { Bot } from "../store/bots";
+import type { Bot, BotSkin } from "../store/bots";
 import "./BotIdentity.css";
 
-export function BotFace({bot,size=32}:{bot:Bot;size?:number}) {
-  return <span className="bot-face" aria-hidden="true" style={{width:size,height:size}}>
-    {bot.avatar?.startsWith("data:image/jpeg;base64,") ?
-      <img src={bot.avatar} alt=""/> :
-      <svg viewBox="0 0 48 48" fill="none">
-        <path fill="currentColor" d="M6 22Q6 13 16 13H28L37 6V14Q42 16 42 22V29Q42 38 32 38H20L11 43V36Q6 34 6 28Z"/>
-        <rect x="11" y="19" width="26" height="13" rx="6.5" fill="#23190d"/>
-        <path d="M18 24v3m12-3v3" stroke="currentColor" strokeWidth="3.4" strokeLinecap="round"/>
+const palettes: {name:string; colors:BotSkin["colors"]}[] = [
+  {name:"Graphite",colors:["#cbcdd4","#191b21","#ffffff"]},
+  {name:"Orchid",colors:["#a68aff","#fff7ff","#dc247f"]},
+  {name:"Neon",colors:["#986bff","#110e1b","#96ff64"]},
+  {name:"Solar",colors:["#ffc24c","#241729","#fff5c0"]},
+  {name:"Frost",colors:["#87dfff","#102954","#b8fff2"]},
+];
+const shapes=["orbit","lynx","pixel"] as const;
+const initial:BotSkin={shape:"orbit",colors:palettes[0].colors};
+
+export function BotFace({bot,size=32}:{bot:Pick<Bot,"avatar"|"skin">;size?:number}) {
+  const {shape,colors}=bot.skin??initial;
+  const [body,mask,eyes]=colors;
+  const photo=bot.avatar?.startsWith("data:image/jpeg;base64,");
+  return <span className="bot-face" data-shape={shape} aria-hidden="true" style={{width:size,height:size,backgroundColor:body}}>
+    {photo ? <img src={bot.avatar} alt=""/> :
+      <svg viewBox="0 0 64 64" fill="none">
+        {shape==="orbit" ? <>
+          <path d="M32 21V11" stroke={body} strokeWidth="4"/><circle cx="32" cy="9" r="5" fill={eyes}/>
+          <rect x="2" y="29" width="60" height="15" rx="7" fill={eyes}/>
+          <rect x="7" y="16" width="50" height="40" rx="19" fill={body}/>
+          <rect x="12" y="22" width="40" height="27" rx="13.5" fill={mask}/>
+          <path d="M23 32v7m18-7v7" stroke={eyes} strokeWidth="6" strokeLinecap="round"/>
+          <path d="M18 20Q27 15 40 19" stroke="white" strokeOpacity=".42" strokeWidth="2.5" strokeLinecap="round"/>
+        </> : shape==="lynx" ? <>
+          <path d="M7 35 6 11Q6 5 12 9L25 18Q32 16 39 18L52 9Q58 5 58 11L57 35Q57 54 32 56Q7 54 7 35" fill={body}/>
+          <path d="M12 16 19 21 12 25M52 16 45 21 52 25" fill={eyes}/>
+          <path d="M12 32Q12 23 23 25L32 28 41 25Q52 23 52 32V38Q52 49 32 50Q12 49 12 38Z" fill={mask}/>
+          <path d="m20 34 6 3m18-3-6 3" stroke={eyes} strokeWidth="5" strokeLinecap="round"/>
+          <path d="M29 41h6l-3 3Z" fill={eyes}/>
+        </> : <>
+          <path d="M15 9h7v7h20V9h7v7h6v7h6v21h-6v7h-8v6H17v-6H9v-7H3V23h6v-7h6Z" fill={body}/>
+          <path d="M13 24h38v20H13Z" fill={mask}/>
+          <path d="M19 29h7v10h-7zm19 0h7v10h-7zM26 48h12v4H26z" fill={eyes}/>
+        </>}
       </svg>}
   </span>;
+}
+
+export function SkinEditor({bot,change}:{bot:Bot;change:(next:Bot)=>void}) {
+  if(bot.avatar) return null;
+  const skin=bot.skin??initial;
+  const update=(patch:Partial<BotSkin>)=>change({...bot,skin:{...skin,...patch}});
+  return <details className="bot-skins">
+    <summary>Customize robot <span>{skin.shape}</span></summary>
+    <div className="bot-shapes">{shapes.map(shape=>
+      <button key={shape} type="button" aria-label={shape+" shape"} aria-pressed={skin.shape===shape} onClick={()=>update({shape})}>
+        <BotFace bot={{skin:{...skin,shape}}} size={40}/>{shape}
+      </button>)}</div>
+    <div className="bot-palettes">{palettes.map(({name,colors})=>
+      <button key={name} type="button" aria-label={name+" palette"} title={name} aria-pressed={colors.join()===skin.colors.join()} onClick={()=>update({colors})}>
+        {colors.map((color,i)=><i key={i} style={{backgroundColor:color}}/>)}
+      </button>)}</div>
+    <div className="bot-colors">{["Shell","Visor","Eyes"].map((part,i)=>
+      <label key={part}><input aria-label={part+" color"} type="color" value={skin.colors[i]} onChange={e=>{
+        const colors:BotSkin["colors"]=[...skin.colors];
+        colors[i]=e.target.value; update({colors});
+      }}/>{part}</label>)}</div>
+  </details>;
 }
 
 export function BotLabel({bot}:{bot:Bot}) {
@@ -67,16 +116,16 @@ export function PinnedBot() {
   const id=usePinnedId();
   const board=useBoard(s=>s.activeBoard);
   const canvas=useBoard(s=>s.canvasId);
-  const ready=useBoard(s=>s.connected&&!s.snapshotPending);
+  const ready=useBoard(s=>s.botAccess&&s.connected&&!s.snapshotPending);
   const [bot,setBot]=useState<Bot>();
   const [pos,move]=useState({x:88,y:100});
   useEffect(()=>{
     try {
       const raw=localStorage.getItem(pinKey()+":position");
       const saved=raw && JSON.parse(raw);
-      move(saved && Number.isFinite(saved.x) && Number.isFinite(saved.y) ? saved : {x:88,y:100});
+      move(saved && Number.isFinite(saved.x) && Number.isFinite(saved.y) ? saved : {x:Math.min(innerWidth-120,(document.querySelector('[data-panel="bots"]')?.getBoundingClientRect().right ?? 76)+12),y:100});
     } catch { move({x:88,y:100}); }
-  },[board,canvas]);
+  },[board,canvas,id]);
   const drag=useRef<{x:number;y:number}|null>(null);
   useEffect(()=>{
     let live=true;
@@ -90,7 +139,7 @@ export function PinnedBot() {
     sync();window.addEventListener("cv-bot-pin",sync);
     return ()=>{live=false;window.removeEventListener("cv-bot-pin",sync)};
   },[id,board,canvas,ready]);
-  if(!bot || bot.id!==id) return null;
+  if(!ready || !bot || bot.id!==id) return null;
   return createPortal(<div className="bot-float" style={{left:"clamp(8px,"+pos.x+"px,100vw - 116px)",top:"clamp(8px,"+pos.y+"px,100vh - 60px)"}}>
     <span className="bot-grip" title="Drag to move" onPointerDown={e=>{
       e.currentTarget.setPointerCapture(e.pointerId);
