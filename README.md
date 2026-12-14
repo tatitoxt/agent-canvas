@@ -52,7 +52,7 @@ The wire protocol is versioned: JSON control frames plus binary PTY frames `[id_
 
 - The daemon binds to `127.0.0.1` by default and requires authentication before board access.
 - The bootstrap token is an operator credential: do not share it. For secondary clients or read-only views, mint scoped revocable tokens with `observer` or `operator` scope.
-- `observer` tokens are read-only; `operator` tokens can control the board; active sockets are revalidated when tokens expire or are revoked.
+- `observer` tokens are read-only; `operator` tokens can control the board; active sockets are revalidated when tokens expire or are revoked. Bot task terminals are operator-only for output, transcripts, digest excerpts, artifacts and delegation content because bot instructions can contain private context.
 - Agent working directories are validated against path traversal. Vault writes are canonicalized and must stay inside an allowed root.
 - Shim-backed shells keep control tokens out of child process environment where possible.
 - Destructive operations use explicit confirmation messages rather than prompt-text inference.

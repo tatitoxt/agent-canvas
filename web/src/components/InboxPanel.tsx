@@ -1,4 +1,12 @@
-import { useRef, useState } from "react";
+import { BotLabel } from "./BotIdentity";
+import { useBotReminders, refreshBotReminders } from "../store/botReminders";
+import { getDaemonClient } from "../store/board-connect";
+import { blankTask } from "../store/canvasTask";
+import { inboxItems } from "../store/inbox";
+import { Icon } from "./icons";
+import "./InboxPanel.css";
+import type { Bot } from "../store/bots";
+import { useEffect, useRef, useState } from "react";
 import { useBoard } from "../store/board";
 import { panelRoot } from "./panelChrome";
 import { EmptyState } from "./EmptyState";
@@ -25,16 +33,37 @@ const groupLabel: React.CSSProperties = {
   padding: "10px 12px 4px",
 };
 
+function NotificationGroup({ label, count, actions, children }: {
+  label: string; count: number; actions?: React.ReactNode; children: React.ReactNode;
+}) {
+  const [open, setOpen] = useState(true);
+  return (
+    <section className="cv-inbox-section">
+      <div className="cv-inbox-heading">
+        <button type="button" onClick={() => setOpen(!open)} aria-expanded={open}>
+          <Icon name="bell" size={14} />{label}<span>{count}</span><Icon name="ph-caret-right" size={12} />
+        </button>
+        {open && actions}
+      </div>
+      {open ? <div className="cv-inbox-stream">{children}</div> : <div className="cv-inbox-folded" aria-hidden="true" />}
+    </section>
+  );
+}
+
 /** Deska-style inbox: work grouped by what it needs from you — agents
  * waiting on input, blocked runs, delegations still in flight. */
 export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void }) {
   const [batchAction, setBatchAction] = useState<"approveInput" | "denyInput" | null>(null);
+  const [autoChoice,setAutoChoice]=useState<{id:string;line:string}|null>(null);
   const batchInProgress = useRef(false);
   const agents = useBoard((s) => s.agents);
   const activityLines = useBoard((s) => s.activityLines);
   const edges = useBoard((s) => s.edges);
   const dismissedReturns = useBoard((s) => s.dismissedReturns);
   const approvals = useBoard((s) => s.approvals);
+  useEffect(()=>{
+    if(autoChoice && approvals[autoChoice.id]!==autoChoice.line) setAutoChoice(null);
+  },[autoChoice,approvals]);
   const approvalRequests = useBoard((s) => s.approvalRequests);
   const attention = useBoard((s) => s.attention);
 
@@ -70,13 +99,41 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
       setBatchAction(null);
     }
   };
-  const needsYou = Object.values(agents).filter((a) => a.status === "blocked");
-  const possiblyWaiting = Object.values(agents).filter(
-    (a) => a.status === "waiting" && a.statusSource !== "process" && a.statusSource !== "canvas",
-  );
-  const inFlight = Object.values(edges).filter((e) => e.state === "delegated");
-  const done = Object.values(edges).filter((e) => e.state === "returned" && !Object.hasOwn(dismissedReturns, e.id));
-  const empty =
+  const { needsYou, possiblyWaiting, inFlight, done } =
+    inboxItems({ agents, edges, approvals, attention, dismissedReturns });
+  const reminders = useBotReminders();
+  const boardPanels=useBoard(s=>s.panelNodes[s.activeBoard]);
+  const board=useBoard(s=>s.activeBoard);
+  const canvas=useBoard(s=>s.canvasId);
+  const ready=useBoard(s=>s.botAccess&&s.connected&&!s.snapshotPending);
+  const [senders,setSenders]=useState<Map<string,Bot>>(new Map());
+  const agentIds=Object.keys(agents).sort().join(",");
+  useEffect(()=>{
+    let active=true;
+    setSenders(new Map());
+    if(!ready || !agentIds) return;
+    const sync=()=>{
+      getDaemonClient()?.bots(board,{kind:"list"}).then(({bots,runs})=>{
+        if(!active) return;
+        const byId=new Map(bots.map(bot=>[bot.id,bot]));
+        const next=new Map<string,Bot>();
+        for(const run of runs){
+          const bot=byId.get(run.bot_id);
+          if(bot && run.agent_id) next.set(run.agent_id,bot);
+        }
+        setSenders(next);
+      }).catch(()=>{ /* Existing task cards still identify their agent offline. */ });
+    };
+    sync();
+    window.addEventListener("cv-bot-pin",sync);
+    return ()=>{active=false;window.removeEventListener("cv-bot-pin",sync)};
+  },[board,canvas,ready,agentIds]);
+  const sender=(id:string,name:string)=>{
+    const bot=senders.get(id) ?? Object.values(boardPanels??{}).find(p=>p.task?.agentId===id && p.task.bot)?.task?.bot;
+    return bot ? <BotLabel bot={bot}/> : name;
+  };
+  const [skipError,setSkipError] = useState("");
+  const empty = reminders.length === 0 &&
     held.length === 0 && alerts.length === 0 && needsYou.length === 0 && possiblyWaiting.length === 0 &&
     inFlight.length === 0 && done.length === 0;
 
@@ -86,6 +143,34 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
       style={{ ...panelRoot, padding: "12px 10px" }}
     >
       <div style={{ flex: 1, overflowY: "auto", display: empty ? "flex" : undefined, flexDirection: empty ? "column" : undefined }}>
+        {reminders.length>0 && <div style={groupLabel}>Scheduled reviews</div>}
+        {skipError && <p role="alert">{skipError}</p>}
+        {reminders.map(({ticket,bot,due})=><section key={ticket} className="bot-review">
+          <BotLabel bot={bot}/>
+          <small>{bot.cli} · {new Date(due.replace(" ","T")+"Z").toLocaleString(undefined,{month:"short",day:"numeric",hour:"numeric",minute:"2-digit"})}</small>
+          <p>{bot.instructions}</p>
+          <footer>
+          <button className="cv-mini-btn" style={{color:"var(--cv-accent)"}} onClick={()=>{
+            const s=useBoard.getState();
+            const existing=Object.entries(s.panelNodes[s.activeBoard]??{}).find(([,n])=>n.task?.ticket===ticket);
+            if (s.panelNodes[s.activeBoard]?.["panel-inbox"]) s.closePanelNode("panel-inbox");
+            s.requestNav("canvas");
+            if (existing) {
+              const [id,node]=existing;
+              if(node.collapsed) s.collapsePanelNode(id);
+              s.bringCardToFront(id); s.requestFocus(id);
+            } else s.openPanelNode("task",undefined,undefined,{...blankTask,bot,ticket,cli:bot.cli,workspace:bot.workspace,text:"Follow the scheduled review instructions."});
+          }}>Review on canvas</button>{" "}
+          <button className="cv-mini-btn" onClick={async()=>{
+            setSkipError("");
+            try {
+              const client=getDaemonClient();
+              if (!client) throw new Error("Reconnect to skip.");
+              await client.bots(useBoard.getState().activeBoard,{kind:"skip",ticket});
+            } catch(e) {setSkipError(String(e));}
+            finally {refreshBotReminders();}
+          }}>Skip this time</button></footer>
+        </section>)}
         {empty && (
           <EmptyState
             icon="inbox"
@@ -96,16 +181,12 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
           </EmptyState>
         )}
         {alerts.length > 0 && (
-          <>
-            <div style={{ ...groupLabel, color: "var(--cv-blocked)", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <span>Automation alerts</span>
-              <button
+          <NotificationGroup label="Automation alerts" count={alerts.length} actions={<button
                 style={{ background: "none", border: "none", color: "var(--cv-ink-faint)", fontSize: "var(--cv-text-xxs)", cursor: "pointer" }}
                 onClick={() => useBoard.getState().dismissAlert("*")}
               >
                 clear all
-              </button>
-            </div>
+              </button>}>
             {alerts.map((a) => (
               <div key={a.id} style={{ ...rowStyle, cursor: "default", position: "relative" }}>
                 <button
@@ -120,18 +201,15 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
                   className="inbox-row"
                   onClick={() => onOpenAgent(a.id)}
                 >
-                  <span style={{ fontSize: "var(--cv-text-xs)", fontWeight: 600 }}>{a.name}</span>
+                  <span style={{ fontSize: "var(--cv-text-xs)", fontWeight: 600 }}>{sender(a.id,a.name)}</span>
                   <span style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)", paddingRight: 14 }}>{a.reason}</span>
                 </button>
               </div>
             ))}
-          </>
+          </NotificationGroup>
         )}
         {held.length > 0 && (
-          <>
-            <div style={{ ...groupLabel, color: "var(--cv-waiting)", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-              Approve commands
-              {held.length > 1 && (
+          <NotificationGroup label="Approve commands" count={held.length} actions={held.length > 1 && (
                 <span style={{ display: "flex", gap: 8 }}>
                   <button
                     title="approve every held command"
@@ -150,90 +228,52 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
                     {batchAction === "denyInput" ? "sending…" : "deny all"}
                   </button>
                 </span>
-              )}
-            </div>
+              )}>
             {held.map((h) => (
-              <div key={h.id} style={{ ...rowStyle, cursor: "default" }}>
-                <button
-                  style={{ ...rowStyle, padding: 0 }}
-                  className="inbox-row"
-                  title="open the terminal"
-                  onClick={() => onOpenAgent(h.id)}
-                >
-                  <span style={{ fontSize: "var(--cv-text-xs)", fontWeight: 600 }}>
-                    {h.name}
-                    <span style={{ fontSize: "var(--cv-text-xxs)", fontWeight: 500, color: "var(--cv-ink-faint)", marginLeft: 6, letterSpacing: "0.02em" }}>
-                      {(agents[h.id]?.permission ?? "supervised").replace(/_/g, " ")}
-                    </span>
-                  </span>
-                  {h.pending && (
-                    <span role="status" style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-waiting)" }}>
-                      awaiting daemon confirmation
-                    </span>
-                  )}
-                  <span
-                    style={{
-                      fontSize: "var(--cv-text-xxs)",
-                      color: "var(--cv-ink-dim)",
-                      fontFamily: "var(--cv-font-mono)",
-                      overflow: "hidden",
-                      textOverflow: "ellipsis",
-                      whiteSpace: "nowrap",
-                      maxWidth: "100%",
-                      display: "block",
-                      textAlign: "left",
-                    }}
-                    title={h.line}
-                  >
-                    {h.line}
-                  </span>
-                </button>
-                <span style={{ display: "flex", gap: 6, marginTop: 4 }}>
-                  <button
-                    className="cv-mini-btn"
-                    title="center the canvas on this agent's card"
-                    style={{ color: "var(--cv-ink-dim)" }}
-                    onClick={() => useBoard.getState().requestFocus(h.id)}
-                  >
-                    ⌖
+              <div key={h.id} className="approval-card">
+                <div className="approval-title">
+                  <button type="button" className="approval-sender" title="open the terminal" onClick={()=>onOpenAgent(h.id)}>
+                    {sender(h.id,h.name)}
                   </button>
-                  <button
-                    className="cv-mini-btn"
-                    disabled={h.pending || batchAction !== null}
-                    style={{ color: "var(--cv-done)" }}
-                    onClick={() => useBoard.getState().approveInput(h.id)}
-                  >
-                    {h.pending ? "sending…" : "allow"}
+                  <button className="approval-focus" aria-label="Focus agent on canvas" title="Focus agent on canvas" onClick={()=>useBoard.getState().requestFocus(h.id)}>
+                    <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round"><circle cx="10" cy="10" r="6"/><path d="M10 1v4m0 10v4M1 10h4m10 0h4"/><circle cx="10" cy="10" r="1"/></svg>
                   </button>
-                  <button
-                    className="cv-mini-btn"
-                    disabled={h.pending || batchAction !== null}
-                    style={{ color: "var(--cv-blocked)" }}
-                    onClick={() => useBoard.getState().denyInput(h.id)}
-                  >
-                    {h.pending ? "sending…" : "deny"}
-                  </button>
-                  <button
-                    className="cv-mini-btn"
-                    disabled={h.pending || batchAction !== null}
-                    style={{ color: "var(--cv-waiting)" }}
-                    title="Allow this one and stop asking — agent moves to auto"
-                    onClick={() => useBoard.getState().approveAlways(h.id)}
-                  >
-                    {h.pending ? "sending…" : "always"}
-                  </button>
-                </span>
+                </div>
+                <small>{(agents[h.id]?.permission ?? "supervised").replace(/_/g," ")} · Command request</small>
+                <code className="cv-inbox-command" title={h.line}>{h.line}</code>
+                {h.pending ? <span role="status">Awaiting confirmation</span> :
+                  autoChoice?.id===h.id && autoChoice.line===h.line ?
+                  <div className="approval-confirm" role="group" aria-label="Confirm automatic approval">
+                    <strong>Switch this agent to Auto?</strong>
+                    <p>Allow this command and stop asking for future commands from this agent. You can switch back in its terminal.</p>
+                    <div className="approval-buttons">
+                      <button autoFocus onClick={()=>setAutoChoice(null)}>Cancel</button>
+                      <button disabled={batchAction!==null} onClick={()=>{
+                        setAutoChoice(null);
+                        const state=useBoard.getState();
+                        if(state.approvals[h.id]===h.line) void state.approveAlways(h.id);
+                      }}>Enable Auto</button>
+                    </div>
+                  </div> :
+                  <div className="approval-buttons">
+                    <button aria-label="allow" className="approval-allow" title="Allow this command once" disabled={batchAction!==null} onClick={()=>useBoard.getState().approveInput(h.id)}>
+                      <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="m3 8 3 3 7-7"/></svg>allow
+                    </button>
+                    <button aria-label="deny" className="approval-deny" title="Deny this command" disabled={batchAction!==null} onClick={()=>useBoard.getState().denyInput(h.id)}>
+                      <Icon name="x" size={13}/>deny
+                    </button>
+                    <button aria-label="always" title="Review automatic approval for this agent" disabled={batchAction!==null} onClick={()=>setAutoChoice({id:h.id,line:h.line})}>always</button>
+                  </div>}
               </div>
             ))}
-          </>
+          </NotificationGroup>
         )}
         {needsYou.length > 0 && (
-          <>
-            <div style={groupLabel}>Needs you</div>
+          <NotificationGroup label="Needs you" count={needsYou.length}>
             {needsYou.map((a) => (
               <div key={a.id} style={{ display: "flex", alignItems: "center", gap: 6 }}>
                 <button style={{ ...rowStyle, flex: 1 }} className="inbox-row" onClick={() => onOpenAgent(a.id)}>
-                  <span style={{ fontSize: "var(--cv-text-xs)", fontWeight: 600 }}>{a.name}</span>
+                  <span style={{ fontSize: "var(--cv-text-xs)", fontWeight: 600 }}>{sender(a.id,a.name)}</span>
                   <span style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                     {activityLines[a.id] ?? a.lastLine ?? "blocked"}
                   </span>
@@ -263,27 +303,25 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
                 ))}
               </div>
             ))}
-          </>
+          </NotificationGroup>
         )}
         {possiblyWaiting.length > 0 && (
-          <>
-            <div style={{ ...groupLabel, color: "var(--cv-ink-faint)" }}>Possibly waiting</div>
-            <div style={{ ...groupLabel, paddingTop: 0, textTransform: "none", fontWeight: 400 }}>
+          <NotificationGroup label="Possibly waiting" count={possiblyWaiting.length}>
+            <div className="cv-inbox-caption" style={{ ...groupLabel, paddingTop: 0, textTransform: "none", fontWeight: 400 }}>
               Inferred from terminal output. Check the terminal before responding.
             </div>
             {possiblyWaiting.map((a) => (
               <button key={a.id} style={rowStyle} className="inbox-row" onClick={() => onOpenAgent(a.id)}>
-                <span style={{ fontSize: "var(--cv-text-xs)", fontWeight: 600 }}>{a.name}</span>
+                <span style={{ fontSize: "var(--cv-text-xs)", fontWeight: 600 }}>{sender(a.id,a.name)}</span>
                 <span style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                   {activityLines[a.id] ?? a.lastLine ?? "prompt-like terminal output detected"}
                 </span>
               </button>
             ))}
-          </>
+          </NotificationGroup>
         )}
         {inFlight.length > 0 && (
-          <>
-            <div style={groupLabel}>Delegations in flight</div>
+          <NotificationGroup label="Delegations in flight" count={inFlight.length}>
             {inFlight.map((e) => (
               <button
                 key={e.id}
@@ -296,20 +334,16 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
                 <span style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)" }}>delegated</span>
               </button>
             ))}
-          </>
+          </NotificationGroup>
         )}
         {done.length > 0 && (
-          <>
-            <div style={{ ...groupLabel, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <span>Returned</span>
-              <button
+          <NotificationGroup label="Returned" count={done.length} actions={<button
                 title="Hide these returns from Inbox without removing their history"
                 style={{ background: "none", border: "none", color: "var(--cv-ink-faint)", fontSize: "var(--cv-text-xxs)", cursor: "pointer" }}
                 onClick={() => useBoard.getState().clearReturned()}
               >
                 clear
-              </button>
-            </div>
+              </button>}>
             {done.map((e) => (
               <button
                 key={e.id}
@@ -324,7 +358,7 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
                 </span>
               </button>
             ))}
-          </>
+          </NotificationGroup>
         )}
       </div>
     </div>

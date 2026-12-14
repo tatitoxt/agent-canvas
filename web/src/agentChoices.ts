@@ -51,7 +51,7 @@ const CHAT_COMMANDS = new Set<string>(
     .map((choice) => choice.cmd),
 );
 
-function commandBinary(command: string): string {
+export function commandBinary(command: string): string {
   const words = command.trim().split(/\s+/).filter(Boolean);
   let index = 0;
   while (index < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[index])) index += 1;

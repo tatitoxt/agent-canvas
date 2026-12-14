@@ -121,6 +121,9 @@ jobs:
         run: node scripts/build-desktop.cjs
       - run: cargo check
         working-directory: src-tauri
+      - name: Verify restart with the packaged supervisor
+        run: cargo test --locked native_restart_tests
+        working-directory: src-tauri
 
   # Same check on Linux: the GTK/WebKitGTK system libs are the part that
   # actually varies, so install them exactly as the build guide says.

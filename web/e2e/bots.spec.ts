@@ -1,0 +1,272 @@
+import { expect, test } from "./fixtures.mjs";
+import { readFileSync, writeFileSync } from "node:fs";
+import { resolve } from "node:path";
+const stack = () => JSON.parse(readFileSync(resolve(import.meta.dirname, ".e2e-stack.json"), "utf8"));
+
+async function boot(page: import("@playwright/test").Page) {
+  const { port, token, vault, repo } = stack();
+  await page.addInitScript((v) => localStorage.setItem("cv-vault-dir", v), vault);
+  await page.goto(`http://127.0.0.1:${port}/?token=${token}`);
+  await expect(page.locator(".react-flow")).toBeVisible({ timeout: 15_000 });
+  return { port, token, vault, repo };
+}
+test("Scout drafts a supervised task, remembers edits and links a single run", async ({page},info)=>{
+  await page.addInitScript(()=>Object.defineProperty(Crypto.prototype,"randomUUID",{value:undefined}));
+  await boot(page);
+  const bin=resolve(stack().home,"bin","amp");
+  const old=readFileSync(bin);
+  const panel=page.locator('[data-panel="bots"]');
+  async function open(){
+    await page.locator("button[title^='Tools —']").click();
+    await page.getByRole("button",{name:"Add Bots to canvas"}).click();
+    await expect(panel).toBeVisible();
+  }
+  try {
+    writeFileSync(bin,`#!/bin/sh
+IFS= read -r line
+case "$line" in
+  *"Check accessibility"*"Safari first"*"Review checkout"*) printf 'Received the review context.\\n';;
+esac
+exec cat
+`);
+    await open();
+    await panel.getByText("New bot").click();
+    await panel.getByLabel("Name",{exact:true}).fill("Scout");
+    await panel.getByRole("combobox",{name:"Agent"}).selectOption("amp");
+    await panel.getByLabel("Instructions").fill("Check accessibility and report keyboard navigation issues.");
+    await panel.getByText("Save bot").click();
+    await panel.getByText("Edit",{exact:true}).click();
+    await panel.locator(".bot-context summary").click();
+    await panel.getByLabel("Memory").fill("Safari first");
+    await panel.screenshot({path:info.outputPath("profile.png")});
+    await panel.getByText("Save bot").click();
+    const draft=panel.getByLabel("Draft task with Scout");
+    await expect(draft).toBeVisible();
+    await page.reload();
+    await draft.click();
+    const task=page.locator('[data-panel="task"]');
+    await expect(task.getByLabel("Task permissions")).toBeDisabled();
+    await task.getByLabel("Task description").fill("Review checkout");
+    await expect(page.locator(".react-flow__node-agent")).toHaveCount(0);
+    await task.getByRole("button",{name:"Start",exact:true}).click();
+    await expect(task.getByRole("log")).toContainText("Received the review context",{timeout:15000});
+    await task.screenshot({path:info.outputPath("task.png")});
+    await page.reload();
+    await open();
+    await expect(panel.getByText("Recent runs")).toBeVisible();
+    await expect(page.locator(".react-flow__node-agent")).toHaveCount(1);
+    await expect(panel).not.toContainText("unconfirmed");
+    await panel.getByRole("button",{name:"Pause",exact:true}).click();
+    await expect(draft).toBeDisabled();
+    await page.reload();
+    await expect(panel.getByText(/Existing runs continue/)).toBeVisible();
+    await expect(draft).toBeDisabled();
+    await expect(page.locator(".react-flow__node-agent")).toHaveCount(1);
+    await panel.screenshot({path:info.outputPath("paused.png")});
+    await panel.getByRole("button",{name:"Resume",exact:true}).click();
+    await expect(draft).toBeEnabled();
+    await panel.screenshot({path:info.outputPath("runs.png")});
+  } finally {writeFileSync(bin,old)}
+});
+
+test("Inbox reminders stay supervised, reuse one draft and skip only one occurrence",async({page},info)=>{
+  page.setDefaultTimeout(6000);
+  const {repo}=await boot(page);
+  const {execFileSync}=await import("node:child_process");
+  expect(repo).toContain("canvas-e2e-repo-");
+  await page.locator("button[title^='Tools —']").click();
+  await page.getByRole("button",{name:"Add Bots to canvas"}).click();
+  const panel=page.locator('[data-panel="bots"]');
+  await panel.getByText("New bot").click();
+  await panel.getByLabel("Name",{exact:true}).fill("Orbit");
+  const upload=panel.getByLabel("Bot image file");
+  const avatar=readFileSync(resolve(import.meta.dirname,"../public/canvas-mark-64.png"));
+  await upload.setInputFiles({name:"bad.svg",mimeType:"image/svg+xml",buffer:Buffer.from("<svg/>")});
+  await expect(panel.getByRole("alert")).toBeVisible();
+  await panel.locator("form").evaluate((form,bytes)=>{
+    const transfer=new DataTransfer();
+    transfer.items.add(new File([new Uint8Array(bytes)],"face.png",{type:"image/png"}));
+    form.dispatchEvent(new DragEvent("drop",{dataTransfer:transfer,bubbles:true,cancelable:true}));
+  },Array.from(avatar));
+  await expect(panel.getByText("Remove image")).toBeVisible();
+  await panel.getByText("Remove image").click();
+  await panel.getByLabel("Name",{exact:true}).evaluate((input,bytes)=>{
+    const clipboardData=new DataTransfer();
+    clipboardData.items.add(new File([new Uint8Array(bytes)],"pasted.png",{type:"image/png"}));
+    input.dispatchEvent(new ClipboardEvent("paste",{clipboardData,bubbles:true,cancelable:true}));
+  },Array.from(avatar));
+  await expect(panel.locator(".bot-photo img")).toBeVisible();
+  await panel.getByText("Remove image").click();
+  await upload.setInputFiles({name:"face.png",mimeType:"image/png",buffer:avatar});
+  await expect(panel.locator(".bot-photo img")).toBeVisible();
+  await panel.getByText("Test UI",{exact:true}).click();
+  await expect(panel.getByLabel("Instructions")).toHaveValue(/narrow/);
+  await panel.locator(".bot-context summary").click();
+  await panel.getByLabel("Include in tasks").uncheck();
+  await panel.getByRole("combobox",{name:"Agent"}).selectOption("amp");
+  await panel.getByLabel("Instructions").fill("Review keyboard shortcuts in the checkout form.");
+  await panel.getByRole("combobox",{name:"Inbox reminder"}).selectOption("60");
+  await panel.screenshot({path:info.outputPath("hourly.png")});
+  await panel.getByText("Save bot").click();
+  await expect(panel.getByLabel("Draft task with Orbit")).toBeVisible();
+  const card=panel.locator("article").filter({hasText:"Orbit"});
+  await card.getByText("Pin on screen").click();
+  const pin=page.getByLabel("Open Orbit task");
+  await expect(pin.locator("img")).toBeVisible();
+  await page.reload();
+  await expect(pin.locator("img")).toBeVisible();
+  await page.locator(".bot-float").screenshot({path:info.outputPath("pin.png")});
+  const grip = page.locator(".bot-grip");
+  const bounds=await grip.boundingBox();
+  await page.mouse.move(bounds!.x+4,bounds!.y+4);
+  await page.mouse.down();
+  await page.mouse.move(1439,899,{steps:8});
+  await page.mouse.up();
+  const moved=await page.locator(".bot-float").boundingBox();
+  expect(moved!.x).toBeGreaterThan(1200);
+  expect(moved!.x+moved!.width).toBeLessThanOrEqual(1440);
+  expect(moved!.y+moved!.height).toBeLessThanOrEqual(900);
+  await page.getByLabel("Unpin bot").click();
+  await expect(pin).toHaveCount(0);
+  await card.getByText("Edit",{exact:true}).click();
+  await panel.locator(".bot-context summary").click();
+  await expect(panel.getByLabel("Include in tasks")).not.toBeChecked();
+  await expect(panel.locator(".bot-skins")).toHaveCount(0);
+  await panel.getByText("Remove image").click();
+  await expect(panel.locator(".bot-photo img")).toHaveCount(0);
+  await panel.getByText("Cancel",{exact:true}).click();
+  await expect(card.locator(".bot-face img")).toBeVisible();
+  const bell=page.locator(".cv-topbar-fuse").getByRole("button",{name:"Inbox",exact:true});
+  const badge=bell.getByTitle("1 pending in Inbox");
+  const inbox=page.locator('.glass-panel[data-panel="inbox"]');
+  async function due(){
+    execFileSync("python3",["-c",`
+import sqlite3,sys
+with sqlite3.connect("file:"+sys.argv[1]+"?mode=rw",uri=True) as db:
+    assert db.execute("UPDATE bot_reminders SET due=datetime('now','-1 minute') WHERE minutes=60").rowcount==1
+`,resolve(repo,".canvas","board.db")]);
+    await page.reload();
+    await expect(badge).toBeVisible({timeout:10000});
+    await bell.click();
+    await expect(inbox.getByText("Orbit")).toBeVisible();
+  }
+  await due();
+  await expect(inbox.locator(".bot-tag")).toHaveText("bot");
+  await expect(inbox.locator(".bot-face img")).toBeVisible();
+  await inbox.screenshot({path:info.outputPath("inbox.png")});
+  await inbox.getByText("Skip this time").click();
+  await expect(badge).toHaveCount(0);
+  await expect(inbox.getByText("Orbit")).toHaveCount(0);
+  await due();
+  await inbox.getByText("Review on canvas").click();
+  const task=page.locator('[data-panel="task"]');
+  await expect(task).toBeVisible();
+  await expect(inbox).toHaveCount(0);
+  await bell.click();
+  await inbox.getByText("Review on canvas").click();
+  await expect(task).toHaveCount(1);
+  await expect(page.locator(".react-flow__node-agent")).toHaveCount(0);
+  await task.getByRole("button",{name:"Start",exact:true}).click();
+  await expect(badge).toHaveCount(0);
+  await expect(page.locator(".react-flow__node-agent")).toHaveCount(1);
+});
+
+test("Bot editor fits narrow and wide windows with long labels",async({page},info)=>{
+  await boot(page);
+  await page.locator("button[title^='Tools —']").click();
+  await page.getByRole("button",{name:"Add Bots to canvas"}).click();
+  const panel=page.locator('[data-panel="bots"]');
+  await panel.getByText("New bot").click();
+  const editor=panel.locator(".bot-profiles");
+  await panel.screenshot({path:info.outputPath("create.png")});
+  await panel.getByLabel("Name",{exact:true}).fill("W".repeat(80));
+  await panel.getByLabel("Instructions").fill("á".repeat(1201));
+  await expect(panel.getByRole("alert")).toContainText("2,400 bytes");
+  await expect(panel.getByText("Save bot")).toBeDisabled();
+  await panel.getByLabel("Instructions").fill("x".repeat(240));
+  await panel.locator(".bot-context summary").click();
+  for(const width of [320,460,700]){
+    await editor.evaluate((el,w)=>{el.style.width=w+"px";el.style.maxWidth="none";},width);
+    await expect.poll(()=>editor.evaluate(el=>el.scrollWidth-el.clientWidth)).toBeLessThanOrEqual(1);
+    const edges=await editor.evaluate(el=>Array.from(el.querySelectorAll("textarea,select,input:not([hidden]),button")).every(c=>{
+      const r=c.getBoundingClientRect(),outer=el.getBoundingClientRect();
+      return r.left>=outer.left && r.right<=outer.right+1;
+    }));
+    expect(edges).toBe(true);
+    if(width===320) await editor.screenshot({path:info.outputPath("narrow.png")});
+  }
+});
+
+test("Pinned bot opens a draft and Inbox remembers the sender after closing the task",async({page},info)=>{
+  await boot(page);
+  page.setDefaultTimeout(8000);
+  await page.locator("button[title^='Tools —']").click();
+  await page.getByRole("button",{name:"Add Bots to canvas"}).click();
+  const panel=page.locator('[data-panel="bots"]');
+  await panel.getByText("New bot").click();
+  await panel.getByLabel("Name",{exact:true}).fill("Atlas");
+  await expect(panel.locator(".bot-photo")).toHaveText("A");
+  await panel.locator(".bot-profiles").evaluate(el=>el.scrollTop=0);
+  await panel.screenshot({path:info.outputPath("identity.png")});
+  await panel.getByRole("combobox",{name:"Agent"}).selectOption("amp");
+  await panel.getByText("Review code",{exact:true}).click();
+  await panel.getByText("Save bot").click();
+  await panel.locator("article").filter({hasText:"Atlas"}).getByText("Pin on screen").click();
+  const grip=page.locator(".bot-grip");
+  const r=await grip.boundingBox();
+  await page.mouse.move(r!.x+3,r!.y+3);
+  await page.mouse.down();
+  await page.mouse.move(228,180,{steps:6});
+  await page.mouse.up();
+  await page.reload();
+  const pin=page.getByLabel("Open Atlas task");
+  await expect(pin).toBeVisible();
+  expect((await pin.boundingBox())!.x).toBeGreaterThan(210);
+  await expect(pin.locator(".bot-portrait")).toHaveText("A");
+  await pin.click();
+  const task=page.locator('[data-panel="task"]');
+  await expect(task.getByText("Atlas",{exact:true})).toBeVisible();
+  await task.getByLabel("Task description").fill("Check naming");
+  await task.getByRole("button",{name:"Start",exact:true}).click();
+  const card=page.locator(".react-flow__node-agent");
+  await expect(card).toHaveCount(1);
+  await task.getByRole("button",{name:"Close panel"}).click();
+  await expect(task).toHaveCount(0);
+  const input=card.locator("[data-testid='agent-steering-input']");
+  await input.fill("sudo -n true");
+  await input.press("Enter");
+  const bell=page.locator(".cv-topbar-fuse").getByRole("button",{name:"Inbox",exact:true});
+  await expect(bell.locator(".cv-chrome-count")).toHaveText("1");
+  await bell.click();
+  const inbox=page.locator('.glass-panel[data-panel="inbox"]');
+  await expect(inbox.locator(".bot-label")).toContainText("Atlas");
+  await expect(inbox.locator(".bot-tag")).toHaveText("bot");
+  await inbox.screenshot({path:info.outputPath("approval.png")});
+  await inbox.getByRole("button",{name:"always",exact:true}).click();
+  await expect(inbox.getByText("Enable Auto")).toBeVisible();
+  await inbox.screenshot({path:info.outputPath("confirm.png")});
+  await inbox.getByText("Cancel",{exact:true}).click();
+  await inbox.getByRole("button",{name:"deny",exact:true}).click();
+  await expect(bell.locator(".cv-chrome-count")).toHaveCount(0);
+});
+
+test("observer never polls private bot profiles",async({page})=>{
+  const {port,token}=stack();
+  const base="http://127.0.0.1:"+port;
+  const response=await page.request.post(base+"/api/tokens",{
+    headers:{Authorization:"Bearer "+token},data:{scope:"observer"}
+  });
+  expect(response.status()).toBe(200);
+  const observer=await response.json();
+  let requests=0;
+  page.on("websocket",ws=>ws.on("framesent",({payload})=>{
+    if(typeof payload==="string" && payload.includes('"cmd":"bots"')) requests++;
+  }));
+  await page.goto(base+"/?token="+observer.token);
+  await expect(page.locator(".react-flow")).toBeVisible();
+  await page.locator("button[title^='Tools —']").click();
+  await page.getByRole("button",{name:"Add Bots to canvas"}).click();
+  await expect(page.getByText("Bot profiles require an operator connection.")).toBeVisible();
+  await page.waitForTimeout(15500);
+  expect(requests).toBe(0);
+});

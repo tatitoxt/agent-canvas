@@ -1,3 +1,4 @@
+import { ChromeCount } from "./ChromeCount";
 import { memo, useEffect, useRef, useState } from "react";
 import { useBoard } from "../store/board";
 import { Icon } from "./icons";
@@ -84,22 +85,6 @@ const menuRow: React.CSSProperties = {
   cursor: "pointer",
   borderRadius: 8,
 };
-
-const badge = (bg: string): React.CSSProperties => ({
-  position: "absolute",
-  top: 0,
-  right: 0,
-  minWidth: 13,
-  height: 13,
-  borderRadius: 999,
-  background: bg,
-  color: "var(--cv-base)",
-  fontSize: "var(--cv-text-xxs)",
-  fontWeight: 700,
-  display: "grid",
-  placeItems: "center",
-  padding: "0 3px",
-});
 
 const hoverRow = (e: React.MouseEvent<HTMLButtonElement>, on: boolean) => {
   e.currentTarget.style.background = on ? "var(--cv-glass-hi)" : "transparent";
@@ -215,16 +200,17 @@ function SpacesBubble({ navRef }: { navRef: React.RefObject<HTMLElement | null> 
               title={`${n} — double-click or F2 to rename${id !== "main" ? ", ⌫ deletes when empty" : ""}`}
               style={{
                 ...btn(active),
-                width: active ? "auto" : 32,
+                width: active || count > 0 ? "auto" : 32,
                 minWidth: 32,
-                maxWidth: active ? 118 : 32,
-                padding: active ? `0 ${id !== "main" ? (count > 0 ? 36 : 26) : count > 0 ? 22 : 10}px 0 10px` : 0,
+                maxWidth: active ? 118 : count > 0 ? 58 : 32,
+                padding: active ? `0 ${id !== "main" ? 22 : 8}px 0 9px` : "0 5px",
+                gap: 5,
                 fontSize: "var(--cv-text-xs)",
                 fontWeight: 700,
                 color: active ? "var(--cv-accent)" : "var(--cv-ink-dim)",
                 overflow: "hidden",
                 whiteSpace: "nowrap",
-                display: active ? "flex" : "grid",
+                display: "flex",
                 alignItems: "center",
                 justifyContent: "center",
               }}
@@ -233,7 +219,7 @@ function SpacesBubble({ navRef }: { navRef: React.RefObject<HTMLElement | null> 
                 {active ? n : n.slice(0, 1).toUpperCase()}
               </span>
               {count > 0 && (
-                <span style={{ ...badge("var(--cv-done)"), right: 2 }}>{count}</span>
+                <ChromeCount count={count} tone="live" inline label={`${count} agents in ${n}`} />
               )}
             </button>
             {id !== "main" && active && (
@@ -320,7 +306,7 @@ function ExtrasBubble({ side, onSelect }: { side: "left" | "right"; onSelect: (k
             ["explorer", "Code Editor", "open this repo in the canvas explorer"],
             ["vault", "Obsidian vault", "open vault panel"],
             ["thread", "Discord bridge", "chat relay — soon"],
-            ["github", "GitHub Actions", "recent workflow runs"],
+            ["workflow-run", "GitHub Actions", "recent workflow runs"],
           ].map(([icon, label, hint]) => (
             <button
               key={label}
@@ -371,13 +357,14 @@ export const NavRail = memo(function NavRail({ active, onSelect }: { active: str
     { icon: "files", label: "Files", hint: "browse and preview workspace files", onClick: () => onSelect("files"), key: "files" },
     { img: "/obsidian.svg", label: "Obsidian", hint: "your real vault — 'obsidian <note>' in Clave writes to it", onClick: () => onSelect("vault"), key: "vault", color: "#8B5CF6" },
     ...(repoUrl ? [
-      { icon: "github", label: "Pull requests", hint: "live list from the repo's GitHub", onClick: () => onSelect("prs"), key: "prs", fact: ghCounts.prs != null ? `${ghCounts.prs} open` : undefined },
+      { icon: "pr-branch", label: "Pull requests", hint: "live list from the repo's GitHub", onClick: () => onSelect("prs"), key: "prs", fact: ghCounts.prs != null ? `${ghCounts.prs} open` : undefined },
       { icon: "issue-open", label: "Issues", hint: "live list from the repo's GitHub", onClick: () => onSelect("issues"), key: "issues", fact: ghCounts.issues != null ? `${ghCounts.issues} open` : undefined },
-      { icon: "github", label: "GitHub Actions", hint: "recent workflow runs from the repo's GitHub", onClick: () => onSelect("actions"), key: "actions" },
+      { icon: "workflow-run", label: "GitHub Actions", hint: "recent workflow runs from the repo's GitHub", onClick: () => onSelect("actions"), key: "actions" },
     ] as const : []),
     { icon: "ticket", label: "Clave Tickets", hint: "delegations, status, results and changed files", onClick: () => onSelect("tickets"), key: "tickets" },
     { icon: "notes", label: "Notes", hint: "notes and tasks on the board", onClick: () => onSelect("notes"), key: "notes", fact: noteCount ? `${noteCount}` : undefined },
     { icon: "artifacts", label: "Artifacts", hint: "shots, docs and files the agents produced", onClick: () => onSelect("artifacts"), key: "artifacts", fact: artifactCount ? `${artifactCount}` : undefined },
+    { icon: "bot", label: "Bots", hint: "project assistants and runs", onClick: () => onSelect("bots"), key: "bots" },
     { icon: "loops", label: "Loops", hint: "recurring instructions per agent", onClick: () => onSelect("loops"), key: "loops", fact: loopCount ? `${loopCount} active` : undefined },
   ];
 
@@ -452,7 +439,7 @@ export const NavRail = memo(function NavRail({ active, onSelect }: { active: str
         ) : (
           <Icon name={t.icon!} color={t.color} />
         )}
-        {!!t.badgeN && <span style={badge("var(--cv-waiting)")}>{t.badgeN}</span>}
+        {!!t.badgeN && <ChromeCount count={t.badgeN} tone="attention" label={`${t.badgeN} agents with worktrees`} />}
       </button>
     );
 
@@ -556,7 +543,7 @@ function OrchestratorsBubble() {
       >
         <Icon name="orchestrator" />
         {list.length > 0 && (
-          <span style={badge("var(--cv-accent-dim)")}>{list.length}</span>
+          <ChromeCount count={list.length} tone="attention" label={`${list.length} orchestrators`} />
         )}
       </button>
       {open && (
@@ -769,7 +756,7 @@ export const BottomDock = memo(function BottomDock({ active, onSelect, onOpenFil
       style={{
         position: "absolute",
         left: 0,
-        right: 0,
+        right: "calc(2 * var(--cv-composer-shift, 0px))",
         bottom: 12,
         zIndex: 25,
         display: "grid",
@@ -783,14 +770,14 @@ export const BottomDock = memo(function BottomDock({ active, onSelect, onOpenFil
         <nav className="glass cv-bottom-dock-actions" aria-label="Canvas shortcuts" style={{ ...bubbleRow, padding: "4px 6px", gap: 4, borderRadius: 999 }}>
           <button
             className="cv-dock-shortcut"
-            title="New task — open the spawn chooser (lives on the Orchestrator)"
+            title="New task — draft on the canvas"
             aria-label="New task"
-            onClick={() => useBoard.getState().focusSpawn()}
+            onClick={() => useBoard.getState().openPanelNode("task")}
             style={{ ...btn(false), borderRadius: 999 }}
           >
             <Icon name="newtask" size={16} />
             <span className="cv-bottom-dock-label">New task</span>
-            <span className="cv-dock-tooltip" aria-hidden="true">New task — open the spawn chooser</span>
+            <span className="cv-dock-tooltip" aria-hidden="true">New task — draft on the canvas</span>
           </button>
           <button
             className="cv-dock-shortcut"
@@ -813,7 +800,7 @@ export const BottomDock = memo(function BottomDock({ active, onSelect, onOpenFil
             style={{ ...btn(false), borderRadius: 999 }}
           >
             <Icon name="terminal" size={16} />
-            {terminalCount > 0 && <span aria-label={`${terminalCount} open terminal${terminalCount === 1 ? "" : "s"}`} style={badge("var(--cv-accent)")}>{terminalCount}</span>}
+            <ChromeCount count={terminalCount} label={`${terminalCount} open terminal${terminalCount === 1 ? "" : "s"}`} />
             <span className="cv-bottom-dock-label">Terminal</span>
             <span className="cv-dock-tooltip" aria-hidden="true">Terminal — spawn a plain shell</span>
           </button>
@@ -826,7 +813,7 @@ export const BottomDock = memo(function BottomDock({ active, onSelect, onOpenFil
             style={{ ...btn(active === "explorer"), borderRadius: 999 }}
           >
             <Icon name="code" size={16} />
-            {editorCount > 0 && <span aria-label={`${editorCount} open code editor${editorCount === 1 ? "" : "s"}`} style={{ ...badge("var(--cv-glass-hi)"), color: "var(--cv-ink)" }}>{editorCount}</span>}
+            <ChromeCount count={editorCount} label={`${editorCount} open code editor${editorCount === 1 ? "" : "s"}`} />
             <span className="cv-bottom-dock-label">Code editor</span>
             <span className="cv-dock-tooltip" aria-hidden="true">Code editor — open the workspace file tree and code viewer</span>
           </button>

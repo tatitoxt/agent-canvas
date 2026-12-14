@@ -1,0 +1,22 @@
+.cv-document-review {
+  margin: auto; width: min(460px, 92vw); max-height: 86vh; padding: 18px;
+  color: var(--cv-text-main); background: var(--cv-surface-1); font-size: 13px;
+  border: 1px solid var(--cv-glass-edge); border-radius: 16px; box-shadow: var(--cv-card-shadow);
+}
+.cv-document-review::backdrop { background: #05060a80; }
+.cv-document-review :is(header, p) { font-size: 12px; color: var(--cv-ink-dim); }
+.cv-document-review h3 { margin: 4px 0 10px; font-weight: 600; overflow-wrap: anywhere; }
+.cv-document-review pre {
+  max-height: 38vh; overflow: auto; border-radius: 8px; background: #80808014;
+  white-space: pre-wrap; overflow-wrap: anywhere; padding: 12px; margin-bottom: 14px;
+  font: 12px/1.55 "IBM Plex Mono", monospace;
+}
+.cv-document-review :is(select,button) {
+  background: var(--cv-surface-1); border: 1px solid var(--cv-glass-edge);
+  color: inherit; padding: 7px 10px; border-radius: 8px; cursor: pointer;
+}
+.cv-document-review select { display: block; width: 100%; margin: 6px 0; }
+.cv-document-review footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+.cv-document-review button:last-child { background: var(--cv-accent); color: #161616; font-weight: 600; }
+.cv-document-review button:enabled:hover { filter: brightness(1.12); }
+.cv-document-review :disabled { opacity: .55; cursor: default; }

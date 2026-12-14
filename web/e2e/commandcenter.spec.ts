@@ -95,7 +95,7 @@ async function cleanupWorkspace(port: number, token: string, workspaceName: stri
   });
 }
 
-test("Command Center dock reserves a persistent project lane", async ({ page }) => {
+test("Command Center dock reserves a persistent project lane", async ({ page },info) => {
   const { port, token } = stack();
   await page.goto(`http://127.0.0.1:${port}/?token=${token}`);
   await expect(page.locator(".react-flow")).toBeVisible({ timeout: 15_000 });
@@ -119,8 +119,15 @@ test("Command Center dock reserves a persistent project lane", async ({ page }) 
 
   await page.reload();
   await expect(dock).toBeVisible({ timeout: 8_000 });
+  await page.setViewportSize({width:500,height:800});
+  const shortcuts=page.locator(".cv-bottom-dock-actions");
+  await expect(shortcuts).toBeHidden();
+  await expect(page.locator(".cv-bottom-dock-dex")).toBeHidden();
+  await page.screenshot({path:info.outputPath("compact.png")});
   await dock.getByRole("button", { name: "Close Command Center dock" }).click();
   await expect(dock).toBeHidden();
+  await expect(shortcuts).toBeVisible();
+  await page.setViewportSize({width:viewportWidth,height:900});
   await expect.poll(async () => (await page.locator(".react-flow").boundingBox())?.width ?? 0).toBeGreaterThan(viewportWidth - 8);
 });
 
@@ -141,42 +148,55 @@ test("Command Center groups workspace agents and opens their terminal", async ({
   await expect(tools).toBeHidden();
 
   await page.locator("button[title*='New task']").first().click();
+  await page.getByRole("button", { name: "Advanced spawn" }).click();
   await page.locator("button[title='Terminal']").click();
   await page.locator("select[title='spawn inside this workspace — own git worktree']").selectOption({ label: workspaceName });
   await page.locator("button", { hasText: "+ spawn" }).last().click();
   await expect(page.locator(".agent-card").first()).toBeVisible({ timeout: 10_000 });
 
-  await page.locator("button[title^='Tools —']").click();
-  tools = page.getByRole("dialog", { name: "Tools panel" });
-  await tools.getByRole("button", { name: "Add Command Center to canvas" }).click();
-  await expect(tools).toBeHidden();
+  const id = await page.locator(".react-flow__node-agent").first().getAttribute("data-id");
+  expect(id).toBeTruthy();
+  try {
+    await page.locator("button[title^='Tools —']").click();
+    tools = page.getByRole("dialog", { name: "Tools panel" });
+    await tools.getByRole("button", { name: "Add Command Center to canvas" }).click();
+    await expect(tools).toBeHidden();
 
-  const panel = page.locator(".react-flow__node[data-id='panel-command']");
-  await expect(panel).toBeVisible({ timeout: 8_000 });
-  await expect(panel).toContainText("projects");
-  await expect(panel).toContainText(workspaceName);
-  await expect(panel.locator("[data-testid^='command-agent-']").first()).toBeVisible({ timeout: 8_000 });
-  await expect(panel).toContainText(/canvas\/bash-/);
-  await expect(panel.locator("button[title$='terminal']").first()).toBeVisible();
+    const panel = page.locator(".react-flow__node[data-id='panel-command']");
+    await expect(panel).toBeVisible({ timeout: 8_000 });
+    await expect(panel).toContainText("1 project · 1 agent ·");
+    await expect(panel).toContainText(workspaceName);
+    await expect(panel.locator("[data-testid^='command-agent-']").first()).toBeVisible({ timeout: 8_000 });
+    await expect(panel).toContainText(/canvas\/bash-/);
+    const git = panel.getByRole("button", { name: "Git actions for bash" });
+    const push = panel.getByRole("button", { name: "Push", exact: true });
+    await expect(push).toHaveCount(0);
+    await git.click();
+    await expect(git).toHaveAttribute("aria-expanded", "true");
+    await expect(panel.getByRole("group", { name: "Git for bash" })).toContainText(/canvas\/bash-/);
+    await expect(push).toBeVisible();
+    await git.click();
+    await expect(push).toHaveCount(0);
+    await expect(panel.locator("button[title$='terminal']").first()).toBeVisible();
 
-  await panel.getByLabel("Filter projects and agents").fill("no-such-agent");
-  await expect(panel).toContainText("No matching projects");
-  await panel.getByLabel("Filter projects and agents").fill(workspaceName);
-  await expect(panel.locator("[data-testid^='command-agent-']").first()).toBeVisible();
+    await panel.getByLabel("Filter projects and agents").fill("no-such-agent");
+    await expect(panel).toContainText("No matching projects");
+    await panel.getByLabel("Filter projects and agents").fill(workspaceName);
+    await expect(panel.locator("[data-testid^='command-agent-']").first()).toBeVisible();
 
-  const agentTestId = await panel.locator("[data-testid^='command-agent-']").first().getAttribute("data-testid");
-  expect(agentTestId).toBeTruthy();
-  await panel.locator("button[title^='focus ']").first().click();
-  await expect.poll(async () => {
-    const agentZ = await page.locator(".react-flow__node-agent").first().evaluate((el) => Number(getComputedStyle(el).zIndex));
-    const panelZ = await panel.evaluate((el) => Number(getComputedStyle(el).zIndex));
-    return agentZ > panelZ;
-  }, { timeout: 5_000 }).toBe(true);
-  await panel.locator("button[title$='terminal']").first().click();
-  await expect(page.locator(".terminal-drawer .xterm")).toBeVisible({ timeout: 8_000 });
-
-  // The shared daemon keeps workspaces after the per-test agent cleanup, so
-  // this mutation-heavy test must leave the board empty for later specs.
-  await cleanupWorkspace(port, token, workspaceName, agentTestId!.replace("command-agent-", ""));
+    const agentTestId = await panel.locator("[data-testid^='command-agent-']").first().getAttribute("data-testid");
+    expect(agentTestId).toBe(`command-agent-${id}`);
+    await panel.locator("button[title^='focus ']").first().click();
+    await expect.poll(async () => {
+      const agentZ = await page.locator(".react-flow__node-agent").first().evaluate((el) => Number(getComputedStyle(el).zIndex));
+      const panelZ = await panel.evaluate((el) => Number(getComputedStyle(el).zIndex));
+      return agentZ > panelZ;
+    }, { timeout: 5_000 }).toBe(true);
+    await panel.locator("button[title$='terminal']").first().click();
+    await expect(page.locator(".terminal-drawer .xterm")).toBeVisible({ timeout: 8_000 });
+  } finally {
+    // A leftover workspace changes the layout and empty states in later specs.
+    await cleanupWorkspace(port, token, workspaceName, id!);
+  }
   await expect(page.locator(".react-flow__node-workspace").filter({ hasText: workspaceName })).toHaveCount(0);
 });

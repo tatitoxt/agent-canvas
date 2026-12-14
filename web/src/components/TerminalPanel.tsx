@@ -31,6 +31,17 @@ export function terminalTitle(name: string, termNo: number): string {
 
 type Props = { agentId: string; name: string; index?: number; onClose: (agentId: string) => void };
 
+function PrivateTerminalNotice() {
+  return (
+    <div className="flex-1 grid place-items-center p-6 text-center text-[12px] leading-relaxed text-[var(--cv-ink-dim)]" data-testid="private-terminal-notice">
+      <div>
+        <div className="mb-1 font-medium text-[var(--cv-ink)]">Operator-only bot terminal</div>
+        Terminal output is hidden on observer connections because bot instructions can contain private context.
+      </div>
+    </div>
+  );
+}
+
 export const TerminalPanel = memo(function TerminalPanel({ agentId, name, index = 0, onClose }: Props) {
   const [confirmingKill, setConfirmingKill] = useState(false);
   const kill = useBoard((s) => s.kill);
@@ -38,6 +49,7 @@ export const TerminalPanel = memo(function TerminalPanel({ agentId, name, index 
   const pauseAgent = useBoard((s) => s.pauseAgent);
   const continueAgent = useBoard((s) => s.continueAgent);
   const processSuspendSupported = useBoard((s) => s.processSuspendSupported);
+  const botAccess = useBoard((s) => s.botAccess);
   const freshAgentSession = useBoard((s) => s.freshAgentSession);
   const [pos, setPos] = useState(DEFAULT_POS);
   const dragRef = useRef<{ dx: number; dy: number; cleanup?: () => void } | null>(null);
@@ -110,6 +122,10 @@ export const TerminalPanel = memo(function TerminalPanel({ agentId, name, index 
   const meta = cliMeta(cli);
   const statusColor = STATUS_COLOR[status];
   const model = announcedModel(ptyBuffer);
+  const privateOutputHidden = agent?.private === true && !botAccess;
+  const splitPrivateOutputHidden = splitAgentValid
+    ? agentsMap[splitAgentValid]?.private === true && !botAccess
+    : false;
 
 
 
@@ -490,6 +506,7 @@ export const TerminalPanel = memo(function TerminalPanel({ agentId, name, index 
           >
             ⧉
           </button>
+          {botAccess && (<>
           {([
             ["esc", "\x1b"],
             ["↵", "\r"],
@@ -591,6 +608,7 @@ export const TerminalPanel = memo(function TerminalPanel({ agentId, name, index 
               new session
             </button>
           )}
+          </>)}
           <button className="text-xs text-[var(--cv-ink-dim)]" onClick={() => onClose(agentId)}>
             ✕
           </button>
@@ -613,7 +631,7 @@ export const TerminalPanel = memo(function TerminalPanel({ agentId, name, index 
             flex: split ? `0 0 calc(${splitRatio * 100}% - 3px)` : "1 1 0%",
           }}
         >
-          <TermHost agentId={agentId} />
+          {privateOutputHidden ? <PrivateTerminalNotice /> : <TermHost agentId={agentId} />}
         </div>
         {split && (
           <div
@@ -683,17 +701,19 @@ export const TerminalPanel = memo(function TerminalPanel({ agentId, name, index 
                     </option>
                   ))}
               </select>
-              <button
-                title="split with a NEW independent terminal — fresh bash shell in this pane"
-                onClick={() => {
-                  const name = `split-term-${Date.now() % 100000}`;
-                  setPendingNew({ name, since: Date.now() });
-                  useBoard.getState().spawn(name, "bash");
-                }}
-                style={{ border: "none", background: "transparent", color: "var(--cv-ink-dim)", cursor: "pointer", fontSize: "var(--cv-text-xxs)" }}
-              >
-                ＋
-              </button>
+              {botAccess && (
+                <button
+                  title="split with a NEW independent terminal — fresh bash shell in this pane"
+                  onClick={() => {
+                    const name = `split-term-${Date.now() % 100000}`;
+                    setPendingNew({ name, since: Date.now() });
+                    useBoard.getState().spawn(name, "bash");
+                  }}
+                  style={{ border: "none", background: "transparent", color: "var(--cv-ink-dim)", cursor: "pointer", fontSize: "var(--cv-text-xxs)" }}
+                >
+                  ＋
+                </button>
+              )}
               <button
                 title="close split"
                 onClick={() => setSplit(null)}
@@ -703,7 +723,7 @@ export const TerminalPanel = memo(function TerminalPanel({ agentId, name, index 
               </button>
             </div>
             {splitAgentValid ? (
-              <TermHost agentId={splitAgentValid} />
+              splitPrivateOutputHidden ? <PrivateTerminalNotice /> : <TermHost agentId={splitAgentValid} />
             ) : (
               <div className="flex-1" style={{ display: "grid", placeItems: "center", fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)" }}>
                 no second agent on this board yet

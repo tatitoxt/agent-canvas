@@ -1,5 +1,7 @@
 import { Handle, Position, NodeResizer, useReactFlow, useStore, type NodeProps, type Node, type ReactFlowState } from "@xyflow/react";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
+import { ProjectThread } from "../components/ProjectThread";
 import { CliMark } from "../components/CliMark";
 import { CardChrome, CardChromeButton } from "../components/CardChrome";
 import { Icon } from "../components/icons";
@@ -8,7 +10,9 @@ import { useNearViewport } from "../lib/nearViewport";
 import { countRender } from "../lib/renderProbe";
 import { screenLines } from "./ptyScreen";
 import { useChromeResizeGuard } from "./chromeResizeGuard";
-import { buildPreviewPrompt } from "../lib/preview";
+import { isChatAgentCommand } from "../agentChoices";
+import { PreviewRegion } from "../components/PreviewRegion";
+import { buildPreviewPrompt, type PreviewAnnotation } from "../lib/preview";
 import type {
   AgentNodeData,
   BoardNodeData,
@@ -254,13 +258,40 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
   // cards never re-render when one starts or ends a resize).
   const resizing = useBoard((s) => Boolean(s.resizingAgents[id]));
   const [collapsed, setCollapsed] = useState(false);
+  const canvas = useBoard(s => s.canvasId);
+  const linkedTask = useBoard(s => data.id && Object.keys(s.panelNodes[s.activeBoard] ?? {}).find(key =>
+    s.panelNodes[s.activeBoard][key].task?.agentId === data.id));
+  const chatAvailable = useBoard(s => !!data.id && isChatAgentCommand(s.agents[data.id]?.command));
+  const project = useBoard(s => {
+    const a = data.id && s.agents[data.id];
+    if (!a) return "";
+    return (a.workspace_id && s.workspaces[a.workspace_id]?.name) || s.boards[a.board_id ?? "main"] || "Main";
+  });
+  const hasReview = useBoard(s => {
+    const a = data.id && s.agents[data.id];
+    return !!a && !!(a.branch || a.worktree) && (a.status !== "exited" || !!a.files);
+  });
+  const sessionKey = JSON.stringify([canvas, data.id]);
+  const [chatSession, setChatSession] = useState<string | null>(null);
+  const chatOpen = !linkedTask && chatAvailable && chatSession === sessionKey;
+  function chooseMode(button: HTMLButtonElement, chat: boolean) {
+    const card = button.closest(".agent-card");
+    flushSync(() => setChatSession(chat ? sessionKey : null));
+    const selector = chat ? ".cv-canvas-thread input" : "textarea[name=steering]";
+    card?.querySelector<HTMLElement>(selector)?.focus({ preventScroll: true });
+  }
   const [steeringText, setSteeringText] = useState("");
-  const [steeringState, setSteeringState] = useState<"idle" | "sent">("idle");
-  const connected = useBoard((s) => s.connected);
+  const [steeringState, setSteeringState] = useState<"idle" | "sending" | "sent" | "held" | "failed">("idle");
+  const submitting = useRef(false);
+  const ready = useBoard(s => s.connected && !s.snapshotPending);
+  const operatorAccess = useBoard((s) => s.botAccess);
   const agentStatus = useBoard((s) => data.id ? s.agents[data.id]?.status : undefined);
   const previewUrl = useBoard((s) => data.id ? s.previewUrls[data.id] : undefined);
   const liveStatus = agentStatus ?? (data.status === "done" ? "exited" : data.status);
-  const canSteer = connected && Boolean(data.id) && liveStatus !== "exited" && liveStatus !== "done";
+  const ended = liveStatus === "exited" || liveStatus === "done";
+  const reconnecting = !ended && !ready;
+  const observerReadOnly = ready && !operatorAccess;
+  const canSteer = ready && operatorAccess && Boolean(data.id) && !ended;
   const steeringTimer = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(steeringTimer.current), []);
   const statusColor = STATUS_COLOR[data.status];
@@ -559,18 +590,39 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
         }}
       >
       {/* Meta row — files / account / permission. */}
-      {(data.files || data.permission) && (
+      {(data.files || data.permission || chatAvailable || hasReview) && (
         <div
           style={{
             display: "flex",
             alignItems: "center",
             gap: 8,
-            marginTop: 6,
+            flexWrap: "wrap",
             fontSize: "var(--cv-text-xxs)",
             color: "var(--cv-ink-faint)",
           }}
         >
-          {data.files != null && data.files > 0 && (
+          {linkedTask ? (
+            <div className="cv-session-modes nodrag nopan">
+              <button type="button" onClick={e => {
+                e.stopPropagation();
+                const s = useBoard.getState();
+                if (s.panelNodes[s.activeBoard]?.[linkedTask]?.collapsed) s.collapsePanelNode(linkedTask);
+                s.bringCardToFront(linkedTask);
+                s.requestFocus(linkedTask);
+              }}><Icon name="newtask" size={13} />Show task</button>
+            </div>
+          ) : chatAvailable && (
+            <div className="cv-session-modes nodrag nopan" role="group" aria-label={`View for ${data.name}`}
+              onClick={event => event.stopPropagation()}>
+              <button type="button" aria-pressed={!chatOpen} onClick={e => chooseMode(e.currentTarget, false)}>
+                <Icon name="terminal" size={13} />Terminal
+              </button>
+              <button type="button" aria-pressed={chatOpen} onClick={e => chooseMode(e.currentTarget, true)}>
+                <Icon name="thread" size={13} />Chat
+              </button>
+            </div>
+          )}
+          {!hasReview && data.files != null && data.files > 0 && (
             <span title={data.paths?.length ? data.paths.join("\n") : "uncommitted changes in worktree"}>
               {data.files} file{data.files === 1 ? "" : "s"}
             </span>
@@ -602,6 +654,14 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
           )}
         </div>
       )}
+      {chatOpen && data.id ? (
+        <div className="cv-projects cv-canvas-thread nodrag nopan nokey nowheel"
+          style={{ "--cv-thread-height": `${explicitH ? Math.max(84, explicitH - 230) : 112}px` } as React.CSSProperties}
+          onClick={event => event.stopPropagation()}>
+          <ProjectThread key={sessionKey} agent={{ id: data.id, name: data.name }} canvas={canvas}
+            project={project} />
+        </div>
+      ) : <>
       {summaries && (data.task || data.id) && (
         <AgentTaskLine agentId={data.id} status={data.status} staticTask={data.task} />
       )}
@@ -612,20 +672,27 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
           className="nodrag"
           aria-label={`Send instruction to ${termTitle}`}
           onClick={(e) => e.stopPropagation()}
-          onSubmit={(e) => {
+          onSubmit={async (e) => {
             e.preventDefault();
             // Read the submitted text from the form, not only from state:
             // under render pressure a controlled value can lag the DOM for a
             // frame and a fast type+Enter would otherwise submit an empty
             // (or stale) message and silently drop the input.
             const message = (new FormData(e.currentTarget).get("steering")?.toString() ?? steeringText).trim();
-            if (!message || !canSteer) return;
+            if (!message || !canSteer || submitting.current) return;
             // Raw PTYs submit on CR. LF is Ctrl+J in raw mode and may only
             // insert a newline into interactive CLIs such as Codex.
-            useBoard.getState().sendInput(data.id!, new TextEncoder().encode(`${message}\r`));
-            setSteeringText("");
-            setSteeringState("sent");
             window.clearTimeout(steeringTimer.current);
+            submitting.current = true;
+            setSteeringState("sending");
+            const receipt = await useBoard.getState().submitInstruction(data.id!, new TextEncoder().encode(`${message}\r`));
+            submitting.current = false;
+            if (receipt !== "written" && receipt !== "held") {
+              setSteeringState("failed");
+              return;
+            }
+            setSteeringText("");
+            setSteeringState(receipt === "held" ? "held" : "sent");
             steeringTimer.current = window.setTimeout(() => setSteeringState("idle"), 1800);
           }}
           style={{
@@ -646,8 +713,9 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
             className="nodrag nowheel"
             rows={1}
             value={steeringText}
-            disabled={!canSteer}
-            placeholder={canSteer ? "Send a direction…" : "Session ended"}
+            disabled={ended}
+            readOnly={observerReadOnly || steeringState === "sending"}
+            placeholder={ended ? "Session ended" : observerReadOnly ? "Read-only observer" : reconnecting ? "Draft a direction…" : "Send a direction…"}
             onPointerDown={(e) => e.stopPropagation()}
             onKeyDown={(e) => {
               e.stopPropagation();
@@ -682,8 +750,8 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
           <button
             type="submit"
             aria-label={`Send instruction to ${termTitle}`}
-            title={canSteer ? "Send instruction (Enter)" : "Session ended"}
-            disabled={!canSteer || !steeringText.trim()}
+            title={ended ? "Session ended" : observerReadOnly ? "Read-only observer" : reconnecting ? "Waiting for connection" : "Send instruction (Enter)"}
+            disabled={!canSteer || steeringState === "sending" || !steeringText.trim()}
             onPointerDown={(e) => e.stopPropagation()}
             style={{
               alignSelf: "flex-end",
@@ -700,10 +768,20 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
               opacity: canSteer && steeringText.trim() ? 1 : 0.48,
             }}
           >
-            {steeringState === "sent" ? "Sent" : "Send"}
+            {steeringState === "sending" ? "Sending…" : steeringState === "failed" ? "Retry" : steeringState === "sent" ? "Sent" : steeringState === "held" ? "Held" : "Send"}
           </button>
         </form>
       )}
+      {reconnecting && (
+        <small role="status">Reconnecting… Drafts stay here until you send.</small>
+      )}
+      {steeringState === "failed" && (
+        <small role="alert">Delivery rejected or unconfirmed. Check the terminal before retrying.</small>
+      )}
+      {steeringState === "held" && (
+        <small role="status">Input held for approval. Review it in Inbox or on this card.</small>
+      )}
+      </>}
       {data.pendingApproval && (
         <div
           className="nodrag"
@@ -781,6 +859,14 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
           color: "var(--cv-ink-faint)",
         }}
       >
+          {hasReview && data.id && (
+            <button className="cv-session-review nodrag nopan" type="button"
+              aria-label={`Review changes for ${data.name}`}
+              title={`Review ${data.branch ?? data.name}`}
+              onClick={event => { event.stopPropagation(); useBoard.getState().openReview(data.id); }}>
+              <Icon name="git" size={13} />Review{data.files ? ` · ${data.files}` : ""}
+            </button>
+          )}
         {data.permission === "auto_accept" && (
           <span style={{ color: "var(--cv-perm)", fontWeight: 600 }}>▸ accept edits on</span>
         )}
@@ -793,6 +879,7 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
           <span
             style={{
               fontFamily: "var(--cv-font-mono)",
+              overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0,
               marginLeft: data.permission === "auto_accept" ? 8 : 0,
             }}
             title="worktree branch"
@@ -1361,6 +1448,8 @@ export const WebNode = memo(function WebNode({
   const notify = useBoard((s) => s.notify);
   const activeBoard = useBoard((s) => s.activeBoard);
   const agents = useBoard((s) => s.agents);
+  const [annotation, setAnnotation] = useState<PreviewAnnotation | null>(null);
+  const [drawing, setDrawing] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
   const headerRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -1379,12 +1468,12 @@ export const WebNode = memo(function WebNode({
     };
   }, [pickerOpen]);
   const availableAgents = useMemo(() => Object.values(agents)
-    .filter((agent) => (agent.board_id ?? "main") === activeBoard && agent.status !== "exited" && agent.status !== "done")
+    .filter((agent) => (agent.board_id ?? "main") === activeBoard && agent.status !== "exited" && agent.status !== "done" && isChatAgentCommand(agent.command))
     .sort((a, b) => a.name.localeCompare(b.name)), [agents, activeBoard]);
   const sendToAgent = (agentId: string, agentName: string) => {
-    const sent = sendAgentMessage(agentId, buildPreviewPrompt(data.url));
+    const sent = sendAgentMessage(agentId, buildPreviewPrompt(data.url, annotation ?? undefined));
     setPickerOpen(false);
-    notify(sent ? `preview sent to ${agentName}` : `preview not sent to ${agentName}`);
+    notify(sent ? `preview queued for ${agentName}` : `preview not sent to ${agentName}`);
   };
   return (
     <div
@@ -1430,10 +1519,15 @@ export const WebNode = memo(function WebNode({
         </span>
         <CardChrome>
           <CardChromeButton
+            icon="annotate"
+            title={drawing ? "cancel annotation" : annotation ? "replace region" : "annotate region"}
+            onClick={() => { setPickerOpen(false); setDrawing(!drawing); }}
+          />
+          {!drawing && <CardChromeButton
             icon="thread"
             title="send page to agent"
             onClick={() => setPickerOpen((open) => !open)}
-          />
+          />}
           <CardChromeButton
             icon="open"
             title="open in browser"
@@ -1455,6 +1549,7 @@ export const WebNode = memo(function WebNode({
               top: "calc(100% + 6px)",
               right: 8,
               zIndex: 20,
+              maxHeight: 150, overflowY: "auto",
               width: "min(280px, calc(100% - 16px))",
               padding: 6,
               borderRadius: 12,
@@ -1465,11 +1560,11 @@ export const WebNode = memo(function WebNode({
             }}
           >
             <div style={{ padding: "5px 8px 7px", fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)" }}>
-              Send this page for review
+              {annotation ? "Send annotated region for review" : "Send this page for review"}
             </div>
             {availableAgents.length === 0 ? (
               <div style={{ padding: "6px 8px 8px", fontSize: "var(--cv-text-xs)", color: "var(--cv-ink-dim)" }}>
-                No running agents on this board
+                No running chat agents on this board
               </div>
             ) : availableAgents.map((agent) => (
               <button
@@ -1501,12 +1596,18 @@ export const WebNode = memo(function WebNode({
           </div>
         )}
       </div>
-      <iframe
-        src={data.url}
-        title={data.url}
-        className="nodrag"
-        style={{ flex: 1, border: "none", background: "#fff" }}
-      />
+      <div className="cv-preview-body">
+        <iframe
+          src={data.url}
+          title={data.url}
+          className="nodrag nowheel"
+          style={{ border: "none", background: "#fff" }}
+          onLoad={() => { setAnnotation(null); setDrawing(false); }}
+        />
+        <PreviewRegion key={drawing ? "draw" : "saved"} drawing={drawing} saved={annotation}
+          cancel={() => setDrawing(false)}
+          commit={value => { setAnnotation(value); setDrawing(false); }} />
+      </div>
     </div>
   );
 });

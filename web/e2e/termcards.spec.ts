@@ -281,9 +281,9 @@ test("supervised terminal input is denied or released only from the approval con
   const input = card.getByTestId("agent-steering-input");
   await input.fill(`rm -rf ${deniedMarker}`);
   await input.press("Enter");
-  await expect(card.getByText(`rm -rf ${deniedMarker}`, { exact: true })).toBeVisible({ timeout: 8_000 });
+  await expect(card.locator(`div[title="rm -rf ${deniedMarker}"]`)).toBeVisible({ timeout: 8_000 });
   await card.getByRole("button", { name: "deny", exact: true }).click();
-  await expect(card.getByText(`rm -rf ${deniedMarker}`, { exact: true })).toHaveCount(0);
+  await expect(card.locator(`div[title="rm -rf ${deniedMarker}"]`)).toHaveCount(0);
   const drawerButton = card.locator("[title='Open terminal']");
   await card.locator("[data-testid='agent-card-header']").click();
   await drawerButton.click();
@@ -294,9 +294,35 @@ test("supervised terminal input is denied or released only from the approval con
   const allowedCommand = `rm -rf missing-${allowedMarker}; printf '%s\\n' '${allowedMarker}'`;
   await input.fill(allowedCommand);
   await input.press("Enter");
-  await expect(card.getByText(allowedCommand, { exact: true })).toBeVisible({ timeout: 8_000 });
+  await expect(card.locator("div[title]").filter({ hasText: allowedCommand }).first()).toBeVisible({ timeout: 8_000 });
   await card.getByRole("button", { name: "allow", exact: true }).click();
   await expect(terminalRows).toContainText(allowedMarker, { timeout: 8_000 });
+});
+
+test("inline steering preserves a refused write until an explicit retry", async ({ page }) => {
+  await boot(page);
+  await spawnTerm(page);
+  const card = page.locator(".agent-card").first();
+  const input = card.getByTestId("agent-steering-input");
+  const message = "echo retry-pty-ok";
+  await input.fill(message);
+  await page.evaluate(() => {
+    const send = WebSocket.prototype.send;
+    WebSocket.prototype.send = function (data) {
+      if (typeof data === "string" && data.includes("coordinator_input")) {
+        WebSocket.prototype.send = send;
+        throw new DOMException("Socket unavailable", "InvalidStateError");
+      }
+      return send.call(this, data);
+    };
+  });
+  await input.press("Enter");
+  await expect(input).toHaveValue(message);
+  await expect(card.getByRole("alert")).toContainText("Delivery rejected or unconfirmed");
+  await card.getByRole("button", { name: /Send instruction/ }).click();
+  await expect(input).toHaveValue("");
+  await expect(card.getByRole("alert")).toHaveCount(0);
+  await expect(card.getByTestId("agent-terminal-preview")).toContainText("retry-pty-ok");
 });
 
 test("inline steering does not submit while an IME candidate is composing", async ({ page }) => {
@@ -496,11 +522,10 @@ test("split down stacks a second live pane below the first", async ({ page }) =>
   await expect(panes).toHaveCount(2, { timeout: 6_000 });
   // down = vertical arrangement: the second pane sits BELOW the first,
   // not beside it — that's what distinguishes it from split right.
-  const b0 = await panes.nth(0).boundingBox();
-  const b1 = await panes.nth(1).boundingBox();
-  expect(b0).not.toBeNull();
-  expect(b1).not.toBeNull();
-  expect(b1!.y).toBeGreaterThan(b0!.y + b0!.height - 40);
+  // Measure both panes in the same frame after xterm refits the split.
+  await expect.poll(() => panes.evaluateAll(([first, second]) =>
+    second.getBoundingClientRect().top - first.getBoundingClientRect().bottom
+  )).toBeGreaterThanOrEqual(0);
   // PTY-level: typing into the second pane produces output in ITS rows,
   // and the first pane stays clean — the panes are independent sessions.
   await panes.nth(1).click();
@@ -1399,7 +1424,7 @@ test("exited Gemini node continues its conversation in the same worktree", async
   }
 });
 
-test("PTY resize made while disconnected is replayed after reconnect", async ({ page }) => {
+async function trackTerminalSockets(page: import("@playwright/test").Page) {
   await page.addInitScript(() => {
     const NativeWebSocket = window.WebSocket;
     const sockets: WebSocket[] = [];
@@ -1412,6 +1437,43 @@ test("PTY resize made while disconnected is replayed after reconnect", async ({ 
       },
     });
   });
+}
+
+test("offline terminal keeps an editable draft and never replays it on reconnect", async ({ page, context }) => {
+  await trackTerminalSockets(page);
+  await boot(page);
+  await spawnTerm(page);
+  const card = page.locator(".agent-card").first();
+  const input = card.getByTestId("agent-steering-input");
+  const preview = card.getByTestId("agent-terminal-preview");
+  const send = card.getByRole("button", { name: /Send instruction/ });
+  await input.fill("saved=continuity; echo ready-$saved");
+  await input.press("Enter");
+  await expect(preview).toContainText("ready-continuity");
+  await input.fill("echo after-");
+  await context.setOffline(true);
+  try {
+    await page.evaluate(() => (window as any).__canvasSockets[0].close());
+    await expect(send).toBeDisabled();
+    await expect(input).toBeEditable();
+    await expect(card.getByRole("status").filter({ hasText: "Reconnecting" })).toBeVisible();
+    await input.press("End");
+    await input.pressSequentially("$saved");
+    await input.press("Enter");
+    await expect(input).toHaveValue("echo after-$saved");
+  } finally {
+    await context.setOffline(false);
+  }
+  await expect(send).toBeEnabled({ timeout: 15000 });
+  await expect(input).toHaveValue("echo after-$saved");
+  await expect(preview).not.toContainText("after-continuity");
+  await input.press("Enter");
+  await expect(preview).toContainText("after-continuity");
+  await expect(input).toHaveValue("");
+});
+
+test("PTY resize made while disconnected is replayed after reconnect", async ({ page }) => {
+  await trackTerminalSockets(page);
   await boot(page);
   await spawnTerm(page);
   await openDrawer(page);

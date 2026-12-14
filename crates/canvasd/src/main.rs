@@ -65,6 +65,9 @@ struct AppState {
     pending_fallbacks: Arc<std::sync::Mutex<std::collections::HashMap<String, FallbackState>>>,
     /// agent_id → held PTY input bytes a supervised agent needs approval for.
     pending_inputs: Arc<std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>>,
+    /// Lazily-cached durable privacy class: bot-launched task terminals may
+    /// contain operator instructions in their input echo and transcript.
+    private_agents: Arc<std::sync::Mutex<std::collections::HashMap<String, bool>>>,
     /// `loop_id:agent_id` → the match pattern was present on the previous
     /// tick — edge detection so a sticky pattern fires once per presence,
     /// and respawn can reset it for a revived agent.
@@ -286,7 +289,26 @@ fn write_approved_input(
 #[allow(clippy::large_enum_variant)]
 enum Event {
     Control(ServerMsg),
-    PtyOutput(AgentId, Vec<u8>),
+    /// Agent output plus its terminal privacy class. The flag travels with
+    /// the bytes because a fresh PTY can emit before its spawn transaction
+    /// has linked the bot reservation in SQLite.
+    PtyOutput(AgentId, Vec<u8>, bool),
+}
+
+/// Durable terminal privacy lookup, cached per agent id. Bot reservation
+/// links never move from one agent to an unrelated reused id, so negative
+/// answers are stable for the lifetime of that id.
+pub(crate) fn agent_is_private(state: &AppState, agent_id: &str) -> bool {
+    if let Some(private) = state.private_agents.lock().unwrap().get(agent_id) {
+        return *private;
+    }
+    let private = state.store.bot_run_has_agent(agent_id).unwrap_or(false);
+    state
+        .private_agents
+        .lock()
+        .unwrap()
+        .insert(agent_id.to_string(), private);
+    private
 }
 
 #[derive(Debug, Deserialize)]
@@ -698,6 +720,8 @@ struct FallbackState {
     /// original DIED within seconds of launch, so its copy of the task
     /// never completed and re-running it is the correct retry semantics.
     initial_input: Option<String>,
+    /// Bot task reservation carried across fallback replacements.
+    bot_task_id: Option<String>,
 }
 
 /// Registration-completion gate handed back from [`spawn_agent`]. The
@@ -741,6 +765,7 @@ fn spawn_agent(
     board_id: Option<&str>,
     account_id: Option<&str>,
     initial_input: Option<&str>,
+    bot_task_id: Option<&str>,
     chain_override: Option<Vec<String>>,
     automation: Option<(u64, bool)>,
 ) -> Result<(String, Option<String>, RegistrationGate)> {
@@ -756,6 +781,7 @@ fn spawn_agent(
         board_id,
         account_id,
         initial_input,
+        bot_task_id,
         chain_override,
         automation,
     )
@@ -789,6 +815,7 @@ fn spawn_agent_preallocated(
         board_id,
         account_id,
         initial_input,
+        None,
         // Preallocated spawns are exact relaunches: fallback would move the
         // replacement into a different worktree than the prepared copy.
         Some(vec![command.to_string()]),
@@ -819,22 +846,29 @@ fn spawn_agent_inner(
     board_id: Option<&str>,
     account_id: Option<&str>,
     initial_input: Option<&str>,
+    bot_task_id: Option<&str>,
     chain_override: Option<Vec<String>>,
     automation: Option<(u64, bool)>,
 ) -> Result<(String, Option<String>, RegistrationGate)> {
     let (out_tx, mut out_rx) = mpsc::channel::<(String, Vec<u8>)>(256);
-    let (exit_tx, mut exit_rx) = mpsc::unbounded_channel::<String>();
+    let (exit_tx, mut raw_exit_rx) = mpsc::unbounded_channel::<String>();
+    // Timestamp exits before the registration gate. The gate can rightly
+    // delay processing while SQLite/pty registration finishes, but that
+    // transport delay must not make an immediate CLI death look old enough
+    // to skip chain fallback.
+    let (timed_exit_tx, mut exit_rx) = mpsc::unbounded_channel::<(String, std::time::Instant)>();
+    tokio::spawn(async move {
+        while let Some(id) = raw_exit_rx.recv().await {
+            if timed_exit_tx.send((id, std::time::Instant::now())).is_err() {
+                break;
+            }
+        }
+    });
     // The exit watcher waits on this gate before processing any exit —
     // the PTY reader can report a death before spawn even returns, and
     // without the gate that exit would be handled with fallback state,
     // automation metadata, or delegation tickets not yet registered.
     let (ready_tx, ready_rx) = tokio::sync::oneshot::channel::<()>();
-    let ev = state.events.clone();
-    tokio::spawn(async move {
-        while let Some((id, bytes)) = out_rx.recv().await {
-            let _ = ev.send(Event::PtyOutput(id, bytes));
-        }
-    });
     let state_fb = state.clone();
     let ev2 = state.events.clone();
     let store2 = state.store.clone();
@@ -847,14 +881,15 @@ fn spawn_agent_inner(
         // registration for this agent is complete. Dropping the sender
         // (spawn error paths) releases the watcher too.
         let _ = ready_rx.await;
-        while let Some(id) = exit_rx.recv().await {
+        while let Some((id, exited_at)) = exit_rx.recv().await {
             let mut fallback_started = false;
             // Chain fallback: a PTY dying within seconds of launch never gave
             // the user a working agent — retry the next CLI with the same
             // parameters and announce the replacement.
             let fb = state_fb.pending_fallbacks.lock().unwrap().remove(&id);
             if let Some(fb) = fb {
-                if fb.spawned_at.elapsed() < std::time::Duration::from_secs(5)
+                if exited_at.saturating_duration_since(fb.spawned_at)
+                    < std::time::Duration::from_secs(5)
                     && !fb.remaining.is_empty()
                     && agents3
                         .scrollback(&id)
@@ -882,6 +917,7 @@ fn spawn_agent_inner(
                         fb.board_id.as_deref(),
                         fb.account_id.as_deref(),
                         fb.initial_input.as_deref(),
+                        fb.bot_task_id.as_deref(),
                         // The replacement's chain is what remained — never
                         // recomputed, so a fully-dead chain ends instead of
                         // looping through the same failing CLIs forever.
@@ -954,7 +990,9 @@ fn spawn_agent_inner(
                             .agents
                             .worktree(&new_id)
                             .map(|p| p.to_string_lossy().to_string());
+                        let private = agent_is_private(&state_fb, &new_id);
                         let _ = state_fb.events.send(Event::Control(ServerMsg::Spawned {
+                            private,
                             agent_id: new_id,
                             name: fb_nm,
                             command: fb_cmd,
@@ -1038,10 +1076,36 @@ fn spawn_agent_inner(
         }
     });
 
-    let repo_root = match workspace_id.and_then(|w| state.store.workspace_repo(w).ok().flatten()) {
-        Some(repo) => PathBuf::from(repo),
+    let repo_root = match workspace_id {
+        Some(workspace) => PathBuf::from(
+            state
+                .store
+                .workspace_repo(workspace)?
+                .ok_or_else(|| anyhow!("workspace no longer exists"))?,
+        ),
         None => state.repo_root.clone(),
     };
+    // Board: explicit, else the workspace's board, else 'main'. Resolve it
+    // before launch because bot reservations are keyed by board and the first
+    // PTY byte must already carry the right privacy class.
+    let board = board_id
+        .map(|b| b.to_string())
+        .or_else(|| workspace_id.and_then(|w| state.store.workspace_board(w).ok().flatten()));
+    let private = bot_task_id.is_some()
+        || state
+            .store
+            .bot_run_reserved(board.as_deref(), name)
+            .unwrap_or(false)
+        || existing_id
+            .or(preallocated_id)
+            .map(|id| state.store.bot_run_has_agent(id).unwrap_or(false))
+            .unwrap_or(false);
+    let ev = state.events.clone();
+    tokio::spawn(async move {
+        while let Some((id, bytes)) = out_rx.recv().await {
+            let _ = ev.send(Event::PtyOutput(id, bytes, private));
+        }
+    });
     // Named account: give the CLI its own config dir so several sign-ins
     // of the same agent coexist (e.g. two Codex accounts side by side).
     let pty_env: Vec<(String, String)> = account_id
@@ -1138,6 +1202,13 @@ fn spawn_agent_inner(
             }
         }
     };
+    if private {
+        state
+            .private_agents
+            .lock()
+            .unwrap()
+            .insert(id.clone(), true);
+    }
     // Automation guardrails attach here — inside the spawn, before the
     // registration gate fires — so even a PTY dying in the meantime is
     // handled with the policy in place, and the fallback state carries it
@@ -1164,6 +1235,7 @@ fn spawn_agent_inner(
                 automation,
                 remaining,
                 initial_input: initial_input.map(str::to_string),
+                bot_task_id: bot_task_id.map(str::to_string),
             },
         );
     }
@@ -1173,14 +1245,10 @@ fn spawn_agent_inner(
         .as_ref()
         .map(|prepared| prepared.display_command.as_str())
         .unwrap_or(cmd_attempt.as_str());
-    // Board: explicit, else the workspace's board, else 'main'.
-    let board = board_id
-        .map(|b| b.to_string())
-        .or_else(|| workspace_id.and_then(|w| state.store.workspace_board(w).ok().flatten()));
     let persist_result = if existing_id.is_some() {
         state.store.agent_restarted(&id)
     } else {
-        state.store.agent_spawned(
+        state.store.agent_spawned_with_bot_task(
             &id,
             name,
             command,
@@ -1189,6 +1257,7 @@ fn spawn_agent_inner(
             permission,
             board.as_deref(),
             account_id,
+            bot_task_id,
         )
     };
     if let Err(e) = persist_result {
@@ -1252,6 +1321,7 @@ fn respawn_agent(state: &Arc<AppState>, agent_id: &str) -> Result<()> {
         board_id.as_deref(),
         account_id.as_deref(),
         None,
+        None,
         Some(vec![command.clone()]),
         None,
     )?;
@@ -1264,7 +1334,9 @@ fn respawn_agent(state: &Arc<AppState>, agent_id: &str) -> Result<()> {
     }
     // Registration is complete — release the exit watcher.
     let _ = ready.send(());
+    let private = agent_is_private(state, &id);
     let _ = state.events.send(Event::Control(ServerMsg::Spawned {
+        private,
         agent_id: id.clone(),
         name,
         command,
@@ -1281,7 +1353,10 @@ fn respawn_agent(state: &Arc<AppState>, agent_id: &str) -> Result<()> {
     // where loop tickers would re-match stale output.
     if let Some(bytes) = state.agents.scrollback(&id) {
         if !bytes.is_empty() {
-            let _ = state.events.send(Event::PtyOutput(id.clone(), bytes));
+            let private = agent_is_private(state, &id);
+            let _ = state
+                .events
+                .send(Event::PtyOutput(id.clone(), bytes, private));
         }
     }
     let _ = state.events.send(Event::Control(ServerMsg::Status {
@@ -1452,7 +1527,38 @@ async fn handle_socket(
         state.repo_url.clone(),
         canvasd::control::approval_lines(&state.pending_inputs),
     ) {
-        Ok(snapshot) => {
+        Ok(mut snapshot) => {
+            if scope == TokenScope::Observer {
+                if let ServerMsg::Snapshot {
+                    approvals,
+                    artifacts,
+                    delegations,
+                    ..
+                } = &mut snapshot
+                {
+                    approvals.retain(|agent_id, _| !agent_is_private(&state, agent_id));
+                    artifacts.retain(|artifact| {
+                        artifact
+                            .agent_id
+                            .as_deref()
+                            .map(|agent_id| !agent_is_private(&state, agent_id))
+                            .unwrap_or(true)
+                    });
+                    delegations.retain(|edge| {
+                        !agent_is_private(&state, &edge.from) && !agent_is_private(&state, &edge.to)
+                    });
+                }
+            }
+            #[derive(serde::Serialize)]
+            struct SocketSnapshot {
+                #[serde(flatten)]
+                snapshot: ServerMsg,
+                bot_access: bool,
+            }
+            let snapshot = SocketSnapshot {
+                snapshot,
+                bot_access: scope == TokenScope::Operator,
+            };
             if let Ok(text) = serde_json::to_string(&snapshot) {
                 let _ = socket.send(Message::Text(text.into())).await;
             }
@@ -1466,6 +1572,9 @@ async fn handle_socket(
     let mut replayed = std::collections::HashSet::new();
     for id in state.agents.list() {
         replayed.insert(id.clone());
+        if scope == TokenScope::Observer && agent_is_private(&state, &id) {
+            continue;
+        }
         if let Some(buf) = state.agents.scrollback(&id) {
             if !buf.is_empty() {
                 let _ = socket
@@ -1479,7 +1588,9 @@ async fn handle_socket(
     // board snapshot advertises. Replay those buffers too so a restored
     // terminal does not open as a blank pane after app restart.
     for (id, ..) in state.store.agents_snapshot().unwrap_or_default() {
-        if replayed.contains(&id) {
+        if replayed.contains(&id)
+            || (scope == TokenScope::Observer && agent_is_private(&state, &id))
+        {
             continue;
         }
         if let Some(buf) = state.agents.scrollback(&id) {
@@ -1494,10 +1605,39 @@ async fn handle_socket(
     // Fan-out task: broadcast events → socket (JSON for control, binary for PTY).
     let (out_tx, mut out_rx) = mpsc::channel::<Message>(256);
     let writer_state = state.clone();
+    let writer_scope = scope;
     tokio::spawn(async move {
         loop {
             match rx.recv().await {
+                // A private profile must never be delivered by the shared event stream.
+                Ok(Event::Control(ServerMsg::Bots { .. })) => continue,
                 Ok(Event::Control(msg)) => {
+                    if writer_scope == TokenScope::Observer {
+                        let private_terminal_event = match &msg {
+                            ServerMsg::Activity { agent_id, .. }
+                            | ServerMsg::NeedsApproval { agent_id, .. } => {
+                                agent_is_private(&writer_state, agent_id)
+                            }
+                            ServerMsg::ArtifactCreated { artifact } => artifact
+                                .agent_id
+                                .as_deref()
+                                .map(|agent_id| agent_is_private(&writer_state, agent_id))
+                                .unwrap_or(false),
+                            ServerMsg::Delegation { from, to, .. } => {
+                                agent_is_private(&writer_state, from)
+                                    || agent_is_private(&writer_state, to)
+                            }
+                            ServerMsg::Result { edge_id, .. }
+                            | ServerMsg::DelegationFailed { edge_id } => writer_state
+                                .store
+                                .delegation_involves_private_agent(edge_id)
+                                .unwrap_or(false),
+                            _ => false,
+                        };
+                        if private_terminal_event {
+                            continue;
+                        }
+                    }
                     let Ok(text) = serde_json::to_string(&msg) else {
                         continue;
                     };
@@ -1505,7 +1645,10 @@ async fn handle_socket(
                         break;
                     }
                 }
-                Ok(Event::PtyOutput(id, bytes)) => {
+                Ok(Event::PtyOutput(id, bytes, private)) => {
+                    if writer_scope == TokenScope::Observer && private {
+                        continue;
+                    }
                     if out_tx
                         .send(Message::Binary(encode_pty_frame(&id, &bytes).into()))
                         .await
@@ -1522,10 +1665,6 @@ async fn handle_socket(
         }
         drop(writer_state);
     });
-
-    let send_control = |msg: ServerMsg| {
-        let _ = state.events.send(Event::Control(msg));
-    };
 
     // Credentials are re-validated on a timer so an expiring or revoked
     // token cannot keep a live socket past its lifetime.
@@ -1579,7 +1718,21 @@ async fn handle_socket(
                         close_rate_limited_socket(&mut socket, "control input rate exceeded").await;
                         break;
                     }
-                    handle_client_msg_scoped(&text, &state, &send_control, scope);
+                    // RPC results belong to the requester, even when two clients
+                    // happen to choose the same request ID.
+                    let direct = std::cell::RefCell::new(Vec::new());
+                    handle_client_msg_scoped(&text, &state, &|msg| {
+                        if matches!(msg,ServerMsg::Bots{..}|ServerMsg::TaskBranches{..}|ServerMsg::Error{..}|ServerMsg::SpawnFailed{..}|ServerMsg::SessionDigest{..}|ServerMsg::StudioDocMd{..}|ServerMsg::CoordinatorInputResult{..}) {
+                            if let Ok(json)=serde_json::to_string(&msg) {
+                                direct.borrow_mut().push(Message::Text(json.into()));
+                            }
+                        } else {
+                            let _ = state.events.send(Event::Control(msg));
+                        }
+                    }, scope);
+                    for reply in direct.into_inner() {
+                        if socket.send(reply).await.is_err() {return;}
+                    }
                 }
                 Message::Binary(frame) => {
                     if !state.ws_ingress.allow_pty(frame.len()) {
@@ -1856,11 +2009,29 @@ fn handle_client_msg_scoped(
     };
 
     if scope == TokenScope::Observer && msg.is_mutation() {
-        send_control(ServerMsg::Error {
-            agent_id: None,
-            message: OBSERVER_READ_ONLY.into(),
-        });
+        if let ClientMsg::CoordinatorInput(request) = msg {
+            send_control(
+                canvasd::protocol::CoordinatorInputReceipt::rejected(OBSERVER_READ_ONLY)
+                    .for_request(request),
+            );
+        } else {
+            send_control(ServerMsg::Error {
+                agent_id: None,
+                message: OBSERVER_READ_ONLY.into(),
+            });
+        }
         return;
+    }
+    if scope == TokenScope::Observer {
+        if let ClientMsg::Transcript { agent_id } = &msg {
+            if agent_is_private(state, agent_id) {
+                send_control(ServerMsg::Error {
+                    agent_id: Some(agent_id.clone()),
+                    message: "private bot terminal transcripts are operator-only".into(),
+                });
+                return;
+            }
+        }
     }
 
     match msg {
@@ -1901,7 +2072,40 @@ fn handle_client_msg_scoped(
             workspace_id,
             chain,
         } => handlers::boards::handle_set_agent_chain(state, send_control, workspace_id, chain),
+        ClientMsg::Bots {
+            request_id,
+            board,
+            action,
+        } => {
+            let (data, error) = match state.store.bot_action(&board, action) {
+                Ok(data) => (Some(data), None),
+                Err(e) => (None, Some(e.to_string())),
+            };
+            send_control(ServerMsg::Bots {
+                request_id,
+                data,
+                error,
+            });
+        }
+        ClientMsg::TaskBranches {
+            request_id,
+            workspace_id,
+        } => {
+            let result =
+                canvasd::agent::task_root(&state.store, &state.repo_root, workspace_id.as_deref())
+                    .and_then(|root| canvasd::agent::task_branches(&root));
+            let (branches, error) = match result {
+                Ok(branches) => (branches, None),
+                Err(e) => (vec![], Some(e.to_string())),
+            };
+            send_control(ServerMsg::TaskBranches {
+                request_id,
+                branches,
+                error,
+            });
+        }
         ClientMsg::SpawnAgent {
+            base_ref,
             name,
             command,
             cwd,
@@ -1910,8 +2114,10 @@ fn handle_client_msg_scoped(
             board_id,
             account_id,
             initial_input,
+            bot_task_id,
         } => handlers::agents::handle_spawn_agent(
             state,
+            base_ref,
             send_control,
             name,
             command,
@@ -1921,6 +2127,7 @@ fn handle_client_msg_scoped(
             board_id,
             account_id,
             initial_input,
+            bot_task_id,
         ),
         ClientMsg::ResumeAgent { agent_id } => {
             handlers::agents::handle_resume_agent(state, send_control, agent_id)
@@ -2262,12 +2469,18 @@ fn handle_client_msg_scoped(
         ClientMsg::NoteDelete { note_id } => {
             handlers::knowledge::handle_note_delete(state, send_control, note_id)
         }
-        ClientMsg::Digest { board_id } => {
-            handlers::knowledge::handle_digest(state, send_control, board_id)
-        }
-        ClientMsg::StudioDoc { board_id } => {
-            handlers::knowledge::handle_studio_doc(state, send_control, board_id)
-        }
+        ClientMsg::Digest { board_id } => handlers::knowledge::handle_digest(
+            state,
+            send_control,
+            board_id,
+            scope == TokenScope::Operator,
+        ),
+        ClientMsg::StudioDoc { board_id } => handlers::knowledge::handle_studio_doc(
+            state,
+            send_control,
+            board_id,
+            scope == TokenScope::Operator,
+        ),
         ClientMsg::MemoryRead { node_id } => {
             handlers::knowledge::handle_memory_read(state, send_control, node_id)
         }
@@ -2369,7 +2582,8 @@ fn fire_loop(state: &Arc<AppState>, row: &store::LoopRow, manual: bool) -> Vec<(
 
 /// Shared by the manual RunAutomation arm and the schedule ticker:
 /// spawn the automation's agent, mark its guardrails, stamp the run.
-fn run_automation_row(state: &Arc<AppState>, row: store::AutomationRow) {
+fn run_automation_row(state: &Arc<AppState>, row: store::AutomationRow, scheduled: bool) {
+    let due = if scheduled { row.10.clone() } else { None };
     let (
         automation_id,
         name,
@@ -2396,13 +2610,22 @@ fn run_automation_row(state: &Arc<AppState>, row: store::AutomationRow) {
         // injection re-runs the automation on the replacement CLI.
         Some(&prompt),
         None,
+        None,
         // Guardrails attach inside the spawn — before the registration
         // gate fires — and ride the fallback state, so a replacement keeps
         // the idle alert and approval policy of the original run.
         Some((idle_secs.max(0) as u64, on_approval == "deny")),
     ) {
         Ok((agent_id, run_board, ready)) => {
-            let _ = state.store.automation_ran(&automation_id);
+            let receipt = match &due {
+                Some(at) => state
+                    .store
+                    .automation_record_tick(&automation_id, at, Some(&agent_id)),
+                None => state.store.automation_ran(&automation_id),
+            };
+            if let Err(e) = receipt {
+                warn!(error=%e,"automation receipt unavailable");
+            }
             let run_stamp = state.store.automation_row(&automation_id).ok().flatten();
             if let Some((_, _, _, _, _, _, _, _, last_run_at, _, next_run_at)) = run_stamp {
                 let _ = state.events.send(Event::Control(ServerMsg::AutomationRan {
@@ -2415,7 +2638,9 @@ fn run_automation_row(state: &Arc<AppState>, row: store::AutomationRow) {
                 .agents
                 .worktree(&agent_id)
                 .map(|p| p.to_string_lossy().to_string());
+            let private = agent_is_private(state, &agent_id);
             let _ = state.events.send(Event::Control(ServerMsg::Spawned {
+                private,
                 agent_id: agent_id.clone(),
                 name,
                 command,
@@ -2505,6 +2730,14 @@ fn run_automation_row(state: &Arc<AppState>, row: store::AutomationRow) {
             let _ = ready.send(());
         }
         Err(e) => {
+            if let Some(at) = due {
+                if let Err(err) = state
+                    .store
+                    .automation_record_tick(&automation_id, &at, None)
+                {
+                    warn!(error=%err,"automation failure receipt unavailable");
+                }
+            }
             let _ = state.events.send(Event::Control(ServerMsg::Error {
                 agent_id: None,
                 message: e.to_string(),
@@ -2796,6 +3029,7 @@ async fn main() -> Result<()> {
             std::collections::HashMap::new(),
         )),
         pending_inputs: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+        private_agents: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         match_seen: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         shares: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         allowed_roots: std::sync::Arc::new(std::sync::Mutex::new(allowed_roots)),
@@ -2908,9 +3142,11 @@ async fn main() -> Result<()> {
             }
             info!(agent_id = %id, "re-attached to supervised agent shell");
             let ev = state.events.clone();
+            let state_out = state.clone();
             tokio::spawn(async move {
                 while let Some((id, bytes)) = out_rx.recv().await {
-                    let _ = ev.send(Event::PtyOutput(id, bytes));
+                    let private = agent_is_private(&state_out, &id);
+                    let _ = ev.send(Event::PtyOutput(id, bytes, private));
                 }
             });
             let store2 = state.store.clone();
@@ -3120,7 +3356,11 @@ async fn main() -> Result<()> {
                     match store.automations_due() {
                         Ok(rows) => {
                             for row in rows {
-                                run_automation_row(&sched_state, row);
+                                match store.automation_claim_tick(&row) {
+                                    Ok(true) => run_automation_row(&sched_state, row, true),
+                                    Ok(false) => (),
+                                    Err(e) => warn!(error=%e,"automation reservation failed"),
+                                }
                             }
                         }
                         Err(e) => warn!(error = %e, "automation schedule check failed"),
@@ -3406,6 +3646,7 @@ mod vault_write_asset_sandbox_tests {
             pending_results: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             pending_fallbacks: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             pending_inputs: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            private_agents: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             match_seen: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             shares: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             allowed_roots: Arc::new(std::sync::Mutex::new(vec![
@@ -3678,6 +3919,7 @@ mod scope_tests {
             pending_results: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             pending_fallbacks: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             pending_inputs: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            private_agents: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             match_seen: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             shares: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             allowed_roots: Arc::new(std::sync::Mutex::new(vec![
@@ -3827,6 +4069,7 @@ mod exposure_tests {
             pending_results: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             pending_fallbacks: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             pending_inputs: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            private_agents: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             match_seen: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             shares: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             allowed_roots: Arc::new(std::sync::Mutex::new(vec![

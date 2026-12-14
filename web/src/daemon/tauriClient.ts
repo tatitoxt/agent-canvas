@@ -1,3 +1,4 @@
+import type { BotAction, BotData } from "../store/bots";
 // Tauri transport: same surface as CanvasClient but over native
 // commands (invoke) + events (listen) instead of a WebSocket.
 // Control payloads are identical ServerMsg JSON — one protocol, two transports.
@@ -145,8 +146,16 @@ export class TauriCanvasClient {
     );
   }
 
-  spawnAgent(name: string, command: string, cwd = ".", workspaceId?: string, permission?: string, boardId?: string, accountId?: string, initialInput?: string): boolean {
-    void invoke("spawn_agent", { name, command, cwd, workspaceId: workspaceId ?? null, permission: permission ?? null, boardId: boardId ?? null, accountId: accountId ?? null, initialInput: initialInput ?? null }).catch(
+  bots(board: string, action: BotAction): Promise<BotData> {
+    return invoke<BotData>("bots", { board, action });
+  }
+
+  taskBranches(workspaceId?: string): Promise<string[]> {
+    return invoke<string[]>("task_branches", { workspaceId: workspaceId ?? null });
+  }
+
+  spawnAgent(name: string, command: string, cwd = ".", workspaceId?: string, permission?: string, boardId?: string, accountId?: string, initialInput?: string, baseRef?: string, botTaskId?: string): boolean {
+    void invoke("spawn_agent", { ...(baseRef && { baseRef }), name, command, cwd, workspaceId: workspaceId ?? null, permission: permission ?? null, boardId: boardId ?? null, accountId: accountId ?? null, initialInput: initialInput ?? null, botTaskId: botTaskId ?? null }).catch(
       (e) => {
         this.handlers.onSpawnError?.(name);
         this.reportFailure("spawn_agent", e);
@@ -167,10 +176,21 @@ export class TauriCanvasClient {
   }
 
   ptyInput(agentId: string, bytes: Uint8Array): boolean {
-    void invoke("pty_input", { agentId, data: b64encode(bytes) })
-      .then(() => this.clearPtyFailures("pty_input", agentId))
-      .catch((error) => this.reportPtyFailure("pty_input", agentId, error));
+    if (this.disposed) return false;
+    void this.submitPtyInput(agentId, bytes);
     return true;
+  }
+
+  async submitPtyInput(agentId: string, bytes: Uint8Array): Promise<boolean> {
+    if (this.disposed) return false;
+    try {
+      await invoke("pty_input", { agentId, data: b64encode(bytes) });
+      this.clearPtyFailures("pty_input", agentId);
+      return true;
+    } catch (error) {
+      this.reportPtyFailure("pty_input", agentId, error);
+      return false;
+    }
   }
 
   coordinatorInput(agentId: string, canvasId: string, boardId: string, bytes: Uint8Array, requestId = coordinatorInputRequestId()): Promise<CoordinatorInputResult> {

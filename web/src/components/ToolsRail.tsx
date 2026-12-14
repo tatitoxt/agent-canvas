@@ -5,21 +5,22 @@ import { Icon } from "./icons";
 // they lazy-load instead of taxing every canvas boot.
 const TeamBuilder = lazy(() => import("./TeamBuilder").then((m) => ({ default: m.TeamBuilder })));
 const WebLauncher = lazy(() => import("./WebLauncher").then((m) => ({ default: m.WebLauncher })));
-import { useBoard } from "../store/board";
+import { useBoard, type BoardState } from "../store/board";
 
 const PANEL_ITEMS = [
   { key: "command", icon: "panels", label: "Command Center", hint: "projects, agents and worktrees" },
   { key: "inbox", icon: "inbox", label: "Inbox", hint: "tasks and agent requests" },
   { key: "sc", icon: "git", label: "Source Control", hint: "branches, changed files and push" },
-  { key: "review", icon: "pr", label: "Review", hint: "inspect agent output by file" },
-  { key: "prs", icon: "github", label: "Pull requests", hint: "review and merge requests" },
+  { key: "review", icon: "eye", label: "Review", hint: "inspect agent output by file" },
+  { key: "prs", icon: "pr-branch", label: "Pull requests", hint: "review and merge requests" },
   { key: "files", icon: "files", label: "Files", hint: "browse and preview workspace files" },
   { key: "explorer", icon: "explorer", label: "Explorer", hint: "browse repository files and preview code" },
-  { key: "vault", icon: "vault", label: "Obsidian", hint: "browse and edit your live vault" },
+  { key: "vault", icon: "obsidian", label: "Obsidian", hint: "browse and edit your live vault" },
   { key: "tickets", icon: "ticket", label: "Clave Tickets", hint: "delegations and task outcomes" },
   { key: "artifacts", icon: "artifacts", label: "Artifacts", hint: "saved notes and agent work" },
   { key: "thread", icon: "thread", label: "Thread", hint: "command the board in words" },
   { key: "automations", icon: "automations", label: "Automations" },
+  { key: "bots", icon: "bot", label: "Bots", hint: "project assistants and runs" },
   { key: "loops", icon: "loops", label: "Loops", hint: "re-send instructions on a cadence" },
   { key: "presets", icon: "presets", label: "Presets", hint: "saved board layouts" },
   { key: "memory", icon: "memory", label: "Memory" },
@@ -30,6 +31,20 @@ const PANEL_ITEMS = [
   { key: "settings", icon: "settings", label: "Settings" },
   { key: "issues", icon: "issue-open", label: "Issues", hint: "issues from the connected repo" },
 ] as const;
+
+// A split can outlive the original. Prefer the frontmost expanded instance.
+export function toolTargets(panels: BoardState["panelNodes"][string] = {}, z: BoardState["cardZ"]) {
+  const targets = new Map<string, { id: string; collapsed: boolean }>();
+  for (const [id, panel] of Object.entries(panels)) {
+    const prev = targets.get(panel.panel);
+    const collapsed = !!panel.collapsed;
+    if (!prev || (prev.collapsed && !collapsed) ||
+        (prev.collapsed === collapsed && (z[id] ?? 0) > (z[prev.id] ?? 0))) {
+      targets.set(panel.panel, { id, collapsed });
+    }
+  }
+  return targets;
+}
 
 const rowBtn: React.CSSProperties = {
   display: "flex",
@@ -77,11 +92,9 @@ export interface ToolsMenuActions {
 
 /** Tools launcher for board actions and the complete set of canvas panels. */
 export function ToolsMenu({
-  active,
   onSelect,
   actions,
 }: {
-  active: string;
   onSelect: (key: string) => void;
   actions: ToolsMenuActions;
 }) {
@@ -101,6 +114,20 @@ export function ToolsMenu({
   }, []);
 
   const activeBoard = useBoard((s) => s.activeBoard);
+  const panels = useBoard(s => open ? s.panelNodes[s.activeBoard] : undefined);
+  const order = useBoard(s => open ? s.cardZ : undefined);
+  const targets = toolTargets(panels, order ?? {});
+  const visit = (key: string) => {
+    const target = targets.get(key);
+    if (!target) onSelect(key);
+    else {
+      const board = useBoard.getState();
+      if (target.collapsed) board.collapsePanelNode(target.id);
+      board.bringCardToFront(target.id);
+      board.requestFocus(target.id);
+    }
+    dismiss();
+  };
   const spawnOrchestrator = useBoard((s) => s.spawnOrchestrator);
   const pauseAll = useBoard((s) => s.pauseAll);
   const resumeAll = useBoard((s) => s.resumeAll);
@@ -185,20 +212,27 @@ export function ToolsMenu({
           <div className="cv-menu-scroll" style={{ flex: 1, overflowY: "auto", padding: collapsed ? "6px 5px" : "6px 6px 10px" }}>
           {!collapsed && <>
           <div className="cv-section-label" style={sectionLabel}>Apps &amp; panels</div>
-          {PANEL_ITEMS.map((it) => (
-            <div key={it.key} style={{ display: "flex", alignItems: "center", gap: 2 }}>
-              <div style={{ flex: 1 }}>{item(it.icon, it.label, () => { onSelect(it.key); dismiss(); }, "hint" in it ? it.hint : undefined, active === it.key)}</div>
-              <button
-                title={`Add ${it.label} to canvas`}
-                aria-label={`Add ${it.label} to canvas`}
-                onClick={() => {
-                  actions.onAddToBoard?.(it.key);
-                  setOpen(false);
-                }}
-                style={{ border: "none", background: "transparent", color: "var(--cv-ink-faint)", borderRadius: 7, cursor: "pointer", padding: "5px 7px", fontSize: "var(--cv-text-xs)" }}
-              >+</button>
-            </div>
-          ))}
+          {PANEL_ITEMS.map(it => {
+            const target = targets.get(it.key);
+            const label = target
+              ? `${target.collapsed ? "Restore" : "Go to"} ${it.label} on canvas`
+              : `Add ${it.label} to canvas`;
+            return (
+              <div key={it.key} className="cv-tool-row">
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  {item(it.icon, it.label, () => visit(it.key), "hint" in it ? it.hint : undefined, !!target)}
+                </div>
+                <button className="cv-tool-location" title={label} aria-label={label}
+                  onClick={() => {
+                    if (target) visit(it.key);
+                    else { actions.onAddToBoard?.(it.key); setOpen(false); }
+                  }}>
+                  <Icon name={target ? target.collapsed ? "expand" : "zoom" : "plus"} size={14} />
+                  {target && <span>{target.collapsed ? "Restore" : "On canvas"}</span>}
+                </button>
+              </div>
+            );
+          })}
           <div style={{ height: 1, margin: "8px 10px", background: "var(--cv-glass-edge)" }} />
           <div className="cv-section-label" style={sectionLabel}>Board</div>
           {item("sidebar", "Command dock", () => { toggleCommandDock(); dismiss(); }, commandDockOpen ? "persistent project sidebar on" : "projects and agents in a persistent side panel", commandDockOpen)}
@@ -245,7 +279,14 @@ export function ToolsMenu({
           {item("digest", "Session digest", () => { actions.onDigest(); dismiss(); }, "lose nothing")}
           {item("studio", "Studio doc", () => { actions.onStudio(); dismiss(); }, "repo → dossier")}
           </>}
-          {collapsed && PANEL_ITEMS.map((it) => <button key={it.key} title={it.label} aria-label={it.label} onClick={() => { onSelect(it.key); dismiss(); }} style={{ ...rowBtn, justifyContent: "center", padding: "9px 0", color: active === it.key ? "var(--cv-accent)" : "var(--cv-ink)" }}><Icon name={it.icon} size={16} /></button>)}
+          {collapsed && PANEL_ITEMS.map(it => {
+            const target = targets.get(it.key);
+            return <button key={it.key} className="cv-tool-icon" aria-label={it.label}
+              title={target ? `${target.collapsed ? "Restore" : "Go to"} ${it.label} on canvas` : it.label}
+              aria-pressed={!!target} onClick={() => visit(it.key)}>
+              <Icon name={it.icon} size={16} />
+            </button>;
+          })}
           </div>
         </div>,
         document.body,

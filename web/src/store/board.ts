@@ -1,7 +1,9 @@
+import { uuidV4 } from "../lib/uuid";
+import { taskOutput } from "./taskOutput";
 import { create } from "zustand";
 import { createConnectionSlice, getDaemonClient, getPendingCanvasClient, TOKEN } from "./board-connect";
 import { createDexSlice } from "./board-dex";
-import type { CoordinatorInputResult, GitShipTarget, SessionDescriptor, SnapshotMemoryCard } from "../daemon/client";
+import type { CoordinatorInputResult, CoordinatorInputStatus, GitShipTarget, SessionDescriptor, SnapshotMemoryCard } from "../daemon/client";
 import { isTauri } from "../daemon/tauriClient";
 import type { AgentStatus, StatusSource } from "../board/types";
 import { PANEL_META } from "../components/panelMeta";
@@ -207,6 +209,8 @@ export type LiveAgent = {
   restored?: boolean;
   /** Exited agent whose worktree+command survived — one-click respawn. */
   resumable?: boolean;
+  /** Bot-launched terminal whose PTY output is operator-only. */
+  private?: boolean;
   output_bytes?: number;
   usage?: { input_tokens: number; output_tokens: number } | null;
   /** Client-side first-seen time — drives the elapsed chip on live agents. */
@@ -264,6 +268,7 @@ function newOutput(
   before: Uint8Array | undefined,
   sent: string,
   beforeEnd?: number,
+  fullTask = false,
 ): string {
   let start = -1;
   let appended = new Uint8Array();
@@ -314,6 +319,10 @@ function newOutput(
   }
   if (start >= 0 && before && start < buf.length) appended = buf.subarray(start);
   if (appended.length === 0) return truncated ? "[earlier terminal output truncated]" : "";
+  if (fullTask) {
+    const text = taskOutput(new TextDecoder().decode(appended).replace(ANSI_RX, ""), sent);
+    return truncated ? "[earlier terminal output truncated]\n" + text : text;
+  }
   const output = new TextDecoder()
     .decode(appended)
     .replace(ANSI_RX, "")
@@ -370,14 +379,18 @@ function watchReply(
   sentAtEnd?: number,
 ): () => void {
   const initial = get().agents[agentId];
+  const sourceCanvas = get().canvasId;
+  const fullTask = !!initial && Object.values(get().panelNodes[initial.board_id ?? "main"] ?? {})
+    .some(n => n.task?.agentId === agentId || n.task?.run === name);
   const beforeEnd = sentAtEnd ?? Math.max(
     ptyBufferWindow(before)?.end ?? 0,
     ptyBufferCursor(agentId) ?? 0,
     initial?.output_bytes ?? 0,
   );
   const collect = () => {
+    if (get().canvasId !== sourceCanvas) return "";
     const buf = get().ptyBuffers[agentId];
-    return buf ? newOutput(buf, before, sent, beforeEnd) : "";
+    return buf ? newOutput(buf, before, sent, beforeEnd, fullTask) : "";
   };
   const startedAt = Date.now();
   let lastOutput = "";
@@ -413,6 +426,7 @@ function watchReply(
   const cancel = () => finish(collect(), "interrupted");
   const poll = () => {
     if (stopped) return;
+    if (get().canvasId !== sourceCanvas) return finish(lastOutput, "missing");
     const out = collect();
     const agent = get().agents[agentId];
     if (!agent || agent.status === "exited") {
@@ -595,6 +609,7 @@ export type BoardState = {
   approvalAckSupported: boolean;
   coordinatorInputAckSupported: boolean;
   /** A client exists and is waiting for its first snapshot (canvas identity included). */
+  botAccess: boolean;
   snapshotPending: boolean;
   agents: Record<string, LiveAgent>;
   /** Latest terminal activity line per agent. Kept outside `agents` so a busy
@@ -763,7 +778,7 @@ export type BoardState = {
   reviewAgentId: string | null;
   setReviewAgent: (agentId: string) => void;
   openReview: (agentId?: string) => void;
-  spawn: (name: string, command: string, workspaceId?: string, permission?: string, accountId?: string, initialInput?: string) => boolean;
+  spawn: (name: string, command: string, workspaceId?: string, permission?: string, accountId?: string, initialInput?: string, baseRef?: string, botTaskId?: string) => boolean;
   resumeAgent: (agentId: string) => void;
   freshAgentSession: (agentId: string) => void;
   createAccount: (cli: string, label: string, env?: string) => void;
@@ -846,8 +861,9 @@ export type BoardState = {
   /** Tool panels living ON the canvas as nodes (Deska "Add to board") —
    * each renders the live panel UI inside a card: movable, resizable,
    * closable. Keyed per board; node id is `panel-<key>`. */
-  panelNodes: Record<string, Record<string, { panel: string; x: number; y: number; w: number; h: number; collapsed?: boolean; expandH?: number; locked?: boolean; maximized?: boolean; prevRect?: { x: number; y: number; w: number; h: number }; viewportFit?: { original: { x: number; y: number; w: number; h: number }; applied: { x: number; y: number; w: number; h: number } } }>>;
-  openPanelNode: (panel: string, pos?: { x: number; y: number }, size?: { w: number; h: number }) => void;
+  panelNodes: Record<string, Record<string, { panel: string; task?: import("./canvasTask").CanvasTask; x: number; y: number; w: number; h: number; collapsed?: boolean; expandH?: number; locked?: boolean; maximized?: boolean; prevRect?: { x: number; y: number; w: number; h: number }; viewportFit?: { original: { x: number; y: number; w: number; h: number }; applied: { x: number; y: number; w: number; h: number } } }>>;
+  updateCanvasTask: (id: string, task: import("./canvasTask").CanvasTask) => boolean;
+  openPanelNode: (panel: string, pos?: { x: number; y: number }, size?: { w: number; h: number }, task?: import("./canvasTask").CanvasTask) => void;
   closePanelNode: (id: string, draftsSaved?: boolean) => void;
   movePanelNode: (id: string, x: number, y: number) => void;
   resizePanelNode: (id: string, w: number, h: number, pos?: { x: number; y: number }) => void;
@@ -915,6 +931,7 @@ export type BoardState = {
   attachPty: (agentId: string, cb: (bytes: Uint8Array | null) => void) => void;
   ptyBuffer: (agentId: string) => Uint8Array | undefined;
   detachPty: (agentId: string, cb?: (bytes: Uint8Array | null) => void) => void;
+  submitInstruction: (agentId: string, bytes: Uint8Array) => Promise<CoordinatorInputStatus>;
   sendInput: (agentId: string, bytes: Uint8Array) => boolean;
   resizePty: (agentId: string, cols: number, rows: number) => void;
   /** Ask the daemon to replay an exited agent's saved transcript. */
@@ -927,11 +944,13 @@ export type BoardState = {
    * client-side — no agent spawn, no token spend. Returns feedback text. */
   quickRequest: (text: string) => string | Promise<string>;
   /** THREAD — the board-commander chat log + intent runner. */
+  watchTaskStart: (id: string, prompt: string) => void;
   threadLog: ThreadLine[];
   threadSend: (text: string) => void;
   /** Send operator-authored text into one live agent through the same
    * acknowledged coordinator-input path used by inline steering. */
   sendAgentMessage: (agentId: string, text: string) => boolean;
+  sendProjectMessage: (canvas: string | null, agentId: string, text: string) => boolean;
   navRequest: { key: string; n: number } | null;
   edgeDetail: string | null;
   setEdgeDetail: (id: string | null) => void;
@@ -1202,6 +1221,7 @@ export const useBoard = create<BoardState>((set, get) => ({
   coordinatorInputAckSupported: false,
   // Don't allow create actions in the brief render before the initial daemon
   // snapshot establishes the active canvas/board identity.
+  botAccess: isTauri(),
   snapshotPending: Boolean(TOKEN) || isTauri(),
   agents: {},
   activityLines: {},
@@ -1365,7 +1385,22 @@ export const useBoard = create<BoardState>((set, get) => ({
     if (!daemon.client) { get().notify("daemon offline"); return; }
     daemon.client.renameBoard(boardId, name);
   },
-  deleteBoard: (boardId) => daemon.client?.deleteBoard(boardId),
+  deleteBoard: (boardId) => {
+    if (!daemon.client) { get().notify("daemon offline"); return; }
+    const s = get();
+    const localCards =
+      Object.keys(s.panelNodes[boardId] ?? {}).length +
+      Object.keys(s.termNodes[boardId] ?? {}).length +
+      Object.keys(s.mdNodes[boardId] ?? {}).length +
+      Object.keys(s.webNodes[boardId] ?? {}).length +
+      Object.keys(s.shapes[boardId] ?? {}).length +
+      Object.values(s.orchestrators).filter(o => o.board === boardId).length;
+    if (localCards) {
+      get().notify("Board still has local cards or drafts. Move or close them before deleting it.");
+      return;
+    }
+    daemon.client.deleteBoard(boardId);
+  },
   deleteEdge: (edgeId) => daemon.client?.deleteDelegation(edgeId),
   deleteWorkspace: (workspaceId) => daemon.client?.deleteWorkspace(workspaceId),
   diffTexts: {},
@@ -1377,12 +1412,12 @@ export const useBoard = create<BoardState>((set, get) => ({
     get().openPanelNode("review");
   },
 
-  spawn: (name, command, workspaceId, permission, accountId, initialInput) => {
+  spawn: (name, command, workspaceId, permission, accountId, initialInput, baseRef, botTaskId) => {
     if (!daemon.client) {
       get().notify("daemon offline — can't spawn; reconnect and try again");
       return false;
     }
-    if (!daemon.client.spawnAgent(name, command, ".", workspaceId, permission, get().activeBoard, accountId, initialInput)) return false;
+    if (!daemon.client.spawnAgent(name, command, ".", workspaceId, permission, get().activeBoard, accountId, initialInput, baseRef, botTaskId)) return false;
     const acct = accountId ? get().accounts[accountId] : null;
     if (acct) pendingAccts.set(name, acct.label);
     else pendingAccts.delete(name);
@@ -1877,6 +1912,13 @@ export const useBoard = create<BoardState>((set, get) => ({
   // It also understands "spawn two codex / three reviewers": every spawn
   // is a delegation edge from the orchestrator, so the new agent lands
   // already wired (the cable IS the delegation).
+  watchTaskStart: (id, prompt) => {
+    const { agents, canvasId } = get();
+    const key = threadKeyForCanvas(canvasId);
+    if (!agents[id] || activeReplyWatches.has(id)) return;
+    watchReply(get, (text, agentId) => set(s => dexReplyPatch(s, key, text, agentId)),
+      id, agents[id].name, undefined, prompt, 0);
+  },
   threadLog: [],
   navRequest: null,
   ghCounts: {},
@@ -1951,12 +1993,31 @@ export const useBoard = create<BoardState>((set, get) => ({
       return { ptyListeners: set_.size ? { ...rest, [agentId]: set_ } : rest };
     }),
 
+  submitInstruction: async (agentId, bytes) => {
+    const client = daemon.client;
+    if (!client) return "rejected";
+    try {
+      const state = get();
+      if (state.coordinatorInputAckSupported && state.canvasId) {
+        const boardId = state.agents[agentId]?.board_id ?? state.activeBoard ?? "main";
+        const receipt = await client.coordinatorInput(agentId, state.canvasId, boardId, bytes);
+        return receipt.status;
+      }
+      // Native accepts the write asynchronously. Legacy WebSocket only confirms enqueue.
+      const accepted = "submitPtyInput" in client
+        ? await client.submitPtyInput(agentId, bytes)
+        : client.ptyInput(agentId, bytes);
+      return accepted ? "written" : "rejected";
+    } catch {
+      return "rejected";
+    }
+  },
   sendInput: (agentId, bytes) => daemon.client?.ptyInput(agentId, bytes) ?? false,
   resizePty: (agentId, cols, rows) => {
     const state = get();
     const size = { cols, rows };
     const ptySize = { ...state.ptySize, [agentId]: size };
-    const requestId = crypto.randomUUID();
+    const requestId = uuidV4();
     const pendingPtyResize = { ...state.pendingPtyResize, [agentId]: { ...size, requestId } };
     const current = daemon.client;
     if (!current || !state.connected) {

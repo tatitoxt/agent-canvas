@@ -71,6 +71,8 @@ for the socket.
   sends `authenticate` as the first control frame (`?token=` on `/ws` is
   only a one-release compatibility path). Mint scoped TTL tokens
   (`POST /api/tokens`, `observer` for read-only viewers) for anything shared.
+  Observers still receive board state, but private bot task terminals do not
+  stream output, transcripts, digest excerpts, artifacts or delegation content to them.
 - **`/api/export`** already requires a token; never proxy-exempt it.
 - **The repo filesystem.** `repo_read`, vault mounts, and worktrees are
   authorized against the board repo and registered workspaces — do not

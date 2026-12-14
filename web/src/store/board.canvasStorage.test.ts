@@ -193,6 +193,29 @@ describe("canvas storage migration fallback", () => {
     expect(useBoard.getState().threadLog).toEqual(originSaved);
   });
 
+  it("persists backend errors only for the linked task", async () => {
+    useBoard.setState({ threadLog: [] });
+    vi.useFakeTimers();
+    vi.stubGlobal("WebSocket", MockWS);
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    useBoard.getState().connect("test-token");
+    const socket = MockWS.instances.at(-1)!;
+    socket.open();
+    await vi.advanceTimersByTimeAsync(0);
+    socket.control({ ...snapshot("task-board"), agents: [
+      { agent_id: "a", name: "Task A", command: "codex", status: "working" },
+      { agent_id: "b", name: "Shell", command: "bash", status: "working" },
+    ] });
+    useBoard.setState({ panelNodes: { main: { draft: {
+      panel: "task", x: 0, y: 0, w: 520, h: 374,
+      task: { text: "review", cli: "codex", workspace: "", permission: "supervised", agentId: "a", run: "Task A" },
+    } } } });
+    socket.control({ type: "error", agent_id: "a", message: "Needs attention" });
+    socket.control({ type: "error", agent_id: "b", message: "Other session" });
+    const log = JSON.parse(localStorage.getItem("cv-thread-log:task-board")!);
+    expect(log).toEqual([{ role: "thread", agentId: "a", text: "Terminal error: Needs attention" }]);
+  });
+
   it("clears returned Inbox rows without losing delegation history or replay across reload", async () => {
     vi.useFakeTimers();
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);

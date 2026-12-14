@@ -1,4 +1,6 @@
-import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useVaultSearch } from "../lib/useVaultSearch";
+import { lazy, Suspense, useMemo, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { searchLibrary } from "../lib/artifactSearch";
 import { panelRoot, iconBtn } from "./panelChrome";
 import { useBoard } from "../store/board";
 import { useNodeId, useReactFlow } from "@xyflow/react";
@@ -7,6 +9,7 @@ import { downloadPdf } from "../lib/pdf";
 import { shareArtifactPdf } from "../lib/share";
 import { buildDoc, buildAskDoc } from "../lib/boardDocs";
 import { GeneratePdfMenu } from "./GeneratePdfMenu";
+import { DocumentReview } from "./DocumentReview";
 import { Icon } from "./icons";
 import { artifactDraftStorageKey, legacyArtifactDraftScope, recoverySourceForScope } from "../lib/artifactDraft";
 import { resolveNotePath } from "./notePath";
@@ -76,6 +79,7 @@ const SUGGESTIONS: { icon: string; color: string; label: string; dex: string }[]
 ];
 
 export function ArtifactsPanel() {
+  const notes = useBoard(s => s.notes);
   const artifacts = useBoard((s) => s.artifacts);
   const connected = useBoard((s) => s.connected);
   const snapshotPending = useBoard((s) => s.snapshotPending);
@@ -236,15 +240,33 @@ export function ArtifactsPanel() {
     setGenOpen(false);
   };
 
-  const list = Object.values(artifacts)
-    .filter((a) => a.board_id === (activeBoard ?? "main"))
-    .filter((a) => !query || a.title.toLowerCase().includes(query.toLowerCase()))
-    .sort((a, b) => b.created_at.localeCompare(a.created_at));
-  // Deska "From earlier tasks" — artifacts left behind on other boards.
-  const earlier = Object.values(artifacts)
-    .filter((a) => a.board_id !== (activeBoard ?? "main"))
-    .filter((a) => !query || a.title.toLowerCase().includes(query.toLowerCase()))
-    .sort((a, b) => b.created_at.localeCompare(a.created_at));
+  const { list, earlier, boardNotes, count } = useMemo(
+    () => searchLibrary(artifacts, notes, boardId, query),
+    [artifacts, notes, boardId, query],
+  );
+  const [searchDir, setSearchDir] = useState("");
+  const includeVault = !!vaultDir && searchDir === vaultDir;
+  const term = query.trim();
+  const vault = useVaultSearch(includeVault && term.length >= 2 ? term : "");
+  const total = count + vault.hits.length;
+  const openNote = async (path: string) => {
+    const board = useBoard.getState();
+    if (!vaultDir || board.vaultDir !== vaultDir || board.canvasId !== canvasId || board.activeBoard !== activeBoard) return;
+    if (!await board.vaultOpenNote(path)) return;
+    const current = useBoard.getState();
+    if (current.vaultDir !== vaultDir || current.canvasId !== canvasId || current.activeBoard !== activeBoard) return;
+    if (current.panelNodes[boardId]?.["panel-vault"]?.collapsed) current.collapsePanelNode("panel-vault");
+    current.openPanelNode("vault");
+  };
+  const askClave = () => {
+    const question = query.trim();
+    if (!question || !connected || snapshotPending) return;
+    if (!(creating && (title.trim() || text.trim()))) closePanelNode(panelNodeId);
+    threadSend(question);
+    setQuery("");
+    useBoard.getState().openPanelNode("thread", screenToFlowPosition({ x: window.innerWidth * 0.42, y: window.innerHeight * 0.18 }));
+    requestNav("thread");
+  };
 
   return (
     <div
@@ -268,23 +290,21 @@ export function ArtifactsPanel() {
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && query.trim() && list.length === 0 && earlier.length === 0) {
-                e.preventDefault();
-                const question = query.trim();
-                const hasUnsavedDraft = creating && (title.trim().length > 0 || text.trim().length > 0);
-                if (!hasUnsavedDraft) closePanelNode("panel-artifacts");
-                threadSend(question);
+            onKeyDown={e => {
+              if (e.nativeEvent.isComposing) return;
+              if (e.key === "Escape" && query) {
+                e.stopPropagation();
                 setQuery("");
-                useBoard.getState().openPanelNode("thread", screenToFlowPosition({ x: window.innerWidth * 0.42, y: window.innerHeight * 0.18 }));
-                requestNav("thread");
               }
+              if (e.key === "Enter") e.preventDefault();
             }}
-            placeholder="Search artifacts (press Enter to ask Clave if none match)"
-            aria-label="Search artifacts or ask Clave when there are no matches"
+            placeholder="Search artifacts and board notes"
+            aria-label="Search artifacts and board notes"
             style={{ flex: 1, minWidth: 0, border: "none", background: "transparent", outline: "none", color: "var(--cv-ink)", fontSize: "var(--cv-text-xs)" }}
           />
-          <span style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)" }}>Filter as you type</span>
+          {query && <button className="cv-mini-btn" aria-label="Clear search" onClick={() => setQuery("")}>
+            <Icon name="x" size={13} />
+          </button>}
         </div>
       </div>
 
@@ -390,7 +410,7 @@ export function ArtifactsPanel() {
         </div>
       )}
 
-      {list.length === 0 && !creating && (
+      {!query.trim() && list.length === 0 && !creating && (
         <div style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", padding: "0 22px", gap: 14 }}>
           <div
             style={{
@@ -454,6 +474,49 @@ export function ArtifactsPanel() {
       )}
 
       <div style={{ flex: 1, overflowY: "auto", padding: "0 8px" }}>
+        {query.trim() && (
+          <div className="cv-artifact-results">
+            <span role="status">{total ? `${total} result${total === 1 ? "" : "s"}` : vault.pending ? "Searching…" : "No matches"}</span>
+            {vaultDir && <button className="cv-mini-btn" aria-pressed={includeVault}
+              title="Include content from the connected Obsidian vault"
+              onClick={() => setSearchDir(includeVault ? "" : vaultDir)}>
+              <Icon name="obsidian" size={12} /> Obsidian
+            </button>}
+            <button className="cv-mini-btn" onClick={askClave} disabled={!connected || snapshotPending}
+              title="Send this search to Clave as a command">Ask Clave</button>
+          </div>
+        )}
+        {includeVault && term && (
+          <section className="cv-artifact-vault" aria-label="Obsidian matches">
+            {term.length < 2 ? "Type at least two characters" :
+              !connected || snapshotPending ? "Waiting for connection…" :
+              vault.pending ? "Searching Obsidian…" : vault.timedOut ? "Vault search timed out" :
+              !vault.hits.length ? "No Obsidian matches" : (
+                <>
+                  <div className="cv-section-label">Obsidian · {vault.hits.length}</div>
+                  {vault.hits.map(hit => (
+                    <button key={JSON.stringify([hit.path, hit.line])} onClick={() => void openNote(hit.path)}
+                      title={hit.path}>
+                      <strong>{hit.path} · {hit.line}</strong>
+                      <span>{hit.text}</span>
+                    </button>
+                  ))}
+                </>
+              )}
+          </section>
+        )}
+        {boardNotes.length > 0 && (
+          <section aria-label="Matching board notes" className="cv-artifact-notes">
+            <div className="cv-section-label">Board notes</div>
+            {boardNotes.map(note => (
+              <details key={note.note_id}>
+                <summary><Icon name="notes" size={13} /><span>{note.text.split("\n")[0]}</span>
+                  <small>{note.col}</small></summary>
+                <div>{note.text}</div>
+              </details>
+            ))}
+          </section>
+        )}
         {list.map(renderRow)}
         {earlier.length > 0 && (
           <>
@@ -545,7 +608,7 @@ export function ArtifactsPanel() {
                 onClick={() => {
                   const zoom = getZoom();
                   pinArtifact(a, screenToFlowPosition(cleanPinSpot("artifacts", { x: 440 * zoom, y: 320 * zoom })));
-                  closePanelNode("panel-artifacts");
+                  closePanelNode(panelNodeId);
                   requestNav("canvas");
                   notify("Added the full artifact window to the board.");
                 }}
@@ -616,6 +679,7 @@ export function ArtifactsPanel() {
                     fontSize: "var(--cv-text-xs)",
                   }}
                 >
+                  <DocumentReview kind="artifact" source={a.title} text={a.text} />
                   <Suspense fallback={<div style={{ color: "var(--cv-ink-faint)", fontSize: "var(--cv-text-xxs)" }}>Loading preview…</div>}>
                     <ReadingView
                       text={a.text}
@@ -623,7 +687,7 @@ export function ArtifactsPanel() {
                         const base = name.split("#")[0].trim();
                         const st = useBoard.getState();
                         const hit = resolveNotePath(st.vaultEntries.filter((e) => e.endsWith(".md")), base);
-                        if (hit) st.vaultRead(hit);
+                        if (hit) void openNote(hit);
                       }}
                     />
                   </Suspense>

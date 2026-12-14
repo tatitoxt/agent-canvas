@@ -1,5 +1,6 @@
 /** Minimal line icons (lucide-style, 24×24 stroke) for rails/topbar. */
 const PATHS: Record<string, string[]> = {
+  "center-agent": ["M12 2v4m0 12v4M2 12h4m12 0h4", "M20 12a8 8 0 1 1-16 0 8 8 0 1 1 16 0", "M14 12a2 2 0 1 1-4 0 2 2 0 1 1 4 0"],
   canvas: ["M3 3h7v7H3z", "M14 3h7v7h-7z", "M3 14h7v7H3z", "M14 14h7v7h-7z"],
   "mission-map": ["M3 18a9 9 0 0 1 18 0", "M7 18a5 5 0 0 1 10 0", "M12 18l4-7", "M12 21h.01"],
   thread: ["M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"],
@@ -42,7 +43,7 @@ const PATHS: Record<string, string[]> = {
   eye: ["M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z", "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z"],
   hide: ["M3 3l18 18", "M10.5 5.2A10 10 0 0 1 12 5c6.5 0 10 7 10 7a17 17 0 0 1-3.2 3.9M6.6 6.6A16 16 0 0 0 2 12s3.5 7 10 7c1.4 0 2.7-.3 3.9-.8", "M9.9 9.9a3 3 0 0 0 4.2 4.2"],
   extras: ["M3 3h7v7H3z", "M14 3h7v7h-7z", "M3 14h7v7H3z", "M17.5 14v7", "M14 17.5h7"],
-  bot: ["M12 4a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3z", "M12 4v3", "M5 10a3 3 0 0 0-3 3v6a3 3 0 0 0 3 3h14a3 3 0 0 0 3-3v-6a3 3 0 0 0-3-3z", "M9 15h.01", "M15 15h.01"],
+  bot: ["M3 11Q3 7 8 7H14L18 4V7Q21 8 21 11V15Q21 19 16 19H10L6 21V18Q3 17 3 14Z","M9 12v2M15 12v2"],
   /* Clave — keymark: the assistant is the key that unlocks the board. */
   clave: ["M6.2 15.2a3.2 3.2 0 1 0 0-6.4 3.2 3.2 0 0 0 0 6.4z", "M9.4 12H20", "M15.2 12v3", "M18.2 12v2.3"],
   bell: ["M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9", "M10.3 21a2 2 0 0 0 3.4 0"],
@@ -58,7 +59,9 @@ const PATHS: Record<string, string[]> = {
   /* GitHub's issue-opened octicon as a line glyph — outer ring + center dot,
      consistent with the thin stroke of the rest of the set. */
   "issue-open": ["M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z", "M12 13.5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3z"],
-  windows: ["M3 5h9v9H3z", "M15 5h6v5h-6z", "M15 12h6v7h-6z", "M3 16h9v3H3z"],
+  windows: ["M4 7h11a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2Z", "M7 3h13a2 2 0 0 1 2 2v11"],
+  "pr-branch": ["M5 8v8M19 16v-6a4 4 0 0 0-4-4h-4m3-3-3 3 3 3", "M5 8a2.5 2.5 0 1 1 0-5 2.5 2.5 0 1 1 0 5ZM5 21a2.5 2.5 0 1 1 0-5 2.5 2.5 0 1 1 0 5ZM19 21a2.5 2.5 0 1 1 0-5 2.5 2.5 0 1 1 0 5Z"],
+  "workflow-run": ["M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0Z", "M10 8v8l6-4Z"],
   orchestrator: ["M9 3h6v5H9z", "M3 16h6v5H3z", "M15 16h6v5h-6z", "M12 8v3", "M12 11H6v3", "M12 11h6v3"],
   ticket: ["M3 9V6a1 1 0 0 1 1-1h16a1 1 0 0 1 1 1v3a2 2 0 0 0 0 6v3a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-3a2 2 0 0 0 0-6Z", "M13 5v2", "M13 11v2", "M13 17v2"],
   obsidian: ["M12 2l8 6-8 14L4 8z", "M4 8h16", "M12 2L8 8l4 14 4-14z"],

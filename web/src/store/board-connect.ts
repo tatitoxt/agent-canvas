@@ -1,3 +1,7 @@
+import { uuidV4 } from "../lib/uuid";
+import { taskCommand, taskPrompt } from "./canvasTask";
+import { besideTask } from "./spawnLayout";
+import { dispatchVaultResults } from "./vaultSearchResults";
 import { CanvasClient, type ServerMsg } from "../daemon/client";
 import { bootstrapToken } from "../lib/bootstrapToken";
 import { isTauri, TauriCanvasClient } from "../daemon/tauriClient";
@@ -40,6 +44,33 @@ type ConnectionGet = () => BoardState;
 
 type Point = { x: number; y: number };
 type Rect = { x: number; y: number; w: number; h: number };
+
+function releaseFailedBotSpawn(get: ConnectionGet, transport: DaemonTransport | null, name: string) {
+  for (const [boardId, nodes] of Object.entries(get().panelNodes)) {
+    for (const [panelId, panel] of Object.entries(nodes)) {
+      const task = panel.task;
+      if (!task?.bot || task.run !== name) continue;
+      void transport?.bots(boardId, {
+        kind: "release",
+        bot_id: task.bot.id,
+        ticket: task.ticket,
+        task_id: panelId,
+        run: name,
+      }).then(({ released, reminder_restored }) => {
+        if (!released || transport !== getDaemonClient()) return;
+        const live = get();
+        const current = live.panelNodes[boardId]?.[panelId]?.task;
+        if (current?.run === name && !current.agentId) {
+          live.updateCanvasTask(panelId, { ...current, run: undefined, started: undefined, agentId: undefined });
+          live.notify(reminder_restored
+            ? "Could not start the bot task. The reminder is due again."
+            : "Could not start the bot task. The draft was restored.");
+        }
+      }).catch(() => undefined);
+      return;
+    }
+  }
+}
 
 type ConnectionSliceDeps = {
   clearPendingAgentName: (name: string, requestId?: string) => void;
@@ -195,6 +226,11 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
           case "notice":
             get().notify(msg.message);
             break;
+          case "spawn_failed":
+            clearPendingAgentName(msg.name);
+            get().notify(`${msg.name}: ${msg.message}`);
+            releaseFailedBotSpawn(get, connection, msg.name);
+            break;
           case "spawned": {
             // Chain fallback replacements arrive with "(fallback: cli)" in
             // the name — surface the substitution so a silent CLI swap never
@@ -222,10 +258,14 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
                   seenAt: Date.now(),
                   account_label: pendingAccts.get(msg.name) ?? null,
                   worktree: msg.worktree ?? undefined,
+                  private: msg.private === true,
                   session: msg.session ?? null,
                 },
               },
             });
+            const launch = Object.values(get().panelNodes[msg.board_id ?? "main"] ?? {})
+              .find(n => n.task && n.task.run === msg.name && (n.task.bot ? true : taskCommand(n.task) === msg.command))?.task;
+            if (launch && !launch.agentId) get().watchTaskStart(msg.agent_id, taskPrompt(launch));
             // A spawn that was asked for a canvas terminal card (right-click
             // "New terminal") pops out at the remembered spot.
             const pendingTerminal = get().pendingTermPositions[msg.name];
@@ -278,7 +318,9 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
                 ...Object.values(st.panelNodes[spawnBoard] ?? {}).map((n) => ({ x: n.x, y: n.y, w: n.w ?? 320, h: n.h ?? 420 })),
                 ...Object.values(st.termNodes[spawnBoard] ?? {}).map((n) => ({ x: n.x, y: n.y, w: n.w ?? 560, h: n.h ?? 320 })),
               ];
-              const [spot] = getAgentSpawnPositions(1, st.viewportRect, occupied);
+              const task = Object.values(st.panelNodes[spawnBoard] ?? {}).find(n =>
+                n.task && n.task.run === msg.name && taskCommand(n.task) === msg.command);
+              const spot = (task && besideTask(task, occupied)) ?? getAgentSpawnPositions(1, st.viewportRect, occupied)[0];
               if (spot) get().moveNode(msg.agent_id, spot.x, spot.y, false);
             }
             get().queueOnboardingHint("spawn");
@@ -325,34 +367,69 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
               set({ pendingBoardCopy: null });
               const src = dup.src;
               const dst = msg.board_id;
-              const clone = <T,>(all: Record<string, Record<string, T>>, key: string) => {
-                const next = { ...all, [dst]: { ...(all[dst] ?? {}), ...(all[src] ?? {}) } };
-              persistCanvasValue(key, get().canvasId, next);
+              // Cards with unique identities must be duplicated under fresh ids.
+              // Sharing an id across boards couples the flat position map and can
+              // make a later move/size write overwrite the other copy. Singleton
+              // panels keep their semantic ids; they already are one-per-board.
+              const idMap = new Map<string, string>();
+              const remapId = (id: string) => {
+                const unique = id.startsWith("panel-task-") || /^(shape|card|md|web)-/.test(id);
+                if (!unique) return id;
+                let next = idMap.get(id);
+                if (!next) {
+                  const prefix = id.startsWith("panel-task-") ? "panel-task" : id.split("-")[0];
+                  next = `${prefix}-${uuidV4()}`;
+                  idMap.set(id, next);
+                }
                 return next;
               };
-              const shapes = clone(get().shapes, "cv-shapes");
-              const mdNodes = clone(get().mdNodes, "cv-mdnodes");
-              const mdNodeVaults = clone(get().mdNodeVaults, "cv-mdnode-vaults");
+              const cloneCards = <T,>(all: Record<string, Record<string, T>>, key: string, transform?: (value: T, id: string) => T) => {
+                const copied: Record<string, T> = {};
+                for (const [oldId, value] of Object.entries(all[src] ?? {})) {
+                  const id = remapId(oldId);
+                  copied[id] = transform ? transform(value, id) : value;
+                }
+                const next = { ...all, [dst]: { ...(all[dst] ?? {}), ...copied } };
+                persistCanvasValue(key, get().canvasId, next);
+                return next;
+              };
+              const shapes = cloneCards(get().shapes, "cv-shapes", (shape, id) => ({ ...shape, id }));
+              const mdNodes = cloneCards(get().mdNodes, "cv-mdnodes");
+              const mdNodeVaults = cloneCards(get().mdNodeVaults, "cv-mdnode-vaults");
               const mdNodeSizes = { ...get().mdNodeSizes };
-              for (const id of Object.keys(mdNodes[dst] ?? {})) {
-                const size = mdNodeSizes[`${src}:${id}`] ?? mdNodeSizes[id];
-                if (size) mdNodeSizes[`${dst}:${id}`] = { ...size };
+              for (const [oldId, id] of idMap) {
+                const size = mdNodeSizes[`${src}:${oldId}`] ?? mdNodeSizes[oldId];
+                if (size && oldId.startsWith("md-")) mdNodeSizes[`${dst}:${id}`] = { ...size };
               }
               persistCanvasValue("cv-mdnodesizes", get().canvasId, mdNodeSizes);
-              const panelNodes = clone(get().panelNodes, "cv-panelnodes");
-              const webNodes = clone(get().webNodes, "cv-webnodes");
+              const panelNodes = cloneCards(get().panelNodes, "cv-panelnodes", (panel, id) => {
+                if (!id.startsWith("panel-task-") || !panel.task) return panel;
+                // A copied task is a copy of the draft, not another handle to
+                // the original run/worktree (agents intentionally stay behind).
+                const { run: _run, started: _started, agentId: _agentId, ticket: _ticket, ...draft } = panel.task;
+                return { ...panel, task: draft };
+              });
+              const webNodes = cloneCards(get().webNodes, "cv-webnodes");
+              const webNodeSizes = { ...get().webNodeSizes };
+              for (const [oldId, id] of idMap) {
+                const size = webNodeSizes[`${src}:${oldId}`];
+                if (size && oldId.startsWith("web-")) webNodeSizes[`${dst}:${id}`] = { ...size };
+              }
+              persistCanvasValue("cv-webnodesizes", get().canvasId, webNodeSizes);
               // positions is a flat id → {x,y} map: copy the entries for the
               // cards we just cloned so they land in the same spots.
               const positions = { ...get().positions };
+              const copyPosition = (oldId: string) => {
+                const id = remapId(oldId);
+                if (positions[oldId]) positions[id] = { ...positions[oldId] };
+              };
               for (const id of [
-                ...Object.keys(shapes[dst] ?? {}),
-                ...Object.keys(mdNodes[dst] ?? {}),
-                ...Object.keys(panelNodes[dst] ?? {}),
-                ...Object.keys(webNodes[dst] ?? {}),
-              ]) {
-                if (positions[id]) positions[id] = { ...positions[id] };
-              }
-              set({ shapes, mdNodes, mdNodeVaults, mdNodeSizes, panelNodes, webNodes, positions });
+                ...Object.keys(get().shapes[src] ?? {}),
+                ...Object.keys(get().mdNodes[src] ?? {}),
+                ...Object.keys(get().panelNodes[src] ?? {}),
+                ...Object.keys(get().webNodes[src] ?? {}),
+              ]) copyPosition(id);
+              set({ shapes, mdNodes, mdNodeVaults, mdNodeSizes, panelNodes, webNodes, webNodeSizes, positions });
               get().setActiveBoard(dst);
               get().notify(`board duplicated — cards copied (agents stay on ${get().boards[src] ?? src})`);
             }
@@ -542,7 +619,7 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
           case "needs_approval": {
             set({ approvals: { ...get().approvals, [msg.agent_id]: msg.line } });
             const name = get().agents[msg.agent_id]?.name ?? msg.agent_id;
-            sysNotify(`${name} needs approval`, msg.line, msg.agent_id);
+            sysNotify(`${name} needs approval`, "Review the pending command in Inbox.", msg.agent_id);
             break;
           }
           case "approval_resolved": {
@@ -697,7 +774,7 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
             const edge = edges[msg.edge_id];
             if (edge) {
               const to = get().agents[edge.to]?.name ?? edge.to;
-              sysNotify(`${to} returned`, msg.summary ?? "delegation done", edge.to);
+              sysNotify(`${to} returned`, "Open Inbox to review the result.", edge.to);
               const orchestrator = get().orchestrators[edge.from];
               if (orchestrator) {
                 set((s) => ({ threadLog: logLine(
@@ -826,6 +903,7 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
                   usage: a.usage,
                   restored: true,
                   resumable: a.resumable ?? false,
+                  private: a.private === true,
                   files: a.files ?? 0,
                   paths: a.paths ?? [],
                   branch: a.branch ?? undefined,
@@ -912,6 +990,7 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
               get().ptyListeners[a.agent_id]?.forEach((cb) => cb(null));
             }
             set({
+              botAccess: isTauri() || msg.bot_access === true,
               snapshotPending: false,
               agents,
               pendingPtyResize,
@@ -1050,7 +1129,10 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
             });
             break;
           case "vault_hits":
-            if (msg.dir === get().vaultDir) set({ vaultHits: msg.hits });
+            if (msg.dir === get().vaultDir) {
+              set({ vaultHits: msg.hits });
+              dispatchVaultResults(msg);
+            }
             break;
           case "vault_graph": {
             if (msg.dir !== get().vaultDir) break;
@@ -1281,7 +1363,15 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
           }
           case "error": {
             if (msg.agent_id) {
-              set((st) => ({ terminalErrors: { ...st.terminalErrors, [msg.agent_id!]: msg.message } }));
+              const id = msg.agent_id;
+              const agent = get().agents[id];
+              const linked = agent && Object.values(get().panelNodes[agent.board_id ?? "main"] ?? {})
+                .some(n => n.task?.agentId === id || n.task?.run === agent.name);
+              set(st => ({
+                terminalErrors: { ...st.terminalErrors, [id]: msg.message },
+                ...(linked ? { threadLog: logLine(st.threadLog, "thread", "Terminal error: " + msg.message,
+                  id, threadKeyForCanvas(st.canvasId)) } : {}),
+              }));
             }
             if (msg.agent_id && /no pending input to (?:approve|deny)/i.test(msg.message)) {
               const agentId = msg.agent_id;
@@ -1336,6 +1426,11 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
           delete pendingTermPositions[name];
           set({ pendingTermPositions });
         }
+        // Tauri reports a spawn failure asynchronously. A bot reservation has
+        // already been consumed by then, so release it exactly once the invoke
+        // is known to have failed instead of leaving the task permanently
+        // waiting for an agent that will never exist.
+        releaseFailedBotSpawn(get, client, name);
       },
       onClose: () => {
         if (client !== connection && pendingCanvasClient !== connection) return;
@@ -1343,7 +1438,7 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
         pendingCanvasClient = null;
         deferredCanvasEvents = null;
         failPendingVaultReads();
-        set({ connected: false, snapshotPending: false });
+        set({ connected: false, botAccess: false, snapshotPending: false });
         // Auto-reconnect: a daemon restart or a page sleep shouldn't
         // strand the board in offline mode until a manual click.
         if (!canvasSwitchVetoed) setTimeout(() => {
@@ -1363,7 +1458,7 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
       const state = get();
       const pending = state.pendingPtyResize;
       for (const [agentId, size] of Object.entries(pending)) {
-        const requestId = crypto.randomUUID();
+        const requestId = uuidV4();
         if (!state.agents[agentId] || state.agents[agentId].status === "exited") {
           const rest = { ...get().pendingPtyResize };
           delete rest[agentId];

@@ -296,6 +296,28 @@ fn gated_write(state: &CanvasState, agent_id: &str, bytes: &[u8]) -> bool {
 }
 
 #[tauri::command]
+fn bots(
+    state: State<'_, CanvasState>,
+    board: String,
+    action: canvasd::store::bots::BotAction,
+) -> Result<canvasd::store::bots::BotData, String> {
+    state
+        .store
+        .bot_action(&board, action)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn task_branches(
+    state: State<'_, CanvasState>,
+    workspace_id: Option<String>,
+) -> Result<Vec<String>, String> {
+    canvasd::agent::task_root(&state.store, &state.repo_root, workspace_id.as_deref())
+        .and_then(|root| canvasd::agent::task_branches(&root))
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 #[allow(clippy::too_many_arguments)]
 fn spawn_agent(
     state: State<'_, CanvasState>,
@@ -307,8 +329,11 @@ fn spawn_agent(
     board_id: Option<String>,
     account_id: Option<String>,
     initial_input: Option<String>,
+    base_ref: Option<String>,
+    bot_task_id: Option<String>,
 ) -> Result<String, String> {
     state.orchestrator.spawn_node(SpawnParams {
+        base_ref,
         name,
         command,
         cwd,
@@ -317,6 +342,7 @@ fn spawn_agent(
         board_id,
         account_id,
         initial_input,
+        bot_task_id,
         chain_override: None,
     })
 }
@@ -2104,6 +2130,7 @@ fn fork_output(
             board_id: board,
             fallback_from: None,
             worktree: Some(target_worktree.to_string_lossy().to_string()),
+            private: state.store.bot_run_has_agent(&forked_id).unwrap_or(false),
             session: state.store.agent_session(&forked_id).ok().flatten(),
         },
     );
@@ -2859,7 +2886,7 @@ fn run_automation(
         .automation_row(&automation_id)
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "no such automation".to_string())?;
-    run_automation_row(&app, &state, row)
+    run_automation_row(&app, &state, row, false)
 }
 
 /// Shared by the manual run_automation command and the schedule ticker.
@@ -2867,7 +2894,9 @@ fn run_automation_row(
     app: &AppHandle,
     state: &CanvasState,
     row: canvasd::store::AutomationRow,
+    scheduled: bool,
 ) -> Result<String, String> {
+    let due = if scheduled { row.10.clone() } else { None };
     let (
         automation_id,
         name,
@@ -2881,24 +2910,42 @@ fn run_automation_row(
         _,
         _,
     ) = row;
-    let (id, run_board, ready) = state.orchestrator.spawn(
-        &name,
-        &command,
-        ".",
-        workspace_id.as_deref(),
-        &permission,
-        None,
-        None,
-        // The prompt rides the fallback state: a chain fallback before
-        // injection re-runs the automation on the replacement CLI.
-        Some(&prompt),
-        None,
-        // Guardrails attach inside the spawn — before the registration
-        // gate fires — and ride the fallback state, so a replacement keeps
-        // the idle alert and approval policy of the original run.
-        Some((idle_secs.max(0) as u64, on_approval == "deny")),
-    )?;
-    let _ = state.store.automation_ran(&automation_id);
+    let (id, run_board, ready) = state
+        .orchestrator
+        .spawn(
+            &name,
+            &command,
+            ".",
+            workspace_id.as_deref(),
+            &permission,
+            None,
+            None,
+            // The prompt rides the fallback state: a chain fallback before
+            // injection re-runs the automation on the replacement CLI.
+            Some(&prompt),
+            None,
+            None,
+            // Guardrails attach inside the spawn — before the registration
+            // gate fires — and ride the fallback state, so a replacement keeps
+            // the idle alert and approval policy of the original run.
+            Some((idle_secs.max(0) as u64, on_approval == "deny")),
+        )
+        .inspect_err(|_| {
+            if let Some(at) = &due {
+                if let Err(e) = state.store.automation_record_tick(&automation_id, at, None) {
+                    eprintln!("automation failure receipt unavailable {e}");
+                }
+            }
+        })?;
+    let receipt = match due {
+        Some(at) => state
+            .store
+            .automation_record_tick(&automation_id, &at, Some(&id)),
+        None => state.store.automation_ran(&automation_id),
+    };
+    if let Err(e) = receipt {
+        eprintln!("automation receipt unavailable {e}");
+    }
     if let Ok(Some((_, _, _, _, _, _, _, _, last_run_at, _, next_run_at))) =
         state.store.automation_row(&automation_id)
     {
@@ -2926,6 +2973,11 @@ fn run_automation_row(
             board_id: run_board,
             fallback_from: None,
             worktree: wt,
+            private: state
+                .orchestrator
+                .store
+                .bot_run_has_agent(&id)
+                .unwrap_or(false),
             session: state.orchestrator.store.agent_session(&id).ok().flatten(),
         },
     );
@@ -5037,6 +5089,101 @@ fn restore_native_sessions(
 mod native_restart_tests {
     use super::*;
 
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn native_restart_restores_live_shell_and_refreshes_control_address() {
+        use canvasd::shim_proto::{runtime_path, shim_dir};
+        use std::time::Duration;
+
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        assert!(std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(root)
+            .status()
+            .unwrap()
+            .success());
+        let transcripts = root.join(".canvas/transcripts");
+        std::fs::create_dir_all(&transcripts).unwrap();
+        let id = "native-restart";
+        let worktree = root.join(".canvas-worktrees").join(id);
+        let manager = AgentManager::new();
+        manager.set_transcript_dir(transcripts.clone());
+        // Cargo test may run from a relocated test bundle on macOS. Use
+        // the exact target-specific input that Tauri packages.
+        let shim = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("binaries")
+            .join(format!(
+                "canvasd-agent-shim-{}-apple-darwin",
+                std::env::consts::ARCH
+            ));
+        assert!(shim.is_file(), "missing bundled macOS supervisor");
+        manager.set_shim_exe(shim);
+        let (out, mut output) = tokio::sync::mpsc::channel(32);
+        let (exit, _exits) = tokio::sync::mpsc::unbounded_channel();
+        manager
+            .spawn_with_id(id, "worker", "sh", ".", root, "supervised", out, exit, &[])
+            .unwrap();
+        let store = Store::open(root).unwrap();
+        store
+            .agent_spawned(
+                id,
+                "worker",
+                "sh",
+                worktree.to_str().unwrap(),
+                None,
+                "supervised",
+                Some("main"),
+                None,
+            )
+            .unwrap();
+        manager
+            .write(id, b"saved=survived; echo before-$saved\r")
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let mut text = String::new();
+            while !text.contains("before-survived") {
+                let (_, chunk) = output.recv().await.unwrap();
+                text.push_str(&String::from_utf8_lossy(&chunk));
+            }
+        })
+        .await
+        .unwrap();
+        drop(manager);
+        drop(store);
+
+        let agents = Arc::new(AgentManager::new());
+        agents.set_transcript_dir(transcripts.clone());
+        let core = Orchestrator::new(
+            Arc::new(Store::open(root).unwrap()),
+            agents,
+            root.to_path_buf(),
+            canvasd::orchestrate::tokio_task_spawner(),
+        );
+        let auth = canvasd::control::ControlAuth::new(canvasd::control::generate_token());
+        let mut events = core.subscribe_pty();
+        restore_native_sessions(&core, Some(43127), &auth).unwrap();
+        core.agents.write(id, b"echo after-$saved\r").unwrap();
+        let result = tokio::time::timeout(Duration::from_secs(10), async {
+            let mut text = String::new();
+            while !text.contains("after-survived") {
+                let (source, chunk) = events.recv().await.unwrap();
+                assert_eq!(source, id);
+                text.push_str(&String::from_utf8_lossy(&chunk));
+            }
+        })
+        .await;
+        let runtime = std::fs::read(runtime_path(&shim_dir(&transcripts), id));
+        core.agents.kill(id).unwrap();
+        result.expect("native restore lost shell state or stopped forwarding output");
+        let runtime: serde_json::Value = serde_json::from_slice(&runtime.unwrap()).unwrap();
+        assert_eq!(runtime["port"], 43127);
+        assert_eq!(
+            auth.identity(runtime["token"].as_str().unwrap()),
+            Some(canvasd::control::ControlIdentity::Agent(id.to_string()))
+        );
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn rebuilds_pending_ticket_for_a_live_worker_only() {
@@ -5546,7 +5693,12 @@ fn main() {
                         match state.store.automations_due() {
                             Ok(rows) => {
                                 for row in rows {
-                                    if let Err(e) = run_automation_row(&handle, &state, row) {
+                                    let result = match state.store.automation_claim_tick(&row) {
+                                        Ok(true) => run_automation_row(&handle, &state, row, true),
+                                        Ok(false) => continue,
+                                        Err(e) => Err(e.to_string()),
+                                    };
+                                    if let Err(e) = result {
                                         emit_control(
                                             &handle,
                                             &ServerMsg::Error {
@@ -5696,6 +5848,8 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            bots,
+            task_branches,
             spawn_agent,
             respawn_agent,
             resume_agent,

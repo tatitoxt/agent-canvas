@@ -121,6 +121,7 @@ pub(crate) fn handle_digest(
     state: &Arc<AppState>,
     send_control: &impl Fn(ServerMsg),
     board_id: Option<String>,
+    include_private: bool,
 ) {
     let board_id = board_id.as_deref().unwrap_or("main");
     let rows = state.store.agents_snapshot().unwrap_or_default();
@@ -134,6 +135,10 @@ pub(crate) fn handle_digest(
             md.push_str(&format!(" · @{l}"));
         }
         md.push('\n');
+        if !include_private && crate::agent_is_private(state, id) {
+            md.push_str("    Operator-only bot terminal.\n\n");
+            continue;
+        }
         let tail = state
             .agents
             .scrollback(id)
@@ -160,6 +165,7 @@ pub(crate) fn handle_studio_doc(
     state: &Arc<AppState>,
     send_control: &impl Fn(ServerMsg),
     board_id: Option<String>,
+    include_private: bool,
 ) {
     let board = board_id.unwrap_or_else(|| "main".to_string());
     let mut md = String::from(
@@ -270,6 +276,14 @@ pub(crate) fn handle_studio_doc(
         );
         for (id, bd, agent, kind, title, _p, _t, at) in &arts {
             if bd != &board {
+                continue;
+            }
+            if !include_private
+                && agent
+                    .as_deref()
+                    .map(|agent_id| crate::agent_is_private(state, agent_id))
+                    .unwrap_or(false)
+            {
                 continue;
             }
             md.push_str(&format!(

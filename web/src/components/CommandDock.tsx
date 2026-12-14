@@ -13,7 +13,7 @@ export function CommandDock({ docked, railLane }: { docked: boolean; railLane: n
     <aside
       data-testid="command-dock"
       aria-label="Command Center dock"
-      className="glass"
+      className="glass cv-command-dock"
       style={{
         position: "absolute",
         top: 62,
@@ -25,6 +25,7 @@ export function CommandDock({ docked, railLane }: { docked: boolean; railLane: n
         flexDirection: "column",
         overflow: "hidden",
         borderRadius: 18,
+        background: docked ? undefined : "var(--cv-base, #141518)",
       }}
     >
       <header
@@ -41,9 +42,6 @@ export function CommandDock({ docked, railLane }: { docked: boolean; railLane: n
         <div style={{ flex: 1, minWidth: 0 }}>
           <div style={{ fontSize: "var(--cv-text-sm)", fontWeight: 650, color: "var(--cv-ink)", lineHeight: 1.15 }}>
             Command Center
-          </div>
-          <div style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-            projects, agents and reviews
           </div>
         </div>
         <button

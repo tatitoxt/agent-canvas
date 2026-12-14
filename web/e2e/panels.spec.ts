@@ -892,6 +892,7 @@ test("machine menu marks This Mac as selected without exposing a dead action", a
 test("topbar labels Panels and opens Mission Map from its live summary", async ({ page }) => {
   await boot(page);
   await page.locator("button[title*='New task']").first().click();
+  await page.getByRole("button", { name: "Advanced spawn" }).click();
   await page.locator("button[title='Terminal']").click();
   await page.locator("button", { hasText: "+ spawn" }).last().click();
   await expect(page.locator(".react-flow__node-agent").first()).toBeVisible({ timeout: 10_000 });
@@ -1304,13 +1305,17 @@ test("Canvas shot exports a PNG download", async ({ page }) => {
   await boot(page);
   await page.evaluate(() => localStorage.setItem("cv-panelnodes", JSON.stringify({ main: { "panel-inbox": { panel: "inbox", x: 120, y: 160, w: 460, h: 320 } } })));
   await page.reload();
-  await expect(page.locator(".react-flow__node-panel [data-panel='inbox']")).toBeVisible();
+  await expect(page.locator(".react-flow__node-panel > .glass-panel[data-panel='inbox']")).toBeVisible();
   await page.locator("button[title^='Tools —']").click();
   const dock = page.getByRole("dialog", { name: "Tools panel" });
   const download = page.waitForEvent("download");
   await dock.getByRole("button", { name: "Canvas shot" }).click();
   const file = await download;
   expect(file.suggestedFilename()).toMatch(/^canvas-.*\.png$/);
+  const png = readFileSync(await file.path());
+  expect(png.subarray(0, 8).toString("hex")).toBe("89504e470d0a1a0a");
+  expect(png.readUInt32BE(16)).toBeGreaterThan(0);
+  expect(png.readUInt32BE(20)).toBeGreaterThan(0);
 });
 
 test("Session digest and Studio doc render real daemon content", async ({ page }) => {
@@ -1346,6 +1351,27 @@ test("Add to canvas closes Tools and mounts a live Inbox panel", async ({ page }
   await dock.getByRole("button", { name: "Add Inbox to canvas" }).click();
   await expect(dock).toBeHidden();
   await expect(page.locator(".react-flow__node-panel [data-panel='inbox']").first()).toBeVisible();
+});
+
+test("Tools finds and restores the same minimized panel in either layout", async ({ page }) => {
+  await boot(page);
+  const tools = page.locator("button[title^='Tools —']");
+  const dock = page.getByRole("dialog", { name: "Tools panel" });
+  await tools.click();
+  await dock.getByRole("button", { name: "Add Inbox to canvas" }).click();
+  const panel = page.locator(".react-flow__node-panel:has([data-panel=inbox])");
+  await panel.click({ position: { x: 60, y: 14 } });
+  await panel.getByRole("button", { name: "Minimize panel" }).click();
+  await tools.click();
+  await expect(dock.getByRole("button", { name: "Restore Inbox on canvas" })).toBeVisible();
+  await dock.getByRole("button", { name: "Collapse Tools panel" }).click();
+  await dock.getByRole("button", { name: "Inbox", exact: true, pressed: true }).click();
+  await expect(panel.locator(".nodrag.nowheel")).toBeVisible();
+  await tools.click();
+  await dock.getByRole("button", { name: "Expand Tools panel" }).click();
+  await dock.getByRole("button", { name: "Go to Inbox on canvas" }).click();
+  await expect(panel).toHaveCount(1);
+  await expect(dock).toBeHidden();
 });
 
 test("dense panel openings use free viewport slots without covering each other", async ({ page }) => {
@@ -1862,7 +1888,9 @@ test("vault explorer collapses to a rail in narrow panels and reopens", async ({
 
   // Resize like a user: direct DOM widths are transient test manipulation and
   // React Flow correctly restores the controlled store width on the next render.
-  await panelNode.click({ position: { x: 90, y: 18 }, force: true });
+  await settleNodeBox(panelNode);
+  await panelNode.click({ position: { x: 90, y: 18 } });
+  await expect(panelNode).toHaveClass(/\bselected\b/);
   const grip = panelNode.locator(".react-flow__resize-control.line.right");
   const gripBox = await grip.boundingBox();
   expect(gripBox).toBeTruthy();
@@ -2003,13 +2031,15 @@ test("Add Artifacts to canvas closes Tools and mounts the interactive artifact l
   await expect(dock).toBeHidden();
   const artifacts = page.locator(".react-flow__node-panel [data-panel='artifacts']").first();
   await expect(artifacts).toBeVisible();
-  const search = artifacts.getByPlaceholder("Search artifacts (press Enter to ask Clave if none match)");
+  const search = artifacts.getByPlaceholder("Search artifacts and board notes");
   await expect(search).toBeVisible();
   await expect(artifacts.getByRole("button", { name: "+ new" })).toBeVisible();
 
   const question = `Dex question ${Date.now()}`;
   await search.fill(question);
   await search.press("Enter");
+  await expect(artifacts.getByText("No matches")).toBeVisible();
+  await artifacts.getByRole("button", { name: "Ask Clave" }).click();
   await expect(page.locator(".react-flow__node-panel [data-panel='artifacts']")).toHaveCount(0);
   await expect(page.locator(".react-flow__node-panel [data-panel='thread']")).toContainText(question);
   // Return to the artifact panel to exercise creation and Add to Board too.
@@ -2018,7 +2048,7 @@ test("Add Artifacts to canvas closes Tools and mounts the interactive artifact l
   await reopenedDock.getByRole("button", { name: "Add Artifacts to canvas" }).click();
   await expect(reopenedDock).toBeHidden();
   const artifactPanel = page.locator(".react-flow__node-panel [data-panel='artifacts']").first();
-  const reopenedSearch = artifactPanel.getByPlaceholder("Search artifacts (press Enter to ask Clave if none match)");
+  const reopenedSearch = artifactPanel.getByPlaceholder("Search artifacts and board notes");
 
   const title = `Canvas artifact ${Date.now()}`;
   const body = `artifact-body-${"x".repeat(400)}`;
@@ -2296,9 +2326,9 @@ test("Artifacts draft stays with its canvas database across a Clave handoff and 
   await panel.getByPlaceholder("title").fill(title);
   await panel.getByPlaceholder("contents (optional)").fill(body);
 
-  const search = panel.getByPlaceholder("Search artifacts (press Enter to ask Clave if none match)");
+  const search = panel.getByPlaceholder("Search artifacts and board notes");
   await search.fill(`ask Clave ${Date.now()}`);
-  await search.press("Enter");
+  await panel.getByRole("button", { name: "Ask Clave" }).click();
   await expect(panel.getByPlaceholder("title")).toHaveValue(title);
   await expect(panel.getByPlaceholder("contents (optional)")).toHaveValue(body);
 
@@ -2306,7 +2336,7 @@ test("Artifacts draft stays with its canvas database across a Clave handoff and 
   await expect(page.locator(".react-flow")).toBeVisible({ timeout: 15_000 });
   await page.locator("button[title^='Tools —']").click();
   const reopenedDock = page.getByRole("dialog", { name: "Tools panel" });
-  await reopenedDock.getByRole("button", { name: "Add Artifacts to canvas" }).click();
+  await reopenedDock.getByRole("button", { name: "Go to Artifacts on canvas" }).click();
   const restored = page.locator(".react-flow__node-panel [data-panel='artifacts']").first();
   await expect(restored.getByPlaceholder("title")).toHaveValue(title);
   await expect(restored.getByPlaceholder("contents (optional)")).toHaveValue(body);
@@ -2556,7 +2586,7 @@ test("bottom Files opens its own workspace browser while Code editor and Obsidia
   await expect(page.locator(".react-flow__node-panel [data-panel='vault']").first()).toBeVisible();
   await toolsButton.click();
   await expect(dock).toBeVisible();
-  await expect(dock.getByRole("button", { name: "Add Obsidian to canvas" })).toBeVisible();
+  await expect(dock.getByRole("button", { name: "Go to Obsidian on canvas" })).toBeVisible();
   await page.locator("button[title='Code editor — open the workspace file tree and code viewer']").click();
   const codeEditor = page.locator(".react-flow__node-panel").filter({ has: page.locator("[data-panel='explorer']") });
   await expect(codeEditor).toHaveCount(1);
@@ -2730,6 +2760,7 @@ test("short landscape spawn choices stay clickable above the dock", async ({ pag
   const spawn = page.getByTestId("spawn-bar");
   const newTask = page.getByRole("button", { name: "New task" });
   await newTask.click();
+  await page.getByRole("button", { name: "Advanced spawn" }).click();
   const claude = spawn.getByRole("button", { name: "Claude Code" });
   const claudeBox = await claude.boundingBox();
   expect(claudeBox).not.toBeNull();

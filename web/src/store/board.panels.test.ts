@@ -5,6 +5,7 @@ import { createVaultDraftLock, vaultDraftSavers } from "../board/vaultDraftRegis
 
 const reset = () => {
   localStorage.clear();
+  document.body.innerHTML = "";
   useBoard.setState({ panelNodes: {}, termNodes: {}, workspaceSizes: {}, mdNodeSizes: {}, webNodes: {}, webNodeSizes: {}, positions: {}, agents: {}, workspaces: {}, agentSizes: {}, activeBoard: "main", canvasId: "test-canvas", viewportRect: null, viewportZoom: 1, zoomPct: 100 });
 };
 
@@ -50,6 +51,21 @@ describe("panel nodes", () => {
     expect(n.x).toBe(312);
     expect(n.y).toBe(80);
     expect(n.h).toBe(311);
+  });
+
+  it("uses the live React Flow transform when the tracked viewport is stale", () => {
+    document.body.innerHTML = `<div class="react-flow"><div class="react-flow__viewport" style="transform: translate(500px, 300px) scale(1)"></div></div>`;
+    const canvas = document.querySelector<HTMLElement>(".react-flow")!;
+    Object.defineProperty(canvas, "getBoundingClientRect", {
+      configurable: true,
+      value: () => ({ x: 0, y: 0, left: 0, top: 0, right: 1000, bottom: 800, width: 1000, height: 800, toJSON: () => ({}) }),
+    });
+    // A camera animation can leave this store value one or more frames behind.
+    useBoard.setState({ viewportRect: { left: 1000, top: 900, right: 1300, bottom: 1200 }, viewportZoom: 1, zoomPct: 100 });
+    useBoard.getState().openPanelNode("inbox");
+    const n = node("panel-inbox")!;
+    expect(n.x).toBeLessThan(100);
+    expect(n.x + n.w).toBeLessThanOrEqual(500);
   });
 
   it("moves a default panel opening clear of an occupied agent card", () => {
@@ -215,8 +231,9 @@ describe("panel nodes", () => {
     for (const [key, meta] of Object.entries(PANEL_META)) {
       reset();
       useBoard.getState().openPanelNode(key, { x: 0, y: 0 });
-      useBoard.getState().resizePanelNode(`panel-${key}`, 1, 1);
-      const n = node(`panel-${key}`)!;
+      const [id] = Object.keys(useBoard.getState().panelNodes.main);
+      useBoard.getState().resizePanelNode(id, 1, 1);
+      const n = node(id)!;
       if (meta.minW) expect(n.w, `${key}.w`).toBeGreaterThanOrEqual(meta.minW);
       if (meta.minH) expect(n.h, `${key}.h`).toBeGreaterThanOrEqual(meta.minH);
     }

@@ -1,3 +1,4 @@
+import { uuidV4 } from "../lib/uuid";
 /* Panel/terminal/web card actions — the floating windows living on the
  * canvas. Extracted from board.ts; behavior identical, state composed into
  * the same useBoard store. */
@@ -28,9 +29,9 @@ const daemon = {
   },
 };
 
-// ViewportTracker publishes viewportRect asynchronously after mount. Placement
-// can happen in that first interaction frame, so read the already-applied
-// React Flow transform directly as a fallback.
+// ViewportTracker publishes viewportRect asynchronously and can lag during an
+// animated pan/zoom. Placement must use the transform already applied in the
+// DOM when it exists, then fall back to the last tracked viewport.
 function readLiveViewport(): { rect: { left: number; top: number; right: number; bottom: number }; zoom: number } | null {
   if (typeof document === "undefined" || typeof window === "undefined") return null;
   const canvas = document.querySelector<HTMLElement>(".react-flow");
@@ -201,7 +202,7 @@ function scanClearPosition(
   return { x: best.x, y: best.y };
 }
 
-export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState, "webNodes" | "webNodeSizes" | "resizeWebNode" | "explorerDir" | "explorerRequestSequence" | "explorerRequest" | "openExplorer" | "acknowledgeExplorerRequest" | "webNodeAdd" | "webNodeRemove" | "panelNodes" | "openPanelNode" | "closePanelNode" | "movePanelNode" | "resizePanelNode" | "fitPanelsToViewport" | "collapsePanelNode" | "maximizePanelNode" | "termNodes" | "pendingTermPositions" | "spawnTerminalAt" | "openTermNode" | "closeTermNode" | "moveTermNode" | "resizeTermNode" | "collapseTermNode" | "maximizeTermNode" | "splitPanelCard" | "cardZ" | "toggleCardLock" | "bringCardToFront" | "sendCardToBack" | "closeAllCards" | "moveCardToBoard"> {
+export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState, "webNodes" | "webNodeSizes" | "resizeWebNode" | "explorerDir" | "explorerRequestSequence" | "explorerRequest" | "openExplorer" | "acknowledgeExplorerRequest" | "webNodeAdd" | "webNodeRemove" | "panelNodes" | "updateCanvasTask" | "openPanelNode" | "closePanelNode" | "movePanelNode" | "resizePanelNode" | "fitPanelsToViewport" | "collapsePanelNode" | "maximizePanelNode" | "termNodes" | "pendingTermPositions" | "spawnTerminalAt" | "openTermNode" | "closeTermNode" | "moveTermNode" | "resizeTermNode" | "collapseTermNode" | "maximizeTermNode" | "splitPanelCard" | "cardZ" | "toggleCardLock" | "bringCardToFront" | "sendCardToBack" | "closeAllCards" | "moveCardToBoard"> {
   return {
   webNodes: {},
   webNodeSizes: {},
@@ -242,8 +243,8 @@ export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState,
     let y = 140 + Math.random() * 160;
     let w = 520;
     let h = 340;
-    const liveViewport = get().viewportRect ? null : readLiveViewport();
-    const viewport = get().viewportRect ?? liveViewport?.rect ?? null;
+    const liveViewport = readLiveViewport();
+    const viewport = liveViewport?.rect ?? get().viewportRect ?? null;
     if (viewport) {
       const measuredZoom = liveViewport?.zoom ?? get().viewportZoom;
       const safe = panelSafeViewport(viewport, measuredZoom, get().zoomPct);
@@ -300,9 +301,17 @@ export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState,
     set({ webNodeSizes: sizes });
   },
   panelNodes: {},
-  openPanelNode: (panel, pos, size) => {
+  updateCanvasTask: (id, task) => {
+    const { activeBoard, canvasId, panelNodes } = get();
+    const panels = panelNodes[activeBoard];
+    if (panels?.[id]?.panel !== "task") return false;
+    const next = { ...panelNodes, [activeBoard]: { ...panels, [id]: { ...panels[id], task } } };
+    set({ panelNodes: next });
+    return persistCanvasValue("cv-panelnodes", canvasId, next);
+  },
+  openPanelNode: (panel, pos, size, task) => {
     const board = get().activeBoard;
-    const id = `panel-${panel}`;
+    const id = panel === "task" ? `panel-task-${uuidV4()}` : `panel-${panel}`;
     const existing = get().panelNodes[board]?.[id];
     if (existing) {
       get().bringCardToFront(id);
@@ -314,8 +323,8 @@ export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState,
     let { w, h } = def;
     let x = pos?.x ?? 380 + Math.random() * 120;
     let y = pos?.y ?? 140 + Math.random() * 80;
-    const liveViewport = get().viewportRect ? null : readLiveViewport();
-    const viewport = get().viewportRect ?? liveViewport?.rect ?? null;
+    const liveViewport = readLiveViewport();
+    const viewport = liveViewport?.rect ?? get().viewportRect ?? null;
     if (viewport) {
       // Screen chrome (minimap/dock) is fixed in px while panel geometry is
       // stored in flow units. viewportZoom is written atomically with
@@ -349,7 +358,7 @@ export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState,
       x = maxX >= minX ? Math.min(Math.max(x, minX), maxX) : minX;
       y = maxY >= minY ? Math.min(Math.max(y, minY), maxY) : minY;
     }
-    const m = { ...(get().panelNodes[board] ?? {}), [id]: { panel, x, y, w, h } };
+    const m = { ...(get().panelNodes[board] ?? {}), [id]: { panel, x, y, w, h, ...(task && { task }) } };
     const next = { ...get().panelNodes, [board]: m };
     persistCanvasValue("cv-panelnodes", get().canvasId, next);
     set({ panelNodes: next });
@@ -709,18 +718,24 @@ export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState,
       });
       return;
     }
+    const collision = [
+      get().termNodes,
+      get().panelNodes,
+      get().shapes,
+      get().mdNodes,
+      get().webNodes,
+    ].some((collection) => collection[boardId]?.[id] !== undefined) ||
+      (prefix === "orch-" && get().orchestrators[id]?.board === boardId);
+    if (collision) {
+      get().notify("That board already has this card. Move or close the existing copy first.");
+      return;
+    }
     const move = <T,>(all: Record<string, Record<string, T>>, key: string) => {
       const item = all[board]?.[id];
       if (!item) return all;
       const src = { ...(all[board] ?? {}) };
       delete src[id];
-      // Singleton cards (panels, terms) may already exist on the destination
-      // board with their own carefully-arranged layout — dropping a second
-      // copy must not clobber it. Keep the destination card; the source
-      // copy simply closes.
-      const dst = all[boardId]?.[id]
-        ? (all[boardId] ?? {})
-        : { ...(all[boardId] ?? {}), [id]: item };
+      const dst = { ...(all[boardId] ?? {}), [id]: item };
       const next = { ...all, [board]: src, [boardId]: dst };
       persistCanvasValue(key, get().canvasId, next);
       return next;
@@ -739,7 +754,7 @@ export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState,
     };
     if (prefix === "term-") set({ termNodes: move(get().termNodes, "cv-termnodes") });
     else if (prefix === "panel-") set({ panelNodes: move(get().panelNodes, "cv-panelnodes") });
-    else if (prefix === "shape-") set({ shapes: move(get().shapes, "cv-shapes") });
+    else if (prefix === "shape-" || prefix === "card-") set({ shapes: move(get().shapes, "cv-shapes") });
     else if (prefix === "md-") set({ mdNodes: move(get().mdNodes, "cv-mdnodes") });
     else if (prefix === "web-") {
       set({ webNodes: move(get().webNodes, "cv-webnodes") });

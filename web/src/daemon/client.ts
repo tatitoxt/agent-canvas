@@ -1,3 +1,5 @@
+import { uuidV4 } from "../lib/uuid";
+import type { BotAction, BotData } from "../store/bots";
 // Typed WebSocket client for canvasd.
 // Control frames: JSON text. PTY frames: binary [id_len][id][payload].
 
@@ -92,6 +94,8 @@ export type SnapshotAgent = {
   branch?: string;
   /** Exited + worktree intact — the board offers one-click respawn. */
   resumable?: boolean;
+  /** Bot-launched terminal whose output is operator-only. */
+  private?: boolean;
   session?: SessionDescriptor | null;
 };
 
@@ -192,8 +196,11 @@ export type ForkOutputResult = {
 };
 
 export type ServerMsg =
+  | { type: "spawn_failed"; name: string; message: string }
+  | { type: "bots"; request_id: string; data: BotData | null; error: string | null }
+  | { type: "task_branches"; request_id: string; branches: string[]; error?: string }
   | { type: "notice"; message: string }
-  | { type: "spawned"; agent_id: string; name: string; command?: string; permission?: string; workspace_id?: string | null; board_id?: string | null; fallback_from?: string | null; worktree?: string | null; session?: SessionDescriptor | null }
+  | { type: "spawned"; agent_id: string; name: string; command?: string; permission?: string; workspace_id?: string | null; board_id?: string | null; fallback_from?: string | null; worktree?: string | null; private?: boolean; session?: SessionDescriptor | null }
   | { type: "workspace_created"; workspace_id: string; name: string; repo: string; board_id?: string | null }
   | { type: "board_created"; board_id: string; name: string }
   | { type: "board_moved"; node_id: string; board_id: string }
@@ -266,6 +273,7 @@ export type ServerMsg =
   | { type: "delegation_failed"; edge_id: string }
   | {
       type: "snapshot";
+      bot_access?: boolean;
       /** Additive protocol features let newer clients safely talk to older
        * daemons without waiting for acknowledgements they cannot send. */
       features?: string[];
@@ -355,6 +363,7 @@ export type Handlers = {
 };
 
 export class CanvasClient {
+  private botAccess = false;
   private ws: WebSocket;
   private handlers: Handlers;
   private token: string;
@@ -406,12 +415,21 @@ export class CanvasClient {
     this.ws.onmessage = (ev) => {
       if (typeof ev.data === "string") {
         const msg = JSON.parse(ev.data) as ServerMsg;
+        if (msg.type === "bots") {
+          this.botRequests.get(msg.request_id)?.(msg.data, msg.error);
+          return;
+        }
+        if (msg.type === "task_branches") {
+          this.branchRequests.get(msg.request_id)?.(msg.branches, msg.error);
+          return;
+        }
         if (msg.type === "coordinator_input_result") {
           const pending = this.pendingCoordinatorInputs.get(msg.request_id);
           if (pending?.agentId === msg.agent_id) pending.finish(parseCoordinatorInputResult(msg));
           return;
         }
         if (msg.type === "snapshot") {
+          this.botAccess = msg.bot_access === true;
           this.supportsVaultAssetAck = msg.features?.includes("vault_asset_ack") ?? false;
           this.supportsVaultWriteAck = msg.features?.includes("vault_write_ack") ?? false;
           this.supportsVaultMutationAck = msg.features?.includes("vault_mutation_ack") ?? false;
@@ -622,8 +640,42 @@ export class CanvasClient {
     this.send({ cmd: "set_agent_chain", workspace_id: workspaceId, chain });
   }
 
-  spawnAgent(name: string, command: string, cwd = ".", workspaceId?: string, permission?: string, boardId?: string, accountId?: string, initialInput?: string): boolean {
-    return this.send({ cmd: "spawn_agent", name, command, cwd, workspace_id: workspaceId ?? null, permission: permission ?? null, board_id: boardId ?? null, account_id: accountId ?? null, initial_input: initialInput ?? null });
+  private botRequests = new Map<string, (data: BotData | null, error: string | null) => void>();
+  bots(board: string, action: BotAction): Promise<BotData> {
+    if (!this.botAccess) return Promise.reject(new Error("Bot profiles require an operator connection."));
+    const request_id = uuidV4();
+    return new Promise((resolve, reject) => {
+      const finish = (data: BotData | null, error: string | null) => {
+        clearTimeout(timer);
+        this.botRequests.delete(request_id);
+        if (data) resolve(data);
+        else reject(new Error(error || "Bots unavailable"));
+      };
+      const timer = window.setTimeout(() => finish(null, "Request unconfirmed. Refresh to check."), 8000);
+      this.botRequests.set(request_id, finish);
+      if (!this.send({ cmd: "bots", board, action, request_id }, false)) finish(null, "Offline");
+    });
+  }
+
+  private branchRequests = new Map<string, (branches: string[], error?: string) => void>();
+  taskBranches(workspaceId?: string): Promise<string[]> {
+    const id = uuidV4();
+    return new Promise((resolve, reject) => {
+      const finish = (branches: string[], error?: string) => {
+        clearTimeout(timer);
+        this.branchRequests.delete(id);
+        if (error) reject(new Error(error));
+        else resolve(branches);
+      };
+      const timer = window.setTimeout(() => finish([], "Branch listing timed out"), 6000);
+      this.branchRequests.set(id, finish);
+      if (!this.send({ cmd: "task_branches", request_id: id, workspace_id: workspaceId ?? null }, false))
+        finish([], "Offline");
+    });
+  }
+
+  spawnAgent(name: string, command: string, cwd = ".", workspaceId?: string, permission?: string, boardId?: string, accountId?: string, initialInput?: string, baseRef?: string, botTaskId?: string): boolean {
+    return this.send({ cmd: "spawn_agent", base_ref: baseRef, name, command, cwd, workspace_id: workspaceId ?? null, permission: permission ?? null, board_id: boardId ?? null, account_id: accountId ?? null, initial_input: initialInput ?? null, bot_task_id: botTaskId ?? null });
   }
 
   resumeAgent(agentId: string) {

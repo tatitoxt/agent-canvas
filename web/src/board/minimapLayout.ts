@@ -39,3 +39,18 @@ export function readMinimapRightGap() {
 export function minimapHiddenForWidth() {
   return typeof window !== "undefined" && window.innerWidth <= MINIMAP_HIDDEN_WIDTH;
 }
+
+/** React Flow ends before a docked project list, whereas the composer is
+ * centered in the window. Only reserve the zoom controls once. */
+export function bottomLayout(width: number, mapWidth: number, dockLane: number, overlayLane = 0) {
+  const compact = width <= MINIMAP_COMPACT_WIDTH;
+  const right = dockLane ? 18 : overlayLane ? overlayLane + 18
+    : compact ? MINIMAP_RIGHT_GAP_COMPACT : MINIMAP_RIGHT_GAP;
+  const mapLeft = width - dockLane - right - mapWidth;
+  // Keep 16px clear of Ask Clave (320px) and leave the left launchers
+  // room for the 206px shortcut tray plus the two corner controls.
+  const needed = Math.max(0, Math.ceil(width / 2 + 160 + 16 - mapLeft));
+  const room = Math.max(0, Math.floor(width / 2 - 160 - 206 - 118));
+  const raised = compact || needed > room;
+  return { right, shift: raised ? 0 : needed, lift: raised ? 74 : 0 };
+}

@@ -1,6 +1,7 @@
 import type React from "react";
 import { lazy, Suspense, type ComponentType } from "react";
 import { usePanelActions } from "./panelCtx";
+import { TaskWindow } from "./TaskWindow";
 import { PANEL_META, type PanelMeta } from "./panelMeta";
 
 export interface PanelDef extends PanelMeta {
@@ -46,6 +47,7 @@ function lazyPanel<T extends object>(
 const CommandCenterPanel = lazyPanel(async () => ({ default: (await import("./CommandCenterPanel")).CommandCenterPanel }));
 const InboxPanel = lazyPanel(async () => ({ default: (await import("./InboxPanel")).InboxPanel }));
 const AutomationsPanel = lazyPanel(async () => ({ default: (await import("./AutomationsPanel")).AutomationsPanel }));
+const BotsPanel = lazyPanel(async () => ({ default: (await import("./BotsPanel")).BotsPanel }));
 const LoopsPanel = lazyPanel(async () => ({ default: (await import("./LoopsPanel")).LoopsPanel }));
 const PresetsPanel = lazyPanel(async () => ({ default: (await import("./PresetsPanel")).PresetsPanel }));
 const ThreadPanel = lazyPanel(async () => ({ default: (await import("./ThreadPanel")).ThreadPanel }));
@@ -82,6 +84,8 @@ function HistoryNode() {
 /** Every tool panel, renderable inside a canvas node — Deska "Add to
  * board". The panel keeps its own UI; the node adds title bar + close. */
 export const PANEL_DEFS: Record<string, PanelDef> = {
+  bots: { ...PANEL_META.bots, render: () => <BotsPanel /> },
+  task: { ...PANEL_META.task, render: id => id ? <TaskWindow id={id} /> : null },
   command: { ...PANEL_META.command, render: () => <CommandCenterPanel /> },
   inbox: { ...PANEL_META.inbox, render: () => <InboxNode /> },
   automations: { ...PANEL_META.automations, render: () => <AutomationsPanel /> },

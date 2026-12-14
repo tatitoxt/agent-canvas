@@ -1,5 +1,6 @@
+import { execFileSync } from "node:child_process";
 import { expect, test } from "./fixtures.mjs";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import WebSocket from "ws";
 
@@ -42,7 +43,7 @@ async function spawnPreviewAgent(port: number, token: string, name: string, url:
   });
   ws.send(JSON.stringify({ cmd: "authenticate", token }));
   await nextJsonMessage(ws, (msg) => msg.type === "snapshot");
-  const command = `sh -c 'printf "Local: ${url}\\n"; exec cat'`;
+  const command = `amp --fixture-preview ${url}`;
   ws.send(JSON.stringify({
     cmd: "spawn_agent",
     name,
@@ -77,14 +78,512 @@ test("agent localhost output opens a preview that can be sent back for review", 
   await openPreview.evaluate((element: HTMLButtonElement) => element.click());
   await expect(page.locator(".react-flow__node[data-id^='web-']").filter({ hasText: url })).toHaveCount(1);
 
+  await page.getByTitle("Terminal — spawn a plain shell", { exact: true }).first().click();
+  await expect(page.locator(".agent-card")).toHaveCount(2);
   await web.getByRole("button", { name: "send page to agent" }).evaluate((element: HTMLButtonElement) => element.click());
   const menu = page.getByRole("menu", { name: "Send page to agent" });
   await expect(menu).toBeVisible();
+  await expect(menu.getByRole("menuitem")).toHaveCount(1);
   await menu.getByRole("menuitem", { name: new RegExp(name) }).evaluate((element: HTMLButtonElement) => element.click());
-  await expect(page.locator(".glass-pill").filter({ hasText: `preview sent to ${name}` }).last()).toBeVisible({ timeout: 5_000 });
+  await expect(page.locator(".glass-pill").filter({ hasText: `preview queued for ${name}` }).last()).toBeVisible({ timeout: 5_000 });
 
   await agent.locator("[title='Open terminal']").evaluate((element: HTMLButtonElement) => element.click());
   const terminalRows = page.locator(".terminal-drawer .xterm-rows").first();
   await expect(terminalRows).toContainText("Review this web preview opened in Canvas", { timeout: 8_000 });
   await expect(terminalRows).toContainText(`\"url\":\"${url}\"`, { timeout: 8_000 });
+});
+
+test("annotate a scrolled localhost preview, cancel replacement, send and clear", async ({ page }, info) => {
+  const { createServer } = await import("node:http");
+  const server = createServer((_, res) => {
+    res.setHeader("Content-Type", "text/html");
+    res.end('<body style="margin:0;font:18px system-ui;background:#eef2f5"><div style="height:150px">Overview</div><main style="padding:30px;height:1200px;background:#143148;color:white"><h1>Activity</h1>Recent changes</main>');
+  });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const { port, token } = await boot(page);
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Expected a loopback port");
+    const url = `http://127.0.0.1:${address.port}/`;
+    const name = "region-" + Date.now();
+    await spawnPreviewAgent(port, token, name, url);
+    const agent = page.locator(".agent-card").filter({ hasText: name });
+    await agent.getByTestId("agent-card-header").click();
+    await agent.getByTitle(`Open preview — ${url}`).click();
+    const web = page.locator(".react-flow__node[data-id^='web-']").filter({ hasText: url });
+    const frame = web.frameLocator("iframe");
+    await frame.locator("main").evaluate(el => el.scrollIntoView());
+    await expect(frame.locator("h1")).toBeInViewport();
+    await web.locator(".glass-panel > div").filter({ hasText: url }).first().click();
+    const initialWidth = (await web.boundingBox())!.width;
+    await page.getByTitle("Zoom out", { exact: true }).click();
+    await expect.poll(async () => (await web.boundingBox())!.width).toBeLessThan(initialWidth - 10);
+    await web.getByTitle("annotate region").click();
+    const capturedWidth = await web.locator("iframe").evaluate(el => el.clientWidth);
+    const surface = web.getByLabel("Draw preview region");
+    // Wait for the animated canvas zoom to settle before sampling screen coordinates.
+    await surface.hover({ trial: true });
+    const box = (await surface.boundingBox())!;
+    await page.mouse.move(box.x + box.width * .65, box.y + box.height * .45);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width * .04, box.y + box.height * .08, { steps: 5 });
+    await page.mouse.up();
+    await web.getByLabel("Region comment").fill("Check heading alignment");
+    await web.getByRole("button", { name: "Save", exact: true }).click();
+    const region = web.getByTestId("preview-region");
+    expect((await region.boundingBox())!.width / box.width).toBeCloseTo(.61, 2);
+    await web.getByTitle("replace region").click();
+    await page.keyboard.press("Escape");
+    await expect(web.getByText(/Annotated region.*Check heading/)).toBeVisible();
+    const grip = (await web.locator(".react-flow__resize-control.handle.bottom.right").boundingBox())!;
+    await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(grip.x + 90, grip.y + 60, { steps: 8 });
+    await page.mouse.up();
+    const resized = (await web.locator("iframe").boundingBox())!;
+    expect(resized.width).toBeGreaterThan(box.width + 30);
+    expect((await region.boundingBox())!.width / resized.width).toBeCloseTo(.61, 2);
+    await web.screenshot({ path: info.outputPath("region.png") });
+    await web.getByTitle("send page to agent").click();
+    await web.getByRole("menuitem", { name: new RegExp(name) }).click();
+    await web.getByRole("button", { name: "Clear", exact: true }).click();
+    await expect(region).toHaveCount(0);
+    await agent.locator("[title='Open terminal']").evaluate((el: HTMLButtonElement) => el.click());
+    const rows = page.locator(".terminal-drawer .xterm-rows").first();
+    await expect(rows).toContainText('"comment":"Check heading alignment"');
+    await expect(rows).toContainText(`"viewport":{"width":${capturedWidth},`);
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
+});
+
+for (const kind of ["note", "artifact"] as const) {
+  test(`review a saved ${kind} through the selected chat PTY`, async ({ page }, info) => {
+    const name = "review-" + Date.now();
+    const title = "Scope-" + Date.now();
+    const body = "Focus on the heading";
+    if (kind === "note") {
+      const { writeFileSync } = await import("node:fs");
+      writeFileSync(resolve(stack().vault, title + ".md"), body);
+    }
+    const { port, token } = await boot(page);
+    await spawnPreviewAgent(port, token, name, "http://localhost:5080/");
+    const agent = page.locator(".agent-card").filter({ hasText: name });
+    await expect(agent).toBeVisible();
+    if (kind === "note") {
+      await page.locator("button[title*='your real vault']").first().click();
+      await page.locator(".vault-file").filter({ hasText: title }).first().click();
+      await page.getByTitle("Review saved note with agent").click();
+    } else {
+      await page.locator("button[title^='Tools —']").click();
+      await page.getByRole("button", { name: "Add Artifacts to canvas" }).click();
+      const panel = page.locator("[data-panel='artifacts']").first();
+      await panel.getByRole("button", { name: "+ new" }).click();
+      await panel.getByPlaceholder("title").fill(title);
+      await panel.getByPlaceholder("contents (optional)").fill(body);
+      await panel.getByRole("button", { name: "create" }).click();
+      await panel.getByText(title, { exact: true }).first().click();
+      await panel.getByTitle("Review artifact with agent").click();
+    }
+    const dialog = page.getByRole("dialog", { name: "Review document" });
+    const send = dialog.getByRole("button", { name: "Send for review" });
+    await expect(send).toBeDisabled();
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await expect(dialog).toHaveCount(0);
+    await page.getByTitle(kind === "note" ? "Review saved note with agent" : "Review artifact with agent").click();
+    await expect(send).toBeDisabled();
+    await expect(dialog.locator("pre")).toHaveText(body);
+    await expect(dialog.locator("h3")).toContainText(title);
+    await dialog.getByRole("combobox").selectOption({ index: 1 });
+    await expect(dialog.locator("option:checked")).toContainText(name);
+    await dialog.screenshot({ path: info.outputPath("document.png") });
+    await send.click();
+    await expect(dialog).toHaveCount(0);
+    await agent.locator("[title='Open terminal']").evaluate((el: HTMLButtonElement) => el.click());
+    const rows = page.locator(".terminal-drawer .xterm-rows").first();
+    await expect(rows).toContainText(`"kind":"${kind}"`);
+    await expect(rows).toContainText(`"excerpt":"${body}"`);
+  });
+}
+
+test("Command Center keeps a separate thread for each chat CLI and restores messages", async ({ page }, info) => {
+  const { port, token } = await boot(page);
+  const builder = await spawnPreviewAgent(port, token, "Builder", "http://localhost:5021/");
+  await spawnPreviewAgent(port, token, "Reviewer", "http://localhost:5022/");
+  await page.getByTitle("Terminal — spawn a plain shell", { exact: true }).first().click();
+  await page.getByRole("button", { name: "Toggle Command Center dock" }).click();
+  const dock = page.getByTestId("command-dock");
+  await expect(dock.locator("[data-testid^='command-agent-']")).toHaveCount(3);
+  await expect(dock.getByRole("button", { name: /^Chat with/ })).toHaveCount(2);
+  const filter = dock.getByLabel("Filter projects and agents");
+  // Both agents start with --fixture-preview. Only the name Reviewer should match.
+  await filter.fill("Review");
+  await expect(dock.getByRole("button", { name: /^Chat with/ })).toHaveCount(1);
+  await expect(dock.getByRole("button", { name: "Chat with Reviewer" })).toBeVisible();
+  await filter.fill("amp");
+  await expect(dock.getByRole("button", { name: /^Chat with/ })).toHaveCount(2);
+  await filter.clear();
+  const chat = (name: string) => dock.getByRole("button", { name: "Chat with " + name });
+  const input = dock.getByRole("textbox", { name: /^Message / });
+  await chat("Builder").click();
+  await input.focus();
+  const composer = input.locator("..");
+  await expect(composer).toHaveCSS("outline-style", "none");
+  await expect(composer).toHaveCSS("border-radius", "18px");
+  const tool = dock.getByTitle("open Builder's terminal");
+  const before = await tool.boundingBox();
+  await tool.hover();
+  await expect(tool).toHaveAccessibleName("Open Builder's terminal");
+  expect(await tool.boundingBox()).toEqual(before);
+  await input.fill("Review the sidebar spacing");
+  const toggle = dock.getByRole("button", { name: /^Toggle .* agents/ }).first();
+  await toggle.click();
+  await expect(input).toHaveCount(0);
+  await toggle.click();
+  await chat("Reviewer").click();
+  await expect(input).toHaveValue("");
+  await input.fill("Check the README");
+  await chat("Builder").click();
+  await expect(input).toHaveValue("Review the sidebar spacing");
+  await input.press("Enter");
+  await expect(input).toHaveValue("");
+  const log = dock.getByRole("log");
+  await expect(log).toContainText("Review the sidebar spacing");
+  await expect(log).toContainText("input queued by Canvas");
+  await expect(page.locator(".terminal-drawer")).toBeHidden();
+  await dock.screenshot({ path: info.outputPath("project-thread.png") });
+  await chat("Reviewer").click();
+  await expect(input).toHaveValue("Check the README");
+  await expect(log).not.toContainText("Review the sidebar spacing");
+  await page.reload();
+  await chat("Builder").click();
+  await expect(log).toContainText("Review the sidebar spacing");
+  await expect(log).not.toContainText("Check the README");
+  await dock.getByTestId("command-agent-" + builder).getByTitle("open Builder's terminal").click();
+  await expect(page.locator(".terminal-drawer .xterm-rows").first()).toContainText("Review the sidebar spacing");
+});
+
+test("minimap keyboard navigation pans, zooms and refits without resizing", async ({ page }) => {
+  const { port, token } = await boot(page);
+  await spawnPreviewAgent(port, token, "Builder", "http://localhost:5021/");
+  const nav = page.getByRole("group", { name: "Minimap navigation" });
+  const camera = () => page.locator(".react-flow__viewport").evaluate(el => {
+    const m = new DOMMatrix(getComputedStyle(el).transform);
+    return { x: m.e, y: m.f, zoom: m.a };
+  });
+  const map = page.locator(".react-flow__minimap");
+  const bounds = await map.boundingBox();
+  await page.getByRole("button", { name: "Resize minimap" }).press("Tab");
+  await expect(nav).toBeFocused();
+  await expect(map).toHaveCSS("outline-style", "solid");
+  await nav.press("0");
+  await page.waitForTimeout(400);
+  const start = await camera();
+  await nav.press("ArrowRight");
+  await expect.poll(async () => (await camera()).x).toBeCloseTo(start.x - 64, 0);
+  await nav.press("Shift+ArrowDown");
+  await expect.poll(async () => (await camera()).y).toBeCloseTo(start.y - 240, 0);
+  await nav.press("-");
+  await expect.poll(async () => (await camera()).zoom).toBeLessThan(start.zoom);
+  await nav.press("=");
+  await expect.poll(async () => (await camera()).zoom).toBeCloseTo(start.zoom, 3);
+  await nav.press("0");
+  // The terminal can grow once its preview URL arrives. Fit the live node.
+  await expect.poll(() => page.evaluate(() => {
+    const node = document.querySelector(".agent-card")!.closest(".react-flow__node")!.getBoundingClientRect();
+    const pane = document.querySelector(".react-flow")!.getBoundingClientRect();
+    return Math.hypot(node.x + node.width / 2 - pane.x - pane.width / 2,
+      node.y + node.height / 2 - pane.y - pane.height / 2);
+  })).toBeLessThan(2);
+  expect(await map.boundingBox()).toEqual(bounds);
+  await page.setViewportSize({ width: 680, height: 800 });
+  await expect(nav).toBeHidden();
+});
+
+test("Agent counts stay inside the controls and the minimap clears Ask Clave with Command Center", async ({ page }) => {
+  const { port, token } = await boot(page);
+  for (const name of ["Builder", "Reviewer", "Docs"]) {
+    await spawnPreviewAgent(port, token, name, "http://localhost:5021/");
+  }
+  const dock = page.getByRole("button", { name: "Toggle Command Center dock" });
+  await expect(page.getByTestId("dock-terminal")).toContainText("3");
+  await expect(page.locator('[data-board-tab="main"]')).toContainText("3");
+  await expect(page.getByRole("button", { name: "Panels", exact: true })).toContainText("3");
+  await expect(page.locator(".cv-left-rail .cv-chrome-count").first()).toContainText("3");
+  for (const open of [false, true]) {
+    if (open) await dock.click();
+    for (const width of [1440, 1280, 1024, 892, 1600]) {
+      await page.setViewportSize({ width, height: 900 });
+      await expect.poll(() => page.evaluate(() => {
+        const rect = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
+        const map = rect(".react-flow__minimap");
+        const ask = rect(".cv-bottom-dock-dex");
+        const grip = rect(".cv-minimap-resize");
+        const overlap = (a: DOMRect, b: DOMRect) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+        const overflow = [...document.querySelectorAll(".cv-chrome-count, .cv-topbar-brand img, .cv-topbar-brand-label")].filter(el => {
+          const r = el.getBoundingClientRect();
+          const p = el.parentElement!.getBoundingClientRect();
+          return r.width && (r.x < p.x || r.right > p.right || r.y < p.y || r.bottom > p.bottom || el.scrollHeight > el.clientHeight + 1);
+        });
+        const offset = [...document.querySelectorAll(".cv-topbar-right button > .cv-chrome-count")].some(el => {
+          const glyph = el.parentElement!.querySelector("svg")!.getBoundingClientRect();
+          const count = el.getBoundingClientRect();
+          return glyph.right > count.left || Math.abs(glyph.y + glyph.height / 2 - count.y - count.height / 2) > 1;
+        });
+        return [overflow.length, offset, overlap(map, ask), Math.abs(grip.x + grip.width / 2 - map.x) > 1,
+          Math.abs(grip.y + grip.height / 2 - map.y) > 1,
+          innerWidth >= 1280 && map.left < ask.right + 10,
+          !!document.querySelector("[data-testid=command-dock]") && overlap(map, rect("[data-testid=command-dock]"))];
+      })).toEqual([0, false, false, false, false, false, false]);
+    }
+  }
+});
+
+test("Canvas agent conversations share a PTY with Terminal and open the correct review", async ({ page }, info) => {
+  const { port, token } = await boot(page);
+  const ampPath = resolve(stack().home, "bin", "amp");
+  const previous = readFileSync(ampPath, "utf8");
+  try {
+    writeFileSync(ampPath, "#!/bin/sh\nprintf 'Amp test session\\n'\nwhile IFS= read -r line; do printf 'The changes are ready for review.\\n> '; done\n");
+    const builderId = await spawnPreviewAgent(port, token, "Builder", "http://localhost:5021/");
+    const reviewerId = await spawnPreviewAgent(port, token, "Reviewer", "http://localhost:5022/");
+    const card = (id: string) => page.locator(`.react-flow__node[data-id="${id}"] .agent-card`);
+    const builder = card(builderId);
+    const reviewer = card(reviewerId);
+    await expect(builder.getByTestId("agent-terminal-preview")).toContainText("Amp test session");
+    await expect(reviewer.getByTestId("agent-terminal-preview")).toContainText("Amp test session");
+    for (const agent of [builder, reviewer]) await agent.getByRole("button", { name: "Chat", exact: true }).click();
+    const draft = reviewer.getByRole("textbox", { name: "Message Reviewer" });
+    await expect(draft).toBeFocused();
+    await reviewer.screenshot({ path: info.outputPath("task.png") });
+    for (const [name, match] of [["Fix a bug", /^Reproduce/], ["Plan a task", /^Propose/], ["Review a change", /^Review/]] as const) {
+      await reviewer.getByRole("button", { name, exact: true }).click();
+      await expect(draft).toBeFocused();
+      await expect(draft).toHaveValue(match);
+      await expect(reviewer.getByRole("group", { name: "Draft a task" })).toHaveCount(0);
+      await expect(builder.getByRole("textbox", { name: "Message Builder" })).toHaveValue("");
+      await draft.fill("");
+    }
+    await draft.fill("Check the changed files");
+    const toggleDock = page.getByRole("button", { name: "Toggle Command Center dock" });
+    await toggleDock.click();
+    const dock = page.getByTestId("command-dock");
+    await dock.getByRole("button", { name: "Chat with Reviewer" }).click();
+    const shared = dock.getByRole("textbox", { name: "Message Reviewer" });
+    await expect(shared).toHaveValue("Check the changed files");
+    await shared.fill("Check the changed files first");
+    await expect(draft).toHaveValue("Check the changed files first");
+    await toggleDock.click();
+    await reviewer.getByRole("button", { name: "Terminal", exact: true }).click();
+    await expect(reviewer.getByTestId("agent-steering-input")).toBeFocused();
+    await expect(reviewer.getByTestId("agent-terminal-preview")).toBeVisible();
+    await reviewer.getByRole("button", { name: "Chat", exact: true }).click();
+    await expect(draft).toHaveValue("Check the changed files first");
+    const input = builder.getByRole("textbox", { name: "Message Builder" });
+    await expect(input).toHaveValue("");
+    await input.fill("Review the sidebar spacing");
+    await input.press("Enter");
+    const log = builder.getByRole("log");
+    await expect(log).toContainText("input queued by Canvas");
+    await expect(log).toContainText("The changes are ready for review.", { timeout: 14_000 });
+    await expect(reviewer.getByRole("log")).not.toContainText("sidebar spacing");
+    await expect(page.getByTestId("command-dock")).toHaveCount(0);
+    await expect(page.locator(".terminal-drawer")).toBeHidden();
+    await page.screenshot({ path: info.outputPath("canvas-thread.png") });
+    await builder.getByRole("button", { name: "Terminal", exact: true }).click();
+    await expect(builder.getByTestId("agent-terminal-preview")).toContainText("The changes are ready");
+    await builder.getByRole("button", { name: "Chat", exact: true }).click();
+    await expect(log).toContainText("Review the sidebar spacing");
+    await expect(page.locator(".agent-card")).toHaveCount(2);
+    await reviewer.getByRole("button", { name: "Review changes for Reviewer" }).click();
+    const review = page.locator(".react-flow__node[data-id='panel-review']");
+    await expect(review.getByTitle("reload diff for Reviewer")).toBeVisible();
+    await expect(review.getByTitle("reload diff for Builder")).toHaveCount(0);
+  } finally {
+    writeFileSync(ampPath, previous);
+  }
+});
+
+test("Task drafts survive reload independently and Start launches a single PTY", async ({ page }, info) => {
+  await boot(page);
+  const ampPath = resolve(stack().home, "bin", "amp");
+  const previous = readFileSync(ampPath, "utf8");
+  try {
+    writeFileSync(ampPath, "#!/bin/sh\nprintf 'Task session ready\\n'\nwhile IFS= read -r line; do printf 'Received %s\\n' \"$line\"; done\n");
+    const create = page.getByRole("button", { name: "New task", exact: true }).first();
+    const panels = page.locator('[data-panel="task"]');
+    const agents = page.locator(".react-flow__node-agent");
+    await create.click();
+    const one = panels.first();
+    await expect(one.getByRole("button", { name: "Start", exact: true })).toBeDisabled();
+    await one.getByLabel("Task agent").selectOption("amp");
+    await one.screenshot({ path: info.outputPath("draft.png") });
+    await one.getByText("Review a change").click();
+    await expect(one.getByRole("textbox")).toHaveValue("Review a change: ");
+    await one.getByRole("textbox").fill("Check the login flow");
+    await create.click();
+    await expect(panels).toHaveCount(2);
+    await panels.last().getByRole("textbox").fill("Second draft");
+    await page.reload();
+    await expect(panels).toHaveCount(2);
+    await expect(one.getByRole("textbox")).toHaveValue("Check the login flow");
+    await expect(panels.last().getByRole("textbox")).toHaveValue("Second draft");
+    await expect(agents).toHaveCount(0);
+    await panels.last().click({ position: { x: 60, y: 16 } });
+    await panels.last().getByRole("button", { name: "Close panel" }).click({ timeout: 4000 });
+    await one.getByRole("button", { name: "Start", exact: true }).click();
+    await expect(one.getByText("Show terminal")).toBeVisible();
+    await expect(agents).toHaveCount(1);
+    await expect(agents).toContainText("Received Check the login flow", { timeout: 12000 });
+    await expect(agents.getByText("Show task")).toBeVisible();
+    await agents.getByText("Show task").click();
+    await expect(agents).toHaveCount(1);
+    await page.getByTitle("Zoom to fit — frame the whole board").click();
+    await expect(agents).toBeInViewport({ ratio: 0.98 });
+    await expect(one).toBeInViewport({ ratio: 0.98 });
+    await page.locator(".react-flow__viewport").evaluate(async el => {
+      let previous = "";
+      for (let i = 0; i < 60; i++) {
+        await new Promise(requestAnimationFrame);
+        const current = getComputedStyle(el).transform;
+        if (previous === current && i > 12) break;
+        previous = current;
+      }
+    });
+    const dock = (await page.locator(".cv-bottom-dock-actions").boundingBox())!;
+    const terminal = (await agents.boundingBox())!;
+    const task = (await one.boundingBox())!;
+    expect(terminal.y + terminal.height).toBeLessThan(dock.y);
+    expect(terminal.x).toBeGreaterThan(task.x + task.width);
+    await page.screenshot({ path: info.outputPath("linked.png") });
+    await one.getByText("Show terminal").click();
+    await page.reload();
+    await expect(one.getByText("Show terminal")).toBeVisible();
+    await expect(agents).toHaveCount(1);
+    await page.getByTestId("dock-terminal").click();
+    await expect(agents).toHaveCount(2);
+    await expect(panels).toHaveCount(1);
+  } finally {
+    writeFileSync(ampPath, previous);
+  }
+});
+
+test("Task keeps the first answer and a later collapsible failure across reload", async ({page}, info) => {
+  await boot(page);
+  const bin = resolve(stack().home, "bin", "amp");
+  const old = readFileSync(bin);
+  try {
+    writeFileSync(bin, `#!/bin/sh
+IFS= read -r line
+printf 'Keyboard navigation is ready.\\nThe submit button still needs a visible focus ring.\\n'
+while IFS= read -r line; do printf 'ERROR: Test provider unavailable\\n'; done
+`);
+    await page.getByRole("button", {name:"New task",exact:true}).first().click();
+    const panel = page.locator('[data-panel="task"]');
+    await panel.getByLabel("Task agent").selectOption("amp");
+    await panel.getByLabel("Task description").fill("Review accessibility");
+    await panel.getByRole("button", {name:"Start",exact:true}).click();
+    const log = panel.getByRole("log");
+    await expect(log).toContainText("visible focus ring", {timeout:15000});
+    await panel.getByRole("textbox").fill("Check again");
+    await panel.getByRole("button", {name:"Send message"}).click();
+    const failure = log.locator('[data-kind="failure"]');
+    await expect(failure).toContainText("Test provider unavailable", {timeout:12000});
+    await failure.locator("summary").click();
+    await expect(failure.locator("div")).toBeHidden();
+    await page.reload();
+    await expect(failure).toContainText("Test provider unavailable");
+    await expect(log.getByText(/Keyboard navigation is ready/)).toHaveCount(1);
+    await expect(log.locator('[data-role="you"]')).toHaveText(["Review accessibility", "Check again"]);
+    await panel.screenshot({path:info.outputPath("history.png")});
+  } finally {
+    writeFileSync(bin, old);
+  }
+});
+
+test("Claude fixture renders a multiline answer beyond the old terminal excerpt", async ({ page }, info) => {
+  await boot(page);
+  const bin = resolve(stack().home, "bin", "claude");
+  const old = readFileSync(bin);
+  try {
+    writeFileSync(bin, `#!/bin/sh
+IFS= read -r line
+printf '%s\\n' 'Simulación de Claude Code' '1. Verificá que Tab recorra usuario, contraseña y el botón de ingreso en ese orden.' '2. Probá el envío con un campo vacío. El lector de pantalla debería anunciar el error.' '3. Confirmá que el foco vuelva al primer campo inválido.'
+exec cat
+`);
+    await page.getByRole("button", { name: "New task", exact: true }).first().click();
+    const panel = page.locator('[data-panel="task"]');
+    const logo = panel.locator("header svg path").first();
+    const emphasis = await panel.locator("h3 em").evaluate(el => getComputedStyle(el).color);
+    await expect(logo).toHaveAttribute("fill", "#3dd68c");
+    await panel.getByLabel("Task agent").selectOption("claude");
+    await expect(logo).toHaveAttribute("fill", "#ff7a5c");
+    await expect(panel.locator("h3 em")).toHaveCSS("color", emphasis);
+    await panel.screenshot({ path: info.outputPath("claude-draft.png") });
+    await panel.getByLabel("Task description").fill("¿Cómo pruebo la accesibilidad del login?");
+    await panel.getByRole("button", { name: "Start", exact: true }).click();
+    const log = panel.getByRole("log");
+    await expect(log).toContainText("primer campo inválido", { timeout: 15000 });
+    await expect(log).toContainText("Simulación de Claude Code");
+    await panel.screenshot({ path: info.outputPath("claude-fixture.png") });
+    await page.reload();
+    await expect(log).toContainText("primer campo inválido");
+  } finally {
+    writeFileSync(bin, old);
+  }
+});
+
+test("Task sends model and text attachment to a real worktree based on a selected branch", async ({ page }, info) => {
+  const { repo } = await boot(page);
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, encoding: "utf8" }).trim();
+  const head = git("rev-parse", "HEAD");
+  const base = git("commit-tree", "HEAD^{tree}", "-p", head, "-m", "independent task branch");
+  const branch = "review/login";
+  git("branch", branch, base);
+  const bin = resolve(stack().home, "bin", "claude");
+  const old = readFileSync(bin);
+  try {
+    writeFileSync(bin, `#!/bin/sh
+IFS= read -r line
+printf 'Model flags: %s\\nBase: %s\\nBranch: %s\\nContext: %s\\n' "$*" "$(git rev-parse HEAD)" "$(git branch --show-current)" "$line"
+exec cat
+`);
+    await page.getByRole("button", { name: "New task", exact: true }).first().click();
+    const panel = page.locator('[data-panel="task"]');
+    await panel.getByLabel("Task agent").selectOption("claude");
+    await panel.getByLabel("Task model").fill("sonnet");
+    await panel.getByLabel("Task description").fill("Review the sign-in form");
+    await panel.getByLabel("Base branch").click();
+    await panel.getByLabel("Search branches").fill("review/");
+    await expect(panel.getByTitle("refs/heads/" + branch)).toBeVisible();
+    await panel.screenshot({ path: info.outputPath("branches.png") });
+    await panel.getByTitle("refs/heads/" + branch).click();
+    await panel.getByLabel("Attach files", {exact:true}).click();
+    await panel.getByLabel("Project reference").fill("README.md:1");
+    await panel.screenshot({ path: info.outputPath("context.png") });
+    await panel.getByRole("button", {name:"Reference", exact:true}).click();
+    const attach = panel.getByLabel("Attach text files");
+    await attach.setInputFiles({ name: "notes.md", mimeType: "text/markdown", buffer: Buffer.from("Check keyboard focus") });
+    await panel.getByTitle("Remove notes.md").click();
+    await expect(panel.getByTitle("Remove notes.md")).toHaveCount(0);
+    await attach.setInputFiles({ name: "notes.md", mimeType: "text/markdown", buffer: Buffer.from("Check keyboard focus") });
+    await expect(panel.getByTitle("Remove notes.md")).toBeVisible();
+    await page.reload();
+    await expect(panel.getByLabel("Task model")).toHaveValue("sonnet");
+    await expect(panel.getByLabel("Base branch")).toHaveAttribute("title", "refs/heads/" + branch);
+    await expect(panel.getByRole("button", {name:"Start", exact:true})).toBeEnabled();
+    await panel.screenshot({path:info.outputPath("phase3.png")});
+    await panel.getByRole("button", {name:"Start", exact:true}).click();
+    const log = panel.getByRole("log");
+    await expect(log).toContainText("--model sonnet", {timeout:15000});
+    await expect(log).toContainText(base);
+    await expect(log).toContainText("Branch: canvas/");
+    await expect(log).toContainText("Check keyboard focus");
+    await expect(log.locator('[data-kind="activity"], [data-kind="reply"]').last()).toContainText("README.md:1");
+    expect(git("rev-parse", "HEAD")).toBe(head);
+  } finally {
+    writeFileSync(bin, old);
+    git("branch", "-D", branch);
+  }
 });

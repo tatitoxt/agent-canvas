@@ -335,6 +335,8 @@ async fn authenticated_websocket_connections_share_one_control_budget() {
 
     // Consume the full burst on one connection and wait for each daemon
     // response so the next assertion cannot race server-side processing.
+    // Bound the possible refill during the first socket's round trips.
+    let started = std::time::Instant::now();
     for _ in 0..120 {
         first.send(Message::Text("not-json".into())).await.unwrap();
         let response = next_ctrl(&mut first, Duration::from_secs(2))
@@ -346,12 +348,27 @@ async fn authenticated_websocket_connections_share_one_control_budget() {
             .contains("bad message"));
     }
 
-    // A second valid-token socket cannot reset or multiply the process quota.
-    second.send(Message::Text("not-json".into())).await.unwrap();
+    // The shared bucket refills every 100 ms. On a loaded CI worker even
+    // 120 loopback round trips can cross a refill boundary. A fresh independent
+    // bucket would accept all these probes. Exact thresholds use a fixed
+    // clock in control.rs.
     let close_code = tokio::time::timeout(Duration::from_secs(2), async {
-        while let Some(Ok(message)) = second.next().await {
-            if let Message::Close(Some(frame)) = message {
-                return Some(frame.code);
+        for accepted in 0..24 {
+            second.send(Message::Text("not-json".into())).await.unwrap();
+            loop {
+                match second.next().await {
+                    Some(Ok(Message::Close(Some(frame)))) => return Some(frame.code),
+                    Some(Ok(Message::Text(text))) => {
+                        assert!(text.contains("bad message"));
+                        assert!(
+                            accepted < started.elapsed().as_millis() / 100,
+                            "second socket accepted more messages than could have refilled"
+                        );
+                        break;
+                    }
+                    Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
+                    _ => panic!("expected a control reply or a policy close"),
+                }
             }
         }
         None
@@ -684,14 +701,15 @@ async fn daemon_restart_replays_delegation_ticket_for_reattached_worker() {
         .as_str()
         .unwrap()
         .to_string();
-    let ready = collect_until(&mut ws, Duration::from_secs(5), |m| {
-        m["type"] == "activity" && m["agent_id"] == child
-    })
-    .await;
-    assert!(
-        ready.iter().any(|m| m["type"] == "activity"),
-        "child shell never produced its initial prompt"
-    );
+    // The PTY can report its prompt before the delegation event.
+    let is_child_activity = |m: &Value| m["type"] == "activity" && m["agent_id"] == child;
+    if !seen.iter().any(is_child_activity) {
+        let ready = collect_until(&mut ws, Duration::from_secs(5), is_child_activity).await;
+        assert!(
+            ready.iter().any(is_child_activity),
+            "child shell never produced its initial prompt"
+        );
+    }
 
     let _ = ws.close(None).await;
     d.restart();
@@ -2214,6 +2232,438 @@ fn api_call(
 }
 
 #[tokio::test]
+async fn bot_profiles_are_private_to_requesting_operator() {
+    let d = Daemon::start();
+    let (status, body) = api_call(
+        &d,
+        "POST",
+        "/api/tokens",
+        Some(&d.token),
+        Some(r#"{"scope":"observer"}"#),
+    );
+    assert_eq!(status, 200);
+    let token = serde_json::from_str::<Value>(&body).unwrap()["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (mut observer, _) = tokio_tungstenite::connect_async(d.ws_url(&token))
+        .await
+        .unwrap();
+    let (mut owner, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .unwrap();
+    let (mut other, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .unwrap();
+    let wait = Duration::from_secs(4);
+    assert_eq!(
+        next_ctrl(&mut observer, wait).await.unwrap()["bot_access"],
+        false
+    );
+    assert_eq!(
+        next_ctrl(&mut owner, wait).await.unwrap()["bot_access"],
+        true
+    );
+    assert_eq!(
+        next_ctrl(&mut other, wait).await.unwrap()["bot_access"],
+        true
+    );
+    let request = json!({"cmd":"bots","request_id":"private","board":"main","action":{"kind":"save","bot":{
+        "id":uuid::Uuid::new_v4().to_string(),"name":"Fixture","cli":"codex","workspace":"","instructions":"review","memory":"operator-only-fixture"}}});
+    owner
+        .send(Message::Text(request.to_string().into()))
+        .await
+        .unwrap();
+    let answer = next_ctrl(&mut owner, wait).await.unwrap();
+    assert_eq!(answer["data"]["bots"][0]["memory"], "operator-only-fixture");
+    observer
+        .send(Message::Text(
+            json!({"cmd":"bots","board":"main","request_id":"poll","action":{"kind":"due"}})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    let refused = next_ctrl(&mut observer, wait).await.unwrap();
+    assert_eq!(refused["type"], "error");
+    assert!(refused["message"].as_str().unwrap().contains("read-only"));
+    // The shared board creation event bounds the check without a timing sleep.
+    owner
+        .send(Message::Text(
+            json!({"cmd":"create_board","name":"marker"})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    for ws in [&mut owner, &mut observer, &mut other] {
+        let messages = collect_until(ws, wait, |m| m["type"] == "board_created").await;
+        assert!(messages.iter().any(|m| m["type"] == "board_created"));
+        assert!(messages.iter().all(|m| m["type"] != "bots"
+            && m["type"] != "error"
+            && !m.to_string().contains("operator-only-fixture")));
+    }
+}
+
+#[tokio::test]
+async fn observer_does_not_receive_private_bot_terminal_output() {
+    let d = Daemon::start();
+    let (status, body) = api_call(
+        &d,
+        "POST",
+        "/api/tokens",
+        Some(&d.token),
+        Some(r#"{"scope":"observer"}"#),
+    );
+    assert_eq!(status, 200);
+    let observer_token = serde_json::from_str::<Value>(&body).unwrap()["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (mut observer, _) = tokio_tungstenite::connect_async(d.ws_url(&observer_token))
+        .await
+        .unwrap();
+    let (mut owner, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .unwrap();
+    let wait = Duration::from_secs(5);
+    assert_eq!(
+        next_ctrl(&mut observer, wait).await.unwrap()["type"],
+        "snapshot"
+    );
+    assert_eq!(
+        next_ctrl(&mut owner, wait).await.unwrap()["type"],
+        "snapshot"
+    );
+
+    let bot = json!({
+        "id":"7f4d1bc8-7c2e-4f39-a17f-bf038b3c6f11",
+        "name":"Private Scout",
+        "workspace":"",
+        "cli":"codex",
+        "instructions":"operator-only instructions",
+        "memory":"operator-only memory",
+        "paused":false,
+        "minutes":0,
+        "avatar":"",
+        "memory_off":false
+    });
+    for (request_id, action) in [
+        ("save-private", json!({"kind":"save","bot":bot})),
+        (
+            "reserve-private",
+            json!({
+                "kind":"reserve",
+                "bot":bot,
+                "ticket":null,
+                "task_id":"panel-task-private",
+                "run":"Task private-fixture"
+            }),
+        ),
+    ] {
+        owner
+            .send(Message::Text(
+                json!({"cmd":"bots","board":"main","request_id":request_id,"action":action})
+                    .to_string()
+                    .into(),
+            ))
+            .await
+            .unwrap();
+        let answer = collect_until(&mut owner, wait, |m| {
+            m["type"] == "bots" && m["request_id"] == request_id
+        })
+        .await;
+        let response = answer
+            .iter()
+            .find(|m| m["type"] == "bots" && m["request_id"] == request_id)
+            .unwrap_or_else(|| panic!("bot action {request_id} was not acknowledged: {answer:?}"));
+        assert_eq!(
+            response["error"],
+            Value::Null,
+            "bot action {request_id} failed: {response:?}"
+        );
+    }
+
+    owner
+        .send(Message::Text(
+            json!({
+                "cmd":"spawn_agent",
+                "name":"Task private-fixture",
+                "command":"bash",
+                "cwd":".",
+                "permission":"supervised",
+                "initial_input":"printf 'operator-secret-7f3\\n'",
+                "bot_task_id":"panel-task-private"
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let spawned = collect_until(&mut owner, wait, |m| m["type"] == "spawned").await;
+    let spawned = spawned
+        .iter()
+        .find(|m| m["type"] == "spawned")
+        .expect("private bot spawn must be announced");
+    assert_eq!(spawned["private"], true);
+    let agent_id = spawned["agent_id"].as_str().unwrap().to_string();
+    assert!(
+        collect_pty_until(&mut owner, Duration::from_secs(8), b"operator-secret-7f3").await,
+        "operator should receive the private terminal output"
+    );
+
+    owner
+        .send(Message::Text(
+            json!({"cmd":"create_board","name":"private-output-marker"})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    let deadline = Instant::now() + wait;
+    let mut observer_binary = Vec::new();
+    let mut saw_marker = false;
+    while Instant::now() < deadline && !saw_marker {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        match tokio::time::timeout(remaining, observer.next()).await {
+            Ok(Some(Ok(Message::Binary(bytes)))) => observer_binary.push(bytes.to_vec()),
+            Ok(Some(Ok(Message::Text(text)))) => {
+                if serde_json::from_str::<Value>(&text)
+                    .map(|m| m["type"] == "board_created")
+                    .unwrap_or(false)
+                {
+                    saw_marker = true;
+                }
+            }
+            Ok(Some(Ok(_))) => {}
+            _ => break,
+        }
+    }
+    assert!(
+        saw_marker,
+        "observer should still receive non-private board events"
+    );
+    assert!(
+        observer_binary.is_empty(),
+        "observer must not receive private bot PTY frames: {observer_binary:?}"
+    );
+
+    owner
+        .send(Message::Binary(
+            pty_frame(&agent_id, b"rm -rf private-nope.txt\n").into(),
+        ))
+        .await
+        .unwrap();
+    let held = collect_until(&mut owner, wait, |m| {
+        m["type"] == "needs_approval" && m["agent_id"] == agent_id
+    })
+    .await;
+    assert!(
+        held.iter().any(|m| m["type"] == "needs_approval"),
+        "private bot input should be held before snapshot replay: {held:?}"
+    );
+
+    let store = canvasd::store::Store::open(&d.repo).unwrap();
+    store
+        .artifact_created(
+            "private-artifact",
+            "main",
+            Some(&agent_id),
+            "note",
+            "Private artifact",
+            None,
+            Some("operator-secret artifact"),
+        )
+        .unwrap();
+    store
+        .artifact_created(
+            "public-artifact",
+            "main",
+            None,
+            "note",
+            "Public artifact",
+            None,
+            Some("public artifact"),
+        )
+        .unwrap();
+    store
+        .delegation_created(
+            "private-edge",
+            "operator-parent",
+            &agent_id,
+            "operator-only delegated instructions",
+            None,
+        )
+        .unwrap();
+    store
+        .delegation_created(
+            "public-edge",
+            "operator-parent",
+            "public-child",
+            "public task",
+            None,
+        )
+        .unwrap();
+
+    let (mut late_observer, _) = tokio_tungstenite::connect_async(d.ws_url(&observer_token))
+        .await
+        .unwrap();
+    let late_snapshot = next_ctrl(&mut late_observer, wait).await.unwrap();
+    let private_row = late_snapshot["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|agent| agent["agent_id"] == agent_id)
+        .expect("private bot agent should remain visible as board state");
+    assert_eq!(private_row["private"], true);
+    assert!(
+        late_snapshot["approvals"].get(&agent_id).is_none(),
+        "observer snapshot must not replay held private input: {}",
+        late_snapshot["approvals"]
+    );
+    assert!(
+        !late_snapshot["artifacts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|artifact| artifact["artifact_id"] == "private-artifact"),
+        "observer snapshot must hide private agent artifacts"
+    );
+    assert!(
+        late_snapshot["artifacts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|artifact| artifact["artifact_id"] == "public-artifact"),
+        "observer snapshot should keep unrelated artifacts"
+    );
+    assert!(
+        !late_snapshot["delegations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|edge| edge["edge_id"] == "private-edge"),
+        "observer snapshot must hide private agent delegation instructions"
+    );
+    assert!(
+        late_snapshot["delegations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|edge| edge["edge_id"] == "public-edge"),
+        "observer snapshot should keep unrelated delegations"
+    );
+    let replay_deadline = Instant::now() + Duration::from_millis(700);
+    let mut replayed_binary = false;
+    while Instant::now() < replay_deadline {
+        let remaining = replay_deadline.saturating_duration_since(Instant::now());
+        match tokio::time::timeout(remaining, late_observer.next()).await {
+            Ok(Some(Ok(Message::Binary(_)))) => replayed_binary = true,
+            Ok(Some(Ok(_))) => {}
+            _ => break,
+        }
+    }
+    assert!(
+        !replayed_binary,
+        "late observer must not replay private scrollback"
+    );
+
+    observer
+        .send(Message::Text(
+            json!({"cmd":"transcript","agent_id":agent_id})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    let refused = collect_until(&mut observer, wait, |m| {
+        m["type"] == "error"
+            && m["message"]
+                .as_str()
+                .unwrap_or("")
+                .contains("operator-only")
+    })
+    .await;
+    assert!(
+        refused.iter().any(|m| m["type"] == "error"),
+        "private transcript request must be rejected: {refused:?}"
+    );
+
+    owner
+        .send(Message::Text(
+            json!({"cmd":"digest","board_id":"main"}).to_string().into(),
+        ))
+        .await
+        .unwrap();
+    let operator_digest = collect_until(&mut owner, wait, |m| m["type"] == "session_digest").await;
+    let operator_digest = operator_digest
+        .iter()
+        .find(|m| m["type"] == "session_digest")
+        .expect("operator digest should be answered");
+    assert!(
+        operator_digest["text"]
+            .as_str()
+            .unwrap_or("")
+            .contains("operator-secret-7f3"),
+        "operator digest should retain private terminal context: {operator_digest:?}"
+    );
+
+    observer
+        .send(Message::Text(
+            json!({"cmd":"digest","board_id":"main"}).to_string().into(),
+        ))
+        .await
+        .unwrap();
+    let observer_digest =
+        collect_until(&mut observer, wait, |m| m["type"] == "session_digest").await;
+    let observer_digest = observer_digest
+        .iter()
+        .find(|m| m["type"] == "session_digest")
+        .expect("observer digest should be answered");
+    let observer_text = observer_digest["text"].as_str().unwrap_or("");
+    assert!(
+        !observer_text.contains("operator-secret-7f3"),
+        "observer digest must not include private terminal output: {observer_text}"
+    );
+    assert!(
+        observer_text.contains("Operator-only bot terminal"),
+        "observer digest should explain the redaction: {observer_text}"
+    );
+
+    observer
+        .send(Message::Text(
+            json!({
+                "cmd":"coordinator_input",
+                "request_id":"observer-write-1",
+                "canvas_id":"ignored-canvas",
+                "board_id":"main",
+                "agent_id":agent_id,
+                "data":base64::engine::general_purpose::STANDARD.encode(b"echo forbidden\n"),
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let rejected = collect_until(&mut observer, wait, |m| {
+        m["type"] == "coordinator_input_result" && m["request_id"] == "observer-write-1"
+    })
+    .await;
+    let rejected = rejected
+        .iter()
+        .find(|m| m["type"] == "coordinator_input_result")
+        .expect("observer coordinator input should receive a correlated receipt");
+    assert_eq!(rejected["status"], "rejected");
+    assert!(
+        rejected["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("read-only"),
+        "receipt should explain the observer rejection: {rejected:?}"
+    );
+}
+
+#[tokio::test]
 async fn scoped_tokens_observer_read_only_and_expiry_revocation() {
     let d = Daemon::start();
 
@@ -2403,21 +2853,33 @@ async fn delegate_clamps_child_permission_to_parent_level_on_the_wire() {
     );
 }
 
-/// Pid of the `canvasd-agent-shim` supervising `agent_id`, found by scanning
-/// /proc cmdlines. Linux-only, like the shim itself.
+/// Only return the fixture daemon's direct child with the exact shim ID.
+/// macOS has no /proc. Both macOS and Linux support these ps columns.
 #[cfg(unix)]
-fn shim_pid_for(agent_id: &str) -> Option<u32> {
-    for entry in std::fs::read_dir("/proc").ok()? {
-        let entry = entry.ok()?;
-        let name = entry.file_name();
-        let Some(pid) = name.to_str().and_then(|n| n.parse::<u32>().ok()) else {
+fn shim_pid_for(daemon: &Daemon, agent_id: &str) -> Option<u32> {
+    let output = Command::new("ps")
+        .args(["-axww", "-o", "pid=,ppid=,command="])
+        .output()
+        .expect("inspect fixture child processes");
+    assert!(
+        output.status.success(),
+        "ps failed to list fixture children"
+    );
+    let needle = format!(" --id {agent_id} --instance ");
+    for line in String::from_utf8_lossy(&output.stdout).lines() {
+        let mut fields = line.split_whitespace();
+        let Some(pid) = fields.next().and_then(|v| v.parse::<u32>().ok()) else {
             continue;
         };
-        let Ok(cmdline) = std::fs::read(entry.path().join("cmdline")) else {
+        if fields.next().and_then(|v| v.parse::<u32>().ok()) != Some(daemon.child.id()) {
+            continue;
+        }
+        let Some((prefix, _)) = line.split_once(&needle) else {
             continue;
         };
-        let text = String::from_utf8_lossy(&cmdline);
-        if text.contains("canvasd-agent-shim") && text.contains(agent_id) {
+        if std::path::Path::new(prefix).file_name()
+            == Some(std::ffi::OsStr::new("canvasd-agent-shim"))
+        {
             return Some(pid);
         }
     }
@@ -2452,10 +2914,10 @@ async fn daemon_restart_with_dead_shim_keeps_agent_exited_and_respawn_works() {
 
     // The agent must actually be shim-backed for this test to mean anything.
     let deadline = Instant::now() + Duration::from_secs(5);
-    let mut shim_pid = shim_pid_for(&agent_id);
+    let mut shim_pid = shim_pid_for(&d, &agent_id);
     while shim_pid.is_none() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(50));
-        shim_pid = shim_pid_for(&agent_id);
+        shim_pid = shim_pid_for(&d, &agent_id);
     }
     let shim_pid = shim_pid.expect("agent should run under a canvasd-agent-shim");
 
@@ -2545,7 +3007,7 @@ async fn shim_disabled_daemon_restart_marks_agent_exited_without_reattach() {
 
     // Direct PTY path: no shim process exists for this agent at all.
     assert!(
-        shim_pid_for(&agent_id).is_none(),
+        shim_pid_for(&d, &agent_id).is_none(),
         "CANVASD_DISABLE_AGENT_SHIM=1 must not start any shim"
     );
     ws.send(Message::Binary(
@@ -2579,7 +3041,7 @@ async fn shim_disabled_daemon_restart_marks_agent_exited_without_reattach() {
     );
     // And no shim materialized for the dead agent during the restart sweep.
     assert!(
-        shim_pid_for(&agent_id).is_none(),
+        shim_pid_for(&d, &agent_id).is_none(),
         "the restart sweep must not adopt or spawn shims when they are disabled"
     );
 }
@@ -2826,5 +3288,44 @@ async fn repeated_coordinator_input_replays_receipt_without_rewriting() {
             .count(),
         1,
         "repeating a confirmed request must not write the PTY again"
+    );
+}
+
+#[tokio::test]
+async fn spawn_with_missing_workspace_fails_instead_of_using_board_repo() {
+    let d = Daemon::start();
+    let (mut ws, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .expect("ws connect");
+    ws.send(Message::Text(
+        json!({
+            "cmd": "spawn_agent", "name": "missing-workspace-agent", "command": "bash",
+            "cwd": ".", "workspace_id": "deleted-workspace", "permission": "auto"
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let seen = collect_until(&mut ws, Duration::from_secs(4), |m| {
+        m["type"] == "spawn_failed"
+            && m["message"]
+                .as_str()
+                .unwrap_or("")
+                .contains("workspace no longer exists")
+    })
+    .await;
+    assert!(
+        seen.iter().any(|m| m["type"] == "spawn_failed"),
+        "expected a workspace spawn failure, saw {seen:?}"
+    );
+    assert!(!seen.iter().any(|m| m["type"] == "spawned"));
+    assert!(
+        !d.repo.join(".canvas-worktrees").exists()
+            || std::fs::read_dir(d.repo.join(".canvas-worktrees"))
+                .unwrap()
+                .next()
+                .is_none(),
+        "a failed workspace spawn must not create a board-repo worktree"
     );
 }

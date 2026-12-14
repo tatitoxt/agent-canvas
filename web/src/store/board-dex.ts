@@ -1,7 +1,8 @@
+import { projectMessageError, projectThreadBlock } from "./projectThread";
 import { describeAgentCommands, resolveAgentCommand } from "../agentChoices";
 import { ptyBufferCursor, ptyBufferWindow } from "../board/ptyBufferMeta";
 import { coordinatorInputRequestId, type CoordinatorInputResult } from "../daemon/client";
-import { claimCoordinatorInput, forgetCoordinatorReceipt, holdCoordinatorInputWatch, markCoordinatorUnconfirmed, pendingCoordinatorReceipts, releaseCoordinatorInput, rememberCoordinatorReceipt } from "./coordinatorRequests";
+import { coordinatorInputInFlight, claimCoordinatorInput, forgetCoordinatorReceipt, holdCoordinatorInputWatch, markCoordinatorUnconfirmed, pendingCoordinatorReceipts, releaseCoordinatorInput, rememberCoordinatorReceipt } from "./coordinatorRequests";
 import type { BoardState, LiveAgent } from "./board";
 
 type DexSet = (partial: Partial<BoardState> | ((state: BoardState) => Partial<BoardState>)) => void;
@@ -37,7 +38,7 @@ type DexSliceDeps = {
   ANSI_RX: RegExp;
 };
 
-export function createDexSlice(set: DexSet, get: DexGet, deps: DexSliceDeps): Pick<BoardState, "commandAgents" | "quickRequest" | "threadSend" | "sendAgentMessage"> {
+export function createDexSlice(set: DexSet, get: DexGet, deps: DexSliceDeps): Pick<BoardState, "commandAgents" | "quickRequest" | "threadSend" | "sendAgentMessage" | "sendProjectMessage"> {
   const {
     coordinatorInput,
     activeReplyWatches,
@@ -138,6 +139,13 @@ export function createDexSlice(set: DexSet, get: DexGet, deps: DexSliceDeps): Pi
     return true;
   };
   return {
+  sendProjectMessage: (canvas, agentId, text) => {
+    const input = text.trim();
+    if (!input || projectMessageError(text) || projectThreadBlock(get(), agentId, canvas)) return false;
+    if (!get().sendAgentMessage(agentId, input)) return false;
+    set((s) => ({ threadLog: logLine(s.threadLog, "you", input, agentId, threadKeyForCanvas(canvas)) }));
+    return true;
+  },
   sendAgentMessage: (agentId, text) => {
     const input = text.trim();
     const agent = get().agents[agentId];
@@ -151,6 +159,12 @@ export function createDexSlice(set: DexSet, get: DexGet, deps: DexSliceDeps): Pi
     }
     if (agent.status === "exited") {
       post(`${agent.name} already exited`, agentId);
+      return false;
+    }
+    // A direct review action must not report an occupied target as queued.
+    const canvasId = get().canvasId;
+    if (canvasId !== null && get().coordinatorInputAckSupported && coordinatorInputInFlight(canvasId, agentId)) {
+      post(`${agent.name}: awaiting a delivery receipt for the previous input.`, agentId);
       return false;
     }
     return submitInput(post, agent, agent.name, input, new TextEncoder().encode(`${input}\r`));

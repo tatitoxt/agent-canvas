@@ -12,6 +12,8 @@ export interface PanelMeta {
 }
 
 export const PANEL_META: Record<string, PanelMeta> = {
+  bots: { title: "Bots", icon: "bot", w: 460, h: 612, minW: 320, minH: 250 },
+  task: { title: "New task", icon: "newtask", w: 520, h: 374, minW: 310, minH: 212 },
   command: { title: "Command Center", icon: "panels", w: 400, h: 520, minW: 300, minH: 260 },
   inbox: { title: "Inbox", icon: "bell", w: 320, h: 440 },
   automations: { title: "Automations", icon: "zap", w: 340, h: 440 },

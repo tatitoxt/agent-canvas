@@ -1,6 +1,7 @@
 //! Local-first persistence: one SQLite file per board under
 //! `<repo>/.canvas/board.db`. Boards also export to JSON for diffing/git.
 
+pub mod bots;
 use anyhow::{Context, Result};
 use fs2::FileExt;
 use rusqlite::{Connection, Error as SqliteError, ErrorCode, OpenFlags, OptionalExtension};
@@ -11,7 +12,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 21;
+pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 24;
 const PENDING_RESTORE: &str = "restore-pending.db";
 const APPLYING_RESTORE: &str = "restore-applying.db";
 
@@ -211,7 +212,6 @@ impl Drop for BoardLock {
 mod session_tests {
     use super::Store;
     use crate::cli_session::prepare_session;
-    use std::path::PathBuf;
 
     #[test]
     fn provider_session_descriptor_survives_store_reopen() {
@@ -240,7 +240,7 @@ mod session_tests {
         }
         let reopened = Store::open(&root).unwrap();
         assert_eq!(reopened.agent_session("agent-1").unwrap(), Some(descriptor));
-        let _ = std::fs::remove_dir_all(PathBuf::from(root));
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
@@ -725,6 +725,30 @@ impl Store {
                    expires_at TEXT,
                    revoked INTEGER NOT NULL DEFAULT 0
                 );",
+            )?;
+            migration.execute_batch(
+                "CREATE TABLE IF NOT EXISTS bot_reminders (
+                    board_id TEXT NOT NULL, bot_id TEXT NOT NULL,
+                    ticket TEXT NOT NULL UNIQUE, due TEXT NOT NULL,
+                    minutes INTEGER NOT NULL CHECK(minutes BETWEEN 1 AND 43200),
+                    PRIMARY KEY(board_id,bot_id)
+                );
+                CREATE INDEX IF NOT EXISTS bot_reminders_due ON bot_reminders(board_id,due);
+                CREATE TABLE IF NOT EXISTS automation_ticks (
+                    automation_id TEXT NOT NULL, due_at TEXT NOT NULL,
+                    claimed_at TEXT NOT NULL DEFAULT(datetime('now')),
+                    state TEXT NOT NULL DEFAULT 'reserved', agent_id TEXT,
+                    PRIMARY KEY(automation_id,due_at)
+                );
+                CREATE TABLE IF NOT EXISTS local_bots (
+                    board_id TEXT NOT NULL, id TEXT NOT NULL, profile TEXT NOT NULL,
+                    PRIMARY KEY(board_id,id)
+                );
+                CREATE TABLE IF NOT EXISTS bot_runs (
+                    board_id TEXT NOT NULL, bot_id TEXT NOT NULL, task_id TEXT NOT NULL,
+                    run TEXT NOT NULL, agent_id TEXT, created TEXT NOT NULL DEFAULT(datetime('now')),
+                    PRIMARY KEY(board_id,task_id), UNIQUE(board_id,run)
+                );"
             )?;
             migration.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)?;
             migration.commit()?;
@@ -1280,6 +1304,10 @@ impl Store {
             ("delegation_dispatches", 18),
             ("coordinator_input_receipts", 20),
             ("tokens", 21),
+            ("local_bots", 22),
+            ("bot_runs", 22),
+            ("automation_ticks", 23),
+            ("bot_reminders", 24),
         ];
         for (table, introduced_in) in required_tables {
             if schema_version < introduced_in {
@@ -1632,11 +1660,115 @@ impl Store {
         board_id: Option<&str>,
         account_id: Option<&str>,
     ) -> Result<()> {
-        self.conn.lock().unwrap().execute(
+        self.agent_spawned_with_bot_task(
+            id,
+            name,
+            command,
+            worktree,
+            workspace_id,
+            permission,
+            board_id,
+            account_id,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn agent_spawned_with_bot_task(
+        &self,
+        id: &str,
+        name: &str,
+        command: &str,
+        worktree: &str,
+        workspace_id: Option<&str>,
+        permission: &str,
+        board_id: Option<&str>,
+        account_id: Option<&str>,
+        bot_task_id: Option<&str>,
+    ) -> Result<()> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        tx.execute(
             "INSERT INTO agents (id, name, command, worktree, workspace_id, permission, board_id, account_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, COALESCE(?7, 'main'), ?8)",
             (id, name, command, worktree, workspace_id, permission, board_id, account_id),
         )?;
+        if name.starts_with("Task ") && permission == "supervised" {
+            if let Some(task_id) = bot_task_id {
+                // New clients carry the reservation identity through spawn and
+                // fallback. The exact task id is unique while reserved, so a
+                // fallback replacement may relink the row from the provider
+                // process that died before launch.
+                tx.execute(
+                    "UPDATE bot_runs SET agent_id=?1
+                     WHERE board_id=COALESCE(?2,'main') AND task_id=?3 AND run=?4
+                     AND created BETWEEN datetime('now','-5 minutes') AND datetime('now')",
+                    (id, board_id, task_id, name),
+                )?;
+            } else {
+                // Legacy clients only send the run name. Keep the stricter
+                // profile match so an unrelated terminal cannot claim a
+                // reservation by reusing that name.
+                tx.execute(
+                    "UPDATE bot_runs SET agent_id=?1
+                     WHERE board_id=COALESCE(?2,'main') AND run=?3 AND agent_id IS NULL
+                     AND created BETWEEN datetime('now','-5 minutes') AND datetime('now')
+                     AND EXISTS (SELECT 1 FROM local_bots b
+                       WHERE b.board_id=bot_runs.board_id AND b.id=bot_runs.bot_id
+                       AND json_extract(b.profile,'$.cli')=?4
+                       AND json_extract(b.profile,'$.workspace')=COALESCE(?5,''))",
+                    (
+                        id,
+                        board_id,
+                        name,
+                        command.split_whitespace().next(),
+                        workspace_id,
+                    ),
+                )?;
+            }
+        }
+        tx.commit()?;
         Ok(())
+    }
+
+    /// Whether a bot reservation exists for this display run. Reservations are
+    /// created before spawn, which lets the daemon mark the terminal private
+    /// before its first output byte can be broadcast.
+    pub fn bot_run_reserved(&self, board_id: Option<&str>, run: &str) -> Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        let n: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM bot_runs WHERE board_id=COALESCE(?1,'main') AND run=?2",
+            (board_id, run),
+            |row| row.get(0),
+        )?;
+        Ok(n > 0)
+    }
+
+    /// Whether this agent is linked to a bot task reservation. The link is
+    /// durable, so respawns and daemon restarts keep the same privacy class.
+    pub fn bot_run_has_agent(&self, agent_id: &str) -> Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        let n: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM bot_runs WHERE agent_id=?1",
+            (agent_id,),
+            |row| row.get(0),
+        )?;
+        Ok(n > 0)
+    }
+
+    /// Whether either endpoint of a delegation edge is a private bot terminal.
+    /// Delegation tasks/results often repeat operator instructions, so they
+    /// inherit the stricter endpoint privacy class for observer clients.
+    pub fn delegation_involves_private_agent(&self, edge_id: &str) -> Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        let n: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM delegations d
+             WHERE d.id=?1 AND EXISTS (
+               SELECT 1 FROM bot_runs b WHERE b.agent_id=d.from_node OR b.agent_id=d.to_node
+             )",
+            (edge_id,),
+            |row| row.get(0),
+        )?;
+        Ok(n > 0)
     }
 
     pub fn workspace_created(
@@ -2577,6 +2709,53 @@ impl Store {
             ))
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Claim this exact snapshot before spawning. A stale ticker, paused schedule,
+    /// changed policy or process restart must not replay the same occurrence.
+    pub fn automation_claim_tick(&self, row: &AutomationRow) -> Result<bool> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let changed = tx.execute(
+            "UPDATE automations SET next_run_at=datetime('now','+' || interval_secs || ' seconds')
+             WHERE id=?1 AND next_run_at=?2 AND next_run_at <= datetime('now')
+             AND interval_secs=?3 AND interval_secs>0 AND name=?4 AND prompt=?5 AND command=?6
+             AND workspace_id IS ?7 AND permission=?8 AND idle_secs=?9 AND on_approval=?10",
+            (
+                &row.0, &row.10, row.9, &row.1, &row.2, &row.3, &row.4, &row.5, row.6, &row.7,
+            ),
+        )?;
+        if changed == 0 {
+            return Ok(false);
+        }
+        let claimed = tx.execute(
+            "INSERT INTO automation_ticks(automation_id,due_at) VALUES(?1,?2)
+             ON CONFLICT(automation_id,due_at) DO NOTHING",
+            (&row.0, &row.10),
+        )?;
+        tx.commit()?;
+        Ok(claimed == 1)
+    }
+
+    /// A started PTY is not evidence that the task succeeded.
+    pub fn automation_record_tick(&self, id: &str, due: &str, agent: Option<&str>) -> Result<()> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let changed = tx.execute(
+            "UPDATE automation_ticks SET agent_id=?3,state=CASE WHEN ?3 IS NULL THEN 'spawn_failed' ELSE 'started' END
+             WHERE automation_id=?1 AND due_at=?2 AND state='reserved'",(id,due,agent))?;
+        anyhow::ensure!(
+            changed == 1,
+            "Automation occurrence unavailable or already recorded"
+        );
+        if agent.is_some() {
+            tx.execute(
+                "UPDATE automations SET last_run_at=datetime('now') WHERE id=?1",
+                (id,),
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     /// Record a run: stamp last_run_at and advance an already-enabled
@@ -3815,5 +3994,70 @@ mod coordinator_receipt_tests {
             store.reserve_coordinator_input("0", "agent", "board").unwrap(),
             Existing(receipt) if receipt.status == "pending"
         ));
+    }
+}
+
+#[cfg(test)]
+mod schedule_claim_tests {
+    use super::*;
+    #[test]
+    fn two_ticks_restart_pause_and_failure() {
+        let root = tempfile::tempdir().unwrap();
+        let db = std::sync::Arc::new(Store::open(root.path()).unwrap());
+        db.automation_created(
+            "a",
+            "review",
+            "check",
+            "codex",
+            None,
+            "supervised",
+            0,
+            "deny",
+            Some(60),
+        )
+        .unwrap();
+        let due = |db: &Store, date: &str| {
+            db.conn
+                .lock()
+                .unwrap()
+                .execute(
+                    "UPDATE automations SET next_run_at=?1 WHERE id='a'",
+                    (date,),
+                )
+                .unwrap();
+            db.automations_due().unwrap().pop().unwrap()
+        };
+        let tick = due(&db, "2020-01-01 00:00:00");
+        let results = std::thread::scope(|scope| {
+            let first = scope.spawn(|| db.automation_claim_tick(&tick).unwrap());
+            let second = scope.spawn(|| db.automation_claim_tick(&tick).unwrap());
+            (first.join().unwrap(), second.join().unwrap())
+        });
+        assert_ne!(results.0, results.1);
+        drop(db);
+        let db = Store::open(root.path()).unwrap();
+        assert!(!db.automation_claim_tick(&tick).unwrap());
+        assert!(!db
+            .automation_claim_tick(&due(&db, "2020-01-01 00:00:00"))
+            .unwrap());
+        db.automation_record_tick("a", "2020-01-01 00:00:00", None)
+            .unwrap();
+        assert!(db.automation_row("a").unwrap().unwrap().8.is_none());
+        assert!(db
+            .automation_record_tick("a", "2020-01-01 00:00:00", Some("late"))
+            .is_err());
+        let next = due(&db, "2020-01-02 00:00:00");
+        db.automation_paused("a").unwrap();
+        assert!(!db.automation_claim_tick(&next).unwrap());
+        let next = due(&db, "2020-01-03 00:00:00");
+        let mut stale = next.clone();
+        stale.7 = "hold".into();
+        assert!(!db.automation_claim_tick(&stale).unwrap());
+        assert!(db.automation_claim_tick(&next).unwrap());
+        db.automation_paused("a").unwrap();
+        db.automation_record_tick("a", "2020-01-03 00:00:00", Some("worker"))
+            .unwrap();
+        let row = db.automation_row("a").unwrap().unwrap();
+        assert!(row.8.is_some() && row.10.is_none());
     }
 }

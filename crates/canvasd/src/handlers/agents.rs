@@ -21,6 +21,7 @@ pub(crate) fn handle_set_permission(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn handle_spawn_agent(
     state: &Arc<AppState>,
+    base_ref: Option<String>,
     send_control: &impl Fn(ServerMsg),
     name: String,
     command: String,
@@ -30,10 +31,30 @@ pub(crate) fn handle_spawn_agent(
     board_id: Option<String>,
     account_id: Option<String>,
     initial_input: Option<String>,
+    bot_task_id: Option<String>,
 ) {
     let level = protocol::normalize_permission(permission.as_deref());
-    match spawn_agent(
+    let prepared = match base_ref
+        .as_deref()
+        .map(|base| {
+            canvasd::agent::task_root(&state.store, &state.repo_root, workspace_id.as_deref())
+                .and_then(|root| state.agents.prepare_task_base(&root, &name, base))
+        })
+        .transpose()
+    {
+        Ok(value) => value,
+        Err(err) => {
+            send_control(ServerMsg::SpawnFailed {
+                name,
+                message: err.to_string(),
+            });
+            return;
+        }
+    };
+    match spawn_agent_inner(
         state,
+        None,
+        prepared.as_ref().map(|p| p.agent_id.as_str()),
         &name,
         &command,
         &cwd,
@@ -42,7 +63,8 @@ pub(crate) fn handle_spawn_agent(
         board_id.as_deref(),
         account_id.as_deref(),
         initial_input.as_deref(),
-        None,
+        bot_task_id.as_deref(),
+        prepared.as_ref().map(|_| vec![command.clone()]),
         None,
     ) {
         Ok((id, board, ready)) => {
@@ -72,6 +94,7 @@ pub(crate) fn handle_spawn_agent(
                 .worktree(&id)
                 .map(|p| p.to_string_lossy().to_string());
             send_control(ServerMsg::Spawned {
+                private: crate::agent_is_private(state, &id),
                 agent_id: id.clone(),
                 name,
                 command,
@@ -83,8 +106,8 @@ pub(crate) fn handle_spawn_agent(
                 session: state.store.agent_session(&id).ok().flatten(),
             });
         }
-        Err(e) => send_control(ServerMsg::Error {
-            agent_id: None,
+        Err(e) => send_control(ServerMsg::SpawnFailed {
+            name,
             message: e.to_string(),
         }),
     }
@@ -143,6 +166,7 @@ pub(crate) fn handle_resume_agent(
         row.7.as_deref(),
         row.8.as_deref(),
         None,
+        None,
         Some(vec![resume_command.clone()]),
         None,
     ) {
@@ -153,6 +177,7 @@ pub(crate) fn handle_resume_agent(
                 .worktree(&id)
                 .map(|p| p.to_string_lossy().to_string());
             send_control(ServerMsg::Spawned {
+                private: crate::agent_is_private(state, &id),
                 agent_id: id,
                 name: row.1,
                 command: row.2,
@@ -225,6 +250,7 @@ pub(crate) fn handle_fresh_agent_session(
         row.7.as_deref(),
         row.8.as_deref(),
         None,
+        None,
         Some(vec![launch_command.clone()]),
         None,
     ) {
@@ -241,6 +267,7 @@ pub(crate) fn handle_fresh_agent_session(
                 .worktree(&id)
                 .map(|p| p.to_string_lossy().to_string());
             send_control(ServerMsg::Spawned {
+                private: crate::agent_is_private(state, &id),
                 agent_id: id,
                 name: row.1,
                 command: row.2,
@@ -343,6 +370,7 @@ pub(crate) fn handle_delegate(
         initial_input.as_deref(),
         None,
         None,
+        None,
     ) {
         Ok((id, board, ready)) => {
             let edge_id = format!("edge-{}", &id[..8.min(id.len())]);
@@ -398,6 +426,7 @@ pub(crate) fn handle_delegate(
                 .worktree(&id)
                 .map(|p| p.to_string_lossy().to_string());
             send_control(ServerMsg::Spawned {
+                private: crate::agent_is_private(state, &id),
                 agent_id: id.clone(),
                 name,
                 command,
@@ -742,7 +771,8 @@ pub(crate) fn handle_transcript(
     // transcript through the normal output channel.
     match state.agents.scrollback(&agent_id) {
         Some(buf) if !buf.is_empty() => {
-            let _ = state.events.send(Event::PtyOutput(agent_id, buf));
+            let private = crate::agent_is_private(state, &agent_id);
+            let _ = state.events.send(Event::PtyOutput(agent_id, buf, private));
         }
         _ => send_control(ServerMsg::Error {
             agent_id: Some(agent_id),
@@ -846,6 +876,7 @@ pub(crate) fn handle_fork_output(
                 .worktree(&forked_id)
                 .map(|path| path.to_string_lossy().to_string());
             send_control(ServerMsg::Spawned {
+                private: crate::agent_is_private(state, &forked_id),
                 agent_id: forked_id.clone(),
                 name: fork_name,
                 command,

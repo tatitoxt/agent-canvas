@@ -112,6 +112,7 @@ test("Review renders a workspace worktree diff by file and opens from Source Con
     await expect(tools).toBeHidden();
 
     await page.locator("button[title*='New task']").first().click();
+    await page.getByRole("button", { name: "Advanced spawn" }).click();
     await page.locator("button[title='Amp']").click();
     await page.locator("select[title='spawn inside this workspace — own git worktree']").selectOption({ label: workspaceName });
     await page.locator("button", { hasText: "+ spawn" }).last().click();

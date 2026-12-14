@@ -467,6 +467,7 @@ pub fn snapshot_message(
                     paths,
                     branch,
                     resumable,
+                    private: store.bot_run_has_agent(&id).unwrap_or(false),
                     session: store.agent_session(&id).ok().flatten(),
                 }
             },
@@ -1218,7 +1219,10 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
         ClientMsg::Authenticate { .. } => {
             orchestrator.emit_error(None, "socket is already authenticated");
         }
+        ClientMsg::Bots { .. } => unsupported(orchestrator, "bots"),
+        ClientMsg::TaskBranches { .. } => unsupported(orchestrator, "task_branches"),
         ClientMsg::SpawnAgent {
+            base_ref,
             name,
             command,
             cwd,
@@ -1227,8 +1231,10 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
             board_id,
             account_id,
             initial_input,
+            bot_task_id,
         } => {
             let mut params = SpawnParams {
+                base_ref,
                 name,
                 command,
                 cwd,
@@ -1237,6 +1243,7 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
                 board_id,
                 account_id,
                 initial_input,
+                bot_task_id,
                 chain_override: None,
             };
             if let ControlIdentity::Agent(caller) = identity {
