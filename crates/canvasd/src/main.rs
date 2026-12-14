@@ -1514,7 +1514,28 @@ async fn handle_socket(
         state.repo_url.clone(),
         canvasd::control::approval_lines(&state.pending_inputs),
     ) {
-        Ok(snapshot) => {
+        Ok(mut snapshot) => {
+            if scope == TokenScope::Observer {
+                if let ServerMsg::Snapshot {
+                    approvals,
+                    artifacts,
+                    delegations,
+                    ..
+                } = &mut snapshot
+                {
+                    approvals.retain(|agent_id, _| !agent_is_private(&state, agent_id));
+                    artifacts.retain(|artifact| {
+                        artifact
+                            .agent_id
+                            .as_deref()
+                            .map(|agent_id| !agent_is_private(&state, agent_id))
+                            .unwrap_or(true)
+                    });
+                    delegations.retain(|edge| {
+                        !agent_is_private(&state, &edge.from) && !agent_is_private(&state, &edge.to)
+                    });
+                }
+            }
             #[derive(serde::Serialize)]
             struct SocketSnapshot {
                 #[serde(flatten)]
@@ -1584,6 +1605,20 @@ async fn handle_socket(
                             | ServerMsg::NeedsApproval { agent_id, .. } => {
                                 agent_is_private(&writer_state, agent_id)
                             }
+                            ServerMsg::ArtifactCreated { artifact } => artifact
+                                .agent_id
+                                .as_deref()
+                                .map(|agent_id| agent_is_private(&writer_state, agent_id))
+                                .unwrap_or(false),
+                            ServerMsg::Delegation { from, to, .. } => {
+                                agent_is_private(&writer_state, from)
+                                    || agent_is_private(&writer_state, to)
+                            }
+                            ServerMsg::Result { edge_id, .. }
+                            | ServerMsg::DelegationFailed { edge_id } => writer_state
+                                .store
+                                .delegation_involves_private_agent(edge_id)
+                                .unwrap_or(false),
                             _ => false,
                         };
                         if private_terminal_event {

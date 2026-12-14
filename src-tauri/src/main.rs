@@ -2130,6 +2130,7 @@ fn fork_output(
             board_id: board,
             fallback_from: None,
             worktree: Some(target_worktree.to_string_lossy().to_string()),
+            private: state.store.bot_run_has_agent(&forked_id).unwrap_or(false),
             session: state.store.agent_session(&forked_id).ok().flatten(),
         },
     );
@@ -2972,6 +2973,7 @@ fn run_automation_row(
             board_id: run_board,
             fallback_from: None,
             worktree: wt,
+            private: state.orchestrator.store.bot_run_has_agent(&id).unwrap_or(false),
             session: state.orchestrator.store.agent_session(&id).ok().flatten(),
         },
     );

@@ -33,8 +33,9 @@ Every credential resolves to a scope at connect/request time:
   rejected with `error: "forbidden: observer tokens are read-only"`;
   non-GET API calls answer `403`. Bot-launched task terminals are marked
   `private`: observers still see the agent card/status, but their PTY
-  scrollback, live output, output-derived activity lines and transcripts
-  stay operator-only because bot instructions can contain private context.
+  scrollback, live output, output-derived activity lines, held approval
+  lines, artifacts, delegation instructions/results and transcripts stay
+  operator-only because bot instructions can contain private context.
 
 The per-launch token printed at startup (`CANVASD_TOKEN=…`) is a bootstrap
 `operator` credential: it is not store-backed, never expires, cannot be

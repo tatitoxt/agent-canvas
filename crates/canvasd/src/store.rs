@@ -1755,6 +1755,22 @@ impl Store {
         Ok(n > 0)
     }
 
+    /// Whether either endpoint of a delegation edge is a private bot terminal.
+    /// Delegation tasks/results often repeat operator instructions, so they
+    /// inherit the stricter endpoint privacy class for observer clients.
+    pub fn delegation_involves_private_agent(&self, edge_id: &str) -> Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        let n: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM delegations d
+             WHERE d.id=?1 AND EXISTS (
+               SELECT 1 FROM bot_runs b WHERE b.agent_id=d.from_node OR b.agent_id=d.to_node
+             )",
+            (edge_id,),
+            |row| row.get(0),
+        )?;
+        Ok(n > 0)
+    }
+
     pub fn workspace_created(
         &self,
         id: &str,

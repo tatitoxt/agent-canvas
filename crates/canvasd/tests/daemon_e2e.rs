@@ -2373,11 +2373,14 @@ async fn observer_does_not_receive_private_bot_terminal_output() {
             m["type"] == "bots" && m["request_id"] == request_id
         })
         .await;
-        assert!(
-            answer
-                .iter()
-                .any(|m| m["type"] == "bots" && m["request_id"] == request_id),
-            "bot action {request_id} was not acknowledged: {answer:?}"
+        let response = answer
+            .iter()
+            .find(|m| m["type"] == "bots" && m["request_id"] == request_id)
+            .unwrap_or_else(|| panic!("bot action {request_id} was not acknowledged: {answer:?}"));
+        assert_eq!(
+            response["error"],
+            Value::Null,
+            "bot action {request_id} failed: {response:?}"
         );
     }
 
@@ -2445,6 +2448,63 @@ async fn observer_does_not_receive_private_bot_terminal_output() {
         "observer must not receive private bot PTY frames: {observer_binary:?}"
     );
 
+    owner
+        .send(Message::Binary(
+            pty_frame(&agent_id, b"rm -rf private-nope.txt\n").into(),
+        ))
+        .await
+        .unwrap();
+    let held = collect_until(&mut owner, wait, |m| {
+        m["type"] == "needs_approval" && m["agent_id"] == agent_id
+    })
+    .await;
+    assert!(
+        held.iter().any(|m| m["type"] == "needs_approval"),
+        "private bot input should be held before snapshot replay: {held:?}"
+    );
+
+    let store = canvasd::store::Store::open(&d.repo).unwrap();
+    store
+        .artifact_created(
+            "private-artifact",
+            "main",
+            Some(&agent_id),
+            "note",
+            "Private artifact",
+            None,
+            Some("operator-secret artifact"),
+        )
+        .unwrap();
+    store
+        .artifact_created(
+            "public-artifact",
+            "main",
+            None,
+            "note",
+            "Public artifact",
+            None,
+            Some("public artifact"),
+        )
+        .unwrap();
+    store
+        .delegation_created(
+            "private-edge",
+            "operator-parent",
+            &agent_id,
+            "operator-only delegated instructions",
+            None,
+        )
+        .unwrap();
+    store
+        .delegation_created(
+            "public-edge",
+            "operator-parent",
+            "public-child",
+            "public task",
+            None,
+        )
+        .unwrap();
+
     let (mut late_observer, _) = tokio_tungstenite::connect_async(d.ws_url(&observer_token))
         .await
         .unwrap();
@@ -2456,6 +2516,43 @@ async fn observer_does_not_receive_private_bot_terminal_output() {
         .find(|agent| agent["agent_id"] == agent_id)
         .expect("private bot agent should remain visible as board state");
     assert_eq!(private_row["private"], true);
+    assert!(
+        late_snapshot["approvals"].get(&agent_id).is_none(),
+        "observer snapshot must not replay held private input: {}",
+        late_snapshot["approvals"]
+    );
+    assert!(
+        !late_snapshot["artifacts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|artifact| artifact["artifact_id"] == "private-artifact"),
+        "observer snapshot must hide private agent artifacts"
+    );
+    assert!(
+        late_snapshot["artifacts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|artifact| artifact["artifact_id"] == "public-artifact"),
+        "observer snapshot should keep unrelated artifacts"
+    );
+    assert!(
+        !late_snapshot["delegations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|edge| edge["edge_id"] == "private-edge"),
+        "observer snapshot must hide private agent delegation instructions"
+    );
+    assert!(
+        late_snapshot["delegations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|edge| edge["edge_id"] == "public-edge"),
+        "observer snapshot should keep unrelated delegations"
+    );
     let replay_deadline = Instant::now() + Duration::from_millis(700);
     let mut replayed_binary = false;
     while Instant::now() < replay_deadline {
