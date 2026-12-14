@@ -1688,7 +1688,7 @@ mod resume_tests {
 
         assert_eq!(fresh_id, "fresh-custom-id");
         assert!(store.agent_session(&fresh_id).unwrap().is_none());
-        assert_ne!(agents.status(&fresh_id).as_deref(), Some("exited"));
+        assert_ne!(agents.status(&fresh_id), Some("exited"));
         for _ in 0..100 {
             if cwd_path.exists() {
                 break;

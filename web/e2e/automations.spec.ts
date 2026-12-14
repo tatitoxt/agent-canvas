@@ -176,3 +176,35 @@ test("loop lifecycle: create, run now injects instruction, enable/disable, delet
     .poll(async () => (await snapshotOf())?.loops?.some((l: any) => l.instruction === instruction) ?? false, { timeout: 6_000 })
     .toBe(false);
 });
+
+test("scheduled automation claims a due occurrence once and records its actual PTY", async ({page},info) => {
+  const {execFileSync} = await import("node:child_process");
+  const {repo} = stack();
+  expect(repo).toContain("canvas-e2e-repo-");
+  const db = resolve(repo,".canvas","board.db");
+  await boot(page);
+  const panel = await addPanel(page,"Automations");
+  const name = "scheduled-" + Date.now();
+  await panel.getByRole("button",{name:/new automation|\+ new/}).first().click();
+  await panel.getByPlaceholder("name — e.g. nightly audit").fill(name);
+  await panel.getByPlaceholder("prompt the agent receives on run").fill("echo scheduled-check");
+  await panel.locator("select").first().selectOption("bash");
+  await panel.getByPlaceholder(/repeat every N minutes/).fill("30");
+  await panel.getByRole("button",{name:"save automation"}).click();
+  await expect(panel.getByText(name,{exact:true})).toBeVisible();
+  // Move only the fixture's deadline, leaving the real scheduler and launch path intact.
+  const sql = (stmt:string) => execFileSync("python3",["-c",`
+import sqlite3,sys,json
+with sqlite3.connect("file:"+sys.argv[1]+"?mode=rw",uri=True) as db:
+    print(json.dumps(db.execute(sys.argv[2],(sys.argv[3],)).fetchall()))
+`,db,stmt,name],{encoding:"utf8"}).trim();
+  sql("UPDATE automations SET next_run_at='2001-01-01 00:00:00' WHERE name=? AND interval_secs=1800");
+  await expect.poll(()=>sql("SELECT t.state, count(*) FROM automation_ticks t JOIN automations a ON a.id=t.automation_id JOIN agents g ON g.id=t.agent_id WHERE a.name=? AND a.last_run_at IS NOT NULL AND a.next_run_at>datetime('now') GROUP BY t.state"),{timeout:24000,intervals:[500,1000]}).toBe('[["started", 1]]');
+  const row = panel.locator("div").filter({hasText:name}).filter({has:page.getByTitle("pause the repeating schedule")}).last();
+  await row.getByTitle("pause the repeating schedule").click();
+  await expect.poll(()=>sql("SELECT next_run_at FROM automations WHERE name=?")).toBe("[[null]]");
+  await panel.screenshot({path:info.outputPath("scheduled.png")});
+  const paused = panel.locator("div").filter({hasText:name}).filter({has:page.getByTitle("start the repeating schedule")}).last();
+  await paused.getByRole("button",{name:"delete",exact:true}).click();
+  await expect.poll(()=>sql("SELECT id FROM automations WHERE name=?")).toBe("[]");
+});

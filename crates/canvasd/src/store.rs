@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 22;
+pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 23;
 const PENDING_RESTORE: &str = "restore-pending.db";
 const APPLYING_RESTORE: &str = "restore-applying.db";
 
@@ -212,7 +212,6 @@ impl Drop for BoardLock {
 mod session_tests {
     use super::Store;
     use crate::cli_session::prepare_session;
-    use std::path::PathBuf;
 
     #[test]
     fn provider_session_descriptor_survives_store_reopen() {
@@ -241,7 +240,7 @@ mod session_tests {
         }
         let reopened = Store::open(&root).unwrap();
         assert_eq!(reopened.agent_session("agent-1").unwrap(), Some(descriptor));
-        let _ = std::fs::remove_dir_all(PathBuf::from(root));
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
@@ -728,7 +727,13 @@ impl Store {
                 );",
             )?;
             migration.execute_batch(
-                "CREATE TABLE IF NOT EXISTS local_bots (
+                "CREATE TABLE IF NOT EXISTS automation_ticks (
+                    automation_id TEXT NOT NULL, due_at TEXT NOT NULL,
+                    claimed_at TEXT NOT NULL DEFAULT(datetime('now')),
+                    state TEXT NOT NULL DEFAULT 'reserved', agent_id TEXT,
+                    PRIMARY KEY(automation_id,due_at)
+                );
+                CREATE TABLE IF NOT EXISTS local_bots (
                     board_id TEXT NOT NULL, id TEXT NOT NULL, profile TEXT NOT NULL,
                     PRIMARY KEY(board_id,id)
                 );
@@ -1294,6 +1299,7 @@ impl Store {
             ("tokens", 21),
             ("local_bots", 22),
             ("bot_runs", 22),
+            ("automation_ticks", 23),
         ];
         for (table, introduced_in) in required_tables {
             if schema_version < introduced_in {
@@ -2615,6 +2621,53 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
+    /// Claim this exact snapshot before spawning. A stale ticker, paused schedule,
+    /// changed policy or process restart must not replay the same occurrence.
+    pub fn automation_claim_tick(&self, row: &AutomationRow) -> Result<bool> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let changed = tx.execute(
+            "UPDATE automations SET next_run_at=datetime('now','+' || interval_secs || ' seconds')
+             WHERE id=?1 AND next_run_at=?2 AND next_run_at <= datetime('now')
+             AND interval_secs=?3 AND interval_secs>0 AND name=?4 AND prompt=?5 AND command=?6
+             AND workspace_id IS ?7 AND permission=?8 AND idle_secs=?9 AND on_approval=?10",
+            (
+                &row.0, &row.10, row.9, &row.1, &row.2, &row.3, &row.4, &row.5, row.6, &row.7,
+            ),
+        )?;
+        if changed == 0 {
+            return Ok(false);
+        }
+        let claimed = tx.execute(
+            "INSERT INTO automation_ticks(automation_id,due_at) VALUES(?1,?2)
+             ON CONFLICT(automation_id,due_at) DO NOTHING",
+            (&row.0, &row.10),
+        )?;
+        tx.commit()?;
+        Ok(claimed == 1)
+    }
+
+    /// A started PTY is not evidence that the task succeeded.
+    pub fn automation_record_tick(&self, id: &str, due: &str, agent: Option<&str>) -> Result<()> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let changed = tx.execute(
+            "UPDATE automation_ticks SET agent_id=?3,state=CASE WHEN ?3 IS NULL THEN 'spawn_failed' ELSE 'started' END
+             WHERE automation_id=?1 AND due_at=?2 AND state='reserved'",(id,due,agent))?;
+        anyhow::ensure!(
+            changed == 1,
+            "Automation occurrence unavailable or already recorded"
+        );
+        if agent.is_some() {
+            tx.execute(
+                "UPDATE automations SET last_run_at=datetime('now') WHERE id=?1",
+                (id,),
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Record a run: stamp last_run_at and advance an already-enabled
     /// schedule so a repeating automation fires again interval_secs from now.
     /// Disabled schedules stay paused when the automation is run manually.
@@ -3851,5 +3904,70 @@ mod coordinator_receipt_tests {
             store.reserve_coordinator_input("0", "agent", "board").unwrap(),
             Existing(receipt) if receipt.status == "pending"
         ));
+    }
+}
+
+#[cfg(test)]
+mod schedule_claim_tests {
+    use super::*;
+    #[test]
+    fn two_ticks_restart_pause_and_failure() {
+        let root = tempfile::tempdir().unwrap();
+        let db = std::sync::Arc::new(Store::open(root.path()).unwrap());
+        db.automation_created(
+            "a",
+            "review",
+            "check",
+            "codex",
+            None,
+            "supervised",
+            0,
+            "deny",
+            Some(60),
+        )
+        .unwrap();
+        let due = |db: &Store, date: &str| {
+            db.conn
+                .lock()
+                .unwrap()
+                .execute(
+                    "UPDATE automations SET next_run_at=?1 WHERE id='a'",
+                    (date,),
+                )
+                .unwrap();
+            db.automations_due().unwrap().pop().unwrap()
+        };
+        let tick = due(&db, "2020-01-01 00:00:00");
+        let results = std::thread::scope(|scope| {
+            let first = scope.spawn(|| db.automation_claim_tick(&tick).unwrap());
+            let second = scope.spawn(|| db.automation_claim_tick(&tick).unwrap());
+            (first.join().unwrap(), second.join().unwrap())
+        });
+        assert_ne!(results.0, results.1);
+        drop(db);
+        let db = Store::open(root.path()).unwrap();
+        assert!(!db.automation_claim_tick(&tick).unwrap());
+        assert!(!db
+            .automation_claim_tick(&due(&db, "2020-01-01 00:00:00"))
+            .unwrap());
+        db.automation_record_tick("a", "2020-01-01 00:00:00", None)
+            .unwrap();
+        assert!(db.automation_row("a").unwrap().unwrap().8.is_none());
+        assert!(db
+            .automation_record_tick("a", "2020-01-01 00:00:00", Some("late"))
+            .is_err());
+        let next = due(&db, "2020-01-02 00:00:00");
+        db.automation_paused("a").unwrap();
+        assert!(!db.automation_claim_tick(&next).unwrap());
+        let next = due(&db, "2020-01-03 00:00:00");
+        let mut stale = next.clone();
+        stale.7 = "hold".into();
+        assert!(!db.automation_claim_tick(&stale).unwrap());
+        assert!(db.automation_claim_tick(&next).unwrap());
+        db.automation_paused("a").unwrap();
+        db.automation_record_tick("a", "2020-01-03 00:00:00", Some("worker"))
+            .unwrap();
+        let row = db.automation_row("a").unwrap().unwrap();
+        assert!(row.8.is_some() && row.10.is_none());
     }
 }

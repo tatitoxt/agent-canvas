@@ -2403,7 +2403,8 @@ fn fire_loop(state: &Arc<AppState>, row: &store::LoopRow, manual: bool) -> Vec<(
 
 /// Shared by the manual RunAutomation arm and the schedule ticker:
 /// spawn the automation's agent, mark its guardrails, stamp the run.
-fn run_automation_row(state: &Arc<AppState>, row: store::AutomationRow) {
+fn run_automation_row(state: &Arc<AppState>, row: store::AutomationRow, scheduled: bool) {
+    let due = if scheduled { row.10.clone() } else { None };
     let (
         automation_id,
         name,
@@ -2436,7 +2437,15 @@ fn run_automation_row(state: &Arc<AppState>, row: store::AutomationRow) {
         Some((idle_secs.max(0) as u64, on_approval == "deny")),
     ) {
         Ok((agent_id, run_board, ready)) => {
-            let _ = state.store.automation_ran(&automation_id);
+            let receipt = match &due {
+                Some(at) => state
+                    .store
+                    .automation_record_tick(&automation_id, at, Some(&agent_id)),
+                None => state.store.automation_ran(&automation_id),
+            };
+            if let Err(e) = receipt {
+                warn!(error=%e,"automation receipt unavailable");
+            }
             let run_stamp = state.store.automation_row(&automation_id).ok().flatten();
             if let Some((_, _, _, _, _, _, _, _, last_run_at, _, next_run_at)) = run_stamp {
                 let _ = state.events.send(Event::Control(ServerMsg::AutomationRan {
@@ -2539,6 +2548,14 @@ fn run_automation_row(state: &Arc<AppState>, row: store::AutomationRow) {
             let _ = ready.send(());
         }
         Err(e) => {
+            if let Some(at) = due {
+                if let Err(err) = state
+                    .store
+                    .automation_record_tick(&automation_id, &at, None)
+                {
+                    warn!(error=%err,"automation failure receipt unavailable");
+                }
+            }
             let _ = state.events.send(Event::Control(ServerMsg::Error {
                 agent_id: None,
                 message: e.to_string(),
@@ -3154,7 +3171,11 @@ async fn main() -> Result<()> {
                     match store.automations_due() {
                         Ok(rows) => {
                             for row in rows {
-                                run_automation_row(&sched_state, row);
+                                match store.automation_claim_tick(&row) {
+                                    Ok(true) => run_automation_row(&sched_state, row, true),
+                                    Ok(false) => (),
+                                    Err(e) => warn!(error=%e,"automation reservation failed"),
+                                }
                             }
                         }
                         Err(e) => warn!(error = %e, "automation schedule check failed"),

@@ -2883,7 +2883,7 @@ fn run_automation(
         .automation_row(&automation_id)
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "no such automation".to_string())?;
-    run_automation_row(&app, &state, row)
+    run_automation_row(&app, &state, row, false)
 }
 
 /// Shared by the manual run_automation command and the schedule ticker.
@@ -2891,7 +2891,9 @@ fn run_automation_row(
     app: &AppHandle,
     state: &CanvasState,
     row: canvasd::store::AutomationRow,
+    scheduled: bool,
 ) -> Result<String, String> {
+    let due = if scheduled { row.10.clone() } else { None };
     let (
         automation_id,
         name,
@@ -2905,24 +2907,41 @@ fn run_automation_row(
         _,
         _,
     ) = row;
-    let (id, run_board, ready) = state.orchestrator.spawn(
-        &name,
-        &command,
-        ".",
-        workspace_id.as_deref(),
-        &permission,
-        None,
-        None,
-        // The prompt rides the fallback state: a chain fallback before
-        // injection re-runs the automation on the replacement CLI.
-        Some(&prompt),
-        None,
-        // Guardrails attach inside the spawn — before the registration
-        // gate fires — and ride the fallback state, so a replacement keeps
-        // the idle alert and approval policy of the original run.
-        Some((idle_secs.max(0) as u64, on_approval == "deny")),
-    )?;
-    let _ = state.store.automation_ran(&automation_id);
+    let (id, run_board, ready) = state
+        .orchestrator
+        .spawn(
+            &name,
+            &command,
+            ".",
+            workspace_id.as_deref(),
+            &permission,
+            None,
+            None,
+            // The prompt rides the fallback state: a chain fallback before
+            // injection re-runs the automation on the replacement CLI.
+            Some(&prompt),
+            None,
+            // Guardrails attach inside the spawn — before the registration
+            // gate fires — and ride the fallback state, so a replacement keeps
+            // the idle alert and approval policy of the original run.
+            Some((idle_secs.max(0) as u64, on_approval == "deny")),
+        )
+        .inspect_err(|_| {
+            if let Some(at) = &due {
+                if let Err(e) = state.store.automation_record_tick(&automation_id, at, None) {
+                    eprintln!("automation failure receipt unavailable {e}");
+                }
+            }
+        })?;
+    let receipt = match due {
+        Some(at) => state
+            .store
+            .automation_record_tick(&automation_id, &at, Some(&id)),
+        None => state.store.automation_ran(&automation_id),
+    };
+    if let Err(e) = receipt {
+        eprintln!("automation receipt unavailable {e}");
+    }
     if let Ok(Some((_, _, _, _, _, _, _, _, last_run_at, _, next_run_at))) =
         state.store.automation_row(&automation_id)
     {
@@ -5665,7 +5684,12 @@ fn main() {
                         match state.store.automations_due() {
                             Ok(rows) => {
                                 for row in rows {
-                                    if let Err(e) = run_automation_row(&handle, &state, row) {
+                                    let result = match state.store.automation_claim_tick(&row) {
+                                        Ok(true) => run_automation_row(&handle, &state, row, true),
+                                        Ok(false) => continue,
+                                        Err(e) => Err(e.to_string()),
+                                    };
+                                    if let Err(e) = result {
                                         emit_control(
                                             &handle,
                                             &ServerMsg::Error {
