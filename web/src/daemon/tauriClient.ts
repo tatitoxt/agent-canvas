@@ -1,3 +1,4 @@
+import type { BotAction, BotData } from "../store/bots";
 // Tauri transport: same surface as CanvasClient but over native
 // commands (invoke) + events (listen) instead of a WebSocket.
 // Control payloads are identical ServerMsg JSON — one protocol, two transports.
@@ -143,6 +144,10 @@ export class TauriCanvasClient {
     void invoke("set_agent_chain", { workspaceId, chain }).catch((e) =>
       this.reportFailure("set_agent_chain", e),
     );
+  }
+
+  bots(board: string, action: BotAction): Promise<BotData> {
+    return invoke<BotData>("bots", { board, action });
   }
 
   taskBranches(workspaceId?: string): Promise<string[]> {

@@ -20,6 +20,7 @@ const PANEL_ITEMS = [
   { key: "artifacts", icon: "artifacts", label: "Artifacts", hint: "saved notes and agent work" },
   { key: "thread", icon: "thread", label: "Thread", hint: "command the board in words" },
   { key: "automations", icon: "automations", label: "Automations" },
+  { key: "bots", icon: "bot", label: "Bots", hint: "project assistants and runs" },
   { key: "loops", icon: "loops", label: "Loops", hint: "re-send instructions on a cadence" },
   { key: "presets", icon: "presets", label: "Presets", hint: "saved board layouts" },
   { key: "memory", icon: "memory", label: "Memory" },

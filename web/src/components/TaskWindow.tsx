@@ -72,17 +72,33 @@ export function TaskWindow({ id }: { id: string }) {
   function edit(patch: Partial<CanvasTask>) {
     setNotice(save(id, { ...task, ...patch }) ? "" : "Draft only in memory. Storage unavailable.");
   }
-  function start() {
+  async function start() {
     const s = useBoard.getState();
     const current = s.panelNodes[board]?.[id];
     if (reading || !current || current.task?.run || !ready || error || !task.text.trim() || !canvas || canvas !== s.canvasId || board !== s.activeBoard) return;
-    const run = "Task " + crypto.randomUUID().slice(0, 8);
+    const run = "Task " + crypto.randomUUID().slice(0, task.bot ? 12 : 8);
     if (!save(id, { ...task, run, started: Date.now() })) {
       save(id, task);
       setNotice("Could not save task. Check storage before starting.");
       return;
     }
+    if (task.bot) {
+      try {
+        const client = getDaemonClient();
+        if (!client) throw new Error("Reconnect before starting.");
+        await client.bots(board, { kind: "reserve", bot: task.bot, task_id: id, run });
+        const live = useBoard.getState();
+        if (canvas !== live.canvasId || board !== live.activeBoard || client !== getDaemonClient() ||
+          live.panelNodes[board]?.[id]?.task?.run !== run) return;
+      } catch (err) {
+        const live = useBoard.getState();
+        if (canvas === live.canvasId && board === live.activeBoard && live.panelNodes[board]?.[id]?.task?.run === run) save(id, task);
+        setNotice(String(err));
+        return;
+      }
+    }
     if (!s.spawn(run, taskCommand(task), task.workspace || undefined, task.permission, undefined, taskPrompt(task), task.baseRef || undefined)) {
+      if (task.bot) { setExpired(true); return; }
       save(id, task);
       setNotice("Could not start. Reconnect and try again.");
     }
@@ -90,12 +106,13 @@ export function TaskWindow({ id }: { id: string }) {
   return <section className="cv-task nokey nopan" aria-label="Canvas task" onKeyDown={e => e.stopPropagation()}>
     <header>
       <CliMark cli={task.cli} size={16} color={cliMeta(task.cli).color} />
-      <select aria-label="Task agent" disabled={!!task.run} value={task.cli} onChange={e => edit({ cli: e.target.value, model: "" })}>
+      {task.bot && <strong>{task.bot.name}</strong>}
+      <select aria-label="Task agent" disabled={!!task.run || !!task.bot} value={task.cli} onChange={e => edit({ cli: e.target.value, model: "" })}>
         {taskAgents.map(a => <option key={a.cmd} value={a.cmd}>{a.label}</option>)}
       </select>
       <span>{agent?.status ?? (task.run ? "Submitted" : "Draft")}</span>
       {task.run ? agent && <button onClick={() => useBoard.getState().requestFocus(agent.id)}>Show terminal</button>
-        : <button onClick={() => {
+        : !task.bot && <button onClick={() => {
           const s = useBoard.getState();
           if (!task.text && !task.workspace && !task.model && !task.attachments?.length && !task.baseRef) s.closePanelNode(id);
           s.focusSpawn();
@@ -111,7 +128,7 @@ export function TaskWindow({ id }: { id: string }) {
           taskPrompt={task.text} provider={taskAgents.find(a => a.cmd === task.cli)?.label ?? task.cli} />
       </div>
         : expired ? <div role="status">Session unavailable. Check running agents before retrying.
-          <button onClick={() => { setExpired(false); edit({ run: undefined, started: undefined, agentId: undefined }); }}>Return to draft</button>
+          {!task.bot && <button onClick={() => { setExpired(false); edit({ run: undefined, started: undefined, agentId: undefined }); }}>Return to draft</button>}
         </div> : <p role="status">Waiting for the session…</p>}
     </> : <div className="cv-task-body">
       <h3>What should we work on in <em>{workspaces[task.workspace]?.name || project}</em>?</h3>
@@ -148,14 +165,14 @@ export function TaskWindow({ id }: { id: string }) {
               onChange={e => edit({ model: e.target.value })} />
             <datalist id={id + "-models"}>{models.map(m => <option value={m} key={m} />)}</datalist>
           </>}
-          <select aria-label="Task permissions" value={task.permission} onChange={e => edit({ permission: e.target.value })}>
+          <select disabled={!!task.bot} aria-label="Task permissions" value={task.permission} onChange={e => edit({ permission: e.target.value })}>
             {PERMISSION_LEVELS.map(p => <option key={p.id} value={p.id}>{p.label}</option>)}
           </select>
           <button disabled={reading || !ready || !canvas || !!error || !task.text.trim()} onClick={start}>Start</button>
         </footer>
         <div className="cv-task-git">
           <span>New worktree</span>
-          <select aria-label="Task workspace" value={task.workspace} onChange={e => edit({ workspace: e.target.value, baseRef: "" })}>
+          <select disabled={!!task.bot} aria-label="Task workspace" value={task.workspace} onChange={e => edit({ workspace: e.target.value, baseRef: "" })}>
             <option value="">Board repo</option>
             {choices.map(w => <option key={w.id} value={w.id}>{w.name}</option>)}
           </select>

@@ -1901,6 +1901,21 @@ fn handle_client_msg_scoped(
             workspace_id,
             chain,
         } => handlers::boards::handle_set_agent_chain(state, send_control, workspace_id, chain),
+        ClientMsg::Bots {
+            request_id,
+            board,
+            action,
+        } => {
+            let (data, error) = match state.store.bot_action(&board, action) {
+                Ok(data) => (Some(data), None),
+                Err(e) => (None, Some(e.to_string())),
+            };
+            send_control(ServerMsg::Bots {
+                request_id,
+                data,
+                error,
+            });
+        }
         ClientMsg::TaskBranches {
             request_id,
             workspace_id,

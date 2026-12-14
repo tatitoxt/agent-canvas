@@ -64,3 +64,4 @@
 .cv-task-refs input:focus-visible { outline: 1px solid var(--cv-accent) !important; outline-offset: -1px; }
 .cv-task-refs > button { min-height: 30px; }
 .cv-task-refs button[aria-pressed=true] span { color: var(--cv-accent); }
+.cv-task header strong { max-width: 12ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--cv-ink); }

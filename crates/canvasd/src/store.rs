@@ -1,6 +1,7 @@
 //! Local-first persistence: one SQLite file per board under
 //! `<repo>/.canvas/board.db`. Boards also export to JSON for diffing/git.
 
+pub mod bots;
 use anyhow::{Context, Result};
 use fs2::FileExt;
 use rusqlite::{Connection, Error as SqliteError, ErrorCode, OpenFlags, OptionalExtension};
@@ -11,7 +12,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 21;
+pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 22;
 const PENDING_RESTORE: &str = "restore-pending.db";
 const APPLYING_RESTORE: &str = "restore-applying.db";
 
@@ -726,6 +727,17 @@ impl Store {
                    revoked INTEGER NOT NULL DEFAULT 0
                 );",
             )?;
+            migration.execute_batch(
+                "CREATE TABLE IF NOT EXISTS local_bots (
+                    board_id TEXT NOT NULL, id TEXT NOT NULL, profile TEXT NOT NULL,
+                    PRIMARY KEY(board_id,id)
+                );
+                CREATE TABLE IF NOT EXISTS bot_runs (
+                    board_id TEXT NOT NULL, bot_id TEXT NOT NULL, task_id TEXT NOT NULL,
+                    run TEXT NOT NULL, agent_id TEXT, created TEXT NOT NULL DEFAULT(datetime('now')),
+                    PRIMARY KEY(board_id,task_id), UNIQUE(board_id,run)
+                );"
+            )?;
             migration.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)?;
             migration.commit()?;
         }
@@ -1280,6 +1292,8 @@ impl Store {
             ("delegation_dispatches", 18),
             ("coordinator_input_receipts", 20),
             ("tokens", 21),
+            ("local_bots", 22),
+            ("bot_runs", 22),
         ];
         for (table, introduced_in) in required_tables {
             if schema_version < introduced_in {
@@ -1632,10 +1646,16 @@ impl Store {
         board_id: Option<&str>,
         account_id: Option<&str>,
     ) -> Result<()> {
-        self.conn.lock().unwrap().execute(
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        tx.execute(
             "INSERT INTO agents (id, name, command, worktree, workspace_id, permission, board_id, account_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, COALESCE(?7, 'main'), ?8)",
             (id, name, command, worktree, workspace_id, permission, board_id, account_id),
         )?;
+        if name.starts_with("Task ") {
+            tx.execute("UPDATE bot_runs SET agent_id=?1 WHERE board_id=COALESCE(?2,'main') AND run=?3 AND agent_id IS NULL", (id, board_id, name))?;
+        }
+        tx.commit()?;
         Ok(())
     }
 

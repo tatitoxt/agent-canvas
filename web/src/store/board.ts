@@ -859,7 +859,7 @@ export type BoardState = {
    * closable. Keyed per board; node id is `panel-<key>`. */
   panelNodes: Record<string, Record<string, { panel: string; task?: import("./canvasTask").CanvasTask; x: number; y: number; w: number; h: number; collapsed?: boolean; expandH?: number; locked?: boolean; maximized?: boolean; prevRect?: { x: number; y: number; w: number; h: number }; viewportFit?: { original: { x: number; y: number; w: number; h: number }; applied: { x: number; y: number; w: number; h: number } } }>>;
   updateCanvasTask: (id: string, task: import("./canvasTask").CanvasTask) => boolean;
-  openPanelNode: (panel: string, pos?: { x: number; y: number }, size?: { w: number; h: number }) => void;
+  openPanelNode: (panel: string, pos?: { x: number; y: number }, size?: { w: number; h: number }, task?: import("./canvasTask").CanvasTask) => void;
   closePanelNode: (id: string, draftsSaved?: boolean) => void;
   movePanelNode: (id: string, x: number, y: number) => void;
   resizePanelNode: (id: string, w: number, h: number, pos?: { x: number; y: number }) => void;

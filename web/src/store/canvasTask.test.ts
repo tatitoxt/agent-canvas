@@ -61,3 +61,13 @@ it("rejects oversized, binary and unsupported files before submitting", async ()
   await expect(readTaskFile(file("a.txt", "ab\0cd"))).rejects.toThrow("UTF-8");
   await expect(readTaskFile(file("secret.env", "value"))).rejects.toThrow("Markdown");
 });
+
+it("keeps bot tasks supervised and sends context only with that bot", () => {
+  const bot = {id:"id",name:"Scout",instructions:"Review",memory:"private context",cli:"codex",workspace:""};
+  const task = {...blankTask, bot, text:"Check"};
+  expect(taskError(task, [])).toBe("");
+  for (const patch of [{cli:"amp"}, {workspace:"x"}, {permission:"full"}])
+    expect(taskError({...task,...patch}, ["x"])).toBeTruthy();
+  expect(taskPrompt(task)).toContain("private context");
+  expect(taskPrompt({...blankTask,text:"Check"})).toBe("Check");
+});

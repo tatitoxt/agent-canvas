@@ -296,6 +296,18 @@ fn gated_write(state: &CanvasState, agent_id: &str, bytes: &[u8]) -> bool {
 }
 
 #[tauri::command]
+fn bots(
+    state: State<'_, CanvasState>,
+    board: String,
+    action: canvasd::store::bots::BotAction,
+) -> Result<canvasd::store::bots::BotData, String> {
+    state
+        .store
+        .bot_action(&board, action)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn task_branches(
     state: State<'_, CanvasState>,
     workspace_id: Option<String>,
@@ -5803,6 +5815,7 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            bots,
             task_branches,
             spawn_agent,
             respawn_agent,

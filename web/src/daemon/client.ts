@@ -1,3 +1,4 @@
+import type { BotAction, BotData } from "../store/bots";
 // Typed WebSocket client for canvasd.
 // Control frames: JSON text. PTY frames: binary [id_len][id][payload].
 
@@ -192,6 +193,7 @@ export type ForkOutputResult = {
 };
 
 export type ServerMsg =
+  | { type: "bots"; request_id: string; data: BotData | null; error: string | null }
   | { type: "task_branches"; request_id: string; branches: string[]; error?: string }
   | { type: "notice"; message: string }
   | { type: "spawned"; agent_id: string; name: string; command?: string; permission?: string; workspace_id?: string | null; board_id?: string | null; fallback_from?: string | null; worktree?: string | null; session?: SessionDescriptor | null }
@@ -407,6 +409,10 @@ export class CanvasClient {
     this.ws.onmessage = (ev) => {
       if (typeof ev.data === "string") {
         const msg = JSON.parse(ev.data) as ServerMsg;
+        if (msg.type === "bots") {
+          this.botRequests.get(msg.request_id)?.(msg.data, msg.error);
+          return;
+        }
         if (msg.type === "task_branches") {
           this.branchRequests.get(msg.request_id)?.(msg.branches, msg.error);
           return;
@@ -625,6 +631,22 @@ export class CanvasClient {
 
   setAgentChain(workspaceId: string, chain: string[]) {
     this.send({ cmd: "set_agent_chain", workspace_id: workspaceId, chain });
+  }
+
+  private botRequests = new Map<string, (data: BotData | null, error: string | null) => void>();
+  bots(board: string, action: BotAction): Promise<BotData> {
+    const request_id = crypto.randomUUID();
+    return new Promise((resolve, reject) => {
+      const finish = (data: BotData | null, error: string | null) => {
+        clearTimeout(timer);
+        this.botRequests.delete(request_id);
+        if (data) resolve(data);
+        else reject(new Error(error || "Bots unavailable"));
+      };
+      const timer = window.setTimeout(() => finish(null, "Request unconfirmed. Refresh to check."), 8000);
+      this.botRequests.set(request_id, finish);
+      if (!this.send({ cmd: "bots", board, action, request_id }, false)) finish(null, "Offline");
+    });
   }
 
   private branchRequests = new Map<string, (branches: string[], error?: string) => void>();

@@ -308,7 +308,7 @@ export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState,
     set({ panelNodes: next });
     return persistCanvasValue("cv-panelnodes", canvasId, next);
   },
-  openPanelNode: (panel, pos, size) => {
+  openPanelNode: (panel, pos, size, task) => {
     const board = get().activeBoard;
     const id = panel === "task" ? `panel-task-${crypto.randomUUID()}` : `panel-${panel}`;
     const existing = get().panelNodes[board]?.[id];
@@ -357,7 +357,7 @@ export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState,
       x = maxX >= minX ? Math.min(Math.max(x, minX), maxX) : minX;
       y = maxY >= minY ? Math.min(Math.max(y, minY), maxY) : minY;
     }
-    const m = { ...(get().panelNodes[board] ?? {}), [id]: { panel, x, y, w, h } };
+    const m = { ...(get().panelNodes[board] ?? {}), [id]: { panel, x, y, w, h, ...(task && { task }) } };
     const next = { ...get().panelNodes, [board]: m };
     persistCanvasValue("cv-panelnodes", get().canvasId, next);
     set({ panelNodes: next });

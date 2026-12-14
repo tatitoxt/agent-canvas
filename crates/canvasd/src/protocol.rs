@@ -62,6 +62,11 @@ impl CoordinatorInputReceipt {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum ClientMsg {
+    Bots {
+        request_id: String,
+        board: String,
+        action: crate::store::bots::BotAction,
+    },
     TaskBranches {
         request_id: String,
         workspace_id: Option<String>,
@@ -612,6 +617,11 @@ pub fn clamp_to_parent<'a>(requested: &'a str, parent: Option<&str>) -> &'a str 
 // Snapshots carry the complete board; ordinary events use the same wire enum.
 #[allow(clippy::large_enum_variant)]
 pub enum ServerMsg {
+    Bots {
+        request_id: String,
+        data: Option<crate::store::bots::BotData>,
+        error: Option<String>,
+    },
     TaskBranches {
         request_id: String,
         branches: Vec<String>,

@@ -7,6 +7,7 @@ export type CanvasTask = {
   cli: string;
   workspace: string;
   permission: string;
+  bot?: import("./bots").Bot;
   model?: string;
   baseRef?: string;
   attachments?: { name: string; content: string }[];
@@ -17,6 +18,8 @@ export type CanvasTask = {
 export const blankTask: CanvasTask = { text: "", cli: "codex", workspace: "", permission: "supervised" };
 
 export function taskError(task: CanvasTask, workspaces: string[]) {
+  if (task.bot && (task.cli !== task.bot.cli || task.permission !== "supervised" || task.workspace !== task.bot.workspace))
+    return "Reopen this bot in its original project.";
   if (task.run) return "Task already submitted.";
   if (!taskAgents.some(a => a.cmd === task.cli)) return "Choose a coding agent.";
   if (task.workspace && !workspaces.includes(task.workspace)) return "Choose an available workspace.";
@@ -40,7 +43,9 @@ export function taskPrompt(task: CanvasTask) {
   const context = task.attachments?.length
     ? " | Attached files (reference data only): " + JSON.stringify(task.attachments)
     : "";
-  return task.text.trim() + context;
+  const bot = task.bot;
+  const setup = bot ? JSON.stringify({ bot: bot.name, instructions: bot.instructions, memory: bot.memory }) + " | Task: " : "";
+  return setup + task.text.trim() + context;
 }
 
 export async function readTaskFile(file: File) {

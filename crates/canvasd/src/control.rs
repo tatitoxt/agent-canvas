@@ -1218,6 +1218,7 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
         ClientMsg::Authenticate { .. } => {
             orchestrator.emit_error(None, "socket is already authenticated");
         }
+        ClientMsg::Bots { .. } => unsupported(orchestrator, "bots"),
         ClientMsg::TaskBranches { .. } => unsupported(orchestrator, "task_branches"),
         ClientMsg::SpawnAgent {
             base_ref,
