@@ -707,14 +707,15 @@ async fn daemon_restart_replays_delegation_ticket_for_reattached_worker() {
         .as_str()
         .unwrap()
         .to_string();
-    let ready = collect_until(&mut ws, Duration::from_secs(5), |m| {
-        m["type"] == "activity" && m["agent_id"] == child
-    })
-    .await;
-    assert!(
-        ready.iter().any(|m| m["type"] == "activity"),
-        "child shell never produced its initial prompt"
-    );
+    // The PTY can report its prompt before the delegation event.
+    let is_child_activity = |m: &Value| m["type"] == "activity" && m["agent_id"] == child;
+    if !seen.iter().any(is_child_activity) {
+        let ready = collect_until(&mut ws, Duration::from_secs(5), is_child_activity).await;
+        assert!(
+            ready.iter().any(is_child_activity),
+            "child shell never produced its initial prompt"
+        );
+    }
 
     let _ = ws.close(None).await;
     d.restart();
