@@ -2932,3 +2932,42 @@ async fn repeated_coordinator_input_replays_receipt_without_rewriting() {
         "repeating a confirmed request must not write the PTY again"
     );
 }
+
+#[tokio::test]
+async fn spawn_with_missing_workspace_fails_instead_of_using_board_repo() {
+    let d = Daemon::start();
+    let (mut ws, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .expect("ws connect");
+    ws.send(Message::Text(
+        json!({
+            "cmd": "spawn_agent", "name": "missing-workspace-agent", "command": "bash",
+            "cwd": ".", "workspace_id": "deleted-workspace", "permission": "auto"
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let seen = collect_until(&mut ws, Duration::from_secs(4), |m| {
+        m["type"] == "spawn_failed"
+            && m["message"]
+                .as_str()
+                .unwrap_or("")
+                .contains("workspace no longer exists")
+    })
+    .await;
+    assert!(
+        seen.iter().any(|m| m["type"] == "spawn_failed"),
+        "expected a workspace spawn failure, saw {seen:?}"
+    );
+    assert!(!seen.iter().any(|m| m["type"] == "spawned"));
+    assert!(
+        !d.repo.join(".canvas-worktrees").exists()
+            || std::fs::read_dir(d.repo.join(".canvas-worktrees"))
+                .unwrap()
+                .next()
+                .is_none(),
+        "a failed workspace spawn must not create a board-repo worktree"
+    );
+}

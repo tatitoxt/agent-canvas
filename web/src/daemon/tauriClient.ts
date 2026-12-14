@@ -154,8 +154,8 @@ export class TauriCanvasClient {
     return invoke<string[]>("task_branches", { workspaceId: workspaceId ?? null });
   }
 
-  spawnAgent(name: string, command: string, cwd = ".", workspaceId?: string, permission?: string, boardId?: string, accountId?: string, initialInput?: string, baseRef?: string): boolean {
-    void invoke("spawn_agent", { ...(baseRef && { baseRef }), name, command, cwd, workspaceId: workspaceId ?? null, permission: permission ?? null, boardId: boardId ?? null, accountId: accountId ?? null, initialInput: initialInput ?? null }).catch(
+  spawnAgent(name: string, command: string, cwd = ".", workspaceId?: string, permission?: string, boardId?: string, accountId?: string, initialInput?: string, baseRef?: string, botTaskId?: string): boolean {
+    void invoke("spawn_agent", { ...(baseRef && { baseRef }), name, command, cwd, workspaceId: workspaceId ?? null, permission: permission ?? null, boardId: boardId ?? null, accountId: accountId ?? null, initialInput: initialInput ?? null, botTaskId: botTaskId ?? null }).catch(
       (e) => {
         this.handlers.onSpawnError?.(name);
         this.reportFailure("spawn_agent", e);

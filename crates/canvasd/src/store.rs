@@ -1660,6 +1660,32 @@ impl Store {
         board_id: Option<&str>,
         account_id: Option<&str>,
     ) -> Result<()> {
+        self.agent_spawned_with_bot_task(
+            id,
+            name,
+            command,
+            worktree,
+            workspace_id,
+            permission,
+            board_id,
+            account_id,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn agent_spawned_with_bot_task(
+        &self,
+        id: &str,
+        name: &str,
+        command: &str,
+        worktree: &str,
+        workspace_id: Option<&str>,
+        permission: &str,
+        board_id: Option<&str>,
+        account_id: Option<&str>,
+        bot_task_id: Option<&str>,
+    ) -> Result<()> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
         tx.execute(
@@ -1667,23 +1693,38 @@ impl Store {
             (id, name, command, worktree, workspace_id, permission, board_id, account_id),
         )?;
         if name.starts_with("Task ") && permission == "supervised" {
-            // Never let an unrelated terminal claim an old, unconfirmed reservation.
-            tx.execute(
-                "UPDATE bot_runs SET agent_id=?1
-                 WHERE board_id=COALESCE(?2,'main') AND run=?3 AND agent_id IS NULL
-                 AND created BETWEEN datetime('now','-5 minutes') AND datetime('now')
-                 AND EXISTS (SELECT 1 FROM local_bots b
-                   WHERE b.board_id=bot_runs.board_id AND b.id=bot_runs.bot_id
-                   AND json_extract(b.profile,'$.cli')=?4
-                   AND json_extract(b.profile,'$.workspace')=COALESCE(?5,''))",
-                (
-                    id,
-                    board_id,
-                    name,
-                    command.split_whitespace().next(),
-                    workspace_id,
-                ),
-            )?;
+            if let Some(task_id) = bot_task_id {
+                // New clients carry the reservation identity through spawn and
+                // fallback. The exact task id is unique while reserved, so a
+                // fallback replacement may relink the row from the provider
+                // process that died before launch.
+                tx.execute(
+                    "UPDATE bot_runs SET agent_id=?1
+                     WHERE board_id=COALESCE(?2,'main') AND task_id=?3 AND run=?4
+                     AND created BETWEEN datetime('now','-5 minutes') AND datetime('now')",
+                    (id, board_id, task_id, name),
+                )?;
+            } else {
+                // Legacy clients only send the run name. Keep the stricter
+                // profile match so an unrelated terminal cannot claim a
+                // reservation by reusing that name.
+                tx.execute(
+                    "UPDATE bot_runs SET agent_id=?1
+                     WHERE board_id=COALESCE(?2,'main') AND run=?3 AND agent_id IS NULL
+                     AND created BETWEEN datetime('now','-5 minutes') AND datetime('now')
+                     AND EXISTS (SELECT 1 FROM local_bots b
+                       WHERE b.board_id=bot_runs.board_id AND b.id=bot_runs.bot_id
+                       AND json_extract(b.profile,'$.cli')=?4
+                       AND json_extract(b.profile,'$.workspace')=COALESCE(?5,''))",
+                    (
+                        id,
+                        board_id,
+                        name,
+                        command.split_whitespace().next(),
+                        workspace_id,
+                    ),
+                )?;
+            }
         }
         tx.commit()?;
         Ok(())

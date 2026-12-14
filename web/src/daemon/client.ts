@@ -194,6 +194,7 @@ export type ForkOutputResult = {
 };
 
 export type ServerMsg =
+  | { type: "spawn_failed"; name: string; message: string }
   | { type: "bots"; request_id: string; data: BotData | null; error: string | null }
   | { type: "task_branches"; request_id: string; branches: string[]; error?: string }
   | { type: "notice"; message: string }
@@ -671,8 +672,8 @@ export class CanvasClient {
     });
   }
 
-  spawnAgent(name: string, command: string, cwd = ".", workspaceId?: string, permission?: string, boardId?: string, accountId?: string, initialInput?: string, baseRef?: string): boolean {
-    return this.send({ cmd: "spawn_agent", base_ref: baseRef, name, command, cwd, workspace_id: workspaceId ?? null, permission: permission ?? null, board_id: boardId ?? null, account_id: accountId ?? null, initial_input: initialInput ?? null });
+  spawnAgent(name: string, command: string, cwd = ".", workspaceId?: string, permission?: string, boardId?: string, accountId?: string, initialInput?: string, baseRef?: string, botTaskId?: string): boolean {
+    return this.send({ cmd: "spawn_agent", base_ref: baseRef, name, command, cwd, workspace_id: workspaceId ?? null, permission: permission ?? null, board_id: boardId ?? null, account_id: accountId ?? null, initial_input: initialInput ?? null, bot_task_id: botTaskId ?? null });
   }
 
   resumeAgent(agentId: string) {

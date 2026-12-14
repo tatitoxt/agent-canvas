@@ -61,6 +61,12 @@ pub enum BotAction {
         task_id: String,
         run: String,
     },
+    Release {
+        bot_id: String,
+        ticket: Option<String>,
+        task_id: String,
+        run: String,
+    },
 }
 
 #[derive(Debug, Serialize, Clone)]
@@ -85,6 +91,10 @@ pub struct BotData {
     pub reminders: Vec<Reminder>,
     pub bots: Vec<Bot>,
     pub runs: Vec<BotRun>,
+    /// True when a Release action removed an unlaunched reservation.
+    pub released: bool,
+    /// True when the same Release action made its consumed reminder due again.
+    pub reminder_restored: bool,
 }
 
 impl Bot {
@@ -114,6 +124,8 @@ impl Store {
     pub fn bot_action(&self, board: &str, action: BotAction) -> Result<BotData> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
+        let mut released = false;
+        let mut reminder_restored = false;
         // Resolve one occurrence together with its run reservation. Missed intervals
         // coalesce into one review, never a burst of unattended processes.
         if let BotAction::Skip { ticket }
@@ -148,6 +160,44 @@ impl Store {
                 "UPDATE local_bots SET profile=?3 WHERE board_id=?1 AND id=?2",
                 (board, id, serde_json::to_string(&saved)?),
             )?;
+        }
+        if let BotAction::Release {
+            bot_id,
+            ticket,
+            task_id,
+            run,
+        } = &action
+        {
+            ensure!(
+                uuid::Uuid::parse_str(bot_id).is_ok()
+                    && task_id.starts_with("panel-task-")
+                    && task_id.len() < 100
+                    && run.starts_with("Task ")
+                    && run.len() <= 48,
+                "Invalid task"
+            );
+            released = tx.execute(
+                "DELETE FROM bot_runs
+                 WHERE board_id=?1 AND bot_id=?2 AND task_id=?3 AND run=?4 AND agent_id IS NULL",
+                (board, bot_id, task_id, run),
+            )? == 1;
+            // A send that never reached the daemon can safely make its consumed
+            // reminder due again. Uncertain launches omit the ticket instead.
+            if released {
+                if let Some(ticket) = ticket {
+                    ensure!(
+                        uuid::Uuid::parse_str(ticket).is_ok(),
+                        "Invalid reminder ticket"
+                    );
+                    reminder_restored = tx.execute(
+                        "UPDATE bot_reminders SET ticket=?3,due=datetime('now','-1 minute')
+                         WHERE board_id=?1 AND bot_id=?2
+                         AND EXISTS (SELECT 1 FROM local_bots b WHERE b.board_id=bot_reminders.board_id
+                             AND b.id=bot_reminders.bot_id AND NOT json_extract(b.profile,'$.paused'))",
+                        (board, bot_id, ticket),
+                    )? == 1;
+                }
+            }
         }
         if let BotAction::Save { bot } | BotAction::Reserve { bot, .. } = &action {
             ensure!(
@@ -249,6 +299,8 @@ impl Store {
                 reminders,
                 bots: vec![],
                 runs: vec![],
+                released,
+                reminder_restored,
             });
         }
         let bots = tx
@@ -267,6 +319,8 @@ impl Store {
             bots,
             runs,
             reminders,
+            released,
+            reminder_restored,
         })
     }
 }
@@ -384,6 +438,138 @@ mod tests {
         assert_eq!(db.bot_action("main", skip).unwrap().reminders.len(), 0);
         assert_eq!(
             db.bot_action("main", BotAction::List).unwrap().runs.len(),
+            1
+        );
+    }
+
+    #[test]
+    fn unlaunched_reservations_can_be_released_once() {
+        let root = tempfile::tempdir().unwrap();
+        let db = Store::open(root.path()).unwrap();
+        let bot = Bot {
+            id: uuid::Uuid::new_v4().to_string(),
+            name: "Scout".into(),
+            workspace: String::new(),
+            cli: "codex".into(),
+            instructions: "Review".into(),
+            memory: String::new(),
+            paused: false,
+            minutes: 0,
+            skin: None,
+            avatar: String::new(),
+            memory_off: false,
+        };
+        db.bot_action("main", BotAction::Save { bot: bot.clone() })
+            .unwrap();
+        let reserve = || BotAction::Reserve {
+            ticket: None,
+            bot: bot.clone(),
+            task_id: "panel-task-1".into(),
+            run: "Task 1".into(),
+        };
+        db.bot_action("main", reserve()).unwrap();
+        let release = || BotAction::Release {
+            bot_id: bot.id.clone(),
+            ticket: None,
+            task_id: "panel-task-1".into(),
+            run: "Task 1".into(),
+        };
+        assert!(db.bot_action("main", release()).unwrap().released);
+        assert!(db
+            .bot_action("main", release())
+            .is_ok_and(|data| !data.released));
+        assert!(db.bot_action("main", reserve()).is_ok());
+        db.agent_spawned_with_bot_task(
+            "child",
+            "Task 1",
+            "claude",
+            "wt",
+            None,
+            "supervised",
+            None,
+            None,
+            Some("panel-task-1"),
+        )
+        .unwrap();
+        let data = db.bot_action("main", BotAction::List).unwrap();
+        assert_eq!(data.runs[0].agent_id.as_deref(), Some("child"));
+        db.agent_spawned_with_bot_task(
+            "replacement",
+            "Task 1",
+            "claude",
+            "wt2",
+            None,
+            "supervised",
+            None,
+            None,
+            Some("panel-task-1"),
+        )
+        .unwrap();
+        let data = db.bot_action("main", BotAction::List).unwrap();
+        assert_eq!(data.runs[0].agent_id.as_deref(), Some("replacement"));
+        assert!(!db.bot_action("main", release()).unwrap().released);
+    }
+
+    #[test]
+    fn release_can_restore_the_consumed_reminder_once() {
+        let root = tempfile::tempdir().unwrap();
+        let db = Store::open(root.path()).unwrap();
+        let bot = Bot {
+            id: uuid::Uuid::new_v4().to_string(),
+            name: "Scout".into(),
+            workspace: String::new(),
+            cli: "codex".into(),
+            instructions: "Review".into(),
+            memory: String::new(),
+            paused: false,
+            minutes: 30,
+            skin: None,
+            avatar: String::new(),
+            memory_off: false,
+        };
+        db.bot_action("main", BotAction::Save { bot: bot.clone() })
+            .unwrap();
+        db.conn
+            .lock()
+            .unwrap()
+            .execute("UPDATE bot_reminders SET due='2001-01-01 00:00:00'", [])
+            .unwrap();
+        let ticket = db.bot_action("main", BotAction::Due).unwrap().reminders[0]
+            .ticket
+            .clone();
+        db.conn
+            .lock()
+            .unwrap()
+            .execute("UPDATE bot_reminders SET due='2001-01-01 00:00:00'", [])
+            .unwrap();
+        db.bot_action(
+            "main",
+            BotAction::Reserve {
+                bot: bot.clone(),
+                ticket: Some(ticket.clone()),
+                task_id: "panel-task-1".into(),
+                run: "Task 1".into(),
+            },
+        )
+        .unwrap();
+        let data = db
+            .bot_action(
+                "main",
+                BotAction::Release {
+                    bot_id: bot.id,
+                    ticket: Some(ticket),
+                    task_id: "panel-task-1".into(),
+                    run: "Task 1".into(),
+                },
+            )
+            .unwrap();
+        assert!(data.released);
+        assert!(data.reminder_restored);
+        assert_eq!(
+            db.bot_action("main", BotAction::Due)
+                .unwrap()
+                .reminders
+                .len(),
             1
         );
     }

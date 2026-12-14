@@ -100,6 +100,10 @@ pub enum ClientMsg {
         /// request" — Deska-style task given at spawn time, Enter appended).
         #[serde(default)]
         initial_input: Option<String>,
+        /// Local bot task reservation this spawn belongs to. The daemon uses
+        /// it only to correlate the run; it is never a capability by itself.
+        #[serde(default)]
+        bot_task_id: Option<String>,
     },
     /// Explicitly continue a provider conversation for an exited agent when
     /// a verified adapter exists. The node/worktree identity is preserved.
@@ -617,6 +621,10 @@ pub fn clamp_to_parent<'a>(requested: &'a str, parent: Option<&str>) -> &'a str 
 // Snapshots carry the complete board; ordinary events use the same wire enum.
 #[allow(clippy::large_enum_variant)]
 pub enum ServerMsg {
+    SpawnFailed {
+        name: String,
+        message: String,
+    },
     Bots {
         request_id: String,
         data: Option<crate::store::bots::BotData>,

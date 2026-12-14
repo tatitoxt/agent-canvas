@@ -45,6 +45,33 @@ type ConnectionGet = () => BoardState;
 type Point = { x: number; y: number };
 type Rect = { x: number; y: number; w: number; h: number };
 
+function releaseFailedBotSpawn(get: ConnectionGet, transport: DaemonTransport | null, name: string) {
+  for (const [boardId, nodes] of Object.entries(get().panelNodes)) {
+    for (const [panelId, panel] of Object.entries(nodes)) {
+      const task = panel.task;
+      if (!task?.bot || task.run !== name) continue;
+      void transport?.bots(boardId, {
+        kind: "release",
+        bot_id: task.bot.id,
+        ticket: task.ticket,
+        task_id: panelId,
+        run: name,
+      }).then(({ released, reminder_restored }) => {
+        if (!released || transport !== getDaemonClient()) return;
+        const live = get();
+        const current = live.panelNodes[boardId]?.[panelId]?.task;
+        if (current?.run === name && !current.agentId) {
+          live.updateCanvasTask(panelId, { ...current, run: undefined, started: undefined, agentId: undefined });
+          live.notify(reminder_restored
+            ? "Could not start the bot task. The reminder is due again."
+            : "Could not start the bot task. The draft was restored.");
+        }
+      }).catch(() => undefined);
+      return;
+    }
+  }
+}
+
 type ConnectionSliceDeps = {
   clearPendingAgentName: (name: string, requestId?: string) => void;
   pendingAccts: Map<string, string>;
@@ -199,6 +226,11 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
           case "notice":
             get().notify(msg.message);
             break;
+          case "spawn_failed":
+            clearPendingAgentName(msg.name);
+            get().notify(`${msg.name}: ${msg.message}`);
+            releaseFailedBotSpawn(get, connection, msg.name);
+            break;
           case "spawned": {
             // Chain fallback replacements arrive with "(fallback: cli)" in
             // the name — surface the substitution so a silent CLI swap never
@@ -231,7 +263,7 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
               },
             });
             const launch = Object.values(get().panelNodes[msg.board_id ?? "main"] ?? {})
-              .find(n => n.task && n.task.run === msg.name && taskCommand(n.task) === msg.command)?.task;
+              .find(n => n.task && n.task.run === msg.name && (n.task.bot ? true : taskCommand(n.task) === msg.command))?.task;
             if (launch && !launch.agentId) get().watchTaskStart(msg.agent_id, taskPrompt(launch));
             // A spawn that was asked for a canvas terminal card (right-click
             // "New terminal") pops out at the remembered spot.
@@ -1357,6 +1389,11 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
           delete pendingTermPositions[name];
           set({ pendingTermPositions });
         }
+        // Tauri reports a spawn failure asynchronously. A bot reservation has
+        // already been consumed by then, so release it exactly once the invoke
+        // is known to have failed instead of leaving the task permanently
+        // waiting for an agent that will never exist.
+        releaseFailedBotSpawn(get, client, name);
       },
       onClose: () => {
         if (client !== connection && pendingCanvasClient !== connection) return;

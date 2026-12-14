@@ -68,6 +68,8 @@ pub struct FallbackState {
     /// original DIED within seconds of launch, so its copy of the task
     /// never completed and re-running it is the correct retry semantics.
     pub initial_input: Option<String>,
+    /// Bot task reservation carried across fallback replacements.
+    pub bot_task_id: Option<String>,
 }
 
 /// Inputs for a normal node spawn. Optional fields mirror `ClientMsg::SpawnAgent`.
@@ -82,6 +84,9 @@ pub struct SpawnParams {
     pub board_id: Option<String>,
     pub account_id: Option<String>,
     pub initial_input: Option<String>,
+    /// Local bot task reservation this spawn belongs to. Additive correlation
+    /// metadata; missing values keep the legacy name/profile matching path.
+    pub bot_task_id: Option<String>,
     /// Explicit CLI fallback chain. Respawn/fork-style exact relaunches pass
     /// the launch command here so a missing CLI does not silently turn into a
     /// different agent implementation.
@@ -440,6 +445,7 @@ impl Orchestrator {
         board_id: Option<&str>,
         account_id: Option<&str>,
         initial_input: Option<&str>,
+        bot_task_id: Option<&str>,
         chain_override: Option<Vec<String>>,
         automation: Option<(u64, bool)>,
     ) -> Result<(String, Option<String>, RegistrationGate), String> {
@@ -454,6 +460,7 @@ impl Orchestrator {
             board_id,
             account_id,
             initial_input,
+            bot_task_id,
             chain_override,
             automation,
         )
@@ -488,6 +495,7 @@ impl Orchestrator {
             board_id,
             account_id,
             initial_input,
+            None,
             // Preallocated spawns are exact relaunches: fallback would move the
             // replacement into a different worktree than the prepared copy.
             Some(vec![command.to_string()]),
@@ -508,6 +516,7 @@ impl Orchestrator {
         board_id: Option<&str>,
         account_id: Option<&str>,
         initial_input: Option<&str>,
+        bot_task_id: Option<&str>,
         chain_override: Option<Vec<String>>,
         automation: Option<(u64, bool)>,
     ) -> Result<(String, Option<String>, RegistrationGate), String> {
@@ -537,9 +546,13 @@ impl Orchestrator {
 
         self.watch_exits(exit_rx, ready_rx, workspace_id.map(str::to_string));
 
-        let repo_root = match workspace_id.and_then(|w| self.store.workspace_repo(w).ok().flatten())
-        {
-            Some(repo) => PathBuf::from(repo),
+        let repo_root = match workspace_id {
+            Some(workspace) => PathBuf::from(
+                self.store
+                    .workspace_repo(workspace)
+                    .map_err(|e| e.to_string())?
+                    .ok_or_else(|| "workspace no longer exists".to_string())?,
+            ),
             None => self.repo_root.clone(),
         };
         // Named account: per-account config dir so several sign-ins of the
@@ -657,6 +670,7 @@ impl Orchestrator {
                     automation,
                     remaining,
                     initial_input: initial_input.map(str::to_string),
+                    bot_task_id: bot_task_id.map(str::to_string),
                 },
             );
         }
@@ -679,7 +693,7 @@ impl Orchestrator {
         let persist = if existing_id.is_some() {
             self.store.agent_restarted(&id)
         } else {
-            self.store.agent_spawned(
+            self.store.agent_spawned_with_bot_task(
                 &id,
                 name,
                 command,
@@ -688,6 +702,7 @@ impl Orchestrator {
                 permission,
                 board.as_deref(),
                 account_id,
+                bot_task_id,
             )
         };
         if let Err(e) = persist {
@@ -765,6 +780,7 @@ impl Orchestrator {
                             fb.board_id.as_deref(),
                             fb.account_id.as_deref(),
                             fb.initial_input.as_deref(),
+                            fb.bot_task_id.as_deref(),
                             // The replacement's chain is what remained — never
                             // recomputed, so a fully-dead chain ends instead of
                             // looping through the same failing CLIs forever.
@@ -976,6 +992,7 @@ impl Orchestrator {
             board_id.as_deref(),
             account_id.as_deref(),
             None,
+            None,
             Some(vec![command.clone()]),
             None,
         )?;
@@ -1040,6 +1057,7 @@ impl Orchestrator {
             row.7.as_deref(),
             row.8.as_deref(),
             None,
+            None,
             Some(vec![command.clone()]),
             None,
         );
@@ -1103,6 +1121,7 @@ impl Orchestrator {
             row.7.as_deref(),
             row.8.as_deref(),
             None,
+            None,
             Some(vec![launch_command.to_string()]),
             None,
         );
@@ -1165,6 +1184,7 @@ impl Orchestrator {
             params.board_id.as_deref(),
             params.account_id.as_deref(),
             params.initial_input.as_deref(),
+            params.bot_task_id.as_deref(),
             prepared
                 .as_ref()
                 .map(|_| vec![params.command.clone()])
@@ -1272,6 +1292,7 @@ impl Orchestrator {
             parent_board.as_deref(),
             params.account_id.as_deref(),
             initial_input.as_deref(),
+            None,
             None,
             None,
         )?;

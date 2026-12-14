@@ -330,6 +330,7 @@ fn spawn_agent(
     account_id: Option<String>,
     initial_input: Option<String>,
     base_ref: Option<String>,
+    bot_task_id: Option<String>,
 ) -> Result<String, String> {
     state.orchestrator.spawn_node(SpawnParams {
         base_ref,
@@ -341,6 +342,7 @@ fn spawn_agent(
         board_id,
         account_id,
         initial_input,
+        bot_task_id,
         chain_override: None,
     })
 }
@@ -2920,6 +2922,7 @@ fn run_automation_row(
             // The prompt rides the fallback state: a chain fallback before
             // injection re-runs the automation on the replacement CLI.
             Some(&prompt),
+            None,
             None,
             // Guardrails attach inside the spawn — before the registration
             // gate fires — and ride the fallback state, so a replacement keeps

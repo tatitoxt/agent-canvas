@@ -698,6 +698,8 @@ struct FallbackState {
     /// original DIED within seconds of launch, so its copy of the task
     /// never completed and re-running it is the correct retry semantics.
     initial_input: Option<String>,
+    /// Bot task reservation carried across fallback replacements.
+    bot_task_id: Option<String>,
 }
 
 /// Registration-completion gate handed back from [`spawn_agent`]. The
@@ -741,6 +743,7 @@ fn spawn_agent(
     board_id: Option<&str>,
     account_id: Option<&str>,
     initial_input: Option<&str>,
+    bot_task_id: Option<&str>,
     chain_override: Option<Vec<String>>,
     automation: Option<(u64, bool)>,
 ) -> Result<(String, Option<String>, RegistrationGate)> {
@@ -756,6 +759,7 @@ fn spawn_agent(
         board_id,
         account_id,
         initial_input,
+        bot_task_id,
         chain_override,
         automation,
     )
@@ -789,6 +793,7 @@ fn spawn_agent_preallocated(
         board_id,
         account_id,
         initial_input,
+        None,
         // Preallocated spawns are exact relaunches: fallback would move the
         // replacement into a different worktree than the prepared copy.
         Some(vec![command.to_string()]),
@@ -819,6 +824,7 @@ fn spawn_agent_inner(
     board_id: Option<&str>,
     account_id: Option<&str>,
     initial_input: Option<&str>,
+    bot_task_id: Option<&str>,
     chain_override: Option<Vec<String>>,
     automation: Option<(u64, bool)>,
 ) -> Result<(String, Option<String>, RegistrationGate)> {
@@ -882,6 +888,7 @@ fn spawn_agent_inner(
                         fb.board_id.as_deref(),
                         fb.account_id.as_deref(),
                         fb.initial_input.as_deref(),
+                        fb.bot_task_id.as_deref(),
                         // The replacement's chain is what remained — never
                         // recomputed, so a fully-dead chain ends instead of
                         // looping through the same failing CLIs forever.
@@ -1038,8 +1045,13 @@ fn spawn_agent_inner(
         }
     });
 
-    let repo_root = match workspace_id.and_then(|w| state.store.workspace_repo(w).ok().flatten()) {
-        Some(repo) => PathBuf::from(repo),
+    let repo_root = match workspace_id {
+        Some(workspace) => PathBuf::from(
+            state
+                .store
+                .workspace_repo(workspace)?
+                .ok_or_else(|| anyhow!("workspace no longer exists"))?,
+        ),
         None => state.repo_root.clone(),
     };
     // Named account: give the CLI its own config dir so several sign-ins
@@ -1164,6 +1176,7 @@ fn spawn_agent_inner(
                 automation,
                 remaining,
                 initial_input: initial_input.map(str::to_string),
+                bot_task_id: bot_task_id.map(str::to_string),
             },
         );
     }
@@ -1180,7 +1193,7 @@ fn spawn_agent_inner(
     let persist_result = if existing_id.is_some() {
         state.store.agent_restarted(&id)
     } else {
-        state.store.agent_spawned(
+        state.store.agent_spawned_with_bot_task(
             &id,
             name,
             command,
@@ -1189,6 +1202,7 @@ fn spawn_agent_inner(
             permission,
             board.as_deref(),
             account_id,
+            bot_task_id,
         )
     };
     if let Err(e) = persist_result {
@@ -1251,6 +1265,7 @@ fn respawn_agent(state: &Arc<AppState>, agent_id: &str) -> Result<()> {
         &permission,
         board_id.as_deref(),
         account_id.as_deref(),
+        None,
         None,
         Some(vec![command.clone()]),
         None,
@@ -1591,7 +1606,7 @@ async fn handle_socket(
                     // happen to choose the same request ID.
                     let direct = std::cell::RefCell::new(Vec::new());
                     handle_client_msg_scoped(&text, &state, &|msg| {
-                        if matches!(msg,ServerMsg::Bots{..}|ServerMsg::TaskBranches{..}|ServerMsg::Error{..}) {
+                        if matches!(msg,ServerMsg::Bots{..}|ServerMsg::TaskBranches{..}|ServerMsg::Error{..}|ServerMsg::SpawnFailed{..}) {
                             if let Ok(json)=serde_json::to_string(&msg) {
                                 direct.borrow_mut().push(Message::Text(json.into()));
                             }
@@ -1965,6 +1980,7 @@ fn handle_client_msg_scoped(
             board_id,
             account_id,
             initial_input,
+            bot_task_id,
         } => handlers::agents::handle_spawn_agent(
             state,
             base_ref,
@@ -1977,6 +1993,7 @@ fn handle_client_msg_scoped(
             board_id,
             account_id,
             initial_input,
+            bot_task_id,
         ),
         ClientMsg::ResumeAgent { agent_id } => {
             handlers::agents::handle_resume_agent(state, send_control, agent_id)
@@ -2452,6 +2469,7 @@ fn run_automation_row(state: &Arc<AppState>, row: store::AutomationRow, schedule
         // The prompt rides the fallback state: a chain fallback before
         // injection re-runs the automation on the replacement CLI.
         Some(&prompt),
+        None,
         None,
         // Guardrails attach inside the spawn — before the registration
         // gate fires — and ride the fallback state, so a replacement keeps

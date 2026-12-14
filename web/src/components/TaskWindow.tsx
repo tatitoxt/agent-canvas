@@ -11,6 +11,18 @@ import { cliMeta } from "../board/nodes";
 import { CliMark } from "./CliMark";
 import "./TaskWindow.css";
 
+async function releaseBotRun(board: string, taskId: string, botId: string, run: string, ticket?: string): Promise<{ released: boolean; reminderRestored: boolean }> {
+  const client = getDaemonClient();
+  if (!client) return { released: false, reminderRestored: false };
+  try {
+    const result = await client.bots(board, { kind: "release", bot_id: botId, ticket, task_id: taskId, run });
+    refreshBotReminders();
+    return { released: result.released === true, reminderRestored: result.reminder_restored === true };
+  } catch {
+    return { released: false, reminderRestored: false };
+  }
+}
+
 export function TaskWindow({ id }: { id: string }) {
   const board = useBoard(s => s.activeBoard);
   const canvas = useBoard(s => s.canvasId);
@@ -19,9 +31,15 @@ export function TaskWindow({ id }: { id: string }) {
   const workspaces = useBoard(s => s.workspaces);
   const choices = Object.values(workspaces).filter(w => (w.board_id ?? "main") === board);
   const ready = useBoard(s => s.connected && !s.snapshotPending);
-  const agent = useBoard(s => task.agentId ? s.agents[task.agentId] : task.run
-    ? Object.values(s.agents).find(a => a.name === task.run && a.command === taskCommand(task) && (a.board_id ?? "main") === board)
-    : undefined);
+  const agent = useBoard(s => {
+    if (task.agentId) return s.agents[task.agentId];
+    if (!task.run) return undefined;
+    const matches = Object.values(s.agents).filter(a => a.name === task.run && (a.board_id ?? "main") === board &&
+      (task.bot ? true : a.command === taskCommand(task)));
+    // Provider fallbacks keep the unique run name but not necessarily the
+    // original CLI command. Prefer the live replacement over the dead first try.
+    return matches.find(a => a.status !== "exited") ?? matches[0];
+  });
   const input = useRef<HTMLTextAreaElement>(null);
   const [notice, setNotice] = useState("");
   const [expired, setExpired] = useState(false);
@@ -32,6 +50,7 @@ export function TaskWindow({ id }: { id: string }) {
   const [refs, setRefs] = useState<string[]>([]);
   const [branchNotice, setBranchNotice] = useState("");
   const [reading, setReading] = useState(false);
+  const [releasing, setReleasing] = useState(false);
   const files = useRef<HTMLInputElement>(null);
   const models = modelsFor(task.cli);
   const error = taskError(task, choices.map(w => w.id)) ||
@@ -101,8 +120,20 @@ export function TaskWindow({ id }: { id: string }) {
         return;
       }
     }
-    if (!s.spawn(run, taskCommand(task), task.workspace || undefined, task.permission, undefined, taskPrompt(task), task.baseRef || undefined)) {
-      if (task.bot) { setExpired(true); return; }
+    if (!s.spawn(run, taskCommand(task), task.workspace || undefined, task.permission, undefined, taskPrompt(task), task.baseRef || undefined, task.bot ? id : undefined)) {
+      if (task.bot) {
+        const release = await releaseBotRun(board, id, task.bot.id, run, task.ticket);
+        if (release.released) {
+          const live = useBoard.getState();
+          if (canvas === live.canvasId && board === live.activeBoard && live.panelNodes[board]?.[id]?.task?.run === run) {
+            save(id, task);
+            setNotice(release.reminderRestored
+              ? "Could not start. The bot reminder is due again."
+              : "Could not start. The draft is restored; start it manually when ready.");
+          }
+        } else setExpired(true);
+        return;
+      }
       save(id, task);
       setNotice("Could not start. Reconnect and try again.");
     }
@@ -132,7 +163,18 @@ export function TaskWindow({ id }: { id: string }) {
           taskPrompt={task.text} provider={taskAgents.find(a => a.cmd === task.cli)?.label ?? task.cli} />
       </div>
         : expired ? <div role="status">Session unavailable. Check running agents before retrying.
-          {!task.bot && <button onClick={() => { setExpired(false); edit({ run: undefined, started: undefined, agentId: undefined }); }}>Return to draft</button>}
+          {!task.bot ? <button onClick={() => { setExpired(false); edit({ run: undefined, started: undefined, agentId: undefined }); }}>Return to draft</button>
+            : task.run && <button disabled={releasing} onClick={() => {
+              setReleasing(true);
+              void releaseBotRun(board, id, task.bot!.id, task.run!).then(release => {
+                setReleasing(false);
+                if (release.released) {
+                  setExpired(false);
+                  edit({ run: undefined, started: undefined, agentId: undefined });
+                  setNotice("Reservation released. Start the task manually when ready.");
+                } else setNotice("The session may already exist. Check running agents first.");
+              });
+            }}>{releasing ? "Checking…" : "Release and return to draft"}</button>}
         </div> : <p role="status">Waiting for the session…</p>}
     </> : <div className="cv-task-body">
       <h3>What should we work on in <em>{workspaces[task.workspace]?.name || project}</em>?</h3>

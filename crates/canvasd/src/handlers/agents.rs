@@ -31,6 +31,7 @@ pub(crate) fn handle_spawn_agent(
     board_id: Option<String>,
     account_id: Option<String>,
     initial_input: Option<String>,
+    bot_task_id: Option<String>,
 ) {
     let level = protocol::normalize_permission(permission.as_deref());
     let prepared = match base_ref
@@ -43,9 +44,9 @@ pub(crate) fn handle_spawn_agent(
     {
         Ok(value) => value,
         Err(err) => {
-            send_control(ServerMsg::Error {
-                agent_id: None,
-                message: format!("{name}: {err}"),
+            send_control(ServerMsg::SpawnFailed {
+                name,
+                message: err.to_string(),
             });
             return;
         }
@@ -62,6 +63,7 @@ pub(crate) fn handle_spawn_agent(
         board_id.as_deref(),
         account_id.as_deref(),
         initial_input.as_deref(),
+        bot_task_id.as_deref(),
         prepared.as_ref().map(|_| vec![command.clone()]),
         None,
     ) {
@@ -103,8 +105,8 @@ pub(crate) fn handle_spawn_agent(
                 session: state.store.agent_session(&id).ok().flatten(),
             });
         }
-        Err(e) => send_control(ServerMsg::Error {
-            agent_id: None,
+        Err(e) => send_control(ServerMsg::SpawnFailed {
+            name,
             message: e.to_string(),
         }),
     }
@@ -162,6 +164,7 @@ pub(crate) fn handle_resume_agent(
         &row.6,
         row.7.as_deref(),
         row.8.as_deref(),
+        None,
         None,
         Some(vec![resume_command.clone()]),
         None,
@@ -244,6 +247,7 @@ pub(crate) fn handle_fresh_agent_session(
         &row.6,
         row.7.as_deref(),
         row.8.as_deref(),
+        None,
         None,
         Some(vec![launch_command.clone()]),
         None,
@@ -361,6 +365,7 @@ pub(crate) fn handle_delegate(
         parent_board.as_deref(),
         account_id.as_deref(),
         initial_input.as_deref(),
+        None,
         None,
         None,
     ) {

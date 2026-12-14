@@ -1230,6 +1230,7 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
             board_id,
             account_id,
             initial_input,
+            bot_task_id,
         } => {
             let mut params = SpawnParams {
                 base_ref,
@@ -1241,6 +1242,7 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
                 board_id,
                 account_id,
                 initial_input,
+                bot_task_id,
                 chain_override: None,
             };
             if let ControlIdentity::Agent(caller) = identity {
