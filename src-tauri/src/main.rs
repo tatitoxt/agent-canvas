@@ -5057,14 +5057,14 @@ mod native_restart_tests {
         let worktree = root.join(".canvas-worktrees").join(id);
         let manager = AgentManager::new();
         manager.set_transcript_dir(transcripts.clone());
-        // Tauri copies the packaged sidecar beside the app, one level above deps.
-        let shim = std::env::current_exe()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .join("canvasd-agent-shim");
+        // Cargo test may run from a relocated test bundle on macOS. Use
+        // the exact target-specific input that Tauri packages.
+        let shim = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("binaries")
+            .join(format!(
+                "canvasd-agent-shim-{}-apple-darwin",
+                std::env::consts::ARCH
+            ));
         assert!(shim.is_file(), "missing bundled macOS supervisor");
         manager.set_shim_exe(shim);
         let (out, mut output) = tokio::sync::mpsc::channel(32);
