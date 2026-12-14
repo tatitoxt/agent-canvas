@@ -258,16 +258,18 @@ fn selected_stage_plan(
             continue;
         };
         selected.push(entry);
+        let metadata = worktree.join(&entry.display_path).symlink_metadata().ok();
         if entry.index_status == b'D' && entry.worktree_status == b' ' {
-            // Already-staged deletions need no add; re-adding the absent path
-            // would fail before the commit could use the existing index entry.
-            continue;
+            // Already-staged deletions need no add while the path is absent.
+            // A recreated file at that path is a separate untracked porcelain
+            // entry and must be added back; a replacement directory must not be
+            // used as a pathspec because that would sweep in its children.
+            if metadata.is_none() || metadata.as_ref().is_some_and(|meta| meta.is_dir()) {
+                continue;
+            }
         }
-        let replaced_by_directory = entry.worktree_status == b'D'
-            && worktree
-                .join(&entry.display_path)
-                .symlink_metadata()
-                .is_ok_and(|metadata| metadata.is_dir());
+        let replaced_by_directory =
+            entry.worktree_status == b'D' && metadata.as_ref().is_some_and(|meta| meta.is_dir());
         if replaced_by_directory {
             // Pathspecs naming a directory include every descendant, even in
             // literal mode. Remove only the old index entry so an untracked
@@ -975,6 +977,36 @@ mod tests {
             .output()
             .unwrap();
         assert!(!String::from_utf8_lossy(&committed.stdout).contains("gone.txt"));
+    }
+
+    #[test]
+    fn staged_deletion_recreated_as_file_commits_the_replacement() {
+        let repo = repo();
+        std::fs::write(repo.path().join("same.txt"), "old\n").unwrap();
+        git(repo.path(), &["add", "same.txt"]);
+        git(repo.path(), &["commit", "-qm", "add same"]);
+        git(repo.path(), &["rm", "-q", "same.txt"]);
+        std::fs::write(repo.path().join("same.txt"), "recreated\n").unwrap();
+        let outcome = ship_with_runner(
+            repo.path(),
+            &ShipRequest {
+                target: ShipTarget::Commit,
+                message: Some("recreate same".into()),
+                title: None,
+                body: None,
+                paths: Some(vec!["same.txt".into()]),
+            },
+            &super::system_runner,
+        )
+        .unwrap();
+        assert!(outcome.committed);
+        assert_eq!(outcome.remaining_paths, Some(vec![]));
+        let committed = Command::new("git")
+            .args(["show", "HEAD:same.txt"])
+            .current_dir(repo.path())
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&committed.stdout), "recreated\n");
     }
 
     #[test]
