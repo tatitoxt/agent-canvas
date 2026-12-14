@@ -42,6 +42,10 @@ pub struct ShipRequest {
     pub message: Option<String>,
     pub title: Option<String>,
     pub body: Option<String>,
+    /// Explicit worktree-relative paths selected by the operator. `None`
+    /// preserves the legacy "stage every dirty file" behavior; `Some` is an
+    /// exact selection, and an empty selection means do not commit dirty work.
+    pub paths: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug)]
@@ -51,6 +55,9 @@ pub struct ShipOutcome {
     pub pushed: bool,
     pub commit_sha: Option<String>,
     pub pr_url: Option<String>,
+    /// Dirty paths still present after the pipeline, when a final status scan
+    /// succeeded. Clients use this to keep partial selections accurate.
+    pub remaining_paths: Option<Vec<String>>,
     pub output: String,
 }
 
@@ -172,6 +179,128 @@ fn append_output(log: &mut Vec<String>, label: &str, output: &CommandOutput) {
     }
 }
 
+#[derive(Clone, Debug)]
+struct DirtyEntry {
+    display_path: String,
+    stage_paths: Vec<String>,
+    staged: bool,
+}
+
+fn display_path(path: &str) -> String {
+    path.trim().trim_matches('"').to_string()
+}
+
+fn dirty_entries(status: &str) -> Vec<DirtyEntry> {
+    status
+        .lines()
+        .filter_map(|line| {
+            if line.len() < 4 {
+                return None;
+            }
+            let index_status = line.as_bytes()[0];
+            let rest = line.get(3..)?.trim();
+            let (display, stage_paths) = if let Some((old, new)) = rest.split_once(" -> ") {
+                let old = display_path(old);
+                let new = display_path(new);
+                (new.clone(), vec![old, new])
+            } else {
+                let path = display_path(rest);
+                (path.clone(), vec![path])
+            };
+            if display.is_empty() {
+                None
+            } else {
+                Some(DirtyEntry {
+                    display_path: display,
+                    stage_paths,
+                    staged: index_status != b' ' && index_status != b'?',
+                })
+            }
+        })
+        .collect()
+}
+
+fn valid_relative_path(path: &str) -> bool {
+    !path.is_empty()
+        && !path.starts_with('/')
+        && !path.starts_with('\\')
+        && !path
+            .split(['/', '\\'])
+            .any(|part| part.is_empty() || part == "." || part == "..")
+}
+
+fn selected_stage_paths(
+    entries: &[DirtyEntry],
+    requested: &[String],
+) -> Result<Vec<String>, ShipError> {
+    let mut missing = Vec::new();
+    let mut stage_paths = Vec::new();
+    let mut selected = Vec::new();
+    for path in requested {
+        let path = path.trim();
+        if !valid_relative_path(path) {
+            missing.push(path.to_string());
+            continue;
+        }
+        let Some(entry) = entries.iter().find(|entry| entry.display_path == path) else {
+            missing.push(path.to_string());
+            continue;
+        };
+        selected.push(entry);
+        for stage_path in &entry.stage_paths {
+            if !stage_paths.contains(stage_path) {
+                stage_paths.push(stage_path.clone());
+            }
+        }
+    }
+    if !missing.is_empty() {
+        return Err(ShipError::new(
+            "validate",
+            format!(
+                "selected files are no longer dirty or are invalid: {}",
+                missing.join(", ")
+            ),
+        ));
+    }
+    let unselected_staged = entries
+        .iter()
+        .filter(|entry| {
+            entry.staged
+                && !selected
+                    .iter()
+                    .any(|picked| picked.display_path == entry.display_path)
+        })
+        .map(|entry| entry.display_path.as_str())
+        .collect::<Vec<_>>();
+    if !unselected_staged.is_empty() {
+        return Err(ShipError::new(
+            "validate",
+            format!(
+                "unselected files are already staged and would be committed: {}; unstage them or select them too",
+                unselected_staged.join(", ")
+            ),
+        ));
+    }
+    Ok(stage_paths)
+}
+
+fn remaining_dirty_paths(runner: &Runner<'_>, worktree: &Path) -> Option<Vec<String>> {
+    let output = runner(
+        "git",
+        &["status", "--porcelain=v1", "--untracked-files=all"],
+        Some(worktree),
+    )
+    .ok()
+    .filter(|output| output.success)?;
+    Some(
+        dirty_entries(&output.stdout)
+            .into_iter()
+            .map(|entry| entry.display_path)
+            .take(200)
+            .collect(),
+    )
+}
+
 /// Run the ship pipeline inside `worktree`. Later stages include earlier
 /// stages: `push` commits dirty files first when a message is present, and
 /// `pr` pushes before ensuring the pull request. A dirty tree never commits
@@ -198,32 +327,53 @@ fn ship_with_runner(
         worktree,
         "status",
     )?;
-    let dirty = !status.stdout.trim().is_empty();
+    let entries = dirty_entries(&status.stdout);
+    let dirty = !entries.is_empty();
     if dirty {
-        let message = request
-            .message
-            .as_deref()
-            .map(str::trim)
-            .unwrap_or_default();
-        if message.is_empty() {
-            return Err(ShipError::new(
+        let selected = match &request.paths {
+            None => None,
+            Some(paths) => Some(selected_stage_paths(&entries, paths)?),
+        };
+        if matches!(selected.as_ref(), Some(paths) if paths.is_empty()) {
+            if request.target == ShipTarget::Commit {
+                return Err(ShipError::new(
+                    "commit",
+                    "select at least one file to commit",
+                ));
+            }
+            log.push("commit: no files selected; dirty work left uncommitted".to_string());
+        } else {
+            let message = request
+                .message
+                .as_deref()
+                .map(str::trim)
+                .unwrap_or_default();
+            if message.is_empty() {
+                return Err(ShipError::new(
+                    "commit",
+                    "commit message required for uncommitted changes",
+                ));
+            }
+            let add = if let Some(stage_paths) = selected {
+                let mut args = vec!["add", "-A", "--"];
+                args.extend(stage_paths.iter().map(String::as_str));
+                run(runner, "git", &args, worktree, "commit")?
+            } else {
+                run(runner, "git", &["add", "-A"], worktree, "commit")?
+            };
+            append_output(&mut log, "add", &add);
+            let commit = run(
+                runner,
+                "git",
+                &["commit", "-m", message],
+                worktree,
                 "commit",
-                "commit message required for uncommitted changes",
-            ));
+            )?;
+            append_output(&mut log, "commit", &commit);
+            let sha = run(runner, "git", &["rev-parse", "HEAD"], worktree, "commit")?;
+            commit_sha = Some(sha.stdout.trim().to_string());
+            committed = true;
         }
-        let add = run(runner, "git", &["add", "-A"], worktree, "commit")?;
-        append_output(&mut log, "add", &add);
-        let commit = run(
-            runner,
-            "git",
-            &["commit", "-m", message],
-            worktree,
-            "commit",
-        )?;
-        append_output(&mut log, "commit", &commit);
-        let sha = run(runner, "git", &["rev-parse", "HEAD"], worktree, "commit")?;
-        commit_sha = Some(sha.stdout.trim().to_string());
-        committed = true;
     } else {
         log.push("commit: worktree clean".to_string());
     }
@@ -235,6 +385,7 @@ fn ship_with_runner(
             pushed,
             commit_sha,
             pr_url,
+            remaining_paths: remaining_dirty_paths(runner, worktree),
             output: log.join("\n"),
         });
     }
@@ -257,6 +408,7 @@ fn ship_with_runner(
             pushed,
             commit_sha,
             pr_url,
+            remaining_paths: remaining_dirty_paths(runner, worktree),
             output: log.join("\n"),
         });
     }
@@ -332,6 +484,7 @@ fn ship_with_runner(
         pushed,
         commit_sha,
         pr_url,
+        remaining_paths: remaining_dirty_paths(runner, worktree),
         output: log.join("\n"),
     })
 }
@@ -397,6 +550,7 @@ mod tests {
                 message: Some("add feature".into()),
                 title: None,
                 body: None,
+                paths: None,
             },
             &super::system_runner,
         )
@@ -423,6 +577,7 @@ mod tests {
                 message: None,
                 title: None,
                 body: None,
+                paths: None,
             },
             &super::system_runner,
         )
@@ -449,6 +604,7 @@ mod tests {
                 message: Some("add feature".into()),
                 title: None,
                 body: None,
+                paths: None,
             },
             &super::system_runner,
         )
@@ -515,6 +671,7 @@ mod tests {
                 message: Some("add feature".into()),
                 title: Some("Add feature".into()),
                 body: Some("PR body".into()),
+                paths: None,
             },
             &runner,
         )
@@ -548,6 +705,7 @@ mod tests {
                 message: Some("add feature".into()),
                 title: None,
                 body: None,
+                paths: None,
             },
             &super::system_runner,
         )
@@ -565,5 +723,137 @@ mod tests {
             status.stdout.is_empty(),
             "the commit must not be rolled back"
         );
+    }
+
+    #[test]
+    fn selected_paths_commit_only_the_operator_selection() {
+        let repo = repo();
+        std::fs::write(repo.path().join("selected.txt"), "selected\n").unwrap();
+        std::fs::write(repo.path().join("skipped.txt"), "skipped\n").unwrap();
+        let outcome = ship_with_runner(
+            repo.path(),
+            &ShipRequest {
+                target: ShipTarget::Commit,
+                message: Some("add selected".into()),
+                title: None,
+                body: None,
+                paths: Some(vec!["selected.txt".into()]),
+            },
+            &super::system_runner,
+        )
+        .unwrap();
+        assert!(outcome.committed);
+        assert_eq!(outcome.remaining_paths, Some(vec!["skipped.txt".into()]));
+        let committed = Command::new("git")
+            .args(["ls-tree", "-r", "--name-only", "HEAD"])
+            .current_dir(repo.path())
+            .output()
+            .unwrap();
+        let committed = String::from_utf8_lossy(&committed.stdout);
+        assert!(committed.contains("selected.txt"));
+        assert!(!committed.contains("skipped.txt"));
+        let status = Command::new("git")
+            .args(["status", "--porcelain"])
+            .current_dir(repo.path())
+            .output()
+            .unwrap();
+        assert!(String::from_utf8_lossy(&status.stdout).contains("skipped.txt"));
+    }
+
+    #[test]
+    fn empty_selection_pushes_without_committing_dirty_work() {
+        let repo = repo();
+        let origin = tempfile::tempdir().unwrap();
+        git(origin.path(), &["init", "--bare", "-q"]);
+        git(
+            repo.path(),
+            &["remote", "add", "origin", origin.path().to_str().unwrap()],
+        );
+        std::fs::write(repo.path().join("dirty.txt"), "dirty\n").unwrap();
+        let outcome = ship_with_runner(
+            repo.path(),
+            &ShipRequest {
+                target: ShipTarget::Push,
+                message: Some("must not be used".into()),
+                title: None,
+                body: None,
+                paths: Some(vec![]),
+            },
+            &super::system_runner,
+        )
+        .unwrap();
+        assert!(!outcome.committed);
+        assert!(outcome.pushed);
+        assert_eq!(outcome.remaining_paths, Some(vec!["dirty.txt".into()]));
+        let status = Command::new("git")
+            .args(["status", "--porcelain"])
+            .current_dir(repo.path())
+            .output()
+            .unwrap();
+        assert!(String::from_utf8_lossy(&status.stdout).contains("dirty.txt"));
+    }
+
+    #[test]
+    fn invalid_or_stale_selection_fails_before_mutating_the_index() {
+        let repo = repo();
+        std::fs::write(repo.path().join("actual.txt"), "actual\n").unwrap();
+        let before = Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(repo.path())
+            .output()
+            .unwrap();
+        let error = ship_with_runner(
+            repo.path(),
+            &ShipRequest {
+                target: ShipTarget::Commit,
+                message: Some("invalid".into()),
+                title: None,
+                body: None,
+                paths: Some(vec!["../outside".into()]),
+            },
+            &super::system_runner,
+        )
+        .unwrap_err();
+        assert_eq!(error.stage, "validate");
+        let after = Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(repo.path())
+            .output()
+            .unwrap();
+        assert_eq!(before.stdout, after.stdout);
+        let staged = Command::new("git")
+            .args(["diff", "--cached", "--name-only"])
+            .current_dir(repo.path())
+            .output()
+            .unwrap();
+        assert!(staged.stdout.is_empty());
+    }
+
+    #[test]
+    fn selective_commit_refuses_unselected_staged_files() {
+        let repo = repo();
+        std::fs::write(repo.path().join("selected.txt"), "selected\n").unwrap();
+        std::fs::write(repo.path().join("already-staged.txt"), "staged\n").unwrap();
+        git(repo.path(), &["add", "already-staged.txt"]);
+        let error = ship_with_runner(
+            repo.path(),
+            &ShipRequest {
+                target: ShipTarget::Commit,
+                message: Some("partial".into()),
+                title: None,
+                body: None,
+                paths: Some(vec!["selected.txt".into()]),
+            },
+            &super::system_runner,
+        )
+        .unwrap_err();
+        assert_eq!(error.stage, "validate");
+        assert!(error.message.contains("already-staged.txt"));
+        let log = Command::new("git")
+            .args(["log", "-1", "--pretty=%s"])
+            .current_dir(repo.path())
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&log.stdout).trim(), "initial");
     }
 }

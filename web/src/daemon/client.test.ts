@@ -859,6 +859,37 @@ describe("CanvasClient git ship", () => {
     expect(socket.send).not.toHaveBeenCalled();
   });
 
+  it("sends explicit path selections only when the daemon advertises them", async () => {
+    const { client, socket } = createClient(["git_ship", "git_ship_paths"]);
+    const shipped = client.gitShip("agent-a", "commit", "ship selected", ["src/a.ts"]);
+    const request = JSON.parse(socket.send.mock.calls[0][0] as string) as { request_id?: string; paths?: string[] };
+    expect(request).toMatchObject({ cmd: "git_ship", paths: ["src/a.ts"] });
+    socket.onmessage?.({
+      data: JSON.stringify({
+        type: "git_ship_result",
+        request_id: request.request_id,
+        agent_id: "agent-a",
+        target: "commit",
+        success: true,
+        stage: "commit",
+        committed: true,
+        pushed: false,
+        output: "done",
+        commit_sha: "abc",
+        pr_url: null,
+        remaining_paths: ["src/b.ts"],
+        error: null,
+      }),
+    } as MessageEvent);
+    await expect(shipped).resolves.toMatchObject({ remaining_paths: ["src/b.ts"] });
+  });
+
+  it("rejects explicit path selections against an older git ship daemon", async () => {
+    const { client, socket } = createClient(["git_ship"]);
+    await expect(client.gitShip("agent-a", "commit", "message", ["src/a.ts"])).rejects.toThrow("selective git ship");
+    expect(socket.send).not.toHaveBeenCalled();
+  });
+
   it("sends a correlated fork output request and resolves its matching result", async () => {
     const { client, socket } = createClient(["fork_output"]);
     const forked = client.forkOutput("agent-a");

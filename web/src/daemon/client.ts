@@ -183,6 +183,7 @@ export type GitShipResult = {
   output: string;
   commit_sha?: string | null;
   pr_url?: string | null;
+  remaining_paths?: string[] | null;
   error?: string | null;
 };
 
@@ -394,6 +395,7 @@ export class CanvasClient {
   private supportsMemoryCards = false;
   private supportsObsidianBridge = false;
   private supportsGitShip = false;
+  private supportsGitShipPaths = false;
   private supportsForkOutput = false;
   private vaultAssetTokens = 7.5 * 1024 * 1024;
   private vaultContentDigests = new Map<string, string>();
@@ -444,6 +446,7 @@ export class CanvasClient {
           this.supportsMemoryCards = msg.features?.includes("memory_cards") ?? false;
           this.supportsObsidianBridge = msg.features?.includes("obsidian_bridge") ?? false;
           this.supportsGitShip = msg.features?.includes("git_ship") ?? false;
+          this.supportsGitShipPaths = msg.features?.includes("git_ship_paths") ?? false;
           this.supportsForkOutput = msg.features?.includes("fork_output") ?? false;
         }
         if (msg.type === "vault_peeked" && msg.sha256) {
@@ -1086,8 +1089,9 @@ export class CanvasClient {
   }
 
 
-  gitShip(agentId: string, target: GitShipTarget, message?: string): Promise<GitShipResult> {
+  gitShip(agentId: string, target: GitShipTarget, message?: string, paths?: string[] | null): Promise<GitShipResult> {
     if (!this.supportsGitShip) return Promise.reject(new Error("This Canvas daemon does not support git ship yet; restart it before shipping."));
+    if (paths != null && !this.supportsGitShipPaths) return Promise.reject(new Error("This Canvas daemon does not support selective git ship yet; restart it before shipping selected files."));
     if (this.ws.readyState !== WebSocket.OPEN) return Promise.reject(new Error("Canvas is offline; git ship was not sent."));
     const requestId = globalThis.crypto?.randomUUID?.() ?? `git-ship-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     return new Promise((resolve, reject) => {
@@ -1096,7 +1100,7 @@ export class CanvasClient {
         reject(new Error("Timed out waiting for git ship; check the worktree before retrying."));
       }, 30_000);
       this.pendingGitShips.set(requestId, { resolve, reject, timeout });
-      if (!this.send({ cmd: "git_ship", agent_id: agentId, target, message: message?.trim() || null, request_id: requestId }, false)) {
+      if (!this.send({ cmd: "git_ship", agent_id: agentId, target, message: message?.trim() || null, ...(paths == null ? {} : { paths }), request_id: requestId }, false)) {
         clearTimeout(timeout);
         this.pendingGitShips.delete(requestId);
         reject(new Error("Canvas is offline; git ship was not sent."));

@@ -909,6 +909,7 @@ pub(crate) struct GitShipParams {
     pub message: Option<String>,
     pub title: Option<String>,
     pub body: Option<String>,
+    pub paths: Option<Vec<String>>,
     pub request_id: Option<String>,
 }
 
@@ -923,6 +924,7 @@ pub(crate) fn handle_git_ship(
         message,
         title,
         body,
+        paths,
         request_id,
     } = params;
     let finish = |target_name: &str,
@@ -933,6 +935,7 @@ pub(crate) fn handle_git_ship(
                   output: String,
                   commit_sha: Option<String>,
                   pr_url: Option<String>,
+                  remaining_paths: Option<Vec<String>>,
                   error: Option<String>| {
         send_control(ServerMsg::GitShipResult {
             request_id: request_id.clone(),
@@ -945,6 +948,7 @@ pub(crate) fn handle_git_ship(
             output,
             commit_sha,
             pr_url,
+            remaining_paths,
             error,
         });
     };
@@ -958,6 +962,7 @@ pub(crate) fn handle_git_ship(
                 false,
                 false,
                 String::new(),
+                None,
                 None,
                 None,
                 Some(error.message),
@@ -975,6 +980,7 @@ pub(crate) fn handle_git_ship(
             String::new(),
             None,
             None,
+            None,
             Some("no worktree for agent".into()),
         );
         return;
@@ -984,6 +990,7 @@ pub(crate) fn handle_git_ship(
         message,
         title,
         body,
+        paths,
     };
     match canvasd::gitship::ship(&dir, &request) {
         Ok(outcome) => finish(
@@ -995,6 +1002,7 @@ pub(crate) fn handle_git_ship(
             outcome.output,
             outcome.commit_sha,
             outcome.pr_url,
+            outcome.remaining_paths,
             None,
         ),
         Err(error) => finish(
@@ -1005,6 +1013,7 @@ pub(crate) fn handle_git_ship(
             error.pushed,
             error.output,
             error.commit_sha,
+            None,
             None,
             Some(error.message),
         ),

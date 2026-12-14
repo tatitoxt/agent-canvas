@@ -330,6 +330,11 @@ pub enum ClientMsg {
         title: Option<String>,
         #[serde(default)]
         body: Option<String>,
+        /// Optional exact dirty-file selection. Omitting it preserves the
+        /// legacy stage-everything behavior; an empty list means do not commit
+        /// dirty files while still allowing later ship stages.
+        #[serde(default)]
+        paths: Option<Vec<String>>,
         #[serde(default)]
         request_id: Option<String>,
     },
@@ -964,6 +969,10 @@ pub enum ServerMsg {
         output: String,
         commit_sha: Option<String>,
         pr_url: Option<String>,
+        /// Dirty paths still present after a successful pipeline. Missing on
+        /// errors or when the final scan could not run.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        remaining_paths: Option<Vec<String>>,
         error: Option<String>,
     },
     /// Correlated result for a ForkOutput request. `agent_id` is the source;

@@ -2160,6 +2160,7 @@ fn git_ship(
     message: Option<String>,
     title: Option<String>,
     body: Option<String>,
+    paths: Option<Vec<String>>,
 ) -> Result<serde_json::Value, String> {
     let target = canvasd::gitship::ShipTarget::parse(&target).map_err(|e| e.to_string())?;
     let wt = tauri_agent_worktree(&state, &agent_id)?;
@@ -2168,6 +2169,7 @@ fn git_ship(
         message,
         title,
         body,
+        paths,
     };
     match canvasd::gitship::ship(&wt, &request) {
         Ok(outcome) => Ok(serde_json::json!({
@@ -2178,6 +2180,7 @@ fn git_ship(
             "output": outcome.output,
             "commit_sha": outcome.commit_sha,
             "pr_url": outcome.pr_url,
+            "remaining_paths": outcome.remaining_paths,
         })),
         Err(error) => Ok(serde_json::json!({
             "success": false,
