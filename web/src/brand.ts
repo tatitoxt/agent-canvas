@@ -1,1 +1,1 @@
-export const PRODUCT_NAME = "Vitryl";
+export const PRODUCT_NAME = "Siurana";

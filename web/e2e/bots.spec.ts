@@ -80,7 +80,7 @@ test("Inbox reminders stay supervised, reuse one draft and skip only one occurre
   await panel.getByText("New bot").click();
   await panel.getByLabel("Name",{exact:true}).fill("Orbit");
   const upload=panel.getByLabel("Bot image file");
-  const avatar=readFileSync(resolve(import.meta.dirname,"../public/canvas-mark-64.png"));
+  const avatar=readFileSync(resolve(import.meta.dirname,"../public/siurana-mark-64.png"));
   await upload.setInputFiles({name:"bad.svg",mimeType:"image/svg+xml",buffer:Buffer.from("<svg/>")});
   await expect(panel.getByRole("alert")).toBeVisible();
   await panel.locator("form").evaluate((form,bytes)=>{

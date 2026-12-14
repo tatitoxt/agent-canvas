@@ -772,7 +772,7 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
           </button>
         </form>
       )}
-      {reconnecting && (
+      {reconnecting && data.id && (
         <small role="status">Reconnecting… Drafts stay here until you send.</small>
       )}
       {steeringState === "failed" && (

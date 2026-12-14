@@ -223,7 +223,7 @@ export function sysNotify(title: string, body: string, focusId?: string) {
   try {
     if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
     if (!document.hidden) return; // looking at the board already
-    const n = new Notification(title, { body, icon: "/canvas-mark.png", tag: `${title}:${body}` });
+    const n = new Notification(title, { body, icon: "/siurana-mark.png", tag: `${title}:${body}` });
     n.onclick = () => {
       window.focus();
       if (focusId) useBoard.getState().requestFocus(focusId);
