@@ -1,3 +1,4 @@
+import { BotFace } from "./BotIdentity";
 import { refreshBotReminders } from "../store/botReminders";
 import { TaskBranchPicker } from "./TaskBranchPicker";
 import { useEffect, useRef, useState } from "react";
@@ -108,7 +109,7 @@ export function TaskWindow({ id }: { id: string }) {
   return <section className="cv-task nokey nopan" aria-label="Canvas task" onKeyDown={e => e.stopPropagation()}>
     <header>
       <CliMark cli={task.cli} size={16} color={cliMeta(task.cli).color} />
-      {task.bot && <strong>{task.bot.name}</strong>}
+      {task.bot && <><BotFace bot={task.bot} size={23}/><strong title={task.bot.name}>{task.bot.name}</strong></>}
       <select aria-label="Task agent" disabled={!!task.run || !!task.bot} value={task.cli} onChange={e => edit({ cli: e.target.value, model: "" })}>
         {taskAgents.map(a => <option key={a.cmd} value={a.cmd}>{a.label}</option>)}
       </select>

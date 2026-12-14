@@ -5,6 +5,8 @@ export interface Bot {
   cli: string;
   instructions: string;
   memory: string;
+  avatar?: string;
+  memory_off?: boolean;
   paused?: boolean;
   minutes?: number;
 }

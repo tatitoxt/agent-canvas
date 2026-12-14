@@ -15,6 +15,10 @@ pub struct Bot {
     pub paused: bool,
     #[serde(default)]
     pub minutes: u32,
+    #[serde(default)]
+    pub avatar: String,
+    #[serde(default)]
+    pub memory_off: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -64,6 +68,28 @@ pub struct BotData {
     pub runs: Vec<BotRun>,
 }
 
+impl Bot {
+    fn same_settings(&self, other: &Self) -> bool {
+        let mut current = self.clone();
+        current.avatar.clone_from(&other.avatar);
+        current == *other
+    }
+}
+
+fn valid_avatar(image: &str) -> bool {
+    use base64::Engine;
+    if image.is_empty() {
+        return true;
+    }
+    let Some(payload) = image.strip_prefix("data:image/jpeg;base64,") else {
+        return false;
+    };
+    payload.len() <= 24576
+        && base64::engine::general_purpose::STANDARD
+            .decode(payload)
+            .is_ok_and(|bytes| bytes.starts_with(&[255, 216, 255]) && bytes.ends_with(&[255, 217]))
+}
+
 impl Store {
     pub fn bot_action(&self, board: &str, action: BotAction) -> Result<BotData> {
         let mut conn = self.conn.lock().unwrap();
@@ -104,6 +130,7 @@ impl Store {
             )?;
         }
         if let BotAction::Save { bot } | BotAction::Reserve { bot, .. } = &action {
+            ensure!(valid_avatar(&bot.avatar), "Choose a smaller JPEG avatar");
             ensure!(uuid::Uuid::parse_str(&bot.id).is_ok(), "Invalid bot ID");
             ensure!(
                 matches!(bot.cli.as_str(), "claude" | "codex" | "amp" | "gemini"),
@@ -135,7 +162,7 @@ impl Store {
             match &action {
                 BotAction::Save { .. } => {
                     ensure!(profile.minutes <= 43200, "Choose up to 30 days");
-                    if saved.as_ref() != Some(&profile) {
+                    if !saved.as_ref().is_some_and(|b| b.same_settings(&profile)) {
                         tx.execute(
                             "DELETE FROM bot_reminders WHERE board_id=?1 AND bot_id=?2",
                             (board, &bot.id),
@@ -172,7 +199,7 @@ impl Store {
                         "Bot paused. Resume it in Bots before starting this task."
                     );
                     ensure!(
-                        saved.as_ref() == Some(bot),
+                        saved.as_ref().is_some_and(|b| b.same_settings(bot)),
                         "Bot changed. Create a new task from Bots."
                     );
                     let count = tx.execute(
@@ -224,6 +251,18 @@ impl Store {
 mod tests {
     use super::*;
     #[test]
+    fn avatar_rejects_remote_urls_vectors_and_oversized_payloads() {
+        assert!(valid_avatar(""));
+        assert!(!valid_avatar("https://example.org/avatar.jpg"));
+        assert!(!valid_avatar("data:image/svg+xml;base64,AAAA"));
+        assert!(!valid_avatar("data:image/jpeg;base64,AAAA"));
+        assert!(!valid_avatar(&format!(
+            "data:image/jpeg;base64,{}",
+            "A".repeat(24577)
+        )));
+    }
+
+    #[test]
     fn supervised_reminders_survive_restart_and_resolve_once() {
         let root = tempfile::tempdir().unwrap();
         let db = Store::open(root.path()).unwrap();
@@ -236,6 +275,8 @@ mod tests {
             memory: String::new(),
             paused: false,
             minutes: 30,
+            avatar: String::new(),
+            memory_off: false,
         };
         db.bot_action("main", BotAction::Save { bot: bot.clone() })
             .unwrap();
@@ -329,6 +370,8 @@ mod tests {
             memory: "Use Rust".into(),
             paused: false,
             minutes: 0,
+            avatar: String::new(),
+            memory_off: false,
         };
         db.bot_action("main", BotAction::Save { bot: bot.clone() })
             .unwrap();

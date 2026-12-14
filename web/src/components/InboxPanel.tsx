@@ -1,10 +1,12 @@
+import { BotLabel } from "./BotIdentity";
 import { useBotReminders, refreshBotReminders } from "../store/botReminders";
 import { getDaemonClient } from "../store/board-connect";
 import { blankTask } from "../store/canvasTask";
 import { inboxItems } from "../store/inbox";
 import { Icon } from "./icons";
 import "./InboxPanel.css";
-import { useRef, useState } from "react";
+import type { Bot } from "../store/bots";
+import { useEffect, useRef, useState } from "react";
 import { useBoard } from "../store/board";
 import { panelRoot } from "./panelChrome";
 import { EmptyState } from "./EmptyState";
@@ -96,6 +98,36 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
   const { needsYou, possiblyWaiting, inFlight, done } =
     inboxItems({ agents, edges, approvals, attention, dismissedReturns });
   const reminders = useBotReminders();
+  const boardPanels=useBoard(s=>s.panelNodes[s.activeBoard]);
+  const board=useBoard(s=>s.activeBoard);
+  const canvas=useBoard(s=>s.canvasId);
+  const ready=useBoard(s=>s.connected&&!s.snapshotPending);
+  const [senders,setSenders]=useState<Map<string,Bot>>(new Map());
+  const agentIds=Object.keys(agents).sort().join(",");
+  useEffect(()=>{
+    let active=true;
+    setSenders(new Map());
+    if(!ready || !agentIds) return;
+    const sync=()=>{
+      getDaemonClient()?.bots(board,{kind:"list"}).then(({bots,runs})=>{
+        if(!active) return;
+        const byId=new Map(bots.map(bot=>[bot.id,bot]));
+        const next=new Map<string,Bot>();
+        for(const run of runs){
+          const bot=byId.get(run.bot_id);
+          if(bot && run.agent_id) next.set(run.agent_id,bot);
+        }
+        setSenders(next);
+      }).catch(()=>{ /* Existing task cards still identify their agent offline. */ });
+    };
+    sync();
+    window.addEventListener("cv-bot-pin",sync);
+    return ()=>{active=false;window.removeEventListener("cv-bot-pin",sync)};
+  },[board,canvas,ready,agentIds]);
+  const sender=(id:string,name:string)=>{
+    const bot=senders.get(id) ?? Object.values(boardPanels??{}).find(p=>p.task?.agentId===id && p.task.bot)?.task?.bot;
+    return bot ? <BotLabel bot={bot}/> : name;
+  };
   const [skipError,setSkipError] = useState("");
   const empty = reminders.length === 0 &&
     held.length === 0 && alerts.length === 0 && needsYou.length === 0 && possiblyWaiting.length === 0 &&
@@ -109,9 +141,11 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
       <div style={{ flex: 1, overflowY: "auto", display: empty ? "flex" : undefined, flexDirection: empty ? "column" : undefined }}>
         {reminders.length>0 && <div style={groupLabel}>Scheduled reviews</div>}
         {skipError && <p role="alert">{skipError}</p>}
-        {reminders.map(({ticket,bot,due})=><section key={ticket} style={{padding:12,borderRadius:12,background:"var(--cv-ink-fill-control)",marginBottom:8,overflowWrap:"anywhere"}}>
-          <strong>{bot.name}</strong> · <small>{bot.cli} · {new Date(due.replace(" ","T")+"Z").toLocaleString()}</small>
+        {reminders.map(({ticket,bot,due})=><section key={ticket} className="bot-review">
+          <BotLabel bot={bot}/>
+          <small>{bot.cli} · {new Date(due.replace(" ","T")+"Z").toLocaleString(undefined,{month:"short",day:"numeric",hour:"numeric",minute:"2-digit"})}</small>
           <p>{bot.instructions}</p>
+          <footer>
           <button className="cv-mini-btn" style={{color:"var(--cv-accent)"}} onClick={()=>{
             const s=useBoard.getState();
             const existing=Object.entries(s.panelNodes[s.activeBoard]??{}).find(([,n])=>n.task?.ticket===ticket);
@@ -131,7 +165,7 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
               await client.bots(useBoard.getState().activeBoard,{kind:"skip",ticket});
             } catch(e) {setSkipError(String(e));}
             finally {refreshBotReminders();}
-          }}>Skip this time</button>
+          }}>Skip this time</button></footer>
         </section>)}
         {empty && (
           <EmptyState
@@ -163,7 +197,7 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
                   className="inbox-row"
                   onClick={() => onOpenAgent(a.id)}
                 >
-                  <span style={{ fontSize: "var(--cv-text-xs)", fontWeight: 600 }}>{a.name}</span>
+                  <span style={{ fontSize: "var(--cv-text-xs)", fontWeight: 600 }}>{sender(a.id,a.name)}</span>
                   <span style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)", paddingRight: 14 }}>{a.reason}</span>
                 </button>
               </div>
@@ -200,7 +234,7 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
                   onClick={() => onOpenAgent(h.id)}
                 >
                   <span style={{ fontSize: "var(--cv-text-xs)", fontWeight: 600 }}>
-                    {h.name}
+                    {sender(h.id,h.name)}
                     <span style={{ fontSize: "var(--cv-text-xxs)", fontWeight: 500, color: "var(--cv-ink-faint)", marginLeft: 6, letterSpacing: "0.02em" }}>
                       {(agents[h.id]?.permission ?? "supervised").replace(/_/g, " ")}
                     </span>
@@ -261,7 +295,7 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
             {needsYou.map((a) => (
               <div key={a.id} style={{ display: "flex", alignItems: "center", gap: 6 }}>
                 <button style={{ ...rowStyle, flex: 1 }} className="inbox-row" onClick={() => onOpenAgent(a.id)}>
-                  <span style={{ fontSize: "var(--cv-text-xs)", fontWeight: 600 }}>{a.name}</span>
+                  <span style={{ fontSize: "var(--cv-text-xs)", fontWeight: 600 }}>{sender(a.id,a.name)}</span>
                   <span style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                     {activityLines[a.id] ?? a.lastLine ?? "blocked"}
                   </span>
@@ -300,7 +334,7 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
             </div>
             {possiblyWaiting.map((a) => (
               <button key={a.id} style={rowStyle} className="inbox-row" onClick={() => onOpenAgent(a.id)}>
-                <span style={{ fontSize: "var(--cv-text-xs)", fontWeight: 600 }}>{a.name}</span>
+                <span style={{ fontSize: "var(--cv-text-xs)", fontWeight: 600 }}>{sender(a.id,a.name)}</span>
                 <span style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                   {activityLines[a.id] ?? a.lastLine ?? "prompt-like terminal output detected"}
                 </span>

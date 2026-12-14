@@ -71,3 +71,10 @@ it("keeps bot tasks supervised and sends context only with that bot", () => {
   expect(taskPrompt(task)).toContain("private context");
   expect(taskPrompt({...blankTask,text:"Check"})).toBe("Check");
 });
+
+it("keeps avatars and disabled bot memory out of agent input", () => {
+  const bot = {id:"b",name:"Scout",cli:"codex",workspace:"",instructions:"Review",memory:"private context",memory_off:true,avatar:"data:image/jpeg;base64,abc"};
+  const prompt=taskPrompt({...blankTask,bot,text:"Go"});
+  expect(prompt).toContain("Review");
+  expect(prompt).not.toMatch(/private context|data:image|memory/);
+});

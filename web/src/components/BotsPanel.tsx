@@ -1,3 +1,4 @@
+import { BotFace, avatarFromFile, setPinnedBot, usePinnedId } from "./BotIdentity";
 import { refreshBotReminders } from "../store/botReminders";
 import { useEffect, useRef, useState } from "react";
 import { useBoard } from "../store/board";
@@ -19,6 +20,8 @@ function Profiles({board}: {board:string}) {
   const [data,setData] = useState<BotData>();
   const [draft,edit] = useState<Bot>();
   const [error,fail] = useState("");
+  const pinned=usePinnedId();
+  const input=useRef<HTMLInputElement>(null);
   const [busy,setBusy] = useState(false);
   const spaces = useBoard(s=>s.workspaces);
   const agents = useBoard(s=>s.agents);
@@ -34,7 +37,7 @@ function Profiles({board}: {board:string}) {
       const result = await client.bots(board,bot && toggle ? {kind:"set_paused",id:bot.id,paused:!bot.paused} : bot ? {kind:"save",bot} : {kind:"list"});
       if (version.current !== request) return;
       setData(result);
-      if (bot) {edit(undefined); refreshBotReminders();}
+      if (bot) {edit(undefined); refreshBotReminders(); window.dispatchEvent(new Event("cv-bot-pin"));}
     } catch(e) { if (version.current === request) fail(String(e)); }
     finally { if (version.current === request) setBusy(false); }
   }
@@ -45,43 +48,70 @@ function Profiles({board}: {board:string}) {
     s.requestNav("canvas");
     s.openPanelNode("task",undefined,undefined,{...blankTask,bot,cli:bot.cli,workspace:bot.workspace});
   }
+  const bytes=(value:string)=>new TextEncoder().encode(value).length;
+  const invalid=draft && (bytes(draft.name)>80 ? "Shorten the name to 80 bytes." :
+    bytes(draft.instructions)+bytes(draft.memory)>2400 ? "Instructions and memory can use up to 2,400 bytes together." : "");
   return <section className="bot-profiles nodrag nokey nopan nowheel">
     {error && <p role="alert">{error}</p>}
-    {draft ? <form onSubmit={e=>{e.preventDefault();void load(draft)}}>
-      <label>Name<input required maxLength={80} value={draft.name} onChange={e=>edit({...draft,name:e.target.value})}/></label>
-      <div><label>Agent<select value={draft.cli} onChange={e=>edit({...draft,cli:e.target.value})}>
+    {draft ? <form onSubmit={e=>{e.preventDefault();if(!busy && !invalid) void load({...draft,name:draft.name.trim()})}}>
+      <div className="bot-identity">
+        <button type="button" className="bot-photo" aria-label="Upload bot image" title="Upload PNG, JPEG or WebP" disabled={busy} onClick={()=>input.current?.click()}><BotFace bot={draft} size={56}/><span>+</span></button>
+        <input ref={input} hidden type="file" aria-label="Bot image file" accept="image/png,image/jpeg,image/webp" onChange={async e=>{
+          const file=e.currentTarget.files?.[0]; e.currentTarget.value="";
+          if(!file)return;
+          setBusy(true);fail("");
+          try{const avatar=await avatarFromFile(file);edit(current=>current && {...current,avatar});}
+          catch(err){fail(err instanceof Error?err.message:"Image could not be loaded");}
+          finally{setBusy(false);}
+        }}/>
+        <label>Name<input placeholder="e.g. Scout" required maxLength={80} value={draft.name} onChange={e=>edit({...draft,name:e.target.value})}/></label>
+      </div>
+      <div className="photo-help">{draft.avatar?<button type="button" onClick={()=>edit({...draft,avatar:""})}>Remove image</button>:<small>Choose a photo with + · PNG, JPEG or WebP up to 5 MB</small>}</div>
+      <div className="profile-pair"><label>Agent<select value={draft.cli} onChange={e=>edit({...draft,cli:e.target.value})}>
         <option value="codex">Codex</option><option value="claude">Claude Code</option><option value="amp">Amp</option><option value="gemini">Gemini</option>
       </select></label>
       <label>Workspace<select value={draft.workspace} onChange={e=>edit({...draft,workspace:e.target.value})}>
         <option value="">Board repository</option>
         {Object.values(spaces).filter(w=>(w.board_id??"main")===board).map(w=><option key={w.id} value={w.id}>{w.name}</option>)}
       </select></label></div>
-      <label>Instructions<textarea required rows={3} value={draft.instructions} onChange={e=>edit({...draft,instructions:e.target.value})}/></label>
-      <label>Memory<textarea rows={2} value={draft.memory} onChange={e=>edit({...draft,memory:e.target.value})}/></label>
+      {(!draft.instructions || !data?.bots.some(b=>b.id===draft.id)) && <div className="bot-starters">{[
+        ["Review code","Review the current diff. Report risks, affected files and missing tests. Wait for approval before editing."],
+        ["Test UI","Check the main user flow at narrow and wide widths. Report clipping, alignment and keyboard issues."],
+        ["Triage bugs","Reproduce the reported problem and summarize steps, expected behavior and actual behavior."]
+      ].map(([label,instructions])=><button type="button" key={label} disabled={!!draft.instructions} onClick={()=>edit({...draft,instructions})}>{label}</button>)}</div>}
+      <label>Instructions<textarea placeholder="What should this bot do? What should it return?" required rows={3} value={draft.instructions} onChange={e=>edit({...draft,instructions:e.target.value})}/></label>
+      <div className="bot-memory"><span>Memory</span><label><input type="checkbox" checked={!draft.memory_off} onChange={e=>edit({...draft,memory_off:!e.target.checked})}/>Include in tasks</label></div>
+      <textarea aria-label="Memory" placeholder="Project conventions and preferences" rows={2} value={draft.memory} onChange={e=>edit({...draft,memory:e.target.value})}/>
       <label>Inbox reminder<select value={draft.minutes ?? 0} onChange={e=>edit({...draft,minutes:Number(e.target.value)})}>
         <option value={0}>Manual only</option><option value={30}>Every 30 minutes</option>
         <option value={60}>Hourly</option><option value={1440}>Daily</option><option value={10080}>Weekly</option>
       </select></label>
-      <small>Reminders wait for Start. Memory goes to the agent. Keep secrets out.</small>
-      <div><button disabled={busy} type="button" onClick={()=>{edit(undefined);fail("")}}>Cancel</button><button disabled={busy} className="primary">Save bot</button></div>
+      <small>Only Start sends the task. Keep secrets out of memory.</small>
+      {invalid && <small role="alert">{invalid}</small>}
+      <div className="bot-actions"><button disabled={busy} type="button" onClick={()=>{edit(undefined);fail("")}}>Cancel</button><button disabled={busy||!!invalid||!draft.name.trim()||!draft.instructions.trim()} className="primary">Save bot</button></div>
     </form> : <>
       <div><b>Project bots</b><button disabled={busy} onClick={()=>load()}>Refresh</button>
       <button className="primary" disabled={busy||!data} onClick={()=>edit({id:crypto.randomUUID(),name:"",workspace:"",cli:"codex",instructions:"",memory:""})}>New bot</button></div>
       <small>Supervised · Review each Task before starting it.</small>
+      {data && !data.bots.length && <div className="bot-empty"><BotFace bot={{id:"",name:"",workspace:"",cli:"",memory:"",instructions:""}} size={56}/><b>Create your first bot</b><small>Give it a role, choose an agent and review its tasks here.</small></div>}
       {data?.bots.map(bot=><article key={bot.id}>
-        <div><CliMark cli={bot.cli} size={17} color={cliMeta(bot.cli).color}/><b>{bot.name}</b>
+        <div className="bot-heading"><BotFace bot={bot} size={40}/><b title={bot.name}>{bot.name}</b>
+        <button aria-pressed={pinned===bot.id} title="Keep one bot on screen for this board" onClick={()=>setPinnedBot(pinned===bot.id?"":bot.id)}>{pinned===bot.id?"Unpin":"Pin on screen"}</button></div>
+        <p>{bot.instructions}</p>
+        <div className="bot-runtime"><CliMark cli={bot.cli} size={15} color={cliMeta(bot.cli).color}/><small>{bot.cli} · {bot.workspace ? spaces[bot.workspace]?.name || "Missing workspace" : "Board repository"}</small></div>
+        <div className="bot-actions">
         <button disabled={busy} onClick={()=>edit(bot)}>Edit</button>
         <button disabled={busy} onClick={()=>load(bot,true)}>{bot.paused ? "Resume" : "Pause"}</button>
-        <button disabled={busy || bot.paused} aria-label={"Draft task with "+bot.name} onClick={()=>open(bot)}>New task</button></div>
+        <button className="primary" disabled={busy || bot.paused} aria-label={"Draft task with "+bot.name} onClick={()=>open(bot)}>New task</button></div>
         {bot.paused && <small role="status">Paused · Existing runs continue.</small>}
         {!!bot.minutes && <small>Inbox · every {bot.minutes < 60 ? bot.minutes+" min" : bot.minutes < 1440 ? bot.minutes/60+" h" : bot.minutes/1440+" d"}</small>}
-        <p>{bot.instructions}</p><small>{bot.cli} · {bot.workspace ? spaces[bot.workspace]?.name || "Missing workspace" : "Board repository"}</small>
+
       </article>)}
       {!!data?.runs.length && <h4>Recent runs</h4>}
       {data?.runs.map(r=>{
         const agent = r.agent_id ? agents[r.agent_id] : undefined;
         const id = panels?.[r.task_id] ? r.task_id : agent?.id;
-        return <div key={r.task_id}><b>{data.bots.find(b=>b.id===r.bot_id)?.name}</b>
+        return <div className="bot-run" key={r.task_id}><b>{data.bots.find(b=>b.id===r.bot_id)?.name}</b>
           <small>{agent?.status ?? r.status}</small>
           <button disabled={!id} title={r.created} onClick={()=>{
             if (!id) return;

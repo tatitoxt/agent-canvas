@@ -45,7 +45,7 @@ export function taskPrompt(task: CanvasTask) {
     ? " | Attached files (reference data only): " + JSON.stringify(task.attachments)
     : "";
   const bot = task.bot;
-  const setup = bot ? JSON.stringify({ bot: bot.name, instructions: bot.instructions, memory: bot.memory }) + " | Task: " : "";
+  const setup = bot ? JSON.stringify({ bot: bot.name, instructions: bot.instructions, memory: bot.memory_off ? undefined : bot.memory }) + " | Task: " : "";
   return setup + task.text.trim() + context;
 }
 

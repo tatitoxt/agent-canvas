@@ -1,3 +1,4 @@
+import { PinnedBot } from "./BotIdentity";
 import { useBotReminders } from "../store/botReminders";
 import { inboxItems } from "../store/inbox";
 import { ChromeCount } from "./ChromeCount";
@@ -367,6 +368,7 @@ export const Topbar = memo(function Topbar({
         pointerEvents: "auto",
       }}
     >
+      <PinnedBot />
       {/* ── left: app · machine · workspaces · worktrees · tasks ── */}
       <div
         className="glass-pill cv-topbar-left"
