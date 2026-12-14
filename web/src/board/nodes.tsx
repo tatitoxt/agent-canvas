@@ -281,15 +281,16 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
     card?.querySelector<HTMLElement>(selector)?.focus({ preventScroll: true });
   }
   const [steeringText, setSteeringText] = useState("");
-  const [steeringState, setSteeringState] = useState<"idle" | "sending" | "sent" | "failed">("idle");
+  const [steeringState, setSteeringState] = useState<"idle" | "sending" | "sent" | "held" | "failed">("idle");
   const submitting = useRef(false);
   const ready = useBoard(s => s.connected && !s.snapshotPending);
+  const operatorAccess = useBoard((s) => s.botAccess);
   const agentStatus = useBoard((s) => data.id ? s.agents[data.id]?.status : undefined);
   const previewUrl = useBoard((s) => data.id ? s.previewUrls[data.id] : undefined);
   const liveStatus = agentStatus ?? (data.status === "done" ? "exited" : data.status);
   const ended = liveStatus === "exited" || liveStatus === "done";
   const reconnecting = !ended && !ready;
-  const canSteer = ready && Boolean(data.id) && !ended;
+  const canSteer = ready && operatorAccess && Boolean(data.id) && !ended;
   const steeringTimer = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(steeringTimer.current), []);
   const statusColor = STATUS_COLOR[data.status];
@@ -683,14 +684,14 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
             window.clearTimeout(steeringTimer.current);
             submitting.current = true;
             setSteeringState("sending");
-            const accepted = await useBoard.getState().submitInstruction(data.id!, new TextEncoder().encode(`${message}\r`));
+            const receipt = await useBoard.getState().submitInstruction(data.id!, new TextEncoder().encode(`${message}\r`));
             submitting.current = false;
-            if (!accepted) {
+            if (receipt !== "written" && receipt !== "held") {
               setSteeringState("failed");
               return;
             }
             setSteeringText("");
-            setSteeringState("sent");
+            setSteeringState(receipt === "held" ? "held" : "sent");
             steeringTimer.current = window.setTimeout(() => setSteeringState("idle"), 1800);
           }}
           style={{
@@ -712,8 +713,8 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
             rows={1}
             value={steeringText}
             disabled={ended}
-            readOnly={steeringState === "sending"}
-            placeholder={ended ? "Session ended" : reconnecting ? "Draft a direction…" : "Send a direction…"}
+            readOnly={!operatorAccess || steeringState === "sending"}
+            placeholder={ended ? "Session ended" : !operatorAccess ? "Read-only observer" : reconnecting ? "Draft a direction…" : "Send a direction…"}
             onPointerDown={(e) => e.stopPropagation()}
             onKeyDown={(e) => {
               e.stopPropagation();
@@ -748,7 +749,7 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
           <button
             type="submit"
             aria-label={`Send instruction to ${termTitle}`}
-            title={ended ? "Session ended" : reconnecting ? "Waiting for connection" : "Send instruction (Enter)"}
+            title={ended ? "Session ended" : !operatorAccess ? "Read-only observer" : reconnecting ? "Waiting for connection" : "Send instruction (Enter)"}
             disabled={!canSteer || steeringState === "sending" || !steeringText.trim()}
             onPointerDown={(e) => e.stopPropagation()}
             style={{
@@ -766,7 +767,7 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
               opacity: canSteer && steeringText.trim() ? 1 : 0.48,
             }}
           >
-            {steeringState === "sending" ? "Sending…" : steeringState === "failed" ? "Retry" : steeringState === "sent" ? "Sent" : "Send"}
+            {steeringState === "sending" ? "Sending…" : steeringState === "failed" ? "Retry" : steeringState === "sent" ? "Sent" : steeringState === "held" ? "Held" : "Send"}
           </button>
         </form>
       )}
@@ -774,7 +775,10 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
         <small role="status">Reconnecting… Drafts stay here until you send.</small>
       )}
       {steeringState === "failed" && (
-        <small role="alert">Delivery unconfirmed. Check the terminal before retrying.</small>
+        <small role="alert">Delivery rejected or unconfirmed. Check the terminal before retrying.</small>
+      )}
+      {steeringState === "held" && (
+        <small role="status">Input held for approval. Review it in Inbox or on this card.</small>
       )}
       </>}
       {data.pendingApproval && (

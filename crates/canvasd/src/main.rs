@@ -1709,7 +1709,7 @@ async fn handle_socket(
                     // happen to choose the same request ID.
                     let direct = std::cell::RefCell::new(Vec::new());
                     handle_client_msg_scoped(&text, &state, &|msg| {
-                        if matches!(msg,ServerMsg::Bots{..}|ServerMsg::TaskBranches{..}|ServerMsg::Error{..}|ServerMsg::SpawnFailed{..}|ServerMsg::SessionDigest{..}|ServerMsg::StudioDocMd{..}) {
+                        if matches!(msg,ServerMsg::Bots{..}|ServerMsg::TaskBranches{..}|ServerMsg::Error{..}|ServerMsg::SpawnFailed{..}|ServerMsg::SessionDigest{..}|ServerMsg::StudioDocMd{..}|ServerMsg::CoordinatorInputResult{..}) {
                             if let Ok(json)=serde_json::to_string(&msg) {
                                 direct.borrow_mut().push(Message::Text(json.into()));
                             }
@@ -1996,10 +1996,17 @@ fn handle_client_msg_scoped(
     };
 
     if scope == TokenScope::Observer && msg.is_mutation() {
-        send_control(ServerMsg::Error {
-            agent_id: None,
-            message: OBSERVER_READ_ONLY.into(),
-        });
+        if let ClientMsg::CoordinatorInput(request) = msg {
+            send_control(
+                canvasd::protocol::CoordinatorInputReceipt::rejected(OBSERVER_READ_ONLY)
+                    .for_request(request),
+            );
+        } else {
+            send_control(ServerMsg::Error {
+                agent_id: None,
+                message: OBSERVER_READ_ONLY.into(),
+            });
+        }
         return;
     }
     if scope == TokenScope::Observer {

@@ -281,9 +281,9 @@ test("supervised terminal input is denied or released only from the approval con
   const input = card.getByTestId("agent-steering-input");
   await input.fill(`rm -rf ${deniedMarker}`);
   await input.press("Enter");
-  await expect(card.getByText(`rm -rf ${deniedMarker}`, { exact: true })).toBeVisible({ timeout: 8_000 });
+  await expect(card.locator(`div[title="rm -rf ${deniedMarker}"]`)).toBeVisible({ timeout: 8_000 });
   await card.getByRole("button", { name: "deny", exact: true }).click();
-  await expect(card.getByText(`rm -rf ${deniedMarker}`, { exact: true })).toHaveCount(0);
+  await expect(card.locator(`div[title="rm -rf ${deniedMarker}"]`)).toHaveCount(0);
   const drawerButton = card.locator("[title='Open terminal']");
   await card.locator("[data-testid='agent-card-header']").click();
   await drawerButton.click();
@@ -294,7 +294,7 @@ test("supervised terminal input is denied or released only from the approval con
   const allowedCommand = `rm -rf missing-${allowedMarker}; printf '%s\\n' '${allowedMarker}'`;
   await input.fill(allowedCommand);
   await input.press("Enter");
-  await expect(card.getByText(allowedCommand, { exact: true })).toBeVisible({ timeout: 8_000 });
+  await expect(card.locator("div[title]").filter({ hasText: allowedCommand }).first()).toBeVisible({ timeout: 8_000 });
   await card.getByRole("button", { name: "allow", exact: true }).click();
   await expect(terminalRows).toContainText(allowedMarker, { timeout: 8_000 });
 });
@@ -309,7 +309,7 @@ test("inline steering preserves a refused write until an explicit retry", async 
   await page.evaluate(() => {
     const send = WebSocket.prototype.send;
     WebSocket.prototype.send = function (data) {
-      if (data instanceof Uint8Array) {
+      if (typeof data === "string" && data.includes("coordinator_input")) {
         WebSocket.prototype.send = send;
         throw new DOMException("Socket unavailable", "InvalidStateError");
       }
@@ -318,7 +318,7 @@ test("inline steering preserves a refused write until an explicit retry", async 
   });
   await input.press("Enter");
   await expect(input).toHaveValue(message);
-  await expect(card.getByRole("alert")).toContainText("Delivery unconfirmed");
+  await expect(card.getByRole("alert")).toContainText("Delivery rejected or unconfirmed");
   await card.getByRole("button", { name: /Send instruction/ }).click();
   await expect(input).toHaveValue("");
   await expect(card.getByRole("alert")).toHaveCount(0);

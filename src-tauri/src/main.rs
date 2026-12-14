@@ -2973,7 +2973,11 @@ fn run_automation_row(
             board_id: run_board,
             fallback_from: None,
             worktree: wt,
-            private: state.orchestrator.store.bot_run_has_agent(&id).unwrap_or(false),
+            private: state
+                .orchestrator
+                .store
+                .bot_run_has_agent(&id)
+                .unwrap_or(false),
             session: state.orchestrator.store.agent_session(&id).ok().flatten(),
         },
     );

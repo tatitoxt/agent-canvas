@@ -506,6 +506,7 @@ export const TerminalPanel = memo(function TerminalPanel({ agentId, name, index 
           >
             ⧉
           </button>
+          {botAccess && (<>
           {([
             ["esc", "\x1b"],
             ["↵", "\r"],
@@ -607,6 +608,7 @@ export const TerminalPanel = memo(function TerminalPanel({ agentId, name, index 
               new session
             </button>
           )}
+          </>)}
           <button className="text-xs text-[var(--cv-ink-dim)]" onClick={() => onClose(agentId)}>
             ✕
           </button>
@@ -699,17 +701,19 @@ export const TerminalPanel = memo(function TerminalPanel({ agentId, name, index 
                     </option>
                   ))}
               </select>
-              <button
-                title="split with a NEW independent terminal — fresh bash shell in this pane"
-                onClick={() => {
-                  const name = `split-term-${Date.now() % 100000}`;
-                  setPendingNew({ name, since: Date.now() });
-                  useBoard.getState().spawn(name, "bash");
-                }}
-                style={{ border: "none", background: "transparent", color: "var(--cv-ink-dim)", cursor: "pointer", fontSize: "var(--cv-text-xxs)" }}
-              >
-                ＋
-              </button>
+              {botAccess && (
+                <button
+                  title="split with a NEW independent terminal — fresh bash shell in this pane"
+                  onClick={() => {
+                    const name = `split-term-${Date.now() % 100000}`;
+                    setPendingNew({ name, since: Date.now() });
+                    useBoard.getState().spawn(name, "bash");
+                  }}
+                  style={{ border: "none", background: "transparent", color: "var(--cv-ink-dim)", cursor: "pointer", fontSize: "var(--cv-text-xxs)" }}
+                >
+                  ＋
+                </button>
+              )}
               <button
                 title="close split"
                 onClick={() => setSplit(null)}

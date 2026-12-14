@@ -2629,6 +2629,38 @@ async fn observer_does_not_receive_private_bot_terminal_output() {
         observer_text.contains("Operator-only bot terminal"),
         "observer digest should explain the redaction: {observer_text}"
     );
+
+    observer
+        .send(Message::Text(
+            json!({
+                "cmd":"coordinator_input",
+                "request_id":"observer-write-1",
+                "canvas_id":"ignored-canvas",
+                "board_id":"main",
+                "agent_id":agent_id,
+                "data":base64::engine::general_purpose::STANDARD.encode(b"echo forbidden\n"),
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let rejected = collect_until(&mut observer, wait, |m| {
+        m["type"] == "coordinator_input_result" && m["request_id"] == "observer-write-1"
+    })
+    .await;
+    let rejected = rejected
+        .iter()
+        .find(|m| m["type"] == "coordinator_input_result")
+        .expect("observer coordinator input should receive a correlated receipt");
+    assert_eq!(rejected["status"], "rejected");
+    assert!(
+        rejected["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("read-only"),
+        "receipt should explain the observer rejection: {rejected:?}"
+    );
 }
 
 #[tokio::test]

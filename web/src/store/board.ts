@@ -3,7 +3,7 @@ import { taskOutput } from "./taskOutput";
 import { create } from "zustand";
 import { createConnectionSlice, getDaemonClient, getPendingCanvasClient, TOKEN } from "./board-connect";
 import { createDexSlice } from "./board-dex";
-import type { CoordinatorInputResult, GitShipTarget, SessionDescriptor, SnapshotMemoryCard } from "../daemon/client";
+import type { CoordinatorInputResult, CoordinatorInputStatus, GitShipTarget, SessionDescriptor, SnapshotMemoryCard } from "../daemon/client";
 import { isTauri } from "../daemon/tauriClient";
 import type { AgentStatus, StatusSource } from "../board/types";
 import { PANEL_META } from "../components/panelMeta";
@@ -931,7 +931,7 @@ export type BoardState = {
   attachPty: (agentId: string, cb: (bytes: Uint8Array | null) => void) => void;
   ptyBuffer: (agentId: string) => Uint8Array | undefined;
   detachPty: (agentId: string, cb?: (bytes: Uint8Array | null) => void) => void;
-  submitInstruction: (agentId: string, bytes: Uint8Array) => Promise<boolean>;
+  submitInstruction: (agentId: string, bytes: Uint8Array) => Promise<CoordinatorInputStatus>;
   sendInput: (agentId: string, bytes: Uint8Array) => boolean;
   resizePty: (agentId: string, cols: number, rows: number) => void;
   /** Ask the daemon to replay an exited agent's saved transcript. */
@@ -1995,14 +1995,21 @@ export const useBoard = create<BoardState>((set, get) => ({
 
   submitInstruction: async (agentId, bytes) => {
     const client = daemon.client;
-    if (!client) return false;
-    // Native accepts the write asynchronously. WebSocket only confirms enqueue.
+    if (!client) return "rejected";
     try {
-      return "submitPtyInput" in client
+      const state = get();
+      if (state.coordinatorInputAckSupported && state.canvasId) {
+        const boardId = state.agents[agentId]?.board_id ?? state.activeBoard ?? "main";
+        const receipt = await client.coordinatorInput(agentId, state.canvasId, boardId, bytes);
+        return receipt.status;
+      }
+      // Native accepts the write asynchronously. Legacy WebSocket only confirms enqueue.
+      const accepted = "submitPtyInput" in client
         ? await client.submitPtyInput(agentId, bytes)
         : client.ptyInput(agentId, bytes);
+      return accepted ? "written" : "rejected";
     } catch {
-      return false;
+      return "rejected";
     }
   },
   sendInput: (agentId, bytes) => daemon.client?.ptyInput(agentId, bytes) ?? false,
