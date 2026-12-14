@@ -79,7 +79,10 @@ export function SourceControlPanel() {
     // pretending the visible list is certainly complete.
     const completeList = (agent?.files ?? 0) === dirtyPaths.length && dirtyPaths.length < 200;
     const selected = completeList ? selectedFor(agentId, dirtyPaths) : dirtyPaths;
-    const selection = completeList && selected.length !== dirtyPaths.length ? selected : null;
+    // Even an all-checked list is sent explicitly: `null` is legacy
+    // stage-everything behavior and could include files created after the
+    // scan the operator actually reviewed.
+    const selection = completeList && dirtyPaths.length > 0 ? selected : null;
     void useBoard.getState().gitShip(agentId, target, messageDrafts[agentId], selection).then((ok) => {
       if (!ok) return;
       setMessageDrafts((drafts) => {

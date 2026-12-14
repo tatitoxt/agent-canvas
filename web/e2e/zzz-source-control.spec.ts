@@ -56,7 +56,7 @@ test("Source Control lists a workspace shell worktree and opens its terminal", a
   const messageInput = sourceControl.getByPlaceholder("commit message");
   await expect(messageInput).toBeVisible();
   await messageInput.fill("e2e: commit selected file");
-  await sourceControl.locator("button[title^='commit 1 selected file']").click();
+  await sourceControl.locator("button[title^='commit 1 selected file from']").click();
   await expect(sourceControl).toContainText("0/1 selected", { timeout: 8_000 });
   await expect(sourceControl).toContainText("e2e-skipped.txt", { timeout: 8_000 });
   await sourceControl.getByRole("checkbox", { name: "select e2e-skipped.txt" }).check();

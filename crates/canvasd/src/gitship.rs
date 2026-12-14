@@ -928,6 +928,36 @@ mod tests {
         assert!(String::from_utf8_lossy(&status.stdout).contains("foo/child.txt"));
     }
 
+
+    #[test]
+    fn already_staged_deletions_can_be_committed_selectively() {
+        let repo = repo();
+        std::fs::write(repo.path().join("gone.txt"), "delete me\n").unwrap();
+        git(repo.path(), &["add", "gone.txt"]);
+        git(repo.path(), &["commit", "-qm", "add deletion target"]);
+        git(repo.path(), &["rm", "-q", "gone.txt"]);
+        let outcome = ship_with_runner(
+            repo.path(),
+            &ShipRequest {
+                target: ShipTarget::Commit,
+                message: Some("delete file".into()),
+                title: None,
+                body: None,
+                paths: Some(vec!["gone.txt".into()]),
+            },
+            &super::system_runner,
+        )
+        .unwrap();
+        assert!(outcome.committed);
+        assert_eq!(outcome.remaining_paths, Some(vec![]));
+        let committed = Command::new("git")
+            .args(["ls-tree", "-r", "--name-only", "HEAD"])
+            .current_dir(repo.path())
+            .output()
+            .unwrap();
+        assert!(!String::from_utf8_lossy(&committed.stdout).contains("gone.txt"));
+    }
+
     #[test]
     fn empty_selection_pushes_without_committing_dirty_work() {
         let repo = repo();
