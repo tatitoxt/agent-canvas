@@ -513,7 +513,13 @@ exec cat
 `);
     await page.getByRole("button", { name: "New task", exact: true }).first().click();
     const panel = page.locator('[data-panel="task"]');
+    const logo = panel.locator("header svg path").first();
+    const emphasis = await panel.locator("h3 em").evaluate(el => getComputedStyle(el).color);
+    await expect(logo).toHaveAttribute("fill", "#3dd68c");
     await panel.getByLabel("Task agent").selectOption("claude");
+    await expect(logo).toHaveAttribute("fill", "#ff7a5c");
+    await expect(panel.locator("h3 em")).toHaveCSS("color", emphasis);
+    await panel.screenshot({ path: info.outputPath("claude-draft.png") });
     await panel.getByLabel("Task description").fill("¿Cómo pruebo la accesibilidad del login?");
     await panel.getByRole("button", { name: "Start", exact: true }).click();
     const log = panel.getByRole("log");

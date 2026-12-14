@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { PERMISSION_LEVELS, useBoard } from "../store/board";
 import { blankTask, taskAgents, taskError, type CanvasTask } from "../store/canvasTask";
 import { ProjectThread } from "./ProjectThread";
+import { cliMeta } from "../board/nodes";
 import { CliMark } from "./CliMark";
 import "./TaskWindow.css";
 
@@ -48,7 +49,7 @@ export function TaskWindow({ id }: { id: string }) {
   }
   return <section className="cv-task nokey nopan" aria-label="Canvas task" onKeyDown={e => e.stopPropagation()}>
     <header>
-      <CliMark cli={task.cli} size={16} color="var(--cv-accent)" />
+      <CliMark cli={task.cli} size={16} color={cliMeta(task.cli).color} />
       <select aria-label="Task agent" disabled={!!task.run} value={task.cli} onChange={e => edit({ cli: e.target.value })}>
         {taskAgents.map(a => <option key={a.cmd} value={a.cmd}>{a.label}</option>)}
       </select>
