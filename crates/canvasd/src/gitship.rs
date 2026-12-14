@@ -183,39 +183,31 @@ fn append_output(log: &mut Vec<String>, label: &str, output: &CommandOutput) {
 struct DirtyEntry {
     display_path: String,
     stage_paths: Vec<String>,
-    staged: bool,
+    index_status: u8,
 }
 
-fn display_path(path: &str) -> String {
-    path.trim().trim_matches('"').to_string()
+impl DirtyEntry {
+    fn staged(&self) -> bool {
+        self.index_status != b' ' && self.index_status != b'?'
+    }
 }
 
 fn dirty_entries(status: &str) -> Vec<DirtyEntry> {
-    status
-        .lines()
-        .filter_map(|line| {
-            if line.len() < 4 {
+    crate::git::parse_porcelain_v1_z(status)
+        .into_iter()
+        .filter_map(|entry| {
+            if entry.path.is_empty() {
                 return None;
             }
-            let index_status = line.as_bytes()[0];
-            let rest = line.get(3..)?.trim();
-            let (display, stage_paths) = if let Some((old, new)) = rest.split_once(" -> ") {
-                let old = display_path(old);
-                let new = display_path(new);
-                (new.clone(), vec![old, new])
-            } else {
-                let path = display_path(rest);
-                (path.clone(), vec![path])
-            };
-            if display.is_empty() {
-                None
-            } else {
-                Some(DirtyEntry {
-                    display_path: display,
-                    stage_paths,
-                    staged: index_status != b' ' && index_status != b'?',
-                })
-            }
+            // A rename's deletion side is already represented in the index
+            // when porcelain reports it as a rename. Only the destination
+            // path can be used as a valid add pathspec for further worktree
+            // changes; the missing source path makes `git add` fail.
+            Some(DirtyEntry {
+                display_path: entry.path.clone(),
+                stage_paths: vec![entry.path],
+                index_status: entry.index_status,
+            })
         })
         .collect()
 }
@@ -265,7 +257,7 @@ fn selected_stage_paths(
     let unselected_staged = entries
         .iter()
         .filter(|entry| {
-            entry.staged
+            entry.staged()
                 && !selected
                     .iter()
                     .any(|picked| picked.display_path == entry.display_path)
@@ -287,7 +279,7 @@ fn selected_stage_paths(
 fn remaining_dirty_paths(runner: &Runner<'_>, worktree: &Path) -> Option<Vec<String>> {
     let output = runner(
         "git",
-        &["status", "--porcelain=v1", "--untracked-files=all"],
+        &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
         Some(worktree),
     )
     .ok()
@@ -323,7 +315,7 @@ fn ship_with_runner(
     let status = run(
         runner,
         "git",
-        &["status", "--porcelain=v1", "--untracked-files=all"],
+        &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
         worktree,
         "status",
     )?;
@@ -758,6 +750,66 @@ mod tests {
             .output()
             .unwrap();
         assert!(String::from_utf8_lossy(&status.stdout).contains("skipped.txt"));
+    }
+
+    #[test]
+    fn unicode_filenames_are_selected_exactly() {
+        let repo = repo();
+        std::fs::write(repo.path().join("café.md"), "unicode\n").unwrap();
+        std::fs::write(repo.path().join("other.md"), "other\n").unwrap();
+        let outcome = ship_with_runner(
+            repo.path(),
+            &ShipRequest {
+                target: ShipTarget::Commit,
+                message: Some("add unicode file".into()),
+                title: None,
+                body: None,
+                paths: Some(vec!["café.md".into()]),
+            },
+            &super::system_runner,
+        )
+        .unwrap();
+        assert!(outcome.committed);
+        assert_eq!(outcome.remaining_paths, Some(vec!["other.md".into()]));
+        let committed = Command::new("git")
+            .args(["ls-tree", "-r", "--name-only", "-z", "HEAD"])
+            .current_dir(repo.path())
+            .output()
+            .unwrap();
+        let committed = String::from_utf8_lossy(&committed.stdout);
+        assert!(committed.contains("café.md"));
+        assert!(!committed.contains("other.md"));
+    }
+
+    #[test]
+    fn staged_renames_can_be_committed_selectively() {
+        let repo = repo();
+        std::fs::write(repo.path().join("old-name.txt"), "rename me\n").unwrap();
+        git(repo.path(), &["add", "old-name.txt"]);
+        git(repo.path(), &["commit", "-qm", "add old name"]);
+        git(repo.path(), &["mv", "old-name.txt", "new-name.txt"]);
+        let outcome = ship_with_runner(
+            repo.path(),
+            &ShipRequest {
+                target: ShipTarget::Commit,
+                message: Some("rename file".into()),
+                title: None,
+                body: None,
+                paths: Some(vec!["new-name.txt".into()]),
+            },
+            &super::system_runner,
+        )
+        .unwrap();
+        assert!(outcome.committed);
+        assert_eq!(outcome.remaining_paths, Some(vec![]));
+        let committed = Command::new("git")
+            .args(["ls-tree", "-r", "--name-only", "HEAD"])
+            .current_dir(repo.path())
+            .output()
+            .unwrap();
+        let committed = String::from_utf8_lossy(&committed.stdout);
+        assert!(committed.contains("new-name.txt"));
+        assert!(!committed.contains("old-name.txt"));
     }
 
     #[test]
