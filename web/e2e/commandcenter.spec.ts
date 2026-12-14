@@ -95,7 +95,7 @@ async function cleanupWorkspace(port: number, token: string, workspaceName: stri
   });
 }
 
-test("Command Center dock reserves a persistent project lane", async ({ page }) => {
+test("Command Center dock reserves a persistent project lane", async ({ page },info) => {
   const { port, token } = stack();
   await page.goto(`http://127.0.0.1:${port}/?token=${token}`);
   await expect(page.locator(".react-flow")).toBeVisible({ timeout: 15_000 });
@@ -119,8 +119,15 @@ test("Command Center dock reserves a persistent project lane", async ({ page }) 
 
   await page.reload();
   await expect(dock).toBeVisible({ timeout: 8_000 });
+  await page.setViewportSize({width:500,height:800});
+  const shortcuts=page.locator(".cv-bottom-dock-actions");
+  await expect(shortcuts).toBeHidden();
+  await expect(page.locator(".cv-bottom-dock-dex")).toBeHidden();
+  await page.screenshot({path:info.outputPath("compact.png")});
   await dock.getByRole("button", { name: "Close Command Center dock" }).click();
   await expect(dock).toBeHidden();
+  await expect(shortcuts).toBeVisible();
+  await page.setViewportSize({width:viewportWidth,height:900});
   await expect.poll(async () => (await page.locator(".react-flow").boundingBox())?.width ?? 0).toBeGreaterThan(viewportWidth - 8);
 });
 

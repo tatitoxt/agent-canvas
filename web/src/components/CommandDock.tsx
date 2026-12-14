@@ -13,7 +13,7 @@ export function CommandDock({ docked, railLane }: { docked: boolean; railLane: n
     <aside
       data-testid="command-dock"
       aria-label="Command Center dock"
-      className="glass"
+      className="glass cv-command-dock"
       style={{
         position: "absolute",
         top: 62,
@@ -25,6 +25,7 @@ export function CommandDock({ docked, railLane }: { docked: boolean; railLane: n
         flexDirection: "column",
         overflow: "hidden",
         borderRadius: 18,
+        background: docked ? undefined : "var(--cv-base, #141518)",
       }}
     >
       <header

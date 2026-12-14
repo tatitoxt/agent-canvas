@@ -1976,7 +1976,7 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
                     title="Outline — jump to a heading (Obsidian's Outline panel)"
                     onClick={() => setOutlineOpen((o) => !o)}
                   >
-                    {compactVault ? "Outl" : "outline"}
+                    {compactVault ? <svg aria-hidden="true" width="16" height="14" viewBox="0 0 16 14" stroke="currentColor" strokeWidth="1.5"><path d="M1 2h2m2 0h10M1 7h2m2 0h8M1 12h2m2 0h10"/></svg> : "outline"}
                   </button>
                   {outlineOpen && (
                     <div
