@@ -290,6 +290,7 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
   const liveStatus = agentStatus ?? (data.status === "done" ? "exited" : data.status);
   const ended = liveStatus === "exited" || liveStatus === "done";
   const reconnecting = !ended && !ready;
+  const observerReadOnly = ready && !operatorAccess;
   const canSteer = ready && operatorAccess && Boolean(data.id) && !ended;
   const steeringTimer = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(steeringTimer.current), []);
@@ -713,8 +714,8 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
             rows={1}
             value={steeringText}
             disabled={ended}
-            readOnly={!operatorAccess || steeringState === "sending"}
-            placeholder={ended ? "Session ended" : !operatorAccess ? "Read-only observer" : reconnecting ? "Draft a direction…" : "Send a direction…"}
+            readOnly={observerReadOnly || steeringState === "sending"}
+            placeholder={ended ? "Session ended" : observerReadOnly ? "Read-only observer" : reconnecting ? "Draft a direction…" : "Send a direction…"}
             onPointerDown={(e) => e.stopPropagation()}
             onKeyDown={(e) => {
               e.stopPropagation();
@@ -749,7 +750,7 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
           <button
             type="submit"
             aria-label={`Send instruction to ${termTitle}`}
-            title={ended ? "Session ended" : !operatorAccess ? "Read-only observer" : reconnecting ? "Waiting for connection" : "Send instruction (Enter)"}
+            title={ended ? "Session ended" : observerReadOnly ? "Read-only observer" : reconnecting ? "Waiting for connection" : "Send instruction (Enter)"}
             disabled={!canSteer || steeringState === "sending" || !steeringText.trim()}
             onPointerDown={(e) => e.stopPropagation()}
             style={{
