@@ -774,7 +774,7 @@ export type BoardState = {
   reviewAgentId: string | null;
   setReviewAgent: (agentId: string) => void;
   openReview: (agentId?: string) => void;
-  spawn: (name: string, command: string, workspaceId?: string, permission?: string, accountId?: string, initialInput?: string) => boolean;
+  spawn: (name: string, command: string, workspaceId?: string, permission?: string, accountId?: string, initialInput?: string, baseRef?: string) => boolean;
   resumeAgent: (agentId: string) => void;
   freshAgentSession: (agentId: string) => void;
   createAccount: (cli: string, label: string, env?: string) => void;
@@ -1392,12 +1392,12 @@ export const useBoard = create<BoardState>((set, get) => ({
     get().openPanelNode("review");
   },
 
-  spawn: (name, command, workspaceId, permission, accountId, initialInput) => {
+  spawn: (name, command, workspaceId, permission, accountId, initialInput, baseRef) => {
     if (!daemon.client) {
       get().notify("daemon offline — can't spawn; reconnect and try again");
       return false;
     }
-    if (!daemon.client.spawnAgent(name, command, ".", workspaceId, permission, get().activeBoard, accountId, initialInput)) return false;
+    if (!daemon.client.spawnAgent(name, command, ".", workspaceId, permission, get().activeBoard, accountId, initialInput, ...(baseRef ? [baseRef] : []))) return false;
     const acct = accountId ? get().accounts[accountId] : null;
     if (acct) pendingAccts.set(name, acct.label);
     else pendingAccts.delete(name);

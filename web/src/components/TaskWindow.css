@@ -7,7 +7,7 @@
 .cv-task h3 { font-size: 17px; text-align: center; margin: 0 0 14px; overflow-wrap: anywhere; }
 .cv-task em { font-style: normal; color: var(--cv-accent); }
 .cv-task-box { border: 1px solid var(--cv-hairline-strong); border-radius: 15px; background: var(--cv-ink-fill-control); }
-.cv-task-box:focus-within { border-color: var(--cv-accent); }
+.cv-task-box:has(textarea:focus) { border-color: var(--cv-accent); }
 .cv-task textarea { width: 100%; background: transparent; color: inherit; font: inherit; font-size: 14px; resize: none; padding: 12px; border: none; outline: none; box-sizing: border-box; }
 .cv-task footer button { background: var(--cv-ink); color: var(--cv-bg); font-weight: 600; padding-inline: 16px; }
 .cv-task button:disabled { opacity: .45; cursor: default; }
@@ -29,3 +29,38 @@
 }
 .cv-task [data-kind="failure"] summary { font-weight: 600; color: #ff917e; max-width: 100%; }
 .cv-task [data-kind="failure"] div { margin-top: 7px; font: 12px/1.5 var(--cv-font-mono); }
+.cv-task .cv-task-add { margin-left: 0; padding: 0; width: 28px; height: 28px; background: transparent; color: var(--cv-ink); font-size: 18px; }
+.cv-task-model, .cv-task-git select, .cv-task-files button {
+  color: var(--cv-ink); background: var(--cv-ink-fill-control); font: inherit; min-width: 0;
+  padding: 5px 8px; border-radius: 8px; border: 1px solid var(--cv-hairline-strong);
+}
+.cv-task-model { width: 115px; flex: 1 1 105px; }
+.cv-task-model::placeholder { color: var(--cv-ink-dim); }
+.cv-task-git, .cv-task-files, .cv-task-context { display: flex; align-items: center; gap: 6px; padding: 8px 12px; color: var(--cv-ink-dim); font-size: 11px; }
+.cv-task-git { border-top: 1px solid var(--cv-hairline-strong); }
+.cv-task-git select { flex: 1; cursor: pointer; text-overflow: ellipsis; }
+.cv-task-files { flex-wrap: wrap; padding-block: 0; }
+.cv-task-files button { cursor: pointer; max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.cv-task-context { overflow-wrap: anywhere; }
+.cv-task-branch { position: relative; flex: 1.2; min-width: 0; }
+.cv-task-branch button, .cv-task-attach button, .cv-task-attach input, .cv-task-refs input {
+  padding: 5px 8px; font: inherit; color: var(--cv-ink); background: var(--cv-ink-fill-control);
+  border: 1px solid var(--cv-hairline-strong); border-radius: 8px; cursor: pointer;
+}
+.cv-task-branch > button { width: 100%; color: var(--cv-accent); text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
+.cv-task-refs {
+  position: absolute; right: 0; bottom: calc(100% + 5px); width: min(265px, 76vw); z-index: 2;
+  background: color-mix(in srgb, var(--cv-bg) 94%, var(--cv-ink)); border: 1px solid var(--cv-hairline-strong); border-radius: 12px;
+  padding: 6px; box-shadow: 0 6px 20px #0005; max-height: 145px; overflow: auto;
+}
+.cv-task-refs > button, .cv-task-refs > div, .cv-task-attach { display: flex; align-items: center; gap: 6px; }
+.cv-task-refs > button { width: 100%; border: 0; background: transparent; text-align: left; }
+.cv-task-refs > button:hover, .cv-task-refs > button[aria-pressed=true] { background: var(--cv-ink-fill-active); }
+.cv-task-refs button span { min-width: 0; overflow-wrap: anywhere; }
+.cv-task-refs small { margin-left: auto; color: var(--cv-ink-dim); }
+.cv-task-attach { padding: 6px 12px; flex-wrap: wrap; }
+.cv-task-attach input, .cv-task-refs input { min-width: 0; flex: 1; cursor: text; }
+.cv-task-refs > div { margin-bottom: 5px; }
+.cv-task-refs input:focus-visible { outline: 1px solid var(--cv-accent) !important; outline-offset: -1px; }
+.cv-task-refs > button { min-height: 30px; }
+.cv-task-refs button[aria-pressed=true] span { color: var(--cv-accent); }

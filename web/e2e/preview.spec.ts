@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { expect, test } from "./fixtures.mjs";
 import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -530,5 +531,59 @@ exec cat
     await expect(log).toContainText("primer campo inválido");
   } finally {
     writeFileSync(bin, old);
+  }
+});
+
+test("Task sends model and text attachment to a real worktree based on a selected branch", async ({ page }, info) => {
+  const { repo } = await boot(page);
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, encoding: "utf8" }).trim();
+  const head = git("rev-parse", "HEAD");
+  const base = git("commit-tree", "HEAD^{tree}", "-p", head, "-m", "independent task branch");
+  const branch = "review/login";
+  git("branch", branch, base);
+  const bin = resolve(stack().home, "bin", "claude");
+  const old = readFileSync(bin);
+  try {
+    writeFileSync(bin, `#!/bin/sh
+IFS= read -r line
+printf 'Model flags: %s\\nBase: %s\\nBranch: %s\\nContext: %s\\n' "$*" "$(git rev-parse HEAD)" "$(git branch --show-current)" "$line"
+exec cat
+`);
+    await page.getByRole("button", { name: "New task", exact: true }).first().click();
+    const panel = page.locator('[data-panel="task"]');
+    await panel.getByLabel("Task agent").selectOption("claude");
+    await panel.getByLabel("Task model").fill("sonnet");
+    await panel.getByLabel("Task description").fill("Review the sign-in form");
+    await panel.getByLabel("Base branch").click();
+    await panel.getByLabel("Search branches").fill("review/");
+    await expect(panel.getByTitle("refs/heads/" + branch)).toBeVisible();
+    await panel.screenshot({ path: info.outputPath("branches.png") });
+    await panel.getByTitle("refs/heads/" + branch).click();
+    await panel.getByLabel("Attach files", {exact:true}).click();
+    await panel.getByLabel("Project reference").fill("README.md:1");
+    await panel.screenshot({ path: info.outputPath("context.png") });
+    await panel.getByRole("button", {name:"Reference", exact:true}).click();
+    const attach = panel.getByLabel("Attach text files");
+    await attach.setInputFiles({ name: "notes.md", mimeType: "text/markdown", buffer: Buffer.from("Check keyboard focus") });
+    await panel.getByTitle("Remove notes.md").click();
+    await expect(panel.getByTitle("Remove notes.md")).toHaveCount(0);
+    await attach.setInputFiles({ name: "notes.md", mimeType: "text/markdown", buffer: Buffer.from("Check keyboard focus") });
+    await expect(panel.getByTitle("Remove notes.md")).toBeVisible();
+    await page.reload();
+    await expect(panel.getByLabel("Task model")).toHaveValue("sonnet");
+    await expect(panel.getByLabel("Base branch")).toHaveAttribute("title", "refs/heads/" + branch);
+    await expect(panel.getByRole("button", {name:"Start", exact:true})).toBeEnabled();
+    await panel.screenshot({path:info.outputPath("phase3.png")});
+    await panel.getByRole("button", {name:"Start", exact:true}).click();
+    const log = panel.getByRole("log");
+    await expect(log).toContainText("--model sonnet", {timeout:15000});
+    await expect(log).toContainText(base);
+    await expect(log).toContainText("Branch: canvas/");
+    await expect(log).toContainText("Check keyboard focus");
+    await expect(log.locator('[data-kind="activity"], [data-kind="reply"]').last()).toContainText("README.md:1");
+    expect(git("rev-parse", "HEAD")).toBe(head);
+  } finally {
+    writeFileSync(bin, old);
+    git("branch", "-D", branch);
   }
 });

@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { blankTask, taskError } from "./canvasTask";
+import { blankTask, taskError, taskPrompt, taskCommand, readTaskFile } from "./canvasTask";
 import { besideTask } from "./spawnLayout";
 import { useBoard } from "./board";
 
@@ -30,4 +30,34 @@ it("places a terminal next to its task, falling back when both sides are taken",
   expect(besideTask(task, [task])).toEqual({ x: 548, y: 100 });
   expect(besideTask(task, [task, right])).toEqual({ x: -548, y: 100 });
   expect(besideTask(task, [task, right, { ...task, x: -548 }])).toBeUndefined();
+});
+
+it("only passes single model IDs to compatible coding agents", () => {
+  const task = { ...blankTask, model: "gpt-6.2-astra" };
+  expect(taskCommand(task)).toBe("codex --model gpt-6.2-astra");
+  expect(taskError(task, [])).toBe("");
+  for (const model of ["--help", "model;echo", "a b", "bad\ninput", "$HOME", "x".repeat(97)]) {
+    expect(taskError({ ...task, model }, [])).toBeTruthy();
+  }
+  expect(taskError({ ...task, cli: "amp" }, [])).toBeTruthy();
+  expect(taskCommand(blankTask)).toBe("codex");
+});
+
+it("sends text files as data on one line and enforces a shared UTF-8 budget", () => {
+  const task = { ...blankTask, text: "Review", attachments: [{ name: "README.md", content: "first\nsecond" }] };
+  expect(taskPrompt(task)).toContain("first\\nsecond");
+  expect(taskPrompt(task)).not.toContain("\n");
+  expect(taskError(task, [])).toBe("");
+  expect(taskError({ ...task, text: "á".repeat(1799) }, [])).toContain("3,600");
+  expect(taskError({ ...task, baseRef: "HEAD~1" }, [])).toContain("Git branch");
+});
+
+it("rejects oversized, binary and unsupported files before submitting", async () => {
+  const file = (name: string, content: string) => ({
+    name, size: content.length, arrayBuffer: async () => new TextEncoder().encode(content).buffer,
+  } as File);
+  await expect(readTaskFile(file("a.md", "ok"))).resolves.toEqual({ name: "a.md", content: "ok" });
+  await expect(readTaskFile(file("a.md", "a".repeat(3601)))).rejects.toThrow("smaller");
+  await expect(readTaskFile(file("a.txt", "ab\0cd"))).rejects.toThrow("UTF-8");
+  await expect(readTaskFile(file("secret.env", "value"))).rejects.toThrow("Markdown");
 });

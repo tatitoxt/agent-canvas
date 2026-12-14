@@ -1,6 +1,8 @@
+import { TaskBranchPicker } from "./TaskBranchPicker";
 import { useEffect, useRef, useState } from "react";
 import { PERMISSION_LEVELS, useBoard } from "../store/board";
-import { blankTask, taskAgents, taskError, type CanvasTask } from "../store/canvasTask";
+import { getDaemonClient } from "../store/board-connect";
+import { blankTask, modelsFor, readTaskFile, taskAgents, taskCommand, taskError, taskPrompt, type CanvasTask } from "../store/canvasTask";
 import { ProjectThread } from "./ProjectThread";
 import { cliMeta } from "../board/nodes";
 import { CliMark } from "./CliMark";
@@ -15,13 +17,51 @@ export function TaskWindow({ id }: { id: string }) {
   const choices = Object.values(workspaces).filter(w => (w.board_id ?? "main") === board);
   const ready = useBoard(s => s.connected && !s.snapshotPending);
   const agent = useBoard(s => task.agentId ? s.agents[task.agentId] : task.run
-    ? Object.values(s.agents).find(a => a.name === task.run && a.command === task.cli && (a.board_id ?? "main") === board)
+    ? Object.values(s.agents).find(a => a.name === task.run && a.command === taskCommand(task) && (a.board_id ?? "main") === board)
     : undefined);
   const input = useRef<HTMLTextAreaElement>(null);
   const [notice, setNotice] = useState("");
   const [expired, setExpired] = useState(false);
   const save = useBoard(s => s.updateCanvasTask);
-  const error = taskError(task, choices.map(w => w.id));
+  const [refresh, setRefresh] = useState(0);
+  const [contextOpen, setContextOpen] = useState(false);
+  const [reference, setReference] = useState("");
+  const [refs, setRefs] = useState<string[]>([]);
+  const [branchNotice, setBranchNotice] = useState("");
+  const [reading, setReading] = useState(false);
+  const files = useRef<HTMLInputElement>(null);
+  const models = modelsFor(task.cli);
+  const error = taskError(task, choices.map(w => w.id)) ||
+    (task.baseRef && !refs.includes(task.baseRef) ? "Check the base branch before starting." : "");
+  useEffect(() => {
+    let active = true;
+    setRefs([]);
+    setBranchNotice("");
+    if (!ready || task.run) return;
+    getDaemonClient()?.taskBranches(task.workspace || undefined).then(
+      list => { if (active) setRefs(list); },
+      () => { if (active) setBranchNotice("Branches unavailable · using HEAD"); },
+    );
+    return () => { active = false; };
+  }, [ready, canvas, task.workspace, task.run, refresh]);
+  async function attach(selected: File[]) {
+    if (!selected.length) return;
+    setReading(true);
+    try {
+      if (selected.length + (task.attachments?.length ?? 0) > 4) throw new Error("Attach up to four files.");
+      const additions = await Promise.all(selected.map(readTaskFile));
+      const s = useBoard.getState();
+      const panel = s.panelNodes[board]?.[id];
+      const current = panel?.task ?? blankTask;
+      if (!panel || current.run || s.canvasId !== canvas || s.activeBoard !== board) return;
+      const attachments = [...(current.attachments ?? []), ...additions];
+      if (new Set(attachments.map(f => f.name)).size !== attachments.length)
+        throw new Error("Remove the existing file before replacing it.");
+      setNotice(save(id, { ...current, attachments }) ? "" : "Files only in memory.");
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : "Unable to read file.");
+    } finally { setReading(false); }
+  }
   useEffect(() => {
     if (!task.run) return;
     if (agent && !task.agentId) save(id, { ...task, agentId: agent.id });
@@ -35,14 +75,14 @@ export function TaskWindow({ id }: { id: string }) {
   function start() {
     const s = useBoard.getState();
     const current = s.panelNodes[board]?.[id];
-    if (!current || current.task?.run || !ready || error || !task.text.trim() || !canvas || canvas !== s.canvasId || board !== s.activeBoard) return;
+    if (reading || !current || current.task?.run || !ready || error || !task.text.trim() || !canvas || canvas !== s.canvasId || board !== s.activeBoard) return;
     const run = "Task " + crypto.randomUUID().slice(0, 8);
     if (!save(id, { ...task, run, started: Date.now() })) {
       save(id, task);
       setNotice("Could not save task. Check storage before starting.");
       return;
     }
-    if (!s.spawn(run, task.cli, task.workspace || undefined, task.permission, undefined, task.text.trim())) {
+    if (!s.spawn(run, taskCommand(task), task.workspace || undefined, task.permission, undefined, taskPrompt(task), task.baseRef || undefined)) {
       save(id, task);
       setNotice("Could not start. Reconnect and try again.");
     }
@@ -50,17 +90,20 @@ export function TaskWindow({ id }: { id: string }) {
   return <section className="cv-task nokey nopan" aria-label="Canvas task" onKeyDown={e => e.stopPropagation()}>
     <header>
       <CliMark cli={task.cli} size={16} color={cliMeta(task.cli).color} />
-      <select aria-label="Task agent" disabled={!!task.run} value={task.cli} onChange={e => edit({ cli: e.target.value })}>
+      <select aria-label="Task agent" disabled={!!task.run} value={task.cli} onChange={e => edit({ cli: e.target.value, model: "" })}>
         {taskAgents.map(a => <option key={a.cmd} value={a.cmd}>{a.label}</option>)}
       </select>
       <span>{agent?.status ?? (task.run ? "Submitted" : "Draft")}</span>
       {task.run ? agent && <button onClick={() => useBoard.getState().requestFocus(agent.id)}>Show terminal</button>
         : <button onClick={() => {
           const s = useBoard.getState();
-          if (!task.text && !task.workspace) s.closePanelNode(id);
+          if (!task.text && !task.workspace && !task.model && !task.attachments?.length && !task.baseRef) s.closePanelNode(id);
           s.focusSpawn();
         }}>Advanced spawn</button>}
     </header>
+    {task.run && (task.model || task.baseRef || task.attachments?.length) ? <div className="cv-task-context">
+      {[task.model, task.baseRef?.replace(/^refs\/(heads|remotes)\//, ""), ...(task.attachments ?? []).map(f => f.name)].filter(Boolean).join(" · ")}
+    </div> : null}
     {task.run ? <>
       {!agent && !task.agentId && <p>{task.text}</p>}
       {agent || task.agentId ? <div className="cv-projects cv-canvas-thread">
@@ -75,16 +118,50 @@ export function TaskWindow({ id }: { id: string }) {
       <div className="cv-task-box">
         <textarea ref={input} aria-label="Task description" placeholder="Describe the task…" value={task.text}
           onChange={e => edit({ text: e.target.value.replace(/[\r\n]+/g, " ") })} />
+        <input hidden ref={files} type="file" multiple aria-label="Attach text files"
+          onChange={e => { void attach(Array.from(e.target.files ?? [])); e.target.value = ""; }} />
+        {!!task.attachments?.length && <div className="cv-task-files">
+          {task.attachments.map(f => <button key={f.name} title={"Remove " + f.name} onClick={() =>
+            edit({ attachments: task.attachments?.filter(item => item.name !== f.name) })}>{f.name} ×</button>)}
+        </div>}
+        {contextOpen && <div className="cv-task-attach">
+          <button onClick={() => { setContextOpen(false); files.current?.click(); }}>Add file…</button>
+          <input aria-label="Project reference" placeholder="src/main.ts:42" value={reference} onChange={e => setReference(e.target.value)} />
+          <button disabled={!reference.trim()} onClick={() => {
+            const path = reference.trim();
+            if (!/^[a-z0-9_./ -]+(:[0-9]+)?$/i.test(path) || path.startsWith("/") || path.split("/").includes("..")) {
+              setNotice("Enter a project-relative file path and optional line number.");
+              return;
+            }
+            edit({ text: [task.text, "Reference: " + path].filter(Boolean).join(" ") });
+            setReference("");
+            setContextOpen(false);
+            input.current?.focus();
+          }}>Reference</button>
+        </div>}
         <footer>
-          <select aria-label="Task workspace" value={task.workspace} onChange={e => edit({ workspace: e.target.value })}>
-            <option value="">Current directory</option>
-            {choices.map(w => <option key={w.id} value={w.id}>{w.name} · new worktree</option>)}
-          </select>
+          <button className="cv-task-add" aria-label="Attach files" title="Attach text or code · saved locally and sent with the prompt"
+            disabled={reading} aria-expanded={contextOpen} onClick={() => setContextOpen(!contextOpen)}>+</button>
+          {models.length > 0 && <>
+            <input className="cv-task-model" list={id + "-models"} value={task.model ?? ""} placeholder="Default model"
+              title="Choose a suggestion or enter a model ID available on your account" aria-label="Task model"
+              onChange={e => edit({ model: e.target.value })} />
+            <datalist id={id + "-models"}>{models.map(m => <option value={m} key={m} />)}</datalist>
+          </>}
           <select aria-label="Task permissions" value={task.permission} onChange={e => edit({ permission: e.target.value })}>
             {PERMISSION_LEVELS.map(p => <option key={p.id} value={p.id}>{p.label}</option>)}
           </select>
-          <button disabled={!ready || !canvas || !!error || !task.text.trim()} onClick={start}>Start</button>
+          <button disabled={reading || !ready || !canvas || !!error || !task.text.trim()} onClick={start}>Start</button>
         </footer>
+        <div className="cv-task-git">
+          <span>New worktree</span>
+          <select aria-label="Task workspace" value={task.workspace} onChange={e => edit({ workspace: e.target.value, baseRef: "" })}>
+            <option value="">Board repo</option>
+            {choices.map(w => <option key={w.id} value={w.id}>{w.name}</option>)}
+          </select>
+          <TaskBranchPicker refs={refs} value={task.baseRef ?? ""} change={baseRef => edit({ baseRef })}
+            refresh={() => setRefresh(n => n + 1)} />
+        </div>
       </div>
       {!task.text && <div className="cv-task-starters">
         {["Fix a bug", "Review a change", "Plan a task"].map(label => <button key={label} onClick={() => {
@@ -92,7 +169,7 @@ export function TaskWindow({ id }: { id: string }) {
           input.current?.focus();
         }}>{label}</button>)}
       </div>}
-      <small role="status">{error || notice || (!ready ? "Reconnect to start" : "")}</small>
+      <small role="status">{error || notice || (!ready ? "Reconnect to start" : branchNotice)}</small>
     </div>}
   </section>;
 }

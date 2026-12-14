@@ -192,6 +192,7 @@ export type ForkOutputResult = {
 };
 
 export type ServerMsg =
+  | { type: "task_branches"; request_id: string; branches: string[]; error?: string }
   | { type: "notice"; message: string }
   | { type: "spawned"; agent_id: string; name: string; command?: string; permission?: string; workspace_id?: string | null; board_id?: string | null; fallback_from?: string | null; worktree?: string | null; session?: SessionDescriptor | null }
   | { type: "workspace_created"; workspace_id: string; name: string; repo: string; board_id?: string | null }
@@ -406,6 +407,10 @@ export class CanvasClient {
     this.ws.onmessage = (ev) => {
       if (typeof ev.data === "string") {
         const msg = JSON.parse(ev.data) as ServerMsg;
+        if (msg.type === "task_branches") {
+          this.branchRequests.get(msg.request_id)?.(msg.branches, msg.error);
+          return;
+        }
         if (msg.type === "coordinator_input_result") {
           const pending = this.pendingCoordinatorInputs.get(msg.request_id);
           if (pending?.agentId === msg.agent_id) pending.finish(parseCoordinatorInputResult(msg));
@@ -622,8 +627,25 @@ export class CanvasClient {
     this.send({ cmd: "set_agent_chain", workspace_id: workspaceId, chain });
   }
 
-  spawnAgent(name: string, command: string, cwd = ".", workspaceId?: string, permission?: string, boardId?: string, accountId?: string, initialInput?: string): boolean {
-    return this.send({ cmd: "spawn_agent", name, command, cwd, workspace_id: workspaceId ?? null, permission: permission ?? null, board_id: boardId ?? null, account_id: accountId ?? null, initial_input: initialInput ?? null });
+  private branchRequests = new Map<string, (branches: string[], error?: string) => void>();
+  taskBranches(workspaceId?: string): Promise<string[]> {
+    const id = crypto.randomUUID();
+    return new Promise((resolve, reject) => {
+      const finish = (branches: string[], error?: string) => {
+        clearTimeout(timer);
+        this.branchRequests.delete(id);
+        if (error) reject(new Error(error));
+        else resolve(branches);
+      };
+      const timer = window.setTimeout(() => finish([], "Branch listing timed out"), 6000);
+      this.branchRequests.set(id, finish);
+      if (!this.send({ cmd: "task_branches", request_id: id, workspace_id: workspaceId ?? null }, false))
+        finish([], "Offline");
+    });
+  }
+
+  spawnAgent(name: string, command: string, cwd = ".", workspaceId?: string, permission?: string, boardId?: string, accountId?: string, initialInput?: string, baseRef?: string): boolean {
+    return this.send({ cmd: "spawn_agent", base_ref: baseRef, name, command, cwd, workspace_id: workspaceId ?? null, permission: permission ?? null, board_id: boardId ?? null, account_id: accountId ?? null, initial_input: initialInput ?? null });
   }
 
   resumeAgent(agentId: string) {

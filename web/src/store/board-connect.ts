@@ -1,3 +1,4 @@
+import { taskCommand, taskPrompt } from "./canvasTask";
 import { besideTask } from "./spawnLayout";
 import { dispatchVaultResults } from "./vaultSearchResults";
 import { CanvasClient, type ServerMsg } from "../daemon/client";
@@ -229,8 +230,8 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
               },
             });
             const launch = Object.values(get().panelNodes[msg.board_id ?? "main"] ?? {})
-              .find(n => n.task?.run === msg.name && n.task?.cli === msg.command)?.task;
-            if (launch && !launch.agentId) get().watchTaskStart(msg.agent_id, launch.text.trim());
+              .find(n => n.task && n.task.run === msg.name && taskCommand(n.task) === msg.command)?.task;
+            if (launch && !launch.agentId) get().watchTaskStart(msg.agent_id, taskPrompt(launch));
             // A spawn that was asked for a canvas terminal card (right-click
             // "New terminal") pops out at the remembered spot.
             const pendingTerminal = get().pendingTermPositions[msg.name];
@@ -284,7 +285,7 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
                 ...Object.values(st.termNodes[spawnBoard] ?? {}).map((n) => ({ x: n.x, y: n.y, w: n.w ?? 560, h: n.h ?? 320 })),
               ];
               const task = Object.values(st.panelNodes[spawnBoard] ?? {}).find(n =>
-                n.task?.run === msg.name && n.task?.cli === msg.command);
+                n.task && n.task.run === msg.name && taskCommand(n.task) === msg.command);
               const spot = (task && besideTask(task, occupied)) ?? getAgentSpawnPositions(1, st.viewportRect, occupied)[0];
               if (spot) get().moveNode(msg.agent_id, spot.x, spot.y, false);
             }
