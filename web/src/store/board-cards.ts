@@ -29,9 +29,9 @@ const daemon = {
   },
 };
 
-// ViewportTracker publishes viewportRect asynchronously after mount. Placement
-// can happen in that first interaction frame, so read the already-applied
-// React Flow transform directly as a fallback.
+// ViewportTracker publishes viewportRect asynchronously and can lag during an
+// animated pan/zoom. Placement must use the transform already applied in the
+// DOM when it exists, then fall back to the last tracked viewport.
 function readLiveViewport(): { rect: { left: number; top: number; right: number; bottom: number }; zoom: number } | null {
   if (typeof document === "undefined" || typeof window === "undefined") return null;
   const canvas = document.querySelector<HTMLElement>(".react-flow");
@@ -243,8 +243,8 @@ export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState,
     let y = 140 + Math.random() * 160;
     let w = 520;
     let h = 340;
-    const liveViewport = get().viewportRect ? null : readLiveViewport();
-    const viewport = get().viewportRect ?? liveViewport?.rect ?? null;
+    const liveViewport = readLiveViewport();
+    const viewport = liveViewport?.rect ?? get().viewportRect ?? null;
     if (viewport) {
       const measuredZoom = liveViewport?.zoom ?? get().viewportZoom;
       const safe = panelSafeViewport(viewport, measuredZoom, get().zoomPct);
@@ -323,8 +323,8 @@ export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState,
     let { w, h } = def;
     let x = pos?.x ?? 380 + Math.random() * 120;
     let y = pos?.y ?? 140 + Math.random() * 80;
-    const liveViewport = get().viewportRect ? null : readLiveViewport();
-    const viewport = get().viewportRect ?? liveViewport?.rect ?? null;
+    const liveViewport = readLiveViewport();
+    const viewport = liveViewport?.rect ?? get().viewportRect ?? null;
     if (viewport) {
       // Screen chrome (minimap/dock) is fixed in px while panel geometry is
       // stored in flow units. viewportZoom is written atomically with

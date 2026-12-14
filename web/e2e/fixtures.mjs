@@ -8,7 +8,8 @@ import { test as base, expect } from "@playwright/test";
 // intercepted clicks. `ws` is already a devDependency — use it explicitly
 // so the cleanup works on every Node version.
 import WebSocket from "ws";
-import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 const STATE = resolve(import.meta.dirname, ".e2e-stack.json");
@@ -97,6 +98,23 @@ async function forgetAllAgents() {
   }
 }
 
+// Bot profiles, reminders and run history are daemon-wide persistent state.
+// Like agents, they must not leak across specs or Playwright retries: a due
+// reminder left by a failed attempt changes later Inbox counts and duplicate
+// display names make role/text selectors ambiguous.
+function forgetAllBots() {
+  const { repo } = JSON.parse(readFileSync(STATE, "utf8"));
+  const db = resolve(repo, ".canvas", "board.db");
+  if (!existsSync(db)) return;
+  execFileSync("python3", ["-c", `
+import sqlite3,sys
+with sqlite3.connect(sys.argv[1]) as db:
+    db.execute("DELETE FROM bot_reminders")
+    db.execute("DELETE FROM bot_runs")
+    db.execute("DELETE FROM local_bots")
+`, db]);
+}
+
 export const test = base.extend({
   page: async ({ page }, use) => {
     // Canvas-scoped storage: cv-* maps now persist under "<key>:<canvasId>"
@@ -117,7 +135,11 @@ export const test = base.extend({
       };
     });
     await use(page);
-    await forgetAllAgents();
+    try {
+      await forgetAllAgents();
+    } finally {
+      forgetAllBots();
+    }
   },
 });
 
