@@ -54,6 +54,15 @@ exec cat
     await expect(panel.getByText("Recent runs")).toBeVisible();
     await expect(page.locator(".react-flow__node-agent")).toHaveCount(1);
     await expect(panel).not.toContainText("unconfirmed");
+    await panel.getByRole("button",{name:"Pause",exact:true}).click();
+    await expect(draft).toBeDisabled();
+    await page.reload();
+    await expect(panel.getByText(/Existing runs continue/)).toBeVisible();
+    await expect(draft).toBeDisabled();
+    await expect(page.locator(".react-flow__node-agent")).toHaveCount(1);
+    await panel.screenshot({path:info.outputPath("paused.png")});
+    await panel.getByRole("button",{name:"Resume",exact:true}).click();
+    await expect(draft).toBeEnabled();
     await panel.screenshot({path:info.outputPath("runs.png")});
   } finally {writeFileSync(bin,old)}
 });

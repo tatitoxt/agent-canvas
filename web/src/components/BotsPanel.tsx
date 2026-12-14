@@ -23,14 +23,14 @@ function Profiles({board}: {board:string}) {
   const agents = useBoard(s=>s.agents);
   const panels = useBoard(s=>s.panelNodes[board]);
   const version = useRef(0);
-  async function load(bot?:Bot) {
+  async function load(bot?:Bot, toggle=false) {
     const request = ++version.current;
     setBusy(true);
     fail("");
     try {
       const client = getDaemonClient();
       if (!client) throw new Error("Reconnect to continue.");
-      const result = await client.bots(board,bot ? {kind:"save",bot} : {kind:"list"});
+      const result = await client.bots(board,bot && toggle ? {kind:"set_paused",id:bot.id,paused:!bot.paused} : bot ? {kind:"save",bot} : {kind:"list"});
       if (version.current !== request) return;
       setData(result);
       if (bot) edit(undefined);
@@ -66,7 +66,9 @@ function Profiles({board}: {board:string}) {
       {data?.bots.map(bot=><article key={bot.id}>
         <div><CliMark cli={bot.cli} size={17} color={cliMeta(bot.cli).color}/><b>{bot.name}</b>
         <button disabled={busy} onClick={()=>edit(bot)}>Edit</button>
-        <button aria-label={"Draft task with "+bot.name} onClick={()=>open(bot)}>New task</button></div>
+        <button disabled={busy} onClick={()=>load(bot,true)}>{bot.paused ? "Resume" : "Pause"}</button>
+        <button disabled={busy || bot.paused} aria-label={"Draft task with "+bot.name} onClick={()=>open(bot)}>New task</button></div>
+        {bot.paused && <small role="status">Paused · Existing runs continue.</small>}
         <p>{bot.instructions}</p><small>{bot.cli} · {bot.workspace ? spaces[bot.workspace]?.name || "Missing workspace" : "Board repository"}</small>
       </article>)}
       {!!data?.runs.length && <h4>Recent runs</h4>}

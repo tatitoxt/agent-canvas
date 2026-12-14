@@ -1652,8 +1652,24 @@ impl Store {
             "INSERT INTO agents (id, name, command, worktree, workspace_id, permission, board_id, account_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, COALESCE(?7, 'main'), ?8)",
             (id, name, command, worktree, workspace_id, permission, board_id, account_id),
         )?;
-        if name.starts_with("Task ") {
-            tx.execute("UPDATE bot_runs SET agent_id=?1 WHERE board_id=COALESCE(?2,'main') AND run=?3 AND agent_id IS NULL", (id, board_id, name))?;
+        if name.starts_with("Task ") && permission == "supervised" {
+            // Never let an unrelated terminal claim an old, unconfirmed reservation.
+            tx.execute(
+                "UPDATE bot_runs SET agent_id=?1
+                 WHERE board_id=COALESCE(?2,'main') AND run=?3 AND agent_id IS NULL
+                 AND created BETWEEN datetime('now','-5 minutes') AND datetime('now')
+                 AND EXISTS (SELECT 1 FROM local_bots b
+                   WHERE b.board_id=bot_runs.board_id AND b.id=bot_runs.bot_id
+                   AND json_extract(b.profile,'$.cli')=?4
+                   AND json_extract(b.profile,'$.workspace')=COALESCE(?5,''))",
+                (
+                    id,
+                    board_id,
+                    name,
+                    command.split_whitespace().next(),
+                    workspace_id,
+                ),
+            )?;
         }
         tx.commit()?;
         Ok(())

@@ -12,3 +12,12 @@
 .bot-profiles button:disabled{opacity:.55}
 .bot-profiles [role=alert]{color:#ff9676}
 .bot-profiles{background:var(--cv-panel-bg);flex:1;min-height:0;font-family:var(--cv-font-ui)}
+.bot-profiles{container-type:inline-size}
+.bot-profiles article > div{flex-wrap:wrap}
+.bot-profiles article b{min-width:6ch}
+.bot-profiles [role=status]{display:block;color:var(--cv-accent);margin:8px 0}
+@container (max-width: 348px){
+  .bot-profiles article b{flex-basis:calc(100% - 28px)}
+  .bot-profiles article button{flex:auto;padding-inline:5px}
+  .bot-profiles > div{flex-wrap:wrap}
+}

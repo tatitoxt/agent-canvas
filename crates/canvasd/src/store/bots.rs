@@ -11,12 +11,18 @@ pub struct Bot {
     pub cli: String,
     pub instructions: String,
     pub memory: String,
+    #[serde(default)]
+    pub paused: bool,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum BotAction {
     List,
+    SetPaused {
+        id: String,
+        paused: bool,
+    },
     Save {
         bot: Bot,
     },
@@ -47,6 +53,19 @@ impl Store {
     pub fn bot_action(&self, board: &str, action: BotAction) -> Result<BotData> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
+        if let BotAction::SetPaused { id, paused } = &action {
+            let raw: String = tx.query_row(
+                "SELECT profile FROM local_bots WHERE board_id=?1 AND id=?2",
+                (board, id),
+                |row| row.get(0),
+            )?;
+            let mut saved: Bot = serde_json::from_str(&raw)?;
+            saved.paused = *paused;
+            tx.execute(
+                "UPDATE local_bots SET profile=?3 WHERE board_id=?1 AND id=?2",
+                (board, id, serde_json::to_string(&saved)?),
+            )?;
+        }
         if let BotAction::Save { bot } | BotAction::Reserve { bot, .. } = &action {
             ensure!(uuid::Uuid::parse_str(&bot.id).is_ok(), "Invalid bot ID");
             ensure!(
@@ -64,13 +83,24 @@ impl Store {
                 let valid: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM workspaces WHERE id=?1 AND COALESCE(board_id,'main')=?2)", (&bot.workspace,board), |r| r.get(0))?;
                 ensure!(valid, "Workspace is unavailable on this board");
             }
-            let profile = serde_json::to_string(bot)?;
+            use rusqlite::OptionalExtension;
+            let saved = tx
+                .query_row(
+                    "SELECT profile FROM local_bots WHERE board_id=?1 AND id=?2",
+                    (board, &bot.id),
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?
+                .map(|raw| serde_json::from_str::<Bot>(&raw))
+                .transpose()?;
+            let mut profile = bot.clone();
+            profile.paused = saved.as_ref().is_some_and(|b| b.paused);
             match &action {
                 BotAction::Save { .. } => {
                     tx.execute(
                         "INSERT INTO local_bots(board_id,id,profile) VALUES(?1,?2,?3)
                         ON CONFLICT(board_id,id) DO UPDATE SET profile=excluded.profile",
-                        (board, &bot.id, profile),
+                        (board, &bot.id, serde_json::to_string(&profile)?),
                     )?;
                 }
                 BotAction::Reserve { task_id, run, .. } => {
@@ -81,12 +111,22 @@ impl Store {
                             && run.len() <= 48,
                         "Invalid task"
                     );
-                    let count = tx.execute("INSERT OR IGNORE INTO bot_runs(board_id,bot_id,task_id,run)
-                        SELECT board_id,id,?4,?5 FROM local_bots WHERE board_id=?1 AND id=?2 AND profile=?3",
-                        (board,&bot.id,profile,task_id,run))?;
+                    ensure!(
+                        !profile.paused,
+                        "Bot paused. Resume it in Bots before starting this task."
+                    );
+                    ensure!(
+                        saved.as_ref() == Some(bot),
+                        "Bot changed. Create a new task from Bots."
+                    );
+                    let count = tx.execute(
+                        "INSERT OR IGNORE INTO bot_runs(board_id,bot_id,task_id,run)
+                        VALUES (?1,?2,?3,?4)",
+                        (board, &bot.id, task_id, run),
+                    )?;
                     ensure!(count == 1, "Task already reserved or bot changed. Check history before creating a new task.");
                 }
-                BotAction::List => unreachable!(),
+                BotAction::List | BotAction::SetPaused { .. } => unreachable!(),
             }
         }
         let bots = tx
@@ -134,6 +174,7 @@ mod tests {
             cli: "codex".into(),
             instructions: "Review".into(),
             memory: "Use Rust".into(),
+            paused: false,
         };
         db.bot_action("main", BotAction::Save { bot: bot.clone() })
             .unwrap();
@@ -143,11 +184,47 @@ mod tests {
             run: "Task 1".into(),
         };
         assert!(db.bot_action("other", reserve()).is_err());
+        let toggle = |paused| BotAction::SetPaused {
+            id: bot.id.clone(),
+            paused,
+        };
+        assert!(db.bot_action("other", toggle(true)).is_err());
+        db.bot_action("main", toggle(true)).unwrap();
+        drop(db);
+        let db = Store::open(root.path()).unwrap();
+        let stale = db
+            .bot_action("main", BotAction::Save { bot: bot.clone() })
+            .unwrap();
+        assert!(stale.bots[0].paused);
+        assert!(db
+            .bot_action("main", reserve())
+            .unwrap_err()
+            .to_string()
+            .contains("paused"));
+        assert!(db
+            .bot_action("main", toggle(false))
+            .unwrap()
+            .runs
+            .is_empty());
         assert_eq!(
             db.bot_action("main", reserve()).unwrap().runs[0].status,
             "unconfirmed"
         );
         assert!(db.bot_action("main", reserve()).is_err());
+        db.agent_spawned(
+            "shell",
+            "Task 1",
+            "bash",
+            "wt",
+            None,
+            "supervised",
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(db.bot_action("main", BotAction::List).unwrap().runs[0]
+            .agent_id
+            .is_none());
         db.agent_spawned(
             "child",
             "Task 1",
