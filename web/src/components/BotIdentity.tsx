@@ -3,21 +3,20 @@ import { createPortal } from "react-dom";
 import { useBoard } from "../store/board";
 import { getDaemonClient } from "../store/board-connect";
 import { blankTask } from "../store/canvasTask";
-import type { Bot, BotSkin } from "../store/bots";
+import type { Bot } from "../store/bots";
 import "./BotIdentity.css";
 
-const palettes: {name:string; colors:BotSkin["colors"]}[] = [
-  {name:"Graphite",colors:["#cbcdd4","#191b21","#ffffff"]},
-  {name:"Orchid",colors:["#a68aff","#fff7ff","#dc247f"]},
-  {name:"Neon",colors:["#986bff","#110e1b","#96ff64"]},
-  {name:"Solar",colors:["#ffc24c","#241729","#fff5c0"]},
-  {name:"Frost",colors:["#87dfff","#102954","#b8fff2"]},
-];
-const shapes=["orbit","lynx","pixel"] as const;
-const initial:BotSkin={shape:"orbit",colors:palettes[0].colors};
-
-export function BotFace({bot,size=32}:{bot:Pick<Bot,"avatar"|"skin">;size?:number}) {
-  const {shape,colors}=bot.skin??initial;
+export function BotFace({bot,size=32}:{bot:Pick<Bot,"avatar"|"skin"> & {name?:string};size?:number}) {
+  if(!bot.skin || bot.avatar) {
+    const letter=Array.from(bot.name?.trim() || "")[0]?.toUpperCase();
+    return <span className="bot-face bot-portrait" aria-hidden="true" style={{width:size,height:size,fontSize:size*.43}}>
+      {bot.avatar?.startsWith("data:image/jpeg;base64,") ? <img src={bot.avatar} alt=""/> : letter ||
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" strokeLinecap="round">
+          <rect x="3" y="5" width="18" height="14" rx="4"/><circle cx="9" cy="10" r="1.5"/><path d="m5 18 5-5 3 3 4-5 4 4"/>
+        </svg>}
+    </span>;
+  }
+  const {shape,colors}=bot.skin;
   const [body,mask,eyes]=colors;
   const photo=bot.avatar?.startsWith("data:image/jpeg;base64,");
   return <span className="bot-face" data-shape={shape} aria-hidden="true" style={{width:size,height:size,backgroundColor:body}}>
@@ -43,28 +42,6 @@ export function BotFace({bot,size=32}:{bot:Pick<Bot,"avatar"|"skin">;size?:numbe
         </>}
       </svg>}
   </span>;
-}
-
-export function SkinEditor({bot,change}:{bot:Bot;change:(next:Bot)=>void}) {
-  if(bot.avatar) return null;
-  const skin=bot.skin??initial;
-  const update=(patch:Partial<BotSkin>)=>change({...bot,skin:{...skin,...patch}});
-  return <details className="bot-skins">
-    <summary>Customize robot <span>{skin.shape}</span></summary>
-    <div className="bot-shapes">{shapes.map(shape=>
-      <button key={shape} type="button" aria-label={shape+" shape"} aria-pressed={skin.shape===shape} onClick={()=>update({shape})}>
-        <BotFace bot={{skin:{...skin,shape}}} size={40}/>{shape}
-      </button>)}</div>
-    <div className="bot-palettes">{palettes.map(({name,colors})=>
-      <button key={name} type="button" aria-label={name+" palette"} title={name} aria-pressed={colors.join()===skin.colors.join()} onClick={()=>update({colors})}>
-        {colors.map((color,i)=><i key={i} style={{backgroundColor:color}}/>)}
-      </button>)}</div>
-    <div className="bot-colors">{["Shell","Visor","Eyes"].map((part,i)=>
-      <label key={part}><input aria-label={part+" color"} type="color" value={skin.colors[i]} onChange={e=>{
-        const colors:BotSkin["colors"]=[...skin.colors];
-        colors[i]=e.target.value; update({colors});
-      }}/>{part}</label>)}</div>
-  </details>;
 }
 
 export function BotLabel({bot}:{bot:Bot}) {

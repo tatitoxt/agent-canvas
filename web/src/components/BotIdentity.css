@@ -18,3 +18,5 @@
 .bot-review p{margin:7px 0 12px}
 .bot-review footer{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
 .bot-review footer button{min-height:29px}
+.bot-face.bot-portrait{border-radius:50%;background:linear-gradient(145deg,#41434a,#22242a);color:#fafafa;font-weight:550}
+.bot-portrait svg{width:44%;height:44%;opacity:.75}

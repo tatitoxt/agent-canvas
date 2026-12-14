@@ -27,9 +27,6 @@
 .bot-profiles [role=status]{display:block;color:var(--cv-accent);margin:8px 0}
 .bot-profiles .bot-identity{gap:14px}
 .bot-profiles .bot-photo{position:relative;display:flex;background:none;padding:0;border:0;border-radius:18px}
-.bot-photo>span:last-child{display:grid;place-items:center;position:absolute;right:-3px;bottom:-2px;width:20px;height:20px;border:2px solid var(--cv-panel-bg);border-radius:50%;background:var(--cv-ink);color:var(--cv-panel-bg);font:600 15px/1 system-ui}
-.bot-profiles .photo-help{margin-top:-5px}
-.bot-profiles .photo-help button{padding:0;min-height:18px;background:none;border:none;color:var(--cv-accent)}
 .bot-profiles .profile-pair{gap:12px}
 .bot-profiles .bot-starters{flex-wrap:wrap;gap:6px}
 .bot-profiles .bot-starters button{border-radius:99px;min-height:26px;padding:4px 9px}
@@ -54,18 +51,29 @@
   .bot-profiles .bot-starters button{font-size:11px;padding-inline:6px}
   .bot-profiles .bot-run b{flex-basis:100%}
 }
-.bot-skins{border-block:1px solid var(--cv-hairline-strong);padding:9px 0}
-.bot-skins summary{cursor:pointer;font-size:12px;font-weight:550}
-.bot-skins summary span{float:right;color:var(--cv-ink-dim);text-transform:capitalize}
-.bot-skins>div{margin-top:10px}
-.bot-skins .bot-shapes button,.bot-skins .bot-palettes button{flex:1;display:flex;justify-content:center;align-items:center;gap:6px;text-transform:capitalize;flex-wrap:wrap}
-.bot-skins button[aria-pressed=true]{background:color-mix(in srgb,var(--cv-accent) 9%,transparent)}
-.bot-skins .bot-palettes button{padding-inline:2px;gap:0}
-.bot-palettes i{width:15px;height:15px;border-radius:50%;box-shadow:0 0 0 1px #ffffff25}
-.bot-palettes i+i{margin-left:-3px}
-.bot-profiles .bot-colors label{display:flex;align-items:center;justify-content:center;cursor:pointer}
-.bot-profiles .bot-colors input[type=color]{width:24px;height:24px;padding:0;border:0;border-radius:6px;overflow:hidden;cursor:pointer}
-.bot-colors input::-webkit-color-swatch-wrapper{padding:0}
-.bot-colors input::-webkit-color-swatch{border:0}
-@container(max-width:360px){.bot-skins .bot-shapes button{flex-direction:column;padding-inline:2px}}
 .bot-profiles button.primary:disabled{background:transparent;color:var(--cv-ink-dim);border-style:dashed;opacity:.58;cursor:not-allowed}
+.bot-profiles form{gap:17px;max-width:580px;margin:auto}
+.bot-profiles h3{font-size:17px;line-height:1.25;letter-spacing:-.35px;margin:0}
+.bot-profiles .bot-photo{border-radius:50%;flex:none}
+.bot-profiles .bot-person{display:grid;flex:1;gap:5px}
+.bot-person .photo-help{flex-wrap:wrap;gap:5px 9px}
+.bot-person .photo-help button{min-height:20px;border:none;background:transparent;font-size:12px;padding:0}
+.bot-person .photo-help button:hover{text-decoration:underline}
+.bot-profiles .bot-choice{position:relative;display:flex;align-items:center}
+.bot-profiles .bot-choice select{appearance:none;padding:0 34px 0 11px;height:37px;cursor:pointer}
+.bot-choice::after,.bot-context summary::after{content:"";width:6px;height:6px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:translateY(-2px) rotate(45deg);opacity:.7;pointer-events:none;position:absolute;right:15px}
+.bot-choice.has-mark>:first-child{position:absolute;left:11px;pointer-events:none}
+.bot-profiles .has-mark select{padding-left:33px}
+.bot-profiles .bot-brief{position:relative}
+.bot-profiles textarea{padding:11px 12px;line-height:1.55;resize:vertical}
+.bot-profiles .bot-starters{margin-top:7px}
+.bot-profiles .bot-starters button{color:var(--cv-ink-dim);background:transparent}
+.bot-profiles .bot-starters button:hover{color:var(--cv-ink)}
+.bot-context{border-block:1px solid var(--cv-hairline-strong)}
+.bot-context summary{position:relative;display:flex;align-items:center;justify-content:space-between;padding:12px 34px 12px 0;cursor:pointer;font-size:13px;font-weight:500}
+.bot-context summary::-webkit-details-marker{display:none}
+.bot-context[open] summary::after{transform:rotate(225deg)}
+.bot-profiles .bot-memory{margin:0 0 8px;flex-wrap:wrap}
+.bot-context textarea{margin-bottom:10px}
+.bot-profiles form .bot-actions{bottom:-16px;margin-top:-4px;padding-block:12px}
+.bot-profiles form .bot-actions button{min-height:34px;padding-inline:16px}

@@ -36,6 +36,7 @@ exec cat
     await panel.getByLabel("Instructions").fill("Check accessibility and report keyboard navigation issues.");
     await panel.getByText("Save bot").click();
     await panel.getByText("Edit",{exact:true}).click();
+    await panel.locator(".bot-context summary").click();
     await panel.getByLabel("Memory").fill("Safari first");
     await panel.screenshot({path:info.outputPath("profile.png")});
     await panel.getByText("Save bot").click();
@@ -82,10 +83,25 @@ test("Inbox reminders stay supervised, reuse one draft and skip only one occurre
   const avatar=readFileSync(resolve(import.meta.dirname,"../public/canvas-mark-64.png"));
   await upload.setInputFiles({name:"bad.svg",mimeType:"image/svg+xml",buffer:Buffer.from("<svg/>")});
   await expect(panel.getByRole("alert")).toBeVisible();
-  await upload.setInputFiles({name:"face.png",mimeType:"image/png",buffer:avatar});
+  await panel.locator("form").evaluate((form,bytes)=>{
+    const transfer=new DataTransfer();
+    transfer.items.add(new File([new Uint8Array(bytes)],"face.png",{type:"image/png"}));
+    form.dispatchEvent(new DragEvent("drop",{dataTransfer:transfer,bubbles:true,cancelable:true}));
+  },Array.from(avatar));
   await expect(panel.getByText("Remove image")).toBeVisible();
+  await panel.getByText("Remove image").click();
+  await panel.getByLabel("Name",{exact:true}).evaluate((input,bytes)=>{
+    const clipboardData=new DataTransfer();
+    clipboardData.items.add(new File([new Uint8Array(bytes)],"pasted.png",{type:"image/png"}));
+    input.dispatchEvent(new ClipboardEvent("paste",{clipboardData,bubbles:true,cancelable:true}));
+  },Array.from(avatar));
+  await expect(panel.locator(".bot-photo img")).toBeVisible();
+  await panel.getByText("Remove image").click();
+  await upload.setInputFiles({name:"face.png",mimeType:"image/png",buffer:avatar});
+  await expect(panel.locator(".bot-photo img")).toBeVisible();
   await panel.getByText("Test UI",{exact:true}).click();
   await expect(panel.getByLabel("Instructions")).toHaveValue(/narrow/);
+  await panel.locator(".bot-context summary").click();
   await panel.getByLabel("Include in tasks").uncheck();
   await panel.getByRole("combobox",{name:"Agent"}).selectOption("amp");
   await panel.getByLabel("Instructions").fill("Review keyboard shortcuts in the checkout form.");
@@ -113,11 +129,11 @@ test("Inbox reminders stay supervised, reuse one draft and skip only one occurre
   await page.getByLabel("Unpin bot").click();
   await expect(pin).toHaveCount(0);
   await card.getByText("Edit",{exact:true}).click();
+  await panel.locator(".bot-context summary").click();
   await expect(panel.getByLabel("Include in tasks")).not.toBeChecked();
   await expect(panel.locator(".bot-skins")).toHaveCount(0);
   await panel.getByText("Remove image").click();
-  await panel.locator(".bot-skins summary").click();
-  await panel.getByLabel("pixel shape").click();
+  await expect(panel.locator(".bot-photo img")).toHaveCount(0);
   await panel.getByText("Cancel",{exact:true}).click();
   await expect(card.locator(".bot-face img")).toBeVisible();
   const bell=page.locator(".cv-topbar-fuse").getByRole("button",{name:"Inbox",exact:true});
@@ -168,7 +184,7 @@ test("Bot editor fits narrow and wide windows with long labels",async({page},inf
   await expect(panel.getByRole("alert")).toContainText("2,400 bytes");
   await expect(panel.getByText("Save bot")).toBeDisabled();
   await panel.getByLabel("Instructions").fill("x".repeat(240));
-  await panel.locator(".bot-skins summary").click();
+  await panel.locator(".bot-context summary").click();
   for(const width of [320,460,700]){
     await editor.evaluate((el,w)=>{el.style.width=w+"px";el.style.maxWidth="none";},width);
     await expect.poll(()=>editor.evaluate(el=>el.scrollWidth-el.clientWidth)).toBeLessThanOrEqual(1);
@@ -189,11 +205,9 @@ test("Pinned bot opens a draft and Inbox remembers the sender after closing the 
   const panel=page.locator('[data-panel="bots"]');
   await panel.getByText("New bot").click();
   await panel.getByLabel("Name",{exact:true}).fill("Atlas");
-  await panel.locator(".bot-skins summary").click();
-  await panel.getByLabel("lynx shape").click();
-  await panel.getByLabel("Neon palette").click();
+  await expect(panel.locator(".bot-photo")).toHaveText("A");
   await panel.locator(".bot-profiles").evaluate(el=>el.scrollTop=0);
-  await panel.screenshot({path:info.outputPath("skin.png")});
+  await panel.screenshot({path:info.outputPath("identity.png")});
   await panel.getByRole("combobox",{name:"Agent"}).selectOption("amp");
   await panel.getByText("Review code",{exact:true}).click();
   await panel.getByText("Save bot").click();
@@ -208,7 +222,7 @@ test("Pinned bot opens a draft and Inbox remembers the sender after closing the 
   const pin=page.getByLabel("Open Atlas task");
   await expect(pin).toBeVisible();
   expect((await pin.boundingBox())!.x).toBeGreaterThan(210);
-  await expect(pin.locator('[data-shape="lynx"]')).toBeVisible();
+  await expect(pin.locator(".bot-portrait")).toHaveText("A");
   await pin.click();
   const task=page.locator('[data-panel="task"]');
   await expect(task.getByText("Atlas",{exact:true})).toBeVisible();
