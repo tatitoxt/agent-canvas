@@ -66,3 +66,52 @@ exec cat
     await panel.screenshot({path:info.outputPath("runs.png")});
   } finally {writeFileSync(bin,old)}
 });
+
+test("Inbox reminders stay supervised, reuse one draft and skip only one occurrence",async({page},info)=>{
+  page.setDefaultTimeout(6000);
+  const {repo}=await boot(page);
+  const {execFileSync}=await import("node:child_process");
+  expect(repo).toContain("canvas-e2e-repo-");
+  await page.locator("button[title^='Tools —']").click();
+  await page.getByRole("button",{name:"Add Bots to canvas"}).click();
+  const panel=page.locator('[data-panel="bots"]');
+  await panel.getByText("New bot").click();
+  await panel.getByLabel("Name",{exact:true}).fill("Orbit");
+  await panel.getByRole("combobox",{name:"Agent"}).selectOption("amp");
+  await panel.getByLabel("Instructions").fill("Review keyboard shortcuts in the checkout form.");
+  await panel.getByRole("combobox",{name:"Inbox reminder"}).selectOption("60");
+  await panel.screenshot({path:info.outputPath("hourly.png")});
+  await panel.getByText("Save bot").click();
+  await expect(panel.getByLabel("Draft task with Orbit")).toBeVisible();
+  const bell=page.locator(".cv-topbar-fuse").getByRole("button",{name:"Inbox",exact:true});
+  const badge=bell.getByTitle("1 pending in Inbox");
+  const inbox=page.locator('.glass-panel[data-panel="inbox"]');
+  async function due(){
+    execFileSync("python3",["-c",`
+import sqlite3,sys
+with sqlite3.connect("file:"+sys.argv[1]+"?mode=rw",uri=True) as db:
+    assert db.execute("UPDATE bot_reminders SET due=datetime('now','-1 minute') WHERE minutes=60").rowcount==1
+`,resolve(repo,".canvas","board.db")]);
+    await page.reload();
+    await expect(badge).toBeVisible({timeout:10000});
+    await bell.click();
+    await expect(inbox.getByText("Orbit")).toBeVisible();
+  }
+  await due();
+  await inbox.screenshot({path:info.outputPath("inbox.png")});
+  await inbox.getByText("Skip this time").click();
+  await expect(badge).toHaveCount(0);
+  await expect(inbox.getByText("Orbit")).toHaveCount(0);
+  await due();
+  await inbox.getByText("Review on canvas").click();
+  const task=page.locator('[data-panel="task"]');
+  await expect(task).toBeVisible();
+  await expect(inbox).toHaveCount(0);
+  await bell.click();
+  await inbox.getByText("Review on canvas").click();
+  await expect(task).toHaveCount(1);
+  await expect(page.locator(".react-flow__node-agent")).toHaveCount(0);
+  await task.getByRole("button",{name:"Start",exact:true}).click();
+  await expect(badge).toHaveCount(0);
+  await expect(page.locator(".react-flow__node-agent")).toHaveCount(1);
+});

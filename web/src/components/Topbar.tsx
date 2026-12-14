@@ -1,3 +1,4 @@
+import { useBotReminders } from "../store/botReminders";
 import { inboxItems } from "../store/inbox";
 import { ChromeCount } from "./ChromeCount";
 import { memo, useEffect, useRef, useState } from "react";
@@ -147,7 +148,7 @@ export const Topbar = memo(function Topbar({
     (agents[e.from]?.board_id ?? agents[e.to]?.board_id ?? "main") === activeBoard,
   );
   const delegated = boardEdges.filter((e) => e.state === "delegated").length;
-  const notifCount = inboxItems({ agents, edges, approvals, attention, dismissedReturns }).pending;
+  const notifCount = useBotReminders(true).length + inboxItems({ agents, edges, approvals, attention, dismissedReturns }).pending;
 
   const shapes = useBoard((s) => s.shapes);
   const positions = useBoard((s) => s.positions);

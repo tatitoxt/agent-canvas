@@ -1,3 +1,4 @@
+import { refreshBotReminders } from "../store/botReminders";
 import { TaskBranchPicker } from "./TaskBranchPicker";
 import { useEffect, useRef, useState } from "react";
 import { PERMISSION_LEVELS, useBoard } from "../store/board";
@@ -86,7 +87,8 @@ export function TaskWindow({ id }: { id: string }) {
       try {
         const client = getDaemonClient();
         if (!client) throw new Error("Reconnect before starting.");
-        await client.bots(board, { kind: "reserve", bot: task.bot, task_id: id, run });
+        await client.bots(board, { kind: "reserve", bot: task.bot, ticket:task.ticket, task_id: id, run });
+        if (task.ticket) refreshBotReminders();
         const live = useBoard.getState();
         if (canvas !== live.canvasId || board !== live.activeBoard || client !== getDaemonClient() ||
           live.panelNodes[board]?.[id]?.task?.run !== run) return;

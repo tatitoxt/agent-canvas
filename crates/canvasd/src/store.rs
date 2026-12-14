@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 23;
+pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 24;
 const PENDING_RESTORE: &str = "restore-pending.db";
 const APPLYING_RESTORE: &str = "restore-applying.db";
 
@@ -727,7 +727,14 @@ impl Store {
                 );",
             )?;
             migration.execute_batch(
-                "CREATE TABLE IF NOT EXISTS automation_ticks (
+                "CREATE TABLE IF NOT EXISTS bot_reminders (
+                    board_id TEXT NOT NULL, bot_id TEXT NOT NULL,
+                    ticket TEXT NOT NULL UNIQUE, due TEXT NOT NULL,
+                    minutes INTEGER NOT NULL CHECK(minutes BETWEEN 1 AND 43200),
+                    PRIMARY KEY(board_id,bot_id)
+                );
+                CREATE INDEX IF NOT EXISTS bot_reminders_due ON bot_reminders(board_id,due);
+                CREATE TABLE IF NOT EXISTS automation_ticks (
                     automation_id TEXT NOT NULL, due_at TEXT NOT NULL,
                     claimed_at TEXT NOT NULL DEFAULT(datetime('now')),
                     state TEXT NOT NULL DEFAULT 'reserved', agent_id TEXT,
@@ -1300,6 +1307,7 @@ impl Store {
             ("local_bots", 22),
             ("bot_runs", 22),
             ("automation_ticks", 23),
+            ("bot_reminders", 24),
         ];
         for (table, introduced_in) in required_tables {
             if schema_version < introduced_in {

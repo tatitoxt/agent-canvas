@@ -1,3 +1,6 @@
+import { useBotReminders, refreshBotReminders } from "../store/botReminders";
+import { getDaemonClient } from "../store/board-connect";
+import { blankTask } from "../store/canvasTask";
 import { inboxItems } from "../store/inbox";
 import { Icon } from "./icons";
 import "./InboxPanel.css";
@@ -92,7 +95,9 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
   };
   const { needsYou, possiblyWaiting, inFlight, done } =
     inboxItems({ agents, edges, approvals, attention, dismissedReturns });
-  const empty =
+  const reminders = useBotReminders();
+  const [skipError,setSkipError] = useState("");
+  const empty = reminders.length === 0 &&
     held.length === 0 && alerts.length === 0 && needsYou.length === 0 && possiblyWaiting.length === 0 &&
     inFlight.length === 0 && done.length === 0;
 
@@ -102,6 +107,32 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
       style={{ ...panelRoot, padding: "12px 10px" }}
     >
       <div style={{ flex: 1, overflowY: "auto", display: empty ? "flex" : undefined, flexDirection: empty ? "column" : undefined }}>
+        {reminders.length>0 && <div style={groupLabel}>Scheduled reviews</div>}
+        {skipError && <p role="alert">{skipError}</p>}
+        {reminders.map(({ticket,bot,due})=><section key={ticket} style={{padding:12,borderRadius:12,background:"var(--cv-ink-fill-control)",marginBottom:8,overflowWrap:"anywhere"}}>
+          <strong>{bot.name}</strong> · <small>{bot.cli} · {new Date(due.replace(" ","T")+"Z").toLocaleString()}</small>
+          <p>{bot.instructions}</p>
+          <button className="cv-mini-btn" style={{color:"var(--cv-accent)"}} onClick={()=>{
+            const s=useBoard.getState();
+            const existing=Object.entries(s.panelNodes[s.activeBoard]??{}).find(([,n])=>n.task?.ticket===ticket);
+            if (s.panelNodes[s.activeBoard]?.["panel-inbox"]) s.closePanelNode("panel-inbox");
+            s.requestNav("canvas");
+            if (existing) {
+              const [id,node]=existing;
+              if(node.collapsed) s.collapsePanelNode(id);
+              s.bringCardToFront(id); s.requestFocus(id);
+            } else s.openPanelNode("task",undefined,undefined,{...blankTask,bot,ticket,cli:bot.cli,workspace:bot.workspace,text:"Follow the scheduled review instructions."});
+          }}>Review on canvas</button>{" "}
+          <button className="cv-mini-btn" onClick={async()=>{
+            setSkipError("");
+            try {
+              const client=getDaemonClient();
+              if (!client) throw new Error("Reconnect to skip.");
+              await client.bots(useBoard.getState().activeBoard,{kind:"skip",ticket});
+            } catch(e) {setSkipError(String(e));}
+            finally {refreshBotReminders();}
+          }}>Skip this time</button>
+        </section>)}
         {empty && (
           <EmptyState
             icon="inbox"

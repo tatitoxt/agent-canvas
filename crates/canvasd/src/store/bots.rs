@@ -13,12 +13,18 @@ pub struct Bot {
     pub memory: String,
     #[serde(default)]
     pub paused: bool,
+    #[serde(default)]
+    pub minutes: u32,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum BotAction {
     List,
+    Due,
+    Skip {
+        ticket: String,
+    },
     SetPaused {
         id: String,
         paused: bool,
@@ -28,6 +34,7 @@ pub enum BotAction {
     },
     Reserve {
         bot: Bot,
+        ticket: Option<String>,
         task_id: String,
         run: String,
     },
@@ -44,7 +51,15 @@ pub struct BotRun {
 }
 
 #[derive(Debug, Serialize, Clone)]
+pub struct Reminder {
+    pub ticket: String,
+    pub due: String,
+    pub bot: Bot,
+}
+
+#[derive(Debug, Serialize, Clone)]
 pub struct BotData {
+    pub reminders: Vec<Reminder>,
     pub bots: Vec<Bot>,
     pub runs: Vec<BotRun>,
 }
@@ -53,6 +68,28 @@ impl Store {
     pub fn bot_action(&self, board: &str, action: BotAction) -> Result<BotData> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
+        // Resolve one occurrence together with its run reservation. Missed intervals
+        // coalesce into one review, never a burst of unattended processes.
+        if let BotAction::Skip { ticket }
+        | BotAction::Reserve {
+            ticket: Some(ticket),
+            ..
+        } = &action
+        {
+            let owner = match &action {
+                BotAction::Reserve { bot, .. } => Some(&bot.id),
+                _ => None,
+            };
+            let changed=tx.execute("UPDATE bot_reminders SET ticket=?3,due=datetime('now','+' || minutes || ' minutes')
+                WHERE board_id=?1 AND ticket=?2 AND due<=datetime('now') AND (?4 IS NULL OR bot_id=?4)
+                AND EXISTS (SELECT 1 FROM local_bots b WHERE b.board_id=bot_reminders.board_id
+                    AND b.id=bot_reminders.bot_id AND NOT json_extract(b.profile,'$.paused'))",
+                (board,ticket,uuid::Uuid::new_v4().to_string(),owner))?;
+            ensure!(
+                changed == 1,
+                "Reminder paused, changed or already handled. Check Inbox."
+            );
+        }
         if let BotAction::SetPaused { id, paused } = &action {
             let raw: String = tx.query_row(
                 "SELECT profile FROM local_bots WHERE board_id=?1 AND id=?2",
@@ -97,6 +134,25 @@ impl Store {
             profile.paused = saved.as_ref().is_some_and(|b| b.paused);
             match &action {
                 BotAction::Save { .. } => {
+                    ensure!(profile.minutes <= 43200, "Choose up to 30 days");
+                    if saved.as_ref() != Some(&profile) {
+                        tx.execute(
+                            "DELETE FROM bot_reminders WHERE board_id=?1 AND bot_id=?2",
+                            (board, &bot.id),
+                        )?;
+                        if profile.minutes > 0 {
+                            tx.execute(
+                                "INSERT INTO bot_reminders(board_id,bot_id,ticket,due,minutes)
+                                VALUES(?1,?2,?3,datetime('now','+' || ?4 || ' minutes'),?4)",
+                                (
+                                    board,
+                                    &bot.id,
+                                    uuid::Uuid::new_v4().to_string(),
+                                    profile.minutes,
+                                ),
+                            )?;
+                        }
+                    }
                     tx.execute(
                         "INSERT INTO local_bots(board_id,id,profile) VALUES(?1,?2,?3)
                         ON CONFLICT(board_id,id) DO UPDATE SET profile=excluded.profile",
@@ -126,8 +182,23 @@ impl Store {
                     )?;
                     ensure!(count == 1, "Task already reserved or bot changed. Check history before creating a new task.");
                 }
-                BotAction::List | BotAction::SetPaused { .. } => unreachable!(),
+                _ => unreachable!(),
             }
+        }
+        let reminders = tx.prepare("SELECT r.ticket,r.due,b.profile FROM bot_reminders r
+                JOIN local_bots b ON b.board_id=r.board_id AND b.id=r.bot_id
+                WHERE r.board_id=?1 AND r.due<=datetime('now') AND NOT json_extract(b.profile,'$.paused')
+                ORDER BY r.due,r.ticket")?
+            .query_map([board],|row|Ok((row.get(0)?,row.get(1)?,row.get::<_,String>(2)?)))?
+            .map(|result| {let (ticket,due,raw)=result?; Ok(Reminder{ticket,due,bot:serde_json::from_str(&raw)?})})
+            .collect::<Result<Vec<Reminder>>>()?;
+        if matches!(action, BotAction::Due | BotAction::Skip { .. }) {
+            tx.commit()?;
+            return Ok(BotData {
+                reminders,
+                bots: vec![],
+                runs: vec![],
+            });
         }
         let bots = tx
             .prepare("SELECT profile FROM local_bots WHERE board_id=?1 ORDER BY rowid")?
@@ -141,13 +212,95 @@ impl Store {
             .query_map([board], |row| Ok(BotRun {bot_id:row.get(0)?, task_id:row.get(1)?,run:row.get(2)?,created:row.get(3)?, agent_id:row.get(4)?,status:row.get(5)?}))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         tx.commit()?;
-        Ok(BotData { bots, runs })
+        Ok(BotData {
+            bots,
+            runs,
+            reminders,
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn supervised_reminders_survive_restart_and_resolve_once() {
+        let root = tempfile::tempdir().unwrap();
+        let db = Store::open(root.path()).unwrap();
+        let bot = Bot {
+            id: uuid::Uuid::new_v4().to_string(),
+            name: "Scout".into(),
+            workspace: String::new(),
+            cli: "amp".into(),
+            instructions: "Review".into(),
+            memory: String::new(),
+            paused: false,
+            minutes: 30,
+        };
+        db.bot_action("main", BotAction::Save { bot: bot.clone() })
+            .unwrap();
+        let expire = |db: &Store| {
+            db.conn
+                .lock()
+                .unwrap()
+                .execute("UPDATE bot_reminders SET due='2001-01-01 00:00:00'", [])
+                .unwrap()
+        };
+        expire(&db);
+        drop(db);
+        let db = Store::open(root.path()).unwrap();
+        let list = || db.bot_action("main", BotAction::Due).unwrap().reminders;
+        let ticket = list()[0].ticket.clone();
+        assert_eq!(ticket, list()[0].ticket);
+        assert!(db
+            .bot_action(
+                "other",
+                BotAction::Skip {
+                    ticket: ticket.clone()
+                }
+            )
+            .is_err());
+        let toggle = |paused| {
+            db.bot_action(
+                "main",
+                BotAction::SetPaused {
+                    id: bot.id.clone(),
+                    paused,
+                },
+            )
+            .unwrap()
+        };
+        assert!(toggle(true).reminders.is_empty());
+        assert_eq!(toggle(false).reminders.len(), 1);
+        let reserve = |bot| {
+            db.bot_action(
+                "main",
+                BotAction::Reserve {
+                    bot,
+                    ticket: Some(ticket.clone()),
+                    run: "Task 42".into(),
+                    task_id: "panel-task-42".into(),
+                },
+            )
+        };
+        let mut changed = bot.clone();
+        changed.instructions = "Changed".into();
+        assert!(reserve(changed).is_err());
+        assert_eq!(list()[0].ticket, ticket);
+        assert!(reserve(bot.clone()).is_ok());
+        assert!(reserve(bot).is_err());
+        assert!(list().is_empty());
+        expire(&db);
+        let skip = BotAction::Skip {
+            ticket: list()[0].ticket.clone(),
+        };
+        assert_eq!(db.bot_action("main", skip).unwrap().reminders.len(), 0);
+        assert_eq!(
+            db.bot_action("main", BotAction::List).unwrap().runs.len(),
+            1
+        );
+    }
+
     #[test]
     fn version_21_boards_gain_empty_bot_tables() {
         let root = tempfile::tempdir().unwrap();
@@ -175,10 +328,12 @@ mod tests {
             instructions: "Review".into(),
             memory: "Use Rust".into(),
             paused: false,
+            minutes: 0,
         };
         db.bot_action("main", BotAction::Save { bot: bot.clone() })
             .unwrap();
         let reserve = || BotAction::Reserve {
+            ticket: None,
             bot: bot.clone(),
             task_id: "panel-task-1".into(),
             run: "Task 1".into(),

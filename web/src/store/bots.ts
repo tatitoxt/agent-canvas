@@ -6,10 +6,12 @@ export interface Bot {
   instructions: string;
   memory: string;
   paused?: boolean;
+  minutes?: number;
 }
-export type BotAction = { kind: "set_paused"; id: string; paused: boolean } | { kind: "list" } | { kind: "save"; bot: Bot } |
-  { kind: "reserve"; bot: Bot; task_id: string; run: string };
+export type BotAction = {kind:"due"} | {kind:"skip";ticket:string} | { kind: "set_paused"; id: string; paused: boolean } | { kind: "list" } | { kind: "save"; bot: Bot } |
+  { kind: "reserve"; ticket?:string; bot: Bot; task_id: string; run: string };
 export type BotData = {
+  reminders: {ticket:string; due:string; bot:Bot}[];
   bots: Bot[];
   runs: { bot_id: string; task_id: string; run: string; created: string; agent_id: string | null; status: string }[];
 };

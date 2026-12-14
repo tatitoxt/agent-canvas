@@ -1,3 +1,4 @@
+import { refreshBotReminders } from "../store/botReminders";
 import { useEffect, useRef, useState } from "react";
 import { useBoard } from "../store/board";
 import { getDaemonClient } from "../store/board-connect";
@@ -33,7 +34,7 @@ function Profiles({board}: {board:string}) {
       const result = await client.bots(board,bot && toggle ? {kind:"set_paused",id:bot.id,paused:!bot.paused} : bot ? {kind:"save",bot} : {kind:"list"});
       if (version.current !== request) return;
       setData(result);
-      if (bot) edit(undefined);
+      if (bot) {edit(undefined); refreshBotReminders();}
     } catch(e) { if (version.current === request) fail(String(e)); }
     finally { if (version.current === request) setBusy(false); }
   }
@@ -57,7 +58,11 @@ function Profiles({board}: {board:string}) {
       </select></label></div>
       <label>Instructions<textarea required rows={3} value={draft.instructions} onChange={e=>edit({...draft,instructions:e.target.value})}/></label>
       <label>Memory<textarea rows={2} value={draft.memory} onChange={e=>edit({...draft,memory:e.target.value})}/></label>
-      <small>Shared with the agent on Start. Keep secrets out.</small>
+      <label>Inbox reminder<select value={draft.minutes ?? 0} onChange={e=>edit({...draft,minutes:Number(e.target.value)})}>
+        <option value={0}>Manual only</option><option value={30}>Every 30 minutes</option>
+        <option value={60}>Hourly</option><option value={1440}>Daily</option><option value={10080}>Weekly</option>
+      </select></label>
+      <small>Reminders wait for Start. Memory goes to the agent. Keep secrets out.</small>
       <div><button disabled={busy} type="button" onClick={()=>{edit(undefined);fail("")}}>Cancel</button><button disabled={busy} className="primary">Save bot</button></div>
     </form> : <>
       <div><b>Project bots</b><button disabled={busy} onClick={()=>load()}>Refresh</button>
@@ -69,6 +74,7 @@ function Profiles({board}: {board:string}) {
         <button disabled={busy} onClick={()=>load(bot,true)}>{bot.paused ? "Resume" : "Pause"}</button>
         <button disabled={busy || bot.paused} aria-label={"Draft task with "+bot.name} onClick={()=>open(bot)}>New task</button></div>
         {bot.paused && <small role="status">Paused · Existing runs continue.</small>}
+        {!!bot.minutes && <small>Inbox · every {bot.minutes < 60 ? bot.minutes+" min" : bot.minutes < 1440 ? bot.minutes/60+" h" : bot.minutes/1440+" d"}</small>}
         <p>{bot.instructions}</p><small>{bot.cli} · {bot.workspace ? spaces[bot.workspace]?.name || "Missing workspace" : "Board repository"}</small>
       </article>)}
       {!!data?.runs.length && <h4>Recent runs</h4>}

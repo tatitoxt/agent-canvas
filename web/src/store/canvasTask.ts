@@ -7,6 +7,7 @@ export type CanvasTask = {
   cli: string;
   workspace: string;
   permission: string;
+  ticket?: string;
   bot?: import("./bots").Bot;
   model?: string;
   baseRef?: string;
