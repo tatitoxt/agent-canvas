@@ -355,6 +355,15 @@ test("Canvas agent conversations share a PTY with Terminal and open the correct 
     for (const agent of [builder, reviewer]) await agent.getByRole("button", { name: "Chat", exact: true }).click();
     const draft = reviewer.getByRole("textbox", { name: "Message Reviewer" });
     await expect(draft).toBeFocused();
+    await reviewer.screenshot({ path: info.outputPath("task.png") });
+    for (const [name, match] of [["Fix a bug", /^Reproduce/], ["Plan a task", /^Propose/], ["Review a change", /^Review/]] as const) {
+      await reviewer.getByRole("button", { name, exact: true }).click();
+      await expect(draft).toBeFocused();
+      await expect(draft).toHaveValue(match);
+      await expect(reviewer.getByRole("group", { name: "Draft a task" })).toHaveCount(0);
+      await expect(builder.getByRole("textbox", { name: "Message Builder" })).toHaveValue("");
+      await draft.fill("");
+    }
     await draft.fill("Check the changed files");
     const toggleDock = page.getByRole("button", { name: "Toggle Command Center dock" });
     await toggleDock.click();

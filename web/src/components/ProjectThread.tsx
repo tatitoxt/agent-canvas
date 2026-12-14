@@ -11,6 +11,7 @@ export function ProjectThread({ agent, canvas, project }: {
   canvas: string | null;
 }) {
   const [draft, setDraft] = useThreadDraft(canvas, agent.id);
+  const input = useRef<HTMLInputElement>(null);
   const log = useBoard(s => s.threadLog);
   const block = useBoard(s => projectThreadBlock(s, agent.id, canvas));
   const draftBlocked = useBoard(s => !!projectDraftBlock(s, agent.id, canvas));
@@ -31,9 +32,25 @@ export function ProjectThread({ agent, canvas, project }: {
           const el = event.currentTarget;
           stickToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 12;
         }}>
-        {!lines.length && <span className="cv-thread-empty">{project
-          ? `Message ${agent.name} here. Open Terminal for the full session.`
-          : "Messages and delivery updates will appear here."}</span>}
+        {!lines.length && <div className="cv-thread-empty">
+          {project ? <strong>What should {agent.name} work on in {project}?</strong>
+            : "Messages and delivery updates will appear here."}
+          {project && !draft && !draftBlocked && (
+            <div className="cv-task-starters" role="group" aria-label="Draft a task">
+              {[
+                ["Fix a bug", "Reproduce and fix this bug, then add a regression test: "],
+                ["Review a change", "Review without editing. Check for regressions in "],
+                ["Plan a task", "Propose a plan without editing files for "],
+              ].map(([label, prompt]) => (
+                <button type="button" key={label} onClick={() => {
+                  setDraft(prompt);
+                  setFailed(false);
+                  input.current?.focus();
+                }}>{label}</button>
+              ))}
+            </div>
+          )}
+        </div>}
         {lines.map((line, i) => {
           const kind = threadEntryKind(line);
           const partial = `… ${agent.name}: still monitoring; latest output (partial): `;
@@ -58,7 +75,7 @@ export function ProjectThread({ agent, canvas, project }: {
         setFailed(!sent);
         if (sent) setDraft("");
       }}>
-        <input aria-label={`Message ${agent.name}`} placeholder={`Message ${agent.name}…`} value={draft}
+        <input ref={input} aria-label={`Message ${agent.name}`} placeholder={`Message ${agent.name}…`} value={draft}
           autoComplete="off" disabled={draftBlocked} onChange={e => { setDraft(e.target.value); setFailed(false); }} />
         <button type="submit" disabled={!!error || !draft.trim()} aria-label="Send message">
           <Icon name="arrowup" size={15} />

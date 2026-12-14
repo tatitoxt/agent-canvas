@@ -217,3 +217,17 @@
 .cv-project-log summary { cursor: pointer; width: fit-content; }
 .cv-session-review { flex: none; padding: 4px 6px; color: var(--cv-ink); }
 .cv-session-modes button { min-width: 68px; }
+.cv-thread-empty strong { display: block; color: var(--cv-ink); font-size: var(--cv-text-xs); }
+.cv-task-starters { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.cv-task-starters button {
+  width: auto;
+  height: auto;
+  min-height: 28px;
+  padding: 4px 10px;
+  border: 1px solid var(--cv-hairline-strong);
+  border-radius: 999px;
+  color: var(--cv-ink);
+  background: var(--cv-ink-fill-control);
+  font: inherit;
+}
+.cv-task-starters button:is(:hover, :focus-visible) { background: var(--cv-ink-fill-active); border-color: var(--cv-accent); }
