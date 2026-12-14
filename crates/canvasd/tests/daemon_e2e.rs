@@ -2588,6 +2588,47 @@ async fn observer_does_not_receive_private_bot_terminal_output() {
         refused.iter().any(|m| m["type"] == "error"),
         "private transcript request must be rejected: {refused:?}"
     );
+
+    owner
+        .send(Message::Text(
+            json!({"cmd":"digest","board_id":"main"}).to_string().into(),
+        ))
+        .await
+        .unwrap();
+    let operator_digest = collect_until(&mut owner, wait, |m| m["type"] == "session_digest").await;
+    let operator_digest = operator_digest
+        .iter()
+        .find(|m| m["type"] == "session_digest")
+        .expect("operator digest should be answered");
+    assert!(
+        operator_digest["text"]
+            .as_str()
+            .unwrap_or("")
+            .contains("operator-secret-7f3"),
+        "operator digest should retain private terminal context: {operator_digest:?}"
+    );
+
+    observer
+        .send(Message::Text(
+            json!({"cmd":"digest","board_id":"main"}).to_string().into(),
+        ))
+        .await
+        .unwrap();
+    let observer_digest =
+        collect_until(&mut observer, wait, |m| m["type"] == "session_digest").await;
+    let observer_digest = observer_digest
+        .iter()
+        .find(|m| m["type"] == "session_digest")
+        .expect("observer digest should be answered");
+    let observer_text = observer_digest["text"].as_str().unwrap_or("");
+    assert!(
+        !observer_text.contains("operator-secret-7f3"),
+        "observer digest must not include private terminal output: {observer_text}"
+    );
+    assert!(
+        observer_text.contains("Operator-only bot terminal"),
+        "observer digest should explain the redaction: {observer_text}"
+    );
 }
 
 #[tokio::test]

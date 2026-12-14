@@ -1709,7 +1709,7 @@ async fn handle_socket(
                     // happen to choose the same request ID.
                     let direct = std::cell::RefCell::new(Vec::new());
                     handle_client_msg_scoped(&text, &state, &|msg| {
-                        if matches!(msg,ServerMsg::Bots{..}|ServerMsg::TaskBranches{..}|ServerMsg::Error{..}|ServerMsg::SpawnFailed{..}) {
+                        if matches!(msg,ServerMsg::Bots{..}|ServerMsg::TaskBranches{..}|ServerMsg::Error{..}|ServerMsg::SpawnFailed{..}|ServerMsg::SessionDigest{..}|ServerMsg::StudioDocMd{..}) {
                             if let Ok(json)=serde_json::to_string(&msg) {
                                 direct.borrow_mut().push(Message::Text(json.into()));
                             }
@@ -2449,12 +2449,18 @@ fn handle_client_msg_scoped(
         ClientMsg::NoteDelete { note_id } => {
             handlers::knowledge::handle_note_delete(state, send_control, note_id)
         }
-        ClientMsg::Digest { board_id } => {
-            handlers::knowledge::handle_digest(state, send_control, board_id)
-        }
-        ClientMsg::StudioDoc { board_id } => {
-            handlers::knowledge::handle_studio_doc(state, send_control, board_id)
-        }
+        ClientMsg::Digest { board_id } => handlers::knowledge::handle_digest(
+            state,
+            send_control,
+            board_id,
+            scope == TokenScope::Operator,
+        ),
+        ClientMsg::StudioDoc { board_id } => handlers::knowledge::handle_studio_doc(
+            state,
+            send_control,
+            board_id,
+            scope == TokenScope::Operator,
+        ),
         ClientMsg::MemoryRead { node_id } => {
             handlers::knowledge::handle_memory_read(state, send_control, node_id)
         }
