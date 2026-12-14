@@ -200,13 +200,23 @@ fn dirty_entries(status: &str) -> Vec<DirtyEntry> {
             if entry.path.is_empty() {
                 return None;
             }
-            // A rename's deletion side is already represented in the index
-            // when porcelain reports it as a rename. Only the destination
-            // path can be used as a valid add pathspec for further worktree
-            // changes; the missing source path makes `git add` fail.
+            let mut stage_paths = Vec::new();
+            if entry.worktree_status == b'R' {
+                // A worktree rename has no index entry for the source deletion
+                // yet. Stage the missing source before the destination so the
+                // commit records a rename rather than only adding a copy.
+                if let Some(original) = entry.original_path.clone() {
+                    stage_paths.push(original);
+                }
+            }
+            // An index rename's deletion side is already represented in the
+            // index. Only the destination path can be used as a valid add
+            // pathspec for further worktree changes; the missing source path
+            // makes `git add` fail.
+            stage_paths.push(entry.path.clone());
             Some(DirtyEntry {
-                display_path: entry.path.clone(),
-                stage_paths: vec![entry.path],
+                display_path: entry.path,
+                stage_paths,
                 index_status: entry.index_status,
                 worktree_status: entry.worktree_status,
             })
@@ -798,6 +808,16 @@ mod tests {
             .output()
             .unwrap();
         assert!(String::from_utf8_lossy(&status.stdout).contains("skipped.txt"));
+    }
+
+    #[test]
+    fn worktree_renames_stage_source_and_destination() {
+        let entries = super::dirty_entries(" R new-name.txt\0old-name.txt\0");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(
+            entries[0].stage_paths,
+            vec!["old-name.txt".to_string(), "new-name.txt".to_string()]
+        );
     }
 
     #[test]
