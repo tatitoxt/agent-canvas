@@ -19,3 +19,13 @@
 .cv-task .cv-project-thread { flex: 1; grid-template-rows: minmax(48px, 1fr) auto auto; padding: 0; }
 .cv-task .cv-project-log { height: auto; min-height: 0; }
 .cv-task > p { align-self: flex-end; background: var(--cv-ink-fill-control); border-radius: 12px 12px 4px 12px; padding: 7px 11px; max-width: 85%; max-height: 30%; overflow: auto; flex-shrink: 0; }
+.cv-task .cv-project-log { padding: 12px 4px; gap: 12px; font-size: 13px; line-height: 1.5; }
+.cv-task .cv-thread-author { color: var(--cv-ink-dim); margin-bottom: 4px; }
+.cv-task [data-kind="failure"] {
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, #ff806c 42%, transparent);
+  border-radius: 12px;
+  background: color-mix(in srgb, #ff806c 7%, transparent);
+}
+.cv-task [data-kind="failure"] summary { font-weight: 600; color: #ff917e; max-width: 100%; }
+.cv-task [data-kind="failure"] div { margin-top: 7px; font: 12px/1.5 var(--cv-font-mono); }

@@ -228,6 +228,9 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
                 },
               },
             });
+            const launch = Object.values(get().panelNodes[msg.board_id ?? "main"] ?? {})
+              .find(n => n.task?.run === msg.name && n.task?.cli === msg.command)?.task;
+            if (launch && !launch.agentId) get().watchTaskStart(msg.agent_id, launch.text.trim());
             // A spawn that was asked for a canvas terminal card (right-click
             // "New terminal") pops out at the remembered spot.
             const pendingTerminal = get().pendingTermPositions[msg.name];
@@ -1288,7 +1291,15 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
           }
           case "error": {
             if (msg.agent_id) {
-              set((st) => ({ terminalErrors: { ...st.terminalErrors, [msg.agent_id!]: msg.message } }));
+              const id = msg.agent_id;
+              const agent = get().agents[id];
+              const linked = agent && Object.values(get().panelNodes[agent.board_id ?? "main"] ?? {})
+                .some(n => n.task?.agentId === id || n.task?.run === agent.name);
+              set(st => ({
+                terminalErrors: { ...st.terminalErrors, [id]: msg.message },
+                ...(linked ? { threadLog: logLine(st.threadLog, "thread", "Terminal error: " + msg.message,
+                  id, threadKeyForCanvas(st.canvasId)) } : {}),
+              }));
             }
             if (msg.agent_id && /no pending input to (?:approve|deny)/i.test(msg.message)) {
               const agentId = msg.agent_id;

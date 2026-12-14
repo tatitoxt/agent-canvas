@@ -158,6 +158,8 @@ test("spawning from the chooser runs a live command in the selected workspace wo
 
   await page.locator("button[title^='Tasks']").click();
   await page.getByText("＋ new task", { exact: true }).click();
+  await expect(page.getByLabel("Task workspace")).toBeVisible();
+  await page.getByRole("button", { name: "Advanced spawn" }).click();
   const workspacePicker = page.locator("select[title='spawn inside this workspace — own git worktree']");
   await expect(workspacePicker).toBeVisible({ timeout: 5_000 });
   await workspacePicker.selectOption(workspaceId!);

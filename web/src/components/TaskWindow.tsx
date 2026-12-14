@@ -61,8 +61,11 @@ export function TaskWindow({ id }: { id: string }) {
         }}>Advanced spawn</button>}
     </header>
     {task.run ? <>
-      <p>{task.text}</p>
-      {agent ? <div className="cv-projects cv-canvas-thread"><ProjectThread agent={agent} canvas={canvas} /></div>
+      {!agent && !task.agentId && <p>{task.text}</p>}
+      {agent || task.agentId ? <div className="cv-projects cv-canvas-thread">
+        <ProjectThread agent={agent ?? { id: task.agentId!, name: task.run }} canvas={canvas}
+          taskPrompt={task.text} provider={taskAgents.find(a => a.cmd === task.cli)?.label ?? task.cli} />
+      </div>
         : expired ? <div role="status">Session unavailable. Check running agents before retrying.
           <button onClick={() => { setExpired(false); edit({ run: undefined, started: undefined, agentId: undefined }); }}>Return to draft</button>
         </div> : <p role="status">Waiting for the session…</p>}

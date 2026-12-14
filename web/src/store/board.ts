@@ -1,3 +1,4 @@
+import { taskOutput } from "./taskOutput";
 import { create } from "zustand";
 import { createConnectionSlice, getDaemonClient, getPendingCanvasClient, TOKEN } from "./board-connect";
 import { createDexSlice } from "./board-dex";
@@ -264,6 +265,7 @@ function newOutput(
   before: Uint8Array | undefined,
   sent: string,
   beforeEnd?: number,
+  fullTask = false,
 ): string {
   let start = -1;
   let appended = new Uint8Array();
@@ -314,6 +316,10 @@ function newOutput(
   }
   if (start >= 0 && before && start < buf.length) appended = buf.subarray(start);
   if (appended.length === 0) return truncated ? "[earlier terminal output truncated]" : "";
+  if (fullTask) {
+    const text = taskOutput(new TextDecoder().decode(appended).replace(ANSI_RX, ""), sent);
+    return truncated ? "[earlier terminal output truncated]\n" + text : text;
+  }
   const output = new TextDecoder()
     .decode(appended)
     .replace(ANSI_RX, "")
@@ -370,14 +376,18 @@ function watchReply(
   sentAtEnd?: number,
 ): () => void {
   const initial = get().agents[agentId];
+  const sourceCanvas = get().canvasId;
+  const fullTask = !!initial && Object.values(get().panelNodes[initial.board_id ?? "main"] ?? {})
+    .some(n => n.task?.agentId === agentId || n.task?.run === name);
   const beforeEnd = sentAtEnd ?? Math.max(
     ptyBufferWindow(before)?.end ?? 0,
     ptyBufferCursor(agentId) ?? 0,
     initial?.output_bytes ?? 0,
   );
   const collect = () => {
+    if (get().canvasId !== sourceCanvas) return "";
     const buf = get().ptyBuffers[agentId];
-    return buf ? newOutput(buf, before, sent, beforeEnd) : "";
+    return buf ? newOutput(buf, before, sent, beforeEnd, fullTask) : "";
   };
   const startedAt = Date.now();
   let lastOutput = "";
@@ -413,6 +423,7 @@ function watchReply(
   const cancel = () => finish(collect(), "interrupted");
   const poll = () => {
     if (stopped) return;
+    if (get().canvasId !== sourceCanvas) return finish(lastOutput, "missing");
     const out = collect();
     const agent = get().agents[agentId];
     if (!agent || agent.status === "exited") {
@@ -929,6 +940,7 @@ export type BoardState = {
    * client-side — no agent spawn, no token spend. Returns feedback text. */
   quickRequest: (text: string) => string | Promise<string>;
   /** THREAD — the board-commander chat log + intent runner. */
+  watchTaskStart: (id: string, prompt: string) => void;
   threadLog: ThreadLine[];
   threadSend: (text: string) => void;
   /** Send operator-authored text into one live agent through the same
@@ -1880,6 +1892,13 @@ export const useBoard = create<BoardState>((set, get) => ({
   // It also understands "spawn two codex / three reviewers": every spawn
   // is a delegation edge from the orchestrator, so the new agent lands
   // already wired (the cable IS the delegation).
+  watchTaskStart: (id, prompt) => {
+    const { agents, canvasId } = get();
+    const key = threadKeyForCanvas(canvasId);
+    if (!agents[id] || activeReplyWatches.has(id)) return;
+    watchReply(get, (text, agentId) => set(s => dexReplyPatch(s, key, text, agentId)),
+      id, agents[id].name, undefined, prompt, 0);
+  },
   threadLog: [],
   navRequest: null,
   ghCounts: {},

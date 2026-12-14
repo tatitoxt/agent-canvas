@@ -1,3 +1,4 @@
+import { taskFailure } from "../store/taskOutput";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useBoard, type LiveAgent } from "../store/board";
 import { projectDraftBlock, projectMessageError, projectThreadBlock, threadEntryKind } from "../store/projectThread";
@@ -5,7 +6,9 @@ import { Icon } from "./icons";
 import { useThreadDraft } from "../store/threadDraft";
 import "./ProjectThread.css";
 
-export function ProjectThread({ agent, canvas, project }: {
+export function ProjectThread({ agent, canvas, project, taskPrompt, provider }: {
+  taskPrompt?: string;
+  provider?: string;
   agent: Pick<LiveAgent, "id" | "name">;
   project?: string;
   canvas: string | null;
@@ -32,7 +35,9 @@ export function ProjectThread({ agent, canvas, project }: {
           const el = event.currentTarget;
           stickToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 12;
         }}>
-        {!lines.length && <div className="cv-thread-empty">
+        {taskPrompt && <div data-role="you" data-kind="message">{taskPrompt}</div>}
+        {!lines.length && taskPrompt && <span className="cv-thread-empty">{block || "Waiting for output…"}</span>}
+        {!lines.length && !taskPrompt && <div className="cv-thread-empty">
           {project ? <strong>What should {agent.name} work on in {project}?</strong>
             : "Messages and delivery updates will appear here."}
           {project && !draft && !draftBlocked && (
@@ -59,6 +64,25 @@ export function ProjectThread({ agent, canvas, project }: {
           const isReply = kind === "reply" && line.text.startsWith(reply);
           if (isPartial && lines[i + 1]?.role === "thread" &&
               lines[i + 1].text.startsWith(reply + line.text.slice(partial.length))) return null;
+          if (taskPrompt && kind === "activity" && line.text.startsWith("Terminal error: ")) {
+            return <details key={i} open data-kind="failure">
+              <summary>Terminal error · {provider}</summary>
+              <div>{line.text.slice("Terminal error: ".length)}</div>
+            </details>;
+          }
+          if (taskPrompt && (isPartial || isReply)) {
+            const body = line.text.slice(isPartial ? partial.length : reply.length);
+            const failure = taskFailure(body);
+            if (failure) return <details key={i} open data-kind="failure">
+              <summary>{failure} · {provider}</summary>
+              <div>{body}</div>
+            </details>;
+            const incomplete = isPartial || body.includes("(partial;") || body.includes("(CLI returned to prompt;");
+            return <div key={i} data-kind={incomplete ? "activity" : "reply"}>
+              <strong className="cv-thread-author">{provider}{incomplete ? " · Terminal output" : ""}</strong>
+              {body}
+            </div>;
+          }
           if (kind === "receipt" && line.text === `${agent.name}: input queued by Canvas; collecting reply.`) {
             return <details key={i} data-kind="receipt"><summary>Queued in terminal</summary>{line.text}</details>;
           }

@@ -467,3 +467,62 @@ test("Task drafts survive reload independently and Start launches a single PTY",
     writeFileSync(ampPath, previous);
   }
 });
+
+test("Task keeps the first answer and a later collapsible failure across reload", async ({page}, info) => {
+  await boot(page);
+  const bin = resolve(stack().home, "bin", "amp");
+  const old = readFileSync(bin);
+  try {
+    writeFileSync(bin, `#!/bin/sh
+IFS= read -r line
+printf 'Keyboard navigation is ready.\\nThe submit button still needs a visible focus ring.\\n'
+while IFS= read -r line; do printf 'ERROR: Test provider unavailable\\n'; done
+`);
+    await page.getByRole("button", {name:"New task",exact:true}).first().click();
+    const panel = page.locator('[data-panel="task"]');
+    await panel.getByLabel("Task agent").selectOption("amp");
+    await panel.getByLabel("Task description").fill("Review accessibility");
+    await panel.getByRole("button", {name:"Start",exact:true}).click();
+    const log = panel.getByRole("log");
+    await expect(log).toContainText("visible focus ring", {timeout:15000});
+    await panel.getByRole("textbox").fill("Check again");
+    await panel.getByRole("button", {name:"Send message"}).click();
+    const failure = log.locator('[data-kind="failure"]');
+    await expect(failure).toContainText("Test provider unavailable", {timeout:12000});
+    await failure.locator("summary").click();
+    await expect(failure.locator("div")).toBeHidden();
+    await page.reload();
+    await expect(failure).toContainText("Test provider unavailable");
+    await expect(log.getByText(/Keyboard navigation is ready/)).toHaveCount(1);
+    await expect(log.locator('[data-role="you"]')).toHaveText(["Review accessibility", "Check again"]);
+    await panel.screenshot({path:info.outputPath("history.png")});
+  } finally {
+    writeFileSync(bin, old);
+  }
+});
+
+test("Claude fixture renders a multiline answer beyond the old terminal excerpt", async ({ page }, info) => {
+  await boot(page);
+  const bin = resolve(stack().home, "bin", "claude");
+  const old = readFileSync(bin);
+  try {
+    writeFileSync(bin, `#!/bin/sh
+IFS= read -r line
+printf '%s\\n' 'Simulación de Claude Code' '1. Verificá que Tab recorra usuario, contraseña y el botón de ingreso en ese orden.' '2. Probá el envío con un campo vacío. El lector de pantalla debería anunciar el error.' '3. Confirmá que el foco vuelva al primer campo inválido.'
+exec cat
+`);
+    await page.getByRole("button", { name: "New task", exact: true }).first().click();
+    const panel = page.locator('[data-panel="task"]');
+    await panel.getByLabel("Task agent").selectOption("claude");
+    await panel.getByLabel("Task description").fill("¿Cómo pruebo la accesibilidad del login?");
+    await panel.getByRole("button", { name: "Start", exact: true }).click();
+    const log = panel.getByRole("log");
+    await expect(log).toContainText("primer campo inválido", { timeout: 15000 });
+    await expect(log).toContainText("Simulación de Claude Code");
+    await panel.screenshot({ path: info.outputPath("claude-fixture.png") });
+    await page.reload();
+    await expect(log).toContainText("primer campo inválido");
+  } finally {
+    writeFileSync(bin, old);
+  }
+});
