@@ -366,34 +366,69 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
               set({ pendingBoardCopy: null });
               const src = dup.src;
               const dst = msg.board_id;
-              const clone = <T,>(all: Record<string, Record<string, T>>, key: string) => {
-                const next = { ...all, [dst]: { ...(all[dst] ?? {}), ...(all[src] ?? {}) } };
-              persistCanvasValue(key, get().canvasId, next);
+              // Cards with unique identities must be duplicated under fresh ids.
+              // Sharing an id across boards couples the flat position map and can
+              // make a later move/size write overwrite the other copy. Singleton
+              // panels keep their semantic ids; they already are one-per-board.
+              const idMap = new Map<string, string>();
+              const remapId = (id: string) => {
+                const unique = id.startsWith("panel-task-") || /^(shape|card|md|web)-/.test(id);
+                if (!unique) return id;
+                let next = idMap.get(id);
+                if (!next) {
+                  const prefix = id.startsWith("panel-task-") ? "panel-task" : id.split("-")[0];
+                  next = `${prefix}-${uuidV4()}`;
+                  idMap.set(id, next);
+                }
                 return next;
               };
-              const shapes = clone(get().shapes, "cv-shapes");
-              const mdNodes = clone(get().mdNodes, "cv-mdnodes");
-              const mdNodeVaults = clone(get().mdNodeVaults, "cv-mdnode-vaults");
+              const cloneCards = <T,>(all: Record<string, Record<string, T>>, key: string, transform?: (value: T, id: string) => T) => {
+                const copied: Record<string, T> = {};
+                for (const [oldId, value] of Object.entries(all[src] ?? {})) {
+                  const id = remapId(oldId);
+                  copied[id] = transform ? transform(value, id) : value;
+                }
+                const next = { ...all, [dst]: { ...(all[dst] ?? {}), ...copied } };
+                persistCanvasValue(key, get().canvasId, next);
+                return next;
+              };
+              const shapes = cloneCards(get().shapes, "cv-shapes", (shape, id) => ({ ...shape, id }));
+              const mdNodes = cloneCards(get().mdNodes, "cv-mdnodes");
+              const mdNodeVaults = cloneCards(get().mdNodeVaults, "cv-mdnode-vaults");
               const mdNodeSizes = { ...get().mdNodeSizes };
-              for (const id of Object.keys(mdNodes[dst] ?? {})) {
-                const size = mdNodeSizes[`${src}:${id}`] ?? mdNodeSizes[id];
-                if (size) mdNodeSizes[`${dst}:${id}`] = { ...size };
+              for (const [oldId, id] of idMap) {
+                const size = mdNodeSizes[`${src}:${oldId}`] ?? mdNodeSizes[oldId];
+                if (size && oldId.startsWith("md-")) mdNodeSizes[`${dst}:${id}`] = { ...size };
               }
               persistCanvasValue("cv-mdnodesizes", get().canvasId, mdNodeSizes);
-              const panelNodes = clone(get().panelNodes, "cv-panelnodes");
-              const webNodes = clone(get().webNodes, "cv-webnodes");
+              const panelNodes = cloneCards(get().panelNodes, "cv-panelnodes", (panel, id) => {
+                if (!id.startsWith("panel-task-") || !panel.task) return panel;
+                // A copied task is a copy of the draft, not another handle to
+                // the original run/worktree (agents intentionally stay behind).
+                const { run: _run, started: _started, agentId: _agentId, ticket: _ticket, ...draft } = panel.task;
+                return { ...panel, task: draft };
+              });
+              const webNodes = cloneCards(get().webNodes, "cv-webnodes");
+              const webNodeSizes = { ...get().webNodeSizes };
+              for (const [oldId, id] of idMap) {
+                const size = webNodeSizes[`${src}:${oldId}`];
+                if (size && oldId.startsWith("web-")) webNodeSizes[`${dst}:${id}`] = { ...size };
+              }
+              persistCanvasValue("cv-webnodesizes", get().canvasId, webNodeSizes);
               // positions is a flat id → {x,y} map: copy the entries for the
               // cards we just cloned so they land in the same spots.
               const positions = { ...get().positions };
+              const copyPosition = (oldId: string) => {
+                const id = remapId(oldId);
+                if (positions[oldId]) positions[id] = { ...positions[oldId] };
+              };
               for (const id of [
-                ...Object.keys(shapes[dst] ?? {}),
-                ...Object.keys(mdNodes[dst] ?? {}),
-                ...Object.keys(panelNodes[dst] ?? {}),
-                ...Object.keys(webNodes[dst] ?? {}),
-              ]) {
-                if (positions[id]) positions[id] = { ...positions[id] };
-              }
-              set({ shapes, mdNodes, mdNodeVaults, mdNodeSizes, panelNodes, webNodes, positions });
+                ...Object.keys(get().shapes[src] ?? {}),
+                ...Object.keys(get().mdNodes[src] ?? {}),
+                ...Object.keys(get().panelNodes[src] ?? {}),
+                ...Object.keys(get().webNodes[src] ?? {}),
+              ]) copyPosition(id);
+              set({ shapes, mdNodes, mdNodeVaults, mdNodeSizes, panelNodes, webNodes, webNodeSizes, positions });
               get().setActiveBoard(dst);
               get().notify(`board duplicated — cards copied (agents stay on ${get().boards[src] ?? src})`);
             }

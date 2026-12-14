@@ -718,18 +718,24 @@ export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState,
       });
       return;
     }
+    const collision = [
+      get().termNodes,
+      get().panelNodes,
+      get().shapes,
+      get().mdNodes,
+      get().webNodes,
+    ].some((collection) => collection[boardId]?.[id] !== undefined) ||
+      (prefix === "orch-" && get().orchestrators[id]?.board === boardId);
+    if (collision) {
+      get().notify("That board already has this card. Move or close the existing copy first.");
+      return;
+    }
     const move = <T,>(all: Record<string, Record<string, T>>, key: string) => {
       const item = all[board]?.[id];
       if (!item) return all;
       const src = { ...(all[board] ?? {}) };
       delete src[id];
-      // Singleton cards (panels, terms) may already exist on the destination
-      // board with their own carefully-arranged layout — dropping a second
-      // copy must not clobber it. Keep the destination card; the source
-      // copy simply closes.
-      const dst = all[boardId]?.[id]
-        ? (all[boardId] ?? {})
-        : { ...(all[boardId] ?? {}), [id]: item };
+      const dst = { ...(all[boardId] ?? {}), [id]: item };
       const next = { ...all, [board]: src, [boardId]: dst };
       persistCanvasValue(key, get().canvasId, next);
       return next;
@@ -748,7 +754,7 @@ export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState,
     };
     if (prefix === "term-") set({ termNodes: move(get().termNodes, "cv-termnodes") });
     else if (prefix === "panel-") set({ panelNodes: move(get().panelNodes, "cv-panelnodes") });
-    else if (prefix === "shape-") set({ shapes: move(get().shapes, "cv-shapes") });
+    else if (prefix === "shape-" || prefix === "card-") set({ shapes: move(get().shapes, "cv-shapes") });
     else if (prefix === "md-") set({ mdNodes: move(get().mdNodes, "cv-mdnodes") });
     else if (prefix === "web-") {
       set({ webNodes: move(get().webNodes, "cv-webnodes") });

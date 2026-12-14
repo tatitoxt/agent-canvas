@@ -152,3 +152,24 @@ test("Spaces support keyboard rename and keyboard deletion of empty boards", asy
     await deleteBoards([id]).catch(() => undefined);
   }
 });
+
+test("a Space with local cards is not deleted from the rail", async ({ page }) => {
+  const name = `draft-${Date.now().toString(36)}`;
+  const [id] = await createBoards([name]);
+  try {
+    await boot(page);
+    const spaces = page.locator("nav").filter({ hasText: "Spaces" });
+    const tab = spaces.locator(`[data-board-tab='${id}']`);
+    await tab.click();
+    await expect.poll(() => new URL(page.url()).searchParams.get("board")).toBe(id);
+    await page.locator("button[title^='Tasks']").click();
+    await page.getByText("＋ new task", { exact: true }).click();
+    await expect(page.locator(".react-flow__node").filter({ hasText: /new task|task/i }).first()).toBeVisible({ timeout: 8_000 });
+    await page.getByRole("button", { name: "delete board", exact: true }).click();
+    await expect(tab).toBeVisible();
+    await expect.poll(() => new URL(page.url()).searchParams.get("board")).toBe(id);
+    await expect(page.getByText(/local cards or drafts/i)).toBeVisible();
+  } finally {
+    await deleteBoards([id]).catch(() => undefined);
+  }
+});

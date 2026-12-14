@@ -1104,3 +1104,135 @@ describe("offline PTY resize survives client replacement", () => {
     expect(useBoard.getState().edges["edge-child-1"]?.state).toBe("returned");
   });
 });
+
+describe("local board draft protection", () => {
+  it("does not delete a board that still has local cards or drafts", async () => {
+    vi.stubGlobal("WebSocket", MockWS);
+    const original = useBoard.getState();
+    let socket: MockWS | undefined;
+    try {
+      useBoard.setState({
+        canvasId: "canvas-a",
+        activeBoard: "qa",
+        boards: { main: "Main", qa: "QA" },
+        panelNodes: { qa: { "panel-task-draft": { panel: "task", x: 0, y: 0, w: 420, h: 360 } } },
+        termNodes: {}, mdNodes: {}, webNodes: {}, shapes: {}, orchestrators: {}, notices: [],
+      });
+      useBoard.getState().connect("test-token");
+      socket = MockWS.instances.at(-1)!;
+      socket.open();
+      socket.control({ ...snapshotMsg([]), canvas_id: "canvas-a" });
+      useBoard.getState().deleteBoard("qa");
+      expect(socket.commands().some((msg) => msg.cmd === "delete_board")).toBe(false);
+      expect(useBoard.getState().notices.at(-1)?.text).toContain("local cards or drafts");
+      useBoard.setState({ panelNodes: { qa: {} } });
+      useBoard.getState().deleteBoard("qa");
+      expect(socket.commands().some((msg) => msg.cmd === "delete_board" && msg.board_id === "qa")).toBe(true);
+    } finally {
+      if (socket?.readyState === MockWS.OPEN) socket.close();
+      useBoard.setState(original, true);
+      MockWS.instances = [];
+      vi.unstubAllGlobals();
+      localStorage.clear();
+    }
+  });
+
+  it("leaves a card in place when the destination board already has that card", () => {
+    const original = useBoard.getState();
+    try {
+      useBoard.setState({
+        canvasId: "canvas-a",
+        activeBoard: "qa",
+        boards: { main: "Main", qa: "QA", dst: "Destination" },
+        panelNodes: {
+          qa: { "panel-inbox": { panel: "inbox", x: 0, y: 0, w: 420, h: 360 } },
+          dst: { "panel-inbox": { panel: "inbox", x: 100, y: 100, w: 420, h: 360 } },
+        },
+        notices: [],
+      });
+      useBoard.getState().moveCardToBoard("panel-inbox", "dst");
+      expect(useBoard.getState().panelNodes.qa["panel-inbox"]).toBeDefined();
+      expect(useBoard.getState().panelNodes.dst["panel-inbox"]).toMatchObject({ x: 100, y: 100 });
+      expect(useBoard.getState().activeBoard).toBe("qa");
+      expect(useBoard.getState().notices.at(-1)?.text).toContain("already has this card");
+    } finally {
+      useBoard.setState(original, true);
+      localStorage.clear();
+    }
+  });
+
+  it("duplicates unique local cards under fresh ids and copies tasks as drafts", async () => {
+    vi.stubGlobal("WebSocket", MockWS);
+    const original = useBoard.getState();
+    let socket: MockWS | undefined;
+    try {
+      useBoard.setState({
+        canvasId: "canvas-a",
+        activeBoard: "main",
+        boards: { main: "Main" },
+        pendingBoardCopy: { src: "main" },
+        shapes: { main: { "shape-old": { id: "shape-old", kind: "rect" as const, x: 1, y: 2, w: 100, h: 80, color: "#fff", text: "box" } } },
+        mdNodes: { main: { "md-old": "note.md" } },
+        mdNodeVaults: { main: { "md-old": "/vault" } },
+        mdNodeSizes: { "main:md-old": { w: 500, h: 300 } },
+        panelNodes: { main: { "panel-task-old": { panel: "task", x: 4, y: 5, w: 420, h: 360, task: {
+          text: "draft copy", cli: "codex", workspace: "", permission: "supervised",
+          run: "Task abc", started: 1, agentId: "agent-old", ticket: "ticket-old",
+        } } } },
+        webNodes: { main: { "web-old": "http://localhost:3000" } },
+        webNodeSizes: { "main:web-old": { w: 640, h: 420 } },
+        positions: {
+          "shape-old": { x: 10, y: 20 },
+          "md-old": { x: 30, y: 40 },
+          "panel-task-old": { x: 50, y: 60 },
+          "web-old": { x: 70, y: 80 },
+        },
+      });
+      useBoard.getState().connect("test-token");
+      socket = MockWS.instances.at(-1)!;
+      socket.open();
+      socket.control({ ...snapshotMsg([]), canvas_id: "canvas-a" });
+      useBoard.setState({
+        positions: {
+          "shape-old": { x: 10, y: 20 },
+          "md-old": { x: 30, y: 40 },
+          "panel-task-old": { x: 50, y: 60 },
+          "web-old": { x: 70, y: 80 },
+        },
+      });
+      socket.control({ type: "board_created", board_id: "copy", name: "Main copy" });
+      const state = useBoard.getState();
+      const shapeId = Object.keys(state.shapes.copy ?? {})[0];
+      const mdId = Object.keys(state.mdNodes.copy ?? {})[0];
+      const taskId = Object.keys(state.panelNodes.copy ?? {})[0];
+      const webId = Object.keys(state.webNodes.copy ?? {})[0];
+      expect(shapeId).toMatch(/^shape-/);
+      expect(mdId).toMatch(/^md-/);
+      expect(taskId).toMatch(/^panel-task-/);
+      expect(webId).toMatch(/^web-/);
+      expect(new Set([shapeId, mdId, taskId, webId])).not.toContain("shape-old");
+      expect(shapeId).not.toBe("shape-old");
+      expect(mdId).not.toBe("md-old");
+      expect(taskId).not.toBe("panel-task-old");
+      expect(webId).not.toBe("web-old");
+      expect(state.shapes.copy[shapeId]).toMatchObject({ id: shapeId, text: "box" });
+      expect(state.mdNodeSizes[`copy:${mdId}`]).toEqual({ w: 500, h: 300 });
+      expect(state.webNodeSizes[`copy:${webId}`]).toEqual({ w: 640, h: 420 });
+      expect(state.panelNodes.copy[taskId].task).toMatchObject({ text: "draft copy", cli: "codex" });
+      expect(state.panelNodes.copy[taskId].task?.run).toBeUndefined();
+      expect(state.panelNodes.copy[taskId].task?.agentId).toBeUndefined();
+      expect(state.panelNodes.copy[taskId].task?.ticket).toBeUndefined();
+      expect(state.positions[shapeId]).toEqual({ x: 10, y: 20 });
+      expect(state.positions[mdId]).toEqual({ x: 30, y: 40 });
+      expect(state.positions[taskId]).toEqual({ x: 50, y: 60 });
+      expect(state.positions[webId]).toEqual({ x: 70, y: 80 });
+      expect(state.shapes.main["shape-old"]).toBeDefined();
+    } finally {
+      if (socket?.readyState === MockWS.OPEN) socket.close();
+      useBoard.setState(original, true);
+      MockWS.instances = [];
+      vi.unstubAllGlobals();
+      localStorage.clear();
+    }
+  });
+});

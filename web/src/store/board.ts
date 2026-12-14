@@ -1383,7 +1383,22 @@ export const useBoard = create<BoardState>((set, get) => ({
     if (!daemon.client) { get().notify("daemon offline"); return; }
     daemon.client.renameBoard(boardId, name);
   },
-  deleteBoard: (boardId) => daemon.client?.deleteBoard(boardId),
+  deleteBoard: (boardId) => {
+    if (!daemon.client) { get().notify("daemon offline"); return; }
+    const s = get();
+    const localCards =
+      Object.keys(s.panelNodes[boardId] ?? {}).length +
+      Object.keys(s.termNodes[boardId] ?? {}).length +
+      Object.keys(s.mdNodes[boardId] ?? {}).length +
+      Object.keys(s.webNodes[boardId] ?? {}).length +
+      Object.keys(s.shapes[boardId] ?? {}).length +
+      Object.values(s.orchestrators).filter(o => o.board === boardId).length;
+    if (localCards) {
+      get().notify("Board still has local cards or drafts. Move or close them before deleting it.");
+      return;
+    }
+    daemon.client.deleteBoard(boardId);
+  },
   deleteEdge: (edgeId) => daemon.client?.deleteDelegation(edgeId),
   deleteWorkspace: (workspaceId) => daemon.client?.deleteWorkspace(workspaceId),
   diffTexts: {},
