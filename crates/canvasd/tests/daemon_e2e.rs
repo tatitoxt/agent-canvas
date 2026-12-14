@@ -2427,21 +2427,33 @@ async fn delegate_clamps_child_permission_to_parent_level_on_the_wire() {
     );
 }
 
-/// Pid of the `canvasd-agent-shim` supervising `agent_id`, found by scanning
-/// /proc cmdlines. Linux-only, like the shim itself.
+/// Only return the fixture daemon's direct child with the exact shim ID.
+/// macOS has no /proc. Both macOS and Linux support these ps columns.
 #[cfg(unix)]
-fn shim_pid_for(agent_id: &str) -> Option<u32> {
-    for entry in std::fs::read_dir("/proc").ok()? {
-        let entry = entry.ok()?;
-        let name = entry.file_name();
-        let Some(pid) = name.to_str().and_then(|n| n.parse::<u32>().ok()) else {
+fn shim_pid_for(daemon: &Daemon, agent_id: &str) -> Option<u32> {
+    let output = Command::new("ps")
+        .args(["-axww", "-o", "pid=,ppid=,command="])
+        .output()
+        .expect("inspect fixture child processes");
+    assert!(
+        output.status.success(),
+        "ps failed to list fixture children"
+    );
+    let needle = format!(" --id {agent_id} --instance ");
+    for line in String::from_utf8_lossy(&output.stdout).lines() {
+        let mut fields = line.split_whitespace();
+        let Some(pid) = fields.next().and_then(|v| v.parse::<u32>().ok()) else {
             continue;
         };
-        let Ok(cmdline) = std::fs::read(entry.path().join("cmdline")) else {
+        if fields.next().and_then(|v| v.parse::<u32>().ok()) != Some(daemon.child.id()) {
+            continue;
+        }
+        let Some((prefix, _)) = line.split_once(&needle) else {
             continue;
         };
-        let text = String::from_utf8_lossy(&cmdline);
-        if text.contains("canvasd-agent-shim") && text.contains(agent_id) {
+        if std::path::Path::new(prefix).file_name()
+            == Some(std::ffi::OsStr::new("canvasd-agent-shim"))
+        {
             return Some(pid);
         }
     }
@@ -2476,10 +2488,10 @@ async fn daemon_restart_with_dead_shim_keeps_agent_exited_and_respawn_works() {
 
     // The agent must actually be shim-backed for this test to mean anything.
     let deadline = Instant::now() + Duration::from_secs(5);
-    let mut shim_pid = shim_pid_for(&agent_id);
+    let mut shim_pid = shim_pid_for(&d, &agent_id);
     while shim_pid.is_none() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(50));
-        shim_pid = shim_pid_for(&agent_id);
+        shim_pid = shim_pid_for(&d, &agent_id);
     }
     let shim_pid = shim_pid.expect("agent should run under a canvasd-agent-shim");
 
@@ -2569,7 +2581,7 @@ async fn shim_disabled_daemon_restart_marks_agent_exited_without_reattach() {
 
     // Direct PTY path: no shim process exists for this agent at all.
     assert!(
-        shim_pid_for(&agent_id).is_none(),
+        shim_pid_for(&d, &agent_id).is_none(),
         "CANVASD_DISABLE_AGENT_SHIM=1 must not start any shim"
     );
     ws.send(Message::Binary(
@@ -2603,7 +2615,7 @@ async fn shim_disabled_daemon_restart_marks_agent_exited_without_reattach() {
     );
     // And no shim materialized for the dead agent during the restart sweep.
     assert!(
-        shim_pid_for(&agent_id).is_none(),
+        shim_pid_for(&d, &agent_id).is_none(),
         "the restart sweep must not adopt or spawn shims when they are disabled"
     );
 }
