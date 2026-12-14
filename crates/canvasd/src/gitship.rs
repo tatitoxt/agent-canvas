@@ -928,7 +928,6 @@ mod tests {
         assert!(String::from_utf8_lossy(&status.stdout).contains("foo/child.txt"));
     }
 
-
     #[test]
     fn already_staged_deletions_can_be_committed_selectively() {
         let repo = repo();
