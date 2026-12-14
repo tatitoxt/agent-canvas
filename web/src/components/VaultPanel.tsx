@@ -1,3 +1,4 @@
+import { useVaultSearch } from "../lib/useVaultSearch";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { panelRoot, actionBtn } from "./panelChrome";
@@ -724,8 +725,6 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
   const vaultAssets = useBoard((s) => s.vaultAssets);
   const mdContents = useBoard((s) => s.mdContents);
   const closeVaultFile = useBoard((s) => s.closeVaultFile);
-  const vaultHits = useBoard((s) => s.vaultHits);
-  const vaultSearch = useBoard((s) => s.vaultSearch);
   const vaultKnown = useBoard((s) => s.vaultKnown);
   const vaultDiscover = useBoard((s) => s.vaultDiscover);
   const vaultRegister = useBoard((s) => s.vaultRegister);
@@ -867,14 +866,7 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
     void openObsidian(path);
   };
 
-  // Debounced full-text search — filename filter stays instant, content
-  // hits arrive via `vault_hits`.
-  useEffect(() => {
-    const q = filter.trim();
-    if (q.length < 2 || !vaultDir) return;
-    const t = setTimeout(() => vaultSearch(q), 250);
-    return () => clearTimeout(t);
-  }, [filter, vaultDir, vaultSearch]);
+  const { hits: vaultHits } = useVaultSearch(filter.trim().length >= 2 ? filter : "");
   const [view, setView] = useState<"reading" | "source" | "split" | "graph">("reading");
   const [renaming, setRenaming] = useState(false);
   const [renName, setRenName] = useState("");
@@ -1023,14 +1015,11 @@ export function VaultPanel({ panelId = "panel-vault" }: { panelId?: string }) {
   // Unlinked mentions — Obsidian's second half of the backlinks panel:
   // notes that contain this note's title as plain text (no [[link]]).
   const noteTitle = vaultFile?.path.replace(/\.md$/, "").split("/").pop();
-  useEffect(() => {
-    if (backlinksOpen && noteTitle) vaultSearch(noteTitle);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [backlinksOpen, vaultFile?.path]);
+  const { hits: mentions } = useVaultSearch(backlinksOpen && noteTitle ? noteTitle : "");
   const unlinked = useMemo(() => {
-    if (!backlinksOpen || !noteTitle) return [] as typeof vaultHits;
-    return vaultHits.filter((h) => h.text.includes(noteTitle) && !h.text.includes(`[[${noteTitle}`));
-  }, [vaultHits, noteTitle, backlinksOpen]);
+    if (!backlinksOpen || !noteTitle) return [];
+    return mentions.filter((h) => h.text.includes(noteTitle) && !h.text.includes(`[[${noteTitle}`));
+  }, [mentions, noteTitle, backlinksOpen]);
   const outgoingLinkCount = useMemo(
     () => vaultFile ? [...vaultFile.text.matchAll(/\[\[([^\]|]+)(?:\|[^\]]*)?\]\]/g)].length : 0,
     [vaultFile?.path, vaultFile?.text],

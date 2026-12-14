@@ -1,3 +1,4 @@
+import { useVaultSearch } from "../lib/useVaultSearch";
 import { lazy, Suspense, useMemo, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { searchLibrary } from "../lib/artifactSearch";
 import { panelRoot, iconBtn } from "./panelChrome";
@@ -243,6 +244,20 @@ export function ArtifactsPanel() {
     () => searchLibrary(artifacts, notes, boardId, query),
     [artifacts, notes, boardId, query],
   );
+  const [searchDir, setSearchDir] = useState("");
+  const includeVault = !!vaultDir && searchDir === vaultDir;
+  const term = query.trim();
+  const vault = useVaultSearch(includeVault && term.length >= 2 ? term : "");
+  const total = count + vault.hits.length;
+  const openNote = async (path: string) => {
+    const board = useBoard.getState();
+    if (!vaultDir || board.vaultDir !== vaultDir || board.canvasId !== canvasId || board.activeBoard !== activeBoard) return;
+    if (!await board.vaultOpenNote(path)) return;
+    const current = useBoard.getState();
+    if (current.vaultDir !== vaultDir || current.canvasId !== canvasId || current.activeBoard !== activeBoard) return;
+    if (current.panelNodes[boardId]?.["panel-vault"]?.collapsed) current.collapsePanelNode("panel-vault");
+    current.openPanelNode("vault");
+  };
   const askClave = () => {
     const question = query.trim();
     if (!question || !connected || snapshotPending) return;
@@ -461,10 +476,34 @@ export function ArtifactsPanel() {
       <div style={{ flex: 1, overflowY: "auto", padding: "0 8px" }}>
         {query.trim() && (
           <div className="cv-artifact-results">
-            <span role="status">{count ? `${count} result${count === 1 ? "" : "s"}` : "No matches"}</span>
+            <span role="status">{total ? `${total} result${total === 1 ? "" : "s"}` : vault.pending ? "Searching…" : "No matches"}</span>
+            {vaultDir && <button className="cv-mini-btn" aria-pressed={includeVault}
+              title="Include content from the connected Obsidian vault"
+              onClick={() => setSearchDir(includeVault ? "" : vaultDir)}>
+              <Icon name="obsidian" size={12} /> Obsidian
+            </button>}
             <button className="cv-mini-btn" onClick={askClave} disabled={!connected || snapshotPending}
               title="Send this search to Clave as a command">Ask Clave</button>
           </div>
+        )}
+        {includeVault && term && (
+          <section className="cv-artifact-vault" aria-label="Obsidian matches">
+            {term.length < 2 ? "Type at least two characters" :
+              !connected || snapshotPending ? "Waiting for connection…" :
+              vault.pending ? "Searching Obsidian…" : vault.timedOut ? "Vault search timed out" :
+              !vault.hits.length ? "No Obsidian matches" : (
+                <>
+                  <div className="cv-section-label">Obsidian · {vault.hits.length}</div>
+                  {vault.hits.map(hit => (
+                    <button key={JSON.stringify([hit.path, hit.line])} onClick={() => void openNote(hit.path)}
+                      title={hit.path}>
+                      <strong>{hit.path} · {hit.line}</strong>
+                      <span>{hit.text}</span>
+                    </button>
+                  ))}
+                </>
+              )}
+          </section>
         )}
         {boardNotes.length > 0 && (
           <section aria-label="Matching board notes" className="cv-artifact-notes">
@@ -648,7 +687,7 @@ export function ArtifactsPanel() {
                         const base = name.split("#")[0].trim();
                         const st = useBoard.getState();
                         const hit = resolveNotePath(st.vaultEntries.filter((e) => e.endsWith(".md")), base);
-                        if (hit) st.vaultRead(hit);
+                        if (hit) void openNote(hit);
                       }}
                     />
                   </Suspense>

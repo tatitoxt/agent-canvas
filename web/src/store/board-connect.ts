@@ -1,3 +1,4 @@
+import { dispatchVaultResults } from "./vaultSearchResults";
 import { CanvasClient, type ServerMsg } from "../daemon/client";
 import { bootstrapToken } from "../lib/bootstrapToken";
 import { isTauri, TauriCanvasClient } from "../daemon/tauriClient";
@@ -1050,7 +1051,10 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
             });
             break;
           case "vault_hits":
-            if (msg.dir === get().vaultDir) set({ vaultHits: msg.hits });
+            if (msg.dir === get().vaultDir) {
+              set({ vaultHits: msg.hits });
+              dispatchVaultResults(msg);
+            }
             break;
           case "vault_graph": {
             if (msg.dir !== get().vaultDir) break;

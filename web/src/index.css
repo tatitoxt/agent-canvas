@@ -1547,3 +1547,23 @@ button:has(> .cv-chrome-count) > svg { flex: none; }
 .cv-artifact-notes summary:hover { background: var(--cv-glass-hi); }
 .cv-artifact-notes summary span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--cv-ink); }
 .cv-artifact-notes details > div { padding: 4px 12px 12px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--cv-text-xs); }
+.cv-artifact-results { flex-wrap: wrap; }
+.cv-artifact-results button[aria-pressed=true] { color: var(--cv-accent); border-color: currentColor; }
+.cv-artifact-vault { padding: 0 8px 8px; color: var(--cv-ink-dim); font-size: var(--cv-text-xs); }
+.cv-artifact-vault button {
+  width: 100%;
+  text-align: left;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 3px;
+  border-radius: 8px;
+  padding: 8px;
+  background: transparent;
+  border: none;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+.cv-artifact-vault button:hover { background: var(--cv-glass-hi); }
+.cv-artifact-vault strong { color: var(--cv-ink); font-weight: 500; }
+.cv-artifact-vault button > * { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }

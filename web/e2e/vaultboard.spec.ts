@@ -239,3 +239,38 @@ test("Canvas Bridge installs, reads official plugin state and queues note comman
   }, { timeout: 8_000 }).toContain("open_note:Bridge target.md");
   await expect.poll(async () => page.evaluate(() => (window as Window & { __obsidianOpenUri?: string }).__obsidianOpenUri)).toBeUndefined();
 });
+
+test("Artifacts can opt into vault search and open notes without losing a dirty editor", async ({ page }) => {
+  const dir = join(stack().vault, `artifact-vault-${Date.now()}`);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "First.md"), "# First\n\nfirst-marker");
+  writeFileSync(join(dir, "Second.md"), "# Second\n\nsecond-marker");
+  await boot(page, false, dir);
+  await page.locator("button[title^='Tools —']").click();
+  await page.getByRole("button", { name: "Add Artifacts to canvas" }).click();
+  const library = page.locator(".react-flow__node-panel [data-panel=artifacts]").first();
+  const search = library.getByPlaceholder("Search artifacts and board notes");
+  await search.fill("first-marker");
+  const include = library.getByRole("button", { name: "Obsidian", exact: true });
+  await expect(include).toHaveAttribute("aria-pressed", "false");
+  await include.click();
+  const results = library.getByRole("region", { name: "Obsidian matches" });
+  await results.getByTitle("First.md").click();
+  const vault = page.locator(".react-flow__node[data-id=panel-vault]");
+  await expect(vault.getByText("first-marker", { exact: true })).toBeVisible();
+  await vault.getByRole("button", { name: "Source" }).click();
+  await vault.locator("textarea").last().fill("unsaved changes");
+  const focusLibrary = async () => {
+    await page.locator("button[title^='Tools —']").click();
+    await page.getByRole("button", { name: "Go to Artifacts on canvas" }).click();
+  };
+  await focusLibrary();
+  await search.fill("second-marker");
+  await expect(results.getByTitle("First.md")).toHaveCount(0);
+  await results.getByTitle("Second.md").click();
+  await expect(vault.locator("textarea").last()).toHaveValue(/second-marker/);
+  expect(readFileSync(join(dir, "First.md"), "utf8")).toBe("unsaved changes");
+  await focusLibrary();
+  await include.click();
+  await expect(results).toHaveCount(0);
+});
