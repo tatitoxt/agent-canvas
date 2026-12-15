@@ -539,6 +539,64 @@ export function agentAcctKey(
   return acctKey(bin, a.account_label);
 }
 
+const PACKAGE_COMMAND_ALIASES: Record<string, string> = {
+  "@anthropic-ai/claude-code": "claude",
+  "@openai/codex": "codex",
+  "@google/gemini-cli": "gemini",
+};
+
+const RUNNER_VALUE_OPTIONS = new Set([
+  "-p", "--package",
+  "-c", "--call",
+  "-w", "--workspace",
+  "--cache", "--userconfig", "--registry", "--proxy", "--https-proxy", "--loglevel",
+  "--otp", "--ca", "--cert", "--key", "--local-address", "--maxsockets",
+  "--fetch-retries", "--fetch-timeout", "--fetch-retry-mintimeout", "--fetch-retry-maxtimeout",
+]);
+
+function executableBasename(token: string): string {
+  return token.split("/").pop() || "?";
+}
+
+function packageName(spec: string): string {
+  if (spec.startsWith("@")) {
+    const slash = spec.indexOf("/");
+    const version = slash >= 0 ? spec.indexOf("@", slash + 1) : -1;
+    return version > 0 ? spec.slice(0, version) : spec;
+  }
+  const version = spec.indexOf("@");
+  return version > 0 ? spec.slice(0, version) : spec;
+}
+
+function executableFromPackage(spec: string): string {
+  const name = packageName(spec);
+  return PACKAGE_COMMAND_ALIASES[name] ?? executableBasename(name);
+}
+
+function packageRunnerTarget(tokens: string[], start: number): string | null {
+  const installedPackages: string[] = [];
+  let optionsEnded = false;
+  for (let i = start; i < tokens.length; i += 1) {
+    const token = tokens[i];
+    if (!optionsEnded && token === "--") {
+      optionsEnded = true;
+      continue;
+    }
+    if (!optionsEnded && token.startsWith("-")) {
+      if (token.startsWith("--package=")) installedPackages.push(token.slice("--package=".length));
+      const flag = token.split("=", 1)[0];
+      if (!token.includes("=") && RUNNER_VALUE_OPTIONS.has(flag)) {
+        const value = tokens[i + 1];
+        if ((flag === "-p" || flag === "--package") && value) installedPackages.push(value);
+        i += 1;
+      }
+      continue;
+    }
+    return executableFromPackage(token);
+  }
+  return installedPackages.length ? executableFromPackage(installedPackages[0]) : null;
+}
+
 /** First executable token of a command line as a basename, honoring quotes.
  * Package-runner wrappers are attributed to the package they execute so
  * `npx claude` shares Claude's account, usage and diagnostics. */
@@ -550,20 +608,14 @@ export function cliBin(command?: string): string {
   }
   if (!tokens.length) return "?";
 
-  const basename = (token: string) => token.split("/").pop() || "?";
-  const runner = basename(tokens[0]);
+  const runner = executableBasename(tokens[0]);
   let packageIndex = -1;
   if (runner === "npx" || runner === "bunx") packageIndex = 1;
   if ((runner === "pnpm" || runner === "yarn") && (tokens[1] === "exec" || tokens[1] === "dlx")) packageIndex = 2;
   if (packageIndex >= 0) {
-    for (const token of tokens.slice(packageIndex)) {
-      if (token.startsWith("-")) continue;
-      const name = basename(token);
-      const version = name.indexOf("@");
-      return (version > 0 ? name.slice(0, version) : name) || "?";
-    }
+    return packageRunnerTarget(tokens, packageIndex) ?? runner;
   }
-  return basename(tokens[0]);
+  return executableBasename(tokens[0]);
 }
 
 
