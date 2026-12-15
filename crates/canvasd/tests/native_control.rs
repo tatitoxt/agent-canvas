@@ -93,14 +93,18 @@ impl ControlServer {
                 Arc::new(Mutex::new(api_base)),
             )
         });
+        let auth = control::ControlAuth::new(control::generate_token());
+        let token = auth.operator_token().to_string();
+        let exit_auth = auth.clone();
         let orchestrator = Orchestrator::new(
             store,
             agents,
             repo.path().to_path_buf(),
             tokio_task_spawner(),
-        );
-        let auth = control::ControlAuth::new(control::generate_token());
-        let token = auth.operator_token().to_string();
+        )
+        .with_agent_exit_hook(move |agent_id, exited_at| {
+            exit_auth.revoke_agent_exiting_at(agent_id, exited_at);
+        });
         let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0u16))
             .await
             .unwrap();
@@ -415,6 +419,306 @@ async fn canvasctl_roundtrips_snapshot_artifact_spawn_delegate_and_result() {
 
     // Leave no interactive parent shell behind for the test runner.
     let _ = server.orchestrator.confirm_destructive(&parent, "kill");
+}
+
+#[tokio::test]
+async fn agent_control_cannot_move_boards_or_spawn_across_boards() {
+    use futures_util::SinkExt;
+    let server = ControlServer::start().await;
+    server
+        .orchestrator
+        .store
+        .agent_spawned(
+            "agent-1",
+            "parent",
+            "bash",
+            ".",
+            None,
+            "auto",
+            Some("main"),
+            None,
+        )
+        .unwrap();
+    let token = server.auth.issue_agent_token("agent-1");
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!(
+        "ws://127.0.0.1:{}/ws?token={token}",
+        server.port
+    ))
+    .await
+    .unwrap();
+    let _snapshot = wait_for(&mut ws, |v| v["type"] == "snapshot").await;
+
+    ws.send(tokio_tungstenite::tungstenite::Message::text(
+        serde_json::json!({
+            "cmd":"move_to_board",
+            "node_id":"agent-1",
+            "board_id":"other"
+        })
+        .to_string(),
+    ))
+    .await
+    .unwrap();
+    let error = wait_for(&mut ws, |v| {
+        v["type"] == "error"
+            && v["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("operator identity"))
+    })
+    .await;
+    assert_eq!(error["type"], "error");
+    assert_eq!(
+        server
+            .orchestrator
+            .store
+            .agent_board("agent-1")
+            .unwrap()
+            .as_deref(),
+        Some("main")
+    );
+
+    ws.send(tokio_tungstenite::tungstenite::Message::text(
+        serde_json::json!({
+            "cmd":"spawn_agent",
+            "name":"cross-board-child",
+            "command":"bash",
+            "cwd":".",
+            "workspace_id":null,
+            "permission":"auto",
+            "board_id":"other",
+            "account_id":null,
+            "initial_input":null,
+            "bot_task_id":null
+        })
+        .to_string(),
+    ))
+    .await
+    .unwrap();
+    let error = wait_for(&mut ws, |v| {
+        v["type"] == "error"
+            && v["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("spawn board"))
+    })
+    .await;
+    assert_eq!(error["type"], "error");
+    assert_eq!(
+        server.orchestrator.store.agents_snapshot().unwrap().len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn agent_spawn_cannot_claim_a_bot_reservation() {
+    use canvasd::store::bots::{Bot, BotAction};
+    use futures_util::SinkExt;
+    let server = ControlServer::start().await;
+    server
+        .orchestrator
+        .store
+        .agent_spawned(
+            "agent-1",
+            "parent",
+            "bash",
+            ".",
+            None,
+            "auto",
+            Some("main"),
+            None,
+        )
+        .unwrap();
+    let bot = Bot {
+        skin: None,
+        id: "11111111-1111-4111-8111-111111111111".into(),
+        name: "Scout".into(),
+        workspace: "".into(),
+        cli: "claude".into(),
+        instructions: "inspect the repository".into(),
+        memory: "".into(),
+        paused: false,
+        minutes: 0,
+        avatar: "".into(),
+        memory_off: false,
+    };
+    server
+        .orchestrator
+        .store
+        .bot_action("main", BotAction::Save { bot: bot.clone() })
+        .unwrap();
+    server
+        .orchestrator
+        .store
+        .bot_action(
+            "main",
+            BotAction::Reserve {
+                bot,
+                ticket: None,
+                task_id: "panel-task-native-test".into(),
+                run: "Task Scout".into(),
+            },
+        )
+        .unwrap();
+
+    let token = server.auth.issue_agent_token("agent-1");
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!(
+        "ws://127.0.0.1:{}/ws?token={token}",
+        server.port
+    ))
+    .await
+    .unwrap();
+    let _snapshot = wait_for(&mut ws, |v| v["type"] == "snapshot").await;
+    ws.send(tokio_tungstenite::tungstenite::Message::text(
+        serde_json::json!({
+            "cmd":"spawn_agent",
+            "name":"Task Scout",
+            "command":"claude",
+            "cwd":".",
+            "workspace_id":null,
+            "permission":"supervised",
+            "board_id":"main",
+            "account_id":null,
+            "initial_input":null,
+            "bot_task_id":"panel-task-native-test"
+        })
+        .to_string(),
+    ))
+    .await
+    .unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let child = loop {
+        if let Some(row) = server
+            .orchestrator
+            .store
+            .agents_snapshot()
+            .unwrap()
+            .into_iter()
+            .find(|row| row.0 != "agent-1")
+        {
+            break row.0;
+        }
+        assert!(Instant::now() < deadline, "agent spawn row never appeared");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert!(
+        !server.orchestrator.store.bot_run_has_agent(&child).unwrap(),
+        "agent-authenticated spawn claimed the bot reservation"
+    );
+}
+
+#[tokio::test]
+async fn replaced_agent_token_cannot_keep_using_an_open_socket() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::{protocol::frame::coding::CloseCode, Message};
+    let server = ControlServer::start().await;
+    server
+        .orchestrator
+        .store
+        .agent_spawned(
+            "agent-1",
+            "parent",
+            "bash",
+            ".",
+            None,
+            "auto",
+            Some("main"),
+            None,
+        )
+        .unwrap();
+    let token = server.auth.issue_agent_token("agent-1");
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!(
+        "ws://127.0.0.1:{}/ws?token={token}",
+        server.port
+    ))
+    .await
+    .unwrap();
+    let _snapshot = wait_for(&mut ws, |v| v["type"] == "snapshot").await;
+
+    let _replacement = server.auth.issue_agent_token("agent-1");
+    ws.send(Message::Text(
+        serde_json::json!({
+            "cmd":"artifact_create",
+            "board_id":"main",
+            "agent_id":"agent-1",
+            "kind":"report",
+            "title":"stale token artifact",
+            "path":null,
+            "text":"must not persist"
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let close_code = tokio::time::timeout(Duration::from_secs(2), async {
+        while let Some(Ok(message)) = ws.next().await {
+            if let Message::Close(Some(frame)) = message {
+                return Some(frame.code);
+            }
+        }
+        None
+    })
+    .await
+    .expect("replaced credential should close promptly");
+    assert_eq!(close_code, Some(CloseCode::Policy));
+    assert!(server
+        .orchestrator
+        .store
+        .artifacts_snapshot()
+        .unwrap()
+        .is_empty());
+}
+
+#[tokio::test]
+async fn exited_agent_token_is_revoked_by_the_native_runtime() {
+    let server = ControlServer::start().await;
+    let shell = if cfg!(windows) { "cmd" } else { "bash" };
+    let spawned = server
+        .ctl(
+            &[
+                "spawn",
+                "--name",
+                "revoke-on-exit",
+                "--cmd",
+                shell,
+                "--cwd",
+                ".",
+                "--permission",
+                "auto",
+            ],
+            None,
+        )
+        .await;
+    assert!(
+        spawned.status.success(),
+        "spawn failed: {}",
+        String::from_utf8_lossy(&spawned.stderr)
+    );
+    let agent = String::from_utf8_lossy(&spawned.stdout)
+        .trim()
+        .strip_prefix("spawned ")
+        .expect("unexpected spawn output")
+        .to_string();
+    let token = server.auth.issue_agent_token(&agent);
+    assert!(server.auth.identity(&token).is_some());
+
+    let _ = server.orchestrator.confirm_destructive(&agent, "kill");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let exited = server
+            .orchestrator
+            .store
+            .agent_record(&agent)
+            .unwrap()
+            .is_some_and(|row| row.4 == "exited");
+        if exited && server.auth.identity(&token).is_none() {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "exited agent credential remained valid"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }
 
 #[tokio::test]

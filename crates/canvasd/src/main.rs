@@ -1280,6 +1280,7 @@ fn spawn_agent_inner(
             board.as_deref(),
             account_id,
             bot_task_id,
+            true,
         )
     };
     if let Err(e) = persist_result {

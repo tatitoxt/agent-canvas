@@ -734,7 +734,7 @@ async fn ws_handler(
             let Some(identity) = state.auth.identity(&token) else {
                 return (StatusCode::UNAUTHORIZED, "invalid session token").into_response();
             };
-            Some(identity)
+            Some((identity, token))
         }
         None => {
             let Some(slot) = try_acquire_preauth_ws_slot(&state.preauth_ws_clients) else {
@@ -791,11 +791,11 @@ fn snapshot_for(state: &ControlSocketState) -> Result<ServerMsg> {
 async fn handle_socket(
     mut socket: WebSocket,
     state: ControlSocketState,
-    preauthenticated: Option<ControlIdentity>,
+    preauthenticated: Option<(ControlIdentity, String)>,
     preauth_slot: Option<PreauthWsClientGuard>,
 ) {
-    let identity = match preauthenticated {
-        Some(identity) => identity,
+    let (identity, token) = match preauthenticated {
+        Some((identity, token)) => (identity, token),
         None => {
             let _preauth_slot = preauth_slot;
             let Some(token) = read_bootstrap_token(&mut socket).await else {
@@ -814,7 +814,7 @@ async fn handle_socket(
                 let _ = socket.send(Message::Close(Some(close))).await;
                 return;
             };
-            identity
+            (identity, token)
         }
     };
     let mut control_rx = state.orchestrator.subscribe_control();
@@ -859,8 +859,19 @@ async fn handle_socket(
     // leak for the lifetime of the process.
     let (mut sender, mut receiver) = socket.split();
     let mut ingress = WsIngressLimiter::new();
+    let mut auth_recheck = tokio::time::interval(Duration::from_secs(2));
     loop {
         tokio::select! {
+            _ = auth_recheck.tick() => {
+                if state.auth.identity(&token) != Some(identity.clone()) {
+                    let close = CloseFrame {
+                        code: close_code::POLICY,
+                        reason: "session token is no longer valid".into(),
+                    };
+                    let _ = sender.send(Message::Close(Some(close))).await;
+                    break;
+                }
+            }
             control = control_rx.recv() => match control {
                 Ok(msg) => {
                     if !connector_result_visible(&identity, &msg) {
@@ -891,6 +902,17 @@ async fn handle_socket(
             },
             msg = receiver.next() => match msg {
                 Some(Ok(Message::Text(text))) => {
+                    // Revalidate before every mutation-shaped control frame:
+                    // reissue/revocation replaces the bearer token, and an
+                    // already-upgraded socket must not keep the old identity.
+                    if state.auth.identity(&token) != Some(identity.clone()) {
+                        let close = CloseFrame {
+                            code: close_code::POLICY,
+                            reason: "session token is no longer valid".into(),
+                        };
+                        let _ = sender.send(Message::Close(Some(close))).await;
+                        break;
+                    }
                     if !ingress.allow_control(text.len()) {
                         let close = CloseFrame {
                             code: close_code::POLICY,
@@ -912,6 +934,21 @@ async fn handle_socket(
                     handle_client_msg(&text, &state, &identity);
                 }
                 Some(Ok(Message::Binary(frame))) => {
+                    if state.auth.identity(&token) != Some(identity.clone()) {
+                        let close = CloseFrame {
+                            code: close_code::POLICY,
+                            reason: "session token is no longer valid".into(),
+                        };
+                        let _ = sender.send(Message::Close(Some(close))).await;
+                        break;
+                    }
+                    if matches!(identity, ControlIdentity::Agent(_)) {
+                        state.orchestrator.emit_error(
+                            None,
+                            "terminal input requires operator identity",
+                        );
+                        continue;
+                    }
                     if !ingress.allow_pty(frame.len()) {
                         let close = CloseFrame {
                             code: close_code::POLICY,
@@ -1349,6 +1386,24 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
         }
     };
 
+    // Agent credentials are self-orchestration tokens, not ambient operator
+    // board power. Keep this surface aligned with the daemon: children may
+    // spawn/delegate/report artifacts and use explicitly granted connectors,
+    // while board mutation and connector administration remain operator-only.
+    if let ControlIdentity::Agent(_) = identity {
+        let allowed = matches!(
+            msg,
+            ClientMsg::SpawnAgent { .. }
+                | ClientMsg::Delegate { .. }
+                | ClientMsg::ArtifactCreate { .. }
+                | ClientMsg::SlackPost { .. }
+        );
+        if !allowed {
+            orchestrator.emit_error(None, "control command requires operator identity");
+            return;
+        }
+    }
+
     match msg {
         ClientMsg::Authenticate { .. } => {
             orchestrator.emit_error(None, "socket is already authenticated");
@@ -1379,20 +1434,55 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
                 initial_input,
                 bot_task_id,
                 chain_override: None,
+                bot_reservation_trusted: matches!(identity, ControlIdentity::Operator),
             };
             if let ControlIdentity::Agent(caller) = identity {
-                // A child can never climb above the authenticated caller. If
-                // the caller row has disappeared, fail closed at supervised
-                // rather than treating the stale token as operator power.
-                let parent = orchestrator
-                    .store
-                    .agent_permission(caller)
-                    .ok()
-                    .flatten()
-                    .unwrap_or_else(|| "supervised".to_string());
+                // A child can never climb above the authenticated caller or
+                // move itself into another board/account by spawning. These
+                // are the same pins canvasd applies to agent-authenticated
+                // spawn frames; native and daemon connectors both rely on the
+                // resulting rows for board-scoped grant matching.
+                let Some(parent) = orchestrator.store.agent_record(caller).ok().flatten() else {
+                    orchestrator.emit_error(
+                        Some(caller.clone()),
+                        "authenticated agent is no longer registered",
+                    );
+                    return;
+                };
+                let parent_board = parent.7.as_deref().unwrap_or("main");
+                let mut rejection = None;
+                if params.base_ref.is_some() {
+                    rejection = Some("spawn base refs require operator identity".to_string());
+                } else if params
+                    .board_id
+                    .as_deref()
+                    .is_some_and(|id| id != parent_board)
+                {
+                    rejection =
+                        Some("spawn board does not match the authenticated agent".to_string());
+                } else if params
+                    .account_id
+                    .as_deref()
+                    .is_some_and(|id| Some(id) != parent.8.as_deref())
+                {
+                    rejection =
+                        Some("spawn account does not match the authenticated agent".to_string());
+                }
+                if let Some(message) = rejection {
+                    orchestrator.emit_error(Some(caller.clone()), message);
+                    return;
+                }
+                params.board_id = Some(parent_board.to_string());
+                if params.account_id.is_none() {
+                    params.account_id = parent.8.clone();
+                }
+                // Bot reservations are operator-owned launch state. Even when
+                // a child knows a reservation id it must not claim that bot's
+                // identity or connector grants through its own spawn.
+                params.bot_task_id = None;
                 let requested = protocol::normalize_permission(params.permission.as_deref());
                 params.permission =
-                    Some(protocol::clamp_to_parent(requested, Some(&parent)).to_string());
+                    Some(protocol::clamp_to_parent(requested, Some(parent.6.as_str())).to_string());
             }
             report(
                 orchestrator,

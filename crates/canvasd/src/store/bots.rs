@@ -523,6 +523,7 @@ mod tests {
             None,
             None,
             Some("panel-task-1"),
+            true,
         )
         .unwrap();
         let data = db.bot_action("main", BotAction::List).unwrap();
@@ -537,6 +538,7 @@ mod tests {
             None,
             None,
             Some("panel-task-1"),
+            true,
         )
         .unwrap();
         let data = db.bot_action("main", BotAction::List).unwrap();

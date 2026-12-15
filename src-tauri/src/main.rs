@@ -381,6 +381,7 @@ fn spawn_agent(
         initial_input,
         bot_task_id,
         chain_override: None,
+        bot_reservation_trusted: true,
     })
 }
 
@@ -3013,6 +3014,7 @@ fn run_automation_row(
             // gate fires — and ride the fallback state, so a replacement keeps
             // the idle alert and approval policy of the original run.
             Some((idle_secs.max(0) as u64, on_approval == "deny")),
+            false,
         )
         .inspect_err(|_| {
             if let Some(at) = &due {
@@ -5234,8 +5236,18 @@ fn restore_native_sessions(
                 }
             });
             let exit_core = core.clone();
+            let exit_auth = auth.clone();
             tauri::async_runtime::spawn(async move {
                 while let Some(id) = exit_rx.recv().await {
+                    let exited_at = std::time::Instant::now();
+                    let replacement_live = exit_core
+                        .agents
+                        .statuses()
+                        .iter()
+                        .any(|(agent_id, status)| agent_id == &id && *status != "exited");
+                    if !replacement_live {
+                        exit_auth.revoke_agent_exiting_at(&id, exited_at);
+                    }
                     let _ = exit_core.store.agent_status(&id, "exited");
                     exit_core.agents.clear_automation(&id);
                     if let Some(edge_id) = exit_core.pending_results.lock().unwrap().remove(&id) {
@@ -5681,12 +5693,16 @@ fn main() {
             let task_spawner: TaskSpawner = Arc::new(|task| {
                 drop(tauri::async_runtime::spawn(task));
             });
+            let exit_auth = control_auth.clone();
             let orchestrator = Orchestrator::new(
                 store.clone(),
                 agents.clone(),
                 repo_root.clone(),
                 task_spawner,
-            );
+            )
+            .with_agent_exit_hook(move |agent_id, exited_at| {
+                exit_auth.revoke_agent_exiting_at(agent_id, exited_at);
+            });
             let connector_service = build_connector_service(store.clone());
 
             // Embedded localhost server — bound before state management so

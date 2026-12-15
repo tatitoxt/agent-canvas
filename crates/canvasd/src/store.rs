@@ -1748,6 +1748,7 @@ impl Store {
             board_id,
             account_id,
             None,
+            true,
         )
     }
 
@@ -1763,6 +1764,7 @@ impl Store {
         board_id: Option<&str>,
         account_id: Option<&str>,
         bot_task_id: Option<&str>,
+        allow_legacy_bot_link: bool,
     ) -> Result<()> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
@@ -1782,7 +1784,7 @@ impl Store {
                      AND created BETWEEN datetime('now','-5 minutes') AND datetime('now')",
                     (id, board_id, task_id, name),
                 )?;
-            } else {
+            } else if allow_legacy_bot_link {
                 // Legacy clients only send the run name. Keep the stricter
                 // profile match so an unrelated terminal cannot claim a
                 // reservation by reusing that name.
