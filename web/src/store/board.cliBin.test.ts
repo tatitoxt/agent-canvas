@@ -35,6 +35,7 @@ it("uses runner-specific option semantics", () => {
 it("attributes simple npx call commands without inferring ambiguous shells", () => {
   expect(cliBin("npx -c claude")).toBe("claude");
   expect(cliBin("npx --call 'codex --model gpt'")).toBe("codex");
+  expect(cliBin('npx --call="claude --model=sonnet"')).toBe("claude");
   expect(cliBin("npx --package @openai/codex -c cowsay")).toBe("cowsay");
   expect(cliBin("npx -c 'claude && cowsay'")).toBe("npx");
 });

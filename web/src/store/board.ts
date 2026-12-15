@@ -561,6 +561,46 @@ function executableBasename(token: string): string {
   return token.split(/[\\/]/).pop() || "?";
 }
 
+function commandTokens(line: string): string[] {
+  const tokens: string[] = [];
+  let current = "";
+  let quote: "'" | '"' | null = null;
+  let hasToken = false;
+  const flush = () => {
+    if (!hasToken) return;
+    tokens.push(current);
+    current = "";
+    hasToken = false;
+  };
+  for (let index = 0; index < line.length; index += 1) {
+    const char = line[index];
+    if (quote) {
+      if (char === quote) quote = null;
+      else current += char;
+      continue;
+    }
+    if (/\s/.test(char)) {
+      flush();
+      continue;
+    }
+    if (char === "'" || char === '"') {
+      quote = char;
+      hasToken = true;
+      continue;
+    }
+    if (char === "\\" && index + 1 < line.length) {
+      current += line[index + 1];
+      index += 1;
+      hasToken = true;
+      continue;
+    }
+    current += char;
+    hasToken = true;
+  }
+  flush();
+  return tokens;
+}
+
 function packageName(spec: string): string {
   if (spec.startsWith("@")) {
     const slash = spec.indexOf("/");
@@ -618,10 +658,7 @@ function packageRunnerTarget(tokens: string[], start: number, runnerKind: "npm" 
  * `npx claude` shares Claude's account, usage and diagnostics. */
 export function cliBin(command?: string): string {
   const line = (command ?? "").trim();
-  const tokens: string[] = [];
-  for (const match of line.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)) {
-    tokens.push(match[1] ?? match[2] ?? match[3]);
-  }
+  const tokens = commandTokens(line);
   if (!tokens.length) return "?";
 
   const runner = executableBasename(tokens[0]);
