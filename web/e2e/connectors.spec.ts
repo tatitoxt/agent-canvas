@@ -6,6 +6,32 @@ import { resolve } from "node:path";
 const stack = () => JSON.parse(readFileSync(resolve(import.meta.dirname, ".e2e-stack.json"), "utf8"));
 
 
+
+function deleteBoard(boardId: string): Promise<void> {
+  const { port, token } = stack();
+  return new Promise((resolvePromise, rejectPromise) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?token=${token}`);
+    const timer = setTimeout(() => {
+      try { ws.close(); } catch {}
+      rejectPromise(new Error("board delete timed out"));
+    }, 6_000);
+    ws.onopen = () => ws.send(JSON.stringify({ cmd: "delete_board", board_id: boardId }));
+    ws.onmessage = (ev) => {
+      if (typeof ev.data !== "string") return;
+      const msg = JSON.parse(ev.data);
+      if (msg.type === "board_deleted" && msg.board_id === boardId) {
+        clearTimeout(timer);
+        ws.close();
+        resolvePromise();
+      }
+    };
+    ws.onerror = () => {
+      clearTimeout(timer);
+      rejectPromise(new Error("board delete socket failed"));
+    };
+  });
+}
+
 function saveConnectorBot(): Promise<void> {
   const { port, token } = stack();
   return new Promise((resolvePromise, rejectPromise) => {
@@ -94,6 +120,24 @@ test("Slack connector connects, creates a posting grant, and shows audited activ
   const holderTarget = settings.locator("select[aria-label='Grant holder target']");
   await expect(holderTarget.locator("option", { hasText: "Duplicate Scout · aaaaaaaa" })).toHaveCount(1);
   await expect(holderTarget.locator("option", { hasText: "Duplicate Scout · bbbbbbbb" })).toHaveCount(1);
+  await holderTarget.selectOption({ label: "Connector Scout" });
+
+  const spaces = page.locator("nav").filter({ hasText: "Spaces" });
+  const temporaryBoard = `grant-holder-${Date.now().toString(36)}`;
+  await spaces.getByRole("button", { name: "+", exact: true }).click();
+  const boardInput = spaces.locator('input[placeholder="+"]');
+  await boardInput.fill(temporaryBoard);
+  await boardInput.press("Enter");
+  await expect.poll(() => new URL(page.url()).searchParams.get("board"), { timeout: 8_000 }).not.toBe("main");
+  const temporaryBoardId = new URL(page.url()).searchParams.get("board");
+  expect(temporaryBoardId).toBeTruthy();
+  await spaces.locator("[data-board-tab='main']").click();
+  await expect.poll(() => new URL(page.url()).searchParams.get("board"), { timeout: 8_000 }).toBe("main");
+  await expect(settings).toBeVisible();
+  await expect(holderTarget).toHaveValue("");
+  if (temporaryBoardId) await deleteBoard(temporaryBoardId);
+
+  await expect(holderTarget.locator("option", { hasText: "Connector Scout" })).toHaveCount(1);
   await holderTarget.selectOption({ label: "Connector Scout" });
   await settings.getByLabel("Channel ID").fill("C0123456789");
   await settings.getByRole("button", { name: "allow posts" }).click();

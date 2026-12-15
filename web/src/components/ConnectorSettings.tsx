@@ -121,6 +121,12 @@ export function ConnectorSettings() {
   }, [activeBoard]);
 
   useEffect(() => {
+    if (!grantHolder || grantHolder === "*" || loading) return;
+    const holders = grantHolderKind === "bot" ? sortedBots : boardAgents;
+    if (!holders.some((holder) => holder.id === grantHolder)) setGrantHolder("");
+  }, [boardAgents, grantHolder, grantHolderKind, loading, sortedBots]);
+
+  useEffect(() => {
     setLoading(true);
     void reload();
   }, [reload, daemonConnected]);
