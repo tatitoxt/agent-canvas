@@ -285,6 +285,7 @@ pub fn restore(repo_root: &Path, source: &Path) -> Result<usize> {
 #[cfg(test)]
 mod tests {
     use super::{export, restore};
+    use crate::store::connectors::{NewConnector, NewConnectorGrant};
     use crate::store::Store;
     use std::fs;
 
@@ -350,6 +351,58 @@ mod tests {
             "portable backups must not carry bearer tokens"
         );
         assert!(restore(destination.path(), &package).is_err());
+    }
+
+    #[test]
+    fn portable_backups_disable_connector_access() {
+        let original = tempfile::tempdir().unwrap();
+        let package = original.path().join("board.tar");
+        {
+            let store = Store::open(original.path()).unwrap();
+            store
+                .connector_save(&NewConnector {
+                    id: "slack:t123".into(),
+                    service: "slack".into(),
+                    label: "Slack workspace".into(),
+                    external_account: Some("T123".into()),
+                    scopes: vec!["chat:write".into()],
+                })
+                .unwrap();
+            store
+                .connector_grant_create(&NewConnectorGrant {
+                    id: "grant-1".into(),
+                    connector_id: "slack:t123".into(),
+                    capability: "slack.post".into(),
+                    resource: "#dev".into(),
+                    holder_kind: "bot".into(),
+                    holder_id: "bot-1".into(),
+                    board_id: "main".into(),
+                    mode: "allow_always".into(),
+                    expires_at: None,
+                })
+                .unwrap();
+        }
+
+        export(original.path(), &package).unwrap();
+        let destination = tempfile::tempdir().unwrap();
+        restore(destination.path(), &package).unwrap();
+        let conn = rusqlite::Connection::open(destination.path().join(".canvas/board.db")).unwrap();
+        let state: String = conn
+            .query_row(
+                "SELECT state FROM connectors WHERE id='slack:t123'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let enabled: i64 = conn
+            .query_row(
+                "SELECT enabled FROM connector_grants WHERE id='grant-1'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(state, "disabled");
+        assert_eq!(enabled, 0);
     }
 
     #[test]

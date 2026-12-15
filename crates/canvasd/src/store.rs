@@ -2,6 +2,7 @@
 //! `<repo>/.canvas/board.db`. Boards also export to JSON for diffing/git.
 
 pub mod bots;
+pub mod connectors;
 use anyhow::{Context, Result};
 use fs2::FileExt;
 use rusqlite::{Connection, Error as SqliteError, ErrorCode, OpenFlags, OptionalExtension};
@@ -12,7 +13,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 25;
+pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 26;
 const PENDING_RESTORE: &str = "restore-pending.db";
 const APPLYING_RESTORE: &str = "restore-applying.db";
 
@@ -748,7 +749,47 @@ impl Store {
                     board_id TEXT NOT NULL, bot_id TEXT NOT NULL, task_id TEXT NOT NULL,
                     run TEXT NOT NULL, agent_id TEXT, profile TEXT, created TEXT NOT NULL DEFAULT(datetime('now')),
                     PRIMARY KEY(board_id,task_id), UNIQUE(board_id,run)
-                );"
+                );
+                CREATE TABLE IF NOT EXISTS connectors (
+                    id TEXT PRIMARY KEY,
+                    service TEXT NOT NULL,
+                    label TEXT NOT NULL,
+                    external_account TEXT,
+                    scopes TEXT NOT NULL DEFAULT '[]',
+                    state TEXT NOT NULL DEFAULT 'active',
+                    created_at TEXT NOT NULL DEFAULT(datetime('now')),
+                    updated_at TEXT NOT NULL DEFAULT(datetime('now')),
+                    last_used_at TEXT
+                );
+                CREATE TABLE IF NOT EXISTS connector_grants (
+                    id TEXT PRIMARY KEY,
+                    connector_id TEXT NOT NULL REFERENCES connectors(id) ON DELETE CASCADE,
+                    capability TEXT NOT NULL,
+                    resource TEXT NOT NULL,
+                    holder_kind TEXT NOT NULL,
+                    holder_id TEXT NOT NULL,
+                    board_id TEXT NOT NULL DEFAULT 'main',
+                    mode TEXT NOT NULL,
+                    expires_at TEXT,
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    created_at TEXT NOT NULL DEFAULT(datetime('now')),
+                    updated_at TEXT NOT NULL DEFAULT(datetime('now')),
+                    UNIQUE(connector_id, capability, resource, holder_kind, holder_id, board_id)
+                );
+                CREATE TABLE IF NOT EXISTS connector_audit (
+                    id TEXT PRIMARY KEY,
+                    connector_id TEXT,
+                    grant_id TEXT,
+                    agent_id TEXT,
+                    board_id TEXT NOT NULL DEFAULT 'main',
+                    capability TEXT NOT NULL,
+                    resource TEXT,
+                    status TEXT NOT NULL,
+                    detail TEXT,
+                    created_at TEXT NOT NULL DEFAULT(datetime('now'))
+                );
+                CREATE INDEX IF NOT EXISTS connector_audit_board_created
+                  ON connector_audit(board_id, created_at DESC);"
             )?;
             let has_bot_run_profile: bool = migration.query_row(
                 "SELECT EXISTS(SELECT 1 FROM pragma_table_info('bot_runs') WHERE name='profile')",
@@ -1054,6 +1095,29 @@ impl Store {
         if has_tokens {
             packaged.execute_batch("DELETE FROM tokens")?;
         }
+        let has_connectors: bool = packaged.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'connectors')",
+            [],
+            |row| row.get(0),
+        )?;
+        if has_connectors {
+            // Credentials never enter this database, but active grants are
+            // still machine-local authority. A portable copy must come back
+            // disabled instead of silently inheriting external access.
+            packaged.execute_batch(
+                "UPDATE connectors SET state='disabled', updated_at=datetime('now')",
+            )?;
+        }
+        let has_connector_grants: bool = packaged.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'connector_grants')",
+            [],
+            |row| row.get(0),
+        )?;
+        if has_connector_grants {
+            packaged.execute_batch(
+                "UPDATE connector_grants SET enabled=0, updated_at=datetime('now')",
+            )?;
+        }
         drop(packaged);
         Ok((preview.canvas_id, Self::snapshot_agent_ids(&source_view)?))
     }
@@ -1316,6 +1380,9 @@ impl Store {
             ("bot_runs", 22),
             ("automation_ticks", 23),
             ("bot_reminders", 24),
+            ("connectors", 26),
+            ("connector_grants", 26),
+            ("connector_audit", 26),
         ];
         for (table, introduced_in) in required_tables {
             if schema_version < introduced_in {
@@ -1411,6 +1478,9 @@ impl Store {
             ("automations", "SELECT COUNT(*) FROM automations"),
             ("loops", "SELECT COUNT(*) FROM loops"),
             ("memory_cards", "SELECT COUNT(*) FROM memory_cards"),
+            ("connectors", "SELECT COUNT(*) FROM connectors"),
+            ("connector_grants", "SELECT COUNT(*) FROM connector_grants"),
+            ("connector_audit", "SELECT COUNT(*) FROM connector_audit"),
         ] {
             let exists: bool = conn.query_row(
                 "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",

@@ -110,3 +110,15 @@ Windows/direct-PTY fallback shells receive the same kind of agent-scoped
 `CANVAS_TOKEN` in their environment; shells launched by older versions may
 retain a dead operator value there, and the runtime file takes precedence in
 current `canvasctl`.
+
+## Connector credential storage
+
+External connector secrets are not board data and are never written to
+`.canvas/board.db`, terminal environments, transcripts, websocket messages
+or portable backups. The daemon uses the operator's system credential store
+when one is available. On a headless Linux host without Secret Service it
+falls back to `connector-secrets.json` under the user config directory with
+owner-only permissions; treat that host's local user as trusted, exactly as
+with agent runtime files. Exported boards mark connectors disabled and
+disable every connector grant, so restoring a backup does not restore live
+Slack/Drive authority.

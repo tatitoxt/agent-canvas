@@ -6,6 +6,7 @@ pub mod agent;
 pub mod backup_package;
 pub mod chain;
 pub mod cli_session;
+pub mod connectors;
 pub mod control;
 pub mod ctl;
 pub mod detect;
