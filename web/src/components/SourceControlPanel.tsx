@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useBoard } from "../store/board";
 import { panelRoot } from "./panelChrome";
 import { EmptyState } from "./EmptyState";
@@ -49,9 +49,41 @@ export function SourceControlPanel() {
   const activeBoard = useBoard((s) => s.activeBoard);
   const shipStates = useBoard((s) => s.gitShipStates);
   const [messageDrafts, setMessageDrafts] = useState<Record<string, string>>({});
+  const [excludedPaths, setExcludedPaths] = useState<Record<string, string[]>>({});
+
+  useEffect(() => {
+    setExcludedPaths((current) => {
+      let changed = false;
+      const next: Record<string, string[]> = {};
+      for (const [agentId, excluded] of Object.entries(current)) {
+        const available = new Set(agents[agentId]?.paths ?? []);
+        const kept = excluded.filter((path) => available.has(path));
+        if (kept.length) next[agentId] = kept;
+        if (kept.length !== excluded.length) changed = true;
+      }
+      if (Object.keys(current).length !== Object.keys(next).length) changed = true;
+      return changed ? next : current;
+    });
+  }, [agents]);
+
+  const selectedFor = (agentId: string, paths: string[]) => {
+    const excluded = new Set(excludedPaths[agentId] ?? []);
+    return paths.filter((path) => !excluded.has(path));
+  };
 
   const ship = (agentId: string, target: "commit" | "push" | "pr") => {
-    void useBoard.getState().gitShip(agentId, target, messageDrafts[agentId]).then((ok) => {
+    const agent = useBoard.getState().agents[agentId];
+    const dirtyPaths = agent?.paths ?? [];
+    // The daemon caps detailed paths at 200 without a separate truncation
+    // flag. At the cap, fall back to legacy all-file shipping instead of
+    // pretending the visible list is certainly complete.
+    const completeList = (agent?.files ?? 0) === dirtyPaths.length && dirtyPaths.length < 200;
+    const selected = completeList ? selectedFor(agentId, dirtyPaths) : dirtyPaths;
+    // Even an all-checked list is sent explicitly: `null` is legacy
+    // stage-everything behavior and could include files created after the
+    // scan the operator actually reviewed.
+    const selection = completeList && dirtyPaths.length > 0 ? selected : null;
+    void useBoard.getState().gitShip(agentId, target, messageDrafts[agentId], selection).then((ok) => {
       if (!ok) return;
       setMessageDrafts((drafts) => {
         const next = { ...drafts };
@@ -98,7 +130,18 @@ export function SourceControlPanel() {
             Spawn an agent in a workspace and its branch shows up here — dirty files, commit, push and PR.
           </EmptyState>
         )}
-        {trees.map((a) => (
+        {trees.map((a) => {
+          const paths = a.paths ?? [];
+          const completeList = (a.files ?? 0) === paths.length && paths.length < 200;
+          const selected = selectedFor(a.id, paths);
+          const excluded = new Set(excludedPaths[a.id] ?? []);
+          const setExcluded = (next: string[]) => setExcludedPaths((current) => {
+            const copy = { ...current };
+            if (next.length) copy[a.id] = next;
+            else delete copy[a.id];
+            return copy;
+          });
+          return (
           <div key={a.id}>
             <div style={groupLabel}>
               <span
@@ -124,15 +167,47 @@ export function SourceControlPanel() {
               </div>
               {(a.files ?? 0) > 0 ? (
                 <div style={{ display: "flex", flexDirection: "column", gap: 1, marginTop: 2 }}>
-                  {(a.paths ?? []).slice(0, 8).map((p) => (
-                    <div key={p} style={{ ...mono, fontSize: "var(--cv-text-xxs)", color: "var(--cv-waiting)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                      M&nbsp;{p}
-                    </div>
-                  ))}
-                  {(a.paths ?? []).length > 8 && (
-                    <div style={{ ...mono, fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)" }}>
-                      +{(a.paths ?? []).length - 8} more
-                    </div>
+                  {completeList ? (
+                    <>
+                      <div style={{ display: "flex", alignItems: "center", gap: 7, margin: "2px 0 4px", fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)" }}>
+                        <span>{selected.length}/{paths.length} selected</span>
+                        <button type="button" onClick={() => setExcluded([])} style={{ border: "none", background: "transparent", color: "var(--cv-accent)", padding: 0, cursor: "pointer", fontSize: "inherit" }}>all</button>
+                        <button type="button" onClick={() => setExcluded(paths)} style={{ border: "none", background: "transparent", color: "var(--cv-accent)", padding: 0, cursor: "pointer", fontSize: "inherit" }}>none</button>
+                      </div>
+                      {paths.slice(0, 8).map((path) => (
+                        <label key={path} style={{ ...mono, display: "flex", alignItems: "center", gap: 6, fontSize: "var(--cv-text-xxs)", color: "var(--cv-waiting)", overflow: "hidden", whiteSpace: "nowrap" }}>
+                          <input
+                            type="checkbox"
+                            checked={!excluded.has(path)}
+                            aria-label={`select ${path}`}
+                            onChange={() => {
+                              const next = new Set(excluded);
+                              if (next.has(path)) next.delete(path);
+                              else next.add(path);
+                              setExcluded(paths.filter((candidate) => next.has(candidate)));
+                            }}
+                            style={{ margin: 0, flex: "none" }}
+                          />
+                          <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>M&nbsp;{path}</span>
+                        </label>
+                      ))}
+                      {paths.length > 8 && (
+                        <div style={{ ...mono, fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)" }}>
+                          +{paths.length - 8} more selected according to their current state
+                        </div>
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      {paths.slice(0, 8).map((path) => (
+                        <div key={path} style={{ ...mono, fontSize: "var(--cv-text-xxs)", color: "var(--cv-waiting)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                          M&nbsp;{path}
+                        </div>
+                      ))}
+                      <div style={{ ...mono, fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)" }}>
+                        file list truncated; shipping uses all dirty files
+                      </div>
+                    </>
                   )}
                 </div>
               ) : (
@@ -163,8 +238,8 @@ export function SourceControlPanel() {
                   {(a.files ?? 0) > 0 && (
                     <button
                       className="cv-mini-btn"
-                      disabled={Boolean(shipStates[a.id])}
-                      title={`commit ${a.branch ?? a.name}`}
+                      disabled={Boolean(shipStates[a.id]) || (completeList && selected.length === 0)}
+                      title={completeList && selected.length !== paths.length ? `commit ${selected.length} selected file${selected.length === 1 ? "" : "s"} from ${a.branch ?? a.name}` : `commit ${a.branch ?? a.name}`}
                       onClick={() => ship(a.id, "commit")}
                       style={{ flex: "none" }}
                     >
@@ -174,7 +249,7 @@ export function SourceControlPanel() {
                   <button
                     className="cv-mini-btn"
                     disabled={Boolean(shipStates[a.id])}
-                    title={`commit if needed and push ${a.branch ?? a.name}`}
+                    title={completeList && selected.length !== paths.length ? (selected.length === 0 ? `push ${a.branch ?? a.name} without committing dirty files` : `commit ${selected.length} selected file${selected.length === 1 ? "" : "s"} if needed and push ${a.branch ?? a.name}`) : `commit if needed and push ${a.branch ?? a.name}`}
                     onClick={() => ship(a.id, "push")}
                     style={{ flex: "none" }}
                   >
@@ -183,7 +258,7 @@ export function SourceControlPanel() {
                   <button
                     className="cv-mini-btn"
                     disabled={Boolean(shipStates[a.id])}
-                    title={`commit if needed, push and open a pull request for ${a.branch ?? a.name}`}
+                    title={completeList && selected.length !== paths.length ? (selected.length === 0 ? `push ${a.branch ?? a.name} and open a pull request without committing dirty files` : `commit ${selected.length} selected file${selected.length === 1 ? "" : "s"} if needed, push and open a pull request for ${a.branch ?? a.name}`) : `commit if needed, push and open a pull request for ${a.branch ?? a.name}`}
                     onClick={() => ship(a.id, "pr")}
                     style={{ flex: "none" }}
                   >
@@ -212,7 +287,8 @@ export function SourceControlPanel() {
               </div>
             </div>
           </div>
-        ))}
+          );
+        })}
       </div>
     </div>
   );

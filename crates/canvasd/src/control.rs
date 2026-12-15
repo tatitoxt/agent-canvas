@@ -617,6 +617,7 @@ fn snapshot_features() -> Vec<String> {
         "coordinator_input_recovery".to_string(),
         "obsidian_bridge".to_string(),
         "git_ship".to_string(),
+        "git_ship_paths".to_string(),
         "fork_output".to_string(),
     ];
     #[cfg(unix)]

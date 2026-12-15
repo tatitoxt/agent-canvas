@@ -670,13 +670,14 @@ export class TauriCanvasClient {
   }
 
 
-  async gitShip(agentId: string, target: GitShipTarget, message?: string): Promise<GitShipResult> {
+  async gitShip(agentId: string, target: GitShipTarget, message?: string, paths?: string[] | null): Promise<GitShipResult> {
     const result = await invoke<Omit<GitShipResult, "agent_id" | "target" | "request_id">>("git_ship", {
       agentId,
       target,
       message: message?.trim() || null,
       title: null,
       body: null,
+      paths: paths ?? null,
     });
     return { ...result, agent_id: agentId, target, request_id: null };
   }

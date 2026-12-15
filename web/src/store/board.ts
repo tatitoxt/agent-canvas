@@ -793,7 +793,7 @@ export type BoardState = {
   noteDelete: (noteId: string) => void;
   artifactCreate: (kind: string, title: string, path?: string, text?: string) => Promise<boolean>;
   gitPush: (agentId: string) => void;
-  gitShip: (agentId: string, target: GitShipTarget, message?: string) => Promise<boolean>;
+  gitShip: (agentId: string, target: GitShipTarget, message?: string, paths?: string[] | null) => Promise<boolean>;
   gitShipStates: Record<string, { target: GitShipTarget; startedAt: number }>;
   /** Fork an agent's git-visible output into a fresh agent/worktree. Returns
    * the forked agent id on success. This is file output, not provider
@@ -1530,7 +1530,7 @@ export const useBoard = create<BoardState>((set, get) => ({
     if (!daemon.client) { get().notify("daemon offline"); return; }
     daemon.client.gitPush(agentId);
   },
-  gitShip: async (agentId, target, message) => {
+  gitShip: async (agentId, target, message, paths) => {
     if (!daemon.client) { get().notify("daemon offline"); return false; }
     set((st) => ({ gitShipStates: { ...st.gitShipStates, [agentId]: { target, startedAt: Date.now() } } }));
     const clear = () => set((st) => {
@@ -1539,13 +1539,14 @@ export const useBoard = create<BoardState>((set, get) => ({
       return { gitShipStates };
     });
     try {
-      const result = await daemon.client.gitShip(agentId, target, message);
+      const result = await daemon.client.gitShip(agentId, target, message, paths);
       clear();
       if (result.committed) {
         set((st) => {
           const agent = st.agents[agentId];
           if (!agent) return st;
-          return { agents: { ...st.agents, [agentId]: { ...agent, files: 0, paths: [] } } };
+          const remaining = result.remaining_paths ?? [];
+          return { agents: { ...st.agents, [agentId]: { ...agent, files: remaining.length, paths: remaining } } };
         });
       }
       if (!result.success) {

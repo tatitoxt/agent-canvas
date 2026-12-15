@@ -2606,23 +2606,15 @@ pub fn dirty_files(worktree: &Path) -> Vec<String> {
         return Vec::new();
     };
     let Ok(out) = command
-        .args(["status", "--porcelain=v1", "--untracked-files=all"])
+        .args(["status", "--porcelain=v1", "-z", "--untracked-files=all"])
         .current_dir(worktree)
         .output()
     else {
         return Vec::new();
     };
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .filter_map(|l| {
-            let path = l.get(3..)?.trim();
-            let path = path.split(" -> ").last().unwrap_or(path).trim_matches('"');
-            if path.is_empty() {
-                None
-            } else {
-                Some(path.to_string())
-            }
-        })
+    crate::git::parse_porcelain_v1_z(&String::from_utf8_lossy(&out.stdout))
+        .into_iter()
+        .map(|entry| entry.path)
         .take(200)
         .collect()
 }

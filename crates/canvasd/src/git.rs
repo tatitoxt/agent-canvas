@@ -5,6 +5,45 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PorcelainStatusEntry {
+    pub path: String,
+    pub original_path: Option<String>,
+    pub index_status: u8,
+    pub worktree_status: u8,
+}
+
+/// Parse `git status --porcelain=v1 -z`. The NUL format is the only porcelain
+/// shape that preserves filenames exactly; the quoted line format lossily
+/// escapes non-ASCII and control characters. For a rename or copy, porcelain
+/// emits the destination field first, then the source field.
+pub fn parse_porcelain_v1_z(status: &str) -> Vec<PorcelainStatusEntry> {
+    let mut fields = status.split('\0').filter(|field| !field.is_empty());
+    let mut entries = Vec::new();
+    while let Some(field) = fields.next() {
+        let bytes = field.as_bytes();
+        if bytes.len() < 4 {
+            continue;
+        }
+        let index_status = bytes[0];
+        let worktree_status = bytes[1];
+        let path = field[3..].to_string();
+        let original_path =
+            if matches!(index_status, b'R' | b'C') || matches!(worktree_status, b'R' | b'C') {
+                fields.next().map(str::to_string)
+            } else {
+                None
+            };
+        entries.push(PorcelainStatusEntry {
+            path,
+            original_path,
+            index_status,
+            worktree_status,
+        });
+    }
+    entries
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GitAvailability {

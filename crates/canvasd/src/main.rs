@@ -2429,6 +2429,7 @@ fn handle_client_msg_scoped(
             message,
             title,
             body,
+            paths,
             request_id,
         } => handlers::agents::handle_git_ship(
             state,
@@ -2439,6 +2440,7 @@ fn handle_client_msg_scoped(
                 message,
                 title,
                 body,
+                paths,
                 request_id,
             },
         ),
