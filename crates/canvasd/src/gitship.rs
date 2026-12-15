@@ -248,7 +248,7 @@ fn selected_stage_plan(
     let mut plan = StagePlan::default();
     let mut selected = Vec::new();
     for path in requested {
-        let path = path.trim();
+        let path = path.as_str();
         if !valid_relative_path(path) {
             missing.push(path.to_string());
             continue;
@@ -831,6 +831,35 @@ mod tests {
             entries[0].stage_paths,
             vec!["old-name.txt".to_string(), "new-name.txt".to_string()]
         );
+    }
+
+    #[test]
+    fn space_padded_filenames_are_selected_exactly() {
+        let repo = repo();
+        std::fs::write(repo.path().join(" padded.txt"), "padded\n").unwrap();
+        std::fs::write(repo.path().join("padded.txt"), "plain\n").unwrap();
+        let outcome = ship_with_runner(
+            repo.path(),
+            &ShipRequest {
+                target: ShipTarget::Commit,
+                message: Some("add padded file".into()),
+                title: None,
+                body: None,
+                paths: Some(vec![" padded.txt".into()]),
+            },
+            &super::system_runner,
+        )
+        .unwrap();
+        assert!(outcome.committed);
+        assert_eq!(outcome.remaining_paths, Some(vec!["padded.txt".into()]));
+        let committed = Command::new("git")
+            .args(["ls-tree", "-r", "--name-only", "-z", "HEAD"])
+            .current_dir(repo.path())
+            .output()
+            .unwrap();
+        let committed = String::from_utf8_lossy(&committed.stdout);
+        assert!(committed.split('\0').any(|path| path == " padded.txt"));
+        assert!(!committed.split('\0').any(|path| path == "padded.txt"));
     }
 
     #[test]
