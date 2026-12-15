@@ -8,7 +8,7 @@ export function ViewportTracker() {
   const { zoom, x: vpX, y: vpY } = useViewport();
   const [winSize, setWinSize] = useState(() => ({ w: window.innerWidth, h: window.innerHeight }));
   const previous = useRef<{ winSize: { w: number; h: number }; rect: { left: number; top: number; right: number; bottom: number } } | null>(null);
-  const resizeBaseRect = useRef<{ left: number; top: number; right: number; bottom: number } | null>(null);
+  const resizeBase = useRef<{ width: number; rect: { left: number; top: number; right: number; bottom: number } } | null>(null);
   const fitTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => () => {
     if (fitTimer.current) clearTimeout(fitTimer.current);
@@ -42,12 +42,12 @@ export function ViewportTracker() {
     const prior = previous.current;
     useBoard.setState({ viewportRect, viewportZoom: zoom });
     if (prior && (prior.winSize.w !== winSize.w || prior.winSize.h !== winSize.h)) {
-      if (!resizeBaseRect.current) resizeBaseRect.current = prior.rect;
+      if (!resizeBase.current) resizeBase.current = { width: prior.winSize.w, rect: prior.rect };
       if (fitTimer.current) clearTimeout(fitTimer.current);
-      const baseRect = resizeBaseRect.current;
+      const base = resizeBase.current;
       fitTimer.current = setTimeout(() => {
-        useBoard.getState().fitPanelsToViewport(baseRect, prior.winSize.w);
-        resizeBaseRect.current = null;
+        useBoard.getState().fitPanelsToViewport(base.rect, base.width);
+        resizeBase.current = null;
         fitTimer.current = null;
       }, 90);
     }
