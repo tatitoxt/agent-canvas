@@ -324,6 +324,22 @@ describe("panel nodes", () => {
     }
   });
 
+  it("keeps an explicit opening that is clear even within the preferred gap", () => {
+    useBoard.setState({
+      viewportRect: { left: 0, top: 72, right: 1600, bottom: 1000 },
+      viewportZoom: 1,
+      zoomPct: 100,
+      panelNodes: {
+        main: {
+          "panel-notes": { panel: "notes", x: 100, y: 100, w: 100, h: 100 },
+        },
+      },
+    });
+    useBoard.getState().openPanelNode("inbox", { x: 210, y: 100 });
+    expect(node("panel-inbox")!.x).toBe(210);
+    expect(node("panel-inbox")!.y).toBe(100);
+  });
+
   it("stacks oversized task drafts vertically instead of hiding the previous draft", () => {
     const setWidth = (width: number) => Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: width });
     const originalWidth = window.innerWidth;

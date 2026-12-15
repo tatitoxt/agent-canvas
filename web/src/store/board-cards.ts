@@ -266,7 +266,15 @@ function scanClearPosition(
   const clampX = (v: number) => Math.min(Math.max(v, minX), maxX);
   const clampY = (v: number) => Math.min(Math.max(v, minY), maxY);
   const occupied = occupiedCardRects(state, board);
-  if (!occupied.length && !extraObstacles.length) return { x: clampX(preferredX), y: clampY(preferredY) };
+  const preferred = { x: clampX(preferredX), y: clampY(preferredY) };
+  if (!occupied.length && !extraObstacles.length) return preferred;
+  const preferredRect = { x: preferred.x, y: preferred.y, w, h };
+  const preferredChromeOverlap = extraObstacles.reduce((sum, other) => sum + overlapArea(preferredRect, other), 0);
+  const preferredHardOverlap = occupied.reduce((sum, other) => sum + overlapArea(preferredRect, other), 0);
+  // Padding is only a tie-breaker. A requested or cascaded slot that is
+  // already clear should stay put instead of jumping merely because it is
+  // closer than the ideal gap to another card.
+  if (preferredChromeOverlap <= 0.5 && preferredHardOverlap <= 0.5) return preferred;
   const step = Math.max(px(16), 16);
   const gap = px(12);
   const xs = new Set<number>([clampX(preferredX), minX, maxX]);
