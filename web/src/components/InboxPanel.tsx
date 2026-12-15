@@ -57,6 +57,7 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
   const [autoChoice,setAutoChoice]=useState<{id:string;line:string}|null>(null);
   const batchInProgress = useRef(false);
   const agents = useBoard((s) => s.agents);
+  const notificationLog = useBoard((s) => s.notificationLog);
   const activityLines = useBoard((s) => s.activityLines);
   const edges = useBoard((s) => s.edges);
   const dismissedReturns = useBoard((s) => s.dismissedReturns);
@@ -133,9 +134,18 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
     return bot ? <BotLabel bot={bot}/> : name;
   };
   const [skipError,setSkipError] = useState("");
-  const empty = reminders.length === 0 &&
+  const recentNotifications = [...notificationLog].reverse();
+  const empty = reminders.length === 0 && recentNotifications.length === 0 &&
     held.length === 0 && alerts.length === 0 && needsYou.length === 0 && possiblyWaiting.length === 0 &&
     inFlight.length === 0 && done.length === 0;
+  const notificationTime = (at: number) => {
+    const date = new Date(at);
+    const today = new Date();
+    const sameDay = date.toDateString() === today.toDateString();
+    return date.toLocaleString(undefined, sameDay
+      ? { hour: "numeric", minute: "2-digit" }
+      : { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  };
 
   return (
     <div
@@ -318,6 +328,37 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
                 </span>
               </button>
             ))}
+          </NotificationGroup>
+        )}
+        {recentNotifications.length > 0 && (
+          <NotificationGroup label="Recent notifications" count={recentNotifications.length} actions={<button
+                style={{ background: "none", border: "none", color: "var(--cv-ink-faint)", fontSize: "var(--cv-text-xxs)", cursor: "pointer" }}
+                onClick={() => useBoard.getState().clearNotificationLog()}
+              >
+                dismiss all
+              </button>}>
+            {recentNotifications.map((n) => {
+              const error = n.text.startsWith("error");
+              return (
+                <div
+                  key={n.id}
+                  className="inbox-row"
+                  style={{
+                    ...rowStyle,
+                    cursor: "default",
+                    borderLeft: `2px solid ${error ? "var(--cv-danger, #e5484d)" : "var(--cv-accent)"}`,
+                    background: "var(--cv-ink-fill-control)",
+                  }}
+                  title={n.text}
+                >
+                  <span style={{ display: "flex", justifyContent: "space-between", gap: 10, fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)" }}>
+                    <span>{error ? "Error" : "Notification"}</span>
+                    <time dateTime={new Date(n.at).toISOString()}>{notificationTime(n.at)}</time>
+                  </span>
+                  <span style={{ fontSize: "var(--cv-text-xs)", color: "var(--cv-ink)", lineHeight: 1.4, overflowWrap: "anywhere" }}>{n.text}</span>
+                </div>
+              );
+            })}
           </NotificationGroup>
         )}
         {inFlight.length > 0 && (
