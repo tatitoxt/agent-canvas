@@ -906,6 +906,11 @@
   color: color-mix(in srgb, #d97777 82%, var(--cv-ink));
 }
 
+.connector-danger-button.is-confirming {
+  border-color: color-mix(in srgb, #d97777 62%, var(--cv-hairline));
+  background: color-mix(in srgb, #d97777 11%, transparent);
+}
+
 .connector-list-row strong {
   color: var(--cv-ink);
   font-weight: 620;

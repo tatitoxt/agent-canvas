@@ -53,6 +53,7 @@ export function ConnectorSettings() {
   const [grantChannel, setGrantChannel] = useState("");
   const [grantHolder, setGrantHolder] = useState("");
   const [selectedConnectorId, setSelectedConnectorId] = useState<string | null>(null);
+  const [confirmDeleteGrantId, setConfirmDeleteGrantId] = useState<string | null>(null);
 
   const clientSupport = connectorClient();
   const supported = clientSupport?.slackConnectorsSupported === true;
@@ -248,14 +249,22 @@ export function ConnectorSettings() {
                     >{grant.enabled ? "on" : "off"}</button>
                     {clientSupport?.slackGrantDeleteSupported === true && (
                       <button
-                        className="glass settings-small-button connector-danger-button"
+                        className={`glass settings-small-button connector-danger-button${confirmDeleteGrantId === grant.id ? " is-confirming" : ""}`}
                         disabled={busy}
-                        onClick={() => void run(async () => {
-                          const client = connectorClient();
-                          if (!client) throw new Error("Connector transport unavailable.");
-                          await client.slackGrantDelete(grant.id);
-                        }, "Posting grant deleted.")}
-                      >delete</button>
+                        onClick={() => {
+                          if (confirmDeleteGrantId !== grant.id) {
+                            setConfirmDeleteGrantId(grant.id);
+                            window.setTimeout(() => setConfirmDeleteGrantId((current) => current === grant.id ? null : current), 2500);
+                            return;
+                          }
+                          setConfirmDeleteGrantId(null);
+                          void run(async () => {
+                            const client = connectorClient();
+                            if (!client) throw new Error("Connector transport unavailable.");
+                            await client.slackGrantDelete(grant.id);
+                          }, "Posting grant deleted.");
+                        }}
+                      >{confirmDeleteGrantId === grant.id ? "confirm delete" : "delete"}</button>
                     )}
                   </div>
                 </div>
