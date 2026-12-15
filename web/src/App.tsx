@@ -28,6 +28,7 @@ import { NoticePill } from "./components/NoticePill";
 import { AnchorCables } from "./components/AnchorCables";
 import { ViewportTracker } from "./components/ViewportTracker";
 import { PencilOverlay } from "./components/PencilOverlay";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import { RegionShotOverlay } from "./components/RegionShotOverlay";
 import { useCanvasShortcuts } from "./lib/useCanvasShortcuts";
 import { useCanvasShot } from "./lib/useCanvasShot";
@@ -80,7 +81,11 @@ const CommandDock = lazy(() => import("./components/CommandDock").then((m) => ({
 /** One boundary per overlay: a first-open chunk fetch must never blank the
  * rest of the canvas chrome, so each lazy overlay suspends alone. */
 function Overlay({ children }: { children: React.ReactNode }) {
-  return <Suspense fallback={null}>{children}</Suspense>;
+  return (
+    <ErrorBoundary source="overlay" variant="overlay">
+      <Suspense fallback={null}>{children}</Suspense>
+    </ErrorBoundary>
+  );
 }
 
 const nodeTypes = {
