@@ -49,7 +49,8 @@ describe("panel nodes", () => {
     useBoard.setState({ viewportRect: { left: 0, top: 72, right: 892, bottom: 463 }, zoomPct: 100 });
     useBoard.getState().openPanelNode("inbox", { x: 700, y: 400 });
     const n = node("panel-inbox")!;
-    expect(n.x).toBe(204);
+    expect(n.x).toBeGreaterThanOrEqual(16);
+    expect(n.x + n.w).toBeLessThanOrEqual(740);
     expect(n.y).toBe(80);
     expect(n.h).toBe(311);
   });

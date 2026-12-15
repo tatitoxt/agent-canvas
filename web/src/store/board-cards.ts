@@ -456,29 +456,23 @@ export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState,
         const minW = meta?.minW ?? Math.min(240, availableW);
         w = Math.max(minW, Math.min(w, availableW));
       }
-      // Default openings use the scan bounds even when one dimension is too
-      // small for a complete fit. The scan boundary is the hard rail/dock
-      // edge; falling back to the wider conservative rectangle can put the
-      // card underneath that chrome before the clear-slot search ever runs.
-      let placementSafe = pos ? safe : scanSafe;
+      // The scan boundary is the hard rail/dock edge. Use it for explicit
+      // openings too; scanClearPosition preserves the requested point when it
+      // is already clear, but can still keep fixed chrome and existing cards
+      // from being covered.
+      const placementSafe = scanSafe;
       const minX = scanSafe.left;
       const maxX = scanSafe.right - w;
       const minY = scanSafe.top;
       const maxY = scanSafe.bottom - h;
-      if (!pos) {
-        // Default openings belong in the usable viewport, not at a legacy
-        // fixed screen fraction. Center them in the scan area and cascade
-        // additional panels just enough that their headers remain reachable.
-        const openCount = Object.keys(get().panelNodes[board] ?? {}).length;
-        const cascade = (openCount % 4) * 24;
-        const centeredX = minX + (maxX - minX) / 2;
-        const preferredX = panel === "inbox" ? maxX : centeredX + cascade;
-        const preferredY = minY + (maxY - minY) * 0.12 + cascade;
-
-        const clear = scanClearPosition(get(), board, scanSafe, w, h, preferredX, preferredY, measuredZoom, get().zoomPct, obstacle ? [obstacle] : []);
-        x = clear.x;
-        y = clear.y;
-      }
+      const openCount = Object.keys(get().panelNodes[board] ?? {}).length;
+      const cascade = (openCount % 4) * 24;
+      const centeredX = minX + (maxX - minX) / 2;
+      const defaultX = panel === "inbox" ? maxX : centeredX + cascade;
+      const defaultY = minY + (maxY - minY) * 0.12 + cascade;
+      const clear = scanClearPosition(get(), board, scanSafe, w, h, pos ? x : defaultX, pos ? y : defaultY, measuredZoom, get().zoomPct, obstacle ? [obstacle] : []);
+      x = clear.x;
+      y = clear.y;
       const placeMaxX = placementSafe.right - w;
       const placeMaxY = placementSafe.bottom - h;
       x = placeMaxX >= placementSafe.left ? Math.min(Math.max(x, placementSafe.left), placeMaxX) : placementSafe.left;
