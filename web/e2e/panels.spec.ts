@@ -1405,13 +1405,15 @@ test("dense panel openings use free viewport slots without covering each other",
     }
   }
 
-  const minimap = await page.locator(".react-flow__minimap").boundingBox();
-  expect(minimap).not.toBeNull();
-  for (const [, key] of panels) {
-    const box = boxes[key];
-    const overlapX = Math.min(box.x + box.width, minimap!.x + minimap!.width) - Math.max(box.x, minimap!.x);
-    const overlapY = Math.min(box.y + box.height, minimap!.y + minimap!.height) - Math.max(box.y, minimap!.y);
-    expect(overlapX > 1 && overlapY > 1, `${key} overlaps the minimap`).toBe(false);
+  for (const chromeSelector of [".react-flow__minimap", ".cv-minimap-resize"]) {
+    const chrome = await page.locator(chromeSelector).boundingBox();
+    expect(chrome).not.toBeNull();
+    for (const [, key] of panels) {
+      const box = boxes[key];
+      const overlapX = Math.min(box.x + box.width, chrome!.x + chrome!.width) - Math.max(box.x, chrome!.x);
+      const overlapY = Math.min(box.y + box.height, chrome!.y + chrome!.height) - Math.max(box.y, chrome!.y);
+      expect(overlapX > 1 && overlapY > 1, `${key} overlaps ${chromeSelector}`).toBe(false);
+    }
   }
 });
 

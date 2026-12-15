@@ -54,6 +54,19 @@ describe("panel nodes", () => {
     expect(n.h).toBe(311);
   });
 
+  it("does not reserve a minimap column when the minimap is hidden", () => {
+    const setWidth = (width: number) => Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: width });
+    const originalWidth = window.innerWidth;
+    try {
+      setWidth(640);
+      useBoard.setState({ viewportRect: { left: 0, top: 72, right: 640, bottom: 800 }, zoomPct: 100 });
+      useBoard.getState().openPanelNode("inbox", { x: 500, y: 100 });
+      expect(node("panel-inbox")!.x).toBe(288);
+    } finally {
+      setWidth(originalWidth);
+    }
+  });
+
   it("uses the live React Flow transform when the tracked viewport is stale", () => {
     document.body.innerHTML = `<div class="react-flow"><div class="react-flow__viewport" style="transform: translate(500px, 300px) scale(1)"></div></div>`;
     const canvas = document.querySelector<HTMLElement>(".react-flow")!;

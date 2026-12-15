@@ -3,7 +3,7 @@ import { uuidV4 } from "../lib/uuid";
  * canvas. Extracted from board.ts; behavior identical, state composed into
  * the same useBoard store. */
 import { PANEL_META } from "../components/panelMeta";
-import { MINIMAP_BOTTOM_GAP, bottomLayout, minimapHiddenForWidth, readMinimapRightGap, readMinimapSize } from "../board/minimapLayout";
+import { MINIMAP_BOTTOM_GAP, MINIMAP_RESIZE_HIT, bottomLayout, minimapHiddenForWidth, readMinimapRightGap, readMinimapSize } from "../board/minimapLayout";
 import { readSafeCanvasLeft, readSafeCanvasTop } from "../board/viewportChrome";
 import {
   hasDirtyVaultPins,
@@ -61,11 +61,12 @@ function minimapObstacleRect(
   const size = readMinimapSize();
   const layout = minimapLayoutAtWidth(get, width);
   const px = flowScale(measuredZoom, zoomPct);
+  const grip = MINIMAP_RESIZE_HIT / 2;
   return {
-    x: viewport.right - px(layout.right + size.w),
-    y: viewport.bottom - px(MINIMAP_BOTTOM_GAP + layout.lift + size.h),
-    w: px(size.w),
-    h: px(size.h),
+    x: viewport.right - px(layout.right + size.w + grip),
+    y: viewport.bottom - px(MINIMAP_BOTTOM_GAP + layout.lift + size.h + grip),
+    w: px(size.w + grip),
+    h: px(size.h + grip),
   };
 }
 
@@ -159,7 +160,8 @@ function panelSafeViewport(viewport: ViewportRect, measuredZoom: number, zoomPct
   const zoom = Math.min(2, Math.max(0.2, measuredZoom || (zoomPct || 100) / 100));
   const px = (screenPx: number) => screenPx / zoom;
   const sidePad = px(16);
-  const minimapReserve = px(rightGap + (minimapHiddenForWidth(width) ? 0 : readMinimapSize().w) + 16);
+  const minimapHidden = minimapHiddenForWidth(width);
+  const minimapReserve = px((minimapHidden ? 0 : rightGap + readMinimapSize().w) + 16);
   return {
     left: viewport.left + sidePad,
     top: viewport.top + px(8),
