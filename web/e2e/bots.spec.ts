@@ -259,6 +259,13 @@ test("Pinned bot opens a draft and Inbox remembers the sender after closing the 
   await inbox.getByText("Cancel",{exact:true}).click();
   await inbox.getByRole("button",{name:"deny",exact:true}).click();
   await expect(bell.locator(".cv-chrome-count")).toHaveCount(0);
+  await panel.getByRole("button",{name:"Close panel"}).click({force:true});
+  await page.getByRole("button",{name:"Toggle Command Center dock"}).click();
+  const dock=page.getByTestId("command-dock");
+  await dock.locator(".cv-detail-toggle").first().click();
+  const detail=dock.locator("[data-testid^='command-agent-detail-']").first();
+  await expect(detail).toContainText("Bot · Atlas");
+  await expect(detail).toContainText("No saved memory");
 });
 
 test("observer never polls private bot profiles",async({page})=>{

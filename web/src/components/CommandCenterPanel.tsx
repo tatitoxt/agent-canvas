@@ -1,6 +1,7 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { orderedAgents, useBoard, type LiveAgent, type LiveWorkspace } from "../store/board";
 import type { Bot } from "../store/bots";
+import { getDaemonClient } from "../store/board-connect";
 import { ProjectThread } from "./ProjectThread";
 import { commandBinary, isChatAgentCommand } from "../agentChoices";
 import { Icon } from "./icons";
@@ -141,6 +142,8 @@ function ProjectList({ style, canvas }: { style: React.CSSProperties; canvas: st
   const boards = useBoard((s) => s.boards);
   const panelNodes = useBoard((s) => s.panelNodes);
   const botAccess = useBoard((s) => s.botAccess);
+  const connected = useBoard((s) => s.connected);
+  const [botDirectory, setBotDirectory] = useState<Record<string, { bot: Bot }>>({});
   const activeBoard = useBoard((s) => s.activeBoard);
   const attention = useBoard((s) => s.attention);
   const activityLines = useBoard((s) => s.activityLines);
@@ -153,19 +156,57 @@ function ProjectList({ style, canvas }: { style: React.CSSProperties; canvas: st
 
   const agents = useMemo(() => Object.values(agentsRecord), [agentsRecord]);
   const botLinks = useMemo(() => {
-    const byAgent = new Map<string, { bot: Bot; text: string }>();
-    const byRun = new Map<string, { bot: Bot; text: string }>();
+    const byAgent = new Map<string, { bot: Bot }>();
+    const byRun = new Map<string, { bot: Bot }>();
     for (const nodes of Object.values(panelNodes)) {
       for (const node of Object.values(nodes)) {
         const task = node.task;
         if (!task?.bot) continue;
-        const link = { bot: task.bot, text: task.text };
+        const link = { bot: task.bot };
         if (task.agentId) byAgent.set(task.agentId, link);
         if (task.run) byRun.set(task.run, link);
       }
     }
     return { byAgent, byRun };
   }, [panelNodes]);
+  const botBoardKey = [...new Set(agents.map((agent) => agent.board_id ?? "main"))].sort().join("|");
+  const agentBoardKey = agents.map((agent) => `${agent.board_id ?? "main"}:${agent.id}`).sort().join("|");
+  useEffect(() => {
+    if (!botAccess || !connected || !detailAgent) {
+      setBotDirectory({});
+      return;
+    }
+    const client = getDaemonClient();
+    if (!client) return;
+    const boardsToRead = botBoardKey.split("|").filter(Boolean);
+    if (!boardsToRead.length) {
+      setBotDirectory({});
+      return;
+    }
+    let active = true;
+    void Promise.all(boardsToRead.map(async (board) => {
+      try {
+        return await client.bots(board, { kind: "list" });
+      } catch {
+        return null;
+      }
+    })).then((results) => {
+      if (!active) return;
+      const directory: Record<string, { bot: Bot }> = {};
+      for (const data of results) {
+        if (!data) continue;
+        const profiles = new Map(data.bots.map((bot) => [bot.id, bot]));
+        for (const run of data.runs) {
+          const bot = profiles.get(run.bot_id);
+          if (bot && run.agent_id) directory[run.agent_id] = { bot };
+        }
+      }
+      setBotDirectory(directory);
+    });
+    return () => { active = false; };
+    // agentBoardKey captures add/remove/board moves without refetching on every
+    // status or terminal-output update.
+  }, [botAccess, connected, detailAgent, botBoardKey, agentBoardKey]);
   const groups = useMemo(() => groupAgents(agents, workspaces, boards), [agents, workspaces, boards]);
   const needle = query.trim().toLowerCase();
   const visibleGroups = useMemo(() => {
@@ -204,6 +245,18 @@ function ProjectList({ style, canvas }: { style: React.CSSProperties; canvas: st
     });
   };
 
+  const openAgentReview = (agent: LiveAgent) => {
+    const open = () => useBoard.getState().openReview(agent.id);
+    const boardId = agent.board_id ?? "main";
+    if (boardId === activeBoard) {
+      open();
+      return;
+    }
+    void Promise.resolve(setActiveBoard(boardId)).then((changed) => {
+      if (changed !== false) open();
+    });
+  };
+
   const agentRow = (agent: LiveAgent) => {
     const cli = commandBinary(agent.command ?? "bash");
     const meta = cliMeta(cli);
@@ -225,7 +278,7 @@ function ProjectList({ style, canvas }: { style: React.CSSProperties; canvas: st
     const workspaceName = agent.workspace_id ? workspaces[agent.workspace_id]?.name ?? "Missing workspace" : boards[boardId] ?? "Main";
     const usage = agent.usage;
     const outputSize = formatBytes(agent.output_bytes);
-    const botLink = botAccess ? botLinks.byAgent.get(agent.id) ?? botLinks.byRun.get(agent.name) : undefined;
+    const botLink = botAccess ? botDirectory[agent.id] ?? botLinks.byAgent.get(agent.id) ?? botLinks.byRun.get(agent.name) : undefined;
     const paths = agent.paths ?? [];
     const detailsAligned = agent.pathDetails?.length === paths.length;
     return (
@@ -313,7 +366,7 @@ function ProjectList({ style, canvas }: { style: React.CSSProperties; canvas: st
             <div className="cv-agent-detail-actions">
               <button className="cv-mini-btn" type="button" onClick={terminal}>Terminal</button>
               <button className="cv-mini-btn" type="button" onClick={() => jumpToAgent(agent)}>Focus</button>
-              {files > 0 && <button className="cv-mini-btn" type="button" onClick={() => useBoard.getState().openReview(agent.id)}>Review diff</button>}
+              {files > 0 && <button className="cv-mini-btn" type="button" onClick={() => openAgentReview(agent)}>Review diff</button>}
             </div>
           </div>
         )}
@@ -321,7 +374,7 @@ function ProjectList({ style, canvas }: { style: React.CSSProperties; canvas: st
           <div className="cv-agent-git" role="group" aria-label={`Git for ${agent.name}`}>
             <span title={gitLabel}>{gitLabel}</span>
             {files > 0 && <button className="cv-mini-btn" title={`review ${agent.name}'s uncommitted diff`}
-              onClick={event => { event.stopPropagation(); useBoard.getState().openReview(agent.id); }}>Review</button>}
+              onClick={event => { event.stopPropagation(); openAgentReview(agent); }}>Review</button>}
             {canPush && <button className="cv-mini-btn" title={`push ${gitLabel}`}
               onClick={() => gitPush(agent.id)}>Push</button>}
           </div>
