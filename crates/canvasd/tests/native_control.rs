@@ -3,11 +3,13 @@
 //! router the Tauri shell mounts; the test intentionally uses no Tauri runtime.
 
 use canvasd::agent::AgentManager;
+use canvasd::connectors::secrets::ConnectorSecretStore;
+use canvasd::connectors::service::ConnectorService;
 use canvasd::control;
 use canvasd::orchestrate::{tokio_task_spawner, Orchestrator};
 use canvasd::store::Store;
 use std::process::Output;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 async fn wait_for(
@@ -66,17 +68,31 @@ struct ControlServer {
     token: String,
     auth: control::ControlAuth,
     orchestrator: Orchestrator,
+    connector_service: Option<ConnectorService>,
     serve: tokio::task::JoinHandle<()>,
     _repo: tempfile::TempDir,
 }
 
 impl ControlServer {
     async fn start() -> Self {
+        Self::start_with_connector_api(None).await
+    }
+
+    async fn start_with_connector_api(slack_api_base: Option<String>) -> Self {
         let repo = tempfile::tempdir().unwrap();
         init_repo(repo.path());
         let store = Arc::new(Store::open(repo.path()).unwrap());
         let agents = Arc::new(AgentManager::new());
         agents.set_transcript_dir(repo.path().join(".canvas").join("transcripts"));
+        let connector_service = slack_api_base.map(|api_base| {
+            ConnectorService::new(
+                store.clone(),
+                Some(Arc::new(ConnectorSecretStore::config_file(
+                    &repo.path().join(".connector-test-secrets"),
+                ))),
+                Arc::new(Mutex::new(api_base)),
+            )
+        });
         let orchestrator = Orchestrator::new(
             store,
             agents,
@@ -89,7 +105,11 @@ impl ControlServer {
             .await
             .unwrap();
         let port = listener.local_addr().unwrap().port();
-        let router = control::router_with_auth(orchestrator.clone(), auth.clone());
+        let router = control::router_with_connector_service(
+            orchestrator.clone(),
+            auth.clone(),
+            connector_service.clone(),
+        );
         let serve = tokio::spawn(async move {
             axum::serve(listener, router).await.unwrap();
         });
@@ -98,6 +118,7 @@ impl ControlServer {
             token,
             auth,
             orchestrator,
+            connector_service,
             serve,
             _repo: repo,
         }
@@ -525,4 +546,189 @@ async fn control_socket_closes_a_bursty_control_flood_with_policy_code() {
     .await
     .expect("rate-limited socket should close promptly");
     assert_eq!(close_code, Some(CloseCode::Policy));
+}
+
+fn mock_slack_connector_server() -> (String, std::thread::JoinHandle<usize>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        let mut calls = 0;
+        for stream in listener.incoming().take(2) {
+            let mut socket = stream.unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut request = Vec::new();
+            let mut chunk = [0u8; 4096];
+            loop {
+                if let Some(header_end) =
+                    request.windows(4).position(|window| window == b"\r\n\r\n")
+                {
+                    let head = String::from_utf8_lossy(&request[..header_end]).to_lowercase();
+                    let len = head
+                        .lines()
+                        .find_map(|line| {
+                            line.strip_prefix("content-length: ")
+                                .and_then(|value| value.trim().parse::<usize>().ok())
+                        })
+                        .unwrap_or(0);
+                    if request.len() >= header_end + 4 + len {
+                        break;
+                    }
+                }
+                let n = socket.read(&mut chunk).unwrap();
+                if n == 0 {
+                    break;
+                }
+                request.extend_from_slice(&chunk[..n]);
+            }
+            let head = String::from_utf8_lossy(&request);
+            let body = if head.contains("POST /auth.test") {
+                br#"{"ok":true,"team":"Native","team_id":"TNATIVE","user_id":"UNATIVE","bot_id":"BNATIVE"}"#.as_slice()
+            } else if head.contains("POST /chat.postMessage") {
+                assert!(head
+                    .to_lowercase()
+                    .contains("authorization: bearer xoxb-native-test"));
+                assert!(head.contains("native post succeeded"));
+                br#"{"ok":true,"channel":"C0123456789","ts":"1700000000.000100"}"#.as_slice()
+            } else {
+                br#"{"ok":false,"error":"unknown_method"}"#.as_slice()
+            };
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nX-OAuth-Scopes: chat:write\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            )
+            .unwrap();
+            socket.write_all(body).unwrap();
+            calls += 1;
+        }
+        calls
+    });
+    (format!("http://{addr}"), handle)
+}
+
+#[tokio::test]
+async fn native_agent_slack_post_uses_grants_secret_store_and_audit() {
+    let (api_base, slack_calls) = mock_slack_connector_server();
+    let server = ControlServer::start_with_connector_api(Some(api_base)).await;
+    let service = server.connector_service.clone().unwrap();
+
+    let shell = if cfg!(windows) { "cmd" } else { "bash" };
+    let spawned = server
+        .ctl(
+            &[
+                "spawn",
+                "--name",
+                "slack-worker",
+                "--cmd",
+                shell,
+                "--cwd",
+                ".",
+                "--permission",
+                "auto",
+            ],
+            None,
+        )
+        .await;
+    assert!(
+        spawned.status.success(),
+        "spawn failed: {}",
+        String::from_utf8_lossy(&spawned.stderr)
+    );
+    let agent = String::from_utf8_lossy(&spawned.stdout)
+        .trim()
+        .strip_prefix("spawned ")
+        .expect("unexpected spawn output")
+        .to_string();
+
+    let connect_service = service.clone();
+    let connector = tokio::task::spawn_blocking(move || {
+        connect_service.connect_slack("Native Slack", "xoxb-native-test", Some("main".into()))
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(connector.id, "slack:TNATIVE");
+    let grant = service
+        .create_slack_grant(
+            &connector.id,
+            "C0123456789",
+            "agent".into(),
+            agent.clone(),
+            Some("main".into()),
+            "allow_always".into(),
+        )
+        .unwrap();
+    assert!(grant.enabled);
+
+    let agent_token = server.auth.issue_agent_token(&agent);
+    let denied = server
+        .ctl_with_token(
+            &[
+                "slack",
+                "post",
+                "--channel",
+                "C9999999999",
+                "--text",
+                "this must not post",
+            ],
+            Some(&agent),
+            &agent_token,
+        )
+        .await;
+    assert!(
+        !denied.status.success(),
+        "ungranted post unexpectedly succeeded"
+    );
+    assert!(
+        String::from_utf8_lossy(&denied.stderr).contains("not granted"),
+        "unexpected denial: {}",
+        String::from_utf8_lossy(&denied.stderr)
+    );
+
+    let posted = server
+        .ctl_with_token(
+            &[
+                "slack",
+                "post",
+                "--channel",
+                "C0123456789",
+                "--text",
+                "native post succeeded",
+            ],
+            Some(&agent),
+            &agent_token,
+        )
+        .await;
+    assert!(
+        posted.status.success(),
+        "granted native slack post failed: {}",
+        String::from_utf8_lossy(&posted.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&posted.stdout).trim(),
+        "slack posted C0123456789 1700000000.000100"
+    );
+
+    let audit = service.store().connector_audit_recent("main", 20).unwrap();
+    assert!(audit
+        .iter()
+        .any(|row| row.status == "denied" && row.agent_id.as_deref() == Some(agent.as_str())));
+    assert!(audit
+        .iter()
+        .any(|row| row.status == "allowed" && row.agent_id.as_deref() == Some(agent.as_str())));
+    assert!(audit.iter().any(|row| row.status == "succeeded"
+        && row
+            .detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("1700000000.000100"))));
+    let audit_json = serde_json::to_string(&audit).unwrap();
+    assert!(!audit_json.contains("xoxb-native-test"));
+    assert!(!audit_json.contains("native post succeeded"));
+    assert!(!audit_json.contains("this must not post"));
+    assert_eq!(slack_calls.join().unwrap(), 2);
+
+    let _ = server.orchestrator.confirm_destructive(&agent, "kill");
 }

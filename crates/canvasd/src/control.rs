@@ -10,6 +10,7 @@ use crate::agent::{
     dirty_diff, dirty_entries, last_visible_line_for, sensitive_line, usage_for, worktree_branch,
     AgentManager,
 };
+use crate::connectors::service::{ConnectorService, SlackPostActor, SlackPostCommand};
 use crate::orchestrate::{DelegateParams, Orchestrator, SpawnParams};
 use crate::protocol::{self, ClientMsg, ServerMsg};
 use crate::store::{self, Store};
@@ -656,6 +657,7 @@ fn snapshot_features() -> Vec<String> {
 struct ControlSocketState {
     orchestrator: Orchestrator,
     auth: ControlAuth,
+    connector_service: Option<ConnectorService>,
     preauth_ws_clients: Arc<std::sync::atomic::AtomicUsize>,
 }
 
@@ -700,11 +702,23 @@ pub fn router(orchestrator: Orchestrator, token: String) -> Router {
 /// Router variant backed by per-agent credentials. The plain `router` helper
 /// keeps tests/simple embedding unchanged; the Tauri shell uses this one.
 pub fn router_with_auth(orchestrator: Orchestrator, auth: ControlAuth) -> Router {
+    router_with_connector_service(orchestrator, auth, None)
+}
+
+/// Router variant with connector operations enabled. The service is shared
+/// with canvasd so native and daemon runtimes enforce identical grants,
+/// secrets and audit privacy.
+pub fn router_with_connector_service(
+    orchestrator: Orchestrator,
+    auth: ControlAuth,
+    connector_service: Option<ConnectorService>,
+) -> Router {
     Router::new()
         .route("/ws", get(ws_handler))
         .with_state(ControlSocketState {
             orchestrator,
             auth,
+            connector_service,
             preauth_ws_clients: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         })
 }
@@ -759,13 +773,19 @@ async fn read_bootstrap_token(socket: &mut WebSocket) -> Option<String> {
 
 fn snapshot_for(state: &ControlSocketState) -> Result<ServerMsg> {
     let orchestrator = &state.orchestrator;
-    snapshot_message(
+    let mut snapshot = snapshot_message(
         &orchestrator.store,
         &orchestrator.agents,
         &orchestrator.repo_root,
         repo_url(&orchestrator.repo_root),
         approval_lines(&orchestrator.pending_inputs),
-    )
+    )?;
+    if state.connector_service.is_some() {
+        if let ServerMsg::Snapshot { features, .. } = &mut snapshot {
+            features.push("connectors_slack_post".to_string());
+        }
+    }
+    Ok(snapshot)
 }
 
 async fn handle_socket(
@@ -843,6 +863,9 @@ async fn handle_socket(
         tokio::select! {
             control = control_rx.recv() => match control {
                 Ok(msg) => {
+                    if !connector_result_visible(&identity, &msg) {
+                        continue;
+                    }
                     let Ok(text) = serde_json::to_string(&msg) else {
                         continue;
                     };
@@ -1227,6 +1250,89 @@ fn unsupported(orchestrator: &Orchestrator, cmd: &str) {
         None,
         format!("{cmd} is outside the native control socket scope"),
     );
+}
+
+/// Connector replies are requester-oriented and can carry workspace metadata.
+/// Operators receive all of them; agents receive only the result for the Slack
+/// post they themselves requested. The daemon websocket applies the same rule.
+fn connector_result_visible(identity: &ControlIdentity, msg: &ServerMsg) -> bool {
+    let connector_event = matches!(
+        msg,
+        ServerMsg::ConnectorListResult { .. }
+            | ServerMsg::SlackConnectResult { .. }
+            | ServerMsg::ConnectorGrantResult { .. }
+            | ServerMsg::SlackPostResult { .. }
+    );
+    if !connector_event {
+        return true;
+    }
+    match identity {
+        ControlIdentity::Operator => true,
+        ControlIdentity::Agent(caller) => match msg {
+            ServerMsg::SlackPostResult { agent_id, .. } => {
+                agent_id.as_deref() == Some(caller.as_str())
+            }
+            _ => false,
+        },
+    }
+}
+
+fn connector_service(state: &ControlSocketState, cmd: &str) -> Option<ConnectorService> {
+    let service = state.connector_service.clone();
+    if service.is_none() {
+        unsupported(&state.orchestrator, cmd);
+    }
+    service
+}
+
+fn connector_management_allowed(state: &ControlSocketState, identity: &ControlIdentity) -> bool {
+    if matches!(identity, ControlIdentity::Operator) {
+        return true;
+    }
+    state
+        .orchestrator
+        .emit_error(None, "connector management requires operator identity");
+    false
+}
+
+fn slack_connect_result(
+    request_id: String,
+    outcome: Result<crate::store::connectors::ConnectorRecord, String>,
+) -> ServerMsg {
+    match outcome {
+        Ok(connector) => ServerMsg::SlackConnectResult {
+            request_id,
+            success: true,
+            connector: Some(connector),
+            error: None,
+        },
+        Err(error) => ServerMsg::SlackConnectResult {
+            request_id,
+            success: false,
+            connector: None,
+            error: Some(error),
+        },
+    }
+}
+
+fn connector_grant_result(
+    request_id: String,
+    outcome: Result<crate::store::connectors::ConnectorGrant, String>,
+) -> ServerMsg {
+    match outcome {
+        Ok(grant) => ServerMsg::ConnectorGrantResult {
+            request_id,
+            success: true,
+            grant: Some(grant),
+            error: None,
+        },
+        Err(error) => ServerMsg::ConnectorGrantResult {
+            request_id,
+            success: false,
+            grant: None,
+            error: Some(error),
+        },
+    }
 }
 
 /// Handle one JSON control frame. The implemented surface is deliberately
@@ -1737,14 +1843,162 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
         ClientMsg::DeleteLoop { .. } => unsupported(orchestrator, "delete_loop"),
         ClientMsg::SetLoopEnabled { .. } => unsupported(orchestrator, "set_loop_enabled"),
         ClientMsg::RunLoop { .. } => unsupported(orchestrator, "run_loop"),
-        ClientMsg::ConnectorList { .. } => unsupported(orchestrator, "connector_list"),
-        ClientMsg::SlackConnect { .. } => unsupported(orchestrator, "slack_connect"),
-        ClientMsg::SlackDisconnect { .. } => unsupported(orchestrator, "slack_disconnect"),
-        ClientMsg::SlackGrantCreate { .. } => unsupported(orchestrator, "slack_grant_create"),
-        ClientMsg::SlackGrantSetEnabled { .. } => {
-            unsupported(orchestrator, "slack_grant_set_enabled")
+        ClientMsg::ConnectorList {
+            request_id,
+            board_id,
+        } => {
+            if !connector_management_allowed(state, identity) {
+                return;
+            }
+            let Some(service) = connector_service(state, "connector_list") else {
+                return;
+            };
+            let board_id = board_id.unwrap_or_else(|| "main".to_string());
+            let (connectors, grants, audit, error) = match service.inventory(&board_id) {
+                Ok((connectors, grants, audit)) => (connectors, grants, audit, None),
+                Err(error) => (vec![], vec![], vec![], Some(error)),
+            };
+            orchestrator.emit_control(ServerMsg::ConnectorListResult {
+                request_id,
+                board_id,
+                connectors,
+                grants,
+                audit,
+                error,
+            });
         }
-        ClientMsg::SlackPost { .. } => unsupported(orchestrator, "slack_post"),
+        ClientMsg::SlackConnect {
+            request_id,
+            label,
+            token,
+            board_id,
+        } => {
+            if !connector_management_allowed(state, identity) {
+                return;
+            }
+            let Some(service) = connector_service(state, "slack_connect") else {
+                return;
+            };
+            let worker_orchestrator = orchestrator.clone();
+            std::thread::spawn(move || {
+                let outcome = service.connect_slack(&label, &token, board_id);
+                worker_orchestrator.emit_control(slack_connect_result(request_id, outcome));
+            });
+        }
+        ClientMsg::SlackDisconnect {
+            request_id,
+            connector_id,
+            board_id,
+        } => {
+            if !connector_management_allowed(state, identity) {
+                return;
+            }
+            let Some(service) = connector_service(state, "slack_disconnect") else {
+                return;
+            };
+            let outcome = service.disconnect_slack(&connector_id, board_id);
+            orchestrator.emit_control(slack_connect_result(request_id, outcome));
+        }
+        ClientMsg::SlackGrantCreate {
+            request_id,
+            connector_id,
+            channel,
+            holder_kind,
+            holder_id,
+            board_id,
+            mode,
+        } => {
+            if !connector_management_allowed(state, identity) {
+                return;
+            }
+            let Some(service) = connector_service(state, "slack_grant_create") else {
+                return;
+            };
+            let outcome = service.create_slack_grant(
+                &connector_id,
+                &channel,
+                holder_kind,
+                holder_id,
+                board_id,
+                mode,
+            );
+            orchestrator.emit_control(connector_grant_result(request_id, outcome));
+        }
+        ClientMsg::SlackGrantSetEnabled {
+            request_id,
+            grant_id,
+            enabled,
+        } => {
+            if !connector_management_allowed(state, identity) {
+                return;
+            }
+            let Some(service) = connector_service(state, "slack_grant_set_enabled") else {
+                return;
+            };
+            let outcome = service.set_slack_grant_enabled(&grant_id, enabled);
+            orchestrator.emit_control(connector_grant_result(request_id, outcome));
+        }
+        ClientMsg::SlackPost {
+            request_id,
+            connector_id,
+            channel,
+            text,
+            board_id,
+        } => {
+            let Some(service) = connector_service(state, "slack_post") else {
+                return;
+            };
+            let actor = match identity {
+                ControlIdentity::Operator => SlackPostActor::Operator,
+                ControlIdentity::Agent(agent_id) => SlackPostActor::Agent(agent_id.clone()),
+            };
+            let prepared = match service.prepare_slack_post(SlackPostCommand {
+                connector_id,
+                channel,
+                text,
+                board_id,
+                actor,
+            }) {
+                Ok(prepared) => prepared,
+                Err(failure) => {
+                    orchestrator.emit_control(ServerMsg::SlackPostResult {
+                        request_id,
+                        success: false,
+                        connector_id: failure.connector_id,
+                        channel: failure.channel,
+                        ts: None,
+                        agent_id: failure.agent_id,
+                        error: Some(failure.message),
+                    });
+                    return;
+                }
+            };
+            let worker_orchestrator = orchestrator.clone();
+            std::thread::spawn(move || {
+                let outcome = service.perform_slack_post(prepared);
+                let msg = match outcome {
+                    Ok(success) => ServerMsg::SlackPostResult {
+                        request_id,
+                        success: true,
+                        connector_id: Some(success.connector_id),
+                        channel: success.channel,
+                        ts: Some(success.ts),
+                        agent_id: success.agent_id,
+                        error: None,
+                    },
+                    Err(failure) => ServerMsg::SlackPostResult {
+                        request_id,
+                        success: false,
+                        connector_id: failure.connector_id,
+                        channel: failure.channel,
+                        ts: None,
+                        agent_id: failure.agent_id,
+                        error: Some(failure.message),
+                    },
+                };
+                worker_orchestrator.emit_control(msg);
+            });
+        }
     }
 }
 
@@ -1761,6 +2015,41 @@ mod tests {
                 .any(|feature| feature == "process_suspend"),
             cfg!(unix)
         );
+    }
+
+    #[test]
+    fn connector_results_are_visible_only_to_operators_and_the_requesting_agent() {
+        let list = ServerMsg::ConnectorListResult {
+            request_id: "c1".into(),
+            board_id: "main".into(),
+            connectors: vec![],
+            grants: vec![],
+            audit: vec![],
+            error: None,
+        };
+        assert!(connector_result_visible(&ControlIdentity::Operator, &list));
+        assert!(!connector_result_visible(
+            &ControlIdentity::Agent("agent-1".into()),
+            &list
+        ));
+
+        let post = ServerMsg::SlackPostResult {
+            request_id: "p1".into(),
+            success: true,
+            connector_id: Some("slack:T1".into()),
+            channel: "C0123456789".into(),
+            ts: Some("1".into()),
+            agent_id: Some("agent-1".into()),
+            error: None,
+        };
+        assert!(connector_result_visible(
+            &ControlIdentity::Agent("agent-1".into()),
+            &post
+        ));
+        assert!(!connector_result_visible(
+            &ControlIdentity::Agent("agent-2".into()),
+            &post
+        ));
     }
 
     #[test]
@@ -1895,6 +2184,7 @@ mod tests {
         let state = ControlSocketState {
             orchestrator: orchestrator.clone(),
             auth,
+            connector_service: None,
             preauth_ws_clients: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         };
         let mut rx = orchestrator.subscribe_control();
@@ -1933,6 +2223,7 @@ mod tests {
         let state = ControlSocketState {
             orchestrator: orchestrator.clone(),
             auth: ControlAuth::new("operator-token".to_string()),
+            connector_service: None,
             preauth_ws_clients: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         };
         let mut rx = orchestrator.subscribe_control();
@@ -2047,6 +2338,7 @@ mod tests {
         let state = ControlSocketState {
             orchestrator: orchestrator.clone(),
             auth: ControlAuth::new("operator-token".to_string()),
+            connector_service: None,
             preauth_ws_clients: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         };
         let mut rx = orchestrator.subscribe_control();
