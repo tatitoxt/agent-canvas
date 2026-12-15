@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { useBoard } from "./board";
 
 describe("toast stack", () => {
-  beforeEach(() => useBoard.setState({ notices: [], notice: null }));
+  beforeEach(() => useBoard.setState({ notices: [], notice: null, notificationLog: [], notificationSeq: 0 }));
 
   it("notify pushes into the stack instead of replacing", () => {
     const st = useBoard.getState();
@@ -49,4 +49,24 @@ describe("toast stack", () => {
     expect(useBoard.getState().notice).toBe("");
     expect(useBoard.getState().notices).toHaveLength(1);
   });
+
+  it("keeps a capped notification-center log after toasts expire", () => {
+    const st = useBoard.getState();
+    for (let i = 0; i < 65; i++) st.notify(`event ${i}`);
+    const { notificationLog } = useBoard.getState();
+    expect(notificationLog).toHaveLength(60);
+    expect(notificationLog[0].text).toBe("event 5");
+    expect(notificationLog.at(-1)?.text).toBe("event 64");
+    expect(notificationLog.at(-1)?.id).toBeGreaterThan(notificationLog[0].id);
+    expect(notificationLog.every((entry) => entry.at > 0)).toBe(true);
+  });
+
+  it("clears the notification-center log without touching visible toasts", () => {
+    const st = useBoard.getState();
+    st.notify("visible");
+    useBoard.getState().clearNotificationLog();
+    expect(useBoard.getState().notificationLog).toHaveLength(0);
+    expect(useBoard.getState().notices).toHaveLength(1);
+  });
+
 });

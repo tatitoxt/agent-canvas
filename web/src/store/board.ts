@@ -655,9 +655,14 @@ export type BoardState = {
   /** Last "lose nothing" digest markdown, when requested. */
   digest: string | null;
   digestBoardId: string | null;
-  /** Transient toast — latest info/error line shown bottom-right. */
+  /** Transient toast — latest info/error line shown top-right. */
   notice: string | null;
-  notices: { id: number; text: string }[];
+  notices: { id: number; text: string; at: number }[];
+  /** Session notification center feed. Toasts expire, but this capped log
+   * keeps recent daemon/app events reviewable from Inbox. */
+  notificationLog: { id: number; text: string; at: number }[];
+  notificationSeq: number;
+  clearNotificationLog: () => void;
   /** First-run onboarding is client-wide rather than board-scoped: dismissing
    * the welcome tour must never bring it back on another canvas. */
   onboardingWelcomeDismissed: boolean;
@@ -1252,6 +1257,9 @@ export const useBoard = create<BoardState>((set, get) => ({
   digestBoardId: null,
   notice: null,
   notices: [],
+  notificationLog: [],
+  notificationSeq: 0,
+  clearNotificationLog: () => set({ notificationLog: [] }),
   gitShipStates: {},
   forkOutputStates: {},
   onboardingWelcomeDismissed: loadOnboardingState().welcomeDismissed,
@@ -1594,12 +1602,17 @@ export const useBoard = create<BoardState>((set, get) => ({
     }
   },
   notify: (text) =>
-    set((s) => ({
-      notice: text,
-      notices: text
-        ? [...s.notices, { id: (s.notices[s.notices.length - 1]?.id ?? 0) + 1, text }].slice(-4)
-        : s.notices,
-    })),
+    set((s) => {
+      if (!text) return { notice: text };
+      const id = s.notificationSeq + 1;
+      const at = Date.now();
+      return {
+        notice: text,
+        notificationSeq: id,
+        notices: [...s.notices, { id, text, at }].slice(-4),
+        notificationLog: [...s.notificationLog, { id, text, at }].slice(-60),
+      };
+    }),
   dismissNotice: (id) => set((s) => ({ notices: s.notices.filter((n) => n.id !== id) })),
   dismissTerminalError: (agentId) => set((s) => {
     if (!s.terminalErrors[agentId]) return s;
