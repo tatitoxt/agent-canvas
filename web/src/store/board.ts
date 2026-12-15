@@ -656,7 +656,7 @@ function packageRunnerTarget(tokens: string[], start: number, runnerKind: "npm" 
       }
       continue;
     }
-    return shellMode ? shellCommandTarget(token) ?? executableFromPackage(token) : executableFromPackage(token);
+    return shellMode ? shellCommandTarget(token) : executableFromPackage(token);
   }
   return callCommand ? shellCommandTarget(callCommand) : null;
 }

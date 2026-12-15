@@ -30,6 +30,7 @@ it("uses runner-specific option semantics", () => {
   expect(cliBin("pnpm exec -w claude")).toBe("claude");
   expect(cliBin("pnpm exec -c claude")).toBe("claude");
   expect(cliBin("pnpm exec --shell-mode 'claude --model opus'")).toBe("claude");
+  expect(cliBin("pnpm exec --shell-mode 'claude && cowsay'")).toBe("pnpm");
   expect(cliBin("pnpm exec --dir /tmp/project claude")).toBe("claude");
   expect(cliBin("pnpm dlx --package @openai/codex codex")).toBe("codex");
   expect(cliBin("bunx --package @anthropic-ai/claude-code claude")).toBe("claude");
