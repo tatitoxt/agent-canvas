@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { useBoard } from "../store/board";
+import { getDaemonClient } from "../store/board-connect";
 import { panelRoot } from "./panelChrome";
 import { EmptyState } from "./EmptyState";
 import { usePanelActions } from "./panelCtx";
@@ -107,13 +108,13 @@ export function SourceControlPanel() {
     // pretending the visible list is certainly complete.
     const completeList = (agent?.files ?? 0) === dirtyPaths.length && dirtyPaths.length < 200;
     const selected = completeList ? selectedFor(agentId, dirtyPaths) : dirtyPaths;
-    // `null` remains legacy stage-everything behavior when the operator never
-    // made a selection, which also keeps shipping compatible with older
-    // daemons. Once the operator touches the selection, even an all-checked
-    // list is sent explicitly so files created after the reviewed scan cannot
-    // silently join the commit.
+    // Capable daemons receive even an all-checked list explicitly so files
+    // created after the reviewed scan cannot silently join the commit. Older
+    // daemons cannot honor that protection; only an untouched default
+    // selection falls back to legacy stage-everything compatibility there.
     const explicitSelection = chosenPaths[agentId] !== undefined;
-    const selection = completeList && dirtyPaths.length > 0 && explicitSelection ? selected : null;
+    const selectiveSupported = getDaemonClient()?.supportsSelectiveGitShip() ?? false;
+    const selection = completeList && dirtyPaths.length > 0 && (explicitSelection || selectiveSupported) ? selected : null;
     void useBoard.getState().gitShip(agentId, target, messageDrafts[agentId], selection).then((ok) => {
       if (!ok) return;
       setMessageDrafts((drafts) => {

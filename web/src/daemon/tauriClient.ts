@@ -670,6 +670,10 @@ export class TauriCanvasClient {
   }
 
 
+  supportsSelectiveGitShip(): boolean {
+    return true;
+  }
+
   async gitShip(agentId: string, target: GitShipTarget, message?: string, paths?: string[] | null): Promise<GitShipResult> {
     const result = await invoke<Omit<GitShipResult, "agent_id" | "target" | "request_id">>("git_ship", {
       agentId,

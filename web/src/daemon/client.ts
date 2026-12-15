@@ -1098,6 +1098,10 @@ export class CanvasClient {
   }
 
 
+  supportsSelectiveGitShip(): boolean {
+    return this.supportsGitShipPaths;
+  }
+
   gitShip(agentId: string, target: GitShipTarget, message?: string, paths?: string[] | null): Promise<GitShipResult> {
     if (!this.supportsGitShip) return Promise.reject(new Error("This Canvas daemon does not support git ship yet; restart it before shipping."));
     if (paths != null && !this.supportsGitShipPaths) return Promise.reject(new Error("This Canvas daemon does not support selective git ship yet; restart it before shipping selected files."));
