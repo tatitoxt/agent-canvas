@@ -680,8 +680,34 @@ test("Settings sections isolate controls and compact width collapses the sidebar
   await expect(settings.getByRole("button", { name: "Download diagnostics report" })).toBeVisible();
   await expect(settings.getByRole("button", { name: "Use Obsidian theme" })).toHaveCount(0);
 
+  await settings.getByRole("tab", { name: "Automations" }).click();
+  await expect(settings.getByText("Default guardrails", { exact: true })).toBeVisible();
+  await settings.getByLabel("Wait for my answer").selectOption("forever");
+  await expect(settings.getByLabel("Wait for my answer")).toHaveValue("forever");
+
+  await settings.getByRole("tab", { name: "Integrations" }).click();
+  await expect(settings.getByText("Obsidian vault")).toBeVisible();
+  const follow = settings.getByRole("button", { name: /Follow Obsidian note changes/ });
+  await expect(follow).toHaveAttribute("aria-pressed", "false");
+  await follow.click();
+  await expect(settings.getByRole("button", { name: /Follow Obsidian note changes/ })).toHaveAttribute("aria-pressed", "true");
+
+  await settings.getByRole("tab", { name: "Data" }).click();
+  await settings.locator(".settings-content").evaluate((content) => { content.scrollTop = content.scrollHeight; });
+  await settings.getByRole("tab", { name: "Appearance" }).click();
+  await expect.poll(async () => settings.locator(".settings-content").evaluate((content) => content.scrollTop)).toBe(0);
+
+  await settings.getByLabel("Search settings").fill("card summaries");
+  await expect(settings.getByRole("tab", { name: "Canvas", selected: true })).toBeVisible();
+  await expect(settings.getByText("Card summaries under titles")).toBeVisible();
+  await settings.getByLabel("Search settings").fill("no such setting");
+  await expect(settings.getByText(/No settings match/)).toBeVisible();
+  await expect(settings.getByText("Card summaries under titles")).toHaveCount(0);
+  await settings.getByRole("button", { name: "Clear settings search" }).click();
+
   await settings.getByLabel("Search settings").fill("keyboard");
   await expect(settings.getByRole("tab", { name: "Keyboard", selected: true })).toBeVisible();
+  await expect(settings.getByText("Save a canvas screenshot")).toBeVisible();
   await expect(settings.getByRole("tab", { name: "Appearance" })).toHaveCount(0);
   await settings.getByRole("button", { name: "Clear settings search" }).click();
   await expect(settings.getByRole("tab", { name: "Appearance" })).toBeVisible();

@@ -3,7 +3,7 @@ import { uuidV4 } from "../lib/uuid";
  * canvas. Extracted from board.ts; behavior identical, state composed into
  * the same useBoard store. */
 import { PANEL_META } from "../components/panelMeta";
-import { MINIMAP_BOTTOM_GAP, MINIMAP_RESIZE_HIT, bottomLayout, minimapHiddenForWidth, readMinimapRightGap, readMinimapSize } from "../board/minimapLayout";
+import { MINIMAP_BOTTOM_GAP, MINIMAP_RESIZE_HIT, bottomLayout, minimapHiddenForWidth, readMinimapSize } from "../board/minimapLayout";
 import { readSafeCanvasLeft, readSafeCanvasTop } from "../board/viewportChrome";
 import {
   hasDirtyVaultPins,
@@ -29,15 +29,6 @@ function minimapLayoutAtWidth(get: SliceGet, width: number, dockOpenOverride?: b
     docked ? lane : 0,
     dockOpen && !docked ? lane : 0,
   );
-}
-
-function minimapRightGapAtWidth(get: SliceGet, width: number, dockOpenOverride?: boolean) {
-  return minimapLayoutAtWidth(get, width, dockOpenOverride).right;
-}
-
-function currentMinimapRightGap(get: SliceGet) {
-  if (typeof window === "undefined") return readMinimapRightGap();
-  return minimapRightGapAtWidth(get, window.innerWidth);
 }
 
 function flowScale(measuredZoom: number, zoomPct: number) {
@@ -176,15 +167,14 @@ function overlapArea(a: CardRect, b: CardRect, gap = 0) {
   return x * y;
 }
 
-function panelSafeViewport(viewport: ViewportRect, measuredZoom: number, zoomPct: number, rightGap = readMinimapRightGap(), width?: number) {
+function panelSafeViewport(viewport: ViewportRect, measuredZoom: number, zoomPct: number) {
   const zoom = Math.min(2, Math.max(0.2, measuredZoom || (zoomPct || 100) / 100));
   const px = (screenPx: number) => screenPx / zoom;
   const sidePad = px(16);
-  const minimapReserve = px(rightGap + (minimapHiddenForWidth(width) ? 0 : readMinimapSize().w) + 16);
   return {
     left: viewport.left + sidePad,
     top: viewport.top + px(8),
-    right: viewport.right - minimapReserve - sidePad,
+    right: viewport.right - sidePad,
     bottom: viewport.bottom - px(72),
   };
 }
@@ -499,7 +489,7 @@ export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState,
     const viewport = liveViewport?.rect ?? get().viewportRect ?? null;
     if (viewport) {
       const measuredZoom = liveViewport?.zoom ?? get().viewportZoom;
-      const safe = panelSafeViewport(viewport, measuredZoom, get().zoomPct, currentMinimapRightGap(get));
+      const safe = panelSafeViewport(viewport, measuredZoom, get().zoomPct);
       const availableW = safe.right - safe.left;
       const availableH = safe.bottom - safe.top;
       w = Math.max(320, Math.min(w, availableW));
@@ -585,7 +575,7 @@ export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState,
       // stored in flow units. viewportZoom is written atomically with
       // viewportRect; the live transform covers the first interaction frame.
       const measuredZoom = liveViewport?.zoom ?? get().viewportZoom;
-      const safe = panelSafeViewport(viewport, measuredZoom, get().zoomPct, currentMinimapRightGap(get));
+      const safe = panelSafeViewport(viewport, measuredZoom, get().zoomPct);
       const scanSafe = panelScanViewport(get, viewport, safe, measuredZoom, get().zoomPct);
       const obstacle = minimapObstacleRect(get, viewport, measuredZoom, get().zoomPct);
       if (!size) {
@@ -696,7 +686,7 @@ export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState,
     const ids = Object.keys(currentNodes);
     if (!ids.length) return;
     const currentWidth = typeof window === "undefined" ? 0 : window.innerWidth;
-    const conservativeSafe = panelSafeViewport(viewport, get().viewportZoom, get().zoomPct, currentMinimapRightGap(get), currentWidth);
+    const conservativeSafe = panelSafeViewport(viewport, get().viewportZoom, get().zoomPct);
     const scanSafe = panelScanViewport(get, viewport, conservativeSafe, get().viewportZoom, get().zoomPct, currentWidth);
     const currentObstacle = minimapObstacleRect(get, viewport, get().viewportZoom, get().zoomPct, currentWidth);
     const chromeObstacles = currentObstacle ? [currentObstacle] : [];
@@ -705,8 +695,6 @@ export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState,
       previousViewport,
       get().viewportZoom,
       get().zoomPct,
-      minimapRightGapAtWidth(get, previousWidthValue, previousDockOpen),
-      previousWidthValue,
     ) : null;
     const previousScanSafe = previousViewport && previousConservativeSafe ? panelScanViewport(
       get,

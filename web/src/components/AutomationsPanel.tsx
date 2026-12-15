@@ -10,6 +10,7 @@ const PRESETS = [
 import { panelRoot } from "./panelChrome";
 import { EmptyState } from "./EmptyState";
 import { useBoard, PERMISSION_LEVELS, type Guardrails } from "../store/board";
+import { GUARDRAIL_ROWS } from "./guardrailRows";
 
 const input: React.CSSProperties = {
   width: "100%",
@@ -29,16 +30,6 @@ const label: React.CSSProperties = {
 };
 
 const AGENT_COMMANDS = ["claude", "codex", "gemini", "aider", "bash"];
-
-const GUARDRAIL_ROWS: Array<{ key: keyof Guardrails; label: string; options: Array<[string, string]> }> = [
-  { key: "waitForAnswer", label: "Wait for my answer", options: [["15m", "15m"], ["1h", "1h"], ["4h", "4h"], ["forever", "forever"]] },
-  { key: "onNoAnswer", label: "If I do not answer", options: [["safest", "choose safest"], ["stop", "stop"], ["proceed", "proceed anyway"]] },
-  { key: "onNotAllowed", label: "If a command is not allowed", options: [["ask", "ask me"], ["deny", "deny"]] },
-  { key: "unresponsiveAfter", label: "If it stops responding", options: [["15m", "after 15m"], ["30m", "after 30m"], ["1h", "after 1h"]] },
-  { key: "unresponsiveAction", label: "…then", options: [["takeover", "the next agent takes over"], ["stop", "stop"]] },
-  { key: "onRunCollision", label: "If run-time collides", options: [["queue", "queue for later"], ["skip", "skip"]] },
-  { key: "onComputerOff", label: "If the computer was off", options: [["run-once", "run once on return"], ["skip", "skip"]] },
-];
 
 const select: React.CSSProperties = {
   background: "var(--cv-ink-fill-control)",

@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useId, useState } from "react";
 import { panelRoot } from "./panelChrome";
-import { useBoard } from "../store/board";
+import { useBoard, type Guardrails } from "../store/board";
 import { isTauri } from "../daemon/tauriClient";
+import { GUARDRAIL_ROWS } from "./guardrailRows";
 import { useUpdater } from "../lib/updater";
 import { diagnosticEvents } from "../lib/diagnostics";
 import { Icon } from "./icons";
@@ -81,46 +82,72 @@ function UpdateControls() {
 }
 
 const THEMES = [
-  { key: "obsidian", label: "Obsidian", tone: "Dark", bg: "#0a0b0e", panel: "#17191f", ink: "#eef1f5", accent: "#f5a524" },
-  { key: "sepia", label: "Sepia", tone: "Warm dark", bg: "#14110d", panel: "#211c16", ink: "#efe6d8", accent: "#f5a524" },
-  { key: "paper", label: "Paper", tone: "Light", bg: "#ece8e1", panel: "#f7f3eb", ink: "#23211d", accent: "#d97706" },
+  { key: "obsidian", label: "Obsidian", tone: "Dark", bg: "#0a0b0e", panel: "#17191f", ink: "#eef1f5" },
+  { key: "sepia", label: "Sepia", tone: "Warm dark", bg: "#14110d", panel: "#211c16", ink: "#efe6d8" },
+  { key: "paper", label: "Paper", tone: "Light", bg: "#ece8e1", panel: "#f7f3eb", ink: "#23211d" },
 ] as const;
 
 type Shortcut = { action: string; keys: string[] };
 const SHORTCUT_GROUPS: { title: string; shortcuts: Shortcut[] }[] = [
   {
-    title: "View",
+    title: "Navigation",
     shortcuts: [
+      { action: "Open the command palette", keys: ["⌘", "K"] },
+      { action: "Open the command palette without modifiers", keys: ["?"] },
+      { action: "Search the canvas", keys: ["⌘", "F"] },
       { action: "Fit the board to view", keys: ["F"] },
       { action: "Zoom to 100%", keys: ["1"] },
-      { action: "Open the command palette", keys: ["?"] },
+      { action: "Switch to board 1–9", keys: ["⌘", "1–9"] },
+    ],
+  },
+  {
+    title: "Capture and markup",
+    shortcuts: [
+      { action: "Save a canvas screenshot", keys: ["⌘", "Shift", "S"] },
+      { action: "Capture a region", keys: ["⌘", "Shift", "A"] },
+      { action: "Toggle pencil markup", keys: ["⌘", "Shift", "P"] },
+      { action: "Leave pencil or region capture", keys: ["Esc"] },
     ],
   },
   {
     title: "Cards",
     shortcuts: [
       { action: "Gather loose windows into a group", keys: ["T"] },
-      { action: "Undo the last card move", keys: ["Ctrl", "Z"] },
+      { action: "Undo the last card move or gather", keys: ["⌘", "Z"] },
+      { action: "Duplicate the selected agent", keys: ["⌘", "D"] },
       { action: "Close the selected cards", keys: ["Del"] },
       { action: "Open the card context menu", keys: ["Right click"] },
     ],
   },
   {
     title: "Terminals",
-    shortcuts: [{ action: "Pop terminal out or put it back", keys: ["Ctrl", "`"] }],
+    shortcuts: [
+      { action: "Pop terminal out or put it back", keys: ["⌘", "`"] },
+    ],
+  },
+  {
+    title: "Focused minimap",
+    shortcuts: [
+      { action: "Pan the canvas", keys: ["←", "↑", "↓", "→"] },
+      { action: "Pan farther", keys: ["Shift", "Arrows"] },
+      { action: "Zoom in or out", keys: ["+", "−"] },
+      { action: "Fit the canvas", keys: ["0"] },
+    ],
   },
 ];
 
 
 
 
-type SettingsSectionKey = "appearance" | "canvas" | "notifications" | "system" | "data" | "keyboard";
+type SettingsSectionKey = "appearance" | "canvas" | "automations" | "integrations" | "notifications" | "system" | "data" | "keyboard";
 type SettingsGroup = "Workspace" | "Support";
 
 const SETTINGS_SECTIONS: { key: SettingsSectionKey; label: string; group: SettingsGroup; icon: string; keywords: string; description: string }[] = [
   { key: "appearance", label: "Appearance", group: "Workspace", icon: "eye", keywords: "theme color dark light paper sepia obsidian terminal font size preview use obsidian theme use sepia theme use paper theme terminal font size", description: "Theme, preview and terminal typography." },
-  { key: "canvas", label: "Canvas", group: "Workspace", icon: "canvas", keywords: "canvas cards card summaries under titles alignment snap when dropping cards clear exited agents undo card movement vault board actions undo agents", description: "How the canvas reads, lands and remembers work." },
-  { key: "notifications", label: "Notifications", group: "Workspace", icon: "bell", keywords: "notifications alerts permission approvals returns browser alerts enable notifications system notifications", description: "When Siurana can interrupt you outside the canvas." },
+  { key: "canvas", label: "Canvas", group: "Workspace", icon: "canvas", keywords: "canvas cards card summaries under titles alignment snap when dropping cards clear exited agents undo card movement vault board actions undo agents command center dock right rail minimap", description: "How the canvas reads, lands and remembers work." },
+  { key: "automations", label: "Automations", group: "Workspace", icon: "automations", keywords: "automations guardrails loops schedules wait answer unresponsive collision computer off permission policy", description: "Default guardrails for scheduled and unattended runs." },
+  { key: "integrations", label: "Integrations", group: "Workspace", icon: "link", keywords: "integrations obsidian vault canvas bridge follow active note capabilities connected apps", description: "Local app connections and Obsidian bridge state." },
+  { key: "notifications", label: "Notifications", group: "Workspace", icon: "bell", keywords: "notifications alerts permission approvals returns browser alerts enable notifications system notifications notification center history clear", description: "When Siurana can interrupt you outside the canvas." },
   { key: "system", label: "System", group: "Support", icon: "monitor", keywords: "system daemon diagnostics updates app version restart connection copy report download report client mode desktop updates", description: "Daemon health, diagnostics and desktop updates." },
   { key: "data", label: "Data", group: "Support", icon: "memory", keywords: "data backup database snapshot export import restore settings json transfer portable backup portable settings file workspace folder board records large local artifacts interface preferences", description: "Portable backups, database recovery and settings transfer." },
   { key: "keyboard", label: "Keyboard", group: "Support", icon: "keyboard", keywords: "keyboard shortcuts keys command palette zoom undo terminal delete fit board gather loose windows close selected cards pop terminal", description: "Global board shortcuts available while the canvas has focus." },
@@ -335,6 +362,17 @@ export function SettingsPanel() {
   const snapAlign = useBoard((s) => s.snapAlign);
   const toggleSnapAlign = useBoard((s) => s.toggleSnapAlign);
   const vaultDir = useBoard((s) => s.vaultDir);
+  const commandDockOpen = useBoard((s) => s.commandDockOpen);
+  const setCommandDockOpen = useBoard((s) => s.setCommandDockOpen);
+  const guardrails = useBoard((s) => s.guardrails);
+  const setGuardrails = useBoard((s) => s.setGuardrails);
+  const automations = useBoard((s) => s.automations);
+  const loops = useBoard((s) => s.loops);
+  const obsidianBridge = useBoard((s) => s.obsidianBridge);
+  const obsidianFollow = useBoard((s) => s.obsidianFollow);
+  const setObsidianFollow = useBoard((s) => s.setObsidianFollow);
+  const notificationLog = useBoard((s) => s.notificationLog);
+  const clearNotificationLog = useBoard((s) => s.clearNotificationLog);
   const recoveryBackupFile = useBoard((s) => s.recoveryBackupFile);
   const supported = typeof Notification !== "undefined";
   const [perm, setPerm] = useState<NotificationPermission>(supported ? Notification.permission : "denied");
@@ -352,6 +390,9 @@ export function SettingsPanel() {
   const snapshotNoteCount = databaseSnapshotPreview?.tableCounts.notes ?? 0;
   const snapshotArtifactCount = databaseSnapshotPreview?.recoverableArtifactCount ?? 0;
   const recoverableItems = snapshotNoteCount + snapshotArtifactCount;
+  const automationCount = Object.keys(automations).length;
+  const activeLoopCount = Object.values(loops).filter((loop) => loop.enabled).length;
+  const bridgeState = obsidianBridge?.state;
   const [localDataPath, setLocalDataPath] = useState<string | null>(null);
   const inDesktopApp = isTauri();
   const [activeSection, setActiveSection] = useState<SettingsSectionKey>("appearance");
@@ -607,7 +648,6 @@ export function SettingsPanel() {
                               "--settings-theme-bg": t.bg,
                               "--settings-theme-panel": t.panel,
                               "--settings-theme-ink": t.ink,
-                              "--settings-theme-accent": t.accent,
                             } as React.CSSProperties}
                           >
                             <span className="settings-theme-thumb" aria-hidden="true">
@@ -675,6 +715,16 @@ export function SettingsPanel() {
                       {snapAlign ? "on" : "off"}
                     </button>
                   </SettingsRow>
+                  <SettingsRow label="Command Center dock" copy="Reserve the right edge for live agents instead of opening Command Center as a floating panel.">
+                    <button
+                      aria-label={`Command Center dock ${commandDockOpen ? "on" : "off"}`}
+                      aria-pressed={commandDockOpen}
+                      className="glass settings-toggle"
+                      onClick={() => setCommandDockOpen(!commandDockOpen)}
+                    >
+                      {commandDockOpen ? "on" : "off"}
+                    </button>
+                  </SettingsRow>
                   </div>
                 </SettingsSection>
                 <SettingsSection title="Vault" copy="The mounted Obsidian vault available to panels and agents.">
@@ -709,7 +759,98 @@ export function SettingsPanel() {
               </>
             )}
 
+            {hasVisibleSettingsSections && activeSection === "automations" && (
+              <>
+                <SettingsSection title="Run inventory" copy="What is already configured on this canvas.">
+                  <div className="settings-row-group">
+                    <SettingsRow label="Saved automations" copy="Reusable agent runs created from the Automations panel.">
+                      <span className="settings-value">{automationCount}</span>
+                    </SettingsRow>
+                    <SettingsRow label="Active loops" copy="Enabled autopilot loops currently able to fire.">
+                      <span className="settings-value">{activeLoopCount}</span>
+                    </SettingsRow>
+                  </div>
+                </SettingsSection>
+                <SettingsSection title="Default guardrails" copy="Applied to unattended runs unless an individual automation overrides them.">
+                  <div className="settings-row-group">
+                    {GUARDRAIL_ROWS.map((row) => (
+                      <SettingsRow key={row.key} label={row.label} copy={row.copy}>
+                        <select
+                          aria-label={row.label}
+                          className="settings-select"
+                          value={guardrails[row.key]}
+                          onChange={(event) => setGuardrails({ [row.key]: event.target.value } as Partial<Guardrails>)}
+                        >
+                          {row.options.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                        </select>
+                      </SettingsRow>
+                    ))}
+                  </div>
+                </SettingsSection>
+                <SettingsSection title="Automation behavior" copy="How these defaults are enforced.">
+                  <div className="settings-row-group">
+                    <SettingsRow label="Per-run overrides" copy="An automation can opt out and keep its own timing and approval policy.">
+                      <span className="settings-value">supported</span>
+                    </SettingsRow>
+                    <SettingsRow label="Operator approvals" copy="Guardrails can pause risky commands instead of letting agents continue unattended.">
+                      <span className="settings-value">local policy</span>
+                    </SettingsRow>
+                  </div>
+                </SettingsSection>
+              </>
+            )}
+
+            {hasVisibleSettingsSections && activeSection === "integrations" && (
+              <>
+                <SettingsSection title="Obsidian" copy="The local vault and official-app bridge available to this canvas.">
+                  <div className="settings-row-group">
+                    <SettingsRow label="Obsidian vault" copy="Mounted vault used by notes, artifacts, memory and pinned markdown cards.">
+                      <span className="settings-value">{vaultDir ? "mounted" : "not mounted"}</span>
+                    </SettingsRow>
+                    <SettingsRow label="Canvas Bridge" copy={bridgeState?.activeFile ? `Active note: ${bridgeState.activeFile}` : "Reports plugin health, capabilities and the active note from the official Obsidian app."}>
+                      <span className="settings-value">
+                        {!vaultDir
+                          ? "no vault"
+                          : obsidianBridge?.installed
+                            ? bridgeState
+                              ? `connected${bridgeState.version ? ` v${bridgeState.version}` : ""}`
+                              : "waiting for app"
+                            : "not installed"}
+                      </span>
+                    </SettingsRow>
+                    <SettingsRow label="Follow Obsidian note changes" copy="When enabled, switching notes in the official Obsidian app updates the vault reader here.">
+                      <button
+                        aria-label={`Follow Obsidian note changes ${obsidianFollow ? "on" : "off"}`}
+                        aria-pressed={obsidianFollow}
+                        className="glass settings-toggle"
+                        onClick={() => setObsidianFollow(!obsidianFollow)}
+                      >
+                        {obsidianFollow ? "on" : "off"}
+                      </button>
+                    </SettingsRow>
+                  </div>
+                  <div className="settings-path" title={vaultDir || "no vault mounted"}>
+                    {vaultDir || "No vault mounted — open or register one from the Vault panel."}
+                  </div>
+                </SettingsSection>
+                <SettingsSection title="Bridge capabilities" copy="What the official Obsidian plugin reported most recently.">
+                  <div className="settings-row-group">
+                    <SettingsRow label="Vault events" copy="File changes can flow from Obsidian into the canvas.">
+                      <span className="settings-value">{bridgeState?.capabilities?.includes("events") ? "available" : "unknown"}</span>
+                    </SettingsRow>
+                    <SettingsRow label="Graph sync" copy="Backlinks and graph data can be mirrored into the vault panel.">
+                      <span className="settings-value">{obsidianBridge?.graph ? `${obsidianBridge.graph.nodes.length} notes` : "not synced"}</span>
+                    </SettingsRow>
+                    <SettingsRow label="Command outbox" copy="Queued note commands waiting for the official app to acknowledge.">
+                      <span className="settings-value">{obsidianBridge?.outbox.length ?? 0}</span>
+                    </SettingsRow>
+                  </div>
+                </SettingsSection>
+              </>
+            )}
+
             {hasVisibleSettingsSections && activeSection === "notifications" && (
+              <>
               <SettingsSection title="System notifications" copy="Siurana pings you when an agent needs approval or a delegation returns while this tab is in the background.">
                 <SettingsRow label="Browser alerts" copy="Approvals and returned delegations can notify you while this tab is in the background.">
                   <button
@@ -732,13 +873,30 @@ export function SettingsPanel() {
                 {!supported && <div className="settings-note">Browser notifications are not available in this environment.</div>}
                 {perm === "denied" && supported && <div className="settings-note">Notifications are blocked by the browser. Enable them in the browser site settings.</div>}
               </SettingsSection>
+              <SettingsSection title="Notification center" copy="Recent events stay reviewable in Inbox even after their bubbles disappear.">
+                <div className="settings-row-group">
+                  <SettingsRow label="Recent notifications" copy="Stored for this canvas in browser storage, newest last, capped at 60 entries.">
+                    <span className="settings-value">{notificationLog.length} saved</span>
+                  </SettingsRow>
+                  <SettingsRow label="Clear notification history" copy="Removes the saved Inbox feed for this canvas. Pending approvals and returned work are not affected.">
+                    <button
+                      className="glass settings-small-button"
+                      disabled={notificationLog.length === 0}
+                      onClick={() => clearNotificationLog()}
+                    >
+                      clear history
+                    </button>
+                  </SettingsRow>
+                </div>
+              </SettingsSection>
+              </>
             )}
 
             {hasVisibleSettingsSections && activeSection === "system" && (
               <>
                 <SettingsSection title="Daemon" copy="The local canvasd process drives agents, terminals and board state.">
                   <div className="settings-status">
-                    <span className="settings-status-dot" style={{ background: connected ? "var(--cv-working)" : "var(--cv-blocked)" }} />
+                    <span className="settings-status-dot" style={{ background: connected ? "var(--cv-edge-active)" : "var(--cv-blocked)" }} />
                     <span className="settings-row-label">
                       {connected ? "Connected — canvasd is driving agents." : "Offline — agents can't spawn."}
                     </span>
@@ -801,29 +959,36 @@ export function SettingsPanel() {
                       <BackupPackageControls queue={backupQueue} setQueue={setBackupQueue} restore={backupRestore} setRestore={setBackupRestore} />
                     </SettingsSection>
                     <SettingsSection title="Database snapshot" copy="Inspect, export or restore local board records. Terminal transcripts, repositories, worktrees, vault files, CLI credentials and visual settings live separately.">
-                      <div className="settings-actions">
-                        <button
-                          aria-label="Export database snapshot"
-                          className="glass settings-small-button"
-                          disabled={databaseSnapshotBusy}
-                          onClick={() => void exportDatabaseSnapshot()}
-                        >
-                          {databaseSnapshotBusy ? "working…" : "export snapshot"}
-                        </button>
-                        <button
-                          aria-label="Inspect database snapshot"
-                          className="glass settings-small-button"
-                          disabled={databaseSnapshotBusy}
-                          onClick={() => void inspectDatabaseSnapshot()}
-                        >
-                          inspect snapshot
-                        </button>
+                      <div className="settings-row-group">
+                        <SettingsRow label="Snapshot file" copy="Export a point-in-time SQLite copy or inspect one before recovering content.">
+                          <div className="settings-inline-actions">
+                            <button
+                              aria-label="Export database snapshot"
+                              className="glass settings-small-button"
+                              disabled={databaseSnapshotBusy}
+                              onClick={() => void exportDatabaseSnapshot()}
+                            >
+                              {databaseSnapshotBusy ? "working…" : "export snapshot"}
+                            </button>
+                            <button
+                              aria-label="Inspect database snapshot"
+                              className="glass settings-small-button"
+                              disabled={databaseSnapshotBusy}
+                              onClick={() => void inspectDatabaseSnapshot()}
+                            >
+                              inspect snapshot
+                            </button>
+                          </div>
+                        </SettingsRow>
+                        <SettingsRow label="Live database" copy="Uninstalling the app does not remove this folder.">
+                          <span className="settings-value">{localDataPath ? "located" : "loading…"}</span>
+                        </SettingsRow>
                       </div>
-                      <div className="settings-note">
-                        Live data: <code>{localDataPath || "loading local data location…"}</code>. Uninstalling the app does not remove this folder.
+                      <div className="settings-path" title={localDataPath || "loading local data location"}>
+                        {localDataPath || "Loading local data location…"}
                       </div>
                       {restorePending && (
-                        <div className="settings-note">
+                        <div className="settings-confirmation">
                           <div role="status">Database restore scheduled. Quit Siurana and stop any canvasd process using this board, then reopen Siurana to apply the snapshot.</div>
                           <button className="glass settings-small-button" disabled={databaseSnapshotBusy} onClick={() => void cancelDatabaseRestore()}>
                             Cancel scheduled restore
@@ -856,7 +1021,7 @@ export function SettingsPanel() {
                             </button>
                           )}
                           {confirmRestore && (
-                            <div role="group" aria-label="Confirm database restore" className="settings-note">
+                            <div role="group" aria-label="Confirm database restore" className="settings-confirmation">
                               <div>On the next launch, Siurana will save a rollback copy and replace the current board records with this snapshot. Restored jobs will stay paused. Files and transcripts live outside the database.</div>
                               <div>Use a snapshot you created for a trusted workspace. Save your work before quitting Siurana.</div>
                               <div className="settings-actions">
