@@ -545,7 +545,7 @@ const PACKAGE_COMMAND_ALIASES: Record<string, string> = {
   "@google/gemini-cli": "gemini",
 };
 
-const RUNNER_VALUE_OPTIONS = new Set([
+const NPM_RUNNER_VALUE_OPTIONS = new Set([
   "-p", "--package",
   "-c", "--call",
   "-w", "--workspace",
@@ -553,9 +553,12 @@ const RUNNER_VALUE_OPTIONS = new Set([
   "--otp", "--ca", "--cert", "--key", "--local-address", "--maxsockets",
   "--fetch-retries", "--fetch-timeout", "--fetch-retry-mintimeout", "--fetch-retry-maxtimeout",
 ]);
+const PNPM_RUNNER_VALUE_OPTIONS = new Set(["-C", "--dir"]);
+const BUN_RUNNER_VALUE_OPTIONS = new Set(["--cwd"]);
+const EMPTY_RUNNER_VALUE_OPTIONS = new Set<string>();
 
 function executableBasename(token: string): string {
-  return token.split("/").pop() || "?";
+  return token.split(/[\\/]/).pop() || "?";
 }
 
 function packageName(spec: string): string {
@@ -569,14 +572,26 @@ function packageName(spec: string): string {
 }
 
 function executableFromPackage(spec: string): string {
+  if (/^(?:[a-zA-Z]:[\\/]|[\\/]|\.{1,2}[\\/])/.test(spec)) return executableBasename(spec);
   const name = packageName(spec);
   const alias = Object.prototype.hasOwnProperty.call(PACKAGE_COMMAND_ALIASES, name) ? PACKAGE_COMMAND_ALIASES[name] : undefined;
   return alias ?? executableBasename(name);
 }
 
-function packageRunnerTarget(tokens: string[], start: number): string | null {
-  const installedPackages: string[] = [];
+function shellCommandTarget(command: string): string | null {
+  return /[;&|<>]/.test(command) ? null : cliBin(command);
+}
+
+function packageRunnerTarget(tokens: string[], start: number, runnerKind: "npm" | "pnpm" | "bun" | "yarn"): string | null {
+  const valueOptions = runnerKind === "npm"
+    ? NPM_RUNNER_VALUE_OPTIONS
+    : runnerKind === "pnpm"
+      ? PNPM_RUNNER_VALUE_OPTIONS
+      : runnerKind === "bun"
+        ? BUN_RUNNER_VALUE_OPTIONS
+        : EMPTY_RUNNER_VALUE_OPTIONS;
   let optionsEnded = false;
+  let callCommand: string | null = null;
   for (let i = start; i < tokens.length; i += 1) {
     const token = tokens[i];
     if (!optionsEnded && token === "--") {
@@ -584,18 +599,18 @@ function packageRunnerTarget(tokens: string[], start: number): string | null {
       continue;
     }
     if (!optionsEnded && token.startsWith("-")) {
-      if (token.startsWith("--package=")) installedPackages.push(token.slice("--package=".length));
+      if (runnerKind === "npm" && token.startsWith("--call=")) callCommand = token.slice("--call=".length);
       const flag = token.split("=", 1)[0];
-      if (!token.includes("=") && RUNNER_VALUE_OPTIONS.has(flag)) {
+      if (!token.includes("=") && valueOptions.has(flag)) {
         const value = tokens[i + 1];
-        if ((flag === "-p" || flag === "--package") && value) installedPackages.push(value);
+        if (runnerKind === "npm" && (flag === "-c" || flag === "--call")) callCommand = value ?? null;
         i += 1;
       }
       continue;
     }
     return executableFromPackage(token);
   }
-  return installedPackages.length ? executableFromPackage(installedPackages[0]) : null;
+  return callCommand ? shellCommandTarget(callCommand) : null;
 }
 
 /** First executable token of a command line as a basename, honoring quotes.
@@ -611,10 +626,19 @@ export function cliBin(command?: string): string {
 
   const runner = executableBasename(tokens[0]);
   let packageIndex = -1;
-  if (runner === "npx" || runner === "bunx") packageIndex = 1;
-  if ((runner === "pnpm" || runner === "yarn") && (tokens[1] === "exec" || tokens[1] === "dlx")) packageIndex = 2;
+  let runnerKind: "npm" | "pnpm" | "bun" | "yarn" = "npm";
+  if (runner === "npx") {
+    packageIndex = 1;
+    runnerKind = "npm";
+  } else if (runner === "bunx") {
+    packageIndex = 1;
+    runnerKind = "bun";
+  } else if ((runner === "pnpm" || runner === "yarn") && (tokens[1] === "exec" || tokens[1] === "dlx")) {
+    packageIndex = 2;
+    runnerKind = runner;
+  }
   if (packageIndex >= 0) {
-    return packageRunnerTarget(tokens, packageIndex) ?? runner;
+    return packageRunnerTarget(tokens, packageIndex, runnerKind) ?? runner;
   }
   return executableBasename(tokens[0]);
 }

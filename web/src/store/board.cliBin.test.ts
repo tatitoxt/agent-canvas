@@ -23,5 +23,23 @@ it("keeps inherited object keys as plain executable names", () => {
 it("does not treat runner option values as commands", () => {
   expect(cliBin("npx --cache /tmp/npm-cache @openai/codex")).toBe("codex");
   expect(cliBin("npx --package @anthropic-ai/claude-code claude --help")).toBe("claude");
-  expect(cliBin("npx --package=@openai/codex")).toBe("codex");
+  expect(cliBin("npx --package=@openai/codex")).toBe("npx");
+});
+
+it("uses runner-specific option semantics", () => {
+  expect(cliBin("pnpm exec -w claude")).toBe("claude");
+  expect(cliBin("pnpm exec -c claude")).toBe("claude");
+  expect(cliBin("pnpm exec --dir /tmp/project claude")).toBe("claude");
+});
+
+it("attributes simple npx call commands without inferring ambiguous shells", () => {
+  expect(cliBin("npx -c claude")).toBe("claude");
+  expect(cliBin("npx --call 'codex --model gpt'")).toBe("codex");
+  expect(cliBin("npx --package @openai/codex -c cowsay")).toBe("cowsay");
+  expect(cliBin("npx -c 'claude && cowsay'")).toBe("npx");
+});
+
+it("does not parse executable paths as npm version specs", () => {
+  expect(cliBin("pnpm exec /home/alex@example.com/bin/claude")).toBe("claude");
+  expect(cliBin("pnpm exec ./tools/claude")).toBe("claude");
 });
