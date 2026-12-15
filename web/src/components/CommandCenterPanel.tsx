@@ -279,6 +279,7 @@ function ProjectList({ style, canvas }: { style: React.CSSProperties; canvas: st
     const usage = agent.usage;
     const outputSize = formatBytes(agent.output_bytes);
     const botLink = botAccess ? botLinks.byAgent.get(agent.id) ?? botLinks.byRun.get(agent.name) ?? botDirectory[agent.id] : undefined;
+    const botMemory = botLink && !botLink.bot.memory_off ? botLink.bot.memory.trim() : "";
     const paths = agent.paths ?? [];
     const detailsAligned = agent.pathDetails?.length === paths.length;
     return (
@@ -360,7 +361,19 @@ function ProjectList({ style, canvas }: { style: React.CSSProperties; canvas: st
             {botLink && (
               <div className="cv-agent-bot">
                 <BotFace bot={botLink.bot} size={28} />
-                <div><b>Bot · {botLink.bot.name}</b><p title={botLink.bot.instructions}>{botLink.bot.instructions}</p><small>{botLink.bot.memory_off ? "Memory off" : botLink.bot.memory.trim() ? "Memory included" : "No saved memory"}</small></div>
+                <div className="cv-agent-bot-copy">
+                  <b>Bot · {botLink.bot.name}</b>
+                  <div className="cv-agent-bot-context">
+                    <span>Instructions</span>
+                    <p>{botLink.bot.instructions}</p>
+                  </div>
+                  {botLink.bot.memory_off ? <small>Memory off</small> : botMemory ? (
+                    <div className="cv-agent-bot-context">
+                      <span>Memory</span>
+                      <p>{botMemory}</p>
+                    </div>
+                  ) : <small>No saved memory</small>}
+                </div>
               </div>
             )}
             <div className="cv-agent-detail-actions">

@@ -37,7 +37,7 @@ exec cat
     await panel.getByText("Save bot").click();
     await panel.getByText("Edit",{exact:true}).click();
     await panel.locator(".bot-context summary").click();
-    await panel.getByLabel("Memory").fill("Safari first");
+    await panel.getByLabel("Memory").fill(`Safari first.\n${"Prefer serial runs and small PRs.\n".repeat(8)}End of memory.`);
     await panel.screenshot({path:info.outputPath("profile.png")});
     await panel.getByText("Save bot").click();
     const draft=panel.getByLabel("Draft task with Scout");
@@ -62,8 +62,15 @@ exec cat
     await dock.locator(".cv-detail-toggle").first().click();
     const detail=dock.locator("[data-testid^='command-agent-detail-']").first();
     await expect(detail).toContainText("Bot · Scout");
-    await expect(detail).toContainText("Memory included");
+    await expect(detail).toContainText("Memory");
+    await expect(detail).toContainText("Safari first");
+    await expect(detail).toContainText("End of memory");
     await expect(detail).toContainText("Check accessibility");
+    const memoryBox = detail.locator(".cv-agent-bot-context").nth(1).locator("p");
+    const memoryMetrics = await memoryBox.evaluate((el) => ({ client: el.clientHeight, scroll: el.scrollHeight }));
+    expect(memoryMetrics.client).toBeLessThanOrEqual(113);
+    expect(memoryMetrics.scroll).toBeGreaterThan(memoryMetrics.client);
+    await dock.screenshot({path:info.outputPath("bot-context-detail.png")});
     await page.getByRole("button",{name:"Toggle Command Center dock"}).click();
     await panel.getByRole("button",{name:"Pause",exact:true}).click();
     await expect(draft).toBeDisabled();
