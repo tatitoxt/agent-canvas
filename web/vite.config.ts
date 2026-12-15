@@ -9,7 +9,7 @@ export default defineConfig({
   },
   build: {
     // Needed to re-link lazy chunk stylesheets after a transient preload failure.
-    manifest: true,
+    manifest: "lazy-manifest.json",
     rollupOptions: {
       output: {
         // React's runtime changes far less often than the canvas. Keeping it

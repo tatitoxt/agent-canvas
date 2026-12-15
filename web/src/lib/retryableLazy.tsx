@@ -27,7 +27,7 @@ export function recoverLazyStylesheets(): Promise<void> {
       stylesheetRecoveryQueued = false;
       if (typeof document === "undefined") continue;
       try {
-        const response = await fetch("/.vite/manifest.json", { cache: "no-cache" });
+        const response = await fetch("/lazy-manifest.json", { cache: "no-cache" });
         if (!response.ok) continue;
         const manifest: unknown = await response.json();
         if (!manifest || typeof manifest !== "object") continue;

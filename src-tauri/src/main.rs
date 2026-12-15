@@ -2359,7 +2359,8 @@ fn session_digest(
 const MAX_DIAGNOSTICS_REPORT_BYTES: usize = 1024 * 1024;
 
 fn valid_diagnostics_destination(path: &Path) -> bool {
-    path.extension().is_some_and(|extension| extension == "json")
+    path.extension()
+        .is_some_and(|extension| extension == "json")
         && path
             .file_name()
             .and_then(|name| name.to_str())
