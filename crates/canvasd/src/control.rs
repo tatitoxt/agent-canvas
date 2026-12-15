@@ -942,13 +942,6 @@ async fn handle_socket(
                         let _ = sender.send(Message::Close(Some(close))).await;
                         break;
                     }
-                    if matches!(identity, ControlIdentity::Agent(_)) {
-                        state.orchestrator.emit_error(
-                            None,
-                            "terminal input requires operator identity",
-                        );
-                        continue;
-                    }
                     if !ingress.allow_pty(frame.len()) {
                         let close = CloseFrame {
                             code: close_code::POLICY,
@@ -966,6 +959,12 @@ async fn handle_socket(
                             .await;
                         }
                         break;
+                    }
+                    // Agent credentials never carry raw terminal input. Drop
+                    // silently after charging quota: broadcasting an error per
+                    // frame would amplify the flood the limiter exists to stop.
+                    if matches!(identity, ControlIdentity::Agent(_)) {
+                        continue;
                     }
                     // [id_len][agent_id][payload] — client typing into a PTY.
                     if let Some((id, payload)) = protocol::decode_pty_frame(&frame) {
