@@ -2908,6 +2908,280 @@ async fn agent_spawn_cannot_claim_daemon_bot_reservation() {
 }
 
 #[tokio::test]
+async fn canvasctl_slack_post_honors_exact_bot_grants() {
+    let fake_bin = std::env::temp_dir().join(format!(
+        "canvasd-e2e-fakebin-{}-{}",
+        std::process::id(),
+        "bot-slack-grant"
+    ));
+    let _ = std::fs::remove_dir_all(&fake_bin);
+    std::fs::create_dir_all(&fake_bin).unwrap();
+    let fake_claude = fake_bin.join("claude");
+    std::fs::write(&fake_claude, "#!/bin/sh\nexec bash\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&fake_claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let path = format!(
+        "{}:{}",
+        fake_bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let (api_base, slack_calls) = mock_slack_server();
+    let d = Daemon::start_with(&[("PATH", &path), ("CANVASD_SLACK_API_BASE", &api_base)]);
+    let (mut operator, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .unwrap();
+    let _ = next_ctrl(&mut operator, Duration::from_secs(3)).await;
+
+    operator
+        .send(Message::Text(
+            json!({
+                "cmd":"slack_connect",
+                "request_id":"connect-bot-grant",
+                "label":"Team Slack",
+                "token":"xoxb-e2e-token",
+                "board_id":"main"
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let connect = collect_until(&mut operator, Duration::from_secs(5), |m| {
+        m["type"] == "slack_connect_result" && m["request_id"] == "connect-bot-grant"
+    })
+    .await;
+    let connect = connect
+        .iter()
+        .find(|m| m["type"] == "slack_connect_result")
+        .expect("Slack connect should return a result");
+    assert_eq!(connect["success"], true, "connect failed: {connect}");
+
+    let bot = json!({
+        "id":"4b37c26e-83ac-4f1d-a53f-c8f9eb48b202",
+        "name":"Connector Scout",
+        "workspace":"",
+        "cli":"claude",
+        "instructions":"post concise connector updates",
+        "memory":"",
+        "paused":false,
+        "minutes":0,
+        "avatar":"",
+        "memory_off":false
+    });
+    for (request_id, action) in [
+        ("save-connector-scout", json!({"kind":"save","bot":bot})),
+        (
+            "reserve-connector-scout",
+            json!({
+                "kind":"reserve",
+                "bot":bot,
+                "ticket":null,
+                "task_id":"panel-task-connector-scout",
+                "run":"Task connector-scout"
+            }),
+        ),
+    ] {
+        operator
+            .send(Message::Text(
+                json!({"cmd":"bots","board":"main","request_id":request_id,"action":action})
+                    .to_string()
+                    .into(),
+            ))
+            .await
+            .unwrap();
+        let answer = collect_until(&mut operator, Duration::from_secs(4), |m| {
+            m["type"] == "bots" && m["request_id"] == request_id
+        })
+        .await;
+        let response = answer
+            .iter()
+            .find(|m| m["type"] == "bots" && m["request_id"] == request_id)
+            .unwrap_or_else(|| panic!("bot action {request_id} was not acknowledged: {answer:?}"));
+        assert_eq!(
+            response["error"],
+            Value::Null,
+            "bot action {request_id} failed: {response:?}"
+        );
+    }
+
+    operator
+        .send(Message::Text(
+            json!({
+                "cmd":"spawn_agent",
+                "name":"Task connector-scout",
+                "command":"claude",
+                "cwd":".",
+                "permission":"supervised"
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let spawned = collect_until(&mut operator, Duration::from_secs(6), |m| {
+        m["type"] == "spawned" && m["name"] == "Task connector-scout"
+    })
+    .await;
+    let bot_agent_id = spawned
+        .iter()
+        .find(|m| m["type"] == "spawned" && m["name"] == "Task connector-scout")
+        .expect("operator legacy bot spawn should succeed")["agent_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let deadline = Instant::now() + Duration::from_secs(4);
+    loop {
+        operator
+            .send(Message::Text(
+                json!({"cmd":"bots","board":"main","request_id":"check-bot-linked","action":{"kind":"list"}})
+                    .to_string()
+                    .into(),
+            ))
+            .await
+            .unwrap();
+        let answer = collect_until(&mut operator, Duration::from_secs(3), |m| {
+            m["type"] == "bots" && m["request_id"] == "check-bot-linked"
+        })
+        .await;
+        let linked = answer
+            .iter()
+            .find(|m| m["type"] == "bots" && m["request_id"] == "check-bot-linked")
+            .and_then(|response| {
+                response["data"]["runs"].as_array()?.iter().find(|run| {
+                    run["task_id"] == "panel-task-connector-scout"
+                        && run["agent_id"] == bot_agent_id
+                })
+            })
+            .is_some();
+        if linked {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "operator bot spawn should claim its reservation: {answer:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    }
+
+    operator
+        .send(Message::Text(
+            json!({
+                "cmd":"slack_grant_create",
+                "request_id":"grant-bot-e2e",
+                "connector_id":"slack:TE2E",
+                "channel":"C0123456789",
+                "holder_kind":"bot",
+                "holder_id":"4b37c26e-83ac-4f1d-a53f-c8f9eb48b202",
+                "board_id":"main",
+                "mode":"allow_always"
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let grant = collect_until(&mut operator, Duration::from_secs(3), |m| {
+        m["type"] == "connector_grant_result" && m["request_id"] == "grant-bot-e2e"
+    })
+    .await;
+    let grant = grant
+        .iter()
+        .find(|m| m["type"] == "connector_grant_result")
+        .expect("bot grant should return a result");
+    assert_eq!(grant["success"], true, "bot grant failed: {grant}");
+
+    operator
+        .send(Message::Text(
+            json!({
+                "cmd":"spawn_agent",
+                "name":"unlinked-agent",
+                "command":"bash",
+                "cwd":".",
+                "permission":"supervised"
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let spawned = collect_until(&mut operator, Duration::from_secs(6), |m| {
+        m["type"] == "spawned" && m["name"] == "unlinked-agent"
+    })
+    .await;
+    let unlinked_id = spawned
+        .iter()
+        .find(|m| m["type"] == "spawned" && m["name"] == "unlinked-agent")
+        .expect("unlinked agent should spawn")["agent_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    operator
+        .send(Message::Binary(
+            pty_frame(
+                &unlinked_id,
+                b"canvasctl slack post --channel C0123456789 --text unlinked-should-fail >/dev/null 2>/dev/null; echo unlinked-status:$?\n",
+            )
+            .into(),
+        ))
+        .await
+        .unwrap();
+    assert!(
+        collect_pty_until(&mut operator, Duration::from_secs(10), b"unlinked-status:1").await,
+        "an unlinked agent must not use the exact bot grant"
+    );
+
+    operator
+        .send(Message::Binary(
+            pty_frame(
+                &bot_agent_id,
+                b"canvasctl slack post --channel C0123456789 --text bot-hello >slack-bot-out.txt 2>slack-bot-err.txt; echo bot-slack-status:$?\n",
+            )
+            .into(),
+        ))
+        .await
+        .unwrap();
+    assert!(
+        collect_pty_until(
+            &mut operator,
+            Duration::from_secs(10),
+            b"bot-slack-status:0"
+        )
+        .await,
+        "the linked bot agent should use its exact bot grant"
+    );
+
+    operator
+        .send(Message::Text(
+            json!({"cmd":"connector_list","request_id":"inventory-bot-e2e","board_id":"main"})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    let inventory = collect_until(&mut operator, Duration::from_secs(3), |m| {
+        m["type"] == "connector_list_result" && m["request_id"] == "inventory-bot-e2e"
+    })
+    .await;
+    let inventory = inventory
+        .iter()
+        .find(|m| m["type"] == "connector_list_result")
+        .expect("inventory should return");
+    let audit = inventory["audit"].as_array().expect("audit rows");
+    assert!(audit.iter().any(|event| event["status"] == "denied"));
+    assert!(audit.iter().any(|event| event["status"] == "succeeded"));
+    assert!(audit.iter().all(|event| {
+        let detail = event["detail"].as_str().unwrap_or("");
+        !detail.contains("bot-hello") && !detail.contains("xoxb-e2e-token")
+    }));
+    assert_eq!(slack_calls.join().unwrap(), 2);
+}
+
+#[tokio::test]
 async fn private_agent_receives_own_artifact_and_delegation_replies() {
     let d = Daemon::start();
     let (mut operator, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))

@@ -353,6 +353,7 @@ export function SettingsPanel() {
   const setTheme = useBoard((s) => s.setTheme);
   const termFont = useBoard((s) => s.termFont);
   const bumpFont = useBoard((s) => s.bumpFont);
+  const activeBoard = useBoard((s) => s.activeBoard);
   const connected = useBoard((s) => s.connected);
   const connect = useBoard((s) => s.connect);
   const clearDone = useBoard((s) => s.clearDone);
@@ -835,7 +836,7 @@ export function SettingsPanel() {
                   </div>
                 </SettingsSection>
                 <SettingsSection title="Connected apps" copy="External services that agents can use only through daemon-side grants.">
-                  <ConnectorSettings />
+                  <ConnectorSettings key={activeBoard} />
                 </SettingsSection>
                 <SettingsSection title="Bridge capabilities" copy="What the official Obsidian plugin reported most recently.">
                   <div className="settings-row-group">

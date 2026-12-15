@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { CanvasClient, ConnectorAuditEvent, ConnectorGrant, ConnectorInventory, ConnectorRecord } from "../daemon/client";
+import type { Bot } from "../store/bots";
 import { getDaemonClient } from "../store/board-connect";
 import { useBoard } from "../store/board";
 
@@ -13,6 +14,7 @@ type ConnectorClient = Pick<
   | "slackGrantSetEnabled"
   | "slackGrantDelete"
   | "slackGrantDeleteSupported"
+  | "bots"
 >;
 
 function connectorClient(): ConnectorClient | null {
@@ -26,9 +28,10 @@ function connectorStatus(connector: ConnectorRecord): string {
   return connector.last_used_at ? `active · used ${connector.last_used_at}` : "active";
 }
 
-function grantHolderLabel(grant: ConnectorGrant, agentNames: Map<string, string>): string {
+function grantHolderLabel(grant: ConnectorGrant, agentNames: Map<string, string>, botNames: Map<string, string>): string {
   if (grant.holder_id === "*") return `any ${grant.holder_kind}`;
-  return agentNames.get(grant.holder_id) ?? grant.holder_id;
+  const names = grant.holder_kind === "bot" ? botNames : agentNames;
+  return `${grant.holder_kind} · ${names.get(grant.holder_id) ?? grant.holder_id}`;
 }
 
 function auditLine(event: ConnectorAuditEvent): string {
@@ -51,7 +54,9 @@ export function ConnectorSettings() {
   const [label, setLabel] = useState("Slack");
   const [token, setToken] = useState("");
   const [grantChannel, setGrantChannel] = useState("");
+  const [grantHolderKind, setGrantHolderKind] = useState<"agent" | "bot">("agent");
   const [grantHolder, setGrantHolder] = useState("");
+  const [boardBots, setBoardBots] = useState<Bot[]>([]);
   const [selectedConnectorId, setSelectedConnectorId] = useState<string | null>(null);
   const [confirmDeleteGrantId, setConfirmDeleteGrantId] = useState<string | null>(null);
 
@@ -63,6 +68,18 @@ export function ConnectorSettings() {
       .sort((a, b) => a.name.localeCompare(b.name));
   }, [agents, activeBoard]);
   const agentNames = useMemo(() => new Map(boardAgents.map((agent) => [agent.id, agent.name])), [boardAgents]);
+  const sortedBots = useMemo(
+    () => [...boardBots].sort((a, b) => a.name.localeCompare(b.name)),
+    [boardBots],
+  );
+  const botNames = useMemo(() => {
+    const nameCounts = new Map<string, number>();
+    for (const bot of sortedBots) nameCounts.set(bot.name, (nameCounts.get(bot.name) ?? 0) + 1);
+    return new Map(sortedBots.map((bot) => [
+      bot.id,
+      (nameCounts.get(bot.name) ?? 0) > 1 ? `${bot.name} · ${bot.id.slice(0, 8)}` : bot.name,
+    ]));
+  }, [sortedBots]);
   const slackConnectors = useMemo(
     () => (inventory?.connectors ?? []).filter((connector) => connector.service === "slack"),
     [inventory],
@@ -88,8 +105,12 @@ export function ConnectorSettings() {
       return;
     }
     try {
-      const next = await client.connectors(activeBoard);
+      const [next, botData] = await Promise.all([
+        client.connectors(activeBoard),
+        client.bots(activeBoard, { kind: "list" }).catch(() => null),
+      ]);
       setInventory(next);
+      setBoardBots(botData?.bots ?? []);
       setLoadError(null);
     } catch (error) {
       setLoadError(error instanceof Error ? error.message : String(error));
@@ -97,6 +118,12 @@ export function ConnectorSettings() {
       setLoading(false);
     }
   }, [activeBoard]);
+
+  useEffect(() => {
+    if (!grantHolder || grantHolder === "*" || loading) return;
+    const holders = grantHolderKind === "bot" ? sortedBots : boardAgents;
+    if (!holders.some((holder) => holder.id === grantHolder)) setGrantHolder("");
+  }, [boardAgents, grantHolder, grantHolderKind, loading, sortedBots]);
 
   useEffect(() => {
     setLoading(true);
@@ -199,6 +226,7 @@ export function ConnectorSettings() {
             <span>Posting grants</span>
             <span>{slackGrants.length} configured</span>
           </div>
+          <div className="connector-grant-copy">Exact bot grants follow every terminal launched from that bot profile; wildcard agent grants also cover unlinked agents. Use Slack channel IDs or *.</div>
           <form className="connector-form connector-grant-form" onSubmit={(event) => {
             event.preventDefault();
             void run(async () => {
@@ -207,7 +235,7 @@ export function ConnectorSettings() {
               await client.slackGrantCreate({
                 connectorId: activeSlack.id,
                 channel: grantChannel,
-                holderKind: "agent",
+                holderKind: grantHolderKind,
                 holderId: grantHolder,
                 boardId: activeBoard,
               });
@@ -215,11 +243,23 @@ export function ConnectorSettings() {
             }, "Posting grant added.");
           }}>
             <label>
-              <span>Agent</span>
-              <select value={grantHolder} onChange={(event) => setGrantHolder(event.target.value)} required>
-                <option value="" disabled>choose an agent</option>
-                <option value="*">any agent on this board</option>
-                {boardAgents.map((agent) => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
+              <span>Holder</span>
+              <select value={grantHolderKind} onChange={(event) => {
+                setGrantHolderKind(event.target.value as "agent" | "bot");
+                setGrantHolder("");
+              }} aria-label="Grant holder type">
+                <option value="agent">agent</option>
+                <option value="bot">bot</option>
+              </select>
+            </label>
+            <label>
+              <span>{grantHolderKind === "bot" ? "Bot" : "Agent"}</span>
+              <select value={grantHolder} onChange={(event) => setGrantHolder(event.target.value)} required aria-label="Grant holder target">
+                <option value="" disabled>choose {grantHolderKind === "bot" ? "a bot" : "an agent"}</option>
+                <option value="*">any {grantHolderKind} on this board</option>
+                {grantHolderKind === "bot"
+                  ? sortedBots.map((bot) => <option key={bot.id} value={bot.id}>{botNames.get(bot.id) ?? bot.name}</option>)
+                  : boardAgents.map((agent) => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
               </select>
             </label>
             <label>
@@ -233,7 +273,7 @@ export function ConnectorSettings() {
               {slackGrants.map((grant) => (
                 <div className="connector-list-row" key={grant.id}>
                   <div>
-                    <strong>{grantHolderLabel(grant, agentNames)}</strong>
+                    <strong>{grantHolderLabel(grant, agentNames, botNames)}</strong>
                     <span>{grant.resource === "*" ? "any channel" : grant.resource} · always allow</span>
                   </div>
                   <div className="connector-grant-actions">
