@@ -35,7 +35,12 @@ use protocol::{
     decode_pty_frame, encode_pty_frame, AgentStatus, ClientMsg, ServerMsg, SnapshotMemoryCard,
 };
 use serde::{Deserialize, Serialize};
-use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    net::SocketAddr,
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use tokio::sync::{broadcast, mpsc};
 use tracing::{info, warn};
 
@@ -1528,6 +1533,17 @@ async fn read_bootstrap_token(socket: &mut WebSocket) -> Option<String> {
     Some(token)
 }
 
+async fn wait_for_agent_registration(state: &Arc<AppState>, agent_id: &str) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while state.store.agent_record(agent_id).ok().flatten().is_none() {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    true
+}
+
 async fn handle_socket(
     mut socket: WebSocket,
     state: Arc<AppState>,
@@ -1803,6 +1819,24 @@ async fn handle_socket(
                     if !state.ws_ingress.allow_control(text.len()) {
                         close_rate_limited_socket(&mut socket, "control input rate exceeded").await;
                         break;
+                    }
+                    // A PTY can boot fast enough to call canvasctl before the
+                    // spawner commits its SQLite row. Wait for that registration
+                    // instead of weakening parent/account/privacy checks: the row
+                    // is written synchronously moments after process launch and
+                    // is the metadata that makes the command unambiguous.
+                    if let ClientPrincipal::Agent(caller) = &principal {
+                        wait_for_agent_registration(&state, caller).await;
+                        // The wait can outlive a fast-exiting shell. Revalidate
+                        // after it as well as before it so the revoked credential
+                        // never gets one final mutation through.
+                        match resolve_principal(&state, &token) {
+                            Some(resolved) => principal = resolved,
+                            None => {
+                                close_rate_limited_socket(&mut socket, "session token is no longer valid").await;
+                                break;
+                            }
+                        }
                     }
                     // RPC results belong to the requester, even when two clients
                     // happen to choose the same request ID.
@@ -2110,34 +2144,12 @@ fn handle_client_msg_scoped(
             return;
         }
 
-        // The PTY starts before its SQLite row is committed so the agent can
-        // boot without waiting on registration; a startup `canvasctl` call may
-        // therefore win that race. The live manager is authoritative for the
-        // process permission in that narrow window. Explicit account use still
-        // requires the row because otherwise the parent account cannot be
-        // verified or inherited safely.
-        let parent = state.store.agent_record(caller).ok().flatten();
-        let parent_permission = parent
-            .as_ref()
-            .map(|row| row.6.clone())
-            .or_else(|| state.agents.permission(caller));
-        let Some(parent_permission) = parent_permission else {
+        let Some(parent) = state.store.agent_record(caller).ok().flatten() else {
             send_control(ServerMsg::Error {
                 agent_id: Some(caller.clone()),
                 message: "authenticated agent is no longer registered".into(),
             });
             return;
-        };
-        let parent_account = parent.as_ref().and_then(|row| row.8.clone());
-        let parent_account_known = parent.is_some();
-        let account_matches = |requested: Option<&str>| {
-            match (requested, parent_account_known) {
-                // Omitting the account means "inherit the parent", not a
-                // request to clear or change it.
-                (None, _) => true,
-                (Some(_), false) => false,
-                (Some(id), true) => Some(id) == parent_account.as_deref(),
-            }
         };
         let mut rejection: Option<String> = None;
         match &mut msg {
@@ -2150,16 +2162,18 @@ fn handle_client_msg_scoped(
             } => {
                 if base_ref.is_some() {
                     rejection = Some("spawn base refs require operator identity".into());
-                } else if !account_matches(account_id.as_deref()) {
+                } else if account_id
+                    .as_deref()
+                    .is_some_and(|id| Some(id) != parent.8.as_deref())
+                {
                     rejection = Some("spawn account does not match the authenticated agent".into());
                 } else {
                     if account_id.is_none() {
-                        *account_id = parent_account.clone();
+                        *account_id = parent.8.clone();
                     }
                     let requested = protocol::normalize_permission(permission.as_deref());
                     *permission = Some(
-                        protocol::clamp_to_parent(requested, Some(parent_permission.as_str()))
-                            .to_string(),
+                        protocol::clamp_to_parent(requested, Some(parent.6.as_str())).to_string(),
                     );
                     // Bot reservations are operator-owned launch state, not a
                     // self-declared agent capability.
@@ -2175,17 +2189,19 @@ fn handle_client_msg_scoped(
                 if from != caller {
                     rejection =
                         Some("delegate parent does not match the authenticated agent".into());
-                } else if !account_matches(account_id.as_deref()) {
+                } else if account_id
+                    .as_deref()
+                    .is_some_and(|id| Some(id) != parent.8.as_deref())
+                {
                     rejection =
                         Some("delegate account does not match the authenticated agent".into());
                 } else {
                     if account_id.is_none() {
-                        *account_id = parent_account.clone();
+                        *account_id = parent.8.clone();
                     }
                     let requested = protocol::normalize_permission(permission.as_deref());
                     *permission = Some(
-                        protocol::clamp_to_parent(requested, Some(parent_permission.as_str()))
-                            .to_string(),
+                        protocol::clamp_to_parent(requested, Some(parent.6.as_str())).to_string(),
                     );
                 }
             }
@@ -4189,80 +4205,26 @@ mod scope_tests {
     }
 
     #[tokio::test]
-    async fn agent_commands_accept_a_live_parent_before_registration_finishes() {
+    async fn agent_registration_wait_observes_the_committed_row() {
         let tmp = tempfile::tempdir().unwrap();
-        std::fs::write(tmp.path().join("seed.txt"), "seed").unwrap();
-        assert!(std::process::Command::new("git")
-            .args(["init", "-q"])
-            .current_dir(tmp.path())
-            .output()
-            .unwrap()
-            .status
-            .success());
-        assert!(std::process::Command::new("git")
-            .args(["add", "seed.txt"])
-            .current_dir(tmp.path())
-            .output()
-            .unwrap()
-            .status
-            .success());
-        assert!(std::process::Command::new("git")
-            .args(["commit", "-qm", "seed"])
-            .current_dir(tmp.path())
-            .envs([
-                ("GIT_AUTHOR_NAME", "test"),
-                ("GIT_AUTHOR_EMAIL", "test@example.com"),
-                ("GIT_COMMITTER_NAME", "test"),
-                ("GIT_COMMITTER_EMAIL", "test@example.com"),
-            ])
-            .output()
-            .unwrap()
-            .status
-            .success());
-
         let state = state_for_repo(tmp.path());
-        let (out_tx, _out_rx) = mpsc::channel(4);
-        let (exit_tx, _exit_rx) = mpsc::unbounded_channel();
-        let parent_id = state
-            .agents
-            .spawn(
-                "starting-parent",
-                "cat",
-                ".",
-                tmp.path(),
-                "supervised",
-                out_tx,
-                exit_tx,
-                &[],
-            )
-            .expect("live parent");
-        assert!(state.store.agent_record(&parent_id).unwrap().is_none());
-
-        let messages = send_principal(
-            &state,
-            serde_json::json!({
-                "cmd":"spawn_agent",
-                "name":"startup-child",
-                "command":"cat",
-                "cwd":".",
-                "permission":"full"
-            }),
-            ClientPrincipal::Agent(parent_id.clone()),
-        );
-        let spawned = messages
-            .iter()
-            .find_map(|msg| match msg {
-                ServerMsg::Spawned {
-                    agent_id,
-                    permission,
-                    ..
-                } => Some((agent_id.clone(), permission.clone())),
-                _ => None,
-            })
-            .unwrap_or_else(|| panic!("startup spawn should be accepted: {messages:?}"));
-        assert_eq!(spawned.1, "supervised");
-        let _ = state.agents.kill(&parent_id);
-        let _ = state.agents.kill(&spawned.0);
+        let store = state.store.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            store
+                .agent_spawned(
+                    "starting-agent",
+                    "starting-agent",
+                    "cat",
+                    ".canvas-worktrees/starting-agent",
+                    None,
+                    "supervised",
+                    None,
+                    None,
+                )
+                .unwrap();
+        });
+        assert!(wait_for_agent_registration(&state, "starting-agent").await);
     }
 
     #[test]
