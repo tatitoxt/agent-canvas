@@ -89,8 +89,8 @@ function panelScanViewport(
   // overlay mode it still occupies the whole right lane, while a closed dock
   // leaves only the Spaces rail over the canvas.
   const rightChrome = docked ? 0 : dockOpen ? 320 + (get().rightRailLane || 0) : (get().rightRailLane || 0);
-  const railRight = viewport.right - px(rightChrome + 16) - px(16);
-  return { ...safe, right: Math.max(safe.right, railRight) };
+  const railRight = viewport.right - px(rightChrome + 16);
+  return { ...safe, right: railRight };
 }
 
 // Collapsed cards still need the full 24px chrome row: 6px padding on both
@@ -160,8 +160,7 @@ function panelSafeViewport(viewport: ViewportRect, measuredZoom: number, zoomPct
   const zoom = Math.min(2, Math.max(0.2, measuredZoom || (zoomPct || 100) / 100));
   const px = (screenPx: number) => screenPx / zoom;
   const sidePad = px(16);
-  const minimapHidden = minimapHiddenForWidth(width);
-  const minimapReserve = px((minimapHidden ? 0 : rightGap + readMinimapSize().w) + 16);
+  const minimapReserve = px(rightGap + (minimapHiddenForWidth(width) ? 0 : readMinimapSize().w) + 16);
   return {
     left: viewport.left + sidePad,
     top: viewport.top + px(8),
@@ -425,11 +424,18 @@ export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState,
       // viewportRect; the live transform covers the first interaction frame.
       const measuredZoom = liveViewport?.zoom ?? get().viewportZoom;
       const safe = panelSafeViewport(viewport, measuredZoom, get().zoomPct, currentMinimapRightGap(get));
+      const scanSafe = panelScanViewport(get, viewport, safe, measuredZoom, get().zoomPct);
       if (!size) {
-        const availableW = safe.right - safe.left;
+        // The scan boundary can be narrower than the minimap-safe rectangle
+        // when Command Center overlays the canvas. In that case the panel
+        // itself must fit the remaining lane rather than opening underneath.
+        const sizingRight = Math.min(safe.right, scanSafe.right);
+        const availableW = Math.max(1, sizingRight - safe.left);
         const availableH = safe.bottom - safe.top;
-        w = Math.max(meta?.minW ?? 240, Math.min(w, availableW));
-        h = Math.max(meta?.minH ?? 180, Math.min(h, availableH));
+        const minW = meta?.minW ?? Math.min(240, availableW);
+        const minH = meta?.minH ?? Math.min(180, Math.max(1, availableH));
+        w = Math.max(minW, Math.min(w, availableW));
+        h = Math.max(minH, Math.min(h, availableH));
       }
       let placementSafe = safe;
       const minX = safe.left;
@@ -446,7 +452,6 @@ export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState,
         const preferredX = panel === "inbox" ? maxX : centeredX + cascade;
         const preferredY = minY + (maxY - minY) * 0.12 + cascade;
 
-        const scanSafe = panelScanViewport(get, viewport, safe, measuredZoom, get().zoomPct);
         placementSafe = scanSafe;
         const obstacle = minimapObstacleRect(get, viewport, measuredZoom, get().zoomPct);
         const clear = scanClearPosition(get(), board, scanSafe, w, h, preferredX, preferredY, measuredZoom, get().zoomPct, obstacle ? [obstacle] : []);
@@ -582,11 +587,11 @@ export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState,
       const meta = PANEL_META[n.panel];
       const availableH = Math.max(1, scanSafe.bottom - scanSafe.top);
       let h = n.collapsed ? current.h : Math.min(current.h, availableH);
-      if (!n.collapsed) h = Math.max(h, meta?.minH ?? 180);
+      if (!n.collapsed) h = Math.max(h, meta?.minH ?? Math.min(180, Math.max(1, scanSafe.bottom - scanSafe.top)));
       const safe = scanSafe;
       const availableW = Math.max(1, Math.min(scanSafe.right - scanSafe.left, horizontalFitWidth(h)));
       let w = Math.min(current.w, availableW);
-      w = Math.max(w, meta?.minW ?? 240);
+      w = Math.max(w, meta?.minW ?? Math.min(240, availableW));
       let x = Math.min(Math.max(current.x, safe.left), Math.max(safe.left, safe.right - w));
       let y = Math.min(Math.max(current.y, safe.top), Math.max(safe.top, safe.bottom - h));
       if (chromeObstacles.some((obstacle) => overlapArea({ x, y, w, h }, obstacle) > 0.5)) {

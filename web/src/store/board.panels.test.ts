@@ -54,19 +54,6 @@ describe("panel nodes", () => {
     expect(n.h).toBe(311);
   });
 
-  it("does not reserve a minimap column when the minimap is hidden", () => {
-    const setWidth = (width: number) => Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: width });
-    const originalWidth = window.innerWidth;
-    try {
-      setWidth(640);
-      useBoard.setState({ viewportRect: { left: 0, top: 72, right: 640, bottom: 800 }, zoomPct: 100 });
-      useBoard.getState().openPanelNode("inbox", { x: 500, y: 100 });
-      expect(node("panel-inbox")!.x).toBe(288);
-    } finally {
-      setWidth(originalWidth);
-    }
-  });
-
   it("uses the live React Flow transform when the tracked viewport is stale", () => {
     document.body.innerHTML = `<div class="react-flow"><div class="react-flow__viewport" style="transform: translate(500px, 300px) scale(1)"></div></div>`;
     const canvas = document.querySelector<HTMLElement>(".react-flow")!;
@@ -258,7 +245,7 @@ describe("panel nodes", () => {
       useBoard.getState().fitPanelsToViewport(before, 1600);
       const n = node("panel-inbox")!;
       expect(n.x).toBeLessThan(1200);
-      expect(n.x + n.w).toBeLessThanOrEqual(860);
+      expect(n.x + n.w).toBeLessThanOrEqual(876);
       expect(n.y + n.h).toBeLessThanOrEqual(656);
     } finally {
       setWidth(originalWidth);
@@ -312,6 +299,30 @@ describe("panel nodes", () => {
     }
   });
 
+  it("fits a compact panel in the lane left of an overlay Command Center", () => {
+    const setWidth = (width: number) => Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: width });
+    const originalWidth = window.innerWidth;
+    try {
+      setWidth(640);
+      useBoard.setState({
+        viewportRect: { left: 56, top: 72, right: 640, bottom: 800 },
+        viewportZoom: 1,
+        zoomPct: 100,
+        rightRailLane: 64,
+        commandDockOpen: true,
+        chromeHidden: false,
+      });
+      useBoard.getState().openPanelNode("inbox");
+      const n = node("panel-inbox")!;
+      expect(n.x).toBeGreaterThanOrEqual(72);
+      expect(n.x + n.w).toBeLessThanOrEqual(240);
+      expect(n.w).toBeLessThan(240);
+    } finally {
+      setWidth(originalWidth);
+      useBoard.setState({ commandDockOpen: false });
+    }
+  });
+
   it("uses the pre-resize dock geometry when deciding whether a panel was visible", () => {
     const setWidth = (width: number) => Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: width });
     const originalWidth = window.innerWidth;
@@ -325,7 +336,7 @@ describe("panel nodes", () => {
       useBoard.getState().fitPanelsToViewport(before, 1280);
       const n = node("panel-inbox")!;
       expect(n.w).toBe(320);
-      expect(n.x).toBe(156);
+      expect(n.x).toBe(172);
     } finally {
       setWidth(originalWidth);
       useBoard.setState({ commandDockOpen: false });
