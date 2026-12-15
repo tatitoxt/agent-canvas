@@ -1,5 +1,6 @@
 import type React from "react";
-import { lazy, Suspense, type ComponentType } from "react";
+import { createElement, Suspense, type ComponentPropsWithoutRef, type ComponentType } from "react";
+import { retryableLazy } from "../lib/retryableLazy";
 import { usePanelActions } from "./panelCtx";
 import { TaskWindow } from "./TaskWindow";
 import { PANEL_META, type PanelMeta } from "./panelMeta";
@@ -31,14 +32,15 @@ function PanelLoading() {
   );
 }
 
-function lazyPanel<T extends object>(
-  loader: () => Promise<{ default: ComponentType<T> }>,
-): ComponentType<T> {
-  const Inner = lazy(loader);
-  return function LazyPanel(props: T) {
+function lazyPanel<C extends ComponentType<any>>(
+  loader: () => Promise<{ default: C }>,
+): ComponentType<ComponentPropsWithoutRef<C>> {
+  type Props = ComponentPropsWithoutRef<C>;
+  const Inner = retryableLazy(loader);
+  return function LazyPanel(props: Props) {
     return (
       <Suspense fallback={<PanelLoading />}>
-        <Inner {...props} />
+        {createElement(Inner as ComponentType<Props>, props)}
       </Suspense>
     );
   };

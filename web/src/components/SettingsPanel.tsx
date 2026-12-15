@@ -3,7 +3,8 @@ import { panelRoot } from "./panelChrome";
 import { useBoard } from "../store/board";
 import { isTauri } from "../daemon/tauriClient";
 import { useUpdater } from "../lib/updater";
-import { buildDiagnosticsReport, diagnosticEvents, downloadDiagnosticsReport } from "../lib/diagnostics";
+import { diagnosticEvents, downloadDiagnosticsReport } from "../lib/diagnostics";
+import { currentDiagnosticsReport } from "../lib/diagnosticsReport";
 
 function formatBytes(n: number): string {
   if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
@@ -123,20 +124,6 @@ const rowBtn: React.CSSProperties = {
   color: "var(--cv-ink)",
 };
 
-function currentDiagnosticsReport(): string {
-  const state = useBoard.getState();
-  const panels = Object.values(state.panelNodes).reduce((count, nodes) => count + Object.keys(nodes).length, 0);
-  return buildDiagnosticsReport({
-    appMode: isTauri() ? "desktop" : "web",
-    connected: state.connected,
-    canvasId: state.canvasId ?? undefined,
-    activeBoard: state.activeBoard,
-    boardCount: Object.keys(state.boards).length,
-    agentCount: Object.keys(state.agents).length,
-    panelCount: panels,
-    notificationCount: state.notificationLog.length,
-  });
-}
 
 type DatabaseSnapshotPreview = {
   format: string;

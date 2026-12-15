@@ -1,5 +1,5 @@
 const { execFileSync } = require('node:child_process');
-const { chmodSync, copyFileSync, mkdirSync } = require('node:fs');
+const { chmodSync, copyFileSync, mkdirSync, readFileSync } = require('node:fs');
 const path = require('node:path');
 
 const root = path.resolve(__dirname, '..');
@@ -29,4 +29,12 @@ if (target.endsWith('apple-darwin')) {
   chmodSync(output, 0o755);
 }
 const windows = process.platform === 'win32';
-run(windows ? 'npm.cmd' : 'npm', ['--prefix', 'web', 'run', process.argv.includes('--dev') ? 'dev' : 'build'], windows ? { shell: true } : {});
+// Release workflows stamp the desktop version into tauri.conf.json immediately
+// before `tauri build`. Feed that authoritative value into this frontend build
+// instead of the static web/package.json version.
+const desktopVersion = JSON.parse(readFileSync(path.join(root, 'src-tauri', 'tauri.conf.json'), 'utf8')).version;
+const npmOptions = {
+  ...(windows ? { shell: true } : {}),
+  env: { ...process.env, SIURANA_APP_VERSION: desktopVersion },
+};
+run(windows ? 'npm.cmd' : 'npm', ['--prefix', 'web', 'run', process.argv.includes('--dev') ? 'dev' : 'build'], npmOptions);

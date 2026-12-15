@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   buildDiagnosticsReport,
   clearDiagnosticEventsForTests,
@@ -57,4 +57,16 @@ describe("diagnostics", () => {
     expect(report.events[0].message).not.toContain("secret-token");
     expect(report.events[0].message).toContain("Bearer [redacted]");
   });
+
+  it("persists the bounded buffer across a reload in the same tab", async () => {
+    recordDiagnosticError("panel:settings", new Error("before reload"));
+    expect(sessionStorage.getItem("siurana-diagnostics-v1")).toContain("before reload");
+
+    vi.resetModules();
+    const fresh = await import("./diagnostics");
+    expect(fresh.diagnosticEvents().map((event) => event.message)).toContain("before reload");
+    fresh.recordDiagnosticError("app", new Error("after reload"));
+    expect(fresh.diagnosticEvents().map((event) => event.message)).toEqual(["before reload", "after reload"]);
+  });
+
 });

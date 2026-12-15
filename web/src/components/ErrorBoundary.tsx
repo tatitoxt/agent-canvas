@@ -1,5 +1,7 @@
 import { Component, type CSSProperties, type ReactNode } from "react";
-import { recordDiagnosticError } from "../lib/diagnostics";
+import { downloadDiagnosticsReport, recordDiagnosticError } from "../lib/diagnostics";
+import { currentDiagnosticsReport } from "../lib/diagnosticsReport";
+import { resetRejectedLazyChunks } from "../lib/retryableLazy";
 
 type BoundaryVariant = "app" | "panel" | "overlay";
 
@@ -13,12 +15,13 @@ type Props = {
 type State = {
   error: Error | null;
   dismissed: boolean;
+  feedback: string | null;
 };
 
 /** Local recovery boundary. The app has no error telemetry: every failure is
  * kept in the bounded local diagnostics buffer and shown only to the operator. */
 export class ErrorBoundary extends Component<Props, State> {
-  state: State = { error: null, dismissed: false };
+  state: State = { error: null, dismissed: false, feedback: null };
 
   static getDerivedStateFromError(error: Error): Partial<State> {
     return { error, dismissed: false };
@@ -28,8 +31,25 @@ export class ErrorBoundary extends Component<Props, State> {
     recordDiagnosticError(this.props.source, error, info.componentStack ?? undefined);
   }
 
-  reset = () => this.setState({ error: null, dismissed: false });
+  reset = () => {
+    resetRejectedLazyChunks();
+    this.setState({ error: null, dismissed: false, feedback: null });
+  };
   dismiss = () => this.setState({ dismissed: true });
+
+  copyReport = async () => {
+    try {
+      await navigator.clipboard.writeText(currentDiagnosticsReport());
+      this.setState({ feedback: "Diagnostics copied." });
+    } catch {
+      this.setState({ feedback: "Clipboard unavailable — download the report instead." });
+    }
+  };
+
+  downloadReport = () => {
+    downloadDiagnosticsReport(currentDiagnosticsReport());
+    this.setState({ feedback: "Diagnostics report downloaded." });
+  };
 
   render() {
     const { error, dismissed } = this.state;
@@ -62,9 +82,22 @@ export class ErrorBoundary extends Component<Props, State> {
               fontSize: 11,
               color: "var(--cv-ink)",
             }}>{error.message}</pre>
-            <button className="glass" type="button" onClick={() => window.location.reload()} style={buttonStyle}>
-              reload app
-            </button>
+            <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+              <button className="glass" type="button" onClick={() => void this.copyReport()} style={buttonStyle}>
+                copy report
+              </button>
+              <button className="glass" type="button" onClick={this.downloadReport} style={buttonStyle}>
+                download report
+              </button>
+              <button className="glass" type="button" onClick={() => window.location.reload()} style={buttonStyle}>
+                reload app
+              </button>
+            </div>
+            {this.state.feedback && (
+              <div role="status" style={{ marginTop: 10, fontSize: 11, color: "var(--cv-accent)" }}>
+                {this.state.feedback}
+              </div>
+            )}
           </div>
         </div>
       );
@@ -101,7 +134,7 @@ export class ErrorBoundary extends Component<Props, State> {
           <button className="glass" type="button" onClick={this.reset} style={buttonStyle}>try again</button>
           <button className="glass" type="button" onClick={() => window.location.reload()} style={buttonStyle}>reload app</button>
           {this.props.onClose ? (
-            <button className="glass" type="button" onClick={this.props.onClose} style={buttonStyle}>close panel</button>
+            <button className="glass" type="button" onClick={this.props.onClose} style={buttonStyle}>{panel ? "close panel" : "close overlay"}</button>
           ) : (
             <button className="glass" type="button" onClick={this.dismiss} style={buttonStyle}>dismiss</button>
           )}

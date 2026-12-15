@@ -85,3 +85,28 @@ it("shows a full recovery surface when the app root crashes", async () => {
   expect(host.textContent).toContain("Siurana hit an unexpected error");
   expect(button("reload app")).toBeDefined();
 });
+
+it("exports diagnostics directly from the root recovery surface", async () => {
+  const writeText = vi.fn<(text: string) => Promise<void>>().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+  function Broken(): React.ReactNode {
+    throw new Error("root exploded");
+  }
+  await render(<ErrorBoundary source="app" variant="app"><Broken /></ErrorBoundary>);
+  await act(async () => button("copy report")!.click());
+  expect(writeText).toHaveBeenCalledOnce();
+  const report = JSON.parse(writeText.mock.calls[0][0]);
+  expect(report.format).toBe("siurana-diagnostics");
+  expect(report.events.some((event: { message: string }) => event.message === "root exploded")).toBe(true);
+  expect(host.textContent).toContain("Diagnostics copied.");
+});
+
+it("closes a crashed overlay through its owner so reopening remounts it", async () => {
+  const close = vi.fn();
+  function Broken(): React.ReactNode {
+    throw new Error("bad overlay");
+  }
+  await render(<ErrorBoundary source="overlay" variant="overlay" onClose={close}><Broken /></ErrorBoundary>);
+  await act(async () => button("close overlay")!.click());
+  expect(close).toHaveBeenCalledOnce();
+});

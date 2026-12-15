@@ -20,8 +20,49 @@ test("a failed lazy panel load is contained inside the panel card", async ({ pag
   await expect(panelNode.getByRole("button", { name: "try again" })).toBeVisible();
   await expect(panelNode.getByRole("button", { name: "reload app" })).toBeVisible();
   await expect(page.locator(".react-flow")).toBeVisible();
-  await panelNode.getByRole("button", { name: "close panel", exact: true }).click();
+
+  await page.unroute("**/SettingsPanel-*.js");
+  await panelNode.getByRole("button", { name: "try again" }).click();
+  await expect(panelNode.getByRole("button", { name: "Use Obsidian theme" })).toBeVisible({ timeout: 10_000 });
+  await expect(panelNode.getByRole("alert")).toHaveCount(0);
+  await panelNode.locator("button[title='Close panel']").click();
   await expect(panelNode).toHaveCount(0);
+
+  await page.reload();
+  await expect(page.locator(".react-flow")).toBeVisible({ timeout: 10_000 });
+  await page.locator("button[title='Settings']").click();
+  const settings = page.locator(".react-flow__node-panel [data-panel='settings']").first();
+  const pending = page.waitForEvent("download");
+  await settings.getByRole("button", { name: "Download diagnostics report" }).click();
+  const download = await pending;
+  const dir = mkdtempSync(resolve(tmpdir(), "siurana-diagnostics-"));
+  const file = resolve(dir, download.suggestedFilename());
+  await download.saveAs(file);
+  const report = JSON.parse(readFileSync(file, "utf8"));
+  expect(report.events.some((event: { source: string }) => event.source === "panel:settings")).toBe(true);
+});
+
+test("closing a crashed context menu overlay lets the next right-click remount it", async ({ page }) => {
+  await page.route("**/ContextMenu-*.js", (route) => route.abort());
+  await boot(page);
+  await page.locator("button[title='Terminal — spawn a plain shell']").first().click();
+  const card = page.locator('.react-flow__node:has(.agent-card)').first();
+  await expect(card).toBeVisible({ timeout: 8_000 });
+  const openMenu = async () => {
+    const box = await card.boundingBox();
+    if (!box) throw new Error("agent card has no box");
+    await page.mouse.click(box.x + 80, box.y + 24, { button: "right" });
+  };
+
+  await openMenu();
+  const crashed = page.getByRole("alert").filter({ hasText: "Overlay crashed" });
+  await expect(crashed).toBeVisible();
+  await crashed.getByRole("button", { name: "close overlay" }).click();
+  await expect(crashed).toHaveCount(0);
+
+  await page.unroute("**/ContextMenu-*.js");
+  await openMenu();
+  await expect(page.getByRole("button", { name: "open terminal" })).toBeVisible({ timeout: 10_000 });
 });
 
 test("Settings downloads a local diagnostics report without URL secrets", async ({ page }) => {

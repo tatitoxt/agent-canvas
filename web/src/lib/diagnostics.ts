@@ -12,9 +12,62 @@ export type DiagnosticEvent = {
 
 const MAX_EVENTS = 40;
 const MAX_TEXT = 8_000;
+const STORAGE_KEY = "siurana-diagnostics-v1";
 let nextId = 1;
 let installed = false;
+let storageLoaded = false;
 const events: DiagnosticEvent[] = [];
+
+function storage(): Storage | null {
+  try {
+    return typeof window === "undefined" ? null : window.sessionStorage;
+  } catch {
+    return null;
+  }
+}
+
+function validStoredEvent(value: unknown): value is DiagnosticEvent {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const event = value as Partial<DiagnosticEvent>;
+  return typeof event.id === "number"
+    && typeof event.at === "string"
+    && typeof event.source === "string"
+    && typeof event.message === "string";
+}
+
+/** Restore the bounded buffer across reloads in the same tab. sessionStorage
+ * is deliberate: crashes remain exportable after recovery without turning
+ * diagnostics into persistent cross-session telemetry. */
+function ensureStoredEventsLoaded(): void {
+  if (storageLoaded) return;
+  storageLoaded = true;
+  const store = storage();
+  if (!store) return;
+  try {
+    const parsed: unknown = JSON.parse(store.getItem(STORAGE_KEY) ?? "[]");
+    if (!Array.isArray(parsed)) return;
+    const restored = parsed.filter(validStoredEvent).slice(-MAX_EVENTS).map((event) => ({
+      ...event,
+      message: redactDiagnosticText(event.message),
+      stack: event.stack ? redactDiagnosticText(event.stack) : undefined,
+      componentStack: event.componentStack ? redactDiagnosticText(event.componentStack) : undefined,
+    }));
+    events.push(...restored);
+    nextId = Math.max(0, ...events.map((event) => event.id)) + 1;
+  } catch {
+    // Corrupt diagnostics must never block app startup.
+  }
+}
+
+function persistEvents(): void {
+  const store = storage();
+  if (!store) return;
+  try {
+    store.setItem(STORAGE_KEY, JSON.stringify(events));
+  } catch {
+    // Quota/permission failures are non-fatal; the in-memory buffer still works.
+  }
+}
 
 /** Redact credential-shaped text before storing or exporting diagnostics.
  * The report is user-initiated, but errors can still quote URLs or headers. */
@@ -49,6 +102,7 @@ function describe(error: unknown): { message: string; stack?: string } {
 }
 
 export function recordDiagnosticError(source: string, error: unknown, componentStack?: string): DiagnosticEvent {
+  ensureStoredEventsLoaded();
   const detail = describe(error);
   const event: DiagnosticEvent = {
     id: nextId++,
@@ -60,16 +114,23 @@ export function recordDiagnosticError(source: string, error: unknown, componentS
   };
   events.push(event);
   if (events.length > MAX_EVENTS) events.splice(0, events.length - MAX_EVENTS);
+  persistEvents();
   return event;
 }
 
 export function diagnosticEvents(): DiagnosticEvent[] {
+  ensureStoredEventsLoaded();
   return events.map((event) => ({ ...event }));
 }
 
 export function clearDiagnosticEventsForTests(): void {
   events.splice(0, events.length);
   nextId = 1;
+  try {
+    storage()?.removeItem(STORAGE_KEY);
+  } catch {
+    // Test cleanup best effort only.
+  }
 }
 
 /** Install process-wide browser error capture once. Render errors are also
