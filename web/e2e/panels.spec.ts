@@ -219,6 +219,57 @@ test("bottom dock shortcuts keep fixed targets, open Files separately, and expos
   await expect(page.locator('.react-flow__node-panel [data-panel="prs"]').first()).toBeVisible();
 });
 
+for (const width of [792, 1280]) test(`opening the Command Center refits Files clear of it and the minimap at ${width}`, async ({ page }) => {
+  await boot(page);
+  await page.setViewportSize({ width, height: 800 });
+  await page.getByTestId("dock-files").click();
+  const files = page.locator('.react-flow__node[data-id="panel-files"]');
+  await expect(files).toBeVisible();
+  await page.getByRole("button", { name: "Toggle Command Center dock" }).click();
+  await expect(page.getByTestId("command-dock")).toBeVisible();
+  await expect.poll(async () => page.evaluate(() => {
+    const panel = document.querySelector('.react-flow__node[data-id="panel-files"]')?.getBoundingClientRect();
+    const dock = document.querySelector('[data-testid="command-dock"]')?.getBoundingClientRect();
+    const minimap = document.querySelector('.react-flow__minimap')?.getBoundingClientRect();
+    if (!panel || !dock || !minimap) return "missing";
+    const overlap = (a: DOMRect, b: DOMRect) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+    if (overlap(panel, dock)) return "dock";
+    if (overlap(panel, minimap)) return "minimap";
+    return "clear";
+  }), { timeout: 4_000 }).toBe("clear");
+});
+
+test("opening the docked Command Center refits a right-edge panel into the narrower canvas", async ({ page }) => {
+  await boot(page);
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await page.locator(".cv-topbar-fuse").getByRole("button", { name: "Inbox", exact: true }).click();
+  const inbox = page.locator('.react-flow__node[data-id="panel-inbox"]');
+  await expect(inbox).toBeVisible();
+  await page.getByRole("button", { name: "Toggle Command Center dock" }).click();
+  await expect(page.getByTestId("command-dock")).toBeVisible();
+  await expect.poll(async () => page.evaluate(() => {
+    const panel = document.querySelector('.react-flow__node[data-id="panel-inbox"]')?.getBoundingClientRect();
+    const dock = document.querySelector('[data-testid="command-dock"]')?.getBoundingClientRect();
+    if (!panel || !dock) return "missing";
+    return panel.right <= dock.left + 1 ? "clear" : "overlap";
+  }), { timeout: 4_000 }).toBe("clear");
+});
+
+test("closing the compact Command Center does not stale the next resize fitting", async ({ page }) => {
+  await boot(page);
+  await page.setViewportSize({ width: 860, height: 800 });
+  await page.locator(".cv-topbar-fuse").getByRole("button", { name: "Inbox", exact: true }).click();
+  const inbox = page.locator('.react-flow__node[data-id="panel-inbox"]');
+  await expect(inbox).toBeVisible();
+  const toggle = page.getByRole("button", { name: "Toggle Command Center dock" });
+  await toggle.click();
+  await expect(page.getByTestId("command-dock")).toBeVisible();
+  await toggle.click();
+  await expect(page.getByTestId("command-dock")).toBeHidden();
+  await page.setViewportSize({ width: 760, height: 800 });
+  await expect.poll(async () => (await inbox.boundingBox())?.right ?? 0, { timeout: 4_000 }).toBeLessThanOrEqual(761);
+});
+
 test("Files and Code editor keep independent workspace listings and Files recovers after deletion", async ({ page }) => {
   const { port, token, vault } = stack();
   const makeRepo = (prefix: string, fileName: string, text: string) => {
@@ -1374,6 +1425,28 @@ test("Tools finds and restores the same minimized panel in either layout", async
   await expect(dock).toBeHidden();
 });
 
+test("inbox opens wide enough above the minimap beside an overlay Command Center", async ({ page }) => {
+  await boot(page);
+  await page.setViewportSize({ width: 800, height: 800 });
+  await page.getByRole("button", { name: "Toggle Command Center dock" }).click();
+  await expect(page.getByTestId("command-dock")).toBeVisible();
+  await page.locator("button[title^='Tools —']").click();
+  const tools = page.getByRole("dialog", { name: "Tools panel" });
+  await tools.getByRole("button", { name: "Add Inbox to canvas" }).click();
+  const inbox = page.locator('.react-flow__node[data-id="panel-inbox"]');
+  await expect(inbox).toBeVisible();
+  const [panelWidth, overlapsDock, overlapsMinimap] = await page.evaluate(() => {
+    const panel = document.querySelector('.react-flow__node[data-id="panel-inbox"]')!.getBoundingClientRect();
+    const dock = document.querySelector('[data-testid="command-dock"]')!.getBoundingClientRect();
+    const minimap = document.querySelector('.react-flow__minimap')!.getBoundingClientRect();
+    const overlap = (a: DOMRect, b: DOMRect) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+    return [panel.width, overlap(panel, dock), overlap(panel, minimap)];
+  });
+  expect(panelWidth).toBeGreaterThanOrEqual(280);
+  expect(overlapsDock).toBe(false);
+  expect(overlapsMinimap).toBe(false);
+});
+
 test("dense panel openings use free viewport slots without covering each other", async ({ page }) => {
   await page.setViewportSize({ width: 1600, height: 1000 });
   await boot(page);
@@ -1402,6 +1475,17 @@ test("dense panel openings use free viewport slots without covering each other",
       const overlapX = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x);
       const overlapY = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y);
       expect(overlapX > 1 && overlapY > 1, `${panels[i][1]} and ${panels[j][1]} overlap: ${JSON.stringify({ a, b })}`).toBe(false);
+    }
+  }
+
+  for (const chromeSelector of [".react-flow__minimap", ".cv-minimap-resize"]) {
+    const chrome = await page.locator(chromeSelector).boundingBox();
+    expect(chrome).not.toBeNull();
+    for (const [, key] of panels) {
+      const box = boxes[key];
+      const overlapX = Math.min(box.x + box.width, chrome!.x + chrome!.width) - Math.max(box.x, chrome!.x);
+      const overlapY = Math.min(box.y + box.height, chrome!.y + chrome!.height) - Math.max(box.y, chrome!.y);
+      expect(overlapX > 1 && overlapY > 1, `${key} overlaps ${chromeSelector}`).toBe(false);
     }
   }
 });

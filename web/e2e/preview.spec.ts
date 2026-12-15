@@ -326,14 +326,16 @@ test("Agent counts stay inside the controls and the minimap clears Ask Clave wit
           const p = el.parentElement!.getBoundingClientRect();
           return r.width && (r.x < p.x || r.right > p.right || r.y < p.y || r.bottom > p.bottom || el.scrollHeight > el.clientHeight + 1);
         });
-        const offset = [...document.querySelectorAll(".cv-topbar-right button > .cv-chrome-count")].some(el => {
-          const glyph = el.parentElement!.querySelector("svg")!.getBoundingClientRect();
-          const count = el.getBoundingClientRect();
+        const offset = [...document.querySelectorAll("button:has(> .cv-chrome-count) > svg")].some(glyphEl => {
+          const glyph = glyphEl.getBoundingClientRect();
+          const count = glyphEl.parentElement!.querySelector(".cv-chrome-count")!.getBoundingClientRect();
           return glyph.right > count.left || Math.abs(glyph.y + glyph.height / 2 - count.y - count.height / 2) > 1;
         });
+        const adjacentRight = Math.abs(map.left - (ask.right + 16)) <= 3;
+        const verticallyClear = map.bottom <= ask.top + 1;
         return [overflow.length, offset, overlap(map, ask), Math.abs(grip.x + grip.width / 2 - map.x) > 1,
           Math.abs(grip.y + grip.height / 2 - map.y) > 1,
-          innerWidth >= 1280 && map.left < ask.right + 10,
+          !(adjacentRight || verticallyClear),
           !!document.querySelector("[data-testid=command-dock]") && overlap(map, rect("[data-testid=command-dock]"))];
       })).toEqual([0, false, false, false, false, false, false]);
     }

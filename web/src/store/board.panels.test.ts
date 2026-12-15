@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useBoard } from "./board";
 import { PANEL_META } from "../components/panelMeta";
+import { readMinimapRightGap, readMinimapSize } from "../board/minimapLayout";
 import { createVaultDraftLock, vaultDraftSavers } from "../board/vaultDraftRegistry";
 
 const reset = () => {
@@ -36,11 +37,11 @@ describe("panel nodes", () => {
     useBoard.setState({ viewportRect: { left: 0, top: 72, right: 892, bottom: 463 }, zoomPct: 100 });
     useBoard.getState().openPanelNode("usage");
     const n = node("panel-usage")!;
-    expect(n.x).toBe(114);
+    expect(n.x).toBeGreaterThanOrEqual(16);
     expect(n.y).toBe(80);
     expect(n.w).toBe(420);
     expect(n.h).toBe(311);
-    expect(n.x + n.w).toBeLessThanOrEqual(892 - (80 + 148 + 16));
+    expect(n.x + n.w).toBeLessThanOrEqual(892 - (readMinimapRightGap() + readMinimapSize().w + 16));
     expect(n.y + n.h).toBeLessThanOrEqual(463 - 72);
   });
 
@@ -48,7 +49,8 @@ describe("panel nodes", () => {
     useBoard.setState({ viewportRect: { left: 0, top: 72, right: 892, bottom: 463 }, zoomPct: 100 });
     useBoard.getState().openPanelNode("inbox", { x: 700, y: 400 });
     const n = node("panel-inbox")!;
-    expect(n.x).toBe(312);
+    expect(n.x).toBeGreaterThanOrEqual(16);
+    expect(n.x + n.w).toBeLessThanOrEqual(740);
     expect(n.y).toBe(80);
     expect(n.h).toBe(311);
   });
@@ -202,6 +204,291 @@ describe("panel nodes", () => {
     expect(n.x + n.w).toBeLessThanOrEqual(after.right - (80 + 148 + 16) - 16 + 0.5);
     expect(n.y + n.h).toBeLessThanOrEqual(after.bottom - 72 + 0.5);
     expect(n.viewportFit?.original).toEqual({ x: 169, y: 110, w: 680, h: 520 });
+  });
+
+  it("keeps crowded default panels out of the minimap when a card-overlap slot is safer", () => {
+    const setWidth = (width: number) => Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: width });
+    const originalWidth = window.innerWidth;
+    try {
+      setWidth(1600);
+      useBoard.setState({
+        viewportRect: { left: 0, top: 80, right: 1600, bottom: 1000 },
+        viewportZoom: 1,
+        zoomPct: 100,
+        agents: {
+          filler: { id: "filler", name: "filler", command: "bash", status: "waiting", board_id: "main" } as never,
+        },
+        positions: { filler: { x: 16, y: 88 } },
+        agentSizes: { filler: { w: 1250, h: 801 } },
+      });
+      useBoard.getState().openPanelNode("inbox");
+      const n = node("panel-inbox")!;
+      const minimap = { x: 976, y: 889, w: 148, h: 96 };
+      const overlapX = Math.max(0, Math.min(n.x + n.w, minimap.x + minimap.w) - Math.max(n.x, minimap.x));
+      const overlapY = Math.max(0, Math.min(n.y + n.h, minimap.y + minimap.h) - Math.max(n.y, minimap.y));
+      expect(overlapX * overlapY).toBe(0);
+    } finally {
+      setWidth(originalWidth);
+    }
+  });
+
+  it("fits panels that were visibly opened above the minimap column", () => {
+    const setWidth = (width: number) => Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: width });
+    const originalWidth = window.innerWidth;
+    try {
+      setWidth(1600);
+      const before = { left: 0, top: 72, right: 1600, bottom: 1000 };
+      useBoard.setState({ viewportRect: before, viewportZoom: 1, zoomPct: 100, rightRailLane: 0, commandDockOpen: false });
+      useBoard.getState().openPanelNode("inbox", { x: 1200, y: 100 });
+      const after = { left: 0, top: 72, right: 892, bottom: 841 };
+      setWidth(892);
+      useBoard.setState({ viewportRect: after });
+      useBoard.getState().fitPanelsToViewport(before, 1600);
+      const n = node("panel-inbox")!;
+      expect(n.x).toBeLessThan(1200);
+      expect(n.x + n.w).toBeLessThanOrEqual(876);
+      expect(n.y + n.h).toBeLessThanOrEqual(656);
+    } finally {
+      setWidth(originalWidth);
+    }
+  });
+
+  it("does not force a right-lane panel left when only the height changes", () => {
+    const setWidth = (width: number) => Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: width });
+    const originalWidth = window.innerWidth;
+    try {
+      setWidth(1600);
+      const before = { left: 0, top: 72, right: 1600, bottom: 1000 };
+      const after = { left: 0, top: 72, right: 1600, bottom: 500 };
+      useBoard.setState({
+        viewportRect: after,
+        viewportZoom: 1,
+        zoomPct: 100,
+        rightRailLane: 0,
+        commandDockOpen: false,
+        panelNodes: { main: { "panel-inbox": { panel: "inbox", x: 1200, y: 100, w: 320, h: 440 } } },
+      });
+      useBoard.getState().fitPanelsToViewport(before, 1600);
+      const n = node("panel-inbox")!;
+      expect(n.x).toBeGreaterThanOrEqual(1124);
+      expect(n.x + n.w).toBeLessThanOrEqual(1568);
+    } finally {
+      setWidth(originalWidth);
+    }
+  });
+
+  it("does not treat minimap-covered panels as visible when resizing hides the minimap", () => {
+    const setWidth = (width: number) => Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: width });
+    const originalWidth = window.innerWidth;
+    try {
+      setWidth(1600);
+      const before = { left: 0, top: 72, right: 1600, bottom: 1000 };
+      const after = { left: 0, top: 72, right: 640, bottom: 841 };
+      useBoard.setState({
+        viewportRect: after,
+        viewportZoom: 1,
+        zoomPct: 100,
+        rightRailLane: 0,
+        commandDockOpen: false,
+        panelNodes: { main: { "panel-inbox": { panel: "inbox", x: 1000, y: 500, w: 320, h: 420 } } },
+      });
+      setWidth(640);
+      useBoard.getState().fitPanelsToViewport(before, 1600);
+      expect(node("panel-inbox")).toMatchObject({ x: 1000, y: 500, w: 320, h: 420 });
+    } finally {
+      setWidth(originalWidth);
+    }
+  });
+
+  it("fits a compact panel in the lane left of an overlay Command Center", () => {
+    const setWidth = (width: number) => Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: width });
+    const originalWidth = window.innerWidth;
+    try {
+      setWidth(640);
+      useBoard.setState({
+        viewportRect: { left: 56, top: 72, right: 640, bottom: 800 },
+        viewportZoom: 1,
+        zoomPct: 100,
+        rightRailLane: 64,
+        commandDockOpen: true,
+        chromeHidden: false,
+      });
+      useBoard.getState().openPanelNode("inbox");
+      const n = node("panel-inbox")!;
+      expect(n.x).toBeGreaterThanOrEqual(72);
+      expect(n.x + n.w).toBeLessThanOrEqual(240);
+      expect(n.w).toBeLessThan(240);
+    } finally {
+      setWidth(originalWidth);
+      useBoard.setState({ commandDockOpen: false });
+    }
+  });
+
+  it("keeps an explicit opening that is clear even within the preferred gap", () => {
+    useBoard.setState({
+      viewportRect: { left: 0, top: 72, right: 1600, bottom: 1000 },
+      viewportZoom: 1,
+      zoomPct: 100,
+      panelNodes: {
+        main: {
+          "panel-notes": { panel: "notes", x: 100, y: 100, w: 100, h: 100 },
+        },
+      },
+    });
+    useBoard.getState().openPanelNode("inbox", { x: 210, y: 100 });
+    expect(node("panel-inbox")!.x).toBe(210);
+    expect(node("panel-inbox")!.y).toBe(100);
+  });
+
+  it("stacks oversized task drafts vertically instead of hiding the previous draft", () => {
+    const setWidth = (width: number) => Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: width });
+    const originalWidth = window.innerWidth;
+    try {
+      setWidth(640);
+      useBoard.setState({
+        viewportRect: { left: 56, top: 72, right: 640, bottom: 1000 },
+        viewportZoom: 1,
+        zoomPct: 100,
+        rightRailLane: 64,
+        commandDockOpen: true,
+        chromeHidden: false,
+      });
+      useBoard.getState().openPanelNode("task");
+      useBoard.getState().openPanelNode("task");
+      const tasks = Object.values(useBoard.getState().panelNodes.main).filter((n) => n.panel === "task");
+      expect(tasks).toHaveLength(2);
+      const [a, b] = tasks;
+      const overlapX = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
+      const overlapY = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
+      expect(overlapX > 0 && overlapY > 0).toBe(false);
+    } finally {
+      setWidth(originalWidth);
+      useBoard.setState({ commandDockOpen: false });
+    }
+  });
+
+  it("keeps a minimum-width editor against the rail boundary when height cannot fit", () => {
+    const setWidth = (width: number) => Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: width });
+    const originalWidth = window.innerWidth;
+    try {
+      setWidth(800);
+      useBoard.setState({
+        viewportRect: { left: 56, top: 72, right: 800, bottom: 400 },
+        viewportZoom: 1,
+        zoomPct: 100,
+        rightRailLane: 250,
+        commandDockOpen: false,
+        chromeHidden: false,
+      });
+      useBoard.getState().openPanelNode("explorer");
+      const n = node("panel-explorer")!;
+      expect(n.x).toBe(72);
+      expect(n.x + n.w).toBeLessThanOrEqual(534);
+    } finally {
+      setWidth(originalWidth);
+    }
+  });
+
+  it("scans widened panels clear of occupied space outside the minimap column", () => {
+    const setWidth = (width: number) => Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: width });
+    const originalWidth = window.innerWidth;
+    try {
+      setWidth(800);
+      useBoard.setState({
+        viewportRect: { left: 56, top: 72, right: 800, bottom: 1000 },
+        viewportZoom: 1,
+        zoomPct: 100,
+        rightRailLane: 64,
+        commandDockOpen: true,
+        chromeHidden: false,
+        panelNodes: {
+          main: {
+            "panel-notes": { panel: "notes", x: 72, y: 110, w: 96, h: 96 },
+          },
+        },
+      });
+      useBoard.getState().openPanelNode("inbox");
+      const n = node("panel-inbox")!;
+      const other = node("panel-notes")!;
+      const overlapX = Math.min(n.x + n.w, other.x + other.w) - Math.max(n.x, other.x);
+      const overlapY = Math.min(n.y + n.h, other.y + other.h) - Math.max(n.y, other.y);
+      expect(overlapX > 0 && overlapY > 0).toBe(false);
+      expect(n.x + n.w).toBeLessThanOrEqual(400);
+    } finally {
+      setWidth(originalWidth);
+      useBoard.setState({ commandDockOpen: false });
+    }
+  });
+
+  it("uses width above the minimap when opening beside an overlay Command Center", () => {
+    const setWidth = (width: number) => Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: width });
+    const originalWidth = window.innerWidth;
+    try {
+      setWidth(800);
+      useBoard.setState({
+        viewportRect: { left: 56, top: 72, right: 800, bottom: 800 },
+        viewportZoom: 1,
+        zoomPct: 100,
+        rightRailLane: 64,
+        commandDockOpen: true,
+        chromeHidden: false,
+      });
+      useBoard.getState().openPanelNode("inbox");
+      const n = node("panel-inbox")!;
+      expect(n.w).toBe(320);
+      expect(n.x + n.w).toBeLessThanOrEqual(400);
+    } finally {
+      setWidth(originalWidth);
+      useBoard.setState({ commandDockOpen: false });
+    }
+  });
+
+  it("refits a visible panel when the compact command center opens", () => {
+    const setWidth = (width: number) => Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: width });
+    const originalWidth = window.innerWidth;
+    try {
+      setWidth(792);
+      useBoard.setState({
+        viewportRect: { left: 0, top: 72, right: 792, bottom: 800 },
+        viewportZoom: 1,
+        zoomPct: 100,
+        rightRailLane: 64,
+        commandDockOpen: false,
+        chromeHidden: false,
+      });
+      useBoard.getState().openPanelNode("files", { x: 104, y: 289 });
+      expect(node("panel-files")!.x).toBe(104);
+      useBoard.getState().setCommandDockOpen(true);
+      const n = node("panel-files")!;
+      expect(n.w).toBeLessThanOrEqual(376);
+      expect(n.x + n.w).toBeLessThanOrEqual(392);
+      // The compact minimap moves left of the overlay dock. The refit must
+      // also clear that concrete obstacle instead of only the dock boundary.
+      expect(n.y + n.h).toBeLessThanOrEqual(606);
+    } finally {
+      setWidth(originalWidth);
+      useBoard.setState({ commandDockOpen: false });
+    }
+  });
+
+  it("uses the pre-resize dock geometry when deciding whether a panel was visible", () => {
+    const setWidth = (width: number) => Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: width });
+    const originalWidth = window.innerWidth;
+    try {
+      setWidth(892);
+      const before = { left: 0, top: 72, right: 896, bottom: 841 };
+      const after = { left: 0, top: 72, right: 892, bottom: 841 };
+      useBoard.setState({ commandDockOpen: true, chromeHidden: false, rightRailLane: 64 });
+      useBoard.getState().openPanelNode("inbox", { x: 320, y: 100 });
+      useBoard.setState({ viewportRect: after, viewportZoom: 1, zoomPct: 100 });
+      useBoard.getState().fitPanelsToViewport(before, 1280);
+      const n = node("panel-inbox")!;
+      expect(n.w).toBe(320);
+      expect(n.x).toBe(172);
+    } finally {
+      setWidth(originalWidth);
+      useBoard.setState({ commandDockOpen: false });
+    }
   });
 
   it("restores the original panel rect when the viewport grows again", () => {
