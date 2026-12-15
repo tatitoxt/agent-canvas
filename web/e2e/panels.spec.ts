@@ -171,6 +171,18 @@ async function boot(page: import("@playwright/test").Page) {
   return { port, token, vault, repo };
 }
 
+async function moveNodes(port: number, token: string, moves: Array<readonly [string, number, number]>) {
+  await new Promise<void>((resolve) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?token=${token}`);
+    const timer = setTimeout(() => { try { ws.close(); } catch { /* closed */ } resolve(); }, 5_000);
+    ws.addEventListener("open", () => {
+      for (const [id, x, y] of moves) ws.send(JSON.stringify({ cmd: "move_node", agent_id: id, x, y }));
+      setTimeout(() => { clearTimeout(timer); try { ws.close(); } catch { /* closed */ } resolve(); }, 500);
+    });
+    ws.addEventListener("error", () => { clearTimeout(timer); resolve(); });
+  });
+}
+
 async function addObsidianPanel(page: import("@playwright/test").Page) {
   await page.locator("button[title^='Tools —']").click();
   const tools = page.getByRole("dialog", { name: "Tools panel" });
@@ -1488,6 +1500,74 @@ test("dense panel openings use free viewport slots without covering each other",
       expect(overlapX > 1 && overlapY > 1, `${key} overlaps ${chromeSelector}`).toBe(false);
     }
   }
+});
+
+test("a crowded board shrinks a new panel into a clear slot instead of overlapping", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 859 });
+  const { port, token } = await boot(page);
+  const spawn = page.locator("button[title='Terminal — spawn a plain shell']").first();
+  await spawn.click();
+  await expect(page.locator(".agent-card")).toHaveCount(1);
+  await spawn.click();
+  await expect(page.locator(".agent-card")).toHaveCount(2);
+  await spawn.click();
+  await expect(page.locator(".agent-card")).toHaveCount(3);
+  const agentIds = await page.evaluate(() =>
+    [...document.querySelectorAll(".agent-card")].map((el) => el.closest(".react-flow__node")?.getAttribute("data-id")).filter((id): id is string => !!id),
+  );
+  expect(agentIds).toHaveLength(3);
+  await moveNodes(port, token, [
+    [agentIds[0], 98, 96],
+    [agentIds[1], 646, 96],
+    [agentIds[2], 98, 873],
+  ]);
+  await page.reload();
+  await expect(page.locator(".react-flow")).toBeVisible({ timeout: 15_000 });
+  await expect(page.locator(".agent-card")).toHaveCount(3);
+
+  await page.locator("button[title^='Tools —']").click();
+  const tools = page.getByRole("dialog", { name: "Tools panel" });
+  await tools.getByRole("button", { name: "Add Source Control to canvas" }).click();
+  await expect(page.locator('.react-flow__node[data-id="panel-sc"]')).toBeVisible();
+  await page.evaluate(() => {
+    for (const key of Object.keys(localStorage)) {
+      if (!key.startsWith("cv-panelnodes")) continue;
+      const panels = JSON.parse(localStorage.getItem(key) ?? "{}");
+      for (const board of Object.keys(panels)) {
+        if (panels[board]?.["panel-sc"]) {
+          panels[board]["panel-sc"] = { ...panels[board]["panel-sc"], x: 451, y: 347, w: 340, h: 440 };
+        }
+      }
+      localStorage.setItem(key, JSON.stringify(panels));
+    }
+  });
+  await page.reload();
+  await expect(page.locator('.react-flow__node[data-id="panel-sc"]')).toBeVisible({ timeout: 15_000 });
+
+  await page.locator("button[title^='Tools —']").click();
+  const toolsAgain = page.getByRole("dialog", { name: "Tools panel" });
+  await toolsAgain.getByRole("button", { name: "Add Files to canvas" }).click();
+  const files = page.locator('.react-flow__node[data-id="panel-files"]');
+  await expect(files).toBeVisible();
+  const result = await page.evaluate(() => {
+    const rect = (selector: string) => [...document.querySelectorAll(selector)].map((el) => el.getBoundingClientRect());
+    const overlap = (a: DOMRect, b: DOMRect) => a.left < b.right - 1 && a.right > b.left + 1 && a.top < b.bottom - 1 && a.bottom > b.top + 1;
+    const files = rect('.react-flow__node[data-id="panel-files"]')[0];
+    const obstacles = [
+      ...rect('.react-flow__node[data-id="panel-sc"]'),
+      ...rect('.agent-card'),
+      ...rect('.react-flow__minimap'),
+    ];
+    return {
+      width: files.width,
+      height: files.height,
+      overlaps: obstacles.filter((other) => overlap(files, other)).length,
+      files,
+      obstacles,
+    };
+  });
+  expect(result.overlaps, JSON.stringify(result)).toBe(0);
+  expect(result.width < 420 || result.height < 480).toBe(true);
 });
 
 test("Memory panel saves and reloads shared repo context", async ({ page }) => {

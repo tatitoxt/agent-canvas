@@ -443,6 +443,47 @@ describe("panel nodes", () => {
     }
   });
 
+  it("shrinks a crowded default panel into a clear lower lane", () => {
+    useBoard.setState({
+      viewportRect: { left: 0, top: 72, right: 1280, bottom: 913 },
+      viewportZoom: 1,
+      zoomPct: 100,
+      rightRailLane: 0,
+      commandDockOpen: false,
+      chromeHidden: false,
+      agents: {
+        left: { id: "left", name: "left", command: "bash", status: "waiting", board_id: "main" } as never,
+        right: { id: "right", name: "right", command: "bash", status: "waiting", board_id: "main" } as never,
+      },
+      positions: {
+        left: { x: 98, y: 96 },
+        right: { x: 646, y: 96 },
+      },
+      agentSizes: {
+        left: { w: 460, h: 299 },
+        right: { w: 460, h: 319 },
+      },
+      panelNodes: {
+        main: {
+          "panel-sc": { panel: "sc", x: 451, y: 347, w: 340, h: 440 },
+        },
+      },
+    });
+    useBoard.getState().openPanelNode("files");
+    const files = node("panel-files")!;
+    expect(files.w < PANEL_META.files.w || files.h < PANEL_META.files.h).toBe(true);
+    const obstacles = [
+      { x: 98, y: 96, w: 460, h: 299 },
+      { x: 646, y: 96, w: 460, h: 319 },
+      { x: 451, y: 347, w: 340, h: 440 },
+    ];
+    for (const other of obstacles) {
+      const overlapX = Math.max(0, Math.min(files.x + files.w, other.x + other.w) - Math.max(files.x, other.x));
+      const overlapY = Math.max(0, Math.min(files.y + files.h, other.y + other.h) - Math.max(files.y, other.y));
+      expect(overlapX * overlapY).toBe(0);
+    }
+  });
+
   it("refits a visible panel when the compact command center opens", () => {
     const setWidth = (width: number) => Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: width });
     const originalWidth = window.innerWidth;

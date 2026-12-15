@@ -247,7 +247,7 @@ function occupiedCardRects(state: BoardState, board: string): CardRect[] {
 
 /** Choose a visible slot with no overlap when possible, or the least-bad
  * slot when the viewport is crowded. Shared by tool panels and web previews. */
-function scanClearPosition(
+function scanClearPositionDetailed(
   state: BoardState,
   board: string,
   safe: { left: number; top: number; right: number; bottom: number },
@@ -269,14 +269,14 @@ function scanClearPosition(
   const clampY = (v: number) => Math.min(Math.max(v, minY), maxY);
   const occupied = occupiedCardRects(state, board);
   const preferred = { x: clampX(preferredX), y: clampY(preferredY) };
-  if (!occupied.length && !extraObstacles.length) return preferred;
+  if (!occupied.length && !extraObstacles.length) return { ...preferred, chromeOverlap: 0, hardOverlap: 0, softOverlap: 0, distance: 0 };
   const preferredRect = { x: preferred.x, y: preferred.y, w, h };
   const preferredChromeOverlap = extraObstacles.reduce((sum, other) => sum + overlapArea(preferredRect, other), 0);
   const preferredHardOverlap = occupied.reduce((sum, other) => sum + overlapArea(preferredRect, other), 0);
   // Padding is only a tie-breaker. A requested or cascaded slot that is
   // already clear should stay put instead of jumping merely because it is
   // closer than the ideal gap to another card.
-  if (preferredChromeOverlap <= 0.5 && preferredHardOverlap <= 0.5) return preferred;
+  if (preferredChromeOverlap <= 0.5 && preferredHardOverlap <= 0.5) return { ...preferred, chromeOverlap: 0, hardOverlap: 0, softOverlap: 0, distance: 0 };
   const step = Math.max(px(16), 16);
   const gap = px(12);
   const xs = new Set<number>([clampX(preferredX), minX, maxX]);
@@ -318,7 +318,43 @@ function scanClearPosition(
       }
     }
   }
-  return { x: best.x, y: best.y };
+  return best;
+}
+
+function scanClearPosition(
+  state: BoardState,
+  board: string,
+  safe: { left: number; top: number; right: number; bottom: number },
+  w: number,
+  h: number,
+  preferredX: number,
+  preferredY: number,
+  measuredZoom: number,
+  zoomPct: number,
+  extraObstacles: CardRect[] = [],
+) {
+  const clear = scanClearPositionDetailed(state, board, safe, w, h, preferredX, preferredY, measuredZoom, zoomPct, extraObstacles);
+  return { x: clear.x, y: clear.y };
+}
+
+function shrinkingDimensionValues(base: number, min: number) {
+  const values: number[] = [];
+  for (let value = base; value > min + 0.5; value -= 20) values.push(value);
+  values.push(min);
+  return [...new Set(values)];
+}
+
+/** Candidate reductions ordered by total shrink, then largest surviving area.
+ * Opening a tool at a slightly smaller usable size is better than hiding it
+ * behind another card when the crowded viewport has no full-size clear slot. */
+function adaptivePanelSizes(w: number, h: number, minW: number, minH: number) {
+  const sizes: Array<{ w: number; h: number; shrink: number; area: number }> = [];
+  for (const cw of shrinkingDimensionValues(w, minW)) {
+    for (const ch of shrinkingDimensionValues(h, minH)) {
+      sizes.push({ w: cw, h: ch, shrink: (w - cw) + (h - ch), area: cw * ch });
+    }
+  }
+  return sizes.sort((a, b) => a.shrink - b.shrink || b.area - a.area);
 }
 
 export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState, "webNodes" | "webNodeSizes" | "resizeWebNode" | "explorerDir" | "explorerRequestSequence" | "explorerRequest" | "openExplorer" | "acknowledgeExplorerRequest" | "webNodeAdd" | "webNodeRemove" | "panelNodes" | "updateCanvasTask" | "openPanelNode" | "closePanelNode" | "movePanelNode" | "resizePanelNode" | "fitPanelsToViewport" | "collapsePanelNode" | "maximizePanelNode" | "termNodes" | "pendingTermPositions" | "spawnTerminalAt" | "openTermNode" | "closeTermNode" | "moveTermNode" | "resizeTermNode" | "collapseTermNode" | "maximizeTermNode" | "splitPanelCard" | "cardZ" | "toggleCardLock" | "bringCardToFront" | "sendCardToBack" | "closeAllCards" | "moveCardToBoard"> {
@@ -441,6 +477,8 @@ export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState,
     const meta = PANEL_META[panel];
     const def = size ?? { w: meta?.w ?? 340, h: meta?.h ?? 440 };
     let { w, h } = def;
+    let adaptiveMinW: number | null = null;
+    let adaptiveMinH: number | null = null;
     let x = pos?.x ?? 380 + Math.random() * 120;
     let y = pos?.y ?? 140 + Math.random() * 80;
     const liveViewport = readLiveViewport();
@@ -456,6 +494,7 @@ export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState,
       if (!size) {
         const availableH = safe.bottom - safe.top;
         const minH = meta?.minH ?? Math.min(180, Math.max(1, availableH));
+        adaptiveMinH = minH;
         h = Math.max(minH, Math.min(h, availableH));
         // Size against the actual free width around the minimap. When the
         // panel can sit above it, that is wider than the conservative column
@@ -464,6 +503,7 @@ export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState,
         const chromeGap = flowScale(measuredZoom, get().zoomPct)(12);
         const availableW = Math.max(1, Math.min(scanSafe.right - scanSafe.left, horizontalScanWidth(scanSafe, obstacle, h, chromeGap)));
         const minW = meta?.minW ?? Math.min(240, availableW);
+        adaptiveMinW = minW;
         w = Math.max(minW, Math.min(w, availableW));
       }
       // The scan boundary is the hard rail/dock edge. Use it for explicit
@@ -480,7 +520,21 @@ export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState,
       const centeredX = minX + (maxX - minX) / 2;
       const defaultX = panel === "inbox" ? maxX : centeredX + cascade;
       const defaultY = minY + (maxY - minY) * 0.12 + cascade;
-      const clear = scanClearPosition(get(), board, scanSafe, w, h, pos ? x : defaultX, pos ? y : defaultY, measuredZoom, get().zoomPct, obstacle ? [obstacle] : []);
+      let clear = scanClearPositionDetailed(get(), board, scanSafe, w, h, pos ? x : defaultX, pos ? y : defaultY, measuredZoom, get().zoomPct, obstacle ? [obstacle] : []);
+      if (!size && adaptiveMinW !== null && adaptiveMinH !== null && (clear.chromeOverlap > 0.5 || clear.hardOverlap > 0.5)) {
+        const baseW = w;
+        const baseH = h;
+        for (const candidate of adaptivePanelSizes(baseW, baseH, adaptiveMinW, adaptiveMinH)) {
+          if (candidate.w === baseW && candidate.h === baseH) continue;
+          const candidateClear = scanClearPositionDetailed(get(), board, scanSafe, candidate.w, candidate.h, pos ? x : defaultX, pos ? y : defaultY, measuredZoom, get().zoomPct, obstacle ? [obstacle] : []);
+          if (candidateClear.chromeOverlap <= 0.5 && candidateClear.hardOverlap <= 0.5) {
+            w = candidate.w;
+            h = candidate.h;
+            clear = candidateClear;
+            break;
+          }
+        }
+      }
       x = clear.x;
       y = clear.y;
       const placeMaxX = placementSafe.right - w;
