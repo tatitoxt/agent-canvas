@@ -783,6 +783,7 @@ fn snapshot_for(state: &ControlSocketState) -> Result<ServerMsg> {
     if state.connector_service.is_some() {
         if let ServerMsg::Snapshot { features, .. } = &mut snapshot {
             features.push("connectors_slack_post".to_string());
+            features.push("connectors_slack_grant_delete".to_string());
         }
     }
     Ok(snapshot)
@@ -2026,6 +2027,19 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
                 return;
             };
             let outcome = service.set_slack_grant_enabled(&grant_id, enabled);
+            orchestrator.emit_control(connector_grant_result(request_id, outcome));
+        }
+        ClientMsg::SlackGrantDelete {
+            request_id,
+            grant_id,
+        } => {
+            if !connector_management_allowed(state, identity) {
+                return;
+            }
+            let Some(service) = connector_service(state, "slack_grant_delete") else {
+                return;
+            };
+            let outcome = service.delete_slack_grant(&grant_id);
             orchestrator.emit_control(connector_grant_result(request_id, outcome));
         }
         ClientMsg::SlackPost {

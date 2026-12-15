@@ -277,6 +277,14 @@ impl Store {
         Ok(())
     }
 
+    pub fn connector_grant_delete(&self, id: &str) -> Result<()> {
+        validate_identifier("grant id", id)?;
+        let conn = self.conn.lock().unwrap();
+        let changed = conn.execute("DELETE FROM connector_grants WHERE id=?1", [id])?;
+        ensure!(changed == 1, "connector grant not found");
+        Ok(())
+    }
+
     /// Append an operator-visible audit event. `detail` is metadata or a short
     /// preview chosen by the connector implementation, never a credential.
     pub fn connector_audit_append(&self, event: &NewConnectorAudit) -> Result<()> {
@@ -528,6 +536,12 @@ mod tests {
         assert!(grants[0].enabled);
         store.connector_grant_set_enabled("grant-1", false).unwrap();
         assert!(!store.connector_grant("grant-1").unwrap().unwrap().enabled);
+        store.connector_grant_delete("grant-1").unwrap();
+        assert!(store.connector_grant("grant-1").unwrap().is_none());
+        assert!(store
+            .connector_grants_for_holder("bot", "bot-1")
+            .unwrap()
+            .is_empty());
 
         store
             .connector_audit_append(&NewConnectorAudit {

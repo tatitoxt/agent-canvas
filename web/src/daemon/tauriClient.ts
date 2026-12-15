@@ -187,6 +187,14 @@ export class TauriCanvasClient {
     return invoke<ConnectorGrant>("slack_grant_set_enabled", { grantId, enabled });
   }
 
+  get slackGrantDeleteSupported(): boolean {
+    return true;
+  }
+
+  slackGrantDelete(grantId: string): Promise<ConnectorGrant> {
+    return invoke<ConnectorGrant>("slack_grant_delete", { grantId });
+  }
+
   slackPost(channel: string, text: string, connectorId?: string): Promise<SlackPostResult> {
     return invoke<{ connector_id: string; channel: string; ts: string; agent_id?: string | null }>("slack_post", {
       channel,

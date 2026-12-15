@@ -630,7 +630,7 @@ describe("Tauri connector commands", () => {
     tauriMocks.invoke.mockImplementation((command: string) => {
       if (command === "connector_list") return Promise.resolve(inventory);
       if (command === "slack_connect" || command === "slack_disconnect") return Promise.resolve(connector);
-      if (command === "slack_grant_create" || command === "slack_grant_set_enabled") return Promise.resolve(grant);
+      if (command === "slack_grant_create" || command === "slack_grant_set_enabled" || command === "slack_grant_delete") return Promise.resolve(grant);
       return Promise.resolve({ type: "snapshot" });
     });
     const client = new TauriCanvasClient({ onControl: () => {}, onPty: () => {} });
@@ -642,12 +642,15 @@ describe("Tauri connector commands", () => {
     await expect(client.slackDisconnect("slack:T1", "main")).resolves.toBe(connector);
     await expect(client.slackGrantCreate({ connectorId: "slack:T1", channel: "C0123456789", holderKind: "agent", holderId: "agent-1", boardId: "main" })).resolves.toBe(grant);
     await expect(client.slackGrantSetEnabled("grant-1", false)).resolves.toBe(grant);
+    expect(client.slackGrantDeleteSupported).toBe(true);
+    await expect(client.slackGrantDelete("grant-1")).resolves.toBe(grant);
 
     expect(tauriMocks.invoke).toHaveBeenCalledWith("connector_list", { boardId: "main" });
     expect(tauriMocks.invoke).toHaveBeenCalledWith("slack_connect", { label: "Slack", token: "xoxb-test", boardId: "main" });
     expect(tauriMocks.invoke).toHaveBeenCalledWith("slack_disconnect", { connectorId: "slack:T1", boardId: "main" });
     expect(tauriMocks.invoke).toHaveBeenCalledWith("slack_grant_create", { connectorId: "slack:T1", channel: "C0123456789", holderKind: "agent", holderId: "agent-1", boardId: "main", mode: "allow_always" });
     expect(tauriMocks.invoke).toHaveBeenCalledWith("slack_grant_set_enabled", { grantId: "grant-1", enabled: false });
+    expect(tauriMocks.invoke).toHaveBeenCalledWith("slack_grant_delete", { grantId: "grant-1" });
     client.dispose();
   });
 });

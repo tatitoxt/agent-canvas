@@ -4157,6 +4157,7 @@ async fn canvasctl_slack_post_uses_agent_grants_end_to_end() {
         .find(|m| m["type"] == "connector_grant_result")
         .expect("grant should return a result");
     assert_eq!(grant["success"], true, "grant failed: {grant}");
+    let grant_id = grant["grant"]["id"].as_str().expect("grant id").to_string();
 
     operator
         .send(Message::Text(
@@ -4216,6 +4217,40 @@ async fn canvasctl_slack_post_uses_agent_grants_end_to_end() {
 
     operator
         .send(Message::Text(
+            json!({"cmd":"slack_grant_delete","request_id":"grant-delete-e2e","grant_id":grant_id})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    let deleted = collect_until(&mut operator, Duration::from_secs(3), |m| {
+        m["type"] == "connector_grant_result" && m["request_id"] == "grant-delete-e2e"
+    })
+    .await;
+    let deleted = deleted
+        .iter()
+        .find(|m| m["type"] == "connector_grant_result")
+        .expect("grant delete should return a result");
+    assert_eq!(deleted["success"], true, "grant delete failed: {deleted}");
+
+    operator
+        .send(Message::Binary(
+            pty_frame(
+                &agent_id,
+                b"canvasctl slack post --channel C0123456789 --text hello-after-delete >/dev/null 2>/dev/null; echo deleted-status:$?
+",
+            )
+            .into(),
+        ))
+        .await
+        .unwrap();
+    assert!(
+        collect_pty_until(&mut operator, Duration::from_secs(10), b"deleted-status:1").await,
+        "canvasctl slack post should be denied after the grant is deleted"
+    );
+
+    operator
+        .send(Message::Text(
             json!({"cmd":"connector_list","request_id":"inventory-e2e","board_id":"main"})
                 .to_string()
                 .into(),
@@ -4230,7 +4265,14 @@ async fn canvasctl_slack_post_uses_agent_grants_end_to_end() {
         .iter()
         .find(|m| m["type"] == "connector_list_result")
         .expect("inventory should return");
+    assert_eq!(
+        inventory["grants"].as_array().expect("grant rows").len(),
+        0,
+        "deleted grant should disappear from inventory"
+    );
     let audit = inventory["audit"].as_array().expect("audit rows");
+    assert!(audit.iter().any(|event| event["detail"] == "grant deleted"));
+    assert!(audit.iter().any(|event| event["status"] == "denied"));
     assert!(audit.iter().any(|event| event["status"] == "allowed"));
     assert!(audit.iter().any(|event| event["status"] == "succeeded"));
     assert!(audit.iter().all(|event| {

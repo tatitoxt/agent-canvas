@@ -140,6 +140,19 @@ pub(crate) fn handle_slack_grant_enabled(
     });
 }
 
+pub(crate) fn handle_slack_grant_delete(
+    state: &Arc<AppState>,
+    send_control: &impl Fn(ServerMsg),
+    request_id: String,
+    grant_id: String,
+) {
+    let outcome = connector_service(state).delete_slack_grant(&grant_id);
+    send_control(match outcome {
+        Ok(grant) => grant_ok(request_id, grant),
+        Err(error) => grant_error(request_id, error),
+    });
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn handle_slack_post(
     state: &Arc<AppState>,

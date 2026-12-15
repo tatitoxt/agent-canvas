@@ -889,10 +889,21 @@
   border-top: 1px solid var(--cv-hairline);
 }
 
-.connector-list-row > div {
+.connector-list-row > div:first-child {
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+
+.connector-grant-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+}
+
+.connector-danger-button {
+  color: color-mix(in srgb, #d97777 82%, var(--cv-ink));
 }
 
 .connector-list-row strong {
