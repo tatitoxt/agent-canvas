@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 /** One-click starting points — Deska's botoneable automation examples. */
 const PRESETS = [
@@ -71,8 +71,14 @@ export function AutomationsPanel() {
   const wsList = Object.values(workspaces);
   const list = Object.values(automations);
 
+  const seededDefaults = useRef(false);
   useEffect(() => {
-    if (!creating) return;
+    if (!creating) {
+      seededDefaults.current = false;
+      return;
+    }
+    if (seededDefaults.current) return;
+    seededDefaults.current = true;
     setIdleSecs(defaultIdleSecs);
     setOnApproval(defaultOnApproval);
   }, [creating, defaultIdleSecs, defaultOnApproval]);

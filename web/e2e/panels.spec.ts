@@ -693,6 +693,11 @@ test("Settings sections isolate controls and compact width collapses the sidebar
   await automationsPanel.getByRole("button", { name: /\+ new|new automation/ }).first().click();
   await expect(automationsPanel.getByPlaceholder("hang limit (seconds of silence)")).toHaveValue("3600");
   await expect(automationsPanel.locator("select", { hasText: /on gated input/ })).toHaveValue("deny");
+  await automationsPanel.getByPlaceholder("hang limit (seconds of silence)").fill("1234");
+  await automationsPanel.locator("select", { hasText: /on gated input/ }).selectOption("hold");
+  await settings.getByLabel("If it stops responding").selectOption("15m");
+  await expect(automationsPanel.getByPlaceholder("hang limit (seconds of silence)")).toHaveValue("1234");
+  await expect(automationsPanel.locator("select", { hasText: /on gated input/ })).toHaveValue("hold");
   await page.getByRole("button", { name: "Automations", exact: true }).click();
 
   await settings.getByRole("tab", { name: "Integrations" }).click();
