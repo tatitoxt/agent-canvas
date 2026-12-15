@@ -164,12 +164,8 @@ function Board() {
   const commandDockOpen = useBoard((s) => s.commandDockOpen);
   const rightRailLane = useBoard((s) => s.rightRailLane);
   const [windowWidth, setWindowWidth] = useState(() => window.innerWidth);
-  const [windowHeight, setWindowHeight] = useState(() => window.innerHeight);
   useEffect(() => {
-    const onResize = () => {
-      setWindowWidth(window.innerWidth);
-      setWindowHeight(window.innerHeight);
-    };
+    const onResize = () => setWindowWidth(window.innerWidth);
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
   }, []);
@@ -764,7 +760,7 @@ function Board() {
       </ReactFlow>
       </div>
       {commandDockOpen && !chromeHidden && (
-        <Overlay><CommandDock docked={dockedCommandCenter} railLane={rightRailLane} compact={windowWidth <= 700} compactBottom={windowHeight <= 480 ? 16 : 76} /></Overlay>
+        <Overlay><CommandDock docked={dockedCommandCenter} railLane={rightRailLane} compact={windowWidth <= 700} /></Overlay>
       )}
       {boardEmpty && !chromeHidden && !onboardingOpen && <CanvasEmptyState />}
       {connected === false && null}

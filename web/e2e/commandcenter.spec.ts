@@ -138,6 +138,11 @@ test("Command Center dock reserves a persistent project lane", async ({ page },i
   expect(shortDexBox).toBeTruthy();
   expect(shortDockBox!.y).toBeGreaterThanOrEqual(shortDexBox!.y + shortDexBox!.height - 1);
   expect(shortDockBox!.height).toBeGreaterThanOrEqual(170);
+  const zoomBox = await page.locator("button[title='Zoom out']").evaluate((el) => el.closest("nav")?.getBoundingClientRect());
+  expect(zoomBox).toBeTruthy();
+  const zoomOverlap = Math.max(0, Math.min(shortDockBox!.x + shortDockBox!.width, zoomBox!.right) - Math.max(shortDockBox!.x, zoomBox!.left))
+    * Math.max(0, Math.min(shortDockBox!.y + shortDockBox!.height, zoomBox!.bottom) - Math.max(shortDockBox!.y, zoomBox!.top));
+  expect(zoomOverlap).toBe(0);
   await expect(dock.getByLabel("Filter projects and agents")).toBeVisible();
   await page.screenshot({path:info.outputPath("compact-short.png")});
 
