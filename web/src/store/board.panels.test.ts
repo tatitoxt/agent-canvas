@@ -443,6 +443,34 @@ describe("panel nodes", () => {
     }
   });
 
+  it("refits a visible panel when the compact command center opens", () => {
+    const setWidth = (width: number) => Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: width });
+    const originalWidth = window.innerWidth;
+    try {
+      setWidth(792);
+      useBoard.setState({
+        viewportRect: { left: 0, top: 72, right: 792, bottom: 800 },
+        viewportZoom: 1,
+        zoomPct: 100,
+        rightRailLane: 64,
+        commandDockOpen: false,
+        chromeHidden: false,
+      });
+      useBoard.getState().openPanelNode("files", { x: 104, y: 289 });
+      expect(node("panel-files")!.x).toBe(104);
+      useBoard.getState().setCommandDockOpen(true);
+      const n = node("panel-files")!;
+      expect(n.w).toBeLessThanOrEqual(376);
+      expect(n.x + n.w).toBeLessThanOrEqual(392);
+      // The compact minimap moves left of the overlay dock. The refit must
+      // also clear that concrete obstacle instead of only the dock boundary.
+      expect(n.y + n.h).toBeLessThanOrEqual(606);
+    } finally {
+      setWidth(originalWidth);
+      useBoard.setState({ commandDockOpen: false });
+    }
+  });
+
   it("uses the pre-resize dock geometry when deciding whether a panel was visible", () => {
     const setWidth = (width: number) => Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: width });
     const originalWidth = window.innerWidth;

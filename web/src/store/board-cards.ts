@@ -19,9 +19,9 @@ import type { BoardState } from "./board";
 type SliceSet = (partial: Partial<BoardState> | ((state: BoardState) => Partial<BoardState>)) => void;
 type SliceGet = () => BoardState;
 
-function minimapLayoutAtWidth(get: SliceGet, width: number) {
+function minimapLayoutAtWidth(get: SliceGet, width: number, dockOpenOverride?: boolean) {
   const lane = 320 + get().rightRailLane;
-  const dockOpen = get().commandDockOpen && !get().chromeHidden;
+  const dockOpen = (dockOpenOverride ?? get().commandDockOpen) && !get().chromeHidden;
   const docked = dockOpen && width >= 900;
   return bottomLayout(
     width,
@@ -31,8 +31,8 @@ function minimapLayoutAtWidth(get: SliceGet, width: number) {
   );
 }
 
-function minimapRightGapAtWidth(get: SliceGet, width: number) {
-  return minimapLayoutAtWidth(get, width).right;
+function minimapRightGapAtWidth(get: SliceGet, width: number, dockOpenOverride?: boolean) {
+  return minimapLayoutAtWidth(get, width, dockOpenOverride).right;
 }
 
 function currentMinimapRightGap(get: SliceGet) {
@@ -54,12 +54,13 @@ function minimapObstacleRect(
   measuredZoom: number,
   zoomPct: number,
   widthOverride?: number,
+  dockOpenOverride?: boolean,
 ): CardRect | null {
   if (typeof window === "undefined") return null;
   const width = widthOverride ?? window.innerWidth;
   if (minimapHiddenForWidth(width)) return null;
   const size = readMinimapSize();
-  const layout = minimapLayoutAtWidth(get, width);
+  const layout = minimapLayoutAtWidth(get, width, dockOpenOverride);
   const px = flowScale(measuredZoom, zoomPct);
   const grip = MINIMAP_RESIZE_HIT / 2;
   return {
@@ -80,10 +81,11 @@ function panelScanViewport(
   measuredZoom: number,
   zoomPct: number,
   widthOverride?: number,
+  dockOpenOverride?: boolean,
 ) {
   const px = flowScale(measuredZoom, zoomPct);
   const width = widthOverride ?? (typeof window === "undefined" ? 0 : window.innerWidth);
-  const dockOpen = get().commandDockOpen && !get().chromeHidden;
+  const dockOpen = (dockOpenOverride ?? get().commandDockOpen) && !get().chromeHidden;
   const docked = dockOpen && width >= 900;
   // A docked Command Center is already outside the React Flow container. In
   // overlay mode it still occupies the whole right lane, while a closed dock
@@ -538,7 +540,7 @@ export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState,
     persistCanvasValue("cv-panelnodes", get().canvasId, next);
     set({ panelNodes: next });
   },
-  fitPanelsToViewport: (previousViewport = null, previousWidth?) => {
+  fitPanelsToViewport: (previousViewport = null, previousWidth?, previousDockOpen?) => {
     const viewport = get().viewportRect;
     if (!viewport) return;
     const board = get().activeBoard;
@@ -555,7 +557,7 @@ export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState,
       previousViewport,
       get().viewportZoom,
       get().zoomPct,
-      minimapRightGapAtWidth(get, previousWidthValue),
+      minimapRightGapAtWidth(get, previousWidthValue, previousDockOpen),
       previousWidthValue,
     ) : null;
     const previousScanSafe = previousViewport && previousConservativeSafe ? panelScanViewport(
@@ -565,8 +567,9 @@ export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState,
       get().viewportZoom,
       get().zoomPct,
       previousWidthValue,
+      previousDockOpen,
     ) : null;
-    const previousObstacle = previousViewport ? minimapObstacleRect(get, previousViewport, get().viewportZoom, get().zoomPct, previousWidthValue) : null;
+    const previousObstacle = previousViewport ? minimapObstacleRect(get, previousViewport, get().viewportZoom, get().zoomPct, previousWidthValue, previousDockOpen) : null;
     const previousChromeObstacles = previousObstacle ? [previousObstacle] : [];
     const chromeGap = flowScale(get().viewportZoom, get().zoomPct)(12);
     const horizontalFitWidth = (h: number) => horizontalScanWidth(scanSafe, currentObstacle, h, chromeGap);

@@ -219,6 +219,26 @@ test("bottom dock shortcuts keep fixed targets, open Files separately, and expos
   await expect(page.locator('.react-flow__node-panel [data-panel="prs"]').first()).toBeVisible();
 });
 
+for (const width of [792, 1280]) test(`opening the Command Center refits Files clear of it and the minimap at ${width}`, async ({ page }) => {
+  await boot(page);
+  await page.setViewportSize({ width, height: 800 });
+  await page.getByTestId("dock-files").click();
+  const files = page.locator('.react-flow__node[data-id="panel-files"]');
+  await expect(files).toBeVisible();
+  await page.getByRole("button", { name: "Toggle Command Center dock" }).click();
+  await expect(page.getByTestId("command-dock")).toBeVisible();
+  await expect.poll(async () => page.evaluate(() => {
+    const panel = document.querySelector('.react-flow__node[data-id="panel-files"]')?.getBoundingClientRect();
+    const dock = document.querySelector('[data-testid="command-dock"]')?.getBoundingClientRect();
+    const minimap = document.querySelector('.react-flow__minimap')?.getBoundingClientRect();
+    if (!panel || !dock || !minimap) return "missing";
+    const overlap = (a: DOMRect, b: DOMRect) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+    if (overlap(panel, dock)) return "dock";
+    if (overlap(panel, minimap)) return "minimap";
+    return "clear";
+  }), { timeout: 4_000 }).toBe("clear");
+});
+
 test("Files and Code editor keep independent workspace listings and Files recovers after deletion", async ({ page }) => {
   const { port, token, vault } = stack();
   const makeRepo = (prefix: string, fileName: string, text: string) => {

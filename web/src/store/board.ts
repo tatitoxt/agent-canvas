@@ -869,7 +869,7 @@ export type BoardState = {
   closePanelNode: (id: string, draftsSaved?: boolean) => void;
   movePanelNode: (id: string, x: number, y: number) => void;
   resizePanelNode: (id: string, w: number, h: number, pos?: { x: number; y: number }) => void;
-  fitPanelsToViewport: (previousViewport?: { left: number; top: number; right: number; bottom: number } | null, previousWidth?: number) => void;
+  fitPanelsToViewport: (previousViewport?: { left: number; top: number; right: number; bottom: number } | null, previousWidth?: number, previousDockOpen?: boolean) => void;
   collapsePanelNode: (id: string) => void;
   maximizePanelNode: (id: string, viewRect?: { x: number; y: number; w: number; h: number }) => void;
   /** Live terminals living ON the canvas as cards — `term-<agentId>` per
@@ -1949,13 +1949,22 @@ export const useBoard = create<BoardState>((set, get) => ({
   toggleChrome: () => set((s) => ({ chromeHidden: !s.chromeHidden })),
   commandDockOpen: localStorage.getItem("cv-command-dock") === "true",
   toggleCommandDock: () => {
-    const commandDockOpen = !get().commandDockOpen;
+    const previousDockOpen = get().commandDockOpen;
+    const previousViewport = get().viewportRect;
+    const previousWidth = typeof window === "undefined" ? 0 : window.innerWidth;
+    const commandDockOpen = !previousDockOpen;
     localStorage.setItem("cv-command-dock", String(commandDockOpen));
     set({ commandDockOpen });
+    get().fitPanelsToViewport(previousViewport, previousWidth, previousDockOpen);
   },
   setCommandDockOpen: (commandDockOpen) => {
+    const previousDockOpen = get().commandDockOpen;
+    if (previousDockOpen === commandDockOpen) return;
+    const previousViewport = get().viewportRect;
+    const previousWidth = typeof window === "undefined" ? 0 : window.innerWidth;
     localStorage.setItem("cv-command-dock", String(commandDockOpen));
     set({ commandDockOpen });
+    get().fitPanelsToViewport(previousViewport, previousWidth, previousDockOpen);
   },
   rightRailLane: 136,
   setRightRailLane: (rightRailLane) => {
