@@ -112,6 +112,10 @@ impl Daemon {
             // Linux dev machine with XDG_CONFIG_HOME set, vault writes
             // would otherwise escape into the real config dir.
             .env("XDG_CONFIG_HOME", home.join(".config"))
+            // Connector tests must never write even fake tokens into the
+            // developer's real keychain. The file backend stays inside the
+            // isolated HOME/XDG config tree above.
+            .env("CANVASD_CONNECTOR_SECRET_BACKEND", "file")
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());
         for (key, value) in extra_env {
@@ -159,6 +163,66 @@ impl Daemon {
     fn bare_ws_url(&self) -> String {
         format!("ws://127.0.0.1:{}/ws", self.port)
     }
+}
+
+fn mock_slack_server() -> (String, std::thread::JoinHandle<usize>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        let mut calls = 0;
+        for stream in listener.incoming().take(2) {
+            let mut socket = stream.unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut request = Vec::new();
+            let mut chunk = [0u8; 4096];
+            let mut complete = false;
+            while !complete {
+                if let Some(header_end) =
+                    request.windows(4).position(|window| window == b"\r\n\r\n")
+                {
+                    let head = String::from_utf8_lossy(&request[..header_end]).to_lowercase();
+                    let len = head
+                        .lines()
+                        .find_map(|line| {
+                            line.strip_prefix("content-length: ")
+                                .and_then(|value| value.trim().parse::<usize>().ok())
+                        })
+                        .unwrap_or(0);
+                    complete = request.len() >= header_end + 4 + len;
+                }
+                if complete {
+                    break;
+                }
+                let n = socket.read(&mut chunk).unwrap();
+                if n == 0 {
+                    break;
+                }
+                request.extend_from_slice(&chunk[..n]);
+            }
+            let head = String::from_utf8_lossy(&request);
+            let body = if head.contains("POST /chat.postMessage") {
+                br#"{"ok":true,"channel":"C0123456789","ts":"1700000000.000100"}"#.as_slice()
+            } else if head.contains("POST /auth.test") {
+                br#"{"ok":true,"team":"E2E","team_id":"TE2E","user_id":"UE2E","bot_id":"BE2E"}"#
+                    .as_slice()
+            } else {
+                br#"{"ok":false,"error":"unknown_method"}"#.as_slice()
+            };
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            )
+            .unwrap();
+            socket.write_all(body).unwrap();
+            calls += 1;
+        }
+        calls
+    });
+    (format!("http://{addr}"), handle)
 }
 
 impl Drop for Daemon {
@@ -3802,4 +3866,151 @@ async fn spawn_with_missing_workspace_fails_instead_of_using_board_repo() {
                 .is_none(),
         "a failed workspace spawn must not create a board-repo worktree"
     );
+}
+
+#[tokio::test]
+async fn canvasctl_slack_post_uses_agent_grants_end_to_end() {
+    let (api_base, slack_calls) = mock_slack_server();
+    let d = Daemon::start_with(&[("CANVASD_SLACK_API_BASE", &api_base)]);
+    let (mut operator, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .unwrap();
+    let snapshot = next_ctrl(&mut operator, Duration::from_secs(3)).await;
+    assert_eq!(
+        snapshot.as_ref().and_then(|m| m["type"].as_str()),
+        Some("snapshot")
+    );
+
+    operator
+        .send(Message::Text(
+            json!({
+                "cmd":"slack_connect",
+                "request_id":"connect-e2e",
+                "label":"Team Slack",
+                "token":"xoxb-e2e-token",
+                "board_id":"main"
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let connect = collect_until(&mut operator, Duration::from_secs(5), |m| {
+        m["type"] == "slack_connect_result" && m["request_id"] == "connect-e2e"
+    })
+    .await;
+    let connect = connect
+        .iter()
+        .find(|m| m["type"] == "slack_connect_result")
+        .expect("Slack connect should return a result");
+    assert_eq!(connect["success"], true, "connect failed: {connect}");
+    assert_eq!(connect["connector"]["id"], "slack:TE2E");
+
+    operator
+        .send(Message::Text(
+            json!({
+                "cmd":"slack_grant_create",
+                "request_id":"grant-e2e",
+                "connector_id":"slack:TE2E",
+                "channel":"C0123456789",
+                "holder_kind":"agent",
+                "holder_id":"*",
+                "board_id":"main",
+                "mode":"allow_always"
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let grant = collect_until(&mut operator, Duration::from_secs(3), |m| {
+        m["type"] == "connector_grant_result" && m["request_id"] == "grant-e2e"
+    })
+    .await;
+    let grant = grant
+        .iter()
+        .find(|m| m["type"] == "connector_grant_result")
+        .expect("grant should return a result");
+    assert_eq!(grant["success"], true, "grant failed: {grant}");
+
+    operator
+        .send(Message::Text(
+            json!({
+                "cmd":"spawn_agent",
+                "name":"slack-agent",
+                "command":"bash",
+                "cwd":".",
+                "permission":"supervised"
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let spawned = collect_until(&mut operator, Duration::from_secs(6), |m| {
+        m["type"] == "spawned" && m["name"] == "slack-agent"
+    })
+    .await;
+    let agent_id = spawned
+        .iter()
+        .find(|m| m["type"] == "spawned" && m["name"] == "slack-agent")
+        .expect("agent should spawn")["agent_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    operator
+        .send(Message::Binary(
+            pty_frame(
+                &agent_id,
+                b"canvasctl slack post --channel C0123456789 --text hello-e2e >slack-out.txt 2>slack-err.txt; echo slack-status:$?\n",
+            )
+            .into(),
+        ))
+        .await
+        .unwrap();
+    assert!(
+        collect_pty_until(&mut operator, Duration::from_secs(10), b"slack-status:0").await,
+        "canvasctl slack post should succeed through the agent-scoped grant"
+    );
+    let output_file = d
+        .repo
+        .join(".canvas-worktrees")
+        .join(&agent_id)
+        .join("slack-out.txt");
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline && !output_file.is_file() {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(
+        std::fs::read_to_string(&output_file)
+            .unwrap_or_default()
+            .contains("slack posted C0123456789 1700000000.000100"),
+        "canvasctl should print the Slack receipt"
+    );
+
+    operator
+        .send(Message::Text(
+            json!({"cmd":"connector_list","request_id":"inventory-e2e","board_id":"main"})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    let inventory = collect_until(&mut operator, Duration::from_secs(3), |m| {
+        m["type"] == "connector_list_result" && m["request_id"] == "inventory-e2e"
+    })
+    .await;
+    let inventory = inventory
+        .iter()
+        .find(|m| m["type"] == "connector_list_result")
+        .expect("inventory should return");
+    let audit = inventory["audit"].as_array().expect("audit rows");
+    assert!(audit.iter().any(|event| event["status"] == "allowed"));
+    assert!(audit.iter().any(|event| event["status"] == "succeeded"));
+    assert!(audit.iter().all(|event| {
+        let detail = event["detail"].as_str().unwrap_or("");
+        !detail.contains("hello-e2e") && !detail.contains("xoxb-e2e-token")
+    }));
+    assert_eq!(slack_calls.join().unwrap(), 2);
 }

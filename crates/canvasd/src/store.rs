@@ -1833,6 +1833,33 @@ impl Store {
         Ok(n > 0)
     }
 
+    /// Bot profile id linked to this agent's task reservation, when any.
+    /// Connector grants use this as a second, operator-granted holder identity;
+    /// the agent cannot choose it self-referentially.
+    pub fn bot_id_for_agent(&self, agent_id: &str) -> Result<Option<String>> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT bot_id FROM bot_runs WHERE agent_id=?1 ORDER BY created DESC LIMIT 1",
+            [agent_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    /// Most recent scheduled automation linked to this agent. Manual
+    /// automation runs predate durable run correlation and may return None.
+    pub fn automation_id_for_agent(&self, agent_id: &str) -> Result<Option<String>> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT automation_id FROM automation_ticks WHERE agent_id=?1 ORDER BY rowid DESC LIMIT 1",
+            [agent_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
     /// Whether either endpoint of a delegation edge is a private bot terminal.
     /// Delegation tasks/results often repeat operator instructions, so they
     /// inherit the stricter endpoint privacy class for observer clients.

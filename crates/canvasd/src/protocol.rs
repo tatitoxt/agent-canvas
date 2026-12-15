@@ -556,6 +556,49 @@ pub enum ClientMsg {
     DiffDetail {
         agent_id: String,
     },
+    /// Operator-only connector inventory for one board. Secret values are
+    /// never included; the response is metadata, grants and recent audit rows.
+    ConnectorList {
+        request_id: String,
+        board_id: Option<String>,
+    },
+    /// Connect a Slack workspace with an operator-supplied bot token. The
+    /// token travels only over the authenticated local control channel and is
+    /// stored in the connector secret store after Slack validates it.
+    SlackConnect {
+        request_id: String,
+        label: String,
+        token: String,
+        board_id: Option<String>,
+    },
+    SlackDisconnect {
+        request_id: String,
+        connector_id: String,
+        board_id: Option<String>,
+    },
+    SlackGrantCreate {
+        request_id: String,
+        connector_id: String,
+        channel: String,
+        holder_kind: String,
+        holder_id: String,
+        board_id: Option<String>,
+        mode: String,
+    },
+    SlackGrantSetEnabled {
+        request_id: String,
+        grant_id: String,
+        enabled: bool,
+    },
+    /// Post one Slack message. Operators may post directly; agent-scoped
+    /// credentials require an enabled exact-holder grant for slack.post.
+    SlackPost {
+        request_id: String,
+        connector_id: Option<String>,
+        channel: String,
+        text: String,
+        board_id: Option<String>,
+    },
 }
 
 impl ClientMsg {
@@ -638,6 +681,37 @@ pub enum ServerMsg {
     TaskBranches {
         request_id: String,
         branches: Vec<String>,
+        error: Option<String>,
+    },
+    ConnectorListResult {
+        request_id: String,
+        board_id: String,
+        connectors: Vec<crate::store::connectors::ConnectorRecord>,
+        grants: Vec<crate::store::connectors::ConnectorGrant>,
+        audit: Vec<crate::store::connectors::ConnectorAuditEvent>,
+        error: Option<String>,
+    },
+    SlackConnectResult {
+        request_id: String,
+        success: bool,
+        connector: Option<crate::store::connectors::ConnectorRecord>,
+        error: Option<String>,
+    },
+    ConnectorGrantResult {
+        request_id: String,
+        success: bool,
+        grant: Option<crate::store::connectors::ConnectorGrant>,
+        error: Option<String>,
+    },
+    SlackPostResult {
+        request_id: String,
+        success: bool,
+        connector_id: Option<String>,
+        channel: String,
+        ts: Option<String>,
+        /// Authenticated agent recipient for agent-originated posts. Operator
+        /// posts leave this empty and are shown to operator clients.
+        agent_id: Option<String>,
         error: Option<String>,
     },
     Spawned {

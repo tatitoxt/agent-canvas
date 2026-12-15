@@ -25,6 +25,7 @@ use canvasd::agent::{
     sensitive_line, usage_for, worktree_branch, AgentManager, CliKind,
 };
 use canvasd::chain::{command_cli, substitute_cli};
+use canvasd::connectors::secrets::ConnectorSecretStore;
 use canvasd::control::{
     automation_to_snapshot, generate_token, loop_to_snapshot, token_eq, uuid_like, ControlAuth,
     ControlIdentity, SharedWsIngressLimiter, TokenScope,
@@ -87,6 +88,13 @@ struct AppState {
     /// plus anything listed in the user config `allowed-roots` file.
     /// Mutex because mounting a vault from the UI appends at runtime.
     allowed_roots: std::sync::Arc<std::sync::Mutex<Vec<PathBuf>>>,
+    /// Connector credential backend. Metadata lives in SQLite; secret values
+    /// live only in this store. None means this host cannot resolve any safe
+    /// backend and connector operations must fail closed.
+    connector_secrets: Option<Arc<ConnectorSecretStore>>,
+    /// Slack API base, overridable in tests/local harnesses without touching
+    /// production traffic. Kept behind a mutex so test fixtures can isolate it.
+    slack_api_base: std::sync::Arc<std::sync::Mutex<String>>,
     /// True when bound to a non-loopback address: share links require
     /// auth and CORS is deny-by-default (see `cors_layer`).
     exposed: bool,
@@ -1678,6 +1686,32 @@ async fn handle_socket(
                 // A private profile must never be delivered by the shared event stream.
                 Ok(Event::Control(ServerMsg::Bots { .. })) => continue,
                 Ok(Event::Control(msg)) => {
+                    // Connector replies are requester-oriented and can carry
+                    // workspace/account metadata. Operators receive them;
+                    // observers never do; agents receive only the result for
+                    // the Slack post they themselves requested.
+                    let connector_event = matches!(
+                        msg,
+                        ServerMsg::ConnectorListResult { .. }
+                            | ServerMsg::SlackConnectResult { .. }
+                            | ServerMsg::ConnectorGrantResult { .. }
+                            | ServerMsg::SlackPostResult { .. }
+                    );
+                    if connector_event {
+                        let visible = match &writer_principal {
+                            ClientPrincipal::Operator => true,
+                            ClientPrincipal::Observer => false,
+                            ClientPrincipal::Agent(caller) => match &msg {
+                                ServerMsg::SlackPostResult { agent_id, .. } => {
+                                    agent_id.as_deref() == Some(caller.as_str())
+                                }
+                                _ => false,
+                            },
+                        };
+                        if !visible {
+                            continue;
+                        }
+                    }
                     // Agents cannot request repository files, and operator
                     // file-editor replies are requester-oriented content rather
                     // than board state. Keep those contents off agent sockets.
@@ -1842,7 +1876,7 @@ async fn handle_socket(
                     // happen to choose the same request ID.
                     let direct = std::cell::RefCell::new(Vec::new());
                     handle_client_msg_scoped(&text, &state, &|msg| {
-                        if matches!(msg,ServerMsg::Bots{..}|ServerMsg::TaskBranches{..}|ServerMsg::Error{..}|ServerMsg::SpawnFailed{..}|ServerMsg::SessionDigest{..}|ServerMsg::StudioDocMd{..}|ServerMsg::CoordinatorInputResult{..}) {
+                        if matches!(msg,ServerMsg::Bots{..}|ServerMsg::TaskBranches{..}|ServerMsg::ConnectorListResult{..}|ServerMsg::SlackConnectResult{..}|ServerMsg::ConnectorGrantResult{..}|ServerMsg::SlackPostResult{..}|ServerMsg::Error{..}|ServerMsg::SpawnFailed{..}|ServerMsg::SessionDigest{..}|ServerMsg::StudioDocMd{..}|ServerMsg::CoordinatorInputResult{..}) {
                             if let Ok(json)=serde_json::to_string(&msg) {
                                 direct.borrow_mut().push(Message::Text(json.into()));
                             }
@@ -2135,6 +2169,7 @@ fn handle_client_msg_scoped(
             ClientMsg::SpawnAgent { .. }
                 | ClientMsg::Delegate { .. }
                 | ClientMsg::ArtifactCreate { .. }
+                | ClientMsg::SlackPost { .. }
         );
         if !allowed {
             send_control(ServerMsg::Error {
@@ -2320,6 +2355,73 @@ fn handle_client_msg_scoped(
                 error,
             });
         }
+        ClientMsg::ConnectorList {
+            request_id,
+            board_id,
+        } => handlers::connectors::handle_connector_list(state, send_control, request_id, board_id),
+        ClientMsg::SlackConnect {
+            request_id,
+            label,
+            token,
+            board_id,
+        } => handlers::connectors::handle_slack_connect(state, request_id, label, token, board_id),
+        ClientMsg::SlackDisconnect {
+            request_id,
+            connector_id,
+            board_id,
+        } => handlers::connectors::handle_slack_disconnect(
+            state,
+            send_control,
+            request_id,
+            connector_id,
+            board_id,
+        ),
+        ClientMsg::SlackGrantCreate {
+            request_id,
+            connector_id,
+            channel,
+            holder_kind,
+            holder_id,
+            board_id,
+            mode,
+        } => handlers::connectors::handle_slack_grant_create(
+            state,
+            send_control,
+            request_id,
+            connector_id,
+            channel,
+            holder_kind,
+            holder_id,
+            board_id,
+            mode,
+        ),
+        ClientMsg::SlackGrantSetEnabled {
+            request_id,
+            grant_id,
+            enabled,
+        } => handlers::connectors::handle_slack_grant_enabled(
+            state,
+            send_control,
+            request_id,
+            grant_id,
+            enabled,
+        ),
+        ClientMsg::SlackPost {
+            request_id,
+            connector_id,
+            channel,
+            text,
+            board_id,
+        } => handlers::connectors::handle_slack_post(
+            state,
+            send_control,
+            &principal,
+            request_id,
+            connector_id,
+            channel,
+            text,
+            board_id,
+        ),
         ClientMsg::SpawnAgent {
             base_ref,
             name,
@@ -3243,6 +3345,28 @@ async fn main() -> Result<()> {
         .and_then(|v| v.parse().ok())
         .unwrap_or(DEFAULT_MAX_WS_CLIENTS)
         .max(1);
+    let force_file_backend = matches!(
+        std::env::var("CANVASD_CONNECTOR_SECRET_BACKEND").as_deref(),
+        Ok("file") | Ok("config-file")
+    );
+    let connector_store = if force_file_backend {
+        canvasd::paths::canvas_config_dir()
+            .map(|dir| ConnectorSecretStore::config_file(&dir))
+            .ok_or_else(|| anyhow::anyhow!("cannot resolve the user config directory"))
+    } else {
+        ConnectorSecretStore::detect()
+    };
+    let connector_secrets = match connector_store {
+        Ok(store) => Some(Arc::new(store)),
+        Err(error) => {
+            warn!(%error, "connector secret storage is unavailable");
+            None
+        }
+    };
+    let slack_api_base = std::env::var("CANVASD_SLACK_API_BASE")
+        .ok()
+        .filter(|base| !base.trim().is_empty())
+        .unwrap_or_else(|| canvasd::connectors::slack::DEFAULT_API_BASE.to_string());
 
     let state = Arc::new(AppState {
         token: token.clone(),
@@ -3262,6 +3386,8 @@ async fn main() -> Result<()> {
         match_seen: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         shares: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         allowed_roots: std::sync::Arc::new(std::sync::Mutex::new(allowed_roots)),
+        connector_secrets,
+        slack_api_base: std::sync::Arc::new(std::sync::Mutex::new(slack_api_base)),
         exposed,
         ws_clients: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         preauth_ws_clients: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
@@ -3896,6 +4022,12 @@ mod vault_write_asset_sandbox_tests {
             allowed_roots: Arc::new(std::sync::Mutex::new(vec![
                 std::fs::canonicalize(repo).unwrap()
             ])),
+            connector_secrets: Some(Arc::new(ConnectorSecretStore::config_file(
+                &repo.join(".connector-test-secrets"),
+            ))),
+            slack_api_base: Arc::new(std::sync::Mutex::new(
+                canvasd::connectors::slack::DEFAULT_API_BASE.to_string(),
+            )),
             exposed: false,
             ws_clients: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             preauth_ws_clients: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
@@ -4170,6 +4302,12 @@ mod scope_tests {
             allowed_roots: Arc::new(std::sync::Mutex::new(vec![
                 std::fs::canonicalize(repo).unwrap()
             ])),
+            connector_secrets: Some(Arc::new(ConnectorSecretStore::config_file(
+                &repo.join(".connector-test-secrets"),
+            ))),
+            slack_api_base: Arc::new(std::sync::Mutex::new(
+                canvasd::connectors::slack::DEFAULT_API_BASE.to_string(),
+            )),
             exposed: false,
             ws_clients: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             preauth_ws_clients: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
@@ -4288,6 +4426,230 @@ mod scope_tests {
     }
 
     #[test]
+    fn connector_management_is_operator_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = state_for_repo(tmp.path());
+        state
+            .store
+            .agent_spawned(
+                "agent-1",
+                "agent-1",
+                "cat",
+                ".",
+                None,
+                "supervised",
+                None,
+                None,
+            )
+            .unwrap();
+        for cmd in [
+            serde_json::json!({"cmd":"connector_list","request_id":"c1"}),
+            serde_json::json!({"cmd":"slack_connect","request_id":"c2","label":"Slack","token":"xoxb-test"}),
+            serde_json::json!({"cmd":"slack_grant_create","request_id":"c3","connector_id":"slack:T123","channel":"*","holder_kind":"agent","holder_id":"agent-1","mode":"allow_always"}),
+        ] {
+            let messages = send_principal(
+                &state,
+                cmd.clone(),
+                ClientPrincipal::Agent("agent-1".into()),
+            );
+            assert!(
+                messages.iter().any(|m| matches!(m, ServerMsg::Error { message, .. } if message.contains("operator identity"))),
+                "{cmd} must stay operator-only: {messages:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn agent_slack_post_without_grant_is_denied_and_audited() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = state_for_repo(tmp.path());
+        state
+            .store
+            .connector_save(&store::connectors::NewConnector {
+                id: "slack:T123".into(),
+                service: "slack".into(),
+                label: "Slack".into(),
+                external_account: Some("Team".into()),
+                scopes: vec!["chat:write".into()],
+            })
+            .unwrap();
+        state
+            .store
+            .agent_spawned(
+                "agent-1",
+                "agent-1",
+                "cat",
+                ".",
+                None,
+                "supervised",
+                None,
+                None,
+            )
+            .unwrap();
+        let messages = send_principal(
+            &state,
+            serde_json::json!({
+                "cmd":"slack_post",
+                "request_id":"post-denied",
+                "connector_id":"slack:T123",
+                "channel":"C0123456789",
+                "text":"hello"
+            }),
+            ClientPrincipal::Agent("agent-1".into()),
+        );
+        assert!(messages.iter().any(|m| matches!(
+            m,
+            ServerMsg::SlackPostResult { success: false, agent_id: Some(agent), .. } if agent == "agent-1"
+        )));
+        let audit = state.store.connector_audit_recent("main", 10).unwrap();
+        assert!(audit.iter().any(|event| {
+            event.capability == "slack.post"
+                && event.status == "denied"
+                && event.agent_id.as_deref() == Some("agent-1")
+        }));
+    }
+
+    #[tokio::test]
+    async fn granted_agent_slack_post_uses_secret_without_exposing_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = state_for_repo(tmp.path());
+        state
+            .store
+            .connector_save(&store::connectors::NewConnector {
+                id: "slack:T123".into(),
+                service: "slack".into(),
+                label: "Slack".into(),
+                external_account: Some("Team".into()),
+                scopes: vec!["chat:write".into()],
+            })
+            .unwrap();
+        state
+            .connector_secrets
+            .as_ref()
+            .unwrap()
+            .set("slack:T123", "bot-token", "xoxb-test")
+            .unwrap();
+        state
+            .store
+            .agent_spawned(
+                "agent-1",
+                "agent-1",
+                "cat",
+                ".",
+                None,
+                "supervised",
+                None,
+                None,
+            )
+            .unwrap();
+        state
+            .store
+            .connector_grant_create(&store::connectors::NewConnectorGrant {
+                id: "grant-1".into(),
+                connector_id: "slack:T123".into(),
+                capability: "slack.post".into(),
+                resource: "C0123456789".into(),
+                holder_kind: "agent".into(),
+                holder_id: "agent-1".into(),
+                board_id: "main".into(),
+                mode: "allow_always".into(),
+                expires_at: None,
+            })
+            .unwrap();
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            let mut chunk = [0u8; 4096];
+            while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = socket.read(&mut chunk).unwrap();
+                if n == 0 {
+                    return;
+                }
+                request.extend_from_slice(&chunk[..n]);
+            }
+            let header_len = request
+                .windows(4)
+                .position(|w| w == b"\r\n\r\n")
+                .map(|pos| pos + 4)
+                .unwrap_or(request.len());
+            let text = String::from_utf8_lossy(&request[..header_len]);
+            let len = text
+                .lines()
+                .find_map(|line| {
+                    line.strip_prefix("Content-Length: ")
+                        .and_then(|v| v.parse::<usize>().ok())
+                })
+                .unwrap_or(0);
+            while request.len() < header_len + len {
+                let n = socket.read(&mut chunk).unwrap();
+                if n == 0 {
+                    break;
+                }
+                request.extend_from_slice(&chunk[..n]);
+            }
+            let body = br#"{"ok":true,"channel":"C0123456789","ts":"123.456"}"#;
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            )
+            .unwrap();
+            socket.write_all(body).unwrap();
+        });
+        *state.slack_api_base.lock().unwrap() = format!("http://{addr}");
+
+        let mut rx = state.events.subscribe();
+        send_principal(
+            &state,
+            serde_json::json!({
+                "cmd":"slack_post",
+                "request_id":"post-ok",
+                "connector_id":"slack:T123",
+                "channel":"C0123456789",
+                "text":"hello"
+            }),
+            ClientPrincipal::Agent("agent-1".into()),
+        );
+        let msg = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if let Ok(Event::Control(msg @ ServerMsg::SlackPostResult { .. })) = rx.recv().await
+                {
+                    break msg;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        match msg {
+            ServerMsg::SlackPostResult {
+                success,
+                ts,
+                agent_id,
+                error,
+                ..
+            } => {
+                assert!(success, "post failed: {error:?}");
+                assert_eq!(ts.as_deref(), Some("123.456"));
+                assert_eq!(agent_id.as_deref(), Some("agent-1"));
+            }
+            _ => unreachable!(),
+        }
+        let audit = state.store.connector_audit_recent("main", 10).unwrap();
+        assert!(audit.iter().any(|event| event.status == "allowed"));
+        assert!(audit.iter().any(|event| event.status == "succeeded"));
+        assert!(!audit.iter().any(|event| {
+            event
+                .detail
+                .as_deref()
+                .is_some_and(|detail| detail.contains("xoxb-test") || detail.contains("hello"))
+        }));
+    }
+
+    #[test]
     fn resolve_scope_covers_bootstrap_ttl_and_revocation() {
         let tmp = tempfile::tempdir().unwrap();
         let state = state_for_repo(tmp.path());
@@ -4352,6 +4714,12 @@ mod exposure_tests {
             allowed_roots: Arc::new(std::sync::Mutex::new(vec![
                 std::fs::canonicalize(repo).unwrap()
             ])),
+            connector_secrets: Some(Arc::new(ConnectorSecretStore::config_file(
+                &repo.join(".connector-test-secrets"),
+            ))),
+            slack_api_base: Arc::new(std::sync::Mutex::new(
+                canvasd::connectors::slack::DEFAULT_API_BASE.to_string(),
+            )),
             exposed,
             ws_clients: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             preauth_ws_clients: Arc::new(std::sync::atomic::AtomicUsize::new(0)),

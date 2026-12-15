@@ -3,3 +3,4 @@
 //! implementations build on it without exposing secret material to agents.
 
 pub mod secrets;
+pub mod slack;

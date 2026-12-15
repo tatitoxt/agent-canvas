@@ -231,6 +231,41 @@ impl Store {
         Ok(rows)
     }
 
+    pub fn connector_grants_for_board(&self, board_id: &str) -> Result<Vec<ConnectorGrant>> {
+        validate_identifier("board id", board_id)?;
+        let conn = self.conn.lock().unwrap();
+        let mut query = conn.prepare(
+            "SELECT id, connector_id, capability, resource, holder_kind, holder_id, board_id,
+                    mode, expires_at, enabled, created_at, updated_at
+             FROM connector_grants
+             WHERE board_id=?1
+             ORDER BY connector_id, capability, resource, holder_kind, holder_id",
+        )?;
+        let rows = query
+            .query_map([board_id], grant_record)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// SQLite UTC timestamp in the same format used by connector expiry rows.
+    pub fn connector_now(&self) -> Result<String> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row("SELECT datetime('now')", [], |row| row.get(0))
+            .map_err(Into::into)
+    }
+
+    /// Operator-facing usage stamp. It records that the connection was used,
+    /// never which secret or message contents were involved.
+    pub fn connector_mark_used(&self, id: &str) -> Result<()> {
+        validate_identifier("connector id", id)?;
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE connectors SET last_used_at=datetime('now') WHERE id=?1",
+            [id],
+        )?;
+        Ok(())
+    }
+
     pub fn connector_grant_set_enabled(&self, id: &str, enabled: bool) -> Result<()> {
         validate_identifier("grant id", id)?;
         let conn = self.conn.lock().unwrap();
@@ -404,6 +439,9 @@ fn validate_holder(kind: &str, id: &str) -> Result<()> {
         matches!(kind, "bot" | "automation" | "agent"),
         "invalid connector grant holder"
     );
+    if id == "*" {
+        return Ok(());
+    }
     validate_identifier("holder id", id)
 }
 

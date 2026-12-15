@@ -1,6 +1,7 @@
 // Harness for e2e: boot a real canvasd against a throwaway git repo and a
 // pre-built web/dist, then hand the tests its base URL + session token.
 import { spawn } from "node:child_process";
+import { createServer } from "node:http";
 import { mkdtempSync, writeFileSync, readFileSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
@@ -8,6 +9,7 @@ import { execSync } from "node:child_process";
 
 const STATE = resolve(import.meta.dirname, ".e2e-stack.json");
 let stackProcess;
+let slackServer;
 
 export async function startStack() {
   const repo = mkdtempSync(join(tmpdir(), "canvas-e2e-repo-"));
@@ -41,6 +43,34 @@ export async function startStack() {
   const arFile = join(arDir, "allowed-roots");
   writeFileSync(arFile, vault + "\n");
 
+  slackServer = createServer((req, res) => {
+    let body = "";
+    req.on("data", (chunk) => { body += chunk; });
+    req.on("end", () => {
+      res.setHeader("content-type", "application/json");
+      if (req.url === "/auth.test") {
+        res.end(JSON.stringify({ ok: true, team: "Canvas E2E", team_id: "TE2E12345", user_id: "UE2E12345", bot_id: "BE2E12345" }));
+        return;
+      }
+      if (req.url === "/chat.postMessage") {
+        try {
+          const payload = JSON.parse(body || "{}");
+          res.end(JSON.stringify({ ok: true, channel: payload.channel, ts: "1700000000.000100" }));
+        } catch {
+          res.end(JSON.stringify({ ok: false, error: "invalid_json" }));
+        }
+        return;
+      }
+      res.statusCode = 404;
+      res.end(JSON.stringify({ ok: false, error: "unknown_method" }));
+    });
+  });
+  await new Promise((resolveListen, rejectListen) => {
+    slackServer.once("error", rejectListen);
+    slackServer.listen(0, "127.0.0.1", resolveListen);
+  });
+  const slackPort = slackServer.address().port;
+
   const bin = resolve(import.meta.dirname, "../../target/debug/canvasd");
   if (!existsSync(bin)) throw new Error("canvasd binary missing — run `cargo build -p canvasd` first");
   const dist = resolve(import.meta.dirname, "../dist");
@@ -58,6 +88,8 @@ export async function startStack() {
       CANVASD_PORT: "0",
       CANVASD_HOST: "127.0.0.1",
       CANVASD_WEB_DIR: dist,
+      CANVASD_SLACK_API_BASE: `http://127.0.0.1:${slackPort}`,
+      CANVASD_CONNECTOR_SECRET_BACKEND: "file",
     },
     stdio: ["ignore", "pipe", "inherit"],
   });
@@ -81,7 +113,7 @@ export async function startStack() {
     proc.on("exit", () => { clearTimeout(timer); rej(new Error(`canvasd exited early; got: ${buf}`)); });
   });
   // The token is the daemon's only credential — keep it owner-only.
-  writeFileSync(STATE, JSON.stringify({ port, token, repo, vault, home, pid: proc.pid }), { mode: 0o600 });
+  writeFileSync(STATE, JSON.stringify({ port, token, repo, vault, home, slackPort, pid: proc.pid }), { mode: 0o600 });
   proc.unref();
   return { port, token, repo, vault };
 }
@@ -128,6 +160,10 @@ export async function stopStack() {
     for (const path of [repo, vault, home]) if (path) rmSync(path, { recursive: true, force: true });
     rmSync(STATE, { force: true });
     stackProcess = undefined;
+    if (slackServer) {
+      await new Promise((resolveClose) => slackServer.close(resolveClose));
+      slackServer = undefined;
+    }
   } catch (error) {
     if (existsSync(STATE)) throw error;
   }

@@ -196,6 +196,62 @@ export type GitShipResult = {
   error?: string | null;
 };
 
+export type ConnectorRecord = {
+  id: string;
+  service: string;
+  label: string;
+  external_account?: string | null;
+  scopes: string[];
+  state: string;
+  created_at: string;
+  updated_at: string;
+  last_used_at?: string | null;
+};
+
+export type ConnectorGrant = {
+  id: string;
+  connector_id: string;
+  capability: string;
+  resource: string;
+  holder_kind: string;
+  holder_id: string;
+  board_id: string;
+  mode: string;
+  expires_at?: string | null;
+  enabled: boolean;
+  created_at: string;
+  updated_at: string;
+};
+
+export type ConnectorAuditEvent = {
+  id: string;
+  connector_id?: string | null;
+  grant_id?: string | null;
+  agent_id?: string | null;
+  board_id: string;
+  capability: string;
+  resource?: string | null;
+  status: string;
+  detail?: string | null;
+  created_at: string;
+};
+
+export type ConnectorInventory = {
+  connectors: ConnectorRecord[];
+  grants: ConnectorGrant[];
+  audit: ConnectorAuditEvent[];
+};
+
+export type SlackPostResult = {
+  request_id: string;
+  success: boolean;
+  connector_id?: string | null;
+  channel: string;
+  ts?: string | null;
+  agent_id?: string | null;
+  error?: string | null;
+};
+
 export type ForkOutputResult = {
   request_id?: string | null;
   agent_id: string;
@@ -209,6 +265,10 @@ export type ServerMsg =
   | { type: "spawn_failed"; name: string; message: string }
   | { type: "bots"; request_id: string; data: BotData | null; error: string | null }
   | { type: "task_branches"; request_id: string; branches: string[]; error?: string }
+  | { type: "connector_list_result"; request_id: string; board_id: string; connectors: ConnectorRecord[]; grants: ConnectorGrant[]; audit: ConnectorAuditEvent[]; error?: string | null }
+  | { type: "slack_connect_result"; request_id: string; success: boolean; connector?: ConnectorRecord | null; error?: string | null }
+  | { type: "connector_grant_result"; request_id: string; success: boolean; grant?: ConnectorGrant | null; error?: string | null }
+  | ({ type: "slack_post_result" } & SlackPostResult)
   | { type: "notice"; message: string }
   | { type: "spawned"; agent_id: string; name: string; command?: string; permission?: string; workspace_id?: string | null; board_id?: string | null; fallback_from?: string | null; worktree?: string | null; private?: boolean; session?: SessionDescriptor | null }
   | { type: "workspace_created"; workspace_id: string; name: string; repo: string; board_id?: string | null }
@@ -434,6 +494,46 @@ export class CanvasClient {
           this.branchRequests.get(msg.request_id)?.(msg.branches, msg.error);
           return;
         }
+        if (msg.type === "connector_list_result") {
+          const pending = this.connectorListRequests.get(msg.request_id);
+          if (pending) {
+            clearTimeout(pending.timeout);
+            this.connectorListRequests.delete(msg.request_id);
+            if (msg.error) pending.reject(new Error(msg.error));
+            else pending.resolve({ connectors: msg.connectors, grants: msg.grants, audit: msg.audit });
+          }
+          return;
+        }
+        if (msg.type === "slack_connect_result") {
+          const pending = this.slackConnectRequests.get(msg.request_id);
+          if (pending) {
+            clearTimeout(pending.timeout);
+            this.slackConnectRequests.delete(msg.request_id);
+            if (msg.success && msg.connector) pending.resolve(msg.connector);
+            else pending.reject(new Error(msg.error || "Slack connection failed."));
+          }
+          return;
+        }
+        if (msg.type === "connector_grant_result") {
+          const pending = this.connectorGrantRequests.get(msg.request_id);
+          if (pending) {
+            clearTimeout(pending.timeout);
+            this.connectorGrantRequests.delete(msg.request_id);
+            if (msg.success && msg.grant) pending.resolve(msg.grant);
+            else pending.reject(new Error(msg.error || "Connector grant failed."));
+          }
+          return;
+        }
+        if (msg.type === "slack_post_result") {
+          const pending = this.slackPostRequests.get(msg.request_id);
+          if (pending) {
+            clearTimeout(pending.timeout);
+            this.slackPostRequests.delete(msg.request_id);
+            if (msg.success) pending.resolve(msg);
+            else pending.reject(new Error(msg.error || "Slack post failed."));
+          }
+          return;
+        }
         if (msg.type === "coordinator_input_result") {
           const pending = this.pendingCoordinatorInputs.get(msg.request_id);
           if (pending?.agentId === msg.agent_id) pending.finish(parseCoordinatorInputResult(msg));
@@ -589,6 +689,26 @@ export class CanvasClient {
         pending.reject(new Error("Connection closed before fork output finished; check the worktree before retrying."));
         this.pendingForkOutputs.delete(id);
       }
+      for (const [id, pending] of this.connectorListRequests) {
+        clearTimeout(pending.timeout);
+        pending.reject(new Error("Connection closed before connector state loaded."));
+        this.connectorListRequests.delete(id);
+      }
+      for (const [id, pending] of this.slackConnectRequests) {
+        clearTimeout(pending.timeout);
+        pending.reject(new Error("Connection closed before Slack connected; check Integrations before retrying."));
+        this.slackConnectRequests.delete(id);
+      }
+      for (const [id, pending] of this.connectorGrantRequests) {
+        clearTimeout(pending.timeout);
+        pending.reject(new Error("Connection closed before the connector grant changed."));
+        this.connectorGrantRequests.delete(id);
+      }
+      for (const [id, pending] of this.slackPostRequests) {
+        clearTimeout(pending.timeout);
+        pending.reject(new Error("Connection closed before Slack confirmed the post; check the channel before retrying."));
+        this.slackPostRequests.delete(id);
+      }
       this.handlers.onClose?.();
     };
   }
@@ -667,6 +787,93 @@ export class CanvasClient {
       this.botRequests.set(request_id, finish);
       if (!this.send({ cmd: "bots", board, action, request_id }, false)) finish(null, "Offline");
     });
+  }
+
+  private connectorListRequests = new Map<string, { resolve: (inventory: ConnectorInventory) => void; reject: (error: Error) => void; timeout: number }>();
+  private slackConnectRequests = new Map<string, { resolve: (connector: ConnectorRecord) => void; reject: (error: Error) => void; timeout: number }>();
+  private connectorGrantRequests = new Map<string, { resolve: (grant: ConnectorGrant) => void; reject: (error: Error) => void; timeout: number }>();
+  private slackPostRequests = new Map<string, { resolve: (result: SlackPostResult) => void; reject: (error: Error) => void; timeout: number }>();
+
+  private connectorRequest<T>(
+    requests: Map<string, { resolve: (value: T) => void; reject: (error: Error) => void; timeout: number }>,
+    msg: Record<string, unknown>,
+    timeoutMessage: string,
+  ): Promise<T> {
+    const requestId = uuidV4();
+    return new Promise((resolve, reject) => {
+      const timeout = window.setTimeout(() => {
+        requests.delete(requestId);
+        reject(new Error(timeoutMessage));
+      }, 15_000);
+      requests.set(requestId, { resolve, reject, timeout });
+      if (!this.send({ ...msg, request_id: requestId }, false)) {
+        window.clearTimeout(timeout);
+        requests.delete(requestId);
+        reject(new Error("Control connection is offline."));
+      }
+    });
+  }
+
+  connectors(boardId: string): Promise<ConnectorInventory> {
+    return this.connectorRequest(
+      this.connectorListRequests,
+      { cmd: "connector_list", board_id: boardId },
+      "Connector state timed out.",
+    );
+  }
+
+  slackConnect(label: string, token: string, boardId: string): Promise<ConnectorRecord> {
+    return this.connectorRequest(
+      this.slackConnectRequests,
+      { cmd: "slack_connect", label, token, board_id: boardId },
+      "Slack validation timed out.",
+    );
+  }
+
+  slackDisconnect(connectorId: string, boardId: string): Promise<ConnectorRecord> {
+    return this.connectorRequest(
+      this.slackConnectRequests,
+      { cmd: "slack_disconnect", connector_id: connectorId, board_id: boardId },
+      "Slack disconnect timed out.",
+    );
+  }
+
+  slackGrantCreate(input: {
+    connectorId: string;
+    channel: string;
+    holderKind: string;
+    holderId: string;
+    boardId: string;
+  }): Promise<ConnectorGrant> {
+    return this.connectorRequest(
+      this.connectorGrantRequests,
+      {
+        cmd: "slack_grant_create",
+        connector_id: input.connectorId,
+        channel: input.channel,
+        holder_kind: input.holderKind,
+        holder_id: input.holderId,
+        board_id: input.boardId,
+        mode: "allow_always",
+      },
+      "Slack grant creation timed out.",
+    );
+  }
+
+  slackGrantSetEnabled(grantId: string, enabled: boolean): Promise<ConnectorGrant> {
+    return this.connectorRequest(
+      this.connectorGrantRequests,
+      { cmd: "slack_grant_set_enabled", grant_id: grantId, enabled },
+      "Slack grant update timed out.",
+    );
+  }
+
+  slackPost(channel: string, text: string, connectorId?: string): Promise<SlackPostResult> {
+    return this.connectorRequest(
+      this.slackPostRequests,
+      { cmd: "slack_post", channel, text, connector_id: connectorId ?? null },
+      "Slack post confirmation timed out.",
+    );
   }
 
   private branchRequests = new Map<string, (branches: string[], error?: string) => void>();
