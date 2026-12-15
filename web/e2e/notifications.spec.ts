@@ -27,7 +27,17 @@ test("notification bubbles leave a clearable recent-notification feed in Inbox",
   await expect(row).toBeVisible();
   await expect(row.locator("time")).toBeVisible();
 
-  await inbox.getByRole("button", { name: "dismiss all" }).click();
-  await expect(inbox).not.toContainText("Recent notifications");
-  await expect(inbox).toContainText("Nothing needs you");
+  await page.reload();
+  await expect(page.locator(".react-flow")).toBeVisible({ timeout: 15_000 });
+  const restoredInbox = page.locator(".react-flow__node-panel [data-panel='inbox']").first();
+  await expect(restoredInbox).toBeVisible({ timeout: 15_000 });
+  await expect(restoredInbox).toContainText("Recent notifications");
+  await expect(restoredInbox.locator(".inbox-row").filter({ hasText: "gather — no loose windows" }).first()).toBeVisible();
+
+  await restoredInbox.getByRole("button", { name: "dismiss all" }).click();
+  await expect(restoredInbox).not.toContainText("Recent notifications");
+  await expect(restoredInbox).toContainText("Nothing needs you");
+  await page.reload();
+  await expect(page.locator(".react-flow")).toBeVisible({ timeout: 15_000 });
+  await expect(page.locator(".react-flow__node-panel [data-panel='inbox']").first()).toContainText("Nothing needs you", { timeout: 15_000 });
 });

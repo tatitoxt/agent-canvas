@@ -34,8 +34,10 @@ import {
   loadLedgerForCanvas,
   loadOrchestratorsForCanvas,
   loadThreadLogForCanvas,
+  loadNotificationCenterForCanvas,
   logLine,
   normalizeSavedShapes,
+  NOTIFICATION_LOG_KEY,
   persistCanvasValue,
   saveGuardrails,
   saveLedger,
@@ -1178,6 +1180,7 @@ const connectionSliceDeps = {
   loadThreadLogForCanvas,
   loadOrchestratorsForCanvas,
   loadLedgerForCanvas,
+  loadNotificationCenterForCanvas,
   normalizeSavedShapes,
   logLine,
   threadKeyForCanvas,
@@ -1259,7 +1262,10 @@ export const useBoard = create<BoardState>((set, get) => ({
   notices: [],
   notificationLog: [],
   notificationSeq: 0,
-  clearNotificationLog: () => set({ notificationLog: [] }),
+  clearNotificationLog: () => {
+    persistCanvasValue(NOTIFICATION_LOG_KEY, get().canvasId, { seq: get().notificationSeq, entries: [] });
+    set({ notificationLog: [] });
+  },
   gitShipStates: {},
   forkOutputStates: {},
   onboardingWelcomeDismissed: loadOnboardingState().welcomeDismissed,
@@ -1601,18 +1607,23 @@ export const useBoard = create<BoardState>((set, get) => ({
       return null;
     }
   },
-  notify: (text) =>
-    set((s) => {
-      if (!text) return { notice: text };
-      const id = s.notificationSeq + 1;
-      const at = Date.now();
-      return {
-        notice: text,
-        notificationSeq: id,
-        notices: [...s.notices, { id, text, at }].slice(-4),
-        notificationLog: [...s.notificationLog, { id, text, at }].slice(-60),
-      };
-    }),
+  notify: (text) => {
+    if (!text) {
+      set({ notice: text });
+      return;
+    }
+    const current = get();
+    const id = current.notificationSeq + 1;
+    const at = Date.now();
+    const notificationLog = [...current.notificationLog, { id, text, at }].slice(-60);
+    persistCanvasValue(NOTIFICATION_LOG_KEY, current.canvasId, { seq: id, entries: notificationLog });
+    set({
+      notice: text,
+      notificationSeq: id,
+      notices: [...current.notices, { id, text, at }].slice(-4),
+      notificationLog,
+    });
+  },
   dismissNotice: (id) => set((s) => ({ notices: s.notices.filter((n) => n.id !== id) })),
   dismissTerminalError: (agentId) => set((s) => {
     if (!s.terminalErrors[agentId]) return s;
