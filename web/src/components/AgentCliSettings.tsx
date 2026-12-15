@@ -112,6 +112,7 @@ export function AgentCliSettings() {
     for (const cli of Object.keys(cliIdentities)) commands.add(cli);
     for (const account of accountList) commands.add(account.cli);
     for (const agent of agentList) commands.add(cliBin(agent.command));
+    for (const key of [...Object.keys(sessionUse), ...Object.keys(acctLedger.bytes)]) commands.add(key.split("|")[0]);
 
     return [...commands]
       .map((cli) => {

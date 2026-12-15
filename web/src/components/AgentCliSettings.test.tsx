@@ -89,6 +89,19 @@ it("reports honest CLI diagnostics, inventory and metered output", async () => {
   expect(host.textContent).toContain("account unknown");
 });
 
+it("keeps usage-only CLI diagnostics after its agents are cleared", async () => {
+  useBoard.setState({
+    agents: {},
+    sessionUse: { "customcli|default": 512 },
+    acctLedger: { ...blankLedger(), bytes: { "customcli|default": 2048 } },
+  });
+  await act(async () => root.render(<AgentCliSettings />));
+
+  expect(host.textContent).toContain("customcli");
+  expect(host.textContent).toContain("2 KB week");
+  expect(host.textContent).toContain("512 B session");
+});
+
 it("reorders, removes and resets workspace fallback chains", async () => {
   await act(async () => root.render(<AgentCliSettings />));
 
