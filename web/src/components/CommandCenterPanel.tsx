@@ -158,16 +158,20 @@ function ProjectList({ style, canvas }: { style: React.CSSProperties; canvas: st
   const botLinks = useMemo(() => {
     const byAgent = new Map<string, { bot: Bot }>();
     const byRun = new Map<string, { bot: Bot }>();
+    const claimedRuns = new Set<string>();
     for (const nodes of Object.values(panelNodes)) {
       for (const node of Object.values(nodes)) {
         const task = node.task;
         if (!task?.bot) continue;
         const link = { bot: task.bot };
         if (task.agentId) byAgent.set(task.agentId, link);
-        if (task.run) byRun.set(task.run, link);
+        if (task.run) {
+          byRun.set(task.run, link);
+          if (task.agentId) claimedRuns.add(task.run);
+        }
       }
     }
-    return { byAgent, byRun };
+    return { byAgent, byRun, claimedRuns };
   }, [panelNodes]);
   const botBoardKey = [...new Set(agents.map((agent) => agent.board_id ?? "main"))].sort().join("|");
   const agentBoardKey = agents.map((agent) => `${agent.board_id ?? "main"}:${agent.id}`).sort().join("|");
@@ -278,7 +282,9 @@ function ProjectList({ style, canvas }: { style: React.CSSProperties; canvas: st
     const workspaceName = agent.workspace_id ? workspaces[agent.workspace_id]?.name ?? "Missing workspace" : boards[boardId] ?? "Main";
     const usage = agent.usage;
     const outputSize = formatBytes(agent.output_bytes);
-    const botLink = botAccess ? botLinks.byAgent.get(agent.id) ?? botLinks.byRun.get(agent.name) ?? botDirectory[agent.id] : undefined;
+    const directBotLink = botLinks.byAgent.get(agent.id) ?? botDirectory[agent.id];
+    const runBotLink = botLinks.claimedRuns.has(agent.name) ? undefined : botLinks.byRun.get(agent.name);
+    const botLink = botAccess ? directBotLink ?? runBotLink : undefined;
     const botMemory = botLink && !botLink.bot.memory_off ? botLink.bot.memory.trim() : "";
     const paths = agent.paths ?? [];
     const detailsAligned = agent.pathDetails?.length === paths.length;
