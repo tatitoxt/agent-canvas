@@ -2194,18 +2194,26 @@ fn handle_client_msg_scoped(
             ClientMsg::SpawnAgent {
                 base_ref,
                 permission,
+                board_id,
                 account_id,
                 bot_task_id,
                 ..
             } => {
+                let parent_board = parent.7.as_deref().unwrap_or("main");
                 if base_ref.is_some() {
                     rejection = Some("spawn base refs require operator identity".into());
+                } else if board_id
+                    .as_deref()
+                    .is_some_and(|id| id != parent_board)
+                {
+                    rejection = Some("spawn board does not match the authenticated agent".into());
                 } else if account_id
                     .as_deref()
                     .is_some_and(|id| Some(id) != parent.8.as_deref())
                 {
                     rejection = Some("spawn account does not match the authenticated agent".into());
                 } else {
+                    *board_id = Some(parent_board.to_string());
                     if account_id.is_none() {
                         *account_id = parent.8.clone();
                     }
@@ -2222,11 +2230,18 @@ fn handle_client_msg_scoped(
                 from,
                 account_id,
                 permission,
+                board_id,
                 ..
             } => {
+                let parent_board = parent.7.as_deref().unwrap_or("main");
                 if from != caller {
                     rejection =
                         Some("delegate parent does not match the authenticated agent".into());
+                } else if board_id
+                    .as_deref()
+                    .is_some_and(|id| id != parent_board)
+                {
+                    rejection = Some("delegate board does not match the authenticated agent".into());
                 } else if account_id
                     .as_deref()
                     .is_some_and(|id| Some(id) != parent.8.as_deref())
@@ -2234,6 +2249,7 @@ fn handle_client_msg_scoped(
                     rejection =
                         Some("delegate account does not match the authenticated agent".into());
                 } else {
+                    *board_id = Some(parent_board.to_string());
                     if account_id.is_none() {
                         *account_id = parent.8.clone();
                     }
@@ -4426,6 +4442,60 @@ mod scope_tests {
             messages.as_slice(),
             [ServerMsg::BoardCreated { .. }]
         ));
+    }
+
+    #[test]
+    fn agent_spawns_and_delegations_cannot_cross_boards() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = state_for_repo(tmp.path());
+        state
+            .store
+            .agent_spawned(
+                "agent-1",
+                "agent-1",
+                "cat",
+                ".",
+                None,
+                "supervised",
+                Some("ops"),
+                None,
+            )
+            .unwrap();
+        for (cmd, needle) in [
+            (
+                serde_json::json!({
+                    "cmd":"spawn_agent",
+                    "name":"child",
+                    "command":"cat",
+                    "cwd":".",
+                    "board_id":"main"
+                }),
+                "spawn board",
+            ),
+            (
+                serde_json::json!({
+                    "cmd":"delegate",
+                    "from":"agent-1",
+                    "name":"child",
+                    "command":"cat",
+                    "task":"work",
+                    "cwd":".",
+                    "board_id":"main",
+                    "request_id":"delegate-cross-board"
+                }),
+                "delegate board",
+            ),
+        ] {
+            let messages = send_principal(
+                &state,
+                cmd.clone(),
+                ClientPrincipal::Agent("agent-1".into()),
+            );
+            assert!(
+                messages.iter().any(|m| matches!(m, ServerMsg::Error { message, .. } if message.contains(needle))),
+                "{cmd} must not cross boards: {messages:?}"
+            );
+        }
     }
 
     #[test]
