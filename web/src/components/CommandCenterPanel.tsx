@@ -371,12 +371,12 @@ function ProjectList({ style, canvas }: { style: React.CSSProperties; canvas: st
                   <b>Bot · {botLink.bot.name}</b>
                   <div className="cv-agent-bot-context">
                     <span>Instructions</span>
-                    <p>{botLink.bot.instructions}</p>
+                    <p tabIndex={0}>{botLink.bot.instructions}</p>
                   </div>
                   {botLink.bot.memory_off ? <small>Memory off</small> : botMemory ? (
                     <div className="cv-agent-bot-context">
                       <span>Memory</span>
-                      <p>{botMemory}</p>
+                      <p tabIndex={0}>{botMemory}</p>
                     </div>
                   ) : <small>No saved memory</small>}
                 </div>
