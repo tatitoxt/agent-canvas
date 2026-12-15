@@ -457,12 +457,16 @@ export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState,
         const minW = meta?.minW ?? Math.min(240, availableW);
         w = Math.max(minW, Math.min(w, availableW));
       }
-      let placementSafe = safe;
+      // Default openings use the scan bounds even when one dimension is too
+      // small for a complete fit. The scan boundary is the hard rail/dock
+      // edge; falling back to the wider conservative rectangle can put the
+      // card underneath that chrome before the clear-slot search ever runs.
+      let placementSafe = pos ? safe : scanSafe;
       const minX = scanSafe.left;
       const maxX = scanSafe.right - w;
       const minY = scanSafe.top;
       const maxY = scanSafe.bottom - h;
-      if (!pos && maxX >= minX && maxY >= minY) {
+      if (!pos) {
         // Default openings belong in the usable viewport, not at a legacy
         // fixed screen fraction. Center them in the scan area and cascade
         // additional panels just enough that their headers remain reachable.
@@ -472,7 +476,6 @@ export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState,
         const preferredX = panel === "inbox" ? maxX : centeredX + cascade;
         const preferredY = minY + (maxY - minY) * 0.12 + cascade;
 
-        placementSafe = scanSafe;
         const clear = scanClearPosition(get(), board, scanSafe, w, h, preferredX, preferredY, measuredZoom, get().zoomPct, obstacle ? [obstacle] : []);
         x = clear.x;
         y = clear.y;

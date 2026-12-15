@@ -323,6 +323,28 @@ describe("panel nodes", () => {
     }
   });
 
+  it("keeps a minimum-width editor against the rail boundary when height cannot fit", () => {
+    const setWidth = (width: number) => Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: width });
+    const originalWidth = window.innerWidth;
+    try {
+      setWidth(800);
+      useBoard.setState({
+        viewportRect: { left: 56, top: 72, right: 800, bottom: 400 },
+        viewportZoom: 1,
+        zoomPct: 100,
+        rightRailLane: 250,
+        commandDockOpen: false,
+        chromeHidden: false,
+      });
+      useBoard.getState().openPanelNode("explorer");
+      const n = node("panel-explorer")!;
+      expect(n.x).toBe(72);
+      expect(n.x + n.w).toBeLessThanOrEqual(534);
+    } finally {
+      setWidth(originalWidth);
+    }
+  });
+
   it("scans widened panels clear of occupied space outside the minimap column", () => {
     const setWidth = (width: number) => Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: width });
     const originalWidth = window.innerWidth;
