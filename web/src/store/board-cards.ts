@@ -53,10 +53,11 @@ function minimapObstacleRect(
   viewport: ViewportRect,
   measuredZoom: number,
   zoomPct: number,
+  widthOverride?: number,
 ): CardRect | null {
   if (typeof window === "undefined" || minimapHiddenForWidth()) return null;
   const size = readMinimapSize();
-  const layout = minimapLayoutAtWidth(get, window.innerWidth);
+  const layout = minimapLayoutAtWidth(get, widthOverride ?? window.innerWidth);
   const px = flowScale(measuredZoom, zoomPct);
   return {
     x: viewport.right - px(layout.right + size.w),
@@ -75,9 +76,10 @@ function panelScanViewport(
   safe: { left: number; top: number; right: number; bottom: number },
   measuredZoom: number,
   zoomPct: number,
+  widthOverride?: number,
 ) {
   const px = flowScale(measuredZoom, zoomPct);
-  const width = typeof window === "undefined" ? 0 : window.innerWidth;
+  const width = widthOverride ?? (typeof window === "undefined" ? 0 : window.innerWidth);
   const dockOpen = get().commandDockOpen && !get().chromeHidden;
   const docked = dockOpen && width >= 900;
   // A docked Command Center is already outside the React Flow container. In
@@ -164,9 +166,13 @@ function panelSafeViewport(viewport: ViewportRect, measuredZoom: number, zoomPct
   };
 }
 
-function rectInside(rect: CardRect, safe: { left: number; top: number; right: number; bottom: number }) {
+function rectInside(rect: CardRect, safe: { left: number; top: number; right: number; bottom: number }, chromeObstacles: CardRect[] = []) {
   const eps = 0.5;
-  return rect.x >= safe.left - eps && rect.y >= safe.top - eps && rect.x + rect.w <= safe.right + eps && rect.y + rect.h <= safe.bottom + eps;
+  return rect.x >= safe.left - eps &&
+    rect.y >= safe.top - eps &&
+    rect.x + rect.w <= safe.right + eps &&
+    rect.y + rect.h <= safe.bottom + eps &&
+    chromeObstacles.every((obstacle) => overlapArea(rect, obstacle) <= eps);
 }
 
 function sameRect(a: CardRect, b: CardRect) {
@@ -239,8 +245,8 @@ function scanClearPosition(
   if (maxX < minX || maxY < minY) return { x: minX, y: minY };
   const clampX = (v: number) => Math.min(Math.max(v, minX), maxX);
   const clampY = (v: number) => Math.min(Math.max(v, minY), maxY);
-  const occupied = [...occupiedCardRects(state, board), ...extraObstacles];
-  if (!occupied.length) return { x: clampX(preferredX), y: clampY(preferredY) };
+  const occupied = occupiedCardRects(state, board);
+  if (!occupied.length && !extraObstacles.length) return { x: clampX(preferredX), y: clampY(preferredY) };
   const step = Math.max(px(16), 16);
   const gap = px(12);
   const xs = new Set<number>([clampX(preferredX), minX, maxX]);
@@ -253,19 +259,32 @@ function scanClearPosition(
   }
   for (let cx = minX; cx < maxX; cx += step) xs.add(cx);
   for (let cy = minY; cy < maxY; cy += step) ys.add(cy);
-  let best = { x: clampX(preferredX), y: clampY(preferredY), hardOverlap: Number.POSITIVE_INFINITY, softOverlap: Number.POSITIVE_INFINITY, distance: Number.POSITIVE_INFINITY };
+  const softOccupied = [...occupied, ...extraObstacles];
+  let best = {
+    x: clampX(preferredX),
+    y: clampY(preferredY),
+    chromeOverlap: Number.POSITIVE_INFINITY,
+    hardOverlap: Number.POSITIVE_INFINITY,
+    softOverlap: Number.POSITIVE_INFINITY,
+    distance: Number.POSITIVE_INFINITY,
+  };
   for (const cx of xs) {
     for (const cy of ys) {
       const rect = { x: cx, y: cy, w, h };
+      // Fixed chrome is not a soft preference: any candidate that keeps the
+      // minimap visible beats one that slides underneath it, even when the
+      // board is crowded. Card overlap remains the next ordering signal.
+      const chromeOverlap = extraObstacles.reduce((sum, other) => sum + overlapArea(rect, other), 0);
       const hardOverlap = occupied.reduce((sum, other) => sum + overlapArea(rect, other), 0);
-      const softOverlap = occupied.reduce((sum, other) => sum + overlapArea(rect, other, gap), 0);
+      const softOverlap = softOccupied.reduce((sum, other) => sum + overlapArea(rect, other, gap), 0);
       const distance = Math.abs(cx - preferredX) + Math.abs(cy - preferredY);
       if (
-        hardOverlap < best.hardOverlap - 0.5 ||
-        (Math.abs(hardOverlap - best.hardOverlap) <= 0.5 && softOverlap < best.softOverlap - 0.5) ||
-        (Math.abs(hardOverlap - best.hardOverlap) <= 0.5 && Math.abs(softOverlap - best.softOverlap) <= 0.5 && distance < best.distance)
+        chromeOverlap < best.chromeOverlap - 0.5 ||
+        (Math.abs(chromeOverlap - best.chromeOverlap) <= 0.5 && hardOverlap < best.hardOverlap - 0.5) ||
+        (Math.abs(chromeOverlap - best.chromeOverlap) <= 0.5 && Math.abs(hardOverlap - best.hardOverlap) <= 0.5 && softOverlap < best.softOverlap - 0.5) ||
+        (Math.abs(chromeOverlap - best.chromeOverlap) <= 0.5 && Math.abs(hardOverlap - best.hardOverlap) <= 0.5 && Math.abs(softOverlap - best.softOverlap) <= 0.5 && distance < best.distance)
       ) {
-        best = { x: cx, y: cy, hardOverlap, softOverlap, distance };
+        best = { x: cx, y: cy, chromeOverlap, hardOverlap, softOverlap, distance };
       }
     }
   }
@@ -494,13 +513,35 @@ export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState,
     const currentNodes = get().panelNodes[board] ?? {};
     const ids = Object.keys(currentNodes);
     if (!ids.length) return;
-    const safe = panelSafeViewport(viewport, get().viewportZoom, get().zoomPct, currentMinimapRightGap(get));
-    const previousSafe = previousViewport ? panelSafeViewport(
+    const currentWidth = typeof window === "undefined" ? 0 : window.innerWidth;
+    const conservativeSafe = panelSafeViewport(viewport, get().viewportZoom, get().zoomPct, currentMinimapRightGap(get));
+    const scanSafe = panelScanViewport(get, viewport, conservativeSafe, get().viewportZoom, get().zoomPct, currentWidth);
+    const currentObstacle = minimapObstacleRect(get, viewport, get().viewportZoom, get().zoomPct, currentWidth);
+    const chromeObstacles = currentObstacle ? [currentObstacle] : [];
+    const previousWidthValue = previousWidth ?? currentWidth;
+    const previousConservativeSafe = previousViewport ? panelSafeViewport(
       previousViewport,
       get().viewportZoom,
       get().zoomPct,
-      minimapRightGapAtWidth(get, previousWidth ?? (typeof window === "undefined" ? 0 : window.innerWidth)),
+      minimapRightGapAtWidth(get, previousWidthValue),
     ) : null;
+    const previousScanSafe = previousViewport && previousConservativeSafe ? panelScanViewport(
+      get,
+      previousViewport,
+      previousConservativeSafe,
+      get().viewportZoom,
+      get().zoomPct,
+      previousWidthValue,
+    ) : null;
+    const previousObstacle = previousViewport ? minimapObstacleRect(get, previousViewport, get().viewportZoom, get().zoomPct, previousWidthValue) : null;
+    const previousChromeObstacles = previousObstacle ? [previousObstacle] : [];
+    const fitSafeForHeight = (h: number) => {
+      if (!currentObstacle) return scanSafe;
+      // The wider band is valid only when the panel can sit above the
+      // bottom-corner minimap. In short viewports it cannot, so fitting falls
+      // back to the column left of the minimap instead of clipping under it.
+      return currentObstacle.y - h >= scanSafe.top - 0.5 ? scanSafe : conservativeSafe;
+    };
     let changed = false;
     const fitted = { ...currentNodes };
     for (const id of ids) {
@@ -515,7 +556,7 @@ export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState,
         n = withoutFit;
         fitted[id] = n;
         changed = true;
-      } else if (n.viewportFit && rectInside(n.viewportFit.original, safe)) {
+      } else if (n.viewportFit && rectInside(n.viewportFit.original, scanSafe, chromeObstacles)) {
         const { viewportFit: _viewportFit, ...withoutFit } = n;
         n = { ...withoutFit, ...n.viewportFit.original };
         fitted[id] = n;
@@ -526,17 +567,32 @@ export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState,
       // Window resizing must not teleport cards the operator had already
       // parked partly or wholly outside the visible canvas. Only cards that
       // were fully visible just before the resize are candidates.
-      if (!previousSafe || !rectInside(current, previousSafe) || rectInside(current, safe)) continue;
+      if (!previousScanSafe || !rectInside(current, previousScanSafe, previousChromeObstacles) || rectInside(current, scanSafe, chromeObstacles)) continue;
 
       const meta = PANEL_META[n.panel];
-      const availableW = Math.max(1, safe.right - safe.left);
-      const availableH = Math.max(1, safe.bottom - safe.top);
-      let w = Math.min(current.w, availableW);
+      const availableH = Math.max(1, scanSafe.bottom - scanSafe.top);
       let h = n.collapsed ? current.h : Math.min(current.h, availableH);
-      w = Math.max(w, meta?.minW ?? 240);
       if (!n.collapsed) h = Math.max(h, meta?.minH ?? 180);
-      const x = Math.min(Math.max(current.x, safe.left), Math.max(safe.left, safe.right - w));
-      const y = Math.min(Math.max(current.y, safe.top), Math.max(safe.top, safe.bottom - h));
+      const safe = fitSafeForHeight(h);
+      const availableW = Math.max(1, safe.right - safe.left);
+      let w = Math.min(current.w, availableW);
+      w = Math.max(w, meta?.minW ?? 240);
+      let x = Math.min(Math.max(current.x, safe.left), Math.max(safe.left, safe.right - w));
+      let y = Math.min(Math.max(current.y, safe.top), Math.max(safe.top, safe.bottom - h));
+      if (chromeObstacles.some((obstacle) => overlapArea({ x, y, w, h }, obstacle) > 0.5)) {
+        // Clamping only uses the rectangular viewport bounds. When that still
+        // intersects fixed chrome, scan for a real clear slot while ignoring
+        // this panel's previous position as an obstacle to itself.
+        const scanPanels = { ...fitted };
+        delete scanPanels[id];
+        const scanState = {
+          ...get(),
+          panelNodes: { ...get().panelNodes, [board]: scanPanels },
+        };
+        const clear = scanClearPosition(scanState, board, safe, w, h, x, y, get().viewportZoom, get().zoomPct, chromeObstacles);
+        x = clear.x;
+        y = clear.y;
+      }
       const applied = { x, y, w, h };
       if (sameRect(applied, current)) continue;
       const original = n.viewportFit?.original ?? current;
