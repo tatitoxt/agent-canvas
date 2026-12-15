@@ -99,6 +99,8 @@ test("Inbox reminders stay supervised, reuse one draft and skip only one occurre
   await panel.getByText("Remove image").click();
   await upload.setInputFiles({name:"face.png",mimeType:"image/png",buffer:avatar});
   await expect(panel.locator(".bot-photo img")).toBeVisible();
+  await panel.locator(".bot-profiles").evaluate(el=>el.scrollTop=0);
+  await panel.screenshot({path:info.outputPath("custom-image.png")});
   await panel.getByText("Test UI",{exact:true}).click();
   await expect(panel.getByLabel("Instructions")).toHaveValue(/narrow/);
   await panel.locator(".bot-context summary").click();
