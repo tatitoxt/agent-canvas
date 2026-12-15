@@ -1955,7 +1955,9 @@ export const useBoard = create<BoardState>((set, get) => ({
     const commandDockOpen = !previousDockOpen;
     localStorage.setItem("cv-command-dock", String(commandDockOpen));
     set({ commandDockOpen });
-    get().fitPanelsToViewport(previousViewport, previousWidth, previousDockOpen);
+    const wasDocked = previousDockOpen && !get().chromeHidden && previousWidth >= 900;
+    const isDocked = commandDockOpen && !get().chromeHidden && previousWidth >= 900;
+    if (!wasDocked && !isDocked) get().fitPanelsToViewport(previousViewport, previousWidth, previousDockOpen);
   },
   setCommandDockOpen: (commandDockOpen) => {
     const previousDockOpen = get().commandDockOpen;
@@ -1964,7 +1966,9 @@ export const useBoard = create<BoardState>((set, get) => ({
     const previousWidth = typeof window === "undefined" ? 0 : window.innerWidth;
     localStorage.setItem("cv-command-dock", String(commandDockOpen));
     set({ commandDockOpen });
-    get().fitPanelsToViewport(previousViewport, previousWidth, previousDockOpen);
+    const wasDocked = previousDockOpen && !get().chromeHidden && previousWidth >= 900;
+    const isDocked = commandDockOpen && !get().chromeHidden && previousWidth >= 900;
+    if (!wasDocked && !isDocked) get().fitPanelsToViewport(previousViewport, previousWidth, previousDockOpen);
   },
   rightRailLane: 136,
   setRightRailLane: (rightRailLane) => {
