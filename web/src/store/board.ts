@@ -539,12 +539,31 @@ export function agentAcctKey(
   return acctKey(bin, a.account_label);
 }
 
-/** First token of a command line as a basename, honoring a leading quote —
- * `"/opt/my tools/claude" --flag` → `claude`, `claude --flag` → `claude`. */
+/** First executable token of a command line as a basename, honoring quotes.
+ * Package-runner wrappers are attributed to the package they execute so
+ * `npx claude` shares Claude's account, usage and diagnostics. */
 export function cliBin(command?: string): string {
-  const c = (command ?? "").trim();
-  const m = c.match(/^["']([^"']+)["']/) ?? c.match(/^\S+/);
-  return (m?.[1] ?? m?.[0] ?? "?").split("/").pop() || "?";
+  const line = (command ?? "").trim();
+  const tokens: string[] = [];
+  for (const match of line.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)) {
+    tokens.push(match[1] ?? match[2] ?? match[3]);
+  }
+  if (!tokens.length) return "?";
+
+  const basename = (token: string) => token.split("/").pop() || "?";
+  const runner = basename(tokens[0]);
+  let packageIndex = -1;
+  if (runner === "npx" || runner === "bunx") packageIndex = 1;
+  if ((runner === "pnpm" || runner === "yarn") && (tokens[1] === "exec" || tokens[1] === "dlx")) packageIndex = 2;
+  if (packageIndex >= 0) {
+    for (const token of tokens.slice(packageIndex)) {
+      if (token.startsWith("-")) continue;
+      const name = basename(token);
+      const version = name.indexOf("@");
+      return (version > 0 ? name.slice(0, version) : name) || "?";
+    }
+  }
+  return basename(tokens[0]);
 }
 
 

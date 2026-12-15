@@ -89,6 +89,25 @@ it("reports honest CLI diagnostics, inventory and metered output", async () => {
   expect(host.textContent).toContain("account unknown");
 });
 
+it("groups package-runner launches with their provider diagnostics", async () => {
+  useBoard.setState({
+    agents: {
+      "agent-wrapped-claude": {
+        id: "agent-wrapped-claude",
+        name: "wrapped-claude",
+        command: "npx --yes claude@latest --model opus",
+        status: "working",
+      },
+    },
+  });
+  await act(async () => root.render(<AgentCliSettings />));
+
+  const claudeRow = [...host.querySelectorAll(".settings-cli-row")].find((row) => row.textContent?.includes("◆ Claude Code"));
+  expect(claudeRow?.textContent).toContain("1 active");
+  expect(claudeRow?.textContent).toContain("operator@example.com");
+  expect(host.textContent).not.toContain("npx");
+});
+
 it("keeps usage-only CLI diagnostics after its agents are cleared", async () => {
   useBoard.setState({
     agents: {},
