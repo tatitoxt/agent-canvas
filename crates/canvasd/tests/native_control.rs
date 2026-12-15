@@ -721,6 +721,67 @@ async fn exited_agent_token_is_revoked_by_the_native_runtime() {
     }
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn paused_agent_token_is_revoked_when_its_pty_exits() {
+    let server = ControlServer::start().await;
+    let spawned = server
+        .ctl(
+            &[
+                "spawn",
+                "--name",
+                "paused-revoke-on-exit",
+                "--cmd",
+                "bash",
+                "--cwd",
+                ".",
+                "--permission",
+                "auto",
+            ],
+            None,
+        )
+        .await;
+    assert!(
+        spawned.status.success(),
+        "spawn failed: {}",
+        String::from_utf8_lossy(&spawned.stderr)
+    );
+    let agent = String::from_utf8_lossy(&spawned.stdout)
+        .trim()
+        .strip_prefix("spawned ")
+        .expect("unexpected spawn output")
+        .to_string();
+    assert_eq!(
+        server
+            .orchestrator
+            .agents
+            .suspend_many(std::slice::from_ref(&agent))
+            .unwrap(),
+        1
+    );
+    let token = server.auth.issue_agent_token(&agent);
+    assert!(server.auth.identity(&token).is_some());
+
+    let _ = server.orchestrator.confirm_destructive(&agent, "kill");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let exited = server
+            .orchestrator
+            .store
+            .agent_record(&agent)
+            .unwrap()
+            .is_some_and(|row| row.4 == "exited");
+        if exited && server.auth.identity(&token).is_none() {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "paused agent credential remained valid after PTY exit"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 #[tokio::test]
 async fn memory_roundtrips_to_the_board_repo_file_without_spawning_an_agent() {
     use futures_util::SinkExt;

@@ -2086,6 +2086,17 @@ impl AgentManager {
             .collect()
     }
 
+    /// Whether this agent id currently owns a live process. Unlike
+    /// `statuses()`, pause state does not mask a dead PTY.
+    pub fn is_alive(&self, id: &str) -> bool {
+        self.agents
+            .lock()
+            .unwrap()
+            .get(id)
+            .map(|agent| agent.is_alive())
+            .unwrap_or(false)
+    }
+
     /// Live agent ids — for the activity ticker.
     pub fn ids(&self) -> Vec<String> {
         self.agents.lock().unwrap().keys().cloned().collect()

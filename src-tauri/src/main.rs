@@ -5240,11 +5240,7 @@ fn restore_native_sessions(
             tauri::async_runtime::spawn(async move {
                 while let Some(id) = exit_rx.recv().await {
                     let exited_at = std::time::Instant::now();
-                    let replacement_live = exit_core
-                        .agents
-                        .statuses()
-                        .iter()
-                        .any(|(agent_id, status)| agent_id == &id && *status != "exited");
+                    let replacement_live = exit_core.agents.is_alive(&id);
                     if !replacement_live {
                         exit_auth.revoke_agent_exiting_at(&id, exited_at);
                     }
