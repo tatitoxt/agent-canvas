@@ -1397,6 +1397,7 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
                 | ClientMsg::Delegate { .. }
                 | ClientMsg::ArtifactCreate { .. }
                 | ClientMsg::SlackPost { .. }
+                | ClientMsg::CoordinatorInput(_)
         );
         if !allowed {
             orchestrator.emit_error(None, "control command requires operator identity");
