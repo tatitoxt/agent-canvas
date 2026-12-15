@@ -106,10 +106,13 @@ export function SourceControlPanel() {
     // pretending the visible list is certainly complete.
     const completeList = (agent?.files ?? 0) === dirtyPaths.length && dirtyPaths.length < 200;
     const selected = completeList ? selectedFor(agentId, dirtyPaths) : dirtyPaths;
-    // Even an all-checked list is sent explicitly: `null` is legacy
-    // stage-everything behavior and could include files created after the
-    // scan the operator actually reviewed.
-    const selection = completeList && dirtyPaths.length > 0 ? selected : null;
+    // `null` remains legacy stage-everything behavior when the operator never
+    // made a selection, which also keeps shipping compatible with older
+    // daemons. Once the operator touches the selection, even an all-checked
+    // list is sent explicitly so files created after the reviewed scan cannot
+    // silently join the commit.
+    const explicitSelection = chosenPaths[agentId] !== undefined;
+    const selection = completeList && dirtyPaths.length > 0 && explicitSelection ? selected : null;
     void useBoard.getState().gitShip(agentId, target, messageDrafts[agentId], selection).then((ok) => {
       if (!ok) return;
       setMessageDrafts((drafts) => {
