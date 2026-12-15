@@ -32,6 +32,7 @@ pub(crate) fn handle_spawn_agent(
     account_id: Option<String>,
     initial_input: Option<String>,
     bot_task_id: Option<String>,
+    bot_reservation_trusted: bool,
 ) {
     let level = protocol::normalize_permission(permission.as_deref());
     let prepared = match base_ref
@@ -66,6 +67,7 @@ pub(crate) fn handle_spawn_agent(
         bot_task_id.as_deref(),
         prepared.as_ref().map(|_| vec![command.clone()]),
         None,
+        bot_reservation_trusted,
     ) {
         Ok((id, board, ready)) => {
             // Quick request: type the task into the fresh PTY once the
@@ -169,6 +171,7 @@ pub(crate) fn handle_resume_agent(
         None,
         Some(vec![resume_command.clone()]),
         None,
+        false,
     ) {
         Ok((id, board, ready)) => {
             let _ = ready.send(());
@@ -253,6 +256,7 @@ pub(crate) fn handle_fresh_agent_session(
         None,
         Some(vec![launch_command.clone()]),
         None,
+        false,
     ) {
         Ok((id, board, ready)) => {
             let session = prepared.map(|prepared| prepared.descriptor);
@@ -304,6 +308,7 @@ pub(crate) fn handle_delegate(
     board_id: Option<String>,
     initial_input: Option<String>,
     request_id: Option<String>,
+    bot_reservation_trusted: bool,
 ) {
     // A delegation IS a spawn + a persisted edge. The edge returns
     // when the child's PTY prints `CANVAS_RESULT: <summary>`.
@@ -371,6 +376,7 @@ pub(crate) fn handle_delegate(
         None,
         None,
         None,
+        bot_reservation_trusted,
     ) {
         Ok((id, board, ready)) => {
             let edge_id = format!("edge-{}", &id[..8.min(id.len())]);

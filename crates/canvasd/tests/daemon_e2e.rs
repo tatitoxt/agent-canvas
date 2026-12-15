@@ -2683,6 +2683,231 @@ async fn agent_tokens_are_scoped_to_self_orchestration() {
 }
 
 #[tokio::test]
+async fn agent_spawn_cannot_claim_daemon_bot_reservation() {
+    // Bots only accept real provider names. Give the daemon a harmless
+    // `claude` shim that execs bash so the legacy profile match is exact
+    // without depending on a provider installed on the host.
+    let fake_bin = std::env::temp_dir().join(format!(
+        "canvasd-e2e-fakebin-{}-{}",
+        std::process::id(),
+        "daemon-bot-linkage"
+    ));
+    let _ = std::fs::remove_dir_all(&fake_bin);
+    std::fs::create_dir_all(&fake_bin).unwrap();
+    let fake_claude = fake_bin.join("claude");
+    std::fs::write(&fake_claude, "#!/bin/sh\nexec bash\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&fake_claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let path = format!(
+        "{}:{}",
+        fake_bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let d = Daemon::start_with(&[("PATH", &path)]);
+    let (mut operator, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .unwrap();
+    let _ = next_ctrl(&mut operator, Duration::from_secs(3)).await;
+
+    operator
+        .send(Message::Text(
+            json!({
+                "cmd":"spawn_agent",
+                "name":"daemon-token-parent",
+                "command":"bash",
+                "cwd":".",
+                "permission":"supervised"
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let spawned = collect_until(&mut operator, Duration::from_secs(6), |m| {
+        m["type"] == "spawned" && m["name"] == "daemon-token-parent"
+    })
+    .await;
+    let parent_id = spawned
+        .iter()
+        .find(|m| m["type"] == "spawned" && m["name"] == "daemon-token-parent")
+        .expect("parent should spawn")["agent_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let agent_token = extract_agent_token(&mut operator, &d, &parent_id).await;
+
+    let bot = json!({
+        "id":"4b37c26e-83ac-4f1d-a53f-c8f9eb48b201",
+        "name":"Daemon Scout",
+        "workspace":"",
+        "cli":"claude",
+        "instructions":"inspect the repository",
+        "memory":"",
+        "paused":false,
+        "minutes":0,
+        "avatar":"",
+        "memory_off":false
+    });
+    for (request_id, action) in [
+        ("save-daemon-scout", json!({"kind":"save","bot":bot})),
+        (
+            "reserve-daemon-scout",
+            json!({
+                "kind":"reserve",
+                "bot":bot,
+                "ticket":null,
+                "task_id":"panel-task-daemon-scout",
+                "run":"Task daemon-scout"
+            }),
+        ),
+    ] {
+        operator
+            .send(Message::Text(
+                json!({"cmd":"bots","board":"main","request_id":request_id,"action":action})
+                    .to_string()
+                    .into(),
+            ))
+            .await
+            .unwrap();
+        let answer = collect_until(&mut operator, Duration::from_secs(4), |m| {
+            m["type"] == "bots" && m["request_id"] == request_id
+        })
+        .await;
+        let response = answer
+            .iter()
+            .find(|m| m["type"] == "bots" && m["request_id"] == request_id)
+            .unwrap_or_else(|| panic!("bot action {request_id} was not acknowledged: {answer:?}"));
+        assert_eq!(
+            response["error"],
+            Value::Null,
+            "bot action {request_id} failed: {response:?}"
+        );
+    }
+
+    let (mut agent, _) = tokio_tungstenite::connect_async(d.ws_url(&agent_token))
+        .await
+        .expect("agent token should authenticate");
+    let snapshot = next_ctrl(&mut agent, Duration::from_secs(3))
+        .await
+        .expect("agent socket should receive a snapshot");
+    assert_eq!(snapshot["type"], "snapshot");
+
+    agent
+        .send(Message::Text(
+            json!({
+                "cmd":"spawn_agent",
+                "name":"Task daemon-scout",
+                "command":"claude",
+                "cwd":".",
+                "permission":"supervised",
+                "board_id":"main",
+                "bot_task_id":"panel-task-daemon-scout"
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let malicious = collect_until(&mut agent, Duration::from_secs(6), |m| {
+        m["type"] == "spawned" && m["name"] == "Task daemon-scout"
+    })
+    .await;
+    let malicious = malicious
+        .iter()
+        .find(|m| m["type"] == "spawned" && m["name"] == "Task daemon-scout")
+        .expect("agent child should spawn");
+    assert_eq!(
+        malicious["private"], false,
+        "an unlinked agent child must not inherit private bot terminal treatment"
+    );
+
+    operator
+        .send(Message::Text(
+            json!({"cmd":"bots","board":"main","request_id":"check-unclaimed","action":{"kind":"list"}})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    let answer = collect_until(&mut operator, Duration::from_secs(4), |m| {
+        m["type"] == "bots" && m["request_id"] == "check-unclaimed"
+    })
+    .await;
+    let response = answer
+        .iter()
+        .find(|m| m["type"] == "bots" && m["request_id"] == "check-unclaimed")
+        .expect("bot list should answer");
+    let run = response["data"]["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|run| run["task_id"] == "panel-task-daemon-scout")
+        .expect("reservation should still exist");
+    assert_eq!(
+        run["agent_id"],
+        Value::Null,
+        "agent-authenticated spawn claimed the bot reservation: {response:?}"
+    );
+
+    // Operator compatibility path: legacy clients still link by the reserved
+    // run name when the CLI and workspace profile match exactly.
+    operator
+        .send(Message::Text(
+            json!({
+                "cmd":"spawn_agent",
+                "name":"Task daemon-scout",
+                "command":"claude",
+                "cwd":".",
+                "permission":"supervised"
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let operator_spawn = collect_until(&mut operator, Duration::from_secs(6), |m| {
+        m["type"] == "spawned" && m["name"] == "Task daemon-scout"
+    })
+    .await;
+    let operator_spawn = operator_spawn
+        .iter()
+        .find(|m| m["type"] == "spawned" && m["name"] == "Task daemon-scout")
+        .expect("operator legacy bot spawn should succeed");
+    let operator_child = operator_spawn["agent_id"].as_str().unwrap().to_string();
+
+    operator
+        .send(Message::Text(
+            json!({"cmd":"bots","board":"main","request_id":"check-claimed","action":{"kind":"list"}})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    let answer = collect_until(&mut operator, Duration::from_secs(4), |m| {
+        m["type"] == "bots" && m["request_id"] == "check-claimed"
+    })
+    .await;
+    let response = answer
+        .iter()
+        .find(|m| m["type"] == "bots" && m["request_id"] == "check-claimed")
+        .expect("bot list should answer after operator spawn");
+    let run = response["data"]["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|run| run["task_id"] == "panel-task-daemon-scout")
+        .expect("reservation should still exist after operator spawn");
+    assert_eq!(
+        run["agent_id"].as_str(),
+        Some(operator_child.as_str()),
+        "operator legacy spawn should still claim its matching reservation: {response:?}"
+    );
+}
+
+#[tokio::test]
 async fn private_agent_receives_own_artifact_and_delegation_replies() {
     let d = Daemon::start();
     let (mut operator, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))

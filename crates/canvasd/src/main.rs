@@ -737,6 +737,10 @@ struct FallbackState {
     initial_input: Option<String>,
     /// Bot task reservation carried across fallback replacements.
     bot_task_id: Option<String>,
+    /// Whether the original launch was operator-trusted to link a bot
+    /// reservation. Agent-launched fallbacks must not enter the legacy
+    /// run-name linkage path.
+    allow_bot_linkage: bool,
 }
 
 /// Registration-completion gate handed back from [`spawn_agent`]. The
@@ -783,6 +787,7 @@ fn spawn_agent(
     bot_task_id: Option<&str>,
     chain_override: Option<Vec<String>>,
     automation: Option<(u64, bool)>,
+    bot_reservation_trusted: bool,
 ) -> Result<(String, Option<String>, RegistrationGate)> {
     spawn_agent_inner(
         state,
@@ -799,6 +804,7 @@ fn spawn_agent(
         bot_task_id,
         chain_override,
         automation,
+        bot_reservation_trusted,
     )
 }
 
@@ -835,6 +841,7 @@ fn spawn_agent_preallocated(
         // replacement into a different worktree than the prepared copy.
         Some(vec![command.to_string()]),
         automation,
+        false,
     )
 }
 
@@ -865,7 +872,16 @@ fn spawn_agent_inner(
     bot_task_id: Option<&str>,
     chain_override: Option<Vec<String>>,
     automation: Option<(u64, bool)>,
+    bot_reservation_trusted: bool,
 ) -> Result<(String, Option<String>, RegistrationGate)> {
+    // Bot reservations are operator-owned launch state. Even if an
+    // untrusted caller smuggles a reservation id into a lower layer, it is
+    // discarded here before privacy classification, persistence or fallback.
+    let bot_task_id = if bot_reservation_trusted {
+        bot_task_id
+    } else {
+        None
+    };
     let (out_tx, mut out_rx) = mpsc::channel::<(String, Vec<u8>)>(256);
     let (exit_tx, mut raw_exit_rx) = mpsc::unbounded_channel::<String>();
     // Timestamp exits before the registration gate. The gate can rightly
@@ -943,6 +959,7 @@ fn spawn_agent_inner(
                         // and approval policy instead of losing them with
                         // the dead agent's id.
                         fb.automation,
+                        fb.allow_bot_linkage,
                     ) {
                         fallback_started = true;
                         if let Some(text) = fb.initial_input.clone() {
@@ -1114,10 +1131,11 @@ fn spawn_agent_inner(
         .map(|b| b.to_string())
         .or_else(|| workspace_id.and_then(|w| state.store.workspace_board(w).ok().flatten()));
     let private = bot_task_id.is_some()
-        || state
-            .store
-            .bot_run_reserved(board.as_deref(), name)
-            .unwrap_or(false)
+        || (bot_reservation_trusted
+            && state
+                .store
+                .bot_run_reserved(board.as_deref(), name)
+                .unwrap_or(false))
         || existing_id
             .or(preallocated_id)
             .map(|id| state.store.bot_run_has_agent(id).unwrap_or(false))
@@ -1258,6 +1276,7 @@ fn spawn_agent_inner(
                 remaining,
                 initial_input: initial_input.map(str::to_string),
                 bot_task_id: bot_task_id.map(str::to_string),
+                allow_bot_linkage: bot_reservation_trusted,
             },
         );
     }
@@ -1280,7 +1299,7 @@ fn spawn_agent_inner(
             board.as_deref(),
             account_id,
             bot_task_id,
-            true,
+            bot_reservation_trusted,
         )
     };
     if let Err(e) = persist_result {
@@ -1347,6 +1366,7 @@ fn respawn_agent(state: &Arc<AppState>, agent_id: &str) -> Result<()> {
         None,
         Some(vec![command.clone()]),
         None,
+        false,
     )?;
     // A reused id keeps stale match-edge state: clear every `*:{id}` flag
     // so a trigger printed by the new process can fire again.
@@ -2464,6 +2484,7 @@ fn handle_client_msg_scoped(
             account_id,
             initial_input,
             bot_task_id,
+            matches!(principal, ClientPrincipal::Operator),
         ),
         ClientMsg::ResumeAgent { agent_id } => {
             handlers::agents::handle_resume_agent(state, send_control, agent_id)
@@ -2497,6 +2518,7 @@ fn handle_client_msg_scoped(
             board_id,
             initial_input,
             request_id,
+            matches!(principal, ClientPrincipal::Operator),
         ),
         ClientMsg::PtyInput { agent_id, data } => {
             handlers::agents::handle_pty_input(state, send_control, agent_id, data)
@@ -2953,6 +2975,7 @@ fn run_automation_row(state: &Arc<AppState>, row: store::AutomationRow, schedule
         // gate fires — and ride the fallback state, so a replacement keeps
         // the idle alert and approval policy of the original run.
         Some((idle_secs.max(0) as u64, on_approval == "deny")),
+        false,
     ) {
         Ok((agent_id, run_board, ready)) => {
             let receipt = match &due {
