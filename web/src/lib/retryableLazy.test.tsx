@@ -1,7 +1,7 @@
 import { act, Suspense } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { retryableLazy } from "./retryableLazy";
+import { recoverLazyStylesheets, retryableLazy } from "./retryableLazy";
 import { ErrorBoundary } from "../components/ErrorBoundary";
 
 let host: HTMLDivElement;
@@ -73,4 +73,31 @@ it("an error-boundary retry refetches a rejected chunk instead of rethrowing its
   });
   expect(host.textContent).toContain("recovered payload");
   expect(loader).toHaveBeenCalledTimes(2);
+});
+
+it("replaces failed lazy stylesheet links using the Vite manifest", async () => {
+  const failed = document.createElement("link");
+  failed.rel = "stylesheet";
+  failed.href = "/assets/broken-panel.css";
+  document.head.appendChild(failed);
+  vi.stubGlobal("fetch", vi.fn(async () => ({
+    ok: true,
+    json: async () => ({
+      "src/components/BotsPanel.tsx": { css: ["assets/broken-panel.css"] },
+      "src/components/OtherPanel.tsx": { css: ["assets/other-panel.css"] },
+    }),
+  })));
+
+  try {
+    await recoverLazyStylesheets();
+    expect(failed.isConnected).toBe(false);
+    const recovered = [...document.head.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"]')]
+      .map((link) => link.getAttribute("href"));
+    expect(recovered).toContain("/assets/broken-panel.css");
+    expect(recovered).toContain("/assets/other-panel.css");
+  } finally {
+    for (const href of ["/assets/broken-panel.css", "/assets/other-panel.css"]) {
+      document.head.querySelector(`link[href="${href}"]`)?.remove();
+    }
+  }
 });

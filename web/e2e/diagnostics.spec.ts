@@ -42,6 +42,22 @@ test("a failed lazy panel load is contained inside the panel card", async ({ pag
   expect(report.events.some((event: { source: string }) => event.source === "panel:settings")).toBe(true);
 });
 
+test("a failed lazy stylesheet preload is refetched on panel retry", async ({ page }) => {
+  await page.route("**/BotsPanel-*.css", (route) => route.abort());
+  await boot(page);
+  await page.locator("button[title^='Tools —']").click();
+  await page.getByRole("button", { name: "Add Bots to canvas" }).click();
+  const panelNode = page.locator('.react-flow__node[data-id="panel-bots"]');
+  await expect(panelNode.getByRole("alert")).toContainText("Panel crashed");
+
+  await page.unroute("**/BotsPanel-*.css");
+  await panelNode.getByRole("button", { name: "try again" }).click();
+  const bots = panelNode.locator(".bot-profiles");
+  await expect(bots).toBeVisible({ timeout: 10_000 });
+  await expect.poll(async () => bots.evaluate((el) => getComputedStyle(el).overflowY)).toBe("auto");
+  await expect(panelNode.getByRole("button", { name: "New bot" })).toBeVisible();
+});
+
 test("closing a crashed context menu overlay lets the next right-click remount it", async ({ page }) => {
   await page.route("**/ContextMenu-*.js", (route) => route.abort());
   await boot(page);

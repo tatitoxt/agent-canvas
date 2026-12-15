@@ -8,6 +8,8 @@ export default defineConfig({
     __APP_VERSION__: JSON.stringify(process.env.SIURANA_APP_VERSION ?? process.env.npm_package_version ?? "dev"),
   },
   build: {
+    // Needed to re-link lazy chunk stylesheets after a transient preload failure.
+    manifest: true,
     rollupOptions: {
       output: {
         // React's runtime changes far less often than the canvas. Keeping it
