@@ -71,6 +71,7 @@ export function SourceControlPanel() {
   // array becomes explicit: files appearing later start unchecked instead of
   // silently joining a reviewed selection.
   const [chosenPaths, setChosenPaths] = useState<Record<string, string[] | undefined>>({});
+  const [expandedPaths, setExpandedPaths] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     setChosenPaths((current) => {
@@ -167,6 +168,8 @@ export function SourceControlPanel() {
           const selectedSet = new Set(selected);
           const setSelected = (next: string[]) => setChosenPaths((current) => ({ ...current, [a.id]: next }));
           const detailsAligned = a.pathDetails?.length === paths.length;
+          const expanded = expandedPaths[a.id] === true;
+          const visiblePaths = expanded ? paths : paths.slice(0, 8);
           return (
           <div key={a.id}>
             <div style={groupLabel}>
@@ -200,7 +203,7 @@ export function SourceControlPanel() {
                         <button type="button" onClick={() => setSelected([...paths])} style={{ border: "none", background: "transparent", color: "var(--cv-accent)", padding: 0, cursor: "pointer", fontSize: "inherit" }}>all</button>
                         <button type="button" onClick={() => setSelected([])} style={{ border: "none", background: "transparent", color: "var(--cv-accent)", padding: 0, cursor: "pointer", fontSize: "inherit" }}>none</button>
                       </div>
-                      {paths.slice(0, 8).map((path, index) => {
+                      {visiblePaths.map((path, index) => {
                         const detail = detailsAligned ? a.pathDetails?.[index] : undefined;
                         const label = statusLetter(detail);
                         return (
@@ -222,8 +225,16 @@ export function SourceControlPanel() {
                         );
                       })}
                       {paths.length > 8 && (
-                        <div style={{ ...mono, fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)" }}>
-                          +{paths.length - 8} more selected according to their current state
+                        <div style={{ ...mono, display: "flex", alignItems: "center", gap: 7, fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)" }}>
+                          <span>{expanded ? `showing all ${paths.length} files` : `+${paths.length - 8} more hidden`}</span>
+                          <button
+                            type="button"
+                            aria-label={`${expanded ? "show fewer" : "show all"} files for ${a.name}`}
+                            onClick={() => setExpandedPaths((current) => ({ ...current, [a.id]: !expanded }))}
+                            style={{ border: "none", background: "transparent", color: "var(--cv-accent)", padding: 0, cursor: "pointer", fontSize: "inherit" }}
+                          >
+                            {expanded ? "show less" : "show all"}
+                          </button>
                         </div>
                       )}
                     </>

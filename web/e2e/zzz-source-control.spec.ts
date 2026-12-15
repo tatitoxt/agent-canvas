@@ -83,6 +83,18 @@ test("Source Control lists a workspace shell worktree and opens its terminal", a
     { timeout: 8_000 },
   ).toContain(branch!.trim());
   expect(execFileSync("git", ["-C", worktree!, "log", "-1", "--pretty=%s"], { encoding: "utf8" }).trim()).toBe("e2e: ship dirty file");
+
+  for (let index = 1; index <= 8; index += 1) {
+    writeFileSync(resolve(worktree!, `aa-0${index}.txt`), `bulk ${index}\n`);
+  }
+  writeFileSync(resolve(worktree!, "zz-hidden.txt"), "hidden until expanded\n");
+  await expect(sourceControl).toContainText("0/9 selected", { timeout: 8_000 });
+  await expect(sourceControl).toContainText("+1 more hidden");
+  await expect(sourceControl.getByRole("checkbox", { name: "select zz-hidden.txt" })).toHaveCount(0);
+  await sourceControl.getByRole("button", { name: /show all files for/ }).click();
+  await sourceControl.getByRole("checkbox", { name: "select zz-hidden.txt" }).check();
+  await expect(sourceControl).toContainText("1/9 selected");
+
   await sourceControl.locator("button[title^='open ']").click();
   await expect(page.locator(".terminal-drawer .xterm")).toBeVisible({ timeout: 8_000 });
 });
