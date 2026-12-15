@@ -15,6 +15,11 @@ it("attributes package-runner commands to the executed provider", () => {
   expect(cliBin("yarn exec cowsay")).toBe("cowsay");
 });
 
+it("keeps inherited object keys as plain executable names", () => {
+  expect(cliBin("pnpm exec __proto__")).toBe("__proto__");
+  expect(cliBin("npx constructor")).toBe("constructor");
+});
+
 it("does not treat runner option values as commands", () => {
   expect(cliBin("npx --cache /tmp/npm-cache @openai/codex")).toBe("codex");
   expect(cliBin("npx --package @anthropic-ai/claude-code claude --help")).toBe("claude");

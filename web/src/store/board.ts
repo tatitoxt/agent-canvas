@@ -570,7 +570,8 @@ function packageName(spec: string): string {
 
 function executableFromPackage(spec: string): string {
   const name = packageName(spec);
-  return PACKAGE_COMMAND_ALIASES[name] ?? executableBasename(name);
+  const alias = Object.prototype.hasOwnProperty.call(PACKAGE_COMMAND_ALIASES, name) ? PACKAGE_COMMAND_ALIASES[name] : undefined;
+  return alias ?? executableBasename(name);
 }
 
 function packageRunnerTarget(tokens: string[], start: number): string | null {
