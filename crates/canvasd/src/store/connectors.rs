@@ -374,7 +374,8 @@ fn grant_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<ConnectorGrant> {
     })
 }
 
-fn validate_connector(connector: &NewConnector) -> Result<()> {
+#[doc(hidden)]
+pub fn validate_connector(connector: &NewConnector) -> Result<()> {
     validate_identifier("connector id", &connector.id)?;
     validate_tokenish("service", &connector.service, 32)?;
     validate_text("label", &connector.label, MAX_LABEL_LEN)?;

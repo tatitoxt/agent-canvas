@@ -1,7 +1,8 @@
 use crate::*;
 use canvasd::connectors::{secrets::ConnectorSecretStore, slack};
 use canvasd::store::connectors::{
-    ConnectorGrant, ConnectorRecord, NewConnector, NewConnectorAudit, NewConnectorGrant,
+    validate_connector, ConnectorGrant, ConnectorRecord, NewConnector, NewConnectorAudit,
+    NewConnectorGrant,
 };
 
 const SLACK_POST: &str = "slack.post";
@@ -191,6 +192,7 @@ pub(crate) fn handle_slack_connect(
                 external_account,
                 scopes: vec!["chat:write".into()],
             };
+            validate_connector(&connector).map_err(|e| e.to_string())?;
             secrets
                 .set(&connector.id, SLACK_SECRET_KIND, &token)
                 .map_err(|e| e.to_string())?;
