@@ -1091,6 +1091,16 @@
   max-width: 92px;
 }
 
+@container (max-width: 899px) {
+  .settings-cli-row {
+    grid-template-columns: minmax(105px, 0.9fr) minmax(170px, 1.4fr);
+  }
+
+  .settings-cli-head {
+    display: none;
+  }
+}
+
 .settings-tab:focus-visible,
 .settings-root button:focus-visible,
 .settings-root input:focus-visible,
@@ -1163,14 +1173,6 @@
 
   .settings-agent-metrics {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .settings-cli-row {
-    grid-template-columns: minmax(105px, 0.9fr) minmax(170px, 1.4fr);
-  }
-
-  .settings-cli-head {
-    display: none;
   }
 
   .settings-preview {
