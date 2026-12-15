@@ -829,7 +829,19 @@ export class CanvasClient {
     );
   }
 
+  private controlTransportIsLoopback(): boolean {
+    try {
+      const hostname = new URL(`http://${this.daemonHost}`).hostname.toLowerCase();
+      return hostname === "localhost" || hostname.endsWith(".localhost") || hostname === "[::1]" || hostname.startsWith("127.");
+    } catch {
+      return false;
+    }
+  }
+
   slackConnect(label: string, token: string, boardId: string): Promise<ConnectorRecord> {
+    if (!this.controlTransportIsLoopback()) {
+      return Promise.reject(new Error("Slack credentials cannot be sent over a plaintext remote connection; use an SSH tunnel or open Settings on the daemon host."));
+    }
     return this.connectorRequest(
       this.slackConnectRequests,
       { cmd: "slack_connect", label, token, board_id: boardId },
