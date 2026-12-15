@@ -1,7 +1,12 @@
+import { useLayoutEffect, useState } from "react";
 import { readTopDockControlsBottom } from "../board/viewportChrome";
 import { useBoard } from "../store/board";
 import { CommandCenterContent } from "./CommandCenterPanel";
 import { Icon } from "./icons";
+
+function measureCompactTop() {
+  return Math.max(106, Math.ceil(readTopDockControlsBottom()) + 10);
+}
 
 /** Screen-edge Command Center. On wide screens the board reserves this lane,
  * so the dock behaves like a project sidebar rather than another floating
@@ -9,7 +14,14 @@ import { Icon } from "./icons";
 export function CommandDock({ docked, railLane, compact = false }: { docked: boolean; railLane: number; compact?: boolean }) {
   const closeDock = useBoard((s) => s.setCommandDockOpen);
   const openPanelNode = useBoard((s) => s.openPanelNode);
-  const compactTop = Math.max(106, Math.ceil(readTopDockControlsBottom()) + 10);
+  const [compactTop, setCompactTop] = useState(measureCompactTop);
+  useLayoutEffect(() => {
+    if (!compact) return;
+    const update = () => setCompactTop(measureCompactTop());
+    update();
+    window.addEventListener("resize", update);
+    return () => window.removeEventListener("resize", update);
+  }, [compact]);
 
   return (
     <aside
