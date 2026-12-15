@@ -547,6 +547,77 @@ mod tests {
     }
 
     #[test]
+    fn untrusted_spawn_cannot_link_explicit_or_legacy_bot_reservation() {
+        let root = tempfile::tempdir().unwrap();
+        let db = Store::open(root.path()).unwrap();
+        let bot = Bot {
+            id: uuid::Uuid::new_v4().to_string(),
+            name: "Scout".into(),
+            workspace: String::new(),
+            cli: "claude".into(),
+            instructions: "Review".into(),
+            memory: String::new(),
+            paused: false,
+            minutes: 0,
+            skin: None,
+            avatar: String::new(),
+            memory_off: false,
+        };
+        db.bot_action("main", BotAction::Save { bot: bot.clone() })
+            .unwrap();
+        db.bot_action(
+            "main",
+            BotAction::Reserve {
+                bot,
+                ticket: None,
+                task_id: "panel-task-untrusted".into(),
+                run: "Task untrusted".into(),
+            },
+        )
+        .unwrap();
+
+        for (id, bot_task_id) in [
+            ("explicit-untrusted", Some("panel-task-untrusted")),
+            ("legacy-untrusted", None),
+        ] {
+            db.agent_spawned_with_bot_task(
+                id,
+                "Task untrusted",
+                "claude",
+                "wt",
+                None,
+                "supervised",
+                None,
+                None,
+                bot_task_id,
+                false,
+            )
+            .unwrap();
+            let data = db.bot_action("main", BotAction::List).unwrap();
+            assert_eq!(
+                data.runs[0].agent_id, None,
+                "untrusted spawn linked the bot reservation"
+            );
+        }
+
+        db.agent_spawned_with_bot_task(
+            "operator-trusted",
+            "Task untrusted",
+            "claude",
+            "wt",
+            None,
+            "supervised",
+            None,
+            None,
+            Some("panel-task-untrusted"),
+            true,
+        )
+        .unwrap();
+        let data = db.bot_action("main", BotAction::List).unwrap();
+        assert_eq!(data.runs[0].agent_id.as_deref(), Some("operator-trusted"));
+    }
+
+    #[test]
     fn release_can_restore_the_consumed_reminder_once() {
         let root = tempfile::tempdir().unwrap();
         let db = Store::open(root.path()).unwrap();
