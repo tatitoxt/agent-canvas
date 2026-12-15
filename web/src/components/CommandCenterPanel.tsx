@@ -35,6 +35,10 @@ function dirtyStatus(detail?: { index_status: string; worktree_status: string })
   return `${detail.index_status}${detail.worktree_status}`.replace(/\s/g, "") || "?";
 }
 
+function trimOuterBlankLines(text: string) {
+  return text.replace(/^(?:[ \t]*\r?\n)+/, "").replace(/(?:\r?\n[ \t]*)+$/, "");
+}
+
 type ProjectGroup = {
   key: string;
   title: string;
@@ -285,7 +289,7 @@ function ProjectList({ style, canvas }: { style: React.CSSProperties; canvas: st
     const directBotLink = botLinks.byAgent.get(agent.id) ?? botDirectory[agent.id];
     const runBotLink = botLinks.claimedRuns.has(agent.name) ? undefined : botLinks.byRun.get(agent.name);
     const botLink = botAccess ? directBotLink ?? runBotLink : undefined;
-    const botMemory = botLink && !botLink.bot.memory_off ? botLink.bot.memory.trim() : "";
+    const botMemory = botLink && !botLink.bot.memory_off ? trimOuterBlankLines(botLink.bot.memory) : "";
     const paths = agent.paths ?? [];
     const detailsAligned = agent.pathDetails?.length === paths.length;
     return (
