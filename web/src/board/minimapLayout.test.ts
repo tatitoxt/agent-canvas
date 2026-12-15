@@ -24,4 +24,9 @@ describe("bottom canvas controls", () => {
     expect(bottomLayout(1110, 320, 430)).toMatchObject({ lift: 74, shift: 0 });
     expect(bottomLayout(892, 148, 0, 400)).toEqual({ lift: 74, shift: 0, right: 418 });
   });
+
+  it("raises compact maps instead of sliding them under the zoom controls", () => {
+    expect(bottomLayout(892, 148, 0)).toEqual({ lift: 74, shift: 0, right: 80 });
+    expect(bottomLayout(1024, 148, 0)).toMatchObject({ lift: 0, shift: 0 });
+  });
 });

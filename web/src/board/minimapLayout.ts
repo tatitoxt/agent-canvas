@@ -27,12 +27,8 @@ export function readMinimapSize(): { w: number; h: number } {
   }
 }
 
-function minimumRightGap(width: number) {
-  return width <= MINIMAP_COMPACT_WIDTH ? MINIMAP_RIGHT_GAP_COMPACT : MINIMAP_RIGHT_GAP;
-}
-
 export function minimapRightGap(width: number, mapWidth: number, dockLane = 0, overlayLane = 0) {
-  const minRight = dockLane ? 18 : overlayLane ? overlayLane + 18 : minimumRightGap(width);
+  const minRight = dockLane ? 18 : overlayLane ? overlayLane + 18 : MINIMAP_RIGHT_GAP;
   const desiredRight = width - dockLane - (width / 2 + 176) - mapWidth;
   return Math.max(minRight, desiredRight);
 }
@@ -56,8 +52,7 @@ export function minimapHiddenForWidth() {
  * the bottom chrome instead of letting it sit behind the composer. */
 export function bottomLayout(width: number, mapWidth: number, dockLane: number, overlayLane = 0) {
   const compact = width <= MINIMAP_COMPACT_WIDTH;
-  const minRight = dockLane ? 18 : overlayLane ? overlayLane + 18
-    : compact ? MINIMAP_RIGHT_GAP_COMPACT : MINIMAP_RIGHT_GAP;
+  const minRight = dockLane ? 18 : overlayLane ? overlayLane + 18 : MINIMAP_RIGHT_GAP;
   const availableRight = width - dockLane;
   const composerRight = width / 2 + 160;
   const desiredRight = availableRight - (composerRight + 16) - mapWidth;
@@ -69,5 +64,9 @@ export function bottomLayout(width: number, mapWidth: number, dockLane: number, 
   const needed = Math.max(0, Math.ceil(width / 2 + 160 + 16 + mapWidth + minRight - availableRight));
   const room = Math.max(0, Math.floor(width / 2 - 160 - 206 - 118));
   const raised = needed > room;
-  return { right: minRight, shift: raised ? 0 : needed, lift: raised ? 74 : 0 };
+  // Once the map is vertically clear of the bottom chrome it no longer needs
+  // the zoom pill's horizontal clearance; compact layouts may use the smaller
+  // rail-only inset again. Overlay/docked lanes keep their own hard boundary.
+  const raisedRight = raised && compact && !dockLane && !overlayLane ? MINIMAP_RIGHT_GAP_COMPACT : minRight;
+  return { right: raisedRight, shift: raised ? 0 : needed, lift: raised ? 74 : 0 };
 }
