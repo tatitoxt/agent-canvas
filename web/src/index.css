@@ -1181,6 +1181,23 @@ button.cv-card-close:hover,
     min-width: 96px !important;
   }
 }
+@media (min-width: 560px) and (max-width: 700px) {
+  .cv-bottom-dock-shortcuts-wrap {
+    left: 12px !important;
+    top: 56px !important;
+    transform: none !important;
+  }
+  .cv-bottom-dock-dex-wrap {
+    left: auto !important;
+    right: 12px !important;
+    top: 56px !important;
+    transform: none !important;
+    width: min(320px, calc(100vw - 240px)) !important;
+  }
+  .cv-bottom-dock-dex {
+    width: min(320px, calc(100vw - 240px)) !important;
+  }
+}
 @media (max-width: 360px) {
   .cv-bottom-dock-dex {
     padding-left: 10px !important;

@@ -130,6 +130,17 @@ test("Command Center dock reserves a persistent project lane", async ({ page },i
   expect(compactDexBox).toBeTruthy();
   expect(compactDockBox!.y).toBeGreaterThanOrEqual(compactDexBox!.y + compactDexBox!.height - 1);
   await page.screenshot({path:info.outputPath("compact.png")});
+
+  await page.setViewportSize({width:640,height:360});
+  const shortDockBox=await dock.boundingBox();
+  const shortDexBox=await dex.boundingBox();
+  expect(shortDockBox).toBeTruthy();
+  expect(shortDexBox).toBeTruthy();
+  expect(shortDockBox!.y).toBeGreaterThanOrEqual(shortDexBox!.y + shortDexBox!.height - 1);
+  expect(shortDockBox!.height).toBeGreaterThanOrEqual(170);
+  await expect(dock.getByLabel("Filter projects and agents")).toBeVisible();
+  await page.screenshot({path:info.outputPath("compact-short.png")});
+
   await dock.getByRole("button", { name: "Close Command Center dock" }).click();
   await expect(dock).toBeHidden();
   await expect(shortcuts).toBeVisible();
