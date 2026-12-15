@@ -3,7 +3,7 @@ import { uuidV4 } from "../lib/uuid";
  * canvas. Extracted from board.ts; behavior identical, state composed into
  * the same useBoard store. */
 import { PANEL_META } from "../components/panelMeta";
-import { minimapHiddenForWidth, minimapRightGap, readMinimapRightGap, readMinimapSize } from "../board/minimapLayout";
+import { MINIMAP_BOTTOM_GAP, bottomLayout, minimapHiddenForWidth, readMinimapRightGap, readMinimapSize } from "../board/minimapLayout";
 import { readSafeCanvasLeft, readSafeCanvasTop } from "../board/viewportChrome";
 import {
   hasDirtyVaultPins,
@@ -19,11 +19,11 @@ import type { BoardState } from "./board";
 type SliceSet = (partial: Partial<BoardState> | ((state: BoardState) => Partial<BoardState>)) => void;
 type SliceGet = () => BoardState;
 
-function minimapRightGapAtWidth(get: SliceGet, width: number) {
+function minimapLayoutAtWidth(get: SliceGet, width: number) {
   const lane = 320 + get().rightRailLane;
   const dockOpen = get().commandDockOpen && !get().chromeHidden;
   const docked = dockOpen && width >= 900;
-  return minimapRightGap(
+  return bottomLayout(
     width,
     readMinimapSize().w,
     docked ? lane : 0,
@@ -31,9 +31,61 @@ function minimapRightGapAtWidth(get: SliceGet, width: number) {
   );
 }
 
+function minimapRightGapAtWidth(get: SliceGet, width: number) {
+  return minimapLayoutAtWidth(get, width).right;
+}
+
 function currentMinimapRightGap(get: SliceGet) {
   if (typeof window === "undefined") return readMinimapRightGap();
   return minimapRightGapAtWidth(get, window.innerWidth);
+}
+
+function flowScale(measuredZoom: number, zoomPct: number) {
+  const zoom = Math.min(2, Math.max(0.2, measuredZoom || (zoomPct || 100) / 100));
+  return (screenPx: number) => screenPx / zoom;
+}
+
+/** The bottom-right minimap only blocks a corner of the canvas. Placement
+ * treats it as an obstacle instead of reserving its whole column, so panels
+ * can still use the visible space above it. */
+function minimapObstacleRect(
+  get: SliceGet,
+  viewport: ViewportRect,
+  measuredZoom: number,
+  zoomPct: number,
+): CardRect | null {
+  if (typeof window === "undefined" || minimapHiddenForWidth()) return null;
+  const size = readMinimapSize();
+  const layout = minimapLayoutAtWidth(get, window.innerWidth);
+  const px = flowScale(measuredZoom, zoomPct);
+  return {
+    x: viewport.right - px(layout.right + size.w),
+    y: viewport.bottom - px(MINIMAP_BOTTOM_GAP + layout.lift + size.h),
+    w: px(size.w),
+    h: px(size.h),
+  };
+}
+
+/** Scan a wider viewport band than the conservative fitting rectangle. The
+ * minimap is passed as a concrete obstacle, so this can use space above it
+ * while still avoiding the right-side navigation rail. */
+function panelScanViewport(
+  get: SliceGet,
+  viewport: ViewportRect,
+  safe: { left: number; top: number; right: number; bottom: number },
+  measuredZoom: number,
+  zoomPct: number,
+) {
+  const px = flowScale(measuredZoom, zoomPct);
+  const width = typeof window === "undefined" ? 0 : window.innerWidth;
+  const dockOpen = get().commandDockOpen && !get().chromeHidden;
+  const docked = dockOpen && width >= 900;
+  // A docked Command Center is already outside the React Flow container. In
+  // overlay mode it still occupies the whole right lane, while a closed dock
+  // leaves only the Spaces rail over the canvas.
+  const rightChrome = docked ? 0 : dockOpen ? 320 + (get().rightRailLane || 0) : (get().rightRailLane || 0);
+  const railRight = viewport.right - px(rightChrome + 16) - px(16);
+  return { ...safe, right: Math.max(safe.right, railRight) };
 }
 
 // Collapsed cards still need the full 24px chrome row: 6px padding on both
@@ -176,6 +228,7 @@ function scanClearPosition(
   preferredY: number,
   measuredZoom: number,
   zoomPct: number,
+  extraObstacles: CardRect[] = [],
 ) {
   const zoom = Math.min(2, Math.max(0.2, measuredZoom || (zoomPct || 100) / 100));
   const px = (screenPx: number) => screenPx / zoom;
@@ -186,7 +239,7 @@ function scanClearPosition(
   if (maxX < minX || maxY < minY) return { x: minX, y: minY };
   const clampX = (v: number) => Math.min(Math.max(v, minX), maxX);
   const clampY = (v: number) => Math.min(Math.max(v, minY), maxY);
-  const occupied = occupiedCardRects(state, board);
+  const occupied = [...occupiedCardRects(state, board), ...extraObstacles];
   if (!occupied.length) return { x: clampX(preferredX), y: clampY(preferredY) };
   const step = Math.max(px(16), 16);
   const gap = px(12);
@@ -287,7 +340,8 @@ export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState,
         right: Math.max(safe.right, viewport.right + spanX),
         bottom: Math.max(safe.bottom, viewport.bottom + spanY),
       };
-      const clear = scanClearPosition(get(), board, scanSafe, w, h, preferredX, preferredY, measuredZoom, get().zoomPct);
+      const obstacle = minimapObstacleRect(get, viewport, measuredZoom, get().zoomPct);
+      const clear = scanClearPosition(get(), board, scanSafe, w, h, preferredX, preferredY, measuredZoom, get().zoomPct, obstacle ? [obstacle] : []);
       x = clear.x;
       y = clear.y;
     }
@@ -354,6 +408,7 @@ export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState,
         w = Math.max(meta?.minW ?? 240, Math.min(w, availableW));
         h = Math.max(meta?.minH ?? 180, Math.min(h, availableH));
       }
+      let placementSafe = safe;
       const minX = safe.left;
       const maxX = safe.right - w;
       const minY = safe.top;
@@ -368,12 +423,17 @@ export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState,
         const preferredX = panel === "inbox" ? maxX : centeredX + cascade;
         const preferredY = minY + (maxY - minY) * 0.12 + cascade;
 
-        const clear = scanClearPosition(get(), board, safe, w, h, preferredX, preferredY, measuredZoom, get().zoomPct);
+        const scanSafe = panelScanViewport(get, viewport, safe, measuredZoom, get().zoomPct);
+        placementSafe = scanSafe;
+        const obstacle = minimapObstacleRect(get, viewport, measuredZoom, get().zoomPct);
+        const clear = scanClearPosition(get(), board, scanSafe, w, h, preferredX, preferredY, measuredZoom, get().zoomPct, obstacle ? [obstacle] : []);
         x = clear.x;
         y = clear.y;
       }
-      x = maxX >= minX ? Math.min(Math.max(x, minX), maxX) : minX;
-      y = maxY >= minY ? Math.min(Math.max(y, minY), maxY) : minY;
+      const placeMaxX = placementSafe.right - w;
+      const placeMaxY = placementSafe.bottom - h;
+      x = placeMaxX >= placementSafe.left ? Math.min(Math.max(x, placementSafe.left), placeMaxX) : placementSafe.left;
+      y = placeMaxY >= placementSafe.top ? Math.min(Math.max(y, placementSafe.top), placeMaxY) : placementSafe.top;
     }
     const m = { ...(get().panelNodes[board] ?? {}), [id]: { panel, x, y, w, h, ...(task && { task }) } };
     const next = { ...get().panelNodes, [board]: m };

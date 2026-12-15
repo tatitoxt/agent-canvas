@@ -1404,6 +1404,15 @@ test("dense panel openings use free viewport slots without covering each other",
       expect(overlapX > 1 && overlapY > 1, `${panels[i][1]} and ${panels[j][1]} overlap: ${JSON.stringify({ a, b })}`).toBe(false);
     }
   }
+
+  const minimap = await page.locator(".react-flow__minimap").boundingBox();
+  expect(minimap).not.toBeNull();
+  for (const [, key] of panels) {
+    const box = boxes[key];
+    const overlapX = Math.min(box.x + box.width, minimap!.x + minimap!.width) - Math.max(box.x, minimap!.x);
+    const overlapY = Math.min(box.y + box.height, minimap!.y + minimap!.height) - Math.max(box.y, minimap!.y);
+    expect(overlapX > 1 && overlapY > 1, `${key} overlaps the minimap`).toBe(false);
+  }
 });
 
 test("Memory panel saves and reloads shared repo context", async ({ page }) => {
