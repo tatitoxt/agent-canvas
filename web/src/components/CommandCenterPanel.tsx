@@ -35,6 +35,10 @@ function dirtyStatus(detail?: { index_status: string; worktree_status: string })
   return `${detail.index_status}${detail.worktree_status}`.replace(/\s/g, "") || "?";
 }
 
+function trimOuterBlankLines(text: string) {
+  return text.replace(/^(?:[ \t]*\r?\n)+/, "").replace(/(?:\r?\n[ \t]*)+$/, "");
+}
+
 type ProjectGroup = {
   key: string;
   title: string;
@@ -158,16 +162,20 @@ function ProjectList({ style, canvas }: { style: React.CSSProperties; canvas: st
   const botLinks = useMemo(() => {
     const byAgent = new Map<string, { bot: Bot }>();
     const byRun = new Map<string, { bot: Bot }>();
+    const claimedRuns = new Set<string>();
     for (const nodes of Object.values(panelNodes)) {
       for (const node of Object.values(nodes)) {
         const task = node.task;
         if (!task?.bot) continue;
         const link = { bot: task.bot };
         if (task.agentId) byAgent.set(task.agentId, link);
-        if (task.run) byRun.set(task.run, link);
+        if (task.run) {
+          byRun.set(task.run, link);
+          if (task.agentId) claimedRuns.add(task.run);
+        }
       }
     }
-    return { byAgent, byRun };
+    return { byAgent, byRun, claimedRuns };
   }, [panelNodes]);
   const botBoardKey = [...new Set(agents.map((agent) => agent.board_id ?? "main"))].sort().join("|");
   const agentBoardKey = agents.map((agent) => `${agent.board_id ?? "main"}:${agent.id}`).sort().join("|");
@@ -278,7 +286,10 @@ function ProjectList({ style, canvas }: { style: React.CSSProperties; canvas: st
     const workspaceName = agent.workspace_id ? workspaces[agent.workspace_id]?.name ?? "Missing workspace" : boards[boardId] ?? "Main";
     const usage = agent.usage;
     const outputSize = formatBytes(agent.output_bytes);
-    const botLink = botAccess ? botLinks.byAgent.get(agent.id) ?? botLinks.byRun.get(agent.name) ?? botDirectory[agent.id] : undefined;
+    const directBotLink = botLinks.byAgent.get(agent.id) ?? botDirectory[agent.id];
+    const runBotLink = botLinks.claimedRuns.has(agent.name) ? undefined : botLinks.byRun.get(agent.name);
+    const botLink = botAccess ? directBotLink ?? runBotLink : undefined;
+    const botMemory = botLink && !botLink.bot.memory_off ? trimOuterBlankLines(botLink.bot.memory) : "";
     const paths = agent.paths ?? [];
     const detailsAligned = agent.pathDetails?.length === paths.length;
     return (
@@ -360,7 +371,19 @@ function ProjectList({ style, canvas }: { style: React.CSSProperties; canvas: st
             {botLink && (
               <div className="cv-agent-bot">
                 <BotFace bot={botLink.bot} size={28} />
-                <div><b>Bot · {botLink.bot.name}</b><p title={botLink.bot.instructions}>{botLink.bot.instructions}</p><small>{botLink.bot.memory_off ? "Memory off" : botLink.bot.memory.trim() ? "Memory included" : "No saved memory"}</small></div>
+                <div className="cv-agent-bot-copy">
+                  <b>Bot · {botLink.bot.name}</b>
+                  <div className="cv-agent-bot-context">
+                    <span>Instructions</span>
+                    <p tabIndex={0}>{botLink.bot.instructions}</p>
+                  </div>
+                  {botLink.bot.memory_off ? <small>Memory off</small> : botMemory ? (
+                    <div className="cv-agent-bot-context">
+                      <span>Memory</span>
+                      <p tabIndex={0}>{botMemory}</p>
+                    </div>
+                  ) : <small>No saved memory</small>}
+                </div>
               </div>
             )}
             <div className="cv-agent-detail-actions">

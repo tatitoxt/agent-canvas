@@ -284,17 +284,39 @@
 .cv-agent-paths small { color: var(--cc-muted); }
 .cv-agent-bot {
   grid-template-columns: 28px minmax(0, 1fr);
-  align-items: center;
+  align-items: start;
   column-gap: 8px;
   padding-top: 2px;
 }
-.cv-agent-bot b, .cv-agent-bot p, .cv-agent-bot small {
+.cv-agent-bot-copy {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+.cv-agent-bot-copy b, .cv-agent-bot-copy small {
   display: block;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.cv-agent-bot b { color: var(--cv-ink); }
-.cv-agent-bot p { margin: 0; }
+.cv-agent-bot-copy b { color: var(--cv-ink); }
+.cv-agent-bot-context {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.cv-agent-bot-context span {
+  color: var(--cc-muted);
+  font-size: var(--cv-text-xxs);
+}
+.cv-agent-bot-context p {
+  margin: 0;
+  max-height: 112px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+  color: var(--cv-text-main);
+}
 .cv-agent-detail-actions { display: flex; flex-wrap: wrap; gap: 6px; }

@@ -441,9 +441,20 @@ test("Task drafts survive reload independently and Start launches a single PTY",
     await expect(agents.getByText("Show task")).toBeVisible();
     await agents.getByText("Show task").click();
     await expect(agents).toHaveCount(1);
+    // The terminal preview grows line-by-line as xterm consumes the shell
+    // output. Zoom-to-fit can only frame the size that exists when clicked,
+    // so wait for two consecutive stable measurements before exercising it.
+    let previousSize = "";
+    let stableMeasurements = 0;
+    await expect(async () => {
+      await page.waitForTimeout(160);
+      const box = await agents.boundingBox();
+      const size = box ? `${Math.round(box.width)}x${Math.round(box.height)}` : "";
+      stableMeasurements = size && size === previousSize ? stableMeasurements + 1 : 0;
+      previousSize = size;
+      expect(stableMeasurements).toBeGreaterThanOrEqual(2);
+    }).toPass({ timeout: 6000 });
     await page.getByTitle("Zoom to fit — frame the whole board").click();
-    await expect(agents).toBeInViewport({ ratio: 0.98 });
-    await expect(one).toBeInViewport({ ratio: 0.98 });
     await page.locator(".react-flow__viewport").evaluate(async el => {
       let previous = "";
       for (let i = 0; i < 60; i++) {
@@ -453,6 +464,8 @@ test("Task drafts survive reload independently and Start launches a single PTY",
         previous = current;
       }
     });
+    await expect(agents).toBeInViewport({ ratio: 0.98 });
+    await expect(one).toBeInViewport({ ratio: 0.98 });
     const dock = (await page.locator(".cv-bottom-dock-actions").boundingBox())!;
     const terminal = (await agents.boundingBox())!;
     const task = (await one.boundingBox())!;

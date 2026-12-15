@@ -37,7 +37,7 @@ exec cat
     await panel.getByText("Save bot").click();
     await panel.getByText("Edit",{exact:true}).click();
     await panel.locator(".bot-context summary").click();
-    await panel.getByLabel("Memory").fill("Safari first");
+    await panel.getByLabel("Memory").fill(`    indented memory block\nSafari first.\n${"Prefer serial runs and small PRs.\n".repeat(8)}End of memory.`);
     await panel.screenshot({path:info.outputPath("profile.png")});
     await panel.getByText("Save bot").click();
     const draft=panel.getByLabel("Draft task with Scout");
@@ -62,15 +62,38 @@ exec cat
     await dock.locator(".cv-detail-toggle").first().click();
     const detail=dock.locator("[data-testid^='command-agent-detail-']").first();
     await expect(detail).toContainText("Bot · Scout");
-    await expect(detail).toContainText("Memory included");
+    await expect(detail).toContainText("Memory");
+    await expect(detail).toContainText("Safari first");
+    const memoryText = await detail.locator(".cv-agent-bot-context").nth(1).locator("p").evaluate((el) => (el as HTMLElement).textContent ?? "");
+    expect(memoryText.startsWith("    indented memory block")).toBeTruthy();
+    expect(await detail.locator(".cv-agent-bot-context p").first().evaluate((el) => (el as HTMLElement).tabIndex)).toBe(0);
+    await expect(detail).toContainText("End of memory");
     await expect(detail).toContainText("Check accessibility");
+    const memoryBox = detail.locator(".cv-agent-bot-context").nth(1).locator("p");
+    const memoryMetrics = await memoryBox.evaluate((el) => ({ client: el.clientHeight, scroll: el.scrollHeight }));
+    expect(memoryMetrics.client).toBeLessThanOrEqual(113);
+    expect(memoryMetrics.scroll).toBeGreaterThan(memoryMetrics.client);
+    await dock.screenshot({path:info.outputPath("bot-context-detail.png")});
     await page.getByRole("button",{name:"Toggle Command Center dock"}).click();
+    const agentCard=page.locator(".react-flow__node-agent").first();
+    await agentCard.click({button:"right",position:{x:30,y:30}});
+    await page.getByRole("button",{name:/duplicate agent/}).click();
+    await expect(page.locator(".react-flow__node-agent")).toHaveCount(2);
+    await page.getByRole("button",{name:"Toggle Command Center dock"}).click();
+    const toggles=dock.locator(".cv-detail-toggle");
+    await expect(toggles).toHaveCount(2);
+    for (const index of [0,1]) {
+      const toggle=toggles.nth(index);
+      if (await toggle.getAttribute("aria-expanded") !== "true") await toggle.click();
+    }
+    await expect(dock.getByText("Bot · Scout",{exact:true})).toHaveCount(1);
+
     await panel.getByRole("button",{name:"Pause",exact:true}).click();
     await expect(draft).toBeDisabled();
     await page.reload();
     await expect(panel.getByText(/Existing runs continue/)).toBeVisible();
     await expect(draft).toBeDisabled();
-    await expect(page.locator(".react-flow__node-agent")).toHaveCount(1);
+    await expect(page.locator(".react-flow__node-agent")).toHaveCount(2);
     await panel.screenshot({path:info.outputPath("paused.png")});
     await panel.getByRole("button",{name:"Resume",exact:true}).click();
     await expect(draft).toBeEnabled();
