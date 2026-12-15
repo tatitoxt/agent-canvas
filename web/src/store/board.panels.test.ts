@@ -443,6 +443,34 @@ describe("panel nodes", () => {
     }
   });
 
+  it("uses exact edge-to-edge gaps too narrow for padded candidates", () => {
+    useBoard.setState({
+      viewportRect: { left: 0, top: 72, right: 1000, bottom: 913 },
+      viewportZoom: 1,
+      zoomPct: 100,
+      rightRailLane: 0,
+      commandDockOpen: false,
+      chromeHidden: false,
+      agents: {
+        left: { id: "left", name: "left", command: "bash", status: "waiting", board_id: "main" } as never,
+        right: { id: "right", name: "right", command: "bash", status: "waiting", board_id: "main" } as never,
+      },
+      positions: {
+        left: { x: 16, y: 72 },
+        right: { x: 610, y: 72 },
+      },
+      agentSizes: {
+        left: { w: 174, h: 770 },
+        right: { w: 300, h: 770 },
+      },
+    });
+    useBoard.getState().openPanelNode("files");
+    const files = node("panel-files")!;
+    expect(files.w).toBe(PANEL_META.files.w);
+    expect(files.h).toBe(PANEL_META.files.h);
+    expect(files.x).toBe(190);
+  });
+
   it("shrinks a crowded default panel into a clear lower lane", () => {
     useBoard.setState({
       viewportRect: { left: 0, top: 72, right: 1280, bottom: 913 },

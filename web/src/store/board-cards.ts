@@ -283,6 +283,13 @@ function scanClearPositionDetailed(
   const ys = new Set<number>([clampY(preferredY), minY, maxY]);
   const softOccupied = [...occupied, ...extraObstacles];
   for (const other of softOccupied) {
+    // Exact contact is overlap-free. Keep these candidates alongside the
+    // padded versions, or narrow gaps whose usable width is precisely the
+    // panel width become invisible to the scan.
+    xs.add(clampX(other.x - w));
+    xs.add(clampX(other.x + other.w));
+    ys.add(clampY(other.y - h));
+    ys.add(clampY(other.y + other.h));
     xs.add(clampX(other.x - w - gap));
     xs.add(clampX(other.x + other.w + gap));
     ys.add(clampY(other.y - h - gap));
