@@ -273,6 +273,67 @@ export function loadCanvasValue<T>(
   return fallback === undefined ? {} as T : mergePending(fallback as T);
 }
 
+export const NOTIFICATION_LOG_KEY = "cv-notificationlog";
+const MAX_NOTIFICATION_LOG_ENTRIES = 60;
+
+export type NotificationCenterStorage = {
+  seq: number;
+  entries: BoardState["notificationLog"];
+};
+
+export function normalizeNotificationCenter(value: unknown): NotificationCenterStorage {
+  const input = value && typeof value === "object" ? value as Partial<NotificationCenterStorage> : {};
+  const entries = (Array.isArray(input.entries) ? input.entries : [])
+    .filter((entry): entry is BoardState["notificationLog"][number] =>
+      !!entry && typeof entry === "object" &&
+      Number.isFinite(entry.id) &&
+      typeof entry.text === "string" &&
+      Number.isFinite(entry.at),
+    )
+    .slice(-MAX_NOTIFICATION_LOG_ENTRIES);
+  const maxEntryId = entries.reduce((max, entry) => Math.max(max, entry.id), 0);
+  return {
+    seq: Math.max(Number.isFinite(input.seq) ? Number(input.seq) : 0, maxEntryId),
+    entries,
+  };
+}
+
+/** Restore the canvas-scoped notification-center feed. Entries written before
+ * the first snapshot are renumbered after the restored feed instead of being
+ * discarded or colliding with restored ids. */
+export function loadNotificationCenterForCanvas(
+  canvasId: string | null,
+  previousCanvasId: string | null,
+  current: NotificationCenterStorage,
+): NotificationCenterStorage {
+  const mergePending = (restored: NotificationCenterStorage, pending: NotificationCenterStorage) => {
+    const cleanRestored = normalizeNotificationCenter(restored);
+    if (previousCanvasId !== null) return cleanRestored;
+    const cleanPending = normalizeNotificationCenter(pending);
+    if (!cleanPending.entries.length) return cleanRestored;
+    let seq = Math.max(cleanRestored.seq, cleanPending.seq);
+    const entries = [...cleanRestored.entries];
+    for (const entry of cleanPending.entries) {
+      seq += 1;
+      entries.push({ ...entry, id: seq });
+    }
+    entries.sort((a, b) => a.at - b.at || a.id - b.id);
+    return { seq, entries: entries.slice(-MAX_NOTIFICATION_LOG_ENTRIES) };
+  };
+  // A failed write means this canvas's in-memory fallback is newer than any
+  // stale scoped key. loadCanvasValue only consults fallbacks after the stored
+  // keys are missing/invalid, so notification history must check it first.
+  const fallback = canvasId ? canvasMemoryFallbacks.get(canvasId)?.get(NOTIFICATION_LOG_KEY) : undefined;
+  if (fallback !== undefined) return normalizeNotificationCenter(fallback);
+  return normalizeNotificationCenter(loadCanvasValue(
+    NOTIFICATION_LOG_KEY,
+    canvasId,
+    previousCanvasId,
+    current,
+    mergePending,
+  ));
+}
+
 export function loadOrchestratorsForCanvas(
   canvasId: string | null,
   previousCanvasId: string | null,

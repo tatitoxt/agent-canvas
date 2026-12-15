@@ -92,6 +92,11 @@ type ConnectionSliceDeps = {
   loadThreadLogForCanvas: (canvasId: string | null, previousCanvasId: string | null, currentLog: BoardState["threadLog"]) => BoardState["threadLog"];
   loadOrchestratorsForCanvas: (canvasId: string | null, previousCanvasId: string | null, current: BoardState["orchestrators"]) => BoardState["orchestrators"];
   loadLedgerForCanvas: (canvasId: string | null, previousCanvasId: string | null, current: BoardState["acctLedger"]) => BoardState["acctLedger"];
+  loadNotificationCenterForCanvas: (
+    canvasId: string | null,
+    previousCanvasId: string | null,
+    current: { seq: number; entries: BoardState["notificationLog"] },
+  ) => { seq: number; entries: BoardState["notificationLog"] };
   normalizeSavedShapes: (raw: BoardState["shapes"]) => BoardState["shapes"];
   logLine: (log: BoardState["threadLog"], role: BoardState["threadLog"][number]["role"], text: string, agentId?: string, storageKey?: string | null, metadata?: Pick<BoardState["threadLog"][number], "coordinatorReceiptId">) => BoardState["threadLog"];
   threadKeyForCanvas: (canvasId: string | null | undefined) => string | null;
@@ -198,6 +203,7 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
     loadThreadLogForCanvas,
     loadOrchestratorsForCanvas,
     loadLedgerForCanvas,
+    loadNotificationCenterForCanvas,
     normalizeSavedShapes,
     logLine,
     threadKeyForCanvas,
@@ -958,6 +964,10 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
             const boards = Object.fromEntries(
               (msg.boards ?? []).map((b) => [b.board_id, b.name]),
             );
+            const notificationCenter = loadNotificationCenterForCanvas(snapshotCanvasId, previousCanvasId, {
+              seq: get().notificationSeq,
+              entries: get().notificationLog,
+            });
             // Drop canvas terminal cards whose agent no longer exists
             // (killed server-side) — a card would show a dead shell.
             const scopedTermNodes = loadCanvasValue("cv-termnodes", snapshotCanvasId, previousCanvasId, get().termNodes);
@@ -1000,6 +1010,8 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
               positions,
               edges,
               dismissedReturns: loadCanvasValue(DISMISSED_RETURNS_KEY, snapshotCanvasId, previousCanvasId, get().dismissedReturns),
+              notificationLog: notificationCenter.entries,
+              notificationSeq: notificationCenter.seq,
               workspaces,
               approvals: msg.approvals ?? {},
               approvalRequests: {},
