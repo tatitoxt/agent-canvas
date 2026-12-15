@@ -2893,7 +2893,7 @@ test("mobile bottom dock stays clear of the spawn and group control band", async
   expect(dockRect).not.toBeNull();
   expect(dexRect).not.toBeNull();
   expect(spawnRect).not.toBeNull();
-  expect(dockRect!.y + dockRect!.height).toBeLessThan(dexRect!.y);
+  expect(dockRect!.x + dockRect!.width).toBeLessThanOrEqual(dexRect!.x);
   expect(dexRect!.y + dexRect!.height).toBeLessThan(spawnRect!.y);
   const hitTargets = await page.evaluate(() => {
     const dock = document.querySelector(".cv-bottom-dock-actions")!.getBoundingClientRect();
