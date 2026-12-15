@@ -72,7 +72,14 @@ export function ConnectorSettings() {
     () => [...boardBots].sort((a, b) => a.name.localeCompare(b.name)),
     [boardBots],
   );
-  const botNames = useMemo(() => new Map(sortedBots.map((bot) => [bot.id, bot.name])), [sortedBots]);
+  const botNames = useMemo(() => {
+    const nameCounts = new Map<string, number>();
+    for (const bot of sortedBots) nameCounts.set(bot.name, (nameCounts.get(bot.name) ?? 0) + 1);
+    return new Map(sortedBots.map((bot) => [
+      bot.id,
+      (nameCounts.get(bot.name) ?? 0) > 1 ? `${bot.name} · ${bot.id.slice(0, 8)}` : bot.name,
+    ]));
+  }, [sortedBots]);
   const slackConnectors = useMemo(
     () => (inventory?.connectors ?? []).filter((connector) => connector.service === "slack"),
     [inventory],
@@ -246,7 +253,7 @@ export function ConnectorSettings() {
                 <option value="" disabled>choose {grantHolderKind === "bot" ? "a bot" : "an agent"}</option>
                 <option value="*">any {grantHolderKind} on this board</option>
                 {grantHolderKind === "bot"
-                  ? sortedBots.map((bot) => <option key={bot.id} value={bot.id}>{bot.name}</option>)
+                  ? sortedBots.map((bot) => <option key={bot.id} value={bot.id}>{botNames.get(bot.id) ?? bot.name}</option>)
                   : boardAgents.map((agent) => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
               </select>
             </label>

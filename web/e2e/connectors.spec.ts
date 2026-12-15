@@ -14,16 +14,24 @@ function saveConnectorBot(): Promise<void> {
       try { ws.close(); } catch {}
       rejectPromise(new Error("bot save timed out"));
     }, 6_000);
-    ws.onopen = () => {
+    const bots = [
+      {
+        id: "4b37c26e-83ac-4f1d-a53f-c8f9eb48b202",
+        name: "Connector Scout",
+      },
+      { id: "aaaaaaaa-83ac-4f1d-a53f-c8f9eb48b202", name: "Duplicate Scout" },
+      { id: "bbbbbbbb-83ac-4f1d-a53f-c8f9eb48b202", name: "Duplicate Scout" },
+    ];
+    let index = 0;
+    const sendNext = () => {
+      const bot = bots[index];
       ws.send(JSON.stringify({
         cmd: "bots",
         board: "main",
-        request_id: "seed-connector-bot",
+        request_id: `seed-connector-bot-${index}`,
         action: {
           kind: "save",
           bot: {
-            id: "4b37c26e-83ac-4f1d-a53f-c8f9eb48b202",
-            name: "Connector Scout",
             workspace: "",
             cli: "claude",
             instructions: "Post concise connector updates.",
@@ -32,18 +40,30 @@ function saveConnectorBot(): Promise<void> {
             memory_off: false,
             paused: false,
             minutes: 0,
+            ...bot,
           },
         },
       }));
     };
+    ws.onopen = sendNext;
     ws.onmessage = (ev) => {
       if (typeof ev.data !== "string") return;
       const msg = JSON.parse(ev.data);
-      if (msg.type === "bots" && msg.request_id === "seed-connector-bot") {
-        clearTimeout(timer);
-        ws.close();
-        if (msg.error) rejectPromise(new Error(msg.error));
-        else resolvePromise();
+      if (msg.type === "bots" && msg.request_id === `seed-connector-bot-${index}`) {
+        if (msg.error) {
+          clearTimeout(timer);
+          ws.close();
+          rejectPromise(new Error(msg.error));
+          return;
+        }
+        index += 1;
+        if (index === bots.length) {
+          clearTimeout(timer);
+          ws.close();
+          resolvePromise();
+        } else {
+          sendNext();
+        }
       }
     };
     ws.onerror = () => {
@@ -71,7 +91,10 @@ test("Slack connector connects, creates a posting grant, and shows audited activ
   await expect(settings.getByText("Canvas E2E (TE2E12345) · scopes: chat:write")).toBeVisible();
 
   await settings.locator("select[aria-label='Grant holder type']").selectOption("bot");
-  await settings.locator("select[aria-label='Grant holder target']").selectOption({ label: "Connector Scout" });
+  const holderTarget = settings.locator("select[aria-label='Grant holder target']");
+  await expect(holderTarget.locator("option", { hasText: "Duplicate Scout · aaaaaaaa" })).toHaveCount(1);
+  await expect(holderTarget.locator("option", { hasText: "Duplicate Scout · bbbbbbbb" })).toHaveCount(1);
+  await holderTarget.selectOption({ label: "Connector Scout" });
   await settings.getByLabel("Channel ID").fill("C0123456789");
   await settings.getByRole("button", { name: "allow posts" }).click();
   await expect(settings.locator(".connector-list-row").first()).toContainText("bot · Connector Scout", { timeout: 10_000 });
