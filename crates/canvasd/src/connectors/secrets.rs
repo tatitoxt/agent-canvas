@@ -176,6 +176,7 @@ impl ConnectorSecretStore {
 
         let mut tmp = tempfile::NamedTempFile::new_in(dir)
             .context("failed to create connector secret temporary file")?;
+        owner_only_permissions(tmp.path())?;
         tmp.write_all(&encoded)
             .context("failed to write connector secret temporary file")?;
         tmp.as_file()

@@ -73,6 +73,16 @@ Worktree paths are stored **relative** (`.canvas-worktrees/<id>`) in the
 the workspace repo when set, else `CANVAS_REPO`. This is what lets
 `.canvas/` be moved between machines/checkouts without breaking the board.
 
+External connector metadata is separate from connector credentials. The
+`connectors`, `connector_grants` and `connector_audit` tables carry service
+metadata, permission grants and operator-visible audit events only — never
+tokens. `src/connectors/secrets.rs` stores credential values in the system
+credential store when available (macOS Keychain, Windows Credential Manager
+or Linux Secret Service). Headless hosts without Secret Service fall back to
+`connector-secrets.json` in the user config directory with owner-only `0600`
+permissions. Portable backups disable connector state and grants so a copied
+board cannot inherit live external access.
+
 ### Server (`src/main.rs`)
 
 axum on `127.0.0.1:4242` (or `CANVAS_PORT`):
