@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { bottomLayout } from "./minimapLayout";
+import { bottomLayout, minimapRightGap } from "./minimapLayout";
 
 describe("bottom canvas controls", () => {
   it("places the minimap immediately right of Ask Clave when there is room", () => {
@@ -28,5 +28,7 @@ describe("bottom canvas controls", () => {
   it("raises compact maps instead of sliding them under the zoom controls", () => {
     expect(bottomLayout(892, 148, 0)).toEqual({ lift: 74, shift: 0, right: 80 });
     expect(bottomLayout(1024, 148, 0)).toMatchObject({ lift: 0, shift: 0 });
+    expect(minimapRightGap(892, 148)).toBe(80);
+    expect(minimapRightGap(1024, 148)).toBe(188);
   });
 });

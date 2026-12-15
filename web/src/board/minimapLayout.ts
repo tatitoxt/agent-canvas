@@ -28,9 +28,7 @@ export function readMinimapSize(): { w: number; h: number } {
 }
 
 export function minimapRightGap(width: number, mapWidth: number, dockLane = 0, overlayLane = 0) {
-  const minRight = dockLane ? 18 : overlayLane ? overlayLane + 18 : MINIMAP_RIGHT_GAP;
-  const desiredRight = width - dockLane - (width / 2 + 176) - mapWidth;
-  return Math.max(minRight, desiredRight);
+  return bottomLayout(width, mapWidth, dockLane, overlayLane).right;
 }
 
 /** The live right inset for an undocked minimap. */
