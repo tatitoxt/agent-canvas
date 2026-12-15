@@ -1478,6 +1478,9 @@ impl Store {
             ("automations", "SELECT COUNT(*) FROM automations"),
             ("loops", "SELECT COUNT(*) FROM loops"),
             ("memory_cards", "SELECT COUNT(*) FROM memory_cards"),
+            ("connectors", "SELECT COUNT(*) FROM connectors"),
+            ("connector_grants", "SELECT COUNT(*) FROM connector_grants"),
+            ("connector_audit", "SELECT COUNT(*) FROM connector_audit"),
         ] {
             let exists: bool = conn.query_row(
                 "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",

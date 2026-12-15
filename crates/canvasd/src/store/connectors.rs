@@ -167,6 +167,15 @@ impl Store {
     pub fn connector_grant_create(&self, grant: &NewConnectorGrant) -> Result<ConnectorGrant> {
         validate_grant(grant)?;
         let conn = self.conn.lock().unwrap();
+        let connector_exists: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM connectors WHERE id=?1)",
+            [&grant.connector_id],
+            |row| row.get(0),
+        )?;
+        ensure!(
+            connector_exists,
+            "connector grant references a missing connector"
+        );
         conn.execute(
             "INSERT INTO connector_grants
              (id, connector_id, capability, resource, holder_kind, holder_id, board_id, mode, expires_at)
@@ -269,7 +278,7 @@ impl Store {
             "SELECT id, connector_id, grant_id, agent_id, board_id, capability, resource, status, detail, created_at
              FROM connector_audit
              WHERE board_id=?1
-             ORDER BY created_at DESC, id DESC
+             ORDER BY rowid DESC
              LIMIT ?2",
         )?;
         let rows = query
@@ -528,6 +537,20 @@ mod tests {
         bad.id = "slack:t123".into();
         bad.service = String::new();
         assert!(store.connector_save(&bad).is_err());
+        store.connector_save(&connector("slack:t123")).unwrap();
+        assert!(store
+            .connector_grant_create(&NewConnectorGrant {
+                id: "grant-missing".into(),
+                connector_id: "slack:missing".into(),
+                capability: "slack.post".into(),
+                resource: "#dev".into(),
+                holder_kind: "bot".into(),
+                holder_id: "bot-1".into(),
+                board_id: "main".into(),
+                mode: "ask".into(),
+                expires_at: None,
+            })
+            .is_err());
         assert!(store
             .connector_grant_create(&NewConnectorGrant {
                 id: "grant-1".into(),

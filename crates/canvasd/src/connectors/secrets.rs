@@ -36,7 +36,7 @@ pub enum SecretBackend {
 #[derive(Debug)]
 pub struct ConnectorSecretStore {
     backend: SecretBackend,
-    fallback_file: PathBuf,
+    fallback_file: Option<PathBuf>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -52,16 +52,18 @@ impl ConnectorSecretStore {
     /// keyring initializes its platform store lazily and the fallback file is
     /// only created by the first write.
     pub fn detect() -> Result<Self> {
-        let config_dir = paths::canvas_config_dir()
-            .ok_or_else(|| anyhow!("cannot resolve the user config directory"))?;
         let backend = if keyring::Entry::store_status().is_ok() {
             SecretBackend::SystemKeychain
         } else {
             SecretBackend::ConfigFile
         };
+        let fallback_file = paths::canvas_config_dir().map(|dir| dir.join(FILE_NAME));
+        if backend == SecretBackend::ConfigFile && fallback_file.is_none() {
+            return Err(anyhow!("cannot resolve the user config directory"));
+        }
         Ok(Self {
             backend,
-            fallback_file: config_dir.join(FILE_NAME),
+            fallback_file,
         })
     }
 
@@ -69,8 +71,8 @@ impl ConnectorSecretStore {
         self.backend
     }
 
-    pub fn fallback_file(&self) -> &Path {
-        &self.fallback_file
+    pub fn fallback_file(&self) -> Option<&Path> {
+        self.fallback_file.as_deref()
     }
 
     pub fn set(&self, connector_id: &str, kind: &str, secret: &str) -> Result<()> {
@@ -124,14 +126,15 @@ impl ConnectorSecretStore {
     }
 
     fn read_file(&self) -> Result<SecretFile> {
-        if !self.fallback_file.is_file() {
+        let fallback_file = self.required_fallback_file()?;
+        if !fallback_file.is_file() {
             return Ok(SecretFile {
                 version: FORMAT_VERSION,
                 ..SecretFile::default()
             });
         }
         let mut text = String::new();
-        fs::File::open(&self.fallback_file)
+        fs::File::open(fallback_file)
             .with_context(|| "failed to open connector secret fallback file".to_string())?
             .read_to_string(&mut text)
             .with_context(|| "failed to read connector secret fallback file".to_string())?;
@@ -152,7 +155,7 @@ impl ConnectorSecretStore {
     /// atomically enough for operator-driven connect/disconnect actions.
     fn update_file(&self, mutate: impl FnOnce(&mut SecretFile)) -> Result<()> {
         let dir = self
-            .fallback_file
+            .required_fallback_file()?
             .parent()
             .ok_or_else(|| anyhow!("connector secret fallback path has no parent"))?;
         fs::create_dir_all(dir).context("failed to create connector secret config directory")?;
@@ -182,12 +185,19 @@ impl ConnectorSecretStore {
         tmp.as_file()
             .sync_all()
             .context("failed to sync connector secret temporary file")?;
-        tmp.persist(&self.fallback_file)
+        let fallback_file = self.required_fallback_file()?;
+        tmp.persist(fallback_file)
             .map_err(|err| err.error)
             .context("failed to install connector secret fallback file")?;
-        owner_only_permissions(&self.fallback_file)?;
+        owner_only_permissions(fallback_file)?;
         let _ = lock.unlock();
         Ok(())
+    }
+
+    fn required_fallback_file(&self) -> Result<&Path> {
+        self.fallback_file
+            .as_deref()
+            .ok_or_else(|| anyhow!("cannot resolve the user config directory"))
     }
 }
 
@@ -249,7 +259,7 @@ mod tests {
     fn file_store(dir: &tempfile::TempDir) -> ConnectorSecretStore {
         ConnectorSecretStore {
             backend: SecretBackend::ConfigFile,
-            fallback_file: dir.path().join(FILE_NAME),
+            fallback_file: Some(dir.path().join(FILE_NAME)),
         }
     }
 
@@ -283,7 +293,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let store = file_store(&tmp);
         store.set("slack:test", "bot-token", "secret").unwrap();
-        let mode = fs::metadata(store.fallback_file())
+        let mode = fs::metadata(store.fallback_file().unwrap())
             .unwrap()
             .permissions()
             .mode()
@@ -304,7 +314,7 @@ mod tests {
     fn malformed_file_fails_closed() {
         let tmp = tempfile::tempdir().unwrap();
         let store = file_store(&tmp);
-        fs::write(store.fallback_file(), "not json").unwrap();
+        fs::write(store.fallback_file().unwrap(), "not json").unwrap();
         assert!(store.get("slack:test", "bot-token").is_err());
     }
 }
