@@ -1,9 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { panelRoot } from "./panelChrome";
 import { useBoard } from "../store/board";
 import { isTauri } from "../daemon/tauriClient";
 import { useUpdater } from "../lib/updater";
 import { diagnosticEvents } from "../lib/diagnostics";
+import { Icon } from "./icons";
 import { currentDiagnosticsReport, exportDiagnosticsReport } from "../lib/diagnosticsReport";
 import "./SettingsPanel.css";
 
@@ -92,20 +93,34 @@ function UpdateControls() {
 }
 
 const THEMES = [
-  { key: "obsidian", label: "Obsidian", sw: "#0e0e10" },
-  { key: "sepia", label: "Sepia", sw: "#14110d" },
-  { key: "paper", label: "Paper", sw: "#ece8e1" },
+  { key: "obsidian", label: "Obsidian", tone: "Dark", bg: "#0a0b0e", panel: "#17191f", ink: "#eef1f5", accent: "#f5a524" },
+  { key: "sepia", label: "Sepia", tone: "Warm dark", bg: "#14110d", panel: "#211c16", ink: "#efe6d8", accent: "#f5a524" },
+  { key: "paper", label: "Paper", tone: "Light", bg: "#ece8e1", panel: "#f7f3eb", ink: "#23211d", accent: "#d97706" },
 ] as const;
 
-const SHORTCUTS: [string, string][] = [
-  ["f", "fit the board to view"],
-  ["1", "zoom to 100%"],
-  ["t", "gather loose windows into a group"],
-  ["Ctrl+Z", "undo the last card move"],
-  ["Ctrl+`", "pop terminal out / put back"],
-  ["?", "command palette"],
-  ["Del", "close the selected cards"],
-  ["right-click", "context menu — spawn, add panels"],
+type Shortcut = { action: string; keys: string[] };
+const SHORTCUT_GROUPS: { title: string; shortcuts: Shortcut[] }[] = [
+  {
+    title: "View",
+    shortcuts: [
+      { action: "Fit the board to view", keys: ["F"] },
+      { action: "Zoom to 100%", keys: ["1"] },
+      { action: "Open the command palette", keys: ["?"] },
+    ],
+  },
+  {
+    title: "Cards",
+    shortcuts: [
+      { action: "Gather loose windows into a group", keys: ["T"] },
+      { action: "Undo the last card move", keys: ["Ctrl", "Z"] },
+      { action: "Close the selected cards", keys: ["Del"] },
+      { action: "Open the card context menu", keys: ["Right click"] },
+    ],
+  },
+  {
+    title: "Terminals",
+    shortcuts: [{ action: "Pop terminal out or put it back", keys: ["Ctrl", "`"] }],
+  },
 ];
 
 
@@ -119,14 +134,15 @@ const rowBtn: React.CSSProperties = {
 };
 
 type SettingsSectionKey = "appearance" | "canvas" | "notifications" | "system" | "data" | "keyboard";
+type SettingsGroup = "Workspace" | "Support";
 
-const SETTINGS_SECTIONS: { key: SettingsSectionKey; label: string }[] = [
-  { key: "appearance", label: "Appearance" },
-  { key: "canvas", label: "Canvas" },
-  { key: "notifications", label: "Notifications" },
-  { key: "system", label: "System" },
-  { key: "data", label: "Data" },
-  { key: "keyboard", label: "Keyboard" },
+const SETTINGS_SECTIONS: { key: SettingsSectionKey; label: string; group: SettingsGroup; icon: string; keywords: string; description: string }[] = [
+  { key: "appearance", label: "Appearance", group: "Workspace", icon: "eye", keywords: "theme color dark light paper sepia obsidian terminal font size preview", description: "Theme, preview and terminal typography." },
+  { key: "canvas", label: "Canvas", group: "Workspace", icon: "canvas", keywords: "canvas cards summaries alignment snap vault board actions undo agents", description: "How the canvas reads, lands and remembers work." },
+  { key: "notifications", label: "Notifications", group: "Workspace", icon: "bell", keywords: "notifications alerts permission approvals returns browser", description: "When Siurana can interrupt you outside the canvas." },
+  { key: "system", label: "System", group: "Support", icon: "monitor", keywords: "system daemon diagnostics updates app version restart connection", description: "Daemon health, diagnostics and desktop updates." },
+  { key: "data", label: "Data", group: "Support", icon: "memory", keywords: "data backup database snapshot export import restore settings json transfer", description: "Portable backups, database recovery and settings transfer." },
+  { key: "keyboard", label: "Keyboard", group: "Support", icon: "keyboard", keywords: "keyboard shortcuts keys command palette zoom undo terminal delete", description: "Global board shortcuts available while the canvas has focus." },
 ];
 
 function SettingsSection({ title, copy, children }: { title: string; copy?: string; children: React.ReactNode }) {
@@ -141,11 +157,14 @@ function SettingsSection({ title, copy, children }: { title: string; copy?: stri
   );
 }
 
-function SettingsRow({ label, children }: { label: string; children: React.ReactNode }) {
+function SettingsRow({ label, copy, children }: { label: string; copy?: string; children: React.ReactNode }) {
   return (
     <div className="settings-row">
-      <div className="settings-row-label">{label}</div>
-      {children}
+      <div className="settings-row-text">
+        <div className="settings-row-label">{label}</div>
+        {copy && <div className="settings-row-copy">{copy}</div>}
+      </div>
+      <div className="settings-row-control">{children}</div>
     </div>
   );
 }
@@ -351,6 +370,13 @@ export function SettingsPanel() {
   const [localDataPath, setLocalDataPath] = useState<string | null>(null);
   const inDesktopApp = isTauri();
   const [activeSection, setActiveSection] = useState<SettingsSectionKey>("appearance");
+  const [settingsQuery, setSettingsQuery] = useState("");
+  const normalizedSettingsQuery = settingsQuery.trim().toLowerCase();
+  const visibleSettingsSections = useMemo(() => {
+    if (!normalizedSettingsQuery) return SETTINGS_SECTIONS;
+    return SETTINGS_SECTIONS.filter((section) => `${section.label} ${section.keywords}`.toLowerCase().includes(normalizedSettingsQuery));
+  }, [normalizedSettingsQuery]);
+  const activeSettingsSection = SETTINGS_SECTIONS.find((section) => section.key === activeSection) ?? SETTINGS_SECTIONS[0];
 
   useEffect(() => {
     if (!inDesktopApp) return;
@@ -374,6 +400,11 @@ export function SettingsPanel() {
       });
     return () => { mounted = false; };
   }, [inDesktopApp]);
+
+  useEffect(() => {
+    if (!normalizedSettingsQuery || visibleSettingsSections.length === 0) return;
+    if (!visibleSettingsSections.some((section) => section.key === activeSection)) setActiveSection(visibleSettingsSections[0].key);
+  }, [activeSection, normalizedSettingsQuery, visibleSettingsSections]);
 
   const exportDatabaseSnapshot = async () => {
     if (!inDesktopApp || databaseSnapshotBusy) return;
@@ -503,80 +534,122 @@ export function SettingsPanel() {
       <div className="settings-measure">
         <div className="settings-layout">
           <nav className="settings-nav" role="tablist" aria-label="Settings sections">
-            <div className="settings-nav-group">Workspace</div>
-            {SETTINGS_SECTIONS.slice(0, 3).map((section) => (
-              <button
-                key={section.key}
-                type="button"
-                role="tab"
-                id={`settings-tab-${section.key}`}
-                aria-selected={activeSection === section.key}
-                aria-controls={`settings-panel-${section.key}`}
-                className={`settings-tab${activeSection === section.key ? " active" : ""}`}
-                onClick={() => setActiveSection(section.key)}
-              >
-                {section.label}
-              </button>
-            ))}
-            <div className="settings-nav-group">Support</div>
-            {SETTINGS_SECTIONS.slice(3).map((section) => (
-              <button
-                key={section.key}
-                type="button"
-                role="tab"
-                id={`settings-tab-${section.key}`}
-                aria-selected={activeSection === section.key}
-                aria-controls={`settings-panel-${section.key}`}
-                className={`settings-tab${activeSection === section.key ? " active" : ""}`}
-                onClick={() => setActiveSection(section.key)}
-              >
-                {section.label}
-              </button>
-            ))}
+            {(["Workspace", "Support"] as SettingsGroup[]).map((group) => {
+              const sections = visibleSettingsSections.filter((section) => section.group === group);
+              if (!sections.length) return null;
+              return (
+                <div key={group} className="settings-nav-section">
+                  <div className="settings-nav-group">{group}</div>
+                  {sections.map((section) => (
+                    <button
+                      key={section.key}
+                      type="button"
+                      role="tab"
+                      id={`settings-tab-${section.key}`}
+                      aria-selected={activeSection === section.key}
+                      aria-controls={`settings-panel-${section.key}`}
+                      className={`settings-tab${activeSection === section.key ? " active" : ""}`}
+                      onClick={() => setActiveSection(section.key)}
+                    >
+                      <Icon name={section.icon} size={14} />
+                      <span>{section.label}</span>
+                    </button>
+                  ))}
+                </div>
+              );
+            })}
+            {visibleSettingsSections.length === 0 && <div className="settings-nav-empty">No matching settings</div>}
           </nav>
 
-          <div
-            className="settings-content"
-            role="tabpanel"
-            id={`settings-panel-${activeSection}`}
-            aria-labelledby={`settings-tab-${activeSection}`}
-          >
+          <div className="settings-main">
+            <div className="settings-search">
+              <Icon name="search" size={14} />
+              <input
+                type="search"
+                value={settingsQuery}
+                aria-label="Search settings"
+                placeholder="Search settings"
+                onChange={(event) => setSettingsQuery(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Escape") setSettingsQuery("");
+                }}
+              />
+              {settingsQuery && (
+                <button type="button" aria-label="Clear settings search" onClick={() => setSettingsQuery("")}>
+                  <Icon name="x" size={12} />
+                </button>
+              )}
+            </div>
+            <div
+              className="settings-content"
+              role="tabpanel"
+              id={`settings-panel-${activeSection}`}
+              aria-labelledby={`settings-tab-${activeSection}`}
+            >
+              <div className="settings-page">
+                <header className="settings-page-head">
+                  <h1>{activeSettingsSection.label}</h1>
+                  <p>{activeSettingsSection.description}</p>
+                </header>
             {activeSection === "appearance" && (
               <>
                 <SettingsSection title="Theme" copy="Choose the canvas shell. The miniature board and the canvas itself both change immediately.">
                   <div className="settings-appearance-layout">
-                    <div className="settings-choice-grid">
-                      {THEMES.map((t) => (
-                        <button
-                          key={t.key}
-                          aria-pressed={theme === t.key}
-                          aria-label={`Use ${t.label} theme`}
-                          title={`Use ${t.label} theme`}
-                          onClick={() => setTheme(t.key)}
-                          className="glass settings-theme-choice"
-                        >
-                          <span className="settings-swatch" style={{ background: t.sw }} />
-                          <span>{t.label}</span>
-                        </button>
-                      ))}
-                    </div>
-                    <div className="settings-preview" aria-hidden="true">
-                      <div className="settings-preview-topbar" />
-                      <div className="settings-preview-card">
-                        <span />
-                        <strong />
-                        <em />
+                    <div>
+                      <div className="settings-subhead">Theme and colours</div>
+                      <div className="settings-choice-grid">
+                        {THEMES.map((t) => (
+                          <button
+                            key={t.key}
+                            aria-pressed={theme === t.key}
+                            aria-label={`Use ${t.label} theme`}
+                            title={`Use ${t.label} theme`}
+                            onClick={() => setTheme(t.key)}
+                            className="glass settings-theme-choice"
+                            style={{
+                              "--settings-theme-bg": t.bg,
+                              "--settings-theme-panel": t.panel,
+                              "--settings-theme-ink": t.ink,
+                              "--settings-theme-accent": t.accent,
+                            } as React.CSSProperties}
+                          >
+                            <span className="settings-theme-thumb" aria-hidden="true">
+                              <span className="settings-theme-thumb-top" />
+                              <span className="settings-theme-thumb-card"><i /><i /><i /></span>
+                              <span className="settings-theme-thumb-chip" />
+                            </span>
+                            <span className="settings-theme-meta">
+                              <span>{t.label}</span>
+                              <small>{t.tone}</small>
+                            </span>
+                          </button>
+                        ))}
                       </div>
-                      <div className="settings-preview-mini" />
+                    </div>
+                    <div className="settings-live-preview-wrap">
+                      <div className="settings-subhead">Live preview</div>
+                      <div className="settings-preview" aria-hidden="true">
+                        <div className="settings-preview-topbar" />
+                        <div className="settings-preview-rail"><span /><span /><span /></div>
+                        <div className="settings-preview-card">
+                          <span />
+                          <strong />
+                          <em />
+                        </div>
+                        <div className="settings-preview-secondary" />
+                        <div className="settings-preview-mini" />
+                      </div>
                     </div>
                   </div>
                 </SettingsSection>
                 <SettingsSection title="Terminal font" copy="Scale terminal text without changing the rest of the interface.">
-                  <div className="settings-stepper">
-                    <button aria-label="Decrease terminal font" className="glass" onClick={() => bumpFont(-1)} disabled={termFont <= 9}>−</button>
-                    <span role="status" aria-label={`Terminal font ${termFont} pixels`} className="settings-stepper-value">{termFont}px</span>
-                    <button aria-label="Increase terminal font" className="glass" onClick={() => bumpFont(1)} disabled={termFont >= 22}>+</button>
-                  </div>
+                  <SettingsRow label="Terminal font size" copy="Applies to live terminals and terminal cards.">
+                    <div className="settings-stepper">
+                      <button aria-label="Decrease terminal font" className="glass" onClick={() => bumpFont(-1)} disabled={termFont <= 9}>−</button>
+                      <span role="status" aria-label={`Terminal font ${termFont} pixels`} className="settings-stepper-value">{termFont}px</span>
+                      <button aria-label="Increase terminal font" className="glass" onClick={() => bumpFont(1)} disabled={termFont >= 22}>+</button>
+                    </div>
+                  </SettingsRow>
                 </SettingsSection>
               </>
             )}
@@ -584,7 +657,8 @@ export function SettingsPanel() {
             {activeSection === "canvas" && (
               <>
                 <SettingsSection title="Canvas behavior" copy="Small aids that change how cards read and land while you arrange work.">
-                  <SettingsRow label="Card summaries under titles">
+                  <div className="settings-row-group">
+                  <SettingsRow label="Card summaries under titles" copy="Show the current task preview beneath each agent title.">
                     <button
                       aria-label={`Card summaries ${panelSummaries ? "on" : "off"}`}
                       aria-pressed={panelSummaries}
@@ -594,7 +668,7 @@ export function SettingsPanel() {
                       {panelSummaries ? "on" : "off"}
                     </button>
                   </SettingsRow>
-                  <SettingsRow label="Alignment snap when dropping cards">
+                  <SettingsRow label="Alignment snap when dropping cards" copy="Align nearby card edges while arranging the board.">
                     <button
                       aria-label={`Alignment snap ${snapAlign ? "on" : "off"}`}
                       aria-pressed={snapAlign}
@@ -604,6 +678,7 @@ export function SettingsPanel() {
                       {snapAlign ? "on" : "off"}
                     </button>
                   </SettingsRow>
+                  </div>
                 </SettingsSection>
                 <SettingsSection title="Vault" copy="The mounted Obsidian vault available to panels and agents.">
                   <div className="settings-path" title={vaultDir || "no vault mounted"}>
@@ -611,7 +686,8 @@ export function SettingsPanel() {
                   </div>
                 </SettingsSection>
                 <SettingsSection title="Board actions" copy="Housekeeping for this board only.">
-                  <div className="settings-actions">
+                  <div className="settings-row-group">
+                  <SettingsRow label="Exited agents" copy="Forget agents that already finished on this board.">
                     <button
                       aria-label="Clear exited agents on this board"
                       className="glass settings-small-button"
@@ -621,6 +697,8 @@ export function SettingsPanel() {
                     >
                       {cleared == null ? "clear exited agents" : cleared > 0 ? `cleared ${cleared} exited` : "no exited agents"}
                     </button>
+                  </SettingsRow>
+                  <SettingsRow label="Undo card movement" copy="Step back through card moves made in this session.">
                     <button
                       className="glass settings-small-button"
                       disabled={!moveHistory.length}
@@ -628,6 +706,7 @@ export function SettingsPanel() {
                     >
                       undo move{moveHistory.length ? ` (${moveHistory.length})` : ""}
                     </button>
+                  </SettingsRow>
                   </div>
                 </SettingsSection>
               </>
@@ -635,22 +714,24 @@ export function SettingsPanel() {
 
             {activeSection === "notifications" && (
               <SettingsSection title="System notifications" copy="Siurana pings you when an agent needs approval or a delegation returns while this tab is in the background.">
-                <button
-                  disabled={!supported || perm === "denied"}
-                  onClick={async () => {
-                    const p = await Notification.requestPermission();
-                    setPerm(p);
-                  }}
-                  className="glass settings-small-button"
-                >
-                  {!supported
-                    ? "not supported here"
-                    : perm === "granted"
-                      ? "on — approvals & returns alert you"
-                      : perm === "denied"
-                        ? "blocked in browser"
-                        : "enable alerts"}
-                </button>
+                <SettingsRow label="Browser alerts" copy="Approvals and returned delegations can notify you while this tab is in the background.">
+                  <button
+                    disabled={!supported || perm === "denied"}
+                    onClick={async () => {
+                      const p = await Notification.requestPermission();
+                      setPerm(p);
+                    }}
+                    className="glass settings-small-button"
+                  >
+                    {!supported
+                      ? "not supported here"
+                      : perm === "granted"
+                        ? "enabled"
+                        : perm === "denied"
+                          ? "blocked"
+                          : "enable alerts"}
+                  </button>
+                </SettingsRow>
                 {!supported && <div className="settings-note">Browser notifications are not available in this environment.</div>}
                 {perm === "denied" && supported && <div className="settings-note">Notifications are blocked by the browser. Enable them in the browser site settings.</div>}
               </SettingsSection>
@@ -671,15 +752,22 @@ export function SettingsPanel() {
                     )}
                   </div>
                 </SettingsSection>
+                <SettingsSection title="Runtime" copy="The client environment currently showing this board.">
+                  <SettingsRow label="Client mode" copy="Desktop builds can use native backup, restore and updater actions.">
+                    <span className="settings-value">{inDesktopApp ? "desktop app" : "browser client"}</span>
+                  </SettingsRow>
+                </SettingsSection>
                 <SettingsSection title="Diagnostics" copy="Local-only counts, environment and up to 40 recent captured errors. URLs never include query strings or fragments; token-shaped text is redacted. Nothing is uploaded.">
-                  <div className="settings-actions">
-                    <button aria-label="Copy diagnostics report" className="glass settings-small-button" onClick={() => void copyDiagnostics()}>
-                      copy report
-                    </button>
-                    <button aria-label="Download diagnostics report" className="glass settings-small-button" onClick={() => void downloadDiagnostics()}>
-                      download report
-                    </button>
-                  </div>
+                  <SettingsRow label="Diagnostics report" copy="Copy it into an issue or save it as a local JSON file.">
+                    <div className="settings-inline-actions">
+                      <button aria-label="Copy diagnostics report" className="glass settings-small-button" onClick={() => void copyDiagnostics()}>
+                        copy report
+                      </button>
+                      <button aria-label="Download diagnostics report" className="glass settings-small-button" onClick={() => void downloadDiagnostics()}>
+                        download report
+                      </button>
+                    </div>
+                  </SettingsRow>
                   {diagnosticsFeedback && <div role="status" className="settings-feedback">{diagnosticsFeedback}</div>}
                 </SettingsSection>
                 {inDesktopApp && (
@@ -692,6 +780,19 @@ export function SettingsPanel() {
 
             {activeSection === "data" && (
               <>
+                <SettingsSection title="Storage model" copy="What Siurana stores locally, and where each kind of state lives.">
+                  <div className="settings-row-group">
+                    <SettingsRow label="Board records" copy="Boards, agents, tasks, notes and connector metadata.">
+                      <span className="settings-value">.canvas/board.db</span>
+                    </SettingsRow>
+                    <SettingsRow label="Large local artifacts" copy="Terminal transcripts, repositories, worktrees and vault files.">
+                      <span className="settings-value">outside the database</span>
+                    </SettingsRow>
+                    <SettingsRow label="Interface preferences" copy="Theme, panel preferences and other portable cv-* settings.">
+                      <span className="settings-value">browser storage</span>
+                    </SettingsRow>
+                  </div>
+                </SettingsSection>
                 {recoveryBackupFile && (
                   <SettingsSection title="Recovered database" copy="A damaged database was preserved instead of overwritten.">
                     <div className="settings-note">Kept at <code>.canvas/{recoveryBackupFile}</code> inside the board folder.</div>
@@ -778,7 +879,8 @@ export function SettingsPanel() {
                   </>
                 )}
                 <SettingsSection title="Settings transfer" copy="Carries your presets, shapes, notes, thread and theme between machines. Canvas layouts live in the daemon's .canvas/board.db.">
-                  <div className="settings-actions">
+                  <SettingsRow label="Portable settings file" copy="Export or import the cv-* preferences stored in this browser or desktop app.">
+                    <div className="settings-inline-actions">
                     <button
                       aria-label="Export board settings as JSON"
                       onClick={() => {
@@ -830,24 +932,36 @@ export function SettingsPanel() {
                         }}
                       />
                     </label>
-                  </div>
+                    </div>
+                  </SettingsRow>
                   {importFeedback && <div role="status" className="settings-feedback">{importFeedback}</div>}
                 </SettingsSection>
               </>
             )}
 
             {activeSection === "keyboard" && (
-              <SettingsSection title="Keyboard shortcuts" copy="Global board shortcuts available while the canvas has focus.">
-                <div className="settings-shortcut-list">
-                  {SHORTCUTS.map(([k, what]) => (
-                    <div key={k} className="settings-shortcut">
-                      <span className="settings-key">{k}</span>
-                      <span>{what}</span>
-                    </div>
+              <SettingsSection title="Current shortcuts">
+                <div className="settings-shortcut-groups">
+                  {SHORTCUT_GROUPS.map((group) => (
+                    <section key={group.title} className="settings-shortcut-group" aria-label={group.title}>
+                      <h3>{group.title}</h3>
+                      <div className="settings-shortcut-list">
+                        {group.shortcuts.map((shortcut) => (
+                          <div key={shortcut.action} className="settings-shortcut">
+                            <span className="settings-shortcut-action">{shortcut.action}</span>
+                            <span className="settings-shortcut-keys">
+                              {shortcut.keys.map((key) => <kbd key={key} className="settings-key">{key}</kbd>)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </section>
                   ))}
                 </div>
               </SettingsSection>
             )}
+              </div>
+            </div>
           </div>
         </div>
       </div>

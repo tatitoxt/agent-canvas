@@ -680,6 +680,12 @@ test("Settings sections isolate controls and compact width collapses the sidebar
   await expect(settings.getByRole("button", { name: "Download diagnostics report" })).toBeVisible();
   await expect(settings.getByRole("button", { name: "Use Obsidian theme" })).toHaveCount(0);
 
+  await settings.getByLabel("Search settings").fill("keyboard");
+  await expect(settings.getByRole("tab", { name: "Keyboard", selected: true })).toBeVisible();
+  await expect(settings.getByRole("tab", { name: "Appearance" })).toHaveCount(0);
+  await settings.getByRole("button", { name: "Clear settings search" }).click();
+  await expect(settings.getByRole("tab", { name: "Appearance" })).toBeVisible();
+
   await settingsNode.evaluate((node) => {
     (node as HTMLElement).style.width = "420px";
     (node as HTMLElement).style.height = "520px";
