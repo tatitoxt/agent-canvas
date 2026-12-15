@@ -252,6 +252,9 @@ export function ConnectorSettings() {
                         className={`glass settings-small-button connector-danger-button${confirmDeleteGrantId === grant.id ? " is-confirming" : ""}`}
                         disabled={busy}
                         title="Click again within 8 seconds to delete this grant"
+                        onKeyDown={(event) => {
+                          if ((event.key === "Enter" || event.key === " ") && event.repeat) event.preventDefault();
+                        }}
                         onClick={() => {
                           if (confirmDeleteGrantId !== grant.id) {
                             setConfirmDeleteGrantId(grant.id);
