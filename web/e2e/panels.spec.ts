@@ -681,9 +681,19 @@ test("Settings sections isolate controls and compact width collapses the sidebar
   await expect(settings.getByRole("button", { name: "Use Obsidian theme" })).toHaveCount(0);
 
   await settings.getByRole("tab", { name: "Automations" }).click();
-  await expect(settings.getByText("Default guardrails", { exact: true })).toBeVisible();
-  await settings.getByLabel("Wait for my answer").selectOption("forever");
-  await expect(settings.getByLabel("Wait for my answer")).toHaveValue("forever");
+  await expect(settings.getByText("New automation defaults", { exact: true })).toBeVisible();
+  await settings.getByLabel("If a command is not allowed").selectOption("deny");
+  await expect(settings.getByLabel("If a command is not allowed")).toHaveValue("deny");
+  await settings.getByLabel("If it stops responding").selectOption("1h");
+  await expect(settings.getByLabel("If it stops responding")).toHaveValue("1h");
+
+  await page.getByRole("button", { name: "Automations", exact: true }).click();
+  const automationsPanel = page.locator("[data-panel='automations']").first();
+  await expect(automationsPanel).toBeVisible();
+  await automationsPanel.getByRole("button", { name: /\+ new|new automation/ }).first().click();
+  await expect(automationsPanel.getByPlaceholder("hang limit (seconds of silence)")).toHaveValue("3600");
+  await expect(automationsPanel.locator("select", { hasText: /on gated input/ })).toHaveValue("deny");
+  await page.getByRole("button", { name: "Automations", exact: true }).click();
 
   await settings.getByRole("tab", { name: "Integrations" }).click();
   await expect(settings.getByText("Obsidian vault")).toBeVisible();

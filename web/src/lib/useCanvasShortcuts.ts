@@ -91,7 +91,7 @@ export function useCanvasShortcuts({
         }
       } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") {
         const t = e.target as HTMLElement;
-        if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
+        if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)) return;
         e.preventDefault();
         const st = useBoard.getState();
         // Gather is one atomic layout operation even though it moves many
@@ -106,7 +106,7 @@ export function useCanvasShortcuts({
         if (id) st.setActiveBoard(id);
       } else if (!e.metaKey && !e.ctrlKey && !e.altKey) {
         const t = e.target as HTMLElement;
-        if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
+        if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)) return;
         if (e.key === "f") {
           e.preventDefault();
           fitView({ padding: 0.2, duration: 300 });

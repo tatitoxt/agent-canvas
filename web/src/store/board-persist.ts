@@ -443,55 +443,37 @@ export function serializeThreadLogForStorage(log: ThreadLine[]): { lines: Thread
   return { lines: persisted, serialized };
 }
 
-/* --- automation guardrails (Deska model) ----------------------------------
- * Global policy for automated runs, persisted per client in localStorage.
- * An automation can opt out via `guardrailOverrides[id] = true` — its own
- * saved fields then win over the global picks. */
+/* --- automation guardrails --------------------------------------------------
+ * Defaults used when creating an automation, persisted per client in
+ * localStorage. Saved automation rows keep the concrete policy they were
+ * created with; these controls do not mutate existing scheduled runs. */
 
 export type Guardrails = {
-  /** How long an automation waits on an operator answer. */
-  waitForAnswer: "15m" | "1h" | "4h" | "forever";
-  /** What happens when the wait times out. */
-  onNoAnswer: "safest" | "stop" | "proceed";
   /** Policy for commands the policy gate rejects. */
   onNotAllowed: "ask" | "deny";
-  /** Silence threshold before the unresponsive action runs. */
+  /** Silence threshold before the operator is alerted. */
   unresponsiveAfter: "15m" | "30m" | "1h";
-  /** What happens to a hung run. */
-  unresponsiveAction: "takeover" | "stop";
-  /** Two automations due at once. */
-  onRunCollision: "queue" | "skip";
-  /** A scheduled run was due while the machine slept. */
-  onComputerOff: "run-once" | "skip";
 };
 
 const DEFAULT_GUARDRAILS: Guardrails = {
-  waitForAnswer: "1h",
-  onNoAnswer: "safest",
   onNotAllowed: "ask",
   unresponsiveAfter: "30m",
-  unresponsiveAction: "stop",
-  onRunCollision: "queue",
-  onComputerOff: "run-once",
 };
 
 const GUARDRAILS_KEY = "cv-guardrails";
 
-export function loadGuardrails(): { guardrails: Guardrails; overrides: Record<string, boolean> } {
+export function loadGuardrails(): Guardrails {
   try {
     const v = JSON.parse(localStorage.getItem(GUARDRAILS_KEY) ?? "{}");
-    return {
-      guardrails: { ...DEFAULT_GUARDRAILS, ...(v.guardrails ?? {}) },
-      overrides: v.overrides ?? {},
-    };
+    return { ...DEFAULT_GUARDRAILS, ...(v.guardrails ?? v) };
   } catch {
-    return { guardrails: { ...DEFAULT_GUARDRAILS }, overrides: {} };
+    return { ...DEFAULT_GUARDRAILS };
   }
 }
 
-export function saveGuardrails(guardrails: Guardrails, overrides: Record<string, boolean>) {
+export function saveGuardrails(guardrails: Guardrails) {
   try {
-    localStorage.setItem(GUARDRAILS_KEY, JSON.stringify({ guardrails, overrides }));
+    localStorage.setItem(GUARDRAILS_KEY, JSON.stringify({ guardrails }));
   } catch {
     /* storage full — settings stay in memory */
   }
