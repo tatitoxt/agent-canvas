@@ -77,6 +77,7 @@ pub struct BotRun {
     pub created: String,
     pub agent_id: Option<String>,
     pub status: String,
+    pub bot: Option<Bot>,
 }
 
 #[derive(Debug, Serialize, Clone)]
@@ -277,9 +278,9 @@ impl Store {
                         "Bot changed. Create a new task from Bots."
                     );
                     let count = tx.execute(
-                        "INSERT OR IGNORE INTO bot_runs(board_id,bot_id,task_id,run)
-                        VALUES (?1,?2,?3,?4)",
-                        (board, &bot.id, task_id, run),
+                        "INSERT OR IGNORE INTO bot_runs(board_id,bot_id,task_id,run,profile)
+                        VALUES (?1,?2,?3,?4,?5)",
+                        (board, &bot.id, task_id, run, serde_json::to_string(bot)?),
                     )?;
                     ensure!(count == 1, "Task already reserved or bot changed. Check history before creating a new task.");
                 }
@@ -309,10 +310,21 @@ impl Store {
             .map(|raw| Ok(serde_json::from_str(&raw?)?))
             .collect::<Result<Vec<Bot>>>()?;
         let runs = tx.prepare("SELECT b.bot_id,b.task_id,b.run,b.created,b.agent_id,
-            COALESCE(a.status,CASE WHEN b.agent_id IS NULL THEN 'unconfirmed' ELSE 'unavailable' END)
+            COALESCE(a.status,CASE WHEN b.agent_id IS NULL THEN 'unconfirmed' ELSE 'unavailable' END),b.profile
             FROM bot_runs b LEFT JOIN agents a ON a.id=b.agent_id AND COALESCE(a.board_id,'main')=b.board_id
             WHERE b.board_id=?1 ORDER BY b.rowid DESC LIMIT 100")?
-            .query_map([board], |row| Ok(BotRun {bot_id:row.get(0)?, task_id:row.get(1)?,run:row.get(2)?,created:row.get(3)?, agent_id:row.get(4)?,status:row.get(5)?}))?
+            .query_map([board], |row| {
+                let profile: Option<String> = row.get(6)?;
+                Ok(BotRun {
+                    bot_id: row.get(0)?,
+                    task_id: row.get(1)?,
+                    run: row.get(2)?,
+                    created: row.get(3)?,
+                    agent_id: row.get(4)?,
+                    status: row.get(5)?,
+                    bot: profile.and_then(|raw| serde_json::from_str(&raw).ok()),
+                })
+            })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         tx.commit()?;
         Ok(BotData {
@@ -468,6 +480,28 @@ mod tests {
             run: "Task 1".into(),
         };
         db.bot_action("main", reserve()).unwrap();
+        let reserved = db.bot_action("main", BotAction::List).unwrap();
+        assert_eq!(
+            reserved.runs[0]
+                .bot
+                .as_ref()
+                .map(|bot| bot.instructions.as_str()),
+            Some("Review")
+        );
+        let mut edited = bot.clone();
+        edited.instructions = "Edited after launch".into();
+        db.bot_action("main", BotAction::Save { bot: edited })
+            .unwrap();
+        let reserved = db.bot_action("main", BotAction::List).unwrap();
+        assert_eq!(
+            reserved.runs[0]
+                .bot
+                .as_ref()
+                .map(|bot| bot.instructions.as_str()),
+            Some("Review")
+        );
+        db.bot_action("main", BotAction::Save { bot: bot.clone() })
+            .unwrap();
         let release = || BotAction::Release {
             bot_id: bot.id.clone(),
             ticket: None,
@@ -582,6 +616,27 @@ mod tests {
             .lock()
             .unwrap()
             .execute_batch("DROP TABLE bot_runs; DROP TABLE local_bots; PRAGMA user_version = 21;")
+            .unwrap();
+        drop(db);
+        let db = Store::open(root.path()).unwrap();
+        let data = db.bot_action("main", BotAction::List).unwrap();
+        assert!(data.bots.is_empty() && data.runs.is_empty());
+    }
+
+    #[test]
+    fn version_24_bot_runs_gain_profile_snapshots() {
+        let root = tempfile::tempdir().unwrap();
+        let db = Store::open(root.path()).unwrap();
+        db.conn
+            .lock()
+            .unwrap()
+            .execute_batch("DROP TABLE bot_runs;
+                CREATE TABLE bot_runs (
+                    board_id TEXT NOT NULL, bot_id TEXT NOT NULL, task_id TEXT NOT NULL,
+                    run TEXT NOT NULL, agent_id TEXT, created TEXT NOT NULL DEFAULT(datetime('now')),
+                    PRIMARY KEY(board_id,task_id), UNIQUE(board_id,run)
+                );
+                PRAGMA user_version = 24;")
             .unwrap();
         drop(db);
         let db = Store::open(root.path()).unwrap();

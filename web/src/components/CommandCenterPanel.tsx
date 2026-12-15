@@ -197,7 +197,7 @@ function ProjectList({ style, canvas }: { style: React.CSSProperties; canvas: st
         if (!data) continue;
         const profiles = new Map(data.bots.map((bot) => [bot.id, bot]));
         for (const run of data.runs) {
-          const bot = profiles.get(run.bot_id);
+          const bot = run.bot ?? profiles.get(run.bot_id);
           if (bot && run.agent_id) directory[run.agent_id] = { bot };
         }
       }
@@ -278,7 +278,7 @@ function ProjectList({ style, canvas }: { style: React.CSSProperties; canvas: st
     const workspaceName = agent.workspace_id ? workspaces[agent.workspace_id]?.name ?? "Missing workspace" : boards[boardId] ?? "Main";
     const usage = agent.usage;
     const outputSize = formatBytes(agent.output_bytes);
-    const botLink = botAccess ? botDirectory[agent.id] ?? botLinks.byAgent.get(agent.id) ?? botLinks.byRun.get(agent.name) : undefined;
+    const botLink = botAccess ? botLinks.byAgent.get(agent.id) ?? botLinks.byRun.get(agent.name) ?? botDirectory[agent.id] : undefined;
     const paths = agent.paths ?? [];
     const detailsAligned = agent.pathDetails?.length === paths.length;
     return (
