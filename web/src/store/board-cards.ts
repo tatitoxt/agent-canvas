@@ -19,9 +19,7 @@ import type { BoardState } from "./board";
 type SliceSet = (partial: Partial<BoardState> | ((state: BoardState) => Partial<BoardState>)) => void;
 type SliceGet = () => BoardState;
 
-function currentMinimapRightGap(get: SliceGet) {
-  if (typeof window === "undefined") return readMinimapRightGap();
-  const width = window.innerWidth;
+function minimapRightGapAtWidth(get: SliceGet, width: number) {
   const lane = 320 + get().rightRailLane;
   const dockOpen = get().commandDockOpen && !get().chromeHidden;
   const docked = dockOpen && width >= 900;
@@ -31,6 +29,11 @@ function currentMinimapRightGap(get: SliceGet) {
     docked ? lane : 0,
     dockOpen && !docked ? lane : 0,
   );
+}
+
+function currentMinimapRightGap(get: SliceGet) {
+  if (typeof window === "undefined") return readMinimapRightGap();
+  return minimapRightGapAtWidth(get, window.innerWidth);
 }
 
 // Collapsed cards still need the full 24px chrome row: 6px padding on both
@@ -424,7 +427,7 @@ export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState,
     persistCanvasValue("cv-panelnodes", get().canvasId, next);
     set({ panelNodes: next });
   },
-  fitPanelsToViewport: (previousViewport = null) => {
+  fitPanelsToViewport: (previousViewport = null, previousWidth?) => {
     const viewport = get().viewportRect;
     if (!viewport) return;
     const board = get().activeBoard;
@@ -432,7 +435,12 @@ export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState,
     const ids = Object.keys(currentNodes);
     if (!ids.length) return;
     const safe = panelSafeViewport(viewport, get().viewportZoom, get().zoomPct, currentMinimapRightGap(get));
-    const previousSafe = previousViewport ? panelSafeViewport(previousViewport, get().viewportZoom, get().zoomPct, currentMinimapRightGap(get)) : null;
+    const previousSafe = previousViewport ? panelSafeViewport(
+      previousViewport,
+      get().viewportZoom,
+      get().zoomPct,
+      minimapRightGapAtWidth(get, previousWidth ?? (typeof window === "undefined" ? 0 : window.innerWidth)),
+    ) : null;
     let changed = false;
     const fitted = { ...currentNodes };
     for (const id of ids) {

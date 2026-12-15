@@ -205,6 +205,26 @@ describe("panel nodes", () => {
     expect(n.viewportFit?.original).toEqual({ x: 169, y: 110, w: 680, h: 520 });
   });
 
+  it("uses the pre-resize dock geometry when deciding whether a panel was visible", () => {
+    const setWidth = (width: number) => Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: width });
+    const originalWidth = window.innerWidth;
+    try {
+      setWidth(892);
+      const before = { left: 0, top: 72, right: 896, bottom: 841 };
+      const after = { left: 0, top: 72, right: 892, bottom: 841 };
+      useBoard.setState({ commandDockOpen: true, chromeHidden: false, rightRailLane: 64 });
+      useBoard.getState().openPanelNode("inbox", { x: 320, y: 100 });
+      useBoard.setState({ viewportRect: after, viewportZoom: 1, zoomPct: 100 });
+      useBoard.getState().fitPanelsToViewport(before, 1280);
+      const n = node("panel-inbox")!;
+      expect(n.w).toBeLessThan(320);
+      expect(n.x).toBe(16);
+    } finally {
+      setWidth(originalWidth);
+      useBoard.setState({ commandDockOpen: false });
+    }
+  });
+
   it("restores the original panel rect when the viewport grows again", () => {
     const before = { left: 0, top: 72, right: 1280, bottom: 841 };
     const after = { left: 0, top: 72, right: 884, bottom: 459 };

@@ -46,7 +46,7 @@ export function ViewportTracker() {
       if (fitTimer.current) clearTimeout(fitTimer.current);
       const baseRect = resizeBaseRect.current;
       fitTimer.current = setTimeout(() => {
-        useBoard.getState().fitPanelsToViewport(baseRect);
+        useBoard.getState().fitPanelsToViewport(baseRect, prior.winSize.w);
         resizeBaseRect.current = null;
         fitTimer.current = null;
       }, 90);

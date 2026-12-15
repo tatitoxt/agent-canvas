@@ -869,7 +869,7 @@ export type BoardState = {
   closePanelNode: (id: string, draftsSaved?: boolean) => void;
   movePanelNode: (id: string, x: number, y: number) => void;
   resizePanelNode: (id: string, w: number, h: number, pos?: { x: number; y: number }) => void;
-  fitPanelsToViewport: (previousViewport?: { left: number; top: number; right: number; bottom: number } | null) => void;
+  fitPanelsToViewport: (previousViewport?: { left: number; top: number; right: number; bottom: number } | null, previousWidth?: number) => void;
   collapsePanelNode: (id: string) => void;
   maximizePanelNode: (id: string, viewRect?: { x: number; y: number; w: number; h: number }) => void;
   /** Live terminals living ON the canvas as cards — `term-<agentId>` per
