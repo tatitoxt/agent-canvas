@@ -807,8 +807,13 @@
 .settings-root button:focus-visible,
 .settings-root input:focus-visible,
 .settings-root label:focus-within {
-  outline: 2px solid var(--cv-edge-active);
+  outline: 2px solid var(--cv-edge-active) !important;
   outline-offset: 1px;
+}
+
+.settings-root input[type="search"]::-webkit-search-cancel-button {
+  display: none;
+  -webkit-appearance: none;
 }
 
 @container (max-width: 680px) {
