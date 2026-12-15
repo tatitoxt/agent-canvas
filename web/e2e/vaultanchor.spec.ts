@@ -35,6 +35,16 @@ async function headingOffsetIn(page: import("@playwright/test").Page, rootSelect
   );
 }
 
+async function openVaultFile(page: import("@playwright/test").Page, panelRoot: string, name: string) {
+  const showExplorer = page.locator(`${panelRoot} button`, { hasText: "show explorer" });
+  if (await showExplorer.isVisible().catch(() => false)) {
+    await showExplorer.click();
+  }
+  const row = page.locator(`${panelRoot} .vault-file`, { hasText: name }).first();
+  await expect(row).toBeVisible({ timeout: 8_000 });
+  await row.click();
+}
+
 async function clickAddToBoard(page: import("@playwright/test").Page) {
   const add = page.locator("button", { hasText: "Add to Board" }).first();
   const noteActions = page.getByTitle("Note actions");
@@ -59,7 +69,7 @@ test("Add to Board carries the visible heading and lands beside the vault card",
   await page.locator("button[title*='your real vault']").first().click();
   const panelRoot = '.react-flow__node[data-id="panel-vault"]';
   await expect(page.locator(panelRoot)).toBeVisible({ timeout: 8_000 });
-  await page.locator(`${panelRoot} .vault-file`, { hasText: name }).first().click();
+  await openVaultFile(page, panelRoot, name);
   await expect(page.locator(`${panelRoot} [id^="vh-"]`).first()).toBeVisible({ timeout: 8_000 });
 
   // Scroll the reader so "Section four" sits at the top of the scrollport —
@@ -121,7 +131,7 @@ test("Add to Board carries the visible heading and lands beside the vault card",
   // Idempotent: reopen the vault, open the same note, pin again — still one window.
   await page.locator("button[title*='your real vault']").first().click();
   await expect(page.locator(panelRoot)).toBeVisible({ timeout: 8_000 });
-  await page.locator(`${panelRoot} .vault-file`, { hasText: name }).first().click();
+  await openVaultFile(page, panelRoot, name);
   await clickAddToBoard(page);
   await page.waitForTimeout(600);
   await expect(page.locator(".react-flow__node-md").filter({ hasText: name })).toHaveCount(1);

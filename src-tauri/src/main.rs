@@ -12,6 +12,8 @@ use canvasd::agent::{
     canvas_result_line, canvas_result_line_for, dirty_diff, dirty_entries, dirty_file_count,
     worktree_branch, AgentManager,
 };
+use canvasd::connectors::secrets::ConnectorSecretStore;
+use canvasd::connectors::service::{ConnectorService, SlackPostActor, SlackPostCommand};
 use canvasd::orchestrate::{
     DelegateParams, InputDisposition, Orchestrator, SpawnParams, TaskSpawner,
 };
@@ -257,8 +259,43 @@ struct CanvasState {
     /// shared with it; keeping them mirrored preserves the existing command
     /// code while all spawn/delegate logic lives in one place.
     orchestrator: Orchestrator,
+    connector_service: ConnectorService,
     control_events: broadcast::Sender<ServerMsg>,
     pty_events: broadcast::Sender<(String, Vec<u8>)>,
+}
+
+fn build_connector_service(store: Arc<Store>) -> ConnectorService {
+    let force_file_backend = matches!(
+        std::env::var("CANVASD_CONNECTOR_SECRET_BACKEND").as_deref(),
+        Ok("file") | Ok("config-file")
+    ) || matches!(
+        std::env::var("CANVAS_CONNECTOR_SECRET_BACKEND").as_deref(),
+        Ok("file") | Ok("config-file")
+    );
+    let connector_store = if force_file_backend {
+        canvasd::paths::canvas_config_dir()
+            .map(|dir| ConnectorSecretStore::config_file(&dir))
+            .ok_or_else(|| anyhow::anyhow!("cannot resolve the user config directory"))
+    } else {
+        ConnectorSecretStore::detect()
+    };
+    let connector_secrets = match connector_store {
+        Ok(store) => Some(Arc::new(store)),
+        Err(error) => {
+            warn!(%error, "connector secret storage is unavailable");
+            None
+        }
+    };
+    let slack_api_base = std::env::var("CANVAS_SLACK_API_BASE")
+        .ok()
+        .or_else(|| std::env::var("CANVASD_SLACK_API_BASE").ok())
+        .filter(|base| !base.trim().is_empty())
+        .unwrap_or_else(|| canvasd::connectors::slack::DEFAULT_API_BASE.to_string());
+    ConnectorService::new(
+        store,
+        connector_secrets,
+        Arc::new(Mutex::new(slack_api_base)),
+    )
 }
 
 fn emit_control(app: &AppHandle, msg: &ServerMsg) {
@@ -344,6 +381,7 @@ fn spawn_agent(
         initial_input,
         bot_task_id,
         chain_override: None,
+        bot_reservation_trusted: true,
     })
 }
 
@@ -2976,6 +3014,7 @@ fn run_automation_row(
             // gate fires — and ride the fallback state, so a replacement keeps
             // the idle alert and approval policy of the original run.
             Some((idle_secs.max(0) as u64, on_approval == "deny")),
+            false,
         )
         .inspect_err(|_| {
             if let Some(at) = &due {
@@ -3259,6 +3298,107 @@ fn diff_detail(
 }
 
 #[tauri::command]
+fn connector_list(
+    state: State<'_, CanvasState>,
+    board_id: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let board_id = board_id.unwrap_or_else(|| "main".to_string());
+    let (connectors, grants, audit) = state.connector_service.inventory(&board_id)?;
+    serde_json::to_value(serde_json::json!({
+        "connectors": connectors,
+        "grants": grants,
+        "audit": audit,
+    }))
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn slack_connect(
+    state: State<'_, CanvasState>,
+    label: String,
+    token: String,
+    board_id: Option<String>,
+) -> Result<canvasd::store::connectors::ConnectorRecord, String> {
+    let service = state.connector_service.clone();
+    tauri::async_runtime::spawn_blocking(move || service.connect_slack(&label, &token, board_id))
+        .await
+        .map_err(|e| format!("connector worker failed: {e}"))?
+}
+
+#[tauri::command]
+fn slack_disconnect(
+    state: State<'_, CanvasState>,
+    connector_id: String,
+    board_id: Option<String>,
+) -> Result<canvasd::store::connectors::ConnectorRecord, String> {
+    state
+        .connector_service
+        .disconnect_slack(&connector_id, board_id)
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+fn slack_grant_create(
+    state: State<'_, CanvasState>,
+    connector_id: String,
+    channel: String,
+    holder_kind: String,
+    holder_id: String,
+    board_id: Option<String>,
+    mode: String,
+) -> Result<canvasd::store::connectors::ConnectorGrant, String> {
+    state.connector_service.create_slack_grant(
+        &connector_id,
+        &channel,
+        holder_kind,
+        holder_id,
+        board_id,
+        mode,
+    )
+}
+
+#[tauri::command]
+fn slack_grant_set_enabled(
+    state: State<'_, CanvasState>,
+    grant_id: String,
+    enabled: bool,
+) -> Result<canvasd::store::connectors::ConnectorGrant, String> {
+    state
+        .connector_service
+        .set_slack_grant_enabled(&grant_id, enabled)
+}
+
+#[tauri::command]
+async fn slack_post(
+    state: State<'_, CanvasState>,
+    connector_id: Option<String>,
+    channel: String,
+    text: String,
+    board_id: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let service = state.connector_service.clone();
+    let outcome = tauri::async_runtime::spawn_blocking(move || {
+        service.slack_post(SlackPostCommand {
+            connector_id,
+            channel,
+            text,
+            board_id,
+            actor: SlackPostActor::Operator,
+        })
+    })
+    .await
+    .map_err(|e| format!("connector worker failed: {e}"))?;
+    let success = outcome.map_err(|failure| failure.message)?;
+    serde_json::to_value(serde_json::json!({
+        "connector_id": success.connector_id,
+        "channel": success.channel,
+        "ts": success.ts,
+        "agent_id": success.agent_id,
+    }))
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn snapshot(app: AppHandle, state: State<'_, CanvasState>) -> Result<serde_json::Value, String> {
     // Transcript replay stays a Tauri-only transport concern: buffered PTY
     // scrollback is emitted before the snapshot so a reopened terminal shows
@@ -3272,7 +3412,7 @@ fn snapshot(app: AppHandle, state: State<'_, CanvasState>) -> Result<serde_json:
         }
     }
     let approvals = canvasd::control::approval_lines(&state.pending_inputs);
-    let msg = canvasd::control::snapshot_message(
+    let mut msg = canvasd::control::snapshot_message(
         &state.store,
         &state.agents,
         &state.repo_root,
@@ -3280,6 +3420,9 @@ fn snapshot(app: AppHandle, state: State<'_, CanvasState>) -> Result<serde_json:
         approvals,
     )
     .map_err(|e| e.to_string())?;
+    if let ServerMsg::Snapshot { features, .. } = &mut msg {
+        features.push("connectors_slack_post".to_string());
+    }
     serde_json::to_value(msg).map_err(|e| e.to_string())
 }
 
@@ -3869,6 +4012,7 @@ fn embedded_router(
     store: Arc<Store>,
     orchestrator: Orchestrator,
     control_auth: canvasd::control::ControlAuth,
+    connector_service: ConnectorService,
     asset_tickets: EmbeddedAssetTickets,
     write_tickets: EmbeddedWriteTickets,
     allowed_roots: Arc<Mutex<Vec<PathBuf>>>,
@@ -3878,9 +4022,10 @@ fn embedded_router(
     // vault-media streams for the native webview.
     let control_events = orchestrator.control_sender();
     share_router(shares, store)
-        .merge(canvasd::control::router_with_auth(
+        .merge(canvasd::control::router_with_connector_service(
             orchestrator,
             control_auth,
+            Some(connector_service),
         ))
         .merge(embedded_vault_asset_router(
             asset_tickets,
@@ -3897,6 +4042,7 @@ fn spawn_share_server(
     store: Arc<Store>,
     orchestrator: Orchestrator,
     control_auth: canvasd::control::ControlAuth,
+    connector_service: ConnectorService,
     asset_tickets: EmbeddedAssetTickets,
     write_tickets: EmbeddedWriteTickets,
     allowed_roots: Arc<Mutex<Vec<PathBuf>>>,
@@ -3920,6 +4066,7 @@ fn spawn_share_server(
                 store,
                 orchestrator,
                 control_auth,
+                connector_service,
                 asset_tickets,
                 write_tickets,
                 allowed_roots,
@@ -4863,6 +5010,15 @@ mod share_server_tests {
             state.store.clone(),
             orchestrator,
             canvasd::control::ControlAuth::new("secret".to_string()),
+            canvasd::connectors::service::ConnectorService::new(
+                state.store.clone(),
+                Some(Arc::new(
+                    canvasd::connectors::secrets::ConnectorSecretStore::config_file(tmp.path()),
+                )),
+                Arc::new(Mutex::new(
+                    canvasd::connectors::slack::DEFAULT_API_BASE.to_string(),
+                )),
+            ),
             Arc::new(Mutex::new(std::collections::HashMap::new())),
             Arc::new(Mutex::new(std::collections::HashMap::new())),
             Arc::new(Mutex::new(vec![std::fs::canonicalize(tmp.path()).unwrap()])),
@@ -5080,8 +5236,14 @@ fn restore_native_sessions(
                 }
             });
             let exit_core = core.clone();
+            let exit_auth = auth.clone();
             tauri::async_runtime::spawn(async move {
                 while let Some(id) = exit_rx.recv().await {
+                    let exited_at = std::time::Instant::now();
+                    let replacement_live = exit_core.agents.is_alive(&id);
+                    if !replacement_live {
+                        exit_auth.revoke_agent_exiting_at(&id, exited_at);
+                    }
                     let _ = exit_core.store.agent_status(&id, "exited");
                     exit_core.agents.clear_automation(&id);
                     if let Some(edge_id) = exit_core.pending_results.lock().unwrap().remove(&id) {
@@ -5527,12 +5689,17 @@ fn main() {
             let task_spawner: TaskSpawner = Arc::new(|task| {
                 drop(tauri::async_runtime::spawn(task));
             });
+            let exit_auth = control_auth.clone();
             let orchestrator = Orchestrator::new(
                 store.clone(),
                 agents.clone(),
                 repo_root.clone(),
                 task_spawner,
-            );
+            )
+            .with_agent_exit_hook(move |agent_id, exited_at| {
+                exit_auth.revoke_agent_exiting_at(agent_id, exited_at);
+            });
+            let connector_service = build_connector_service(store.clone());
 
             // Embedded localhost server — bound before state management so
             // share_create can build absolute URLs and PTYs can receive the
@@ -5576,6 +5743,7 @@ fn main() {
                 asset_tickets: asset_tickets.clone(),
                 write_tickets: write_tickets.clone(),
                 orchestrator: orchestrator.clone(),
+                connector_service: connector_service.clone(),
                 control_events: orchestrator.control_sender(),
                 pty_events: orchestrator.pty_sender(),
             });
@@ -5587,6 +5755,7 @@ fn main() {
                     store,
                     orchestrator.clone(),
                     control_auth.clone(),
+                    connector_service.clone(),
                     asset_tickets.clone(),
                     write_tickets.clone(),
                     allowed_roots.clone(),
@@ -5931,6 +6100,12 @@ fn main() {
             git_ship,
             fork_output,
             studio_doc,
+            connector_list,
+            slack_connect,
+            slack_disconnect,
+            slack_grant_create,
+            slack_grant_set_enabled,
+            slack_post,
             vault_list,
             repo_tree,
             repo_read,

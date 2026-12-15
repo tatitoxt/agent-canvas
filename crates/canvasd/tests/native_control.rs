@@ -3,11 +3,13 @@
 //! router the Tauri shell mounts; the test intentionally uses no Tauri runtime.
 
 use canvasd::agent::AgentManager;
+use canvasd::connectors::secrets::ConnectorSecretStore;
+use canvasd::connectors::service::ConnectorService;
 use canvasd::control;
 use canvasd::orchestrate::{tokio_task_spawner, Orchestrator};
 use canvasd::store::Store;
 use std::process::Output;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 async fn wait_for(
@@ -66,30 +68,52 @@ struct ControlServer {
     token: String,
     auth: control::ControlAuth,
     orchestrator: Orchestrator,
+    connector_service: Option<ConnectorService>,
     serve: tokio::task::JoinHandle<()>,
     _repo: tempfile::TempDir,
 }
 
 impl ControlServer {
     async fn start() -> Self {
+        Self::start_with_connector_api(None).await
+    }
+
+    async fn start_with_connector_api(slack_api_base: Option<String>) -> Self {
         let repo = tempfile::tempdir().unwrap();
         init_repo(repo.path());
         let store = Arc::new(Store::open(repo.path()).unwrap());
         let agents = Arc::new(AgentManager::new());
         agents.set_transcript_dir(repo.path().join(".canvas").join("transcripts"));
+        let connector_service = slack_api_base.map(|api_base| {
+            ConnectorService::new(
+                store.clone(),
+                Some(Arc::new(ConnectorSecretStore::config_file(
+                    &repo.path().join(".connector-test-secrets"),
+                ))),
+                Arc::new(Mutex::new(api_base)),
+            )
+        });
+        let auth = control::ControlAuth::new(control::generate_token());
+        let token = auth.operator_token().to_string();
+        let exit_auth = auth.clone();
         let orchestrator = Orchestrator::new(
             store,
             agents,
             repo.path().to_path_buf(),
             tokio_task_spawner(),
-        );
-        let auth = control::ControlAuth::new(control::generate_token());
-        let token = auth.operator_token().to_string();
+        )
+        .with_agent_exit_hook(move |agent_id, exited_at| {
+            exit_auth.revoke_agent_exiting_at(agent_id, exited_at);
+        });
         let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0u16))
             .await
             .unwrap();
         let port = listener.local_addr().unwrap().port();
-        let router = control::router_with_auth(orchestrator.clone(), auth.clone());
+        let router = control::router_with_connector_service(
+            orchestrator.clone(),
+            auth.clone(),
+            connector_service.clone(),
+        );
         let serve = tokio::spawn(async move {
             axum::serve(listener, router).await.unwrap();
         });
@@ -98,6 +122,7 @@ impl ControlServer {
             token,
             auth,
             orchestrator,
+            connector_service,
             serve,
             _repo: repo,
         }
@@ -397,6 +422,367 @@ async fn canvasctl_roundtrips_snapshot_artifact_spawn_delegate_and_result() {
 }
 
 #[tokio::test]
+async fn agent_control_cannot_move_boards_or_spawn_across_boards() {
+    use futures_util::SinkExt;
+    let server = ControlServer::start().await;
+    server
+        .orchestrator
+        .store
+        .agent_spawned(
+            "agent-1",
+            "parent",
+            "bash",
+            ".",
+            None,
+            "auto",
+            Some("main"),
+            None,
+        )
+        .unwrap();
+    let token = server.auth.issue_agent_token("agent-1");
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!(
+        "ws://127.0.0.1:{}/ws?token={token}",
+        server.port
+    ))
+    .await
+    .unwrap();
+    let _snapshot = wait_for(&mut ws, |v| v["type"] == "snapshot").await;
+
+    ws.send(tokio_tungstenite::tungstenite::Message::text(
+        serde_json::json!({
+            "cmd":"move_to_board",
+            "node_id":"agent-1",
+            "board_id":"other"
+        })
+        .to_string(),
+    ))
+    .await
+    .unwrap();
+    let error = wait_for(&mut ws, |v| {
+        v["type"] == "error"
+            && v["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("operator identity"))
+    })
+    .await;
+    assert_eq!(error["type"], "error");
+    assert_eq!(
+        server
+            .orchestrator
+            .store
+            .agent_board("agent-1")
+            .unwrap()
+            .as_deref(),
+        Some("main")
+    );
+
+    ws.send(tokio_tungstenite::tungstenite::Message::text(
+        serde_json::json!({
+            "cmd":"spawn_agent",
+            "name":"cross-board-child",
+            "command":"bash",
+            "cwd":".",
+            "workspace_id":null,
+            "permission":"auto",
+            "board_id":"other",
+            "account_id":null,
+            "initial_input":null,
+            "bot_task_id":null
+        })
+        .to_string(),
+    ))
+    .await
+    .unwrap();
+    let error = wait_for(&mut ws, |v| {
+        v["type"] == "error"
+            && v["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("spawn board"))
+    })
+    .await;
+    assert_eq!(error["type"], "error");
+    assert_eq!(
+        server.orchestrator.store.agents_snapshot().unwrap().len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn agent_spawn_cannot_claim_a_bot_reservation() {
+    use canvasd::store::bots::{Bot, BotAction};
+    use futures_util::SinkExt;
+    let server = ControlServer::start().await;
+    server
+        .orchestrator
+        .store
+        .agent_spawned(
+            "agent-1",
+            "parent",
+            "bash",
+            ".",
+            None,
+            "auto",
+            Some("main"),
+            None,
+        )
+        .unwrap();
+    let bot = Bot {
+        skin: None,
+        id: "11111111-1111-4111-8111-111111111111".into(),
+        name: "Scout".into(),
+        workspace: "".into(),
+        cli: "claude".into(),
+        instructions: "inspect the repository".into(),
+        memory: "".into(),
+        paused: false,
+        minutes: 0,
+        avatar: "".into(),
+        memory_off: false,
+    };
+    server
+        .orchestrator
+        .store
+        .bot_action("main", BotAction::Save { bot: bot.clone() })
+        .unwrap();
+    server
+        .orchestrator
+        .store
+        .bot_action(
+            "main",
+            BotAction::Reserve {
+                bot,
+                ticket: None,
+                task_id: "panel-task-native-test".into(),
+                run: "Task Scout".into(),
+            },
+        )
+        .unwrap();
+
+    let token = server.auth.issue_agent_token("agent-1");
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!(
+        "ws://127.0.0.1:{}/ws?token={token}",
+        server.port
+    ))
+    .await
+    .unwrap();
+    let _snapshot = wait_for(&mut ws, |v| v["type"] == "snapshot").await;
+    ws.send(tokio_tungstenite::tungstenite::Message::text(
+        serde_json::json!({
+            "cmd":"spawn_agent",
+            "name":"Task Scout",
+            "command":"claude",
+            "cwd":".",
+            "workspace_id":null,
+            "permission":"supervised",
+            "board_id":"main",
+            "account_id":null,
+            "initial_input":null,
+            "bot_task_id":"panel-task-native-test"
+        })
+        .to_string(),
+    ))
+    .await
+    .unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let child = loop {
+        if let Some(row) = server
+            .orchestrator
+            .store
+            .agents_snapshot()
+            .unwrap()
+            .into_iter()
+            .find(|row| row.0 != "agent-1")
+        {
+            break row.0;
+        }
+        assert!(Instant::now() < deadline, "agent spawn row never appeared");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert!(
+        !server.orchestrator.store.bot_run_has_agent(&child).unwrap(),
+        "agent-authenticated spawn claimed the bot reservation"
+    );
+}
+
+#[tokio::test]
+async fn replaced_agent_token_cannot_keep_using_an_open_socket() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::{protocol::frame::coding::CloseCode, Message};
+    let server = ControlServer::start().await;
+    server
+        .orchestrator
+        .store
+        .agent_spawned(
+            "agent-1",
+            "parent",
+            "bash",
+            ".",
+            None,
+            "auto",
+            Some("main"),
+            None,
+        )
+        .unwrap();
+    let token = server.auth.issue_agent_token("agent-1");
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!(
+        "ws://127.0.0.1:{}/ws?token={token}",
+        server.port
+    ))
+    .await
+    .unwrap();
+    let _snapshot = wait_for(&mut ws, |v| v["type"] == "snapshot").await;
+
+    let _replacement = server.auth.issue_agent_token("agent-1");
+    ws.send(Message::Text(
+        serde_json::json!({
+            "cmd":"artifact_create",
+            "board_id":"main",
+            "agent_id":"agent-1",
+            "kind":"report",
+            "title":"stale token artifact",
+            "path":null,
+            "text":"must not persist"
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let close_code = tokio::time::timeout(Duration::from_secs(2), async {
+        while let Some(Ok(message)) = ws.next().await {
+            if let Message::Close(Some(frame)) = message {
+                return Some(frame.code);
+            }
+        }
+        None
+    })
+    .await
+    .expect("replaced credential should close promptly");
+    assert_eq!(close_code, Some(CloseCode::Policy));
+    assert!(server
+        .orchestrator
+        .store
+        .artifacts_snapshot()
+        .unwrap()
+        .is_empty());
+}
+
+#[tokio::test]
+async fn exited_agent_token_is_revoked_by_the_native_runtime() {
+    let server = ControlServer::start().await;
+    let shell = if cfg!(windows) { "cmd" } else { "bash" };
+    let spawned = server
+        .ctl(
+            &[
+                "spawn",
+                "--name",
+                "revoke-on-exit",
+                "--cmd",
+                shell,
+                "--cwd",
+                ".",
+                "--permission",
+                "auto",
+            ],
+            None,
+        )
+        .await;
+    assert!(
+        spawned.status.success(),
+        "spawn failed: {}",
+        String::from_utf8_lossy(&spawned.stderr)
+    );
+    let agent = String::from_utf8_lossy(&spawned.stdout)
+        .trim()
+        .strip_prefix("spawned ")
+        .expect("unexpected spawn output")
+        .to_string();
+    let token = server.auth.issue_agent_token(&agent);
+    assert!(server.auth.identity(&token).is_some());
+
+    let _ = server.orchestrator.confirm_destructive(&agent, "kill");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let exited = server
+            .orchestrator
+            .store
+            .agent_record(&agent)
+            .unwrap()
+            .is_some_and(|row| row.4 == "exited");
+        if exited && server.auth.identity(&token).is_none() {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "exited agent credential remained valid"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn paused_agent_token_is_revoked_when_its_pty_exits() {
+    let server = ControlServer::start().await;
+    let spawned = server
+        .ctl(
+            &[
+                "spawn",
+                "--name",
+                "paused-revoke-on-exit",
+                "--cmd",
+                "bash",
+                "--cwd",
+                ".",
+                "--permission",
+                "auto",
+            ],
+            None,
+        )
+        .await;
+    assert!(
+        spawned.status.success(),
+        "spawn failed: {}",
+        String::from_utf8_lossy(&spawned.stderr)
+    );
+    let agent = String::from_utf8_lossy(&spawned.stdout)
+        .trim()
+        .strip_prefix("spawned ")
+        .expect("unexpected spawn output")
+        .to_string();
+    assert_eq!(
+        server
+            .orchestrator
+            .agents
+            .suspend_many(std::slice::from_ref(&agent))
+            .unwrap(),
+        1
+    );
+    let token = server.auth.issue_agent_token(&agent);
+    assert!(server.auth.identity(&token).is_some());
+
+    let _ = server.orchestrator.confirm_destructive(&agent, "kill");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let exited = server
+            .orchestrator
+            .store
+            .agent_record(&agent)
+            .unwrap()
+            .is_some_and(|row| row.4 == "exited");
+        if exited && server.auth.identity(&token).is_none() {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "paused agent credential remained valid after PTY exit"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[tokio::test]
 async fn memory_roundtrips_to_the_board_repo_file_without_spawning_an_agent() {
     use futures_util::SinkExt;
     let server = ControlServer::start().await;
@@ -525,4 +911,189 @@ async fn control_socket_closes_a_bursty_control_flood_with_policy_code() {
     .await
     .expect("rate-limited socket should close promptly");
     assert_eq!(close_code, Some(CloseCode::Policy));
+}
+
+fn mock_slack_connector_server() -> (String, std::thread::JoinHandle<usize>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        let mut calls = 0;
+        for stream in listener.incoming().take(2) {
+            let mut socket = stream.unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut request = Vec::new();
+            let mut chunk = [0u8; 4096];
+            loop {
+                if let Some(header_end) =
+                    request.windows(4).position(|window| window == b"\r\n\r\n")
+                {
+                    let head = String::from_utf8_lossy(&request[..header_end]).to_lowercase();
+                    let len = head
+                        .lines()
+                        .find_map(|line| {
+                            line.strip_prefix("content-length: ")
+                                .and_then(|value| value.trim().parse::<usize>().ok())
+                        })
+                        .unwrap_or(0);
+                    if request.len() >= header_end + 4 + len {
+                        break;
+                    }
+                }
+                let n = socket.read(&mut chunk).unwrap();
+                if n == 0 {
+                    break;
+                }
+                request.extend_from_slice(&chunk[..n]);
+            }
+            let head = String::from_utf8_lossy(&request);
+            let body = if head.contains("POST /auth.test") {
+                br#"{"ok":true,"team":"Native","team_id":"TNATIVE","user_id":"UNATIVE","bot_id":"BNATIVE"}"#.as_slice()
+            } else if head.contains("POST /chat.postMessage") {
+                assert!(head
+                    .to_lowercase()
+                    .contains("authorization: bearer xoxb-native-test"));
+                assert!(head.contains("native post succeeded"));
+                br#"{"ok":true,"channel":"C0123456789","ts":"1700000000.000100"}"#.as_slice()
+            } else {
+                br#"{"ok":false,"error":"unknown_method"}"#.as_slice()
+            };
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nX-OAuth-Scopes: chat:write\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            )
+            .unwrap();
+            socket.write_all(body).unwrap();
+            calls += 1;
+        }
+        calls
+    });
+    (format!("http://{addr}"), handle)
+}
+
+#[tokio::test]
+async fn native_agent_slack_post_uses_grants_secret_store_and_audit() {
+    let (api_base, slack_calls) = mock_slack_connector_server();
+    let server = ControlServer::start_with_connector_api(Some(api_base)).await;
+    let service = server.connector_service.clone().unwrap();
+
+    let shell = if cfg!(windows) { "cmd" } else { "bash" };
+    let spawned = server
+        .ctl(
+            &[
+                "spawn",
+                "--name",
+                "slack-worker",
+                "--cmd",
+                shell,
+                "--cwd",
+                ".",
+                "--permission",
+                "auto",
+            ],
+            None,
+        )
+        .await;
+    assert!(
+        spawned.status.success(),
+        "spawn failed: {}",
+        String::from_utf8_lossy(&spawned.stderr)
+    );
+    let agent = String::from_utf8_lossy(&spawned.stdout)
+        .trim()
+        .strip_prefix("spawned ")
+        .expect("unexpected spawn output")
+        .to_string();
+
+    let connect_service = service.clone();
+    let connector = tokio::task::spawn_blocking(move || {
+        connect_service.connect_slack("Native Slack", "xoxb-native-test", Some("main".into()))
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(connector.id, "slack:TNATIVE");
+    let grant = service
+        .create_slack_grant(
+            &connector.id,
+            "C0123456789",
+            "agent".into(),
+            agent.clone(),
+            Some("main".into()),
+            "allow_always".into(),
+        )
+        .unwrap();
+    assert!(grant.enabled);
+
+    let agent_token = server.auth.issue_agent_token(&agent);
+    let denied = server
+        .ctl_with_token(
+            &[
+                "slack",
+                "post",
+                "--channel",
+                "C9999999999",
+                "--text",
+                "this must not post",
+            ],
+            Some(&agent),
+            &agent_token,
+        )
+        .await;
+    assert!(
+        !denied.status.success(),
+        "ungranted post unexpectedly succeeded"
+    );
+    assert!(
+        String::from_utf8_lossy(&denied.stderr).contains("not granted"),
+        "unexpected denial: {}",
+        String::from_utf8_lossy(&denied.stderr)
+    );
+
+    let posted = server
+        .ctl_with_token(
+            &[
+                "slack",
+                "post",
+                "--channel",
+                "C0123456789",
+                "--text",
+                "native post succeeded",
+            ],
+            Some(&agent),
+            &agent_token,
+        )
+        .await;
+    assert!(
+        posted.status.success(),
+        "granted native slack post failed: {}",
+        String::from_utf8_lossy(&posted.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&posted.stdout).trim(),
+        "slack posted C0123456789 1700000000.000100"
+    );
+
+    let audit = service.store().connector_audit_recent("main", 20).unwrap();
+    assert!(audit
+        .iter()
+        .any(|row| row.status == "denied" && row.agent_id.as_deref() == Some(agent.as_str())));
+    assert!(audit
+        .iter()
+        .any(|row| row.status == "allowed" && row.agent_id.as_deref() == Some(agent.as_str())));
+    assert!(audit.iter().any(|row| row.status == "succeeded"
+        && row
+            .detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("1700000000.000100"))));
+    let audit_json = serde_json::to_string(&audit).unwrap();
+    assert!(!audit_json.contains("xoxb-native-test"));
+    assert!(!audit_json.contains("native post succeeded"));
+    assert!(!audit_json.contains("this must not post"));
+    assert_eq!(slack_calls.join().unwrap(), 2);
+
+    let _ = server.orchestrator.confirm_destructive(&agent, "kill");
 }

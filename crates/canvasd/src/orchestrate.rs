@@ -38,6 +38,12 @@ type BoxedTask = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send +
 /// keeps this crate independent of either runtime's event loop shape.
 pub type TaskSpawner = Arc<dyn Fn(BoxedTask) + Send + Sync>;
 
+/// Runtime-specific credential/lifecycle hook invoked when a PTY exit is
+/// processed. The timestamp is the process exit time, before any registration
+/// gate delay, so implementations can avoid revoking a replacement credential
+/// issued after that exit.
+pub type AgentExitHook = Arc<dyn Fn(&str, std::time::Instant) + Send + Sync>;
+
 /// A spawner for hosts already running inside tokio (tests, canvasd, axum).
 pub fn tokio_task_spawner() -> TaskSpawner {
     Arc::new(|task| {
@@ -70,6 +76,9 @@ pub struct FallbackState {
     pub initial_input: Option<String>,
     /// Bot task reservation carried across fallback replacements.
     pub bot_task_id: Option<String>,
+    /// Whether that reservation linkage was operator-trusted. Untrusted
+    /// agent-launched fallbacks must not enter the legacy run-name path.
+    pub allow_bot_linkage: bool,
 }
 
 /// Inputs for a normal node spawn. Optional fields mirror `ClientMsg::SpawnAgent`.
@@ -91,6 +100,10 @@ pub struct SpawnParams {
     /// the launch command here so a missing CLI does not silently turn into a
     /// different agent implementation.
     pub chain_override: Option<Vec<String>>,
+    /// Whether bot reservation linkage in this spawn is operator-trusted.
+    /// Agent-authenticated control callers must not claim a bot identity even
+    /// indirectly through the legacy run-name fallback.
+    pub bot_reservation_trusted: bool,
 }
 
 /// Inputs for an edge-owned delegation spawn.
@@ -305,6 +318,7 @@ pub struct Orchestrator {
     control_events: broadcast::Sender<ServerMsg>,
     pty_events: broadcast::Sender<(String, Vec<u8>)>,
     spawner: TaskSpawner,
+    agent_exit_hook: Option<AgentExitHook>,
 }
 
 impl Orchestrator {
@@ -329,7 +343,19 @@ impl Orchestrator {
             control_events,
             pty_events,
             spawner,
+            agent_exit_hook: None,
         }
+    }
+
+    /// Attach runtime credential lifecycle handling to processed PTY exits.
+    /// Kept as a builder hook so this transport-independent core does not know
+    /// about daemon/native token types.
+    pub fn with_agent_exit_hook(
+        mut self,
+        hook: impl Fn(&str, std::time::Instant) + Send + Sync + 'static,
+    ) -> Self {
+        self.agent_exit_hook = Some(Arc::new(hook));
+        self
     }
 
     pub fn control_sender(&self) -> broadcast::Sender<ServerMsg> {
@@ -448,6 +474,7 @@ impl Orchestrator {
         bot_task_id: Option<&str>,
         chain_override: Option<Vec<String>>,
         automation: Option<(u64, bool)>,
+        allow_bot_linkage: bool,
     ) -> Result<(String, Option<String>, RegistrationGate), String> {
         self.spawn_internal(
             None,
@@ -463,6 +490,7 @@ impl Orchestrator {
             bot_task_id,
             chain_override,
             automation,
+            allow_bot_linkage,
         )
     }
 
@@ -500,6 +528,7 @@ impl Orchestrator {
             // replacement into a different worktree than the prepared copy.
             Some(vec![command.to_string()]),
             automation,
+            false,
         )
     }
 
@@ -519,6 +548,7 @@ impl Orchestrator {
         bot_task_id: Option<&str>,
         chain_override: Option<Vec<String>>,
         automation: Option<(u64, bool)>,
+        allow_bot_linkage: bool,
     ) -> Result<(String, Option<String>, RegistrationGate), String> {
         let prepared_session = if existing_id.is_none() {
             crate::cli_session::prepare_session(command)
@@ -671,6 +701,7 @@ impl Orchestrator {
                     remaining,
                     initial_input: initial_input.map(str::to_string),
                     bot_task_id: bot_task_id.map(str::to_string),
+                    allow_bot_linkage,
                 },
             );
         }
@@ -703,6 +734,7 @@ impl Orchestrator {
                 board.as_deref(),
                 account_id,
                 bot_task_id,
+                allow_bot_linkage,
             )
         };
         if let Err(e) = persist {
@@ -803,6 +835,10 @@ impl Orchestrator {
                             // and approval policy instead of losing them with
                             // the dead agent's id.
                             fb.automation,
+                            // Fallback preserves the trust level of the
+                            // original launch rather than upgrading an
+                            // agent-initiated spawn into operator linkage.
+                            fb.allow_bot_linkage,
                         );
                         if let Ok((new_id, new_board, new_ready)) = respawned {
                             fell_back = true;
@@ -881,6 +917,15 @@ impl Orchestrator {
                     }
                 }
                 let _ = watcher.store.agent_status(&id, "exited");
+                // A same-id restart can be registered before this delayed
+                // exit event is processed. The replacement owns the agent
+                // credential now, so the old PTY's death must not revoke it.
+                let replacement_live = watcher.agents.is_alive(&id);
+                if !replacement_live {
+                    if let Some(hook) = &watcher.agent_exit_hook {
+                        hook(&id, exited_at);
+                    }
+                }
                 // Held input keyed to a dead agent can never be approved —
                 // drop it. On fallback the re-injection re-holds against the
                 // replacement through the gate.
@@ -1009,6 +1054,7 @@ impl Orchestrator {
             None,
             Some(vec![command.clone()]),
             None,
+            false,
         )?;
         let _ = ready.send(());
         let session = self.store.agent_session(&id).ok().flatten();
@@ -1075,6 +1121,7 @@ impl Orchestrator {
             None,
             Some(vec![command.clone()]),
             None,
+            false,
         );
         let resumed = match resumed {
             Ok(resumed) => resumed,
@@ -1140,6 +1187,7 @@ impl Orchestrator {
             None,
             Some(vec![launch_command.to_string()]),
             None,
+            false,
         );
         let (id, board, ready) = match resumed {
             Ok(value) => value,
@@ -1207,6 +1255,7 @@ impl Orchestrator {
                 .map(|_| vec![params.command.clone()])
                 .or(params.chain_override),
             None,
+            params.bot_reservation_trusted,
         )?;
         if let Some(text) = params.initial_input.clone() {
             // Quick request: type the task once the CLI has booted. The copy
@@ -1251,9 +1300,28 @@ impl Orchestrator {
     /// Delegation: spawn a child and persist its result edge. The child must
     /// never climb above its parent's permission level.
     pub fn delegate(&self, params: DelegateParams) -> Result<Option<String>, String> {
-        let parent_level = self.store.agent_permission(&params.from).ok().flatten();
+        let parent = self.store.agent_record(&params.from).ok().flatten();
+        let parent_level = parent.as_ref().map(|row| row.6.clone());
         if parent_level.is_none() && !params.allow_unpersisted_parent {
             return Err(format!("unknown delegation parent: {}", params.from));
+        }
+        if !params.allow_unpersisted_parent {
+            let parent = parent.as_ref().expect("agent-authenticated parent row");
+            let parent_board = parent.7.as_deref().unwrap_or("main");
+            if params
+                .board_id
+                .as_deref()
+                .is_some_and(|id| id != parent_board)
+            {
+                return Err("delegate board does not match the authenticated agent".into());
+            }
+            if params
+                .account_id
+                .as_deref()
+                .is_some_and(|id| Some(id) != parent.8.as_deref())
+            {
+                return Err("delegate account does not match the authenticated agent".into());
+            }
         }
         match self
             .store
@@ -1288,13 +1356,23 @@ impl Orchestrator {
         // A missing row is only reachable for a trusted operator surface such
         // as an orchestrator card; then there is no agent ceiling to inherit.
         let level = protocol::clamp_to_parent(requested, parent_level.as_deref());
-        // The child lands on the requested board, else its parent's
-        // (orchestrator nodes aren't agents — they carry theirs over).
-        let parent_board = params.board_id.clone().or(self
-            .store
-            .agent_board(&params.from)
-            .ok()
-            .flatten());
+        // Trusted operators may choose a board explicitly. Agent-authenticated
+        // delegation is pinned to the parent's board/account instead: board
+        // assignment scopes connector grants, so a child must not relocate its
+        // own descendants into a more permissive board.
+        let parent_row_board = parent.as_ref().and_then(|row| row.7.clone());
+        let (parent_board, child_account) = if params.allow_unpersisted_parent {
+            (
+                params.board_id.clone().or(parent_row_board),
+                params.account_id.clone(),
+            )
+        } else {
+            let parent = parent.as_ref().expect("agent-authenticated parent row");
+            (
+                Some(parent.7.clone().unwrap_or_else(|| "main".to_string())),
+                parent.8.clone(),
+            )
+        };
         // The delegation task is the child brief unless a caller supplies an
         // explicit initial prompt override.
         let initial_input = params
@@ -1308,11 +1386,12 @@ impl Orchestrator {
             params.workspace_id.as_deref(),
             level,
             parent_board.as_deref(),
-            params.account_id.as_deref(),
+            child_account.as_deref(),
             initial_input.as_deref(),
             None,
             None,
             None,
+            false,
         )?;
         let edge_id = format!("edge-{}", &id[..8.min(id.len())]);
         if let Err(error) = self.store.delegation_created(

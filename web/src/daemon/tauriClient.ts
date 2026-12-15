@@ -10,11 +10,15 @@ import {
   coordinatorInputRequestId,
   encodePtyInput,
   parseCoordinatorInputResult,
+  type ConnectorGrant,
+  type ConnectorInventory,
+  type ConnectorRecord,
   type CoordinatorInputResult,
   type ForkOutputResult,
   type GitShipResult,
   type GitShipTarget,
   type Handlers,
+  type SlackPostResult,
   type SnapshotMemoryCard,
   sha256Hex,
 } from "./client";
@@ -144,6 +148,59 @@ export class TauriCanvasClient {
     void invoke("set_agent_chain", { workspaceId, chain }).catch((e) =>
       this.reportFailure("set_agent_chain", e),
     );
+  }
+
+  get slackConnectorsSupported(): boolean {
+    return true;
+  }
+
+  connectors(boardId: string): Promise<ConnectorInventory> {
+    return invoke<ConnectorInventory>("connector_list", { boardId });
+  }
+
+  slackConnect(label: string, token: string, boardId: string): Promise<ConnectorRecord> {
+    return invoke<ConnectorRecord>("slack_connect", { label, token, boardId });
+  }
+
+  slackDisconnect(connectorId: string, boardId: string): Promise<ConnectorRecord> {
+    return invoke<ConnectorRecord>("slack_disconnect", { connectorId, boardId });
+  }
+
+  slackGrantCreate(input: {
+    connectorId: string;
+    channel: string;
+    holderKind: string;
+    holderId: string;
+    boardId: string;
+  }): Promise<ConnectorGrant> {
+    return invoke<ConnectorGrant>("slack_grant_create", {
+      connectorId: input.connectorId,
+      channel: input.channel,
+      holderKind: input.holderKind,
+      holderId: input.holderId,
+      boardId: input.boardId,
+      mode: "allow_always",
+    });
+  }
+
+  slackGrantSetEnabled(grantId: string, enabled: boolean): Promise<ConnectorGrant> {
+    return invoke<ConnectorGrant>("slack_grant_set_enabled", { grantId, enabled });
+  }
+
+  slackPost(channel: string, text: string, connectorId?: string): Promise<SlackPostResult> {
+    return invoke<{ connector_id: string; channel: string; ts: string; agent_id?: string | null }>("slack_post", {
+      channel,
+      text,
+      connectorId: connectorId ?? null,
+    }).then((result) => ({
+      request_id: "native-slack-post",
+      success: true,
+      connector_id: result.connector_id,
+      channel: result.channel,
+      ts: result.ts,
+      agent_id: result.agent_id ?? null,
+      error: null,
+    }));
   }
 
   bots(board: string, action: BotAction): Promise<BotData> {

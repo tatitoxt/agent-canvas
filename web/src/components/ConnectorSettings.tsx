@@ -1,11 +1,22 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { CanvasClient, type ConnectorAuditEvent, type ConnectorGrant, type ConnectorInventory, type ConnectorRecord } from "../daemon/client";
+import type { CanvasClient, ConnectorAuditEvent, ConnectorGrant, ConnectorInventory, ConnectorRecord } from "../daemon/client";
 import { getDaemonClient } from "../store/board-connect";
 import { useBoard } from "../store/board";
 
-function connectorClient(): CanvasClient | null {
-  const client = getDaemonClient();
-  return client instanceof CanvasClient ? client : null;
+type ConnectorClient = Pick<
+  CanvasClient,
+  | "slackConnectorsSupported"
+  | "connectors"
+  | "slackConnect"
+  | "slackDisconnect"
+  | "slackGrantCreate"
+  | "slackGrantSetEnabled"
+>;
+
+function connectorClient(): ConnectorClient | null {
+  const client = getDaemonClient() as Partial<ConnectorClient> | null;
+  if (!client || typeof client.connectors !== "function" || typeof client.slackConnect !== "function") return null;
+  return client as ConnectorClient;
 }
 
 function connectorStatus(connector: ConnectorRecord): string {
@@ -109,7 +120,7 @@ export function ConnectorSettings() {
         <div className="settings-row">
           <div className="settings-row-text">
             <div className="settings-row-label">Slack post-only connector</div>
-            <div className="settings-row-copy">{clientSupport ? "This daemon does not advertise Slack connector support yet; restart or update canvasd. Desktop-native connector management is still a follow-up." : "This first connector slice requires the canvasd control service. The desktop-native runtime cannot manage external connectors yet."}</div>
+            <div className="settings-row-copy">{clientSupport ? "This runtime does not advertise Slack connector support yet; restart or update the app." : "This connector surface is unavailable in the current runtime."}</div>
           </div>
           <div className="settings-row-control"><span className="settings-value">unavailable</span></div>
         </div>

@@ -618,3 +618,36 @@ describe("Tauri Obsidian bridge", () => {
     client.dispose();
   });
 });
+
+describe("Tauri connector commands", () => {
+  beforeEach(() => vi.resetAllMocks());
+
+  it("uses native connector invokes with the same management surface as canvasd", async () => {
+    tauriMocks.listen.mockResolvedValue(() => {});
+    const inventory = { connectors: [], grants: [], audit: [] };
+    const connector = { id: "slack:T1", service: "slack", label: "Slack", scopes: ["chat:write"], state: "active", created_at: "", updated_at: "" };
+    const grant = { id: "grant-1", connector_id: "slack:T1", capability: "slack.post", resource: "C0123456789", holder_kind: "agent", holder_id: "agent-1", board_id: "main", mode: "allow_always", enabled: true, created_at: "", updated_at: "" };
+    tauriMocks.invoke.mockImplementation((command: string) => {
+      if (command === "connector_list") return Promise.resolve(inventory);
+      if (command === "slack_connect" || command === "slack_disconnect") return Promise.resolve(connector);
+      if (command === "slack_grant_create" || command === "slack_grant_set_enabled") return Promise.resolve(grant);
+      return Promise.resolve({ type: "snapshot" });
+    });
+    const client = new TauriCanvasClient({ onControl: () => {}, onPty: () => {} });
+    await client.whenOpen();
+
+    expect(client.slackConnectorsSupported).toBe(true);
+    await expect(client.connectors("main")).resolves.toBe(inventory);
+    await expect(client.slackConnect("Slack", "xoxb-test", "main")).resolves.toBe(connector);
+    await expect(client.slackDisconnect("slack:T1", "main")).resolves.toBe(connector);
+    await expect(client.slackGrantCreate({ connectorId: "slack:T1", channel: "C0123456789", holderKind: "agent", holderId: "agent-1", boardId: "main" })).resolves.toBe(grant);
+    await expect(client.slackGrantSetEnabled("grant-1", false)).resolves.toBe(grant);
+
+    expect(tauriMocks.invoke).toHaveBeenCalledWith("connector_list", { boardId: "main" });
+    expect(tauriMocks.invoke).toHaveBeenCalledWith("slack_connect", { label: "Slack", token: "xoxb-test", boardId: "main" });
+    expect(tauriMocks.invoke).toHaveBeenCalledWith("slack_disconnect", { connectorId: "slack:T1", boardId: "main" });
+    expect(tauriMocks.invoke).toHaveBeenCalledWith("slack_grant_create", { connectorId: "slack:T1", channel: "C0123456789", holderKind: "agent", holderId: "agent-1", boardId: "main", mode: "allow_always" });
+    expect(tauriMocks.invoke).toHaveBeenCalledWith("slack_grant_set_enabled", { grantId: "grant-1", enabled: false });
+    client.dispose();
+  });
+});
