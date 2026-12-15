@@ -226,6 +226,30 @@ fn pty_frame(agent_id: &str, data: &[u8]) -> Vec<u8> {
     buf
 }
 
+async fn extract_agent_token(operator: &mut Ws, d: &Daemon, agent_id: &str) -> String {
+    let extract = "token=$(python3 -c 'import json,os; print(json.load(open(os.environ[\"CANVAS_STATE_FILE\"]))[\"token\"])' 2>/dev/null); token=${token:-$CANVAS_TOKEN}; printf %s \"$token\" > agent-token.txt; echo token-ready\n";
+    operator
+        .send(Message::Binary(
+            pty_frame(agent_id, extract.as_bytes()).into(),
+        ))
+        .await
+        .unwrap();
+    assert!(
+        collect_pty_until(operator, Duration::from_secs(6), b"token-ready").await,
+        "agent shell should write its control credential"
+    );
+    let token_file = d
+        .repo
+        .join(".canvas-worktrees")
+        .join(agent_id)
+        .join("agent-token.txt");
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline && !token_file.is_file() {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    std::fs::read_to_string(&token_file).expect("agent token file")
+}
+
 #[tokio::test]
 async fn rejects_bad_token() {
     let d = Daemon::start();
@@ -2344,27 +2368,7 @@ async fn agent_tokens_are_scoped_to_self_orchestration() {
         .unwrap()
         .to_string();
 
-    let extract = "token=$(python3 -c 'import json,os; print(json.load(open(os.environ[\"CANVAS_STATE_FILE\"]))[\"token\"])' 2>/dev/null); token=${token:-$CANVAS_TOKEN}; printf %s \"$token\" > agent-token.txt; echo token-ready\n";
-    operator
-        .send(Message::Binary(
-            pty_frame(&parent_id, extract.as_bytes()).into(),
-        ))
-        .await
-        .unwrap();
-    assert!(
-        collect_pty_until(&mut operator, Duration::from_secs(6), b"token-ready").await,
-        "agent shell should write its control credential"
-    );
-    let token_file = d
-        .repo
-        .join(".canvas-worktrees")
-        .join(&parent_id)
-        .join("agent-token.txt");
-    let deadline = Instant::now() + Duration::from_secs(3);
-    while Instant::now() < deadline && !token_file.is_file() {
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-    let agent_token = std::fs::read_to_string(&token_file).expect("agent token file");
+    let agent_token = extract_agent_token(&mut operator, &d, &parent_id).await;
     assert_ne!(
         agent_token, d.token,
         "agent terminals must not receive the launch operator token"
@@ -2380,6 +2384,47 @@ async fn agent_tokens_are_scoped_to_self_orchestration() {
     assert_eq!(
         snapshot["bot_access"], false,
         "agent credentials must not expose operator-only bot profiles"
+    );
+
+    operator
+        .send(Message::Text(
+            json!({
+                "cmd":"repo_read",
+                "dir":d.repo.to_string_lossy(),
+                "path":"seed.txt"
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let file_reply = collect_until(&mut operator, Duration::from_secs(3), |m| {
+        m["type"] == "repo_file" && m["path"] == "seed.txt"
+    })
+    .await;
+    assert!(
+        file_reply.iter().any(|m| m["type"] == "repo_file"),
+        "operator should still receive repository file replies: {file_reply:?}"
+    );
+    operator
+        .send(Message::Text(
+            json!({"cmd":"create_board","name":"agent-file-filter-marker"})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    let agent_messages = collect_until(&mut agent, Duration::from_secs(3), |m| {
+        m["type"] == "board_created"
+    })
+    .await;
+    assert!(
+        agent_messages.iter().any(|m| m["type"] == "board_created"),
+        "agent socket should still receive ordinary board events"
+    );
+    assert!(
+        agent_messages.iter().all(|m| m["type"] != "repo_file"),
+        "agent socket must not receive operator-opened file contents: {agent_messages:?}"
     );
 
     agent
@@ -2533,11 +2578,130 @@ async fn agent_tokens_are_scoped_to_self_orchestration() {
         exited.iter().any(|m| m["type"] == "status"),
         "parent shell should exit: {exited:?}"
     );
+    agent
+        .send(Message::Text(
+            json!({"cmd":"artifact_create","kind":"note","title":"post-exit mutation","text":"bad"})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    let close_deadline = Instant::now() + Duration::from_secs(2);
+    let mut socket_closed = false;
+    while Instant::now() < close_deadline && !socket_closed {
+        let remaining = close_deadline.saturating_duration_since(Instant::now());
+        match tokio::time::timeout(remaining, agent.next()).await {
+            Ok(Some(Ok(Message::Text(text)))) => {
+                let msg: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+                assert_ne!(
+                    msg["type"], "artifact_created",
+                    "revoked agent socket must not mutate the board"
+                );
+            }
+            Ok(Some(Ok(Message::Close(_)))) | Ok(None) | Ok(Some(Err(_))) => {
+                socket_closed = true;
+            }
+            Ok(Some(Ok(_))) => {}
+            Err(_) => break,
+        }
+    }
+    assert!(
+        socket_closed,
+        "revoked agent socket should close before another mutation"
+    );
+
     assert!(
         tokio_tungstenite::connect_async(d.ws_url(&agent_token))
             .await
             .is_err(),
         "the agent credential must die with its terminal"
+    );
+}
+
+#[tokio::test]
+async fn private_agent_receives_own_artifact_and_delegation_replies() {
+    let d = Daemon::start();
+    let (mut operator, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .unwrap();
+    let _ = next_ctrl(&mut operator, Duration::from_secs(3)).await;
+
+    operator
+        .send(Message::Text(
+            json!({
+                "cmd":"spawn_agent",
+                "name":"private-token-parent",
+                "command":"bash",
+                "cwd":".",
+                "permission":"full",
+                "bot_task_id":"private-fixture-task"
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let spawned = collect_until(&mut operator, Duration::from_secs(6), |m| {
+        m["type"] == "spawned"
+    })
+    .await;
+    let parent_id = spawned
+        .iter()
+        .find(|m| m["type"] == "spawned")
+        .expect("private parent should spawn")["agent_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let agent_token = extract_agent_token(&mut operator, &d, &parent_id).await;
+
+    let (mut agent, _) = tokio_tungstenite::connect_async(d.ws_url(&agent_token))
+        .await
+        .expect("private agent token should authenticate");
+    let snapshot = next_ctrl(&mut agent, Duration::from_secs(3))
+        .await
+        .expect("private agent should receive a snapshot");
+    assert_eq!(snapshot["type"], "snapshot");
+
+    agent
+        .send(Message::Text(
+            json!({"cmd":"artifact_create","kind":"note","title":"private artifact","text":"hello"})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    let artifact = collect_until(&mut agent, Duration::from_secs(4), |m| {
+        m["type"] == "artifact_created"
+    })
+    .await;
+    assert!(
+        artifact.iter().any(|m| m["type"] == "artifact_created"),
+        "private agent must receive its own artifact acknowledgement: {artifact:?}"
+    );
+
+    agent
+        .send(Message::Text(
+            json!({
+                "cmd":"delegate",
+                "from":parent_id,
+                "name":"private-child",
+                "command":"bash",
+                "task":"say-hi",
+                "cwd":".",
+                "request_id":"private-delegate-req"
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let delegation = collect_until(&mut agent, Duration::from_secs(6), |m| {
+        m["type"] == "delegation" && m["request_id"] == "private-delegate-req"
+    })
+    .await;
+    assert!(
+        delegation.iter().any(|m| m["type"] == "delegation"),
+        "private agent must receive its own delegation acknowledgement: {delegation:?}"
     );
 }
 

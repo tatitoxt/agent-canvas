@@ -1039,7 +1039,9 @@ fn spawn_agent_inner(
             // so the hang ticker doesn't fire a spurious idle alert for it.
             // On fallback the guardrails already ride the replacement.
             agents3.clear_automation(&id);
-            state_fb.control_auth.revoke_agent(&id);
+            state_fb
+                .control_auth
+                .revoke_agent_exiting_at(&id, exited_at);
             // Final result scan: a fast child may print CANVAS_RESULT and
             // exit inside the same second — before the ticker runs. The
             // transcript on disk still has the line.
@@ -1660,6 +1662,22 @@ async fn handle_socket(
                 // A private profile must never be delivered by the shared event stream.
                 Ok(Event::Control(ServerMsg::Bots { .. })) => continue,
                 Ok(Event::Control(msg)) => {
+                    // Agents cannot request repository files, and operator
+                    // file-editor replies are requester-oriented content rather
+                    // than board state. Keep those contents off agent sockets.
+                    if matches!(writer_principal, ClientPrincipal::Agent(_))
+                        && matches!(
+                            msg,
+                            ServerMsg::RepoFile { .. }
+                                | ServerMsg::VaultFile { .. }
+                                | ServerMsg::VaultReadResult { .. }
+                                | ServerMsg::VaultPeeked { .. }
+                                | ServerMsg::VaultAssetData { .. }
+                                | ServerMsg::VaultHits { .. }
+                        )
+                    {
+                        continue;
+                    }
                     if writer_principal.hides_private_terminal_data() {
                         let private_terminal_event = match &msg {
                             ServerMsg::Activity { agent_id, .. }
@@ -1669,11 +1687,22 @@ async fn handle_socket(
                             ServerMsg::ArtifactCreated { artifact } => artifact
                                 .agent_id
                                 .as_deref()
-                                .map(|agent_id| agent_is_private(&writer_state, agent_id))
+                                .map(|agent_id| {
+                                    let own_artifact = matches!(
+                                        &writer_principal,
+                                        ClientPrincipal::Agent(caller) if caller == agent_id
+                                    );
+                                    agent_is_private(&writer_state, agent_id) && !own_artifact
+                                })
                                 .unwrap_or(false),
                             ServerMsg::Delegation { from, to, .. } => {
-                                agent_is_private(&writer_state, from)
-                                    || agent_is_private(&writer_state, to)
+                                let own_delegation = matches!(
+                                    &writer_principal,
+                                    ClientPrincipal::Agent(caller) if caller == from || caller == to
+                                );
+                                (agent_is_private(&writer_state, from)
+                                    || agent_is_private(&writer_state, to))
+                                    && !own_delegation
                             }
                             ServerMsg::Result { edge_id, .. }
                             | ServerMsg::DelegationFailed { edge_id } => writer_state
@@ -1741,12 +1770,9 @@ async fn handle_socket(
                 awaiting_pong = true;
             }
             _ = auth_recheck.tick() => {
-                match resolve_principal(&state, &token) {
-                    Some(resolved) => principal = resolved,
-                    None => {
-                        close_rate_limited_socket(&mut socket, "session token is no longer valid").await;
-                        break;
-                    }
+                if resolve_principal(&state, &token).is_none() {
+                    close_rate_limited_socket(&mut socket, "session token is no longer valid").await;
+                    break;
                 }
             }
             out = out_rx.recv() => match out {
@@ -1762,6 +1788,16 @@ async fn handle_socket(
                     // Any frame proves the peer is still alive — the
                     // protocol-level Pong answers our watchdog ping.
                     awaiting_pong = false;
+                    // Credentials are revocation-checked before every frame,
+                    // not only on the periodic timer: an exited agent must not
+                    // keep mutating the board through an already-open socket.
+                    match resolve_principal(&state, &token) {
+                        Some(resolved) => principal = resolved,
+                        None => {
+                            close_rate_limited_socket(&mut socket, "session token is no longer valid").await;
+                            break;
+                        }
+                    }
                     match msg {
                 Message::Text(text) => {
                     if !state.ws_ingress.allow_control(text.len()) {
@@ -2074,12 +2110,34 @@ fn handle_client_msg_scoped(
             return;
         }
 
-        let Some(parent) = state.store.agent_record(caller).ok().flatten() else {
+        // The PTY starts before its SQLite row is committed so the agent can
+        // boot without waiting on registration; a startup `canvasctl` call may
+        // therefore win that race. The live manager is authoritative for the
+        // process permission in that narrow window. Explicit account use still
+        // requires the row because otherwise the parent account cannot be
+        // verified or inherited safely.
+        let parent = state.store.agent_record(caller).ok().flatten();
+        let parent_permission = parent
+            .as_ref()
+            .map(|row| row.6.clone())
+            .or_else(|| state.agents.permission(caller));
+        let Some(parent_permission) = parent_permission else {
             send_control(ServerMsg::Error {
                 agent_id: Some(caller.clone()),
                 message: "authenticated agent is no longer registered".into(),
             });
             return;
+        };
+        let parent_account = parent.as_ref().and_then(|row| row.8.clone());
+        let parent_account_known = parent.is_some();
+        let account_matches = |requested: Option<&str>| {
+            match (requested, parent_account_known) {
+                // Omitting the account means "inherit the parent", not a
+                // request to clear or change it.
+                (None, _) => true,
+                (Some(_), false) => false,
+                (Some(id), true) => Some(id) == parent_account.as_deref(),
+            }
         };
         let mut rejection: Option<String> = None;
         match &mut msg {
@@ -2092,18 +2150,16 @@ fn handle_client_msg_scoped(
             } => {
                 if base_ref.is_some() {
                     rejection = Some("spawn base refs require operator identity".into());
-                } else if account_id
-                    .as_deref()
-                    .is_some_and(|id| Some(id) != parent.8.as_deref())
-                {
+                } else if !account_matches(account_id.as_deref()) {
                     rejection = Some("spawn account does not match the authenticated agent".into());
                 } else {
                     if account_id.is_none() {
-                        *account_id = parent.8.clone();
+                        *account_id = parent_account.clone();
                     }
                     let requested = protocol::normalize_permission(permission.as_deref());
                     *permission = Some(
-                        protocol::clamp_to_parent(requested, Some(parent.6.as_str())).to_string(),
+                        protocol::clamp_to_parent(requested, Some(parent_permission.as_str()))
+                            .to_string(),
                     );
                     // Bot reservations are operator-owned launch state, not a
                     // self-declared agent capability.
@@ -2111,19 +2167,26 @@ fn handle_client_msg_scoped(
                 }
             }
             ClientMsg::Delegate {
-                from, account_id, ..
+                from,
+                account_id,
+                permission,
+                ..
             } => {
                 if from != caller {
                     rejection =
                         Some("delegate parent does not match the authenticated agent".into());
-                } else if account_id
-                    .as_deref()
-                    .is_some_and(|id| Some(id) != parent.8.as_deref())
-                {
+                } else if !account_matches(account_id.as_deref()) {
                     rejection =
                         Some("delegate account does not match the authenticated agent".into());
-                } else if account_id.is_none() {
-                    *account_id = parent.8.clone();
+                } else {
+                    if account_id.is_none() {
+                        *account_id = parent_account.clone();
+                    }
+                    let requested = protocol::normalize_permission(permission.as_deref());
+                    *permission = Some(
+                        protocol::clamp_to_parent(requested, Some(parent_permission.as_str()))
+                            .to_string(),
+                    );
                 }
             }
             ClientMsg::ArtifactCreate { agent_id, .. } => {
@@ -4098,28 +4161,108 @@ mod scope_tests {
         })
     }
 
+    fn send_principal(
+        state: &Arc<AppState>,
+        cmd: serde_json::Value,
+        principal: ClientPrincipal,
+    ) -> Vec<ServerMsg> {
+        let messages = std::sync::Mutex::new(Vec::new());
+        {
+            let send = |msg: ServerMsg| messages.lock().unwrap().push(msg);
+            handle_client_msg_scoped(&cmd.to_string(), state, &send, principal);
+        }
+        messages.into_inner().unwrap()
+    }
+
     fn send_scoped(
         state: &Arc<AppState>,
         cmd: serde_json::Value,
         scope: TokenScope,
     ) -> Vec<ServerMsg> {
-        let messages = std::sync::Mutex::new(Vec::new());
-        {
-            let send = |msg: ServerMsg| messages.lock().unwrap().push(msg);
-            handle_client_msg_scoped(
-                &cmd.to_string(),
-                state,
-                &send,
-                ClientPrincipal::from_scope(scope),
-            );
-        }
-        messages.into_inner().unwrap()
+        send_principal(state, cmd, ClientPrincipal::from_scope(scope))
     }
 
     fn observer_denied(messages: &[ServerMsg]) -> bool {
         messages
             .iter()
             .any(|m| matches!(m, ServerMsg::Error { message, .. } if message.contains("read-only")))
+    }
+
+    #[tokio::test]
+    async fn agent_commands_accept_a_live_parent_before_registration_finishes() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("seed.txt"), "seed").unwrap();
+        assert!(std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap()
+            .status
+            .success());
+        assert!(std::process::Command::new("git")
+            .args(["add", "seed.txt"])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap()
+            .status
+            .success());
+        assert!(std::process::Command::new("git")
+            .args(["commit", "-qm", "seed"])
+            .current_dir(tmp.path())
+            .envs([
+                ("GIT_AUTHOR_NAME", "test"),
+                ("GIT_AUTHOR_EMAIL", "test@example.com"),
+                ("GIT_COMMITTER_NAME", "test"),
+                ("GIT_COMMITTER_EMAIL", "test@example.com"),
+            ])
+            .output()
+            .unwrap()
+            .status
+            .success());
+
+        let state = state_for_repo(tmp.path());
+        let (out_tx, _out_rx) = mpsc::channel(4);
+        let (exit_tx, _exit_rx) = mpsc::unbounded_channel();
+        let parent_id = state
+            .agents
+            .spawn(
+                "starting-parent",
+                "cat",
+                ".",
+                tmp.path(),
+                "supervised",
+                out_tx,
+                exit_tx,
+                &[],
+            )
+            .expect("live parent");
+        assert!(state.store.agent_record(&parent_id).unwrap().is_none());
+
+        let messages = send_principal(
+            &state,
+            serde_json::json!({
+                "cmd":"spawn_agent",
+                "name":"startup-child",
+                "command":"cat",
+                "cwd":".",
+                "permission":"full"
+            }),
+            ClientPrincipal::Agent(parent_id.clone()),
+        );
+        let spawned = messages
+            .iter()
+            .find_map(|msg| match msg {
+                ServerMsg::Spawned {
+                    agent_id,
+                    permission,
+                    ..
+                } => Some((agent_id.clone(), permission.clone())),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("startup spawn should be accepted: {messages:?}"));
+        assert_eq!(spawned.1, "supervised");
+        let _ = state.agents.kill(&parent_id);
+        let _ = state.agents.kill(&spawned.0);
     }
 
     #[test]
