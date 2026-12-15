@@ -590,6 +590,10 @@ pub enum ClientMsg {
         grant_id: String,
         enabled: bool,
     },
+    SlackGrantDelete {
+        request_id: String,
+        grant_id: String,
+    },
     /// Post one Slack message. Operators may post directly; agent-scoped
     /// credentials require an enabled exact-holder grant for slack.post.
     SlackPost {

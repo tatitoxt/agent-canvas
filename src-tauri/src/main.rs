@@ -3369,6 +3369,14 @@ fn slack_grant_set_enabled(
 }
 
 #[tauri::command]
+fn slack_grant_delete(
+    state: State<'_, CanvasState>,
+    grant_id: String,
+) -> Result<canvasd::store::connectors::ConnectorGrant, String> {
+    state.connector_service.delete_slack_grant(&grant_id)
+}
+
+#[tauri::command]
 async fn slack_post(
     state: State<'_, CanvasState>,
     connector_id: Option<String>,
@@ -3422,6 +3430,7 @@ fn snapshot(app: AppHandle, state: State<'_, CanvasState>) -> Result<serde_json:
     .map_err(|e| e.to_string())?;
     if let ServerMsg::Snapshot { features, .. } = &mut msg {
         features.push("connectors_slack_post".to_string());
+        features.push("connectors_slack_grant_delete".to_string());
     }
     serde_json::to_value(msg).map_err(|e| e.to_string())
 }
@@ -6105,6 +6114,7 @@ fn main() {
             slack_disconnect,
             slack_grant_create,
             slack_grant_set_enabled,
+            slack_grant_delete,
             slack_post,
             vault_list,
             repo_tree,

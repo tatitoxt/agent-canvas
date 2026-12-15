@@ -1625,6 +1625,7 @@ async fn handle_socket(
         Ok(mut snapshot) => {
             if let ServerMsg::Snapshot { features, .. } = &mut snapshot {
                 features.push("connectors_slack_post".to_string());
+                features.push("connectors_slack_grant_delete".to_string());
             }
             if principal.hides_private_terminal_data() {
                 if let ServerMsg::Snapshot {
@@ -2443,6 +2444,15 @@ fn handle_client_msg_scoped(
             request_id,
             grant_id,
             enabled,
+        ),
+        ClientMsg::SlackGrantDelete {
+            request_id,
+            grant_id,
+        } => handlers::connectors::handle_slack_grant_delete(
+            state,
+            send_control,
+            request_id,
+            grant_id,
         ),
         ClientMsg::SlackPost {
             request_id,

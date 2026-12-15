@@ -11,6 +11,8 @@ type ConnectorClient = Pick<
   | "slackDisconnect"
   | "slackGrantCreate"
   | "slackGrantSetEnabled"
+  | "slackGrantDelete"
+  | "slackGrantDeleteSupported"
 >;
 
 function connectorClient(): ConnectorClient | null {
@@ -51,6 +53,7 @@ export function ConnectorSettings() {
   const [grantChannel, setGrantChannel] = useState("");
   const [grantHolder, setGrantHolder] = useState("");
   const [selectedConnectorId, setSelectedConnectorId] = useState<string | null>(null);
+  const [confirmDeleteGrantId, setConfirmDeleteGrantId] = useState<string | null>(null);
 
   const clientSupport = connectorClient();
   const supported = clientSupport?.slackConnectorsSupported === true;
@@ -233,16 +236,41 @@ export function ConnectorSettings() {
                     <strong>{grantHolderLabel(grant, agentNames)}</strong>
                     <span>{grant.resource === "*" ? "any channel" : grant.resource} · always allow</span>
                   </div>
-                  <button
-                    className="glass settings-toggle"
-                    aria-pressed={grant.enabled}
-                    disabled={busy}
-                    onClick={() => void run(async () => {
-                      const client = connectorClient();
-                      if (!client) throw new Error("Connector transport unavailable.");
-                      await client.slackGrantSetEnabled(grant.id, !grant.enabled);
-                    }, grant.enabled ? "Posting grant disabled." : "Posting grant enabled.")}
-                  >{grant.enabled ? "on" : "off"}</button>
+                  <div className="connector-grant-actions">
+                    <button
+                      className="glass settings-toggle"
+                      aria-pressed={grant.enabled}
+                      disabled={busy}
+                      onClick={() => void run(async () => {
+                        const client = connectorClient();
+                        if (!client) throw new Error("Connector transport unavailable.");
+                        await client.slackGrantSetEnabled(grant.id, !grant.enabled);
+                      }, grant.enabled ? "Posting grant disabled." : "Posting grant enabled.")}
+                    >{grant.enabled ? "on" : "off"}</button>
+                    {clientSupport?.slackGrantDeleteSupported === true && (
+                      <button
+                        className={`glass settings-small-button connector-danger-button${confirmDeleteGrantId === grant.id ? " is-confirming" : ""}`}
+                        disabled={busy}
+                        title="Click again within 8 seconds to delete this grant"
+                        onKeyDown={(event) => {
+                          if ((event.key === "Enter" || event.key === " ") && event.repeat) event.preventDefault();
+                        }}
+                        onClick={() => {
+                          if (confirmDeleteGrantId !== grant.id) {
+                            setConfirmDeleteGrantId(grant.id);
+                            window.setTimeout(() => setConfirmDeleteGrantId((current) => current === grant.id ? null : current), 8000);
+                            return;
+                          }
+                          setConfirmDeleteGrantId(null);
+                          void run(async () => {
+                            const client = connectorClient();
+                            if (!client) throw new Error("Connector transport unavailable.");
+                            await client.slackGrantDelete(grant.id);
+                          }, "Posting grant deleted.");
+                        }}
+                      >{confirmDeleteGrantId === grant.id ? "confirm delete" : "delete"}</button>
+                    )}
+                  </div>
                 </div>
               ))}
             </div>

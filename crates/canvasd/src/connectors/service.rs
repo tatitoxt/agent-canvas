@@ -361,6 +361,29 @@ impl ConnectorService {
         Ok(grant)
     }
 
+    pub fn delete_slack_grant(&self, grant_id: &str) -> Result<ConnectorGrant, String> {
+        let grant = self
+            .store
+            .connector_grant(grant_id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "connector grant not found".to_string())?;
+        self.slack_connector(&grant.connector_id)?;
+        self.store
+            .connector_grant_delete(grant_id)
+            .map_err(|e| e.to_string())?;
+        self.audit(
+            &grant.board_id,
+            Some(&grant.connector_id),
+            Some(&grant.id),
+            None,
+            "slack.grant",
+            Some(&grant.resource),
+            "succeeded",
+            Some("grant deleted".into()),
+        );
+        Ok(grant)
+    }
+
     fn resolve_post_connector(
         &self,
         connector_id: Option<&str>,

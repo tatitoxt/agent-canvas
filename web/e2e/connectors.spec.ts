@@ -27,4 +27,11 @@ test("Slack connector connects, creates a posting grant, and shows audited activ
   await expect(settings.locator(".connector-list-row").first()).toContainText("C0123456789 · always allow");
   await expect(settings.getByText("succeeded · slack.connect")).toBeVisible();
   await expect(settings.getByText("succeeded · slack.grant · C0123456789")).toBeVisible();
+
+  const deleteButton = settings.getByRole("button", { name: "delete" });
+  await deleteButton.click();
+  await expect(settings.getByRole("button", { name: "confirm delete" })).toBeVisible();
+  await settings.getByRole("button", { name: "confirm delete" }).click();
+  await expect(settings.locator(".connector-list-row")).toHaveCount(0, { timeout: 10_000 });
+  await expect(settings.getByText("Posting grant deleted.")).toBeVisible();
 });

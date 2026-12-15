@@ -558,6 +558,7 @@ export class CanvasClient {
           this.supportsGitShipPaths = msg.features?.includes("git_ship_paths") ?? false;
           this.supportsForkOutput = msg.features?.includes("fork_output") ?? false;
           this.supportsSlackConnectors = msg.features?.includes("connectors_slack_post") ?? false;
+          this.supportsSlackGrantDelete = msg.features?.includes("connectors_slack_grant_delete") ?? false;
         }
         if (msg.type === "vault_peeked" && msg.sha256) {
           this.rememberVaultContentDigest(msg.dir ?? "", msg.path, msg.sha256);
@@ -791,9 +792,14 @@ export class CanvasClient {
   }
 
   private supportsSlackConnectors = false;
+  private supportsSlackGrantDelete = false;
 
   get slackConnectorsSupported(): boolean {
     return this.supportsSlackConnectors;
+  }
+
+  get slackGrantDeleteSupported(): boolean {
+    return this.supportsSlackGrantDelete;
   }
 
   private connectorListRequests = new Map<string, { resolve: (inventory: ConnectorInventory) => void; reject: (error: Error) => void; timeout: number }>();
@@ -886,6 +892,14 @@ export class CanvasClient {
       this.connectorGrantRequests,
       { cmd: "slack_grant_set_enabled", grant_id: grantId, enabled },
       "Slack grant update timed out.",
+    );
+  }
+
+  slackGrantDelete(grantId: string): Promise<ConnectorGrant> {
+    return this.connectorRequest(
+      this.connectorGrantRequests,
+      { cmd: "slack_grant_delete", grant_id: grantId },
+      "Slack grant delete timed out.",
     );
   }
 
