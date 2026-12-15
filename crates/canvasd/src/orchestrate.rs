@@ -917,8 +917,18 @@ impl Orchestrator {
                     }
                 }
                 let _ = watcher.store.agent_status(&id, "exited");
-                if let Some(hook) = &watcher.agent_exit_hook {
-                    hook(&id, exited_at);
+                // A same-id restart can be registered before this delayed
+                // exit event is processed. The replacement owns the agent
+                // credential now, so the old PTY's death must not revoke it.
+                let replacement_live = watcher
+                    .agents
+                    .statuses()
+                    .iter()
+                    .any(|(agent_id, status)| agent_id == &id && *status != "exited");
+                if !replacement_live {
+                    if let Some(hook) = &watcher.agent_exit_hook {
+                        hook(&id, exited_at);
+                    }
                 }
                 // Held input keyed to a dead agent can never be approved —
                 // drop it. On fallback the re-injection re-holds against the
