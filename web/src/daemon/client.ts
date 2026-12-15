@@ -832,7 +832,9 @@ export class CanvasClient {
   private controlTransportIsLoopback(): boolean {
     try {
       const hostname = new URL(`http://${this.daemonHost}`).hostname.toLowerCase();
-      return hostname === "localhost" || hostname.endsWith(".localhost") || hostname === "[::1]" || hostname.startsWith("127.");
+      if (hostname === "localhost" || hostname.endsWith(".localhost") || hostname === "[::1]") return true;
+      const ipv4 = hostname.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+      return ipv4 !== null && Number(ipv4[1]) === 127 && ipv4.slice(1).every((part) => Number(part) <= 255);
     } catch {
       return false;
     }

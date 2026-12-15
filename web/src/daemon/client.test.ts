@@ -84,6 +84,12 @@ describe("CanvasClient coordinator input receipts", () => {
       "plaintext remote connection",
     );
     expect(socket.send).not.toHaveBeenCalled();
+
+    (client as unknown as { daemonHost: string }).daemonHost = "127.attacker.example:4242";
+    await expect(client.slackConnect("Team", "xoxb-secret", "main")).rejects.toThrow(
+      "plaintext remote connection",
+    );
+    expect(socket.send).not.toHaveBeenCalled();
   });
 
   it("reports requests it couldn't send as rejected", async () => {
