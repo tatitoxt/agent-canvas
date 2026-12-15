@@ -4,7 +4,12 @@ import tailwindcss from "@tailwindcss/vite";
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
+  define: {
+    __APP_VERSION__: JSON.stringify(process.env.SIURANA_APP_VERSION ?? process.env.npm_package_version ?? "dev"),
+  },
   build: {
+    // Needed to re-link lazy chunk stylesheets after a transient preload failure.
+    manifest: "lazy-manifest.json",
     rollupOptions: {
       output: {
         // React's runtime changes far less often than the canvas. Keeping it

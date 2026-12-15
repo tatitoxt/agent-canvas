@@ -65,6 +65,8 @@ beforeEach(() => {
         return 2;
       case "open_backup_workspace":
         return;
+      case "write_diagnostics_report":
+        return;
       default:
         throw new Error(`Unexpected command ${command}`);
     }
@@ -206,4 +208,40 @@ it("keeps native backup and restore controls out of the browser", async () => {
   expect(button("Restore backup…")).toBeUndefined();
   expect(button("Open workspace folder…")).toBeUndefined();
   expect(desktop.invoke).not.toHaveBeenCalled();
+});
+
+it("copies a redacted local diagnostics report from Settings", async () => {
+  const writeText = vi.fn<(text: string) => Promise<void>>().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+  history.pushState(null, "", "/settings?token=secret#token=secret");
+  await renderSettings();
+  await click("Copy diagnostics report");
+  expect(writeText).toHaveBeenCalledOnce();
+  const report = JSON.parse(writeText.mock.calls[0][0]);
+  expect(report.format).toBe("siurana-diagnostics");
+  expect(report.environment.location).not.toContain("token=secret");
+  expect(report.environment.location).not.toContain("#");
+  expect(host.textContent).toContain("Copied diagnostics");
+});
+
+it("saves diagnostics through the native desktop save flow", async () => {
+  const destination = "/tmp/siurana-diagnostics-native.json";
+  desktop.save.mockResolvedValueOnce(destination);
+  await renderSettings();
+  await click("Download diagnostics report");
+  expect(desktop.save).toHaveBeenCalledWith(expect.objectContaining({
+    defaultPath: expect.stringMatching(/^siurana-diagnostics-.*\.json$/),
+    filters: [{ name: "Diagnostics report", extensions: ["json"] }],
+  }));
+  expect(desktop.invoke).toHaveBeenCalledWith("write_diagnostics_report", expect.objectContaining({ destination }));
+  expect(host.textContent).toContain("Saved diagnostics");
+});
+
+it("does not claim a desktop diagnostics save when the dialog is canceled", async () => {
+  desktop.save.mockResolvedValueOnce(null);
+  await renderSettings();
+  await click("Download diagnostics report");
+  expect(desktop.invoke).not.toHaveBeenCalledWith("write_diagnostics_report", expect.anything());
+  expect(host.textContent).toContain("Diagnostics export canceled.");
+  expect(host.textContent).not.toContain("Downloaded diagnostics");
 });

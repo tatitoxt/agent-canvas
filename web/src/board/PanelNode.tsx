@@ -4,6 +4,7 @@ import { useBoard } from "../store/board";
 import { Icon } from "../components/icons";
 import { CardChrome, CardChromeButton } from "../components/CardChrome";
 import { PANEL_DEFS } from "../components/panelRegistry";
+import { ErrorBoundary } from "../components/ErrorBoundary";
 import { countRender } from "../lib/renderProbe";
 import { useChromeResizeGuard } from "./chromeResizeGuard";
 
@@ -120,7 +121,16 @@ export const PanelNode = memo(function PanelNode({ id, selected }: NodeProps) {
       </div>
       {!n.collapsed && (
         <div className="nodrag nowheel" style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
-          {def.render(id)}
+          <ErrorBoundary
+            source={`panel:${n.panel}`}
+            variant="panel"
+            onClose={() => {
+              useBoard.getState().closePanelNode(id);
+              useBoard.getState().requestNav("canvas");
+            }}
+          >
+            {def.render(id)}
+          </ErrorBoundary>
         </div>
       )}
     </div>

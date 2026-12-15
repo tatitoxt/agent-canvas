@@ -1,5 +1,5 @@
 import { useBotReminders } from "./store/botReminders";
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   MiniMap,
   ReactFlow,
@@ -28,6 +28,8 @@ import { NoticePill } from "./components/NoticePill";
 import { AnchorCables } from "./components/AnchorCables";
 import { ViewportTracker } from "./components/ViewportTracker";
 import { PencilOverlay } from "./components/PencilOverlay";
+import { ErrorBoundary } from "./components/ErrorBoundary";
+import { retryableLazy } from "./lib/retryableLazy";
 import { RegionShotOverlay } from "./components/RegionShotOverlay";
 import { useCanvasShortcuts } from "./lib/useCanvasShortcuts";
 import { useCanvasShot } from "./lib/useCanvasShot";
@@ -65,22 +67,26 @@ import type { BoardNodeData } from "./board/types";
  * the user actually opens it. All of them are absolutely-positioned floating
  * UI, so a couple of empty frames (fallback null) is invisible — there is no
  * layout to shift. */
-const TerminalPanel = lazy(() => import("./components/TerminalPanel").then((m) => ({ default: m.TerminalPanel })));
-const DelegationPanel = lazy(() => import("./components/DelegationPanel").then((m) => ({ default: m.DelegationPanel })));
-const SearchPanel = lazy(() => import("./components/SearchPanel").then((m) => ({ default: m.SearchPanel })));
-const CommandPalette = lazy(() => import("./components/CommandPalette").then((m) => ({ default: m.CommandPalette })));
-const DelegateDialog = lazy(() => import("./components/DelegateDialog").then((m) => ({ default: m.DelegateDialog })));
-const ContextMenu = lazy(() => import("./components/ContextMenu").then((m) => ({ default: m.ContextMenu })));
-const CardMenu = lazy(() => import("./components/CardMenu").then((m) => ({ default: m.CardMenu })));
-const PaneMenu = lazy(() => import("./components/PaneMenu").then((m) => ({ default: m.PaneMenu })));
-const DigestPanel = lazy(() => import("./components/DigestPanel").then((m) => ({ default: m.DigestPanel })));
-const StudioPanel = lazy(() => import("./components/StudioPanel").then((m) => ({ default: m.StudioPanel })));
-const CommandDock = lazy(() => import("./components/CommandDock").then((m) => ({ default: m.CommandDock })));
+const TerminalPanel = retryableLazy(() => import("./components/TerminalPanel").then((m) => ({ default: m.TerminalPanel })));
+const DelegationPanel = retryableLazy(() => import("./components/DelegationPanel").then((m) => ({ default: m.DelegationPanel })));
+const SearchPanel = retryableLazy(() => import("./components/SearchPanel").then((m) => ({ default: m.SearchPanel })));
+const CommandPalette = retryableLazy(() => import("./components/CommandPalette").then((m) => ({ default: m.CommandPalette })));
+const DelegateDialog = retryableLazy(() => import("./components/DelegateDialog").then((m) => ({ default: m.DelegateDialog })));
+const ContextMenu = retryableLazy(() => import("./components/ContextMenu").then((m) => ({ default: m.ContextMenu })));
+const CardMenu = retryableLazy(() => import("./components/CardMenu").then((m) => ({ default: m.CardMenu })));
+const PaneMenu = retryableLazy(() => import("./components/PaneMenu").then((m) => ({ default: m.PaneMenu })));
+const DigestPanel = retryableLazy(() => import("./components/DigestPanel").then((m) => ({ default: m.DigestPanel })));
+const StudioPanel = retryableLazy(() => import("./components/StudioPanel").then((m) => ({ default: m.StudioPanel })));
+const CommandDock = retryableLazy(() => import("./components/CommandDock").then((m) => ({ default: m.CommandDock })));
 
 /** One boundary per overlay: a first-open chunk fetch must never blank the
  * rest of the canvas chrome, so each lazy overlay suspends alone. */
-function Overlay({ children }: { children: React.ReactNode }) {
-  return <Suspense fallback={null}>{children}</Suspense>;
+function Overlay({ children, onClose }: { children: React.ReactNode; onClose?: () => void }) {
+  return (
+    <ErrorBoundary source="overlay" variant="overlay" onClose={onClose}>
+      <Suspense fallback={null}>{children}</Suspense>
+    </ErrorBoundary>
+  );
 }
 
 const nodeTypes = {
@@ -760,14 +766,14 @@ function Board() {
       </ReactFlow>
       </div>
       {commandDockOpen && !chromeHidden && (
-        <Overlay><CommandDock docked={dockedCommandCenter} railLane={rightRailLane} compact={windowWidth <= 700} /></Overlay>
+        <Overlay onClose={() => useBoard.getState().setCommandDockOpen(false)}><CommandDock docked={dockedCommandCenter} railLane={rightRailLane} compact={windowWidth <= 700} /></Overlay>
       )}
       {boardEmpty && !chromeHidden && !onboardingOpen && <CanvasEmptyState />}
       {connected === false && null}
       <OnboardingHint />
       <OnboardingOverlay />
-      {digestOpen && <Overlay><DigestPanel /></Overlay>}
-      {studioOpen && <Overlay><StudioPanel /></Overlay>}
+      {digestOpen && <Overlay onClose={() => useBoard.getState().closeDigest()}><DigestPanel /></Overlay>}
+      {studioOpen && <Overlay onClose={() => useBoard.getState().closeStudioDoc()}><StudioPanel /></Overlay>}
       <NoticePill />
       {sel.length >= 2 && !chromeHidden && (
         <button
@@ -804,10 +810,10 @@ function Board() {
         </button>
       )}
       {paneMenu && (
-        <Overlay><PaneMenu x={paneMenu.x} y={paneMenu.y} onClose={() => setPaneMenu(null)} /></Overlay>
+        <Overlay onClose={() => setPaneMenu(null)}><PaneMenu x={paneMenu.x} y={paneMenu.y} onClose={() => setPaneMenu(null)} /></Overlay>
       )}
       {cardMenu && (
-        <Overlay><CardMenu
+        <Overlay onClose={() => setCardMenu(null)}><CardMenu
           x={cardMenu.x}
           y={cardMenu.y}
           nodeId={cardMenu.id}
@@ -856,7 +862,7 @@ function Board() {
         </div>
       )}
       {menu && (
-        <Overlay><ContextMenu
+        <Overlay onClose={() => setMenu(null)}><ContextMenu
           x={menu.x}
           y={menu.y}
           nodeId={menu.id}
@@ -871,14 +877,14 @@ function Board() {
       )}
 
       {edgeDetail && liveEdges[edgeDetail] && (
-        <Overlay><DelegationPanel
+        <Overlay onClose={() => setEdgeDetail(null)}><DelegationPanel
           edgeId={edgeDetail}
           onClose={() => setEdgeDetail(null)}
           onOpenAgent={(id, name) => openTerm({ id, name })}
         /></Overlay>
       )}
       {openTerms.map((t, i) => (
-        <Overlay key={t.id}>
+        <Overlay key={t.id} onClose={() => closeTerm(t.id)}>
           <TerminalPanel
             agentId={t.id}
             name={t.name}
@@ -888,7 +894,7 @@ function Board() {
         </Overlay>
       ))}
       {search && (
-        <Overlay><SearchPanel
+        <Overlay onClose={() => setSearch(false)}><SearchPanel
           onClose={() => setSearch(false)}
           onOpenAgent={(id, name) => {
             openTerm({ id, name });
@@ -897,7 +903,7 @@ function Board() {
         /></Overlay>
       )}
       {palette && (
-        <Overlay><CommandPalette
+        <Overlay onClose={() => setPalette(false)}><CommandPalette
           onClose={() => setPalette(false)}
           onNav={(k) => {
             // Palette commands are explicit open/focus actions. Keep rail
@@ -919,7 +925,7 @@ function Board() {
         /></Overlay>
       )}
       {delegateFrom && (
-        <Overlay><DelegateDialog from={delegateFrom.from} at={delegateFrom.at} onClose={() => setDelegateFrom(null)} /></Overlay>
+        <Overlay onClose={() => setDelegateFrom(null)}><DelegateDialog from={delegateFrom.from} at={delegateFrom.at} onClose={() => setDelegateFrom(null)} /></Overlay>
       )}
     </div>
     </PanelActionsCtx.Provider>

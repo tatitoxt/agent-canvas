@@ -3,6 +3,8 @@ import { panelRoot } from "./panelChrome";
 import { useBoard } from "../store/board";
 import { isTauri } from "../daemon/tauriClient";
 import { useUpdater } from "../lib/updater";
+import { diagnosticEvents } from "../lib/diagnostics";
+import { currentDiagnosticsReport, exportDiagnosticsReport } from "../lib/diagnosticsReport";
 
 function formatBytes(n: number): string {
   if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
@@ -121,6 +123,7 @@ const rowBtn: React.CSSProperties = {
   fontSize: "var(--cv-text-xxs)",
   color: "var(--cv-ink)",
 };
+
 
 type DatabaseSnapshotPreview = {
   format: string;
@@ -308,6 +311,7 @@ export function SettingsPanel() {
   const [perm, setPerm] = useState<NotificationPermission>(supported ? Notification.permission : "denied");
   const [cleared, setCleared] = useState<number | null>(null);
   const [importFeedback, setImportFeedback] = useState<string | null>(null);
+  const [diagnosticsFeedback, setDiagnosticsFeedback] = useState<string | null>(null);
   const [databaseSnapshotBusy, setDatabaseSnapshotBusy] = useState(false);
   const [databaseSnapshotFeedback, setDatabaseSnapshotFeedback] = useState<string | null>(null);
   const [inspectedSnapshot, setInspectedSnapshot] = useState<{ path: string; preview: DatabaseSnapshotPreview } | null>(null);
@@ -444,6 +448,29 @@ export function SettingsPanel() {
       setDatabaseSnapshotBusy(false);
     }
   };
+
+  const copyDiagnostics = async () => {
+    const report = currentDiagnosticsReport();
+    try {
+      await navigator.clipboard.writeText(report);
+      setDiagnosticsFeedback(`Copied diagnostics with ${diagnosticEvents().length} captured error${diagnosticEvents().length === 1 ? "" : "s"}.`);
+    } catch {
+      setDiagnosticsFeedback("Clipboard is unavailable here. Use download report instead.");
+    }
+  };
+
+  const downloadDiagnostics = async () => {
+    const count = diagnosticEvents().length;
+    const suffix = `${count} captured error${count === 1 ? "" : "s"}`;
+    try {
+      const result = await exportDiagnosticsReport(currentDiagnosticsReport());
+      setDiagnosticsFeedback(result.status === "cancelled"
+        ? "Diagnostics export canceled."
+        : `${result.status === "saved" ? "Saved" : "Downloaded"} diagnostics with ${suffix}.`);
+    } catch {
+      setDiagnosticsFeedback("Could not save the diagnostics report.");
+    }
+  };
   return (
     <div
       style={{ ...panelRoot, padding: "12px 10px", overflow: "hidden" }}
@@ -533,6 +560,25 @@ export function SettingsPanel() {
           <button className="glass" style={{ ...rowBtn, flex: 0, padding: "7px 12px" }} onClick={() => connect("")}>
             retry
           </button>
+        )}
+      </div>
+      <div style={label}>Diagnostics</div>
+      <div style={{ padding: "0 12px 8px", display: "flex", flexDirection: "column", gap: 6 }}>
+        <div style={{ display: "flex", gap: 6 }}>
+          <button aria-label="Copy diagnostics report" className="glass" style={rowBtn} onClick={() => void copyDiagnostics()}>
+            copy report
+          </button>
+          <button aria-label="Download diagnostics report" className="glass" style={rowBtn} onClick={downloadDiagnostics}>
+            download report
+          </button>
+        </div>
+        <div style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)", lineHeight: 1.4 }}>
+          Local only: counts, environment and up to 40 recent captured errors. URLs never include query strings or fragments; token-shaped text is redacted. Nothing is uploaded.
+        </div>
+        {diagnosticsFeedback && (
+          <div role="status" style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-accent)", lineHeight: 1.4 }}>
+            {diagnosticsFeedback}
+          </div>
         )}
       </div>
       {inDesktopApp && (

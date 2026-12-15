@@ -10,9 +10,15 @@ import "@fontsource/ibm-plex-mono/500.css";
 import "@fontsource/ibm-plex-mono/600.css";
 import "./index.css";
 import { App } from "./App";
+import { ErrorBoundary } from "./components/ErrorBoundary";
+import { installDiagnostics } from "./lib/diagnostics";
+
+installDiagnostics();
 
 createRoot(document.getElementById("root")!).render(
-  <StrictMode>
-    <App />
-  </StrictMode>,
+  <ErrorBoundary source="app" variant="app">
+    <StrictMode>
+      <App />
+    </StrictMode>
+  </ErrorBoundary>,
 );
