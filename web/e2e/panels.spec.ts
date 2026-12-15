@@ -735,6 +735,50 @@ test("Settings sections isolate controls and compact width collapses the sidebar
   await expect(settings.getByRole("tab", { name: "Keyboard" })).toBeVisible();
 });
 
+test("Settings Agents page edits workspace fallback chains", async ({ page }) => {
+  const { port, token } = stack();
+  const repo = mkdtempSync(resolve(tmpdir(), "canvas-agent-settings-"));
+  writeFileSync(resolve(repo, "README.md"), "fallback chain fixture\n");
+  execSync("git init -q && git config user.email e2e@test && git config user.name e2e && git add -A && git commit -qm init", { cwd: repo });
+  await page.goto(`http://127.0.0.1:${port}/?token=${token}`);
+  await expect(page.locator(".react-flow")).toBeVisible({ timeout: 15_000 });
+
+  const name = `Fallback Settings ${Date.now()}`;
+  await page.locator("button[title='Workspaces']").click();
+  await page.getByPlaceholder("+ workspace name").fill(name);
+  const repoInput = page.getByPlaceholder("repo path (~/repos/my-app)");
+  await repoInput.fill(repo);
+  await repoInput.press("Enter");
+  const workspace = page.locator(".react-flow__node-workspace").filter({ hasText: name }).first();
+  await expect(workspace).toBeVisible({ timeout: 8_000 });
+
+  await page.locator("button[title='Settings']").click();
+  const settings = page.locator(".react-flow__node-panel [data-panel='settings']").first();
+  await settings.getByRole("tab", { name: "Agents" }).click();
+  await expect(settings.getByText("CLI diagnostics", { exact: true })).toBeVisible();
+  await expect(settings.getByText("No CLI activity or local sign-in detected yet.")).toBeVisible();
+  await expect(settings.getByText(name, { exact: true })).toBeVisible();
+  await expect(settings.locator(".settings-chain-control .settings-value")).toHaveText("automatic detection");
+
+  const addCli = settings.getByLabel(`Add fallback CLI for ${name}`);
+  await addCli.selectOption("codex");
+  await expect(settings.locator(".settings-chain-name")).toHaveText(["1. codex"]);
+  await addCli.selectOption("claude");
+  await expect(settings.locator(".settings-chain-name")).toHaveText(["1. codex", "2. claude"]);
+  await settings.getByRole("button", { name: `Move claude earlier in ${name} fallback chain` }).click();
+  await expect(settings.locator(".settings-chain-name")).toHaveText(["1. claude", "2. codex"]);
+  await settings.getByRole("button", { name: `Remove codex from ${name} fallback chain` }).click();
+  await expect(settings.locator(".settings-chain-name")).toHaveText(["1. claude"]);
+  await settings.getByRole("button", { name: `Use automatic fallback chain for ${name}` }).click();
+  await expect(settings.locator(".settings-chain-name")).toHaveCount(0);
+  await expect(settings.locator(".settings-chain-control .settings-value")).toHaveText("automatic detection");
+
+  await workspace.evaluate((node) => node.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 300, clientY: 300, button: 2 })));
+  await page.getByRole("button", { name: "delete workspace" }).click();
+  await page.getByRole("button", { name: "confirm delete?" }).click();
+  await expect(workspace).toHaveCount(0);
+});
+
 test("Automation create, run, and delete drives a real harmless shell prompt", async ({ page }) => {
   await boot(page);
   await page.locator("button[title^='Tools —']").click();

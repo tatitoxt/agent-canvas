@@ -541,7 +541,7 @@ export function agentAcctKey(
 
 /** First token of a command line as a basename, honoring a leading quote —
  * `"/opt/my tools/claude" --flag` → `claude`, `claude --flag` → `claude`. */
-function cliBin(command?: string): string {
+export function cliBin(command?: string): string {
   const c = (command ?? "").trim();
   const m = c.match(/^["']([^"']+)["']/) ?? c.match(/^\S+/);
   return (m?.[1] ?? m?.[0] ?? "?").split("/").pop() || "?";
