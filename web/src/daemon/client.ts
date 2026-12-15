@@ -557,6 +557,7 @@ export class CanvasClient {
           this.supportsGitShip = msg.features?.includes("git_ship") ?? false;
           this.supportsGitShipPaths = msg.features?.includes("git_ship_paths") ?? false;
           this.supportsForkOutput = msg.features?.includes("fork_output") ?? false;
+          this.supportsSlackConnectors = msg.features?.includes("connectors_slack_post") ?? false;
         }
         if (msg.type === "vault_peeked" && msg.sha256) {
           this.rememberVaultContentDigest(msg.dir ?? "", msg.path, msg.sha256);
@@ -787,6 +788,12 @@ export class CanvasClient {
       this.botRequests.set(request_id, finish);
       if (!this.send({ cmd: "bots", board, action, request_id }, false)) finish(null, "Offline");
     });
+  }
+
+  private supportsSlackConnectors = false;
+
+  get slackConnectorsSupported(): boolean {
+    return this.supportsSlackConnectors;
   }
 
   private connectorListRequests = new Map<string, { resolve: (inventory: ConnectorInventory) => void; reject: (error: Error) => void; timeout: number }>();

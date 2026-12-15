@@ -1599,6 +1599,9 @@ async fn handle_socket(
         canvasd::control::approval_lines(&state.pending_inputs),
     ) {
         Ok(mut snapshot) => {
+            if let ServerMsg::Snapshot { features, .. } = &mut snapshot {
+                features.push("connectors_slack_post".to_string());
+            }
             if principal.hides_private_terminal_data() {
                 if let ServerMsg::Snapshot {
                     approvals,

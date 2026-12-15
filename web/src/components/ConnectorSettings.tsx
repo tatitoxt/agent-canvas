@@ -41,7 +41,8 @@ export function ConnectorSettings() {
   const [grantHolder, setGrantHolder] = useState("");
   const [selectedConnectorId, setSelectedConnectorId] = useState<string | null>(null);
 
-  const supported = connectorClient() !== null;
+  const clientSupport = connectorClient();
+  const supported = clientSupport?.slackConnectorsSupported === true;
   const boardAgents = useMemo(() => {
     return Object.values(agents)
       .filter((agent) => (agent.board_id ?? "main") === activeBoard)
@@ -108,7 +109,7 @@ export function ConnectorSettings() {
         <div className="settings-row">
           <div className="settings-row-text">
             <div className="settings-row-label">Slack post-only connector</div>
-            <div className="settings-row-copy">This first connector slice requires the canvasd control service. The desktop-native runtime cannot manage external connectors yet.</div>
+            <div className="settings-row-copy">{clientSupport ? "This daemon does not advertise Slack connector support yet; restart or update canvasd. Desktop-native connector management is still a follow-up." : "This first connector slice requires the canvasd control service. The desktop-native runtime cannot manage external connectors yet."}</div>
           </div>
           <div className="settings-row-control"><span className="settings-value">unavailable</span></div>
         </div>
