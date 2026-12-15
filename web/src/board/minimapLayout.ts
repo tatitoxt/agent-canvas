@@ -27,11 +27,20 @@ export function readMinimapSize(): { w: number; h: number } {
   }
 }
 
-/** Desktop keeps the minimap left of the zoom pill. In compact layouts it is
- * already lifted above that control, so only the right rail needs clearance. */
+function minimumRightGap(width: number) {
+  return width <= MINIMAP_COMPACT_WIDTH ? MINIMAP_RIGHT_GAP_COMPACT : MINIMAP_RIGHT_GAP;
+}
+
+export function minimapRightGap(width: number, mapWidth: number, dockLane = 0, overlayLane = 0) {
+  const minRight = dockLane ? 18 : overlayLane ? overlayLane + 18 : minimumRightGap(width);
+  const desiredRight = width - dockLane - (width / 2 + 176) - mapWidth;
+  return Math.max(minRight, desiredRight);
+}
+
+/** The live right inset for an undocked minimap. */
 export function readMinimapRightGap() {
   if (typeof window === "undefined") return MINIMAP_RIGHT_GAP;
-  return window.innerWidth <= MINIMAP_COMPACT_WIDTH ? MINIMAP_RIGHT_GAP_COMPACT : MINIMAP_RIGHT_GAP;
+  return minimapRightGap(window.innerWidth, readMinimapSize().w);
 }
 
 /** At phone-width the minimap costs more usable board than it provides. CSS
@@ -41,16 +50,24 @@ export function minimapHiddenForWidth() {
 }
 
 /** React Flow ends before a docked project list, whereas the composer is
- * centered in the window. Only reserve the zoom controls once. */
+ * centered in the window. Prefer a minimap immediately right of Ask Clave;
+ * when the zoom/dock clearance does not leave enough room, shift the composer
+ * left within the safe gutter. If even that cannot fit, raise the map above
+ * the bottom chrome instead of letting it sit behind the composer. */
 export function bottomLayout(width: number, mapWidth: number, dockLane: number, overlayLane = 0) {
   const compact = width <= MINIMAP_COMPACT_WIDTH;
-  const right = dockLane ? 18 : overlayLane ? overlayLane + 18
+  const minRight = dockLane ? 18 : overlayLane ? overlayLane + 18
     : compact ? MINIMAP_RIGHT_GAP_COMPACT : MINIMAP_RIGHT_GAP;
-  const mapLeft = width - dockLane - right - mapWidth;
-  // Keep 16px clear of Ask Clave (320px) and leave the left launchers
-  // room for the 206px shortcut tray plus the two corner controls.
-  const needed = Math.max(0, Math.ceil(width / 2 + 160 + 16 - mapLeft));
+  const availableRight = width - dockLane;
+  const composerRight = width / 2 + 160;
+  const desiredRight = availableRight - (composerRight + 16) - mapWidth;
+  if (desiredRight >= minRight) return { right: desiredRight, shift: 0, lift: 0 };
+
+  // Moving the composer one pixel left moves the desired minimap position one
+  // pixel left too. Compute the shift needed to make the far-right placement
+  // exactly adjacent to the composer, bounded by the left shortcut tray.
+  const needed = Math.max(0, Math.ceil(width / 2 + 160 + 16 + mapWidth + minRight - availableRight));
   const room = Math.max(0, Math.floor(width / 2 - 160 - 206 - 118));
-  const raised = compact || needed > room;
-  return { right, shift: raised ? 0 : needed, lift: raised ? 74 : 0 };
+  const raised = needed > room;
+  return { right: minRight, shift: raised ? 0 : needed, lift: raised ? 74 : 0 };
 }

@@ -3,7 +3,7 @@ import { uuidV4 } from "../lib/uuid";
  * canvas. Extracted from board.ts; behavior identical, state composed into
  * the same useBoard store. */
 import { PANEL_META } from "../components/panelMeta";
-import { minimapHiddenForWidth, readMinimapRightGap, readMinimapSize } from "../board/minimapLayout";
+import { minimapHiddenForWidth, minimapRightGap, readMinimapRightGap, readMinimapSize } from "../board/minimapLayout";
 import { readSafeCanvasLeft, readSafeCanvasTop } from "../board/viewportChrome";
 import {
   hasDirtyVaultPins,
@@ -18,6 +18,20 @@ import type { BoardState } from "./board";
 
 type SliceSet = (partial: Partial<BoardState> | ((state: BoardState) => Partial<BoardState>)) => void;
 type SliceGet = () => BoardState;
+
+function currentMinimapRightGap(get: SliceGet) {
+  if (typeof window === "undefined") return readMinimapRightGap();
+  const width = window.innerWidth;
+  const lane = 320 + get().rightRailLane;
+  const dockOpen = get().commandDockOpen && !get().chromeHidden;
+  const docked = dockOpen && width >= 900;
+  return minimapRightGap(
+    width,
+    readMinimapSize().w,
+    docked ? lane : 0,
+    dockOpen && !docked ? lane : 0,
+  );
+}
 
 // Collapsed cards still need the full 24px chrome row: 6px padding on both
 // sides plus the header border. Anything shorter clips the expand control.
@@ -82,11 +96,11 @@ function overlapArea(a: CardRect, b: CardRect, gap = 0) {
   return x * y;
 }
 
-function panelSafeViewport(viewport: ViewportRect, measuredZoom: number, zoomPct: number) {
+function panelSafeViewport(viewport: ViewportRect, measuredZoom: number, zoomPct: number, rightGap = readMinimapRightGap()) {
   const zoom = Math.min(2, Math.max(0.2, measuredZoom || (zoomPct || 100) / 100));
   const px = (screenPx: number) => screenPx / zoom;
   const sidePad = px(16);
-  const minimapReserve = px(readMinimapRightGap() + (minimapHiddenForWidth() ? 0 : readMinimapSize().w) + 16);
+  const minimapReserve = px(rightGap + (minimapHiddenForWidth() ? 0 : readMinimapSize().w) + 16);
   return {
     left: viewport.left + sidePad,
     top: viewport.top + px(8),
@@ -247,7 +261,7 @@ export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState,
     const viewport = liveViewport?.rect ?? get().viewportRect ?? null;
     if (viewport) {
       const measuredZoom = liveViewport?.zoom ?? get().viewportZoom;
-      const safe = panelSafeViewport(viewport, measuredZoom, get().zoomPct);
+      const safe = panelSafeViewport(viewport, measuredZoom, get().zoomPct, currentMinimapRightGap(get));
       const availableW = safe.right - safe.left;
       const availableH = safe.bottom - safe.top;
       w = Math.max(320, Math.min(w, availableW));
@@ -330,7 +344,7 @@ export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState,
       // stored in flow units. viewportZoom is written atomically with
       // viewportRect; the live transform covers the first interaction frame.
       const measuredZoom = liveViewport?.zoom ?? get().viewportZoom;
-      const safe = panelSafeViewport(viewport, measuredZoom, get().zoomPct);
+      const safe = panelSafeViewport(viewport, measuredZoom, get().zoomPct, currentMinimapRightGap(get));
       if (!size) {
         const availableW = safe.right - safe.left;
         const availableH = safe.bottom - safe.top;
@@ -417,8 +431,8 @@ export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState,
     const currentNodes = get().panelNodes[board] ?? {};
     const ids = Object.keys(currentNodes);
     if (!ids.length) return;
-    const safe = panelSafeViewport(viewport, get().viewportZoom, get().zoomPct);
-    const previousSafe = previousViewport ? panelSafeViewport(previousViewport, get().viewportZoom, get().zoomPct) : null;
+    const safe = panelSafeViewport(viewport, get().viewportZoom, get().zoomPct, currentMinimapRightGap(get));
+    const previousSafe = previousViewport ? panelSafeViewport(previousViewport, get().viewportZoom, get().zoomPct, currentMinimapRightGap(get)) : null;
     let changed = false;
     const fitted = { ...currentNodes };
     for (const id of ids) {

@@ -2,12 +2,21 @@ import { describe, expect, it } from "vitest";
 import { bottomLayout } from "./minimapLayout";
 
 describe("bottom canvas controls", () => {
+  it("places the minimap immediately right of Ask Clave when there is room", () => {
+    for (const width of [1280, 1440, 1600, 1920]) {
+      const { shift, right, lift } = bottomLayout(width, 148, 0);
+      expect(lift).toBe(0);
+      expect(shift).toBe(0);
+      expect(width - right - 148).toBe(width / 2 + 176);
+    }
+  });
+
   it("uses the open lane only once and keeps a clear gutter", () => {
     for (const width of [1280, 1440, 1600, 1920]) {
       for (const dock of [0, 400]) {
         const { shift, right, lift } = bottomLayout(width, 148, dock);
-        expect(lift).toBe(0);
-        expect(width - dock - right - 148).toBeGreaterThanOrEqual(width / 2 - shift + 176);
+        const mapLeft = width - dock - right - 148;
+        if (lift === 0) expect(mapLeft).toBeGreaterThanOrEqual(width / 2 - shift + 176);
       }
     }
   });

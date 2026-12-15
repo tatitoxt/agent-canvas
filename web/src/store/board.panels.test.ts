@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useBoard } from "./board";
 import { PANEL_META } from "../components/panelMeta";
+import { readMinimapRightGap, readMinimapSize } from "../board/minimapLayout";
 import { createVaultDraftLock, vaultDraftSavers } from "../board/vaultDraftRegistry";
 
 const reset = () => {
@@ -36,11 +37,11 @@ describe("panel nodes", () => {
     useBoard.setState({ viewportRect: { left: 0, top: 72, right: 892, bottom: 463 }, zoomPct: 100 });
     useBoard.getState().openPanelNode("usage");
     const n = node("panel-usage")!;
-    expect(n.x).toBe(114);
+    expect(n.x).toBe(60);
     expect(n.y).toBe(80);
     expect(n.w).toBe(420);
     expect(n.h).toBe(311);
-    expect(n.x + n.w).toBeLessThanOrEqual(892 - (80 + 148 + 16));
+    expect(n.x + n.w).toBeLessThanOrEqual(892 - (readMinimapRightGap() + readMinimapSize().w + 16));
     expect(n.y + n.h).toBeLessThanOrEqual(463 - 72);
   });
 
@@ -48,7 +49,7 @@ describe("panel nodes", () => {
     useBoard.setState({ viewportRect: { left: 0, top: 72, right: 892, bottom: 463 }, zoomPct: 100 });
     useBoard.getState().openPanelNode("inbox", { x: 700, y: 400 });
     const n = node("panel-inbox")!;
-    expect(n.x).toBe(312);
+    expect(n.x).toBe(204);
     expect(n.y).toBe(80);
     expect(n.h).toBe(311);
   });
