@@ -2821,7 +2821,7 @@ test("bottom GitHub shortcut opens the connected repository pull requests panel"
   expect(narrowDock).not.toBeNull();
   expect(narrowDex).not.toBeNull();
   expect(thread).not.toBeNull();
-  expect(narrowDock!.y + narrowDock!.height).toBeLessThanOrEqual(narrowDex!.y);
+  expect(narrowDock!.x + narrowDock!.width).toBeLessThanOrEqual(narrowDex!.x);
   expect(narrowDex!.x).toBeGreaterThanOrEqual(0);
   expect(narrowDex!.x + narrowDex!.width).toBeLessThanOrEqual(490);
   expect(thread!.x + thread!.width).toBeLessThanOrEqual(490);
@@ -2893,7 +2893,7 @@ test("mobile bottom dock stays clear of the spawn and group control band", async
   expect(dockRect).not.toBeNull();
   expect(dexRect).not.toBeNull();
   expect(spawnRect).not.toBeNull();
-  expect(dockRect!.y + dockRect!.height).toBeLessThan(dexRect!.y);
+  expect(dockRect!.x + dockRect!.width).toBeLessThanOrEqual(dexRect!.x);
   expect(dexRect!.y + dexRect!.height).toBeLessThan(spawnRect!.y);
   const hitTargets = await page.evaluate(() => {
     const dock = document.querySelector(".cv-bottom-dock-actions")!.getBoundingClientRect();

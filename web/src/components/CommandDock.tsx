@@ -1,13 +1,27 @@
+import { useLayoutEffect, useState } from "react";
+import { readTopDockControlsBottom } from "../board/viewportChrome";
 import { useBoard } from "../store/board";
 import { CommandCenterContent } from "./CommandCenterPanel";
 import { Icon } from "./icons";
 
+function measureCompactTop() {
+  return Math.max(106, Math.ceil(readTopDockControlsBottom()) + 10);
+}
+
 /** Screen-edge Command Center. On wide screens the board reserves this lane,
  * so the dock behaves like a project sidebar rather than another floating
  * card; on narrow screens it intentionally becomes an overlay. */
-export function CommandDock({ docked, railLane }: { docked: boolean; railLane: number }) {
+export function CommandDock({ docked, railLane, compact = false }: { docked: boolean; railLane: number; compact?: boolean }) {
   const closeDock = useBoard((s) => s.setCommandDockOpen);
   const openPanelNode = useBoard((s) => s.openPanelNode);
+  const [compactTop, setCompactTop] = useState(measureCompactTop);
+  useLayoutEffect(() => {
+    if (!compact) return;
+    const update = () => setCompactTop(measureCompactTop());
+    update();
+    window.addEventListener("resize", update);
+    return () => window.removeEventListener("resize", update);
+  }, [compact]);
 
   return (
     <aside
@@ -16,7 +30,7 @@ export function CommandDock({ docked, railLane }: { docked: boolean; railLane: n
       className="glass cv-command-dock"
       style={{
         position: "absolute",
-        top: 62,
+        top: compact ? compactTop : 62,
         bottom: 76,
         right: railLane,
         width: docked ? 320 : `min(320px, calc(100vw - ${railLane + 16}px))`,

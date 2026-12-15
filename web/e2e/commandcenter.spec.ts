@@ -121,9 +121,54 @@ test("Command Center dock reserves a persistent project lane", async ({ page },i
   await expect(dock).toBeVisible({ timeout: 8_000 });
   await page.setViewportSize({width:500,height:800});
   const shortcuts=page.locator(".cv-bottom-dock-actions");
-  await expect(shortcuts).toBeHidden();
-  await expect(page.locator(".cv-bottom-dock-dex")).toBeHidden();
+  const dex=page.locator(".cv-bottom-dock-dex");
+  await expect(shortcuts).toBeVisible();
+  await expect(dex).toBeVisible();
+  const compactDockBox=await dock.boundingBox();
+  const compactDexBox=await dex.boundingBox();
+  expect(compactDockBox).toBeTruthy();
+  expect(compactDexBox).toBeTruthy();
+  expect(compactDockBox!.y).toBeGreaterThanOrEqual(compactDexBox!.y + compactDexBox!.height - 1);
   await page.screenshot({path:info.outputPath("compact.png")});
+
+  await page.setViewportSize({width:640,height:360});
+  const shortDockBox=await dock.boundingBox();
+  const shortDexBox=await dex.boundingBox();
+  expect(shortDockBox).toBeTruthy();
+  expect(shortDexBox).toBeTruthy();
+  expect(shortDockBox!.y).toBeGreaterThanOrEqual(shortDexBox!.y + shortDexBox!.height - 1);
+  expect(shortDockBox!.height).toBeGreaterThanOrEqual(170);
+  const zoomBox = await page.locator("button[title='Zoom out']").evaluate((el) => el.closest("nav")?.getBoundingClientRect());
+  expect(zoomBox).toBeTruthy();
+  const zoomOverlap = Math.max(0, Math.min(shortDockBox!.x + shortDockBox!.width, zoomBox!.right) - Math.max(shortDockBox!.x, zoomBox!.left))
+    * Math.max(0, Math.min(shortDockBox!.y + shortDockBox!.height, zoomBox!.bottom) - Math.max(shortDockBox!.y, zoomBox!.top));
+  expect(zoomOverlap).toBe(0);
+  await expect(dock.getByLabel("Filter projects and agents")).toBeVisible();
+  await page.screenshot({path:info.outputPath("compact-short.png")});
+
+  await page.setViewportSize({width:400,height:360});
+  await expect(shortcuts).toBeHidden();
+  await expect(dex).toBeVisible();
+  const narrowShortDockBox=await dock.boundingBox();
+  const narrowShortDexBox=await dex.boundingBox();
+  expect(narrowShortDockBox).toBeTruthy();
+  expect(narrowShortDexBox).toBeTruthy();
+  expect(narrowShortDockBox!.y).toBeGreaterThanOrEqual(narrowShortDexBox!.y + narrowShortDexBox!.height - 1);
+  expect(narrowShortDockBox!.height).toBeGreaterThanOrEqual(170);
+  await expect(dock.getByLabel("Filter projects and agents")).toBeVisible();
+
+  await page.setViewportSize({width:400,height:520});
+  await expect(shortcuts).toBeVisible();
+  await expect.poll(async () => {
+    const dockBox=await dock.boundingBox();
+    const dexBox=await dex.boundingBox();
+    return dockBox && dexBox ? dockBox.y - (dexBox.y + dexBox.height - 1) : -1;
+  }).toBeGreaterThanOrEqual(0);
+  const grownDockBox=await dock.boundingBox();
+  const grownDexBox=await dex.boundingBox();
+  expect(grownDockBox).toBeTruthy();
+  expect(grownDexBox).toBeTruthy();
+
   await dock.getByRole("button", { name: "Close Command Center dock" }).click();
   await expect(dock).toBeHidden();
   await expect(shortcuts).toBeVisible();
