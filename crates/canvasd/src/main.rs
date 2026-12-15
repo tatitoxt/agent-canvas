@@ -974,6 +974,9 @@ fn spawn_agent_inner(
                                 to: new_id.clone(),
                             }));
                         }
+                        if let Err(error) = store2.automation_reassign_agent(&id, &new_id) {
+                            warn!(%error, from = %id, to = %new_id, "could not move automation run to fallback agent");
+                        }
                         let edge = state_fb.pending_results.lock().unwrap().remove(&id);
                         if let Some(edge) = edge {
                             // The replacement may have exited in the microseconds

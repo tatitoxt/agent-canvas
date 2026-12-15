@@ -2863,6 +2863,19 @@ impl Store {
         Ok(())
     }
 
+    /// Move a started automation occurrence to its fallback replacement so
+    /// capability grants and run correlation survive provider failover.
+    pub fn automation_reassign_agent(&self, old_agent: &str, new_agent: &str) -> Result<usize> {
+        self.conn
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE automation_ticks SET agent_id=?2 WHERE agent_id=?1 AND state='started'",
+                (old_agent, new_agent),
+            )
+            .map_err(Into::into)
+    }
+
     /// Record a run: stamp last_run_at and advance an already-enabled
     /// schedule so a repeating automation fires again interval_secs from now.
     /// Disabled schedules stay paused when the automation is run manually.
@@ -4162,6 +4175,19 @@ mod schedule_claim_tests {
         db.automation_paused("a").unwrap();
         db.automation_record_tick("a", "2020-01-03 00:00:00", Some("worker"))
             .unwrap();
+        assert_eq!(
+            db.automation_id_for_agent("worker").unwrap().as_deref(),
+            Some("a")
+        );
+        assert_eq!(
+            db.automation_reassign_agent("worker", "fallback").unwrap(),
+            1
+        );
+        assert_eq!(db.automation_id_for_agent("worker").unwrap(), None);
+        assert_eq!(
+            db.automation_id_for_agent("fallback").unwrap().as_deref(),
+            Some("a")
+        );
         let row = db.automation_row("a").unwrap().unwrap();
         assert!(row.8.is_some() && row.10.is_none());
     }
