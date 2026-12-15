@@ -3,6 +3,7 @@ import { panelRoot } from "./panelChrome";
 import { useBoard, type Guardrails } from "../store/board";
 import { isTauri } from "../daemon/tauriClient";
 import { GUARDRAIL_ROWS } from "./guardrailRows";
+import { ConnectorSettings } from "./ConnectorSettings";
 import { useUpdater } from "../lib/updater";
 import { diagnosticEvents } from "../lib/diagnostics";
 import { Icon } from "./icons";
@@ -146,7 +147,7 @@ const SETTINGS_SECTIONS: { key: SettingsSectionKey; label: string; group: Settin
   { key: "appearance", label: "Appearance", group: "Workspace", icon: "eye", keywords: "theme color dark light paper sepia obsidian terminal font size preview use obsidian theme use sepia theme use paper theme terminal font size", description: "Theme, preview and terminal typography." },
   { key: "canvas", label: "Canvas", group: "Workspace", icon: "canvas", keywords: "canvas cards card summaries under titles alignment snap when dropping cards clear exited agents undo card movement vault board actions undo agents command center dock right rail minimap", description: "How the canvas reads, lands and remembers work." },
   { key: "automations", label: "Automations", group: "Workspace", icon: "automations", keywords: "automations guardrails loops schedules hang unresponsive approval permission policy if a command is not allowed if it stops responding new automation defaults saved automations active loops", description: "Inventory and defaults for new automated runs." },
-  { key: "integrations", label: "Integrations", group: "Workspace", icon: "link", keywords: "integrations obsidian vault canvas bridge follow active note capabilities connected apps", description: "Local app connections and Obsidian bridge state." },
+  { key: "integrations", label: "Integrations", group: "Workspace", icon: "link", keywords: "integrations obsidian vault canvas bridge follow active note capabilities connected apps slack connector posting grants bot token", description: "Local app connections and Obsidian bridge state." },
   { key: "notifications", label: "Notifications", group: "Workspace", icon: "bell", keywords: "notifications alerts permission approvals returns browser alerts enable notifications system notifications notification center history clear", description: "When Siurana can interrupt you outside the canvas." },
   { key: "system", label: "System", group: "Support", icon: "monitor", keywords: "system daemon diagnostics updates app version restart connection copy report download report client mode desktop updates", description: "Daemon health, diagnostics and desktop updates." },
   { key: "data", label: "Data", group: "Support", icon: "memory", keywords: "data backup database snapshot export import restore settings json transfer portable backup portable settings file workspace folder board records large local artifacts interface preferences", description: "Portable backups, database recovery and settings transfer." },
@@ -832,6 +833,9 @@ export function SettingsPanel() {
                   <div className="settings-path" title={vaultDir || "no vault mounted"}>
                     {vaultDir || "No vault mounted — open or register one from the Vault panel."}
                   </div>
+                </SettingsSection>
+                <SettingsSection title="Connected apps" copy="External services that agents can use only through daemon-side grants.">
+                  <ConnectorSettings />
                 </SettingsSection>
                 <SettingsSection title="Bridge capabilities" copy="What the official Obsidian plugin reported most recently.">
                   <div className="settings-row-group">

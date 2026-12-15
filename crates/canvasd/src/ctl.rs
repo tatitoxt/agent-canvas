@@ -27,6 +27,7 @@ fn usage() -> ! {
            spawn  --name N --cmd C [--cwd .] [--workspace W] [--board B]\n\
            delegate --name N --cli C --task T [--cwd .] [--workspace W] [--permission P]
            artifact --kind K --title T [--path P] [--text T]\n\
+           slack post --channel C --text T [--connector ID]\n\
            restore-database REPO_ROOT SNAPSHOT  restore SQLite while Canvas and canvasd are closed\n\
            export-backup REPO_ROOT PACKAGE.tar  save board records and terminal transcripts\n\
            restore-backup REPO_ROOT PACKAGE.tar  restore into a separate workspace"
@@ -257,6 +258,51 @@ pub async fn run(args: Vec<String>) -> Result<()> {
             } else {
                 println!("spawned {}", reply["agent_id"].as_str().unwrap_or(""));
             }
+        }
+        "slack" => {
+            let action = rest.first().map(String::as_str).unwrap_or_else(|| usage());
+            if action != "post" {
+                usage();
+            }
+            let channel = flag(&rest[1..], "--channel").context("--channel is required")?;
+            let text = flag(&rest[1..], "--text").context("--text is required")?;
+            let request_id = format!(
+                "slack-post-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|time| time.as_nanos())
+                    .unwrap_or_default()
+            );
+            let mut msg = json!({
+                "cmd": "slack_post",
+                "request_id": request_id,
+                "channel": channel,
+                "text": text,
+            });
+            if let Some(connector) = flag(&rest[1..], "--connector") {
+                msg["connector_id"] = json!(connector);
+            }
+
+            let mut ws = connect().await?;
+            let _ = wait_for(&mut ws, Duration::from_secs(10), |v| {
+                v["type"] == "snapshot"
+            })
+            .await?;
+            ws.send(Message::text(msg.to_string())).await?;
+            let expected = request_id.clone();
+            let reply = wait_for(&mut ws, Duration::from_secs(30), move |v| {
+                v["type"] == "slack_post_result" && v["request_id"] == expected
+            })
+            .await?;
+            if reply["success"].as_bool() != Some(true) {
+                bail!("{}", reply["error"].as_str().unwrap_or("Slack post failed"));
+            }
+            println!(
+                "slack posted {} {}",
+                reply["channel"].as_str().unwrap_or(""),
+                reply["ts"].as_str().unwrap_or("")
+            );
         }
         "artifact" => {
             let mut ws = connect().await?;

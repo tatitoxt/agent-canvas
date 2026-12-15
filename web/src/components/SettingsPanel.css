@@ -803,9 +803,126 @@
   box-shadow: inset 0 -1px 0 var(--cv-hairline);
 }
 
+
+.connector-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.connector-form {
+  display: grid;
+  grid-template-columns: minmax(120px, 0.8fr) minmax(180px, 1.4fr) auto;
+  gap: 8px;
+  align-items: end;
+  border: 1px solid var(--cv-hairline);
+  border-radius: 12px;
+  padding: 10px;
+  background: color-mix(in srgb, var(--cv-ink-fill-control) 52%, transparent);
+}
+
+.connector-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--cv-ink-faint);
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+}
+
+.connector-form input,
+.connector-form select {
+  width: 100%;
+  min-height: 31px;
+  border: 1px solid var(--cv-hairline);
+  border-radius: 8px;
+  outline: none;
+  background: var(--cv-panel-bg);
+  color: var(--cv-ink);
+  font: inherit;
+  font-size: var(--cv-text-xxs);
+  padding: 5px 8px;
+}
+
+.connector-form input:focus,
+.connector-form select:focus {
+  border-color: var(--cv-hairline-strong);
+  background: var(--cv-ink-fill-control);
+}
+
+.connector-subhead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+  color: var(--cv-ink-faint);
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+}
+
+.connector-grant-form {
+  grid-template-columns: minmax(140px, 1fr) minmax(150px, 1fr) auto;
+  margin-bottom: 8px;
+}
+
+.connector-list,
+.connector-audit {
+  overflow: hidden;
+  border: 1px solid var(--cv-hairline);
+  border-radius: 11px;
+}
+
+.connector-list-row,
+.connector-audit-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  font-size: var(--cv-text-xxs);
+}
+
+.connector-list-row + .connector-list-row,
+.connector-audit-row + .connector-audit-row {
+  border-top: 1px solid var(--cv-hairline);
+}
+
+.connector-list-row > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.connector-list-row strong {
+  color: var(--cv-ink);
+  font-weight: 620;
+}
+
+.connector-list-row span,
+.connector-audit-row time {
+  color: var(--cv-ink-faint);
+  font-size: 10px;
+}
+
+.connector-audit-row span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@container (max-width: 680px) {
+  .connector-form,
+  .connector-grant-form {
+    grid-template-columns: 1fr;
+  }
+}
+
 .settings-tab:focus-visible,
 .settings-root button:focus-visible,
 .settings-root input:focus-visible,
+.settings-root select:focus-visible,
 .settings-root label:focus-within {
   outline: 2px solid var(--cv-edge-active) !important;
   outline-offset: 1px;

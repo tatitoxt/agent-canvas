@@ -1737,6 +1737,14 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
         ClientMsg::DeleteLoop { .. } => unsupported(orchestrator, "delete_loop"),
         ClientMsg::SetLoopEnabled { .. } => unsupported(orchestrator, "set_loop_enabled"),
         ClientMsg::RunLoop { .. } => unsupported(orchestrator, "run_loop"),
+        ClientMsg::ConnectorList { .. } => unsupported(orchestrator, "connector_list"),
+        ClientMsg::SlackConnect { .. } => unsupported(orchestrator, "slack_connect"),
+        ClientMsg::SlackDisconnect { .. } => unsupported(orchestrator, "slack_disconnect"),
+        ClientMsg::SlackGrantCreate { .. } => unsupported(orchestrator, "slack_grant_create"),
+        ClientMsg::SlackGrantSetEnabled { .. } => {
+            unsupported(orchestrator, "slack_grant_set_enabled")
+        }
+        ClientMsg::SlackPost { .. } => unsupported(orchestrator, "slack_post"),
     }
 }
 

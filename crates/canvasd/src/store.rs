@@ -1833,6 +1833,33 @@ impl Store {
         Ok(n > 0)
     }
 
+    /// Bot profile id linked to this agent's task reservation, when any.
+    /// Connector grants use this as a second, operator-granted holder identity;
+    /// the agent cannot choose it self-referentially.
+    pub fn bot_id_for_agent(&self, agent_id: &str) -> Result<Option<String>> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT bot_id FROM bot_runs WHERE agent_id=?1 ORDER BY created DESC LIMIT 1",
+            [agent_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    /// Most recent scheduled automation linked to this agent. Manual
+    /// automation runs predate durable run correlation and may return None.
+    pub fn automation_id_for_agent(&self, agent_id: &str) -> Result<Option<String>> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT automation_id FROM automation_ticks WHERE agent_id=?1 ORDER BY rowid DESC LIMIT 1",
+            [agent_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
     /// Whether either endpoint of a delegation edge is a private bot terminal.
     /// Delegation tasks/results often repeat operator instructions, so they
     /// inherit the stricter endpoint privacy class for observer clients.
@@ -2834,6 +2861,19 @@ impl Store {
         }
         tx.commit()?;
         Ok(())
+    }
+
+    /// Move a started automation occurrence to its fallback replacement so
+    /// capability grants and run correlation survive provider failover.
+    pub fn automation_reassign_agent(&self, old_agent: &str, new_agent: &str) -> Result<usize> {
+        self.conn
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE automation_ticks SET agent_id=?2 WHERE agent_id=?1 AND state='started'",
+                (old_agent, new_agent),
+            )
+            .map_err(Into::into)
     }
 
     /// Record a run: stamp last_run_at and advance an already-enabled
@@ -4135,6 +4175,19 @@ mod schedule_claim_tests {
         db.automation_paused("a").unwrap();
         db.automation_record_tick("a", "2020-01-03 00:00:00", Some("worker"))
             .unwrap();
+        assert_eq!(
+            db.automation_id_for_agent("worker").unwrap().as_deref(),
+            Some("a")
+        );
+        assert_eq!(
+            db.automation_reassign_agent("worker", "fallback").unwrap(),
+            1
+        );
+        assert_eq!(db.automation_id_for_agent("worker").unwrap(), None);
+        assert_eq!(
+            db.automation_id_for_agent("fallback").unwrap().as_deref(),
+            Some("a")
+        );
         let row = db.automation_row("a").unwrap().unwrap();
         assert!(row.8.is_some() && row.10.is_none());
     }

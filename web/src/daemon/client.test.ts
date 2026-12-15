@@ -76,6 +76,22 @@ describe("CanvasClient coordinator input receipts", () => {
     expect(onControl).not.toHaveBeenCalled();
   });
 
+
+  it("never sends a Slack bot token to a plaintext remote daemon", async () => {
+    const { client, socket } = setup();
+    (client as unknown as { daemonHost: string }).daemonHost = "192.168.1.20:4242";
+    await expect(client.slackConnect("Team", "xoxb-secret", "main")).rejects.toThrow(
+      "plaintext remote connection",
+    );
+    expect(socket.send).not.toHaveBeenCalled();
+
+    (client as unknown as { daemonHost: string }).daemonHost = "127.attacker.example:4242";
+    await expect(client.slackConnect("Team", "xoxb-secret", "main")).rejects.toThrow(
+      "plaintext remote connection",
+    );
+    expect(socket.send).not.toHaveBeenCalled();
+  });
+
   it("reports requests it couldn't send as rejected", async () => {
     const { client, socket } = setup(false);
     const input = new Uint8Array([13]);

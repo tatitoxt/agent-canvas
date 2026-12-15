@@ -33,7 +33,7 @@ pub enum SecretBackend {
     ConfigFile,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct ConnectorSecretStore {
     backend: SecretBackend,
     fallback_file: Option<PathBuf>,
@@ -65,6 +65,16 @@ impl ConnectorSecretStore {
             backend,
             fallback_file,
         })
+    }
+
+    /// Force the owner-only config-file backend at an explicit directory.
+    /// Production uses `detect`; tests and portable harnesses use this to
+    /// keep credentials out of the developer's real keychain/config home.
+    pub fn config_file(dir: &Path) -> Self {
+        Self {
+            backend: SecretBackend::ConfigFile,
+            fallback_file: Some(dir.join(FILE_NAME)),
+        }
     }
 
     pub fn backend(&self) -> SecretBackend {
