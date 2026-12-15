@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 24;
+pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 25;
 const PENDING_RESTORE: &str = "restore-pending.db";
 const APPLYING_RESTORE: &str = "restore-applying.db";
 
@@ -746,10 +746,18 @@ impl Store {
                 );
                 CREATE TABLE IF NOT EXISTS bot_runs (
                     board_id TEXT NOT NULL, bot_id TEXT NOT NULL, task_id TEXT NOT NULL,
-                    run TEXT NOT NULL, agent_id TEXT, created TEXT NOT NULL DEFAULT(datetime('now')),
+                    run TEXT NOT NULL, agent_id TEXT, profile TEXT, created TEXT NOT NULL DEFAULT(datetime('now')),
                     PRIMARY KEY(board_id,task_id), UNIQUE(board_id,run)
                 );"
             )?;
+            let has_bot_run_profile: bool = migration.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('bot_runs') WHERE name='profile')",
+                [],
+                |row| row.get(0),
+            )?;
+            if !has_bot_run_profile {
+                migration.execute("ALTER TABLE bot_runs ADD COLUMN profile TEXT", [])?;
+            }
             migration.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)?;
             migration.commit()?;
         }

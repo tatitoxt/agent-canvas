@@ -18,7 +18,7 @@ export type BotAction = {kind:"due"} | {kind:"skip";ticket:string} | { kind: "se
 export type BotData = {
   reminders: {ticket:string; due:string; bot:Bot}[];
   bots: Bot[];
-  runs: { bot_id: string; task_id: string; run: string; created: string; agent_id: string | null; status: string }[];
+  runs: { bot_id: string; task_id: string; run: string; created: string; agent_id: string | null; status: string; bot?: Bot | null }[];
   released?: boolean;
   reminder_restored?: boolean;
 };
