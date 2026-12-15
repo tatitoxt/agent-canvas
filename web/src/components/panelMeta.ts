@@ -29,7 +29,7 @@ export const PANEL_META: Record<string, PanelMeta> = {
   notes: { title: "Board Notes", icon: "ticket", w: 320, h: 420 },
   artifacts: { title: "Artifacts", icon: "artifacts", w: 360, h: 440 },
   vault: { title: "Vault Explorer", img: "/obsidian.svg", w: 680, h: 520, minW: 320, minH: 280 },
-  settings: { title: "Settings", icon: "settings", w: 360, h: 480 },
+  settings: { title: "Settings", icon: "settings", w: 680, h: 560, minW: 360, minH: 320 },
   skills: { title: "Skills", icon: "skills", w: 340, h: 440 },
   history: { title: "Tasks", icon: "tasks", w: 360, h: 440 },
   sc: { title: "Source Control", icon: "git", w: 340, h: 440 },

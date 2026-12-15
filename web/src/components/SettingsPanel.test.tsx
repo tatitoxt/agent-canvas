@@ -104,6 +104,7 @@ async function renderSettings() {
 
 it("requires confirmation before scheduling, then reloads and cancels the pending restore", async () => {
   await renderSettings();
+  await click("Data");
   await click("Inspect database snapshot");
   expect(button("Recover board content")).toBeDefined();
   expect(button("Schedule restore")).toBeUndefined();
@@ -120,6 +121,7 @@ it("requires confirmation before scheduling, then reloads and cancels the pendin
 
   act(() => root.render(null));
   await renderSettings();
+  await click("Data");
   expect(button("Restore database…")).toBeUndefined();
   await click("Cancel scheduled restore");
   expect(desktop.invoke).toHaveBeenCalledWith("cancel_database_restore");
@@ -129,6 +131,7 @@ it("requires confirmation before scheduling, then reloads and cancels the pendin
 
 it("queues an archive export and allows cancellation after reopening Settings", async () => {
   await renderSettings();
+  await click("Data");
   await click("Schedule backup…");
   expect(desktop.save).toHaveBeenCalledWith(expect.objectContaining({
     defaultPath: expect.stringMatching(/\.tar$/),
@@ -141,6 +144,7 @@ it("queues an archive export and allows cancellation after reopening Settings", 
 
   act(() => root.render(null));
   await renderSettings();
+  await click("Data");
   expect(host.textContent).toContain(`Backup scheduled for ${backup}`);
   await click("Cancel scheduled backup");
   expect(desktop.invoke).toHaveBeenCalledWith("cancel_backup_export");
@@ -150,6 +154,7 @@ it("queues an archive export and allows cancellation after reopening Settings", 
 
 it("confirms both paths before restoring an archive and opens only on request", async () => {
   await renderSettings();
+  await click("Data");
   desktop.open
     .mockResolvedValueOnce(backup).mockResolvedValueOnce(workspace)
     .mockResolvedValueOnce(backup).mockResolvedValueOnce(workspace);
@@ -172,6 +177,7 @@ it("confirms both paths before restoring an archive and opens only on request", 
   desktop.invoke.mockClear();
   act(() => root.render(null));
   await renderSettings();
+  await click("Data");
   desktop.open.mockResolvedValueOnce(workspace);
   await click("Open workspace folder…");
   expect(desktop.invoke).toHaveBeenCalledWith("open_backup_workspace", { workspace });
@@ -180,6 +186,7 @@ it("confirms both paths before restoring an archive and opens only on request", 
 
 it("waits for the new window to load before confirming the workspace opened", async () => {
   await renderSettings();
+  await click("Data");
   desktop.open.mockResolvedValueOnce(workspace);
   let finishLaunch!: (outcome: "ready") => void;
   desktop.invoke.mockImplementationOnce(() => new Promise<"ready">((resolve) => {
@@ -203,6 +210,7 @@ it("waits for the new window to load before confirming the workspace opened", as
 it("keeps native backup and restore controls out of the browser", async () => {
   desktop.isTauri.mockReturnValue(false);
   await renderSettings();
+  await click("Data");
   expect(button("Inspect database snapshot")).toBeUndefined();
   expect(button("Schedule backup…")).toBeUndefined();
   expect(button("Restore backup…")).toBeUndefined();
@@ -215,6 +223,7 @@ it("copies a redacted local diagnostics report from Settings", async () => {
   Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
   history.pushState(null, "", "/settings?token=secret#token=secret");
   await renderSettings();
+  await click("System");
   await click("Copy diagnostics report");
   expect(writeText).toHaveBeenCalledOnce();
   const report = JSON.parse(writeText.mock.calls[0][0]);
@@ -228,6 +237,7 @@ it("saves diagnostics through the native desktop save flow", async () => {
   const destination = "/tmp/siurana-diagnostics-native.json";
   desktop.save.mockResolvedValueOnce(destination);
   await renderSettings();
+  await click("System");
   await click("Download diagnostics report");
   expect(desktop.save).toHaveBeenCalledWith(expect.objectContaining({
     defaultPath: expect.stringMatching(/^siurana-diagnostics-.*\.json$/),
@@ -240,6 +250,7 @@ it("saves diagnostics through the native desktop save flow", async () => {
 it("does not claim a desktop diagnostics save when the dialog is canceled", async () => {
   desktop.save.mockResolvedValueOnce(null);
   await renderSettings();
+  await click("System");
   await click("Download diagnostics report");
   expect(desktop.invoke).not.toHaveBeenCalledWith("write_diagnostics_report", expect.anything());
   expect(host.textContent).toContain("Diagnostics export canceled.");

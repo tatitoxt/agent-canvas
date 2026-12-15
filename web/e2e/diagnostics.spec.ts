@@ -32,6 +32,7 @@ test("a failed lazy panel load is contained inside the panel card", async ({ pag
   await expect(page.locator(".react-flow")).toBeVisible({ timeout: 10_000 });
   await page.locator("button[title='Settings']").click();
   const settings = page.locator(".react-flow__node-panel [data-panel='settings']").first();
+  await settings.getByRole("tab", { name: "System" }).click();
   const pending = page.waitForEvent("download");
   await settings.getByRole("button", { name: "Download diagnostics report" }).click();
   const download = await pending;
@@ -85,7 +86,8 @@ test("Settings downloads a local diagnostics report without URL secrets", async 
   await boot(page);
   await page.locator("button[title='Settings']").click();
   const settings = page.locator(".react-flow__node-panel [data-panel='settings']").first();
-  await expect(settings).toContainText("connected — canvasd is driving agents", { timeout: 10_000 });
+  await settings.getByRole("tab", { name: "System" }).click();
+  await expect(settings).toContainText("Connected — canvasd is driving agents", { timeout: 10_000 });
   await expect(settings.getByRole("button", { name: "Download diagnostics report" })).toBeVisible();
   const pending = page.waitForEvent("download");
   await settings.getByRole("button", { name: "Download diagnostics report" }).click();
