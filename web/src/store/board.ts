@@ -595,8 +595,13 @@ function commandTokens(line: string): string[] {
       continue;
     }
     if (char === "\\" && index + 1 < line.length) {
-      current += line[index + 1];
-      index += 1;
+      const next = line[index + 1];
+      if (/\s/.test(next) || next === "'" || next === '"' || next === "\\") {
+        current += next;
+        index += 1;
+      } else {
+        current += char;
+      }
       hasToken = true;
       continue;
     }

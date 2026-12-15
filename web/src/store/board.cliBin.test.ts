@@ -4,6 +4,8 @@ import { cliBin } from "./board";
 it("attributes direct and quoted commands to their executable basename", () => {
   expect(cliBin("claude --model opus")).toBe("claude");
   expect(cliBin('"/opt/my tools/claude" --flag')).toBe("claude");
+  expect(cliBin("/opt/my\\ tools/claude --flag")).toBe("claude");
+  expect(cliBin(String.raw`C:\tools\claude.exe`)).toBe("claude.exe");
   expect(cliBin("")).toBe("?");
 });
 
