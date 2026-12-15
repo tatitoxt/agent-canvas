@@ -260,10 +260,9 @@ function scanClearPosition(
   const zoom = Math.min(2, Math.max(0.2, measuredZoom || (zoomPct || 100) / 100));
   const px = (screenPx: number) => screenPx / zoom;
   const minX = safe.left;
-  const maxX = safe.right - w;
+  const maxX = Math.max(minX, safe.right - w);
   const minY = safe.top;
-  const maxY = safe.bottom - h;
-  if (maxX < minX || maxY < minY) return { x: minX, y: minY };
+  const maxY = Math.max(minY, safe.bottom - h);
   const clampX = (v: number) => Math.min(Math.max(v, minX), maxX);
   const clampY = (v: number) => Math.min(Math.max(v, minY), maxY);
   const occupied = occupiedCardRects(state, board);

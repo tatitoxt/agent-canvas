@@ -323,6 +323,33 @@ describe("panel nodes", () => {
     }
   });
 
+  it("stacks oversized task drafts vertically instead of hiding the previous draft", () => {
+    const setWidth = (width: number) => Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: width });
+    const originalWidth = window.innerWidth;
+    try {
+      setWidth(640);
+      useBoard.setState({
+        viewportRect: { left: 56, top: 72, right: 640, bottom: 1000 },
+        viewportZoom: 1,
+        zoomPct: 100,
+        rightRailLane: 64,
+        commandDockOpen: true,
+        chromeHidden: false,
+      });
+      useBoard.getState().openPanelNode("task");
+      useBoard.getState().openPanelNode("task");
+      const tasks = Object.values(useBoard.getState().panelNodes.main).filter((n) => n.panel === "task");
+      expect(tasks).toHaveLength(2);
+      const [a, b] = tasks;
+      const overlapX = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
+      const overlapY = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
+      expect(overlapX > 0 && overlapY > 0).toBe(false);
+    } finally {
+      setWidth(originalWidth);
+      useBoard.setState({ commandDockOpen: false });
+    }
+  });
+
   it("keeps a minimum-width editor against the rail boundary when height cannot fit", () => {
     const setWidth = (width: number) => Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: width });
     const originalWidth = window.innerWidth;
