@@ -128,15 +128,22 @@ test("Slack connector connects, creates a posting grant, and shows audited activ
   const boardInput = spaces.locator('input[placeholder="+"]');
   await boardInput.fill(temporaryBoard);
   await boardInput.press("Enter");
-  await expect.poll(() => new URL(page.url()).searchParams.get("board"), { timeout: 8_000 }).not.toBe("main");
+  await expect.poll(() => {
+    const board = new URL(page.url()).searchParams.get("board");
+    return board && board !== "main" ? board : null;
+  }, { timeout: 8_000 }).not.toBeNull();
   const temporaryBoardId = new URL(page.url()).searchParams.get("board");
   expect(temporaryBoardId).toBeTruthy();
   await spaces.locator("[data-board-tab='main']").click();
   await expect.poll(() => new URL(page.url()).searchParams.get("board"), { timeout: 8_000 }).toBe("main");
   await expect(settings).toBeVisible();
+  await settings.getByRole("tab", { name: "Integrations" }).click();
+  await expect(settings.getByText("Slack post-only", { exact: true })).toBeVisible();
+  await expect(holderTarget).toBeVisible({ timeout: 10_000 });
   await expect(holderTarget).toHaveValue("");
   if (temporaryBoardId) await deleteBoard(temporaryBoardId);
 
+  await settings.locator("select[aria-label='Grant holder type']").selectOption("bot");
   await expect(holderTarget.locator("option", { hasText: "Connector Scout" })).toHaveCount(1);
   await holderTarget.selectOption({ label: "Connector Scout" });
   await settings.getByLabel("Channel ID").fill("C0123456789");
