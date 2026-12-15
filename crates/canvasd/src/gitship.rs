@@ -261,10 +261,21 @@ fn selected_stage_plan(
         let metadata = worktree.join(&entry.display_path).symlink_metadata().ok();
         if entry.index_status == b'D' && entry.worktree_status == b' ' {
             // Already-staged deletions need no add while the path is absent.
-            // A recreated file at that path is a separate untracked porcelain
-            // entry and must be added back; a replacement directory must not be
-            // used as a pathspec because that would sweep in its children.
-            if metadata.is_none() || metadata.as_ref().is_some_and(|meta| meta.is_dir()) {
+            // A recreated file at that path appears as a separate untracked
+            // porcelain entry and must be added back; a replacement directory
+            // must not be used as a pathspec because that would sweep in its
+            // children. Ignored files left behind by `git rm --cached` have no
+            // untracked entry and cannot be added explicitly, so the staged
+            // deletion must stand on its own.
+            let recreated_untracked = entries.iter().any(|candidate| {
+                candidate.display_path == entry.display_path
+                    && candidate.index_status == b'?'
+                    && candidate.worktree_status == b'?'
+            });
+            if metadata.is_none()
+                || metadata.as_ref().is_some_and(|meta| meta.is_dir())
+                || !recreated_untracked
+            {
                 continue;
             }
         }
@@ -1007,6 +1018,39 @@ mod tests {
             .output()
             .unwrap();
         assert_eq!(String::from_utf8_lossy(&committed.stdout), "recreated\n");
+    }
+
+    #[test]
+    fn ignored_file_left_by_cached_removal_does_not_block_deletion() {
+        let repo = repo();
+        std::fs::write(repo.path().join("ignored.txt"), "remove from index\n").unwrap();
+        git(repo.path(), &["add", "ignored.txt"]);
+        git(repo.path(), &["commit", "-qm", "track ignored file"]);
+        std::fs::write(repo.path().join(".gitignore"), "ignored.txt\n").unwrap();
+        git(repo.path(), &["add", ".gitignore"]);
+        git(repo.path(), &["commit", "-qm", "ignore file"]);
+        git(repo.path(), &["rm", "--cached", "-q", "ignored.txt"]);
+        let outcome = ship_with_runner(
+            repo.path(),
+            &ShipRequest {
+                target: ShipTarget::Commit,
+                message: Some("delete ignored file".into()),
+                title: None,
+                body: None,
+                paths: Some(vec!["ignored.txt".into()]),
+            },
+            &super::system_runner,
+        )
+        .unwrap();
+        assert!(outcome.committed);
+        assert_eq!(outcome.remaining_paths, Some(vec![]));
+        assert!(repo.path().join("ignored.txt").is_file());
+        let committed = Command::new("git")
+            .args(["ls-tree", "-r", "--name-only", "HEAD"])
+            .current_dir(repo.path())
+            .output()
+            .unwrap();
+        assert!(!String::from_utf8_lossy(&committed.stdout).contains("ignored.txt"));
     }
 
     #[test]
