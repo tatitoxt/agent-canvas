@@ -48,6 +48,7 @@ export async function startStack() {
     req.on("data", (chunk) => { body += chunk; });
     req.on("end", () => {
       res.setHeader("content-type", "application/json");
+      res.setHeader("x-oauth-scopes", "chat:write");
       if (req.url === "/auth.test") {
         res.end(JSON.stringify({ ok: true, team: "Canvas E2E", team_id: "TE2E12345", user_id: "UE2E12345", bot_id: "BE2E12345" }));
         return;

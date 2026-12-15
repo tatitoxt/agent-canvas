@@ -50,6 +50,22 @@ fn endpoint(api_base: &str, method: &str) -> String {
     format!("{}/{}", api_base.trim_end_matches('/'), method)
 }
 
+fn oauth_scopes(response: &reqwest::blocking::Response) -> Vec<String> {
+    response
+        .headers()
+        .get_all("x-oauth-scopes")
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .map(|scope| scope.trim().to_ascii_lowercase())
+        .filter(|scope| !scope.is_empty())
+        .collect()
+}
+
+fn scope_permits_posting(scope: &str) -> bool {
+    matches!(scope, "chat:write" | "chat:write:bot" | "bot")
+}
+
 fn read_envelope(response: reqwest::blocking::Response, method: &str) -> Result<SlackEnvelope> {
     let status = response.status();
     let body = response
@@ -115,7 +131,11 @@ pub fn auth_test(api_base: &str, token: &str) -> Result<SlackIdentity> {
         .bearer_auth(token)
         .send()
         .context("could not reach Slack auth.test")?;
+    let scopes = oauth_scopes(&response);
     let envelope = read_envelope(response, "auth.test")?;
+    if !scopes.iter().any(|scope| scope_permits_posting(scope)) {
+        bail!("Slack bot token does not include chat:write");
+    }
     Ok(SlackIdentity {
         team: envelope.team.filter(|v| !v.is_empty()),
         team_id: envelope.team_id.filter(|v| !v.is_empty()),
@@ -154,7 +174,7 @@ mod tests {
     use std::io::{Read, Write};
     use std::net::TcpListener;
 
-    fn mock_server(body: &'static str) -> String {
+    fn mock_server_with_scopes(body: &'static str, scopes: Option<&'static str>) -> String {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
         std::thread::spawn(move || {
@@ -181,14 +201,22 @@ mod tests {
                 }
                 request.extend_from_slice(&buf[..n]);
             }
+            let scope_header = scopes
+                .map(|scopes| format!("x-oauth-scopes: {scopes}\r\n"))
+                .unwrap_or_default();
             let response = format!(
-                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n{}content-length: {}\r\nconnection: close\r\n\r\n{}",
+                scope_header,
                 body.len(),
                 body
             );
             socket.write_all(response.as_bytes()).unwrap();
         });
         format!("http://127.0.0.1:{port}")
+    }
+
+    fn mock_server(body: &'static str) -> String {
+        mock_server_with_scopes(body, Some("chat:write"))
     }
 
     #[test]
@@ -208,6 +236,16 @@ mod tests {
         let identity = auth_test(&base, "xoxb-test").unwrap();
         assert_eq!(identity.team.as_deref(), Some("Orkelya"));
         assert_eq!(identity.team_id.as_deref(), Some("T123"));
+    }
+
+    #[test]
+    fn auth_test_rejects_tokens_without_posting_scope() {
+        let base = mock_server_with_scopes(
+            r#"{"ok":true,"team":"Orkelya","team_id":"T123"}"#,
+            Some("files:read"),
+        );
+        let error = auth_test(&base, "xoxb-test").unwrap_err();
+        assert!(error.to_string().contains("chat:write"));
     }
 
     #[test]
