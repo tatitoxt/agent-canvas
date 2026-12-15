@@ -16,6 +16,10 @@ fn api_base(state: &Arc<AppState>) -> String {
         .unwrap_or_else(|_| slack::DEFAULT_API_BASE.to_string())
 }
 
+fn secret_connector_key(state: &Arc<AppState>, connector_id: &str) -> String {
+    format!("canvas:{}:{connector_id}", state.store.canvas_id())
+}
+
 fn secret_store(state: &Arc<AppState>) -> Result<Arc<ConnectorSecretStore>, String> {
     state
         .connector_secrets
@@ -193,13 +197,14 @@ pub(crate) fn handle_slack_connect(
                 scopes: vec!["chat:write".into()],
             };
             validate_connector(&connector).map_err(|e| e.to_string())?;
+            let secret_key = secret_connector_key(&worker_state, &connector.id);
             secrets
-                .set(&connector.id, SLACK_SECRET_KIND, &token)
+                .set(&secret_key, SLACK_SECRET_KIND, &token)
                 .map_err(|e| e.to_string())?;
             let record = match worker_state.store.connector_save(&connector) {
                 Ok(record) => record,
                 Err(error) => {
-                    let _ = secrets.delete(&connector.id, SLACK_SECRET_KIND);
+                    let _ = secrets.delete(&secret_key, SLACK_SECRET_KIND);
                     return Err(error.to_string());
                 }
             };
@@ -269,7 +274,10 @@ pub(crate) fn handle_slack_disconnect(
             .connector_set_state(&connector_id, "disabled")
             .map_err(|e| e.to_string())?;
         secret_store(state)?
-            .delete(&connector_id, SLACK_SECRET_KIND)
+            .delete(
+                &secret_connector_key(state, &connector_id),
+                SLACK_SECRET_KIND,
+            )
             .map_err(|e| e.to_string())?;
         audit(
             state,
@@ -655,7 +663,10 @@ pub(crate) fn handle_slack_post(
         );
         let outcome = (|| -> Result<slack::SlackPostReceipt, String> {
             let token = secrets
-                .get(&connector_id, SLACK_SECRET_KIND)
+                .get(
+                    &secret_connector_key(&worker_state, &connector_id),
+                    SLACK_SECRET_KIND,
+                )
                 .map_err(|e| e.to_string())?
                 .ok_or_else(|| "Slack bot token is missing; reconnect the workspace".to_string())?;
             let receipt = slack::post_message(&api_base, &token, &normalized_channel, &text)

@@ -2202,10 +2202,7 @@ fn handle_client_msg_scoped(
                 let parent_board = parent.7.as_deref().unwrap_or("main");
                 if base_ref.is_some() {
                     rejection = Some("spawn base refs require operator identity".into());
-                } else if board_id
-                    .as_deref()
-                    .is_some_and(|id| id != parent_board)
-                {
+                } else if board_id.as_deref().is_some_and(|id| id != parent_board) {
                     rejection = Some("spawn board does not match the authenticated agent".into());
                 } else if account_id
                     .as_deref()
@@ -2237,11 +2234,9 @@ fn handle_client_msg_scoped(
                 if from != caller {
                     rejection =
                         Some("delegate parent does not match the authenticated agent".into());
-                } else if board_id
-                    .as_deref()
-                    .is_some_and(|id| id != parent_board)
-                {
-                    rejection = Some("delegate board does not match the authenticated agent".into());
+                } else if board_id.as_deref().is_some_and(|id| id != parent_board) {
+                    rejection =
+                        Some("delegate board does not match the authenticated agent".into());
                 } else if account_id
                     .as_deref()
                     .is_some_and(|id| Some(id) != parent.8.as_deref())
@@ -4492,7 +4487,9 @@ mod scope_tests {
                 ClientPrincipal::Agent("agent-1".into()),
             );
             assert!(
-                messages.iter().any(|m| matches!(m, ServerMsg::Error { message, .. } if message.contains(needle))),
+                messages.iter().any(
+                    |m| matches!(m, ServerMsg::Error { message, .. } if message.contains(needle))
+                ),
                 "{cmd} must not cross boards: {messages:?}"
             );
         }
@@ -4600,7 +4597,11 @@ mod scope_tests {
             .connector_secrets
             .as_ref()
             .unwrap()
-            .set("slack:T123", "bot-token", "xoxb-test")
+            .set(
+                &format!("canvas:{}:slack:T123", state.store.canvas_id()),
+                "bot-token",
+                "xoxb-test",
+            )
             .unwrap();
         state
             .store
