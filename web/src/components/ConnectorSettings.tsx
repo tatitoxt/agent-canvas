@@ -104,7 +104,6 @@ export function ConnectorSettings() {
       setInventory(null);
       return;
     }
-    setBoardBots([]);
     try {
       const [next, botData] = await Promise.all([
         client.connectors(activeBoard),

@@ -149,6 +149,7 @@ test("Slack connector connects, creates a posting grant, and shows audited activ
   await settings.getByLabel("Channel ID").fill("C0123456789");
   await settings.getByRole("button", { name: "allow posts" }).click();
   await expect(settings.locator(".connector-list-row").first()).toContainText("bot · Connector Scout", { timeout: 10_000 });
+  await expect(holderTarget).toHaveValue("4b37c26e-83ac-4f1d-a53f-c8f9eb48b202");
   await expect(settings.locator(".connector-list-row").first()).toContainText("C0123456789 · always allow");
   await expect(settings.getByText("succeeded · slack.connect")).toBeVisible();
   await expect(settings.getByText("succeeded · slack.grant · C0123456789")).toBeVisible();
