@@ -6,6 +6,7 @@ import { readSafeCanvasLeft, readSafeCanvasTop } from "../board/viewportChrome";
 /** Keeps the zoom % readout fresh — Deska's bottom-right zoom %. */
 export function ViewportTracker() {
   const { zoom, x: vpX, y: vpY } = useViewport();
+  const commandDockOpen = useBoard((s) => s.commandDockOpen);
   const [winSize, setWinSize] = useState(() => ({ w: window.innerWidth, h: window.innerHeight }));
   const [canvasProbe, setCanvasProbe] = useState(0);
   const previous = useRef<{
@@ -67,8 +68,8 @@ export function ViewportTracker() {
         fitTimer.current = null;
       }, 90);
     }
-    previous.current = { winSize, layoutSize, commandDockOpen: useBoard.getState().commandDockOpen, rect: viewportRect };
-  }, [vpX, vpY, zoom, winSize, canvasProbe]);
+    previous.current = { winSize, layoutSize, commandDockOpen, rect: viewportRect };
+  }, [vpX, vpY, zoom, winSize, canvasProbe, commandDockOpen]);
   useEffect(() => {
     useBoard.setState({ zoomPct: Math.round(zoom * 100) });
   }, [zoom]);

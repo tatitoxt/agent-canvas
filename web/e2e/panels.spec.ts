@@ -255,6 +255,21 @@ test("opening the docked Command Center refits a right-edge panel into the narro
   }), { timeout: 4_000 }).toBe("clear");
 });
 
+test("closing the compact Command Center does not stale the next resize fitting", async ({ page }) => {
+  await boot(page);
+  await page.setViewportSize({ width: 860, height: 800 });
+  await page.locator(".cv-topbar-fuse").getByRole("button", { name: "Inbox", exact: true }).click();
+  const inbox = page.locator('.react-flow__node[data-id="panel-inbox"]');
+  await expect(inbox).toBeVisible();
+  const toggle = page.getByRole("button", { name: "Toggle Command Center dock" });
+  await toggle.click();
+  await expect(page.getByTestId("command-dock")).toBeVisible();
+  await toggle.click();
+  await expect(page.getByTestId("command-dock")).toBeHidden();
+  await page.setViewportSize({ width: 760, height: 800 });
+  await expect.poll(async () => (await inbox.boundingBox())?.right ?? 0, { timeout: 4_000 }).toBeLessThanOrEqual(761);
+});
+
 test("Files and Code editor keep independent workspace listings and Files recovers after deletion", async ({ page }) => {
   const { port, token, vault } = stack();
   const makeRepo = (prefix: string, fileName: string, text: string) => {
