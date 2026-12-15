@@ -1,8 +1,9 @@
 //! canvasd — local daemon for the agent canvas.
 //!
-//! Binds to 127.0.0.1 by default (`CANVASD_HOST` overrides). Every
-//! connection requires the per-launch session token (first-frame
-//! `authenticate` on /ws, `Authorization: Bearer` on /api/*). Bound to a
+//! Binds to 127.0.0.1 by default (`CANVASD_HOST` overrides). Operator and
+//! viewer connections require the per-launch session token or a minted scoped
+//! token (first-frame `authenticate` on /ws, `Authorization: Bearer` on
+//! /api/*); agent PTYs receive distinct agent-bound credentials. Bound to a
 //! non-loopback address the
 //! daemon runs "exposed": share links require a token, CORS is
 //! deny-by-default — see docs/EXPOSING.md.
@@ -25,8 +26,8 @@ use canvasd::agent::{
 };
 use canvasd::chain::{command_cli, substitute_cli};
 use canvasd::control::{
-    automation_to_snapshot, generate_token, loop_to_snapshot, token_eq, uuid_like,
-    SharedWsIngressLimiter, TokenScope,
+    automation_to_snapshot, generate_token, loop_to_snapshot, token_eq, uuid_like, ControlAuth,
+    ControlIdentity, SharedWsIngressLimiter, TokenScope,
 };
 use canvasd::protocol;
 use canvasd::store;
@@ -52,6 +53,7 @@ type ShareMap =
 #[derive(Clone)]
 struct AppState {
     token: String,
+    control_auth: ControlAuth,
     events: broadcast::Sender<Event>,
     ws_ingress: SharedWsIngressLimiter,
     agents: Arc<AgentManager>,
@@ -824,6 +826,7 @@ fn spawn_agent_preallocated(
 }
 
 fn cleanup_unregistered_agent(state: &Arc<AppState>, id: &str) {
+    state.control_auth.revoke_agent(id);
     state.pending_fallbacks.lock().unwrap().remove(id);
     state.pending_inputs.lock().unwrap().remove(id);
     state.agents.clear_automation(id);
@@ -1036,6 +1039,7 @@ fn spawn_agent_inner(
             // so the hang ticker doesn't fire a spurious idle alert for it.
             // On fallback the guardrails already ride the replacement.
             agents3.clear_automation(&id);
+            state_fb.control_auth.revoke_agent(&id);
             // Final result scan: a fast child may print CANVAS_RESULT and
             // exit inside the same second — before the ticker runs. The
             // transcript on disk still has the line.
@@ -1406,6 +1410,47 @@ fn resolve_scope(state: &AppState, token: &str) -> Option<TokenScope> {
         .and_then(|scope| TokenScope::parse(&scope))
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ClientPrincipal {
+    Operator,
+    Observer,
+    Agent(String),
+}
+
+impl ClientPrincipal {
+    fn from_scope(scope: TokenScope) -> Self {
+        match scope {
+            TokenScope::Operator => Self::Operator,
+            TokenScope::Observer => Self::Observer,
+        }
+    }
+
+    fn scope(&self) -> TokenScope {
+        match self {
+            Self::Operator | Self::Agent(_) => TokenScope::Operator,
+            Self::Observer => TokenScope::Observer,
+        }
+    }
+
+    fn is_observer_slot(&self) -> bool {
+        !matches!(self, Self::Operator)
+    }
+
+    fn hides_private_terminal_data(&self) -> bool {
+        !matches!(self, Self::Operator)
+    }
+}
+
+fn resolve_principal(state: &AppState, token: &str) -> Option<ClientPrincipal> {
+    if let Some(identity) = state.control_auth.identity(token) {
+        return Some(match identity {
+            ControlIdentity::Operator => ClientPrincipal::Operator,
+            ControlIdentity::Agent(agent_id) => ClientPrincipal::Agent(agent_id),
+        });
+    }
+    resolve_scope(state, token).map(ClientPrincipal::from_scope)
+}
+
 async fn ws_handler(
     ws: WebSocketUpgrade,
     Query(q): Query<WsQuery>,
@@ -1418,14 +1463,12 @@ async fn ws_handler(
     let mut preauth_slot = None;
     let preauthenticated = match q.token {
         Some(token) => {
-            let Some(scope) = resolve_scope(&state, &token) else {
+            let Some(principal) = resolve_principal(&state, &token) else {
                 return (StatusCode::UNAUTHORIZED, "invalid session token").into_response();
             };
             // The cap bounds non-operator clients only: a flood of observer
-            // sockets must never lock the operator out of their own board.
-            let slot = if scope == TokenScope::Operator {
-                None
-            } else {
+            // or agent sockets must never lock the operator out of their own board.
+            let slot = if principal.is_observer_slot() {
                 let Some(slot) = try_acquire_ws_slot(&state) else {
                     return (
                         StatusCode::SERVICE_UNAVAILABLE,
@@ -1434,8 +1477,10 @@ async fn ws_handler(
                         .into_response();
                 };
                 Some(slot)
+            } else {
+                None
             };
-            Some((scope, token, slot))
+            Some((principal, token, slot))
         }
         None => {
             let Some(slot) = try_acquire_preauth_ws_slot(&state) else {
@@ -1484,10 +1529,10 @@ async fn read_bootstrap_token(socket: &mut WebSocket) -> Option<String> {
 async fn handle_socket(
     mut socket: WebSocket,
     state: Arc<AppState>,
-    preauthenticated: Option<(TokenScope, String, Option<WsClientGuard>)>,
+    preauthenticated: Option<(ClientPrincipal, String, Option<WsClientGuard>)>,
     preauth_slot: Option<WsClientGuard>,
 ) {
-    let (mut scope, token, _slot) = match preauthenticated {
+    let (mut principal, token, _slot) = match preauthenticated {
         Some(authenticated) => authenticated,
         None => {
             // Hold the unauthenticated slot until the credential resolves;
@@ -1497,21 +1542,21 @@ async fn handle_socket(
             let Some(token) = read_bootstrap_token(&mut socket).await else {
                 return;
             };
-            let Some(scope) = resolve_scope(&state, &token) else {
+            let Some(principal) = resolve_principal(&state, &token) else {
                 close_rate_limited_socket(&mut socket, "invalid session token").await;
                 return;
             };
             drop(_preauth_slot);
-            let slot = if scope == TokenScope::Operator {
-                None
-            } else {
+            let slot = if principal.is_observer_slot() {
                 let Some(slot) = try_acquire_ws_slot(&state) else {
                     close_rate_limited_socket(&mut socket, "too many websocket clients").await;
                     return;
                 };
                 Some(slot)
+            } else {
+                None
             };
-            (scope, token, slot)
+            (principal, token, slot)
         }
     };
     let mut rx = state.events.subscribe();
@@ -1528,7 +1573,7 @@ async fn handle_socket(
         canvasd::control::approval_lines(&state.pending_inputs),
     ) {
         Ok(mut snapshot) => {
-            if scope == TokenScope::Observer {
+            if principal.hides_private_terminal_data() {
                 if let ServerMsg::Snapshot {
                     approvals,
                     artifacts,
@@ -1557,7 +1602,7 @@ async fn handle_socket(
             }
             let snapshot = SocketSnapshot {
                 snapshot,
-                bot_access: scope == TokenScope::Operator,
+                bot_access: matches!(principal, ClientPrincipal::Operator),
             };
             if let Ok(text) = serde_json::to_string(&snapshot) {
                 let _ = socket.send(Message::Text(text.into())).await;
@@ -1572,7 +1617,9 @@ async fn handle_socket(
     let mut replayed = std::collections::HashSet::new();
     for id in state.agents.list() {
         replayed.insert(id.clone());
-        if scope == TokenScope::Observer && agent_is_private(&state, &id) {
+        if matches!(principal, ClientPrincipal::Agent(_))
+            || (principal.hides_private_terminal_data() && agent_is_private(&state, &id))
+        {
             continue;
         }
         if let Some(buf) = state.agents.scrollback(&id) {
@@ -1589,7 +1636,8 @@ async fn handle_socket(
     // terminal does not open as a blank pane after app restart.
     for (id, ..) in state.store.agents_snapshot().unwrap_or_default() {
         if replayed.contains(&id)
-            || (scope == TokenScope::Observer && agent_is_private(&state, &id))
+            || matches!(principal, ClientPrincipal::Agent(_))
+            || (principal.hides_private_terminal_data() && agent_is_private(&state, &id))
         {
             continue;
         }
@@ -1605,14 +1653,14 @@ async fn handle_socket(
     // Fan-out task: broadcast events → socket (JSON for control, binary for PTY).
     let (out_tx, mut out_rx) = mpsc::channel::<Message>(256);
     let writer_state = state.clone();
-    let writer_scope = scope;
+    let writer_principal = principal.clone();
     tokio::spawn(async move {
         loop {
             match rx.recv().await {
                 // A private profile must never be delivered by the shared event stream.
                 Ok(Event::Control(ServerMsg::Bots { .. })) => continue,
                 Ok(Event::Control(msg)) => {
-                    if writer_scope == TokenScope::Observer {
+                    if writer_principal.hides_private_terminal_data() {
                         let private_terminal_event = match &msg {
                             ServerMsg::Activity { agent_id, .. }
                             | ServerMsg::NeedsApproval { agent_id, .. } => {
@@ -1646,7 +1694,9 @@ async fn handle_socket(
                     }
                 }
                 Ok(Event::PtyOutput(id, bytes, private)) => {
-                    if writer_scope == TokenScope::Observer && private {
+                    if matches!(writer_principal, ClientPrincipal::Agent(_))
+                        || (writer_principal.hides_private_terminal_data() && private)
+                    {
                         continue;
                     }
                     if out_tx
@@ -1691,8 +1741,8 @@ async fn handle_socket(
                 awaiting_pong = true;
             }
             _ = auth_recheck.tick() => {
-                match resolve_scope(&state, &token) {
-                    Some(resolved) => scope = resolved,
+                match resolve_principal(&state, &token) {
+                    Some(resolved) => principal = resolved,
                     None => {
                         close_rate_limited_socket(&mut socket, "session token is no longer valid").await;
                         break;
@@ -1729,7 +1779,7 @@ async fn handle_socket(
                         } else {
                             let _ = state.events.send(Event::Control(msg));
                         }
-                    }, scope);
+                    }, principal.clone());
                     for reply in direct.into_inner() {
                         if socket.send(reply).await.is_err() {return;}
                     }
@@ -1739,7 +1789,7 @@ async fn handle_socket(
                         close_rate_limited_socket(&mut socket, "terminal input rate exceeded").await;
                         break;
                     }
-                    if scope == TokenScope::Observer {
+                    if matches!(principal, ClientPrincipal::Observer | ClientPrincipal::Agent(_)) {
                         // Binary frames are PTY writes — always mutations.
                         let error = ServerMsg::Error {
                             agent_id: None,
@@ -1988,16 +2038,16 @@ const OBSERVER_READ_ONLY: &str = "forbidden: observer tokens are read-only";
 /// their resolved scope to `handle_client_msg_scoped`).
 #[cfg(test)]
 fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(ServerMsg)) {
-    handle_client_msg_scoped(text, state, send_control, TokenScope::Operator);
+    handle_client_msg_scoped(text, state, send_control, ClientPrincipal::Operator);
 }
 
 fn handle_client_msg_scoped(
     text: &str,
     state: &Arc<AppState>,
     send_control: &impl Fn(ServerMsg),
-    scope: TokenScope,
+    principal: ClientPrincipal,
 ) {
-    let msg: ClientMsg = match serde_json::from_str(text) {
+    let mut msg: ClientMsg = match serde_json::from_str(text) {
         Ok(m) => m,
         Err(e) => {
             send_control(ServerMsg::Error {
@@ -2007,6 +2057,93 @@ fn handle_client_msg_scoped(
             return;
         }
     };
+    let scope = principal.scope();
+
+    if let ClientPrincipal::Agent(caller) = &principal {
+        let allowed = matches!(
+            msg,
+            ClientMsg::SpawnAgent { .. }
+                | ClientMsg::Delegate { .. }
+                | ClientMsg::ArtifactCreate { .. }
+        );
+        if !allowed {
+            send_control(ServerMsg::Error {
+                agent_id: None,
+                message: "control command requires operator identity".into(),
+            });
+            return;
+        }
+
+        let Some(parent) = state.store.agent_record(caller).ok().flatten() else {
+            send_control(ServerMsg::Error {
+                agent_id: Some(caller.clone()),
+                message: "authenticated agent is no longer registered".into(),
+            });
+            return;
+        };
+        let mut rejection: Option<String> = None;
+        match &mut msg {
+            ClientMsg::SpawnAgent {
+                base_ref,
+                permission,
+                account_id,
+                bot_task_id,
+                ..
+            } => {
+                if base_ref.is_some() {
+                    rejection = Some("spawn base refs require operator identity".into());
+                } else if account_id
+                    .as_deref()
+                    .is_some_and(|id| Some(id) != parent.8.as_deref())
+                {
+                    rejection = Some("spawn account does not match the authenticated agent".into());
+                } else {
+                    if account_id.is_none() {
+                        *account_id = parent.8.clone();
+                    }
+                    let requested = protocol::normalize_permission(permission.as_deref());
+                    *permission = Some(
+                        protocol::clamp_to_parent(requested, Some(parent.6.as_str())).to_string(),
+                    );
+                    // Bot reservations are operator-owned launch state, not a
+                    // self-declared agent capability.
+                    *bot_task_id = None;
+                }
+            }
+            ClientMsg::Delegate {
+                from, account_id, ..
+            } => {
+                if from != caller {
+                    rejection =
+                        Some("delegate parent does not match the authenticated agent".into());
+                } else if account_id
+                    .as_deref()
+                    .is_some_and(|id| Some(id) != parent.8.as_deref())
+                {
+                    rejection =
+                        Some("delegate account does not match the authenticated agent".into());
+                } else if account_id.is_none() {
+                    *account_id = parent.8.clone();
+                }
+            }
+            ClientMsg::ArtifactCreate { agent_id, .. } => {
+                if agent_id.as_deref().is_some_and(|id| id != caller) {
+                    rejection =
+                        Some("artifact agent does not match the authenticated agent".into());
+                } else {
+                    *agent_id = Some(caller.clone());
+                }
+            }
+            _ => {}
+        }
+        if let Some(message) = rejection {
+            send_control(ServerMsg::Error {
+                agent_id: Some(caller.clone()),
+                message,
+            });
+            return;
+        }
+    }
 
     if scope == TokenScope::Observer && msg.is_mutation() {
         if let ClientMsg::CoordinatorInput(request) = msg {
@@ -2874,6 +3011,7 @@ async fn main() -> Result<()> {
         .unwrap_or_else(|_| std::env::current_dir().unwrap());
 
     let token = generate_token();
+    let control_auth = ControlAuth::new(token.clone());
     let (events, _) = broadcast::channel(512);
     let store = Arc::new(store::Store::open(&repo_root)?);
     store.mark_all_exited()?;
@@ -2954,6 +3092,15 @@ async fn main() -> Result<()> {
         });
     let agents = Arc::new(AgentManager::new());
     agents.set_transcript_dir(repo_root.join(".canvas").join("transcripts"));
+    {
+        let auth_for_hook = control_auth.clone();
+        agents.set_agent_env_hook(move |agent_id| {
+            vec![(
+                "CANVAS_TOKEN".to_string(),
+                auth_for_hook.issue_agent_token(agent_id),
+            )]
+        });
+    }
     let mut allowed_roots: Vec<PathBuf> = {
         // The board repo is always inside the sandbox; extra roots
         // (external vaults like ~/vault-demo) opt in one per line in
@@ -3020,6 +3167,7 @@ async fn main() -> Result<()> {
 
     let state = Arc::new(AppState {
         token: token.clone(),
+        control_auth,
         events,
         ws_ingress: SharedWsIngressLimiter::new(),
         agents,
@@ -3129,7 +3277,7 @@ async fn main() -> Result<()> {
             ) else {
                 continue;
             };
-            // Fresh operator credentials for canvasctl inside the
+            // Fresh agent-bound credentials for canvasctl inside the
             // reattached shell. New shim-backed shells never receive
             // CANVAS_TOKEN in their environment; shells launched by older
             // versions may still carry the dead launch token there, so
@@ -3138,7 +3286,7 @@ async fn main() -> Result<()> {
             if let Err(error) = canvasd::shim_proto::write_runtime_file(
                 &canvasd::shim_proto::runtime_path(&sdir, &id),
                 addr.port(),
-                &token,
+                &state.control_auth.issue_agent_token(&id),
             ) {
                 warn!(agent_id = %id, %error, "could not refresh reattached canvasctl credential");
             }
@@ -3156,10 +3304,12 @@ async fn main() -> Result<()> {
             let ev2 = state.events.clone();
             let pending2 = state.pending_results.clone();
             let repo_root2 = state.repo_root.clone();
+            let auth2 = state.control_auth.clone();
             tokio::spawn(async move {
                 while let Some(id) = exit_rx.recv().await {
                     let _ = store2.agent_status(&id, "exited");
                     agents2.clear_automation(&id);
+                    auth2.revoke_agent(&id);
                     if let Some(edge_id) = pending2.lock().unwrap().remove(&id) {
                         let cli = agents2.cli_kind(&id);
                         let summary = agents2
@@ -3651,6 +3801,7 @@ mod vault_write_asset_sandbox_tests {
         let (events, _) = broadcast::channel(16);
         Arc::new(AppState {
             token: "test".into(),
+            control_auth: ControlAuth::new("test".into()),
             events,
             ws_ingress: SharedWsIngressLimiter::new(),
             agents: Arc::new(AgentManager::new()),
@@ -3924,6 +4075,7 @@ mod scope_tests {
         let (events, _) = broadcast::channel(16);
         Arc::new(AppState {
             token: "launch-token".into(),
+            control_auth: ControlAuth::new("launch-token".into()),
             events,
             ws_ingress: SharedWsIngressLimiter::new(),
             agents: Arc::new(AgentManager::new()),
@@ -3954,7 +4106,12 @@ mod scope_tests {
         let messages = std::sync::Mutex::new(Vec::new());
         {
             let send = |msg: ServerMsg| messages.lock().unwrap().push(msg);
-            handle_client_msg_scoped(&cmd.to_string(), state, &send, scope);
+            handle_client_msg_scoped(
+                &cmd.to_string(),
+                state,
+                &send,
+                ClientPrincipal::from_scope(scope),
+            );
         }
         messages.into_inner().unwrap()
     }
@@ -4074,6 +4231,7 @@ mod exposure_tests {
         let (events, _) = broadcast::channel(16);
         Arc::new(AppState {
             token: "test".into(),
+            control_auth: ControlAuth::new("test".into()),
             events,
             ws_ingress: SharedWsIngressLimiter::new(),
             agents: Arc::new(AgentManager::new()),

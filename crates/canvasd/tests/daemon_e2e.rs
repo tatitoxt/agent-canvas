@@ -664,6 +664,19 @@ async fn daemon_restart_restores_exited_agent_snapshot_and_terminal_scrollback()
         .await,
         "reattached shell should accept input after daemon restart"
     );
+    ws.send(Message::Binary(
+        pty_frame(
+            &agent_id,
+            b"canvasctl agents >/dev/null 2>&1; echo reattach-ctl:$?\n",
+        )
+        .into(),
+    ))
+    .await
+    .unwrap();
+    assert!(
+        collect_pty_until(&mut ws, Duration::from_secs(5), b"reattach-ctl:0").await,
+        "reattach should refresh the shell's agent-bound canvasctl credential"
+    );
 }
 
 #[tokio::test]
@@ -2229,6 +2242,303 @@ fn api_call(
     let text = String::from_utf8_lossy(&out.stdout).to_string();
     let (body, status) = text.rsplit_once('\n').expect("curl -w status line");
     (status.trim().parse().unwrap(), body.to_string())
+}
+
+#[tokio::test]
+async fn direct_pty_fallback_receives_agent_token_not_operator_token() {
+    let d = Daemon::start_with(&[("CANVASD_DISABLE_AGENT_SHIM", "1")]);
+    let (mut operator, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .unwrap();
+    let _ = next_ctrl(&mut operator, Duration::from_secs(3)).await;
+    operator
+        .send(Message::Text(
+            json!({
+                "cmd":"spawn_agent",
+                "name":"direct-token-agent",
+                "command":"bash",
+                "cwd":".",
+                "permission":"supervised"
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let spawned = collect_until(&mut operator, Duration::from_secs(6), |m| {
+        m["type"] == "spawned"
+    })
+    .await;
+    let agent_id = spawned
+        .iter()
+        .find(|m| m["type"] == "spawned")
+        .expect("direct agent should spawn")["agent_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    operator
+        .send(Message::Binary(
+            pty_frame(
+                &agent_id,
+                b"printf %s \"$CANVAS_TOKEN\" > direct-token.txt; echo direct-token-ready\n",
+            )
+            .into(),
+        ))
+        .await
+        .unwrap();
+    assert!(
+        collect_pty_until(&mut operator, Duration::from_secs(5), b"direct-token-ready").await,
+        "direct PTY should expose its scoped token in the environment"
+    );
+    let token_file = d
+        .repo
+        .join(".canvas-worktrees")
+        .join(&agent_id)
+        .join("direct-token.txt");
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline && !token_file.is_file() {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let agent_token = std::fs::read_to_string(&token_file).expect("direct agent token file");
+    assert_ne!(agent_token, d.token);
+    let (mut agent, _) = tokio_tungstenite::connect_async(d.ws_url(&agent_token))
+        .await
+        .expect("direct PTY agent token should authenticate");
+    let snapshot = next_ctrl(&mut agent, Duration::from_secs(3))
+        .await
+        .expect("direct agent socket should receive a snapshot");
+    assert_eq!(snapshot["type"], "snapshot");
+}
+
+#[tokio::test]
+async fn agent_tokens_are_scoped_to_self_orchestration() {
+    let d = Daemon::start();
+    let (mut operator, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .unwrap();
+    let _ = next_ctrl(&mut operator, Duration::from_secs(3)).await;
+
+    operator
+        .send(Message::Text(
+            json!({
+                "cmd":"spawn_agent",
+                "name":"token-parent",
+                "command":"bash",
+                "cwd":".",
+                "permission":"supervised"
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let spawned = collect_until(&mut operator, Duration::from_secs(6), |m| {
+        m["type"] == "spawned"
+    })
+    .await;
+    let parent_id = spawned
+        .iter()
+        .find(|m| m["type"] == "spawned")
+        .expect("parent should spawn")["agent_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let extract = "token=$(python3 -c 'import json,os; print(json.load(open(os.environ[\"CANVAS_STATE_FILE\"]))[\"token\"])' 2>/dev/null); token=${token:-$CANVAS_TOKEN}; printf %s \"$token\" > agent-token.txt; echo token-ready\n";
+    operator
+        .send(Message::Binary(
+            pty_frame(&parent_id, extract.as_bytes()).into(),
+        ))
+        .await
+        .unwrap();
+    assert!(
+        collect_pty_until(&mut operator, Duration::from_secs(6), b"token-ready").await,
+        "agent shell should write its control credential"
+    );
+    let token_file = d
+        .repo
+        .join(".canvas-worktrees")
+        .join(&parent_id)
+        .join("agent-token.txt");
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline && !token_file.is_file() {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let agent_token = std::fs::read_to_string(&token_file).expect("agent token file");
+    assert_ne!(
+        agent_token, d.token,
+        "agent terminals must not receive the launch operator token"
+    );
+
+    let (mut agent, _) = tokio_tungstenite::connect_async(d.ws_url(&agent_token))
+        .await
+        .expect("agent token should authenticate on the control socket");
+    let snapshot = next_ctrl(&mut agent, Duration::from_secs(3))
+        .await
+        .expect("agent socket should receive a snapshot");
+    assert_eq!(snapshot["type"], "snapshot");
+    assert_eq!(
+        snapshot["bot_access"], false,
+        "agent credentials must not expose operator-only bot profiles"
+    );
+
+    agent
+        .send(Message::Text(
+            json!({"cmd":"approve_input","agent_id":parent_id})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    let denied = collect_until(&mut agent, Duration::from_secs(3), |m| {
+        m["type"] == "error"
+            && m["message"]
+                .as_str()
+                .unwrap_or("")
+                .contains("operator identity")
+    })
+    .await;
+    assert!(
+        denied.iter().any(|m| m["type"] == "error"),
+        "agent token must not approve terminal input: {denied:?}"
+    );
+
+    agent
+        .send(Message::Text(
+            json!({"cmd":"artifact_create","kind":"note","title":"agent note","text":"hello"})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    let artifact = collect_until(&mut agent, Duration::from_secs(3), |m| {
+        m["type"] == "artifact_created"
+    })
+    .await;
+    let artifact = artifact
+        .iter()
+        .find(|m| m["type"] == "artifact_created")
+        .expect("agent artifact should be accepted");
+    assert_eq!(artifact["artifact"]["agent_id"], parent_id);
+
+    agent
+        .send(Message::Text(
+            json!({
+                "cmd":"spawn_agent",
+                "name":"token-child",
+                "command":"bash",
+                "cwd":".",
+                "permission":"full"
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let child = collect_until(&mut agent, Duration::from_secs(6), |m| {
+        m["type"] == "spawned" && m["name"] == "token-child"
+    })
+    .await;
+    let child = child
+        .iter()
+        .find(|m| m["type"] == "spawned" && m["name"] == "token-child")
+        .expect("agent spawn should be accepted");
+    assert_eq!(
+        child["permission"], "supervised",
+        "a child must not exceed its authenticated parent's permission"
+    );
+
+    agent
+        .send(Message::Text(
+            json!({
+                "cmd":"delegate",
+                "from":"someone-else",
+                "name":"bad-delegate",
+                "command":"bash",
+                "task":"escape",
+                "cwd":"."
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let delegation_denied = collect_until(&mut agent, Duration::from_secs(3), |m| {
+        m["type"] == "error"
+            && m["message"]
+                .as_str()
+                .unwrap_or("")
+                .contains("does not match the authenticated agent")
+    })
+    .await;
+    assert!(
+        delegation_denied.iter().any(|m| m["type"] == "error"),
+        "agent token must not delegate from another parent: {delegation_denied:?}"
+    );
+
+    operator
+        .send(Message::Binary(
+            pty_frame(
+                &parent_id,
+                b"canvasctl delegate --name delegated-child --cli bash --task say-hi >/dev/null 2>ctl-delegate-error.txt; echo delegate-status:$?\n",
+            )
+            .into(),
+        ))
+        .await
+        .unwrap();
+    assert!(
+        collect_pty_until(&mut operator, Duration::from_secs(8), b"delegate-status:0").await,
+        "canvasctl delegate should authenticate and use the authenticated parent"
+    );
+
+    operator
+        .send(Message::Binary(
+            pty_frame(
+                &parent_id,
+                b"canvasctl agents > ctl-agents.txt 2>ctl-error.txt; echo ctl-status:$?\n",
+            )
+            .into(),
+        ))
+        .await
+        .unwrap();
+    assert!(
+        collect_pty_until(&mut operator, Duration::from_secs(6), b"ctl-status:0").await,
+        "canvasctl should authenticate with its agent-bound credential"
+    );
+    let ctl_listing = d
+        .repo
+        .join(".canvas-worktrees")
+        .join(&parent_id)
+        .join("ctl-agents.txt");
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline && !ctl_listing.is_file() {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(
+        std::fs::read_to_string(&ctl_listing)
+            .unwrap_or_default()
+            .contains(&parent_id),
+        "canvasctl agents should still list the board through an agent credential"
+    );
+
+    operator
+        .send(Message::Binary(pty_frame(&parent_id, b"exit\n").into()))
+        .await
+        .unwrap();
+    let exited = collect_until(&mut operator, Duration::from_secs(5), |m| {
+        m["type"] == "status" && m["agent_id"] == parent_id && m["status"] == "exited"
+    })
+    .await;
+    assert!(
+        exited.iter().any(|m| m["type"] == "status"),
+        "parent shell should exit: {exited:?}"
+    );
+    assert!(
+        tokio_tungstenite::connect_async(d.ws_url(&agent_token))
+            .await
+            .is_err(),
+        "the agent credential must die with its terminal"
+    );
 }
 
 #[tokio::test]

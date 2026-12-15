@@ -45,10 +45,10 @@ cd web && npm ci && npm run dev
 
 ## canvasctl (inside an agent terminal)
 
-Every spawned PTY gets `CANVAS_AGENT_ID` plus a control-plane credential
-path. Shim-backed Unix shells use `CANVAS_STATE_FILE` (rewritten with the
-live token on daemon reattach); direct fallback shells use `CANVAS_TOKEN` —
-`canvasctl` handles both:
+Every spawned PTY gets `CANVAS_AGENT_ID` plus an agent-scoped control-plane
+credential path. Shim-backed Unix shells use `CANVAS_STATE_FILE` (rewritten
+with a fresh agent token on daemon reattach); direct fallback shells use an
+agent-scoped `CANVAS_TOKEN` — `canvasctl` handles both:
 
 ```sh
 canvasctl agents                                                  # id  status  cmd  name

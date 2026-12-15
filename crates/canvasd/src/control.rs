@@ -244,11 +244,20 @@ impl ControlAuth {
 
     pub fn issue_agent_token(&self, agent_id: &str) -> String {
         let token = generate_token();
+        let mut tokens = self.agent_tokens.lock().unwrap();
+        // A relaunch or reattach replaces the agent's credential. Keeping the
+        // previous bearer token would let a dead or superseded shell keep
+        // acting with the same identity.
+        tokens.retain(|_, mapped| mapped != agent_id);
+        tokens.insert(token.clone(), agent_id.to_string());
+        token
+    }
+
+    pub fn revoke_agent(&self, agent_id: &str) {
         self.agent_tokens
             .lock()
             .unwrap()
-            .insert(token.clone(), agent_id.to_string());
-        token
+            .retain(|_, mapped| mapped != agent_id);
     }
 
     pub fn identity(&self, token: &str) -> Option<ControlIdentity> {
@@ -1929,6 +1938,24 @@ mod tests {
         assert_eq!(a.len(), 64);
         assert!(a.chars().all(|c| c.is_ascii_hexdigit()));
         assert_ne!(a, b);
+    }
+
+    #[test]
+    fn agent_tokens_are_replaced_and_revoked() {
+        let auth = ControlAuth::new("operator".to_string());
+        let first = auth.issue_agent_token("agent-1");
+        assert_eq!(
+            auth.identity(&first),
+            Some(ControlIdentity::Agent("agent-1".into()))
+        );
+        let replacement = auth.issue_agent_token("agent-1");
+        assert_eq!(auth.identity(&first), None);
+        assert_eq!(
+            auth.identity(&replacement),
+            Some(ControlIdentity::Agent("agent-1".into()))
+        );
+        auth.revoke_agent("agent-1");
+        assert_eq!(auth.identity(&replacement), None);
     }
     #[test]
     fn snapshot_recovers_coordinator_receipts_without_prompt_data() {
