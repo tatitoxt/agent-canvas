@@ -159,11 +159,15 @@ test("Command Center dock reserves a persistent project lane", async ({ page },i
 
   await page.setViewportSize({width:400,height:520});
   await expect(shortcuts).toBeVisible();
+  await expect.poll(async () => {
+    const dockBox=await dock.boundingBox();
+    const dexBox=await dex.boundingBox();
+    return dockBox && dexBox ? dockBox.y - (dexBox.y + dexBox.height - 1) : -1;
+  }).toBeGreaterThanOrEqual(0);
   const grownDockBox=await dock.boundingBox();
   const grownDexBox=await dex.boundingBox();
   expect(grownDockBox).toBeTruthy();
   expect(grownDexBox).toBeTruthy();
-  expect(grownDockBox!.y).toBeGreaterThanOrEqual(grownDexBox!.y + grownDexBox!.height - 1);
 
   await dock.getByRole("button", { name: "Close Command Center dock" }).click();
   await expect(dock).toBeHidden();
