@@ -369,23 +369,23 @@
 
 .settings-appearance-layout {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 252px;
-  gap: 16px;
+  grid-template-columns: 1fr;
+  gap: 14px;
   align-items: start;
 }
 
 .settings-choice-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
+  gap: 10px;
 }
 
 .settings-theme-choice {
   position: relative;
   display: grid;
-  gap: 7px;
-  min-height: 122px;
-  padding: 8px;
+  gap: 8px;
+  min-height: 140px;
+  padding: 9px;
   border: 1px solid var(--cv-hairline);
   border-radius: 11px;
   background: var(--cv-ink-fill-control);
@@ -423,7 +423,7 @@
 .settings-theme-thumb {
   position: relative;
   display: block;
-  height: 68px;
+  height: 88px;
   overflow: hidden;
   border: 1px solid color-mix(in srgb, var(--settings-theme-ink) 14%, transparent);
   border-radius: 8px;
@@ -445,11 +445,11 @@
 
 .settings-theme-thumb-card {
   position: absolute;
-  top: 24px;
-  left: 8px;
+  top: 30px;
+  left: 9px;
   display: grid;
   width: 58%;
-  height: 36px;
+  height: 48px;
   align-content: center;
   gap: 4px;
   padding: 6px;
@@ -509,7 +509,7 @@
 
 .settings-preview {
   position: relative;
-  min-height: 157px;
+  min-height: 150px;
   overflow: hidden;
   border: 1px solid var(--cv-hairline-strong);
   border-radius: 12px;
