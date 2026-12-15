@@ -70,9 +70,9 @@ function minimapObstacleRect(
   };
 }
 
-/** Scan a wider viewport band than the conservative fitting rectangle. The
- * minimap is passed as a concrete obstacle, so this can use space above it
- * while still avoiding the right-side navigation rail. */
+/** Scan the viewport band bounded by the chrome that actually overlaps the
+ * canvas. The minimap is passed as a concrete obstacle, so this can use space
+ * above it while still avoiding the right-side navigation rail. */
 function panelScanViewport(
   get: SliceGet,
   viewport: ViewportRect,
@@ -91,6 +91,24 @@ function panelScanViewport(
   const rightChrome = docked ? 0 : dockOpen ? 320 + (get().rightRailLane || 0) : (get().rightRailLane || 0);
   const railRight = viewport.right - px(rightChrome + 16);
   return { ...safe, right: railRight };
+}
+
+/** Width available to a panel once the bottom-corner minimap is treated as a
+ * rectangle rather than a full-column reservation. A panel that can remain
+ * wholly above the map may use the whole scan width; otherwise it must fit in
+ * whichever side lane is wider. */
+function horizontalScanWidth(
+  safe: { left: number; top: number; right: number },
+  obstacle: CardRect | null,
+  panelHeight: number,
+  chromeGap: number,
+) {
+  const scanWidth = safe.right - safe.left;
+  if (!obstacle) return scanWidth;
+  if (obstacle.y - panelHeight >= safe.top - 0.5) return scanWidth;
+  const leftLane = obstacle.x - safe.left - chromeGap;
+  const rightLane = safe.right - (obstacle.x + obstacle.w) - chromeGap;
+  return Math.max(0, leftLane, rightLane);
 }
 
 // Collapsed cards still need the full 24px chrome row: 6px padding on both
@@ -425,17 +443,19 @@ export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState,
       const measuredZoom = liveViewport?.zoom ?? get().viewportZoom;
       const safe = panelSafeViewport(viewport, measuredZoom, get().zoomPct, currentMinimapRightGap(get));
       const scanSafe = panelScanViewport(get, viewport, safe, measuredZoom, get().zoomPct);
+      const obstacle = minimapObstacleRect(get, viewport, measuredZoom, get().zoomPct);
       if (!size) {
-        // The scan boundary can be narrower than the minimap-safe rectangle
-        // when Command Center overlays the canvas. In that case the panel
-        // itself must fit the remaining lane rather than opening underneath.
-        const sizingRight = Math.min(safe.right, scanSafe.right);
-        const availableW = Math.max(1, sizingRight - safe.left);
         const availableH = safe.bottom - safe.top;
-        const minW = meta?.minW ?? Math.min(240, availableW);
         const minH = meta?.minH ?? Math.min(180, Math.max(1, availableH));
-        w = Math.max(minW, Math.min(w, availableW));
         h = Math.max(minH, Math.min(h, availableH));
+        // Size against the actual free width around the minimap. When the
+        // panel can sit above it, that is wider than the conservative column
+        // reservation; when it cannot, the side-lane width still prevents
+        // horizontal overlap.
+        const chromeGap = flowScale(measuredZoom, get().zoomPct)(12);
+        const availableW = Math.max(1, Math.min(scanSafe.right - scanSafe.left, horizontalScanWidth(scanSafe, obstacle, h, chromeGap)));
+        const minW = meta?.minW ?? Math.min(240, availableW);
+        w = Math.max(minW, Math.min(w, availableW));
       }
       let placementSafe = safe;
       const minX = safe.left;
@@ -453,7 +473,6 @@ export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState,
         const preferredY = minY + (maxY - minY) * 0.12 + cascade;
 
         placementSafe = scanSafe;
-        const obstacle = minimapObstacleRect(get, viewport, measuredZoom, get().zoomPct);
         const clear = scanClearPosition(get(), board, scanSafe, w, h, preferredX, preferredY, measuredZoom, get().zoomPct, obstacle ? [obstacle] : []);
         x = clear.x;
         y = clear.y;
@@ -546,17 +565,7 @@ export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState,
     const previousObstacle = previousViewport ? minimapObstacleRect(get, previousViewport, get().viewportZoom, get().zoomPct, previousWidthValue) : null;
     const previousChromeObstacles = previousObstacle ? [previousObstacle] : [];
     const chromeGap = flowScale(get().viewportZoom, get().zoomPct)(12);
-    const horizontalFitWidth = (h: number) => {
-      const scanWidth = scanSafe.right - scanSafe.left;
-      if (!currentObstacle) return scanWidth;
-      // When the panel can sit wholly above the bottom-corner minimap it may
-      // use the full scan width. Otherwise it must fit in either horizontal
-      // side lane; using the wider lane avoids forcing right-side panels left.
-      if (currentObstacle.y - h >= scanSafe.top - 0.5) return scanWidth;
-      const leftLane = currentObstacle.x - scanSafe.left - chromeGap;
-      const rightLane = scanSafe.right - (currentObstacle.x + currentObstacle.w) - chromeGap;
-      return Math.max(0, leftLane, rightLane);
-    };
+    const horizontalFitWidth = (h: number) => horizontalScanWidth(scanSafe, currentObstacle, h, chromeGap);
     let changed = false;
     const fitted = { ...currentNodes };
     for (const id of ids) {

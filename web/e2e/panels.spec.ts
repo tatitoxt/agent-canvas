@@ -1374,6 +1374,28 @@ test("Tools finds and restores the same minimized panel in either layout", async
   await expect(dock).toBeHidden();
 });
 
+test("inbox opens wide enough above the minimap beside an overlay Command Center", async ({ page }) => {
+  await boot(page);
+  await page.setViewportSize({ width: 800, height: 800 });
+  await page.getByRole("button", { name: "Toggle Command Center dock" }).click();
+  await expect(page.getByTestId("command-dock")).toBeVisible();
+  await page.locator("button[title^='Tools —']").click();
+  const tools = page.getByRole("dialog", { name: "Tools panel" });
+  await tools.getByRole("button", { name: "Add Inbox to canvas" }).click();
+  const inbox = page.locator('.react-flow__node[data-id="panel-inbox"]');
+  await expect(inbox).toBeVisible();
+  const [panelWidth, overlapsDock, overlapsMinimap] = await page.evaluate(() => {
+    const panel = document.querySelector('.react-flow__node[data-id="panel-inbox"]')!.getBoundingClientRect();
+    const dock = document.querySelector('[data-testid="command-dock"]')!.getBoundingClientRect();
+    const minimap = document.querySelector('.react-flow__minimap')!.getBoundingClientRect();
+    const overlap = (a: DOMRect, b: DOMRect) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+    return [panel.width, overlap(panel, dock), overlap(panel, minimap)];
+  });
+  expect(panelWidth).toBeGreaterThanOrEqual(280);
+  expect(overlapsDock).toBe(false);
+  expect(overlapsMinimap).toBe(false);
+});
+
 test("dense panel openings use free viewport slots without covering each other", async ({ page }) => {
   await page.setViewportSize({ width: 1600, height: 1000 });
   await boot(page);

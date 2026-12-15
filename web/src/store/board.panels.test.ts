@@ -323,6 +323,29 @@ describe("panel nodes", () => {
     }
   });
 
+  it("uses width above the minimap when opening beside an overlay Command Center", () => {
+    const setWidth = (width: number) => Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: width });
+    const originalWidth = window.innerWidth;
+    try {
+      setWidth(800);
+      useBoard.setState({
+        viewportRect: { left: 56, top: 72, right: 800, bottom: 800 },
+        viewportZoom: 1,
+        zoomPct: 100,
+        rightRailLane: 64,
+        commandDockOpen: true,
+        chromeHidden: false,
+      });
+      useBoard.getState().openPanelNode("inbox");
+      const n = node("panel-inbox")!;
+      expect(n.w).toBe(320);
+      expect(n.x + n.w).toBeLessThanOrEqual(400);
+    } finally {
+      setWidth(originalWidth);
+      useBoard.setState({ commandDockOpen: false });
+    }
+  });
+
   it("uses the pre-resize dock geometry when deciding whether a panel was visible", () => {
     const setWidth = (width: number) => Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: width });
     const originalWidth = window.innerWidth;
