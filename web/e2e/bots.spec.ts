@@ -56,6 +56,15 @@ exec cat
     await expect(panel.getByText("Recent runs")).toBeVisible();
     await expect(page.locator(".react-flow__node-agent")).toHaveCount(1);
     await expect(panel).not.toContainText("unconfirmed");
+    await page.getByRole("button",{name:"Toggle Command Center dock"}).click();
+    const dock=page.getByTestId("command-dock");
+    await expect(dock.locator("[data-testid^='command-agent-']").first()).toBeVisible();
+    await dock.locator(".cv-detail-toggle").first().click();
+    const detail=dock.locator("[data-testid^='command-agent-detail-']").first();
+    await expect(detail).toContainText("Bot · Scout");
+    await expect(detail).toContainText("Memory included");
+    await expect(detail).toContainText("Check accessibility");
+    await page.getByRole("button",{name:"Toggle Command Center dock"}).click();
     await panel.getByRole("button",{name:"Pause",exact:true}).click();
     await expect(draft).toBeDisabled();
     await page.reload();

@@ -176,7 +176,7 @@ test("Command Center dock reserves a persistent project lane", async ({ page },i
   await expect.poll(async () => (await page.locator(".react-flow").boundingBox())?.width ?? 0).toBeGreaterThan(viewportWidth - 8);
 });
 
-test("Command Center groups workspace agents and opens their terminal", async ({ page }) => {
+test("Command Center groups workspace agents and opens their terminal", async ({ page }, info) => {
   const { port, token, vault, repo } = stack();
   await page.addInitScript((v) => localStorage.setItem("cv-vault-dir", v), vault);
   await page.goto(`http://127.0.0.1:${port}/?token=${token}`);
@@ -223,6 +223,21 @@ test("Command Center groups workspace agents and opens their terminal", async ({
     await git.click();
     await expect(push).toHaveCount(0);
     await expect(panel.locator("button[title$='terminal']").first()).toBeVisible();
+
+    const detailsToggle = panel.getByRole("button", { name: "Details for bash" });
+    await expect(detailsToggle).toBeVisible();
+    await detailsToggle.click();
+    const details = panel.getByTestId(`command-agent-detail-${id}`);
+    await expect(details).toBeVisible();
+    await expect(details).toContainText("Provider");
+    await expect(details).toContainText(workspaceName);
+    await expect(details).toContainText("Permission");
+    await expect(details).toContainText(/canvas\/bash-/);
+    await expect(details.getByRole("button", { name: "Terminal" })).toBeVisible();
+    await expect(details.getByRole("button", { name: "Focus" })).toBeVisible();
+    await panel.screenshot({ path: info.outputPath("agent-detail.png") });
+    await detailsToggle.click();
+    await expect(details).toHaveCount(0);
 
     await panel.getByLabel("Filter projects and agents").fill("no-such-agent");
     await expect(panel).toContainText("No matching projects");
