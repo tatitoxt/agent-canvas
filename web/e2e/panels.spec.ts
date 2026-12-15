@@ -753,6 +753,7 @@ test("Settings Agents page edits workspace fallback chains", async ({ page }) =>
   await expect(workspace).toBeVisible({ timeout: 8_000 });
 
   await page.locator("button[title='Settings']").click();
+  const settingsNode = page.locator('.react-flow__node[data-id="panel-settings"]');
   const settings = page.locator(".react-flow__node-panel [data-panel='settings']").first();
   await settings.getByRole("tab", { name: "Agents" }).click();
   await expect(settings.getByText("CLI diagnostics", { exact: true })).toBeVisible();
@@ -769,6 +770,30 @@ test("Settings Agents page edits workspace fallback chains", async ({ page }) =>
   await expect(settings.locator(".settings-chain-name")).toHaveText(["1. claude", "2. codex"]);
   await settings.getByRole("button", { name: `Remove codex from ${name} fallback chain` }).click();
   await expect(settings.locator(".settings-chain-name")).toHaveText(["1. claude"]);
+
+  for (const cli of ["gemini", "aider", "goose", "amp", "opencode", "cursor-agent"]) {
+    await addCli.selectOption(cli);
+  }
+  await settingsNode.evaluate((node) => {
+    const element = node as HTMLElement;
+    element.style.width = "480px";
+    element.style.height = "620px";
+  });
+  const chainControl = settings.locator(".settings-chain-control");
+  await chainControl.scrollIntoViewIfNeeded();
+  const geometry = await chainControl.evaluate((element) => {
+    const control = element.getBoundingClientRect();
+    const row = element.closest(".settings-row")!.getBoundingClientRect();
+    const childRights = [...element.querySelectorAll("button,select")].map((child) => child.getBoundingClientRect().right);
+    return {
+      controlRight: control.right,
+      rowRight: row.right,
+      maxChildRight: Math.max(...childRights),
+    };
+  });
+  expect(geometry.controlRight).toBeLessThanOrEqual(geometry.rowRight + 1);
+  expect(geometry.maxChildRight).toBeLessThanOrEqual(geometry.controlRight + 1);
+
   await settings.getByRole("button", { name: `Use automatic fallback chain for ${name}` }).click();
   await expect(settings.locator(".settings-chain-name")).toHaveCount(0);
   await expect(settings.locator(".settings-chain-control .settings-value")).toHaveText("automatic detection");

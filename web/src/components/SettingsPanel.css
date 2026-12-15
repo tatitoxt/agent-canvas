@@ -267,7 +267,9 @@
 
 .settings-row-control {
   display: flex;
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
   align-items: center;
   gap: 6px;
 }
@@ -1043,7 +1045,8 @@
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: 5px;
-  max-width: 520px;
+  max-width: min(520px, 100%);
+  min-width: 0;
 }
 
 .settings-chain-chip {
