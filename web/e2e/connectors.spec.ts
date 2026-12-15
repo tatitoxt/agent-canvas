@@ -1,13 +1,63 @@
 import { test, expect } from "./fixtures.mjs";
 import { readFileSync } from "node:fs";
+import WebSocket from "ws";
 import { resolve } from "node:path";
 
 const stack = () => JSON.parse(readFileSync(resolve(import.meta.dirname, ".e2e-stack.json"), "utf8"));
+
+
+function saveConnectorBot(): Promise<void> {
+  const { port, token } = stack();
+  return new Promise((resolvePromise, rejectPromise) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?token=${token}`);
+    const timer = setTimeout(() => {
+      try { ws.close(); } catch {}
+      rejectPromise(new Error("bot save timed out"));
+    }, 6_000);
+    ws.onopen = () => {
+      ws.send(JSON.stringify({
+        cmd: "bots",
+        board: "main",
+        request_id: "seed-connector-bot",
+        action: {
+          kind: "save",
+          bot: {
+            id: "4b37c26e-83ac-4f1d-a53f-c8f9eb48b202",
+            name: "Connector Scout",
+            workspace: "",
+            cli: "claude",
+            instructions: "Post concise connector updates.",
+            memory: "",
+            avatar: "",
+            memory_off: false,
+            paused: false,
+            minutes: 0,
+          },
+        },
+      }));
+    };
+    ws.onmessage = (ev) => {
+      if (typeof ev.data !== "string") return;
+      const msg = JSON.parse(ev.data);
+      if (msg.type === "bots" && msg.request_id === "seed-connector-bot") {
+        clearTimeout(timer);
+        ws.close();
+        if (msg.error) rejectPromise(new Error(msg.error));
+        else resolvePromise();
+      }
+    };
+    ws.onerror = () => {
+      clearTimeout(timer);
+      rejectPromise(new Error("bot save socket failed"));
+    };
+  });
+}
 
 test("Slack connector connects, creates a posting grant, and shows audited activity", async ({ page }) => {
   const { port, token } = stack();
   await page.goto(`http://127.0.0.1:${port}/?token=${token}`);
   await expect(page.locator(".react-flow")).toBeVisible({ timeout: 10_000 });
+  await saveConnectorBot();
 
   await page.locator("button[title='Settings']").click();
   const settings = page.locator(".react-flow__node-panel [data-panel='settings']").first();
@@ -20,10 +70,11 @@ test("Slack connector connects, creates a posting grant, and shows audited activ
   await expect(settings.getByText("Canvas E2E (TE2E12345)")).toBeVisible({ timeout: 10_000 });
   await expect(settings.getByText("Canvas E2E (TE2E12345) · scopes: chat:write")).toBeVisible();
 
-  await settings.getByLabel("Agent").selectOption("*");
+  await settings.locator("select[aria-label='Grant holder type']").selectOption("bot");
+  await settings.locator("select[aria-label='Grant holder target']").selectOption({ label: "Connector Scout" });
   await settings.getByLabel("Channel ID").fill("C0123456789");
   await settings.getByRole("button", { name: "allow posts" }).click();
-  await expect(settings.locator(".connector-list-row").first()).toContainText("any agent", { timeout: 10_000 });
+  await expect(settings.locator(".connector-list-row").first()).toContainText("bot · Connector Scout", { timeout: 10_000 });
   await expect(settings.locator(".connector-list-row").first()).toContainText("C0123456789 · always allow");
   await expect(settings.getByText("succeeded · slack.connect")).toBeVisible();
   await expect(settings.getByText("succeeded · slack.grant · C0123456789")).toBeVisible();

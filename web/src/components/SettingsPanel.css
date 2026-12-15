@@ -862,8 +862,16 @@
   letter-spacing: 0.02em;
 }
 
+.connector-grant-copy {
+  max-width: 680px;
+  margin-bottom: 8px;
+  color: var(--cv-muted);
+  font-size: 0.78rem;
+  line-height: 1.45;
+}
+
 .connector-grant-form {
-  grid-template-columns: minmax(140px, 1fr) minmax(150px, 1fr) auto;
+  grid-template-columns: minmax(82px, 0.55fr) minmax(140px, 1fr) minmax(150px, 1fr) auto;
   margin-bottom: 8px;
 }
 
