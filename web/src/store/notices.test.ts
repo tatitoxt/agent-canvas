@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useBoard } from "./board";
 import { loadNotificationCenterForCanvas, NOTIFICATION_LOG_KEY } from "./board-persist";
 
@@ -105,6 +105,29 @@ describe("toast stack", () => {
       entries: [{ id: 3, text: "foreign", at: 20 }],
     });
     expect(loaded).toEqual({ seq: 0, entries: [] });
+  });
+
+
+  it("restores the in-memory feed when a notification write hits storage quota", () => {
+    const key = `${NOTIFICATION_LOG_KEY}:test-canvas`;
+    const old = { id: 1, text: "stored", at: 10 };
+    localStorage.setItem(key, JSON.stringify({ seq: 1, entries: [old] }));
+    useBoard.setState({ canvasId: "test-canvas", notificationSeq: 1, notificationLog: [old] });
+    const originalSetItem = Storage.prototype.setItem;
+    const spy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, itemKey: string, value: string) {
+      if (itemKey === key) throw new Error("quota");
+      originalSetItem.call(this, itemKey, value);
+    });
+    try {
+      useBoard.getState().notify("memory only");
+    } finally {
+      spy.mockRestore();
+    }
+    const loaded = loadNotificationCenterForCanvas("test-canvas", "other-canvas", { seq: 0, entries: [] });
+    expect(loaded.entries).toEqual([
+      old,
+      expect.objectContaining({ id: 2, text: "memory only" }),
+    ]);
   });
 
 });

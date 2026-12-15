@@ -320,6 +320,11 @@ export function loadNotificationCenterForCanvas(
     entries.sort((a, b) => a.at - b.at || a.id - b.id);
     return { seq, entries: entries.slice(-MAX_NOTIFICATION_LOG_ENTRIES) };
   };
+  // A failed write means this canvas's in-memory fallback is newer than any
+  // stale scoped key. loadCanvasValue only consults fallbacks after the stored
+  // keys are missing/invalid, so notification history must check it first.
+  const fallback = canvasId ? canvasMemoryFallbacks.get(canvasId)?.get(NOTIFICATION_LOG_KEY) : undefined;
+  if (fallback !== undefined) return normalizeNotificationCenter(fallback);
   return normalizeNotificationCenter(loadCanvasValue(
     NOTIFICATION_LOG_KEY,
     canvasId,
