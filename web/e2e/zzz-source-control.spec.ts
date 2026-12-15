@@ -47,8 +47,8 @@ test("Source Control lists a workspace shell worktree and opens its terminal", a
   writeFileSync(resolve(worktree!, "e2e-selected.txt"), "commit this change\n");
   writeFileSync(resolve(worktree!, "e2e-skipped.txt"), "leave this change\n");
   await expect(sourceControl).toContainText("2 changed", { timeout: 8_000 });
-  await expect(sourceControl).toContainText("e2e-selected.txt", { timeout: 8_000 });
-  await expect(sourceControl).toContainText("e2e-skipped.txt", { timeout: 8_000 });
+  await expect(sourceControl).toContainText("? e2e-selected.txt", { timeout: 8_000 });
+  await expect(sourceControl).toContainText("? e2e-skipped.txt", { timeout: 8_000 });
   await expect(sourceControl).toContainText("2/2 selected");
   await sourceControl.getByRole("checkbox", { name: "select e2e-skipped.txt" }).uncheck();
   await expect(sourceControl).toContainText("1/2 selected");
@@ -67,7 +67,10 @@ test("Source Control lists a workspace shell worktree and opens its terminal", a
   expect(committedFiles).not.toContain("e2e-skipped.txt");
 
   writeFileSync(resolve(worktree!, "e2e-ship.txt"), "ship me\n");
-  await expect(sourceControl).toContainText("e2e-ship.txt", { timeout: 8_000 });
+  await expect(sourceControl).toContainText("? e2e-ship.txt", { timeout: 8_000 });
+  // A file appearing after the operator made a selection starts unchecked.
+  await expect(sourceControl).toContainText("1/2 selected", { timeout: 8_000 });
+  await sourceControl.getByRole("checkbox", { name: "select e2e-ship.txt" }).check();
   await expect(sourceControl).toContainText("2/2 selected", { timeout: 8_000 });
   await sourceControl.getByPlaceholder("commit message").fill("e2e: ship dirty file");
   const push = sourceControl.locator("button[title^='commit if needed and push ']");

@@ -687,6 +687,9 @@ pub enum ServerMsg {
         agent_id: String,
         files: u32,
         paths: Vec<String>,
+        /// Porcelain status for each path, in the same order. Kept separate
+        /// from `paths` so older clients can continue using the simple list.
+        path_details: Vec<crate::git::DirtyPath>,
         branch: String,
     },
     /// A supervised agent's PTY input matched a destructive pattern and
@@ -1341,6 +1344,8 @@ pub struct SnapshotAgent {
     /// "clean" until the diff ticker next fires.
     pub files: u32,
     pub paths: Vec<String>,
+    /// Porcelain status for each path, in the same order as `paths`.
+    pub path_details: Vec<crate::git::DirtyPath>,
     pub branch: String,
     /// Exited agent whose worktree and command survived — it can be
     /// relaunched in place via `respawn_agent`. The UI shows the

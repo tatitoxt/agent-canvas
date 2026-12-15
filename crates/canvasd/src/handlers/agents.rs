@@ -887,11 +887,16 @@ pub(crate) fn handle_fork_output(
                 worktree,
                 session: state.store.agent_session(&forked_id).ok().flatten(),
             });
-            let paths = crate::dirty_files(&target_worktree);
+            let path_details = crate::dirty_entries(&target_worktree);
+            let paths = path_details
+                .iter()
+                .map(|entry| entry.path.clone())
+                .collect::<Vec<_>>();
             send_control(ServerMsg::Diff {
                 agent_id: forked_id.clone(),
                 files: paths.len() as u32,
                 paths,
+                path_details,
                 branch: crate::worktree_branch(&target_worktree),
             });
             finish(true, Some(forked_id), prepared.outcome.output, None);

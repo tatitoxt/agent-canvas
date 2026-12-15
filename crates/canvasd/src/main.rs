@@ -20,7 +20,7 @@ use axum::{
 };
 use base64::Engine;
 use canvasd::agent::{
-    canvas_result_line_for, dirty_diff, dirty_file_count, dirty_files, last_visible_line_for,
+    canvas_result_line_for, dirty_diff, dirty_entries, dirty_file_count, last_visible_line_for,
     sensitive_line, usage_for, worktree_branch, AgentManager, CliKind,
 };
 use canvasd::chain::{command_cli, substitute_cli};
@@ -3238,8 +3238,10 @@ async fn main() -> Result<()> {
                 std::collections::HashMap::new();
             let mut last_usage: std::collections::HashMap<String, canvasd::agent::AgentUsage> =
                 std::collections::HashMap::new();
-            let mut last_diff: std::collections::HashMap<String, (Vec<String>, String)> =
-                std::collections::HashMap::new();
+            let mut last_diff: std::collections::HashMap<
+                String,
+                (Vec<String>, Vec<canvasd::git::DirtyPath>, String),
+            > = std::collections::HashMap::new();
             let mut tick = tokio::time::interval(std::time::Duration::from_secs(1));
             let mut tick_n: u32 = 0;
             loop {
@@ -3319,15 +3321,25 @@ async fn main() -> Result<()> {
                 if tick_n.is_multiple_of(3) {
                     for id in agents.ids() {
                         if let Some(wt) = agents.worktree(&id) {
-                            let paths = dirty_files(&wt);
+                            let path_details = dirty_entries(&wt);
+                            let paths = path_details
+                                .iter()
+                                .map(|entry| entry.path.clone())
+                                .collect::<Vec<_>>();
                             let files = paths.len() as u32;
                             let branch = worktree_branch(&wt);
-                            if last_diff.get(&id) != Some(&(paths.clone(), branch.clone())) {
-                                last_diff.insert(id.clone(), (paths.clone(), branch.clone()));
+                            if last_diff.get(&id)
+                                != Some(&(paths.clone(), path_details.clone(), branch.clone()))
+                            {
+                                last_diff.insert(
+                                    id.clone(),
+                                    (paths.clone(), path_details.clone(), branch.clone()),
+                                );
                                 let _ = ev.send(Event::Control(ServerMsg::Diff {
                                     agent_id: id,
                                     files,
                                     paths,
+                                    path_details,
                                     branch,
                                 }));
                             }

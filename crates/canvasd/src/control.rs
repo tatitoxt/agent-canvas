@@ -7,7 +7,7 @@
 //! WebSocket framing contract cannot drift apart.
 
 use crate::agent::{
-    dirty_diff, dirty_files, last_visible_line_for, sensitive_line, usage_for, worktree_branch,
+    dirty_diff, dirty_entries, last_visible_line_for, sensitive_line, usage_for, worktree_branch,
     AgentManager,
 };
 use crate::orchestrate::{DelegateParams, Orchestrator, SpawnParams};
@@ -419,10 +419,14 @@ pub fn snapshot_message(
                 let wt = agents
                     .worktree(&id)
                     .or_else(|| store.agent_worktree_abs(&id, repo_root).ok().flatten());
-                let (files, paths, branch) = wt
+                let (files, paths, path_details, branch) = wt
                     .map(|w| {
-                        let paths = dirty_files(&w);
-                        (paths.len() as u32, paths, worktree_branch(&w))
+                        let path_details = dirty_entries(&w);
+                        let paths = path_details
+                            .iter()
+                            .map(|entry| entry.path.clone())
+                            .collect::<Vec<_>>();
+                        (paths.len() as u32, paths, path_details, worktree_branch(&w))
                     })
                     .unwrap_or_default();
                 // A dead agent is resumable when everything its respawn
@@ -465,6 +469,7 @@ pub fn snapshot_message(
                         .and_then(|tail| usage_for(agents.cli_kind(&id), &tail)),
                     files,
                     paths,
+                    path_details,
                     branch,
                     resumable,
                     private: store.bot_run_has_agent(&id).unwrap_or(false),
@@ -618,6 +623,7 @@ fn snapshot_features() -> Vec<String> {
         "obsidian_bridge".to_string(),
         "git_ship".to_string(),
         "git_ship_paths".to_string(),
+        "git_status_details".to_string(),
         "fork_output".to_string(),
     ];
     #[cfg(unix)]
@@ -1726,6 +1732,13 @@ mod tests {
                 .any(|feature| feature == "process_suspend"),
             cfg!(unix)
         );
+    }
+
+    #[test]
+    fn snapshot_advertises_git_status_details() {
+        assert!(snapshot_features()
+            .iter()
+            .any(|feature| feature == "git_status_details"));
     }
 
     #[test]
