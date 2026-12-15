@@ -604,6 +604,7 @@ test("card summary preference hides live previews and restores after reload", as
   await expect(card.getByTestId("agent-card-task")).toBeVisible();
   await page.locator("button[title='Settings']").click();
   const settings = page.locator(".react-flow__node-panel [data-panel='settings']").first();
+  await settings.getByRole("tab", { name: "Canvas" }).click();
   await settings.getByRole("button", { name: "Card summaries on" }).click();
   await expect(settings.getByRole("button", { name: "Card summaries off", pressed: false })).toBeVisible();
   await expect(card.getByTestId("agent-card-task")).toHaveCount(0);
@@ -612,6 +613,7 @@ test("card summary preference hides live previews and restores after reload", as
   await expect(page.locator(".react-flow")).toBeVisible({ timeout: 10_000 });
   await page.locator("button[title='Settings']").click();
   const restored = page.locator(".react-flow__node-panel [data-panel='settings']").first();
+  await restored.getByRole("tab", { name: "Canvas" }).click();
   await expect(restored.getByRole("button", { name: "Card summaries off" })).toBeVisible();
   await expect(page.locator(".agent-card").first().getByTestId("agent-card-task")).toHaveCount(0);
 });
@@ -620,10 +622,11 @@ test("Settings clear action names its exited-agent scope and reports an empty re
   await boot(page);
   await page.locator("button[title='Settings']").click();
   const settings = page.locator(".react-flow__node-panel [data-panel='settings']").first();
+  await settings.getByRole("tab", { name: "Canvas" }).click();
   const clear = settings.getByRole("button", { name: "Clear exited agents on this board" });
-  await expect(clear).toHaveText("clear exited agents on this board");
+  await expect(clear).toHaveText("clear exited agents");
   await clear.click();
-  await expect(settings.getByRole("button", { name: "Clear exited agents on this board" })).toHaveText("no exited agents on this board");
+  await expect(settings.getByRole("button", { name: "Clear exited agents on this board" })).toHaveText("no exited agents");
 });
 
 test("Settings alignment preference persists and exports to a portable JSON file", async ({ page }) => {
@@ -636,12 +639,14 @@ test("Settings alignment preference persists and exports to a portable JSON file
   await expect(page.locator(".react-flow")).toBeVisible({ timeout: 10_000 });
   await page.locator("button[title='Settings']").click();
   const settings = page.locator(".react-flow__node-panel [data-panel='settings']").first();
+  await settings.getByRole("tab", { name: "Canvas" }).click();
   const snap = settings.getByRole("button", { name: "Alignment snap off" });
   await expect(snap).toHaveAttribute("aria-pressed", "false");
   await snap.click();
   await expect(settings.getByRole("button", { name: "Alignment snap on" })).toHaveAttribute("aria-pressed", "true");
   await expect.poll(() => page.evaluate(() => localStorage.getItem("cv-snap-align"))).toBe("true");
 
+  await settings.getByRole("tab", { name: "Data" }).click();
   const exportDownload = page.waitForEvent("download");
   await settings.getByRole("button", { name: "Export board settings as JSON" }).click();
   const download = await exportDownload;
@@ -656,7 +661,78 @@ test("Settings alignment preference persists and exports to a portable JSON file
   await expect(page.locator(".react-flow")).toBeVisible({ timeout: 10_000 });
   await expect.poll(() => page.evaluate(() => localStorage.getItem("cv-snap-align"))).toBe("true");
   await page.locator("button[title='Settings']").click();
-  await expect(page.locator(".react-flow__node-panel [data-panel='settings']").first().getByRole("button", { name: "Alignment snap on" })).toHaveAttribute("aria-pressed", "true");
+  const restoredSettings = page.locator(".react-flow__node-panel [data-panel='settings']").first();
+  await restoredSettings.getByRole("tab", { name: "Canvas" }).click();
+  await expect(restoredSettings.getByRole("button", { name: "Alignment snap on" })).toHaveAttribute("aria-pressed", "true");
+});
+
+test("Settings sections isolate controls and compact width collapses the sidebar", async ({ page }) => {
+  await boot(page);
+  await page.locator("button[title='Settings']").click();
+  const settingsNode = page.locator('.react-flow__node[data-id="panel-settings"]');
+  const settings = page.locator(".react-flow__node-panel [data-panel='settings']").first();
+  await expect(settings.getByRole("tab", { name: "Appearance", selected: true })).toBeVisible();
+  await expect(settings.getByRole("button", { name: "Use Obsidian theme" })).toBeVisible();
+  await expect(settings.getByRole("button", { name: "Download diagnostics report" })).toHaveCount(0);
+
+  await settings.getByRole("tab", { name: "System" }).click();
+  await expect(settings.getByRole("tab", { name: "System", selected: true })).toBeVisible();
+  await expect(settings.getByRole("button", { name: "Download diagnostics report" })).toBeVisible();
+  await expect(settings.getByRole("button", { name: "Use Obsidian theme" })).toHaveCount(0);
+
+  await settings.getByRole("tab", { name: "Automations" }).click();
+  await expect(settings.getByText("New automation defaults", { exact: true })).toBeVisible();
+  await settings.getByLabel("If a command is not allowed").selectOption("deny");
+  await expect(settings.getByLabel("If a command is not allowed")).toHaveValue("deny");
+  await settings.getByLabel("If it stops responding").selectOption("1h");
+  await expect(settings.getByLabel("If it stops responding")).toHaveValue("1h");
+
+  await page.getByRole("button", { name: "Automations", exact: true }).click();
+  const automationsPanel = page.locator("[data-panel='automations']").first();
+  await expect(automationsPanel).toBeVisible();
+  await automationsPanel.getByRole("button", { name: /\+ new|new automation/ }).first().click();
+  await expect(automationsPanel.getByPlaceholder("hang limit (seconds of silence)")).toHaveValue("3600");
+  await expect(automationsPanel.locator("select", { hasText: /on gated input/ })).toHaveValue("deny");
+  await automationsPanel.getByPlaceholder("hang limit (seconds of silence)").fill("1234");
+  await automationsPanel.locator("select", { hasText: /on gated input/ }).selectOption("hold");
+  await settings.getByLabel("If it stops responding").selectOption("15m");
+  await expect(automationsPanel.getByPlaceholder("hang limit (seconds of silence)")).toHaveValue("1234");
+  await expect(automationsPanel.locator("select", { hasText: /on gated input/ })).toHaveValue("hold");
+  await page.getByRole("button", { name: "Automations", exact: true }).click();
+
+  await settings.getByRole("tab", { name: "Integrations" }).click();
+  await expect(settings.getByText("Obsidian vault")).toBeVisible();
+  const follow = settings.getByRole("button", { name: /Follow Obsidian note changes/ });
+  await expect(follow).toHaveAttribute("aria-pressed", "false");
+  await follow.click();
+  await expect(settings.getByRole("button", { name: /Follow Obsidian note changes/ })).toHaveAttribute("aria-pressed", "true");
+
+  await settings.getByRole("tab", { name: "Data" }).click();
+  await settings.locator(".settings-content").evaluate((content) => { content.scrollTop = content.scrollHeight; });
+  await settings.getByRole("tab", { name: "Appearance" }).click();
+  await expect.poll(async () => settings.locator(".settings-content").evaluate((content) => content.scrollTop)).toBe(0);
+
+  await settings.getByLabel("Search settings").fill("card summaries");
+  await expect(settings.getByRole("tab", { name: "Canvas", selected: true })).toBeVisible();
+  await expect(settings.getByText("Card summaries under titles")).toBeVisible();
+  await settings.getByLabel("Search settings").fill("no such setting");
+  await expect(settings.getByText(/No settings match/)).toBeVisible();
+  await expect(settings.getByText("Card summaries under titles")).toHaveCount(0);
+  await settings.getByRole("button", { name: "Clear settings search" }).click();
+
+  await settings.getByLabel("Search settings").fill("keyboard");
+  await expect(settings.getByRole("tab", { name: "Keyboard", selected: true })).toBeVisible();
+  await expect(settings.getByText("Save a canvas screenshot")).toBeVisible();
+  await expect(settings.getByRole("tab", { name: "Appearance" })).toHaveCount(0);
+  await settings.getByRole("button", { name: "Clear settings search" }).click();
+  await expect(settings.getByRole("tab", { name: "Appearance" })).toBeVisible();
+
+  await settingsNode.evaluate((node) => {
+    (node as HTMLElement).style.width = "420px";
+    (node as HTMLElement).style.height = "520px";
+  });
+  await expect.poll(async () => settings.locator(".settings-nav").evaluate((nav) => getComputedStyle(nav).gridTemplateColumns.split(" ").length)).toBe(3);
+  await expect(settings.getByRole("tab", { name: "Keyboard" })).toBeVisible();
 });
 
 test("Automation create, run, and delete drives a real harmless shell prompt", async ({ page }) => {
@@ -732,6 +808,7 @@ test("board settings import rejects malformed data without partial writes", asyn
   await expect(page.locator(".react-flow")).toBeVisible({ timeout: 10_000 });
   await page.locator("button[title='Settings']").click();
   const panel = page.locator(".react-flow__node-panel [data-panel='settings']").first();
+  await panel.getByRole("tab", { name: "Data" }).click();
   await panel.getByLabel("Import board settings JSON").setInputFiles({ name: "invalid.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify({ app: "agent-canvas", v: 1, data: { "cv-theme": "paper", bad: "injected" } })) });
   await expect(panel.getByRole("status").last()).toHaveText("The export contains invalid settings.");
   expect(await page.evaluate(() => localStorage.getItem("cv-theme"))).toBe("obsidian");
@@ -743,6 +820,7 @@ test("board settings import restores a valid exported theme", async ({ page }) =
   await expect(page.locator(".react-flow")).toBeVisible({ timeout: 10_000 });
   await page.locator("button[title='Settings']").click();
   const panel = page.locator(".react-flow__node-panel [data-panel='settings']").first();
+  await panel.getByRole("tab", { name: "Data" }).click();
   await panel.getByLabel("Import board settings JSON").setInputFiles({ name: "canvas-export.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify({ app: "agent-canvas", v: 1, data: { "cv-theme": "paper" } })) });
   await expect(page.locator("html")).toHaveAttribute("data-theme", "paper");
 });
@@ -3092,6 +3170,7 @@ test("alignment snap aligns card edges only when enabled and survives reload", a
 
   await page.locator("button[title='Settings']").click();
   const settings = page.locator(".react-flow__node-panel [data-panel='settings']").first();
+  await settings.getByRole("tab", { name: "Canvas" }).click();
   const snap = settings.getByRole("button", { name: "Alignment snap off" });
   await expect(snap).toBeVisible();
   expect(await page.evaluate(() => localStorage.getItem("cv-snap-align"))).not.toBe("true");
@@ -3134,6 +3213,7 @@ test("alignment snap aligns card edges only when enabled and survives reload", a
 
   await page.locator("button[title='Settings']").click();
   const enabledSettings = page.locator(".react-flow__node-panel [data-panel='settings']").first();
+  await enabledSettings.getByRole("tab", { name: "Canvas" }).click();
   await enabledSettings.getByRole("button", { name: "Alignment snap off" }).click();
   await expect(enabledSettings.getByRole("button", { name: "Alignment snap on", pressed: true })).toBeVisible();
   await expect.poll(() => page.evaluate(() => localStorage.getItem("cv-snap-align"))).toBe("true");
@@ -3150,6 +3230,7 @@ test("alignment snap aligns card edges only when enabled and survives reload", a
   await expect(page.locator(".react-flow")).toBeVisible({ timeout: 10_000 });
   await page.locator("button[title='Settings']").click();
   const restored = page.locator(".react-flow__node-panel [data-panel='settings']").first();
+  await restored.getByRole("tab", { name: "Canvas" }).click();
   await expect(restored.getByRole("button", { name: "Alignment snap on", pressed: true })).toBeVisible();
 });
 

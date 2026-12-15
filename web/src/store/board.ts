@@ -1033,11 +1033,9 @@ export type BoardState = {
   runAutomation: (automationId: string) => boolean | Promise<boolean> | undefined;
   deleteAutomation: (automationId: string) => void;
   setAutomationEnabled: (automationId: string, enabled: boolean) => void;
-  /** Global automation guardrails + per-automation override flags. */
+  /** Defaults used when creating automations. */
   guardrails: Guardrails;
-  guardrailOverrides: Record<string, boolean>;
   setGuardrails: (patch: Partial<Guardrails>) => void;
-  setGuardrailOverride: (automationId: string, on: boolean) => void;
   createLoop: (l: {
     board_id: string;
     target: string;
@@ -1320,8 +1318,7 @@ export const useBoard = create<BoardState>((set, get) => ({
   viewCmdN: 0,
   automations: {},
   loops: {},
-  guardrails: loadGuardrails().guardrails,
-  guardrailOverrides: loadGuardrails().overrides,
+  guardrails: loadGuardrails(),
   attention: {},
   ptyListeners: {},
   ptyBuffers: {},
@@ -1913,15 +1910,8 @@ export const useBoard = create<BoardState>((set, get) => ({
   setAutomationEnabled: (automationId, enabled) => daemon.client?.setAutomationEnabled(automationId, enabled),
   setGuardrails: (patch) => {
     const g = { ...get().guardrails, ...patch };
-    saveGuardrails(g, get().guardrailOverrides);
+    saveGuardrails(g);
     set({ guardrails: g });
-  },
-  setGuardrailOverride: (automationId, on) => {
-    const o = { ...get().guardrailOverrides };
-    if (on) o[automationId] = true;
-    else delete o[automationId];
-    saveGuardrails(get().guardrails, o);
-    set({ guardrailOverrides: o });
   },
   createLoop: (l) => daemon.client?.createLoop(l),
   deleteLoop: (loopId) => daemon.client?.deleteLoop(loopId),

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 /** One-click starting points — Deska's botoneable automation examples. */
 const PRESETS = [
@@ -10,6 +10,7 @@ const PRESETS = [
 import { panelRoot } from "./panelChrome";
 import { EmptyState } from "./EmptyState";
 import { useBoard, PERMISSION_LEVELS, type Guardrails } from "../store/board";
+import { GUARDRAIL_ROWS, guardrailApprovalPolicy, guardrailIdleSecs } from "./guardrailRows";
 
 const input: React.CSSProperties = {
   width: "100%",
@@ -29,16 +30,6 @@ const label: React.CSSProperties = {
 };
 
 const AGENT_COMMANDS = ["claude", "codex", "gemini", "aider", "bash"];
-
-const GUARDRAIL_ROWS: Array<{ key: keyof Guardrails; label: string; options: Array<[string, string]> }> = [
-  { key: "waitForAnswer", label: "Wait for my answer", options: [["15m", "15m"], ["1h", "1h"], ["4h", "4h"], ["forever", "forever"]] },
-  { key: "onNoAnswer", label: "If I do not answer", options: [["safest", "choose safest"], ["stop", "stop"], ["proceed", "proceed anyway"]] },
-  { key: "onNotAllowed", label: "If a command is not allowed", options: [["ask", "ask me"], ["deny", "deny"]] },
-  { key: "unresponsiveAfter", label: "If it stops responding", options: [["15m", "after 15m"], ["30m", "after 30m"], ["1h", "after 1h"]] },
-  { key: "unresponsiveAction", label: "…then", options: [["takeover", "the next agent takes over"], ["stop", "stop"]] },
-  { key: "onRunCollision", label: "If run-time collides", options: [["queue", "queue for later"], ["skip", "skip"]] },
-  { key: "onComputerOff", label: "If the computer was off", options: [["run-once", "run once on return"], ["skip", "skip"]] },
-];
 
 const select: React.CSSProperties = {
   background: "var(--cv-ink-fill-control)",
@@ -73,12 +64,24 @@ export function AutomationsPanel() {
   const [creating, setCreating] = useState(false);
   const [guardOpen, setGuardOpen] = useState(false);
   const guardrails = useBoard((s) => s.guardrails);
-  const guardrailOverrides = useBoard((s) => s.guardrailOverrides);
   const setGuardrails = useBoard((s) => s.setGuardrails);
-  const setGuardrailOverride = useBoard((s) => s.setGuardrailOverride);
 
+  const defaultIdleSecs = String(guardrailIdleSecs(guardrails.unresponsiveAfter));
+  const defaultOnApproval = guardrailApprovalPolicy(guardrails.onNotAllowed);
   const wsList = Object.values(workspaces);
   const list = Object.values(automations);
+
+  const seededDefaults = useRef(false);
+  useEffect(() => {
+    if (!creating) {
+      seededDefaults.current = false;
+      return;
+    }
+    if (seededDefaults.current) return;
+    seededDefaults.current = true;
+    setIdleSecs(defaultIdleSecs);
+    setOnApproval(defaultOnApproval);
+  }, [creating, defaultIdleSecs, defaultOnApproval]);
 
   const save = () => {
     if (!name.trim() || !prompt.trim()) return;
@@ -115,7 +118,7 @@ export function AutomationsPanel() {
       >
         <button
           className="cv-mini-btn"
-          title="automation guardrails — global policy for automated runs"
+          title="automation guardrails — defaults for newly created runs"
           style={{ color: guardOpen ? "var(--cv-accent)" : "var(--cv-ink-dim)" }}
           onClick={() => setGuardOpen((g) => !g)}
         >
@@ -145,7 +148,7 @@ export function AutomationsPanel() {
         {guardOpen && (
           <div style={{ padding: "2px 12px 10px", borderBottom: "1px solid var(--cv-hairline)", marginBottom: 6 }}>
             <div className="cv-section-label" style={{ paddingBottom: 6 }}>
-              Guardrails — applies unless a run overrides
+              Guardrails — defaults for new automations
             </div>
             {GUARDRAIL_ROWS.map((r) => (
               <div key={r.key} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, padding: "3px 0" }}>
@@ -276,14 +279,6 @@ export function AutomationsPanel() {
               {a.last_run_at ? ` · ran ${a.last_run_at.slice(0, 16)}` : " · never ran"}
             </div>
             <div style={{ display: "flex", gap: 6, marginTop: 6 }}>
-              <button
-                className="cv-mini-btn"
-                title={guardrailOverrides[a.id] ? "this run uses its own settings, not the global guardrails" : "follows the global guardrails — click to let this run keep its own settings"}
-                style={{ color: guardrailOverrides[a.id] ? "var(--cv-accent)" : "var(--cv-ink-faint)" }}
-                onClick={() => setGuardrailOverride(a.id, !guardrailOverrides[a.id])}
-              >
-                {guardrailOverrides[a.id] ? "override: on" : "override"}
-              </button>
               {a.interval_secs ? (
                 <button
                   className="cv-mini-btn"

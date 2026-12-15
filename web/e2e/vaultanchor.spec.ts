@@ -35,6 +35,18 @@ async function headingOffsetIn(page: import("@playwright/test").Page, rootSelect
   );
 }
 
+async function clickAddToBoard(page: import("@playwright/test").Page) {
+  const add = page.locator("button", { hasText: "Add to Board" }).first();
+  const noteActions = page.getByTitle("Note actions");
+  await expect(add.or(noteActions).first()).toBeVisible({ timeout: 8_000 });
+  if (await add.isVisible().catch(() => false)) {
+    await add.click();
+    return;
+  }
+  await noteActions.click();
+  await page.getByRole("menuitem", { name: "Pin to board" }).click();
+}
+
 test("Add to Board carries the visible heading and lands beside the vault card", async ({ page }) => {
   const { port, token, vault } = stack();
   const name = `e2e-anchor-${Date.now()}`;
@@ -72,7 +84,7 @@ test("Add to Board carries the visible heading and lands beside the vault card",
   });
   expect(panelRect, "vault panel rect persisted").not.toBeNull();
 
-  await page.locator("button", { hasText: "Add to Board" }).first().click();
+  await clickAddToBoard(page);
 
   // Source panel closes; live interactive window appears.
   await expect(page.locator(panelRoot)).toHaveCount(0, { timeout: 8_000 });
@@ -110,9 +122,7 @@ test("Add to Board carries the visible heading and lands beside the vault card",
   await page.locator("button[title*='your real vault']").first().click();
   await expect(page.locator(panelRoot)).toBeVisible({ timeout: 8_000 });
   await page.locator(`${panelRoot} .vault-file`, { hasText: name }).first().click();
-  const addAgain = page.locator("button", { hasText: "Add to Board" }).first();
-  await expect(addAgain).toBeVisible({ timeout: 8_000 });
-  await addAgain.click();
+  await clickAddToBoard(page);
   await page.waitForTimeout(600);
   await expect(page.locator(".react-flow__node-md").filter({ hasText: name })).toHaveCount(1);
 

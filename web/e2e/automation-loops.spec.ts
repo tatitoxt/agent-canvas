@@ -39,9 +39,11 @@ test("automation guardrails update and saved automation can be removed", async (
 
   await panel.locator("button[title^='automation guardrails']").click();
   const guardrailSelects = panel.locator("select");
-  await expect(guardrailSelects).toHaveCount(7);
-  await guardrailSelects.nth(5).selectOption("skip");
-  await expect(guardrailSelects.nth(5)).toHaveValue("skip");
+  await expect(guardrailSelects).toHaveCount(2);
+  await guardrailSelects.nth(0).selectOption("deny");
+  await expect(guardrailSelects.nth(0)).toHaveValue("deny");
+  await guardrailSelects.nth(1).selectOption("1h");
+  await expect(guardrailSelects.nth(1)).toHaveValue("1h");
 });
 
 test("loop template saves, pauses, resumes and deletes on the active board", async ({ page }) => {

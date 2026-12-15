@@ -1600,3 +1600,9 @@ button:has(> .cv-chrome-count) > svg { flex: none; }
 .cv-artifact-vault button:hover { background: var(--cv-glass-hi); }
 .cv-artifact-vault strong { color: var(--cv-ink); font-weight: 500; }
 .cv-artifact-vault button > * { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+
+/* Settings is a neutral control surface: keep its selected-card ring visible
+   without pulling the app's yellow accent into the preferences UI. */
+.react-flow__node.selected:has([data-panel='settings']) {
+  outline-color: var(--cv-edge-active) !important;
+}

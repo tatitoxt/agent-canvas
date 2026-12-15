@@ -102,8 +102,20 @@ async function renderSettings() {
   await act(async () => vi.dynamicImportSettled());
 }
 
+async function fillSearch(value: string) {
+  const input = host.querySelector<HTMLInputElement>("input[aria-label='Search settings']");
+  expect(input).toBeDefined();
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+  await act(async () => {
+    setter?.call(input, value);
+    input!.dispatchEvent(new Event("input", { bubbles: true }));
+    await vi.dynamicImportSettled();
+  });
+}
+
 it("requires confirmation before scheduling, then reloads and cancels the pending restore", async () => {
   await renderSettings();
+  await click("Data");
   await click("Inspect database snapshot");
   expect(button("Recover board content")).toBeDefined();
   expect(button("Schedule restore")).toBeUndefined();
@@ -120,6 +132,7 @@ it("requires confirmation before scheduling, then reloads and cancels the pendin
 
   act(() => root.render(null));
   await renderSettings();
+  await click("Data");
   expect(button("Restore database…")).toBeUndefined();
   await click("Cancel scheduled restore");
   expect(desktop.invoke).toHaveBeenCalledWith("cancel_database_restore");
@@ -129,6 +142,7 @@ it("requires confirmation before scheduling, then reloads and cancels the pendin
 
 it("queues an archive export and allows cancellation after reopening Settings", async () => {
   await renderSettings();
+  await click("Data");
   await click("Schedule backup…");
   expect(desktop.save).toHaveBeenCalledWith(expect.objectContaining({
     defaultPath: expect.stringMatching(/\.tar$/),
@@ -136,11 +150,12 @@ it("queues an archive export and allows cancellation after reopening Settings", 
   }));
   expect(desktop.invoke).toHaveBeenCalledWith("schedule_backup_export", { destination: backup });
   expect(host.textContent).toContain(`Backup scheduled for ${backup}`);
-  expect(host.textContent).toContain("then reopen Canvas");
+  expect(host.textContent).toContain("then reopen Siurana");
   expect(button("Schedule backup…")?.disabled).toBe(true);
 
   act(() => root.render(null));
   await renderSettings();
+  await click("Data");
   expect(host.textContent).toContain(`Backup scheduled for ${backup}`);
   await click("Cancel scheduled backup");
   expect(desktop.invoke).toHaveBeenCalledWith("cancel_backup_export");
@@ -150,6 +165,7 @@ it("queues an archive export and allows cancellation after reopening Settings", 
 
 it("confirms both paths before restoring an archive and opens only on request", async () => {
   await renderSettings();
+  await click("Data");
   desktop.open
     .mockResolvedValueOnce(backup).mockResolvedValueOnce(workspace)
     .mockResolvedValueOnce(backup).mockResolvedValueOnce(workspace);
@@ -166,12 +182,16 @@ it("confirms both paths before restoring an archive and opens only on request", 
   expect(desktop.invoke).toHaveBeenCalledWith("restore_backup_package", { source: backup, destination: workspace });
   expect(host.textContent).toContain(`Board restored to ${workspace} with 2 terminal transcripts.`);
   expect(desktop.invoke).not.toHaveBeenCalledWith("open_backup_workspace", expect.anything());
+  await click("Canvas");
+  await click("Data");
+  expect(host.textContent).toContain(`Board restored to ${workspace} with 2 terminal transcripts.`);
   await click("Open restored workspace");
   expect(desktop.invoke).toHaveBeenCalledWith("open_backup_workspace", { workspace });
 
   desktop.invoke.mockClear();
   act(() => root.render(null));
   await renderSettings();
+  await click("Data");
   desktop.open.mockResolvedValueOnce(workspace);
   await click("Open workspace folder…");
   expect(desktop.invoke).toHaveBeenCalledWith("open_backup_workspace", { workspace });
@@ -180,6 +200,7 @@ it("confirms both paths before restoring an archive and opens only on request", 
 
 it("waits for the new window to load before confirming the workspace opened", async () => {
   await renderSettings();
+  await click("Data");
   desktop.open.mockResolvedValueOnce(workspace);
   let finishLaunch!: (outcome: "ready") => void;
   desktop.invoke.mockImplementationOnce(() => new Promise<"ready">((resolve) => {
@@ -203,6 +224,7 @@ it("waits for the new window to load before confirming the workspace opened", as
 it("keeps native backup and restore controls out of the browser", async () => {
   desktop.isTauri.mockReturnValue(false);
   await renderSettings();
+  await click("Data");
   expect(button("Inspect database snapshot")).toBeUndefined();
   expect(button("Schedule backup…")).toBeUndefined();
   expect(button("Restore backup…")).toBeUndefined();
@@ -215,6 +237,7 @@ it("copies a redacted local diagnostics report from Settings", async () => {
   Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
   history.pushState(null, "", "/settings?token=secret#token=secret");
   await renderSettings();
+  await click("System");
   await click("Copy diagnostics report");
   expect(writeText).toHaveBeenCalledOnce();
   const report = JSON.parse(writeText.mock.calls[0][0]);
@@ -228,6 +251,7 @@ it("saves diagnostics through the native desktop save flow", async () => {
   const destination = "/tmp/siurana-diagnostics-native.json";
   desktop.save.mockResolvedValueOnce(destination);
   await renderSettings();
+  await click("System");
   await click("Download diagnostics report");
   expect(desktop.save).toHaveBeenCalledWith(expect.objectContaining({
     defaultPath: expect.stringMatching(/^siurana-diagnostics-.*\.json$/),
@@ -240,8 +264,37 @@ it("saves diagnostics through the native desktop save flow", async () => {
 it("does not claim a desktop diagnostics save when the dialog is canceled", async () => {
   desktop.save.mockResolvedValueOnce(null);
   await renderSettings();
+  await click("System");
   await click("Download diagnostics report");
   expect(desktop.invoke).not.toHaveBeenCalledWith("write_diagnostics_report", expect.anything());
   expect(host.textContent).toContain("Diagnostics export canceled.");
   expect(host.textContent).not.toContain("Downloaded diagnostics");
+});
+
+it("finds sections by exact control names and clears stale controls for unmatched searches", async () => {
+  await renderSettings();
+  await fillSearch("card summaries");
+  expect(button("Canvas")?.getAttribute("aria-selected")).toBe("true");
+  expect(host.textContent).toContain("Card summaries under titles");
+
+  await fillSearch("clear exited agents");
+  expect(host.textContent).toContain("clear exited agents");
+
+  await fillSearch("no such setting");
+  expect(host.textContent).toContain("No settings match");
+  expect(host.textContent).not.toContain("clear exited agents");
+  expect(host.querySelectorAll("[role='tab']").length).toBe(0);
+});
+
+it("scopes settings tab ids when two cards are split open", async () => {
+  await act(async () => root.render(<><SettingsPanel /><SettingsPanel /></>));
+  await act(async () => vi.dynamicImportSettled());
+  const ids = [...host.querySelectorAll("[role='tab']")].map((tab) => tab.id);
+  expect(ids.length).toBeGreaterThan(1);
+  expect(new Set(ids).size).toBe(ids.length);
+  for (const tab of host.querySelectorAll("[role='tab']")) {
+    const controls = tab.getAttribute("aria-controls");
+    expect(controls).toBeTruthy();
+    expect(controls).toContain(tab.id.replace(/-tab-.*$/, ""));
+  }
 });

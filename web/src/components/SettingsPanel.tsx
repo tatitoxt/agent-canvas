@@ -1,10 +1,13 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useId, useState } from "react";
 import { panelRoot } from "./panelChrome";
-import { useBoard } from "../store/board";
+import { useBoard, type Guardrails } from "../store/board";
 import { isTauri } from "../daemon/tauriClient";
+import { GUARDRAIL_ROWS } from "./guardrailRows";
 import { useUpdater } from "../lib/updater";
 import { diagnosticEvents } from "../lib/diagnostics";
+import { Icon } from "./icons";
 import { currentDiagnosticsReport, exportDiagnosticsReport } from "../lib/diagnosticsReport";
+import "./SettingsPanel.css";
 
 function formatBytes(n: number): string {
   if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
@@ -22,107 +25,157 @@ function UpdateControls() {
   const restart = useUpdater((s) => s.restart);
 
   return (
-    <div style={{ padding: "0 12px 8px", display: "flex", flexDirection: "column", gap: 6 }}>
+    <div className="settings-update">
       {status.kind === "available" && (
-        <>
-          <div style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)", lineHeight: 1.4 }}>
-            Version {status.version} is ready to download.
-            {status.notes ? <span style={{ display: "block", marginTop: 3, overflowWrap: "anywhere" }}>{status.notes.slice(0, 280)}</span> : null}
-          </div>
-          <button className="glass" style={rowBtn} onClick={() => void install()}>
-            Install update — v{status.version}
+        <SettingsRow label={`Version ${status.version} is ready`} copy={status.notes ? status.notes.slice(0, 280) : "Download the signed update before restarting."}>
+          <button className="glass settings-small-button" onClick={() => void install()}>
+            Install update
           </button>
-        </>
+        </SettingsRow>
       )}
       {status.kind === "downloading" && (
-        <div role="status" aria-label="Update download progress">
-          <div style={{ display: "flex", justifyContent: "space-between", fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)", marginBottom: 4 }}>
+        <div className="settings-progress-card" role="status" aria-label="Update download progress">
+          <div className="settings-progress-meta">
             <span>downloading v{status.version}…</span>
             <span>
               {formatBytes(status.received)}
               {status.total ? ` / ${formatBytes(status.total)}` : ""}
             </span>
           </div>
-          <div style={{ height: 6, borderRadius: 999, background: "var(--cv-glass-hi)", overflow: "hidden" }}>
+          <div className="settings-progress-track">
             <div
-              style={{
-                height: "100%",
-                borderRadius: 999,
-                background: "var(--cv-accent)",
-                width: status.total ? `${Math.min(100, Math.round((status.received / status.total) * 100))}%` : "35%",
-                transition: "width 200ms ease",
-              }}
+              className="settings-progress-fill"
+              style={{ width: status.total ? `${Math.min(100, Math.round((status.received / status.total) * 100))}%` : "35%" }}
             />
           </div>
         </div>
       )}
       {status.kind === "ready" && (
-        <>
-          <div role="status" style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)", lineHeight: 1.4 }}>
-            Version {status.version} is installed. Restart Canvas to apply it — agents and terminals stop, board state is kept.
-          </div>
-          <button className="glass" style={rowBtn} onClick={() => void restart()}>
-            Restart to apply update
+        <SettingsRow label={`Version ${status.version} is installed`} copy="Restart Siurana to apply it. Agents and terminals stop; board state is kept.">
+          <button className="glass settings-small-button" onClick={() => void restart()}>
+            Restart to apply
           </button>
-        </>
+        </SettingsRow>
       )}
       {(status.kind === "idle" || status.kind === "up-to-date" || status.kind === "error") && (
-        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          <span style={{ flex: 1, fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)", lineHeight: 1.4 }}>
-            {status.kind === "up-to-date"
-              ? "Canvas is up to date."
-              : status.kind === "error"
-                ? `update check failed — ${status.message}`
-                : "check GitHub releases for a newer signed build"}
-          </span>
-          <button className="glass" style={{ ...rowBtn, flex: 0, padding: "7px 12px" }} onClick={() => void check()}>
+        <SettingsRow
+          label="Desktop updates"
+          copy={status.kind === "up-to-date"
+            ? "Siurana is up to date."
+            : status.kind === "error"
+              ? `Update check failed — ${status.message}`
+              : "Check GitHub releases for a newer signed build."}
+        >
+          <button className="glass settings-small-button" onClick={() => void check()}>
             check now
           </button>
-        </div>
+        </SettingsRow>
       )}
       {status.kind === "checking" && (
-        <div role="status" style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)" }}>checking for updates…</div>
+        <div role="status" className="settings-note">checking for updates…</div>
       )}
       {notice && (
-        <div role="alert" style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-danger, #e5484d)", lineHeight: 1.4 }}>{notice}</div>
+        <div role="alert" className="settings-error">{notice}</div>
       )}
     </div>
   );
 }
 
 const THEMES = [
-  { key: "obsidian", label: "Obsidian", sw: "#0e0e10" },
-  { key: "sepia", label: "Sepia", sw: "#14110d" },
-  { key: "paper", label: "Paper", sw: "#ece8e1" },
+  { key: "obsidian", label: "Obsidian", tone: "Dark", bg: "#0a0b0e", panel: "#17191f", ink: "#eef1f5" },
+  { key: "sepia", label: "Sepia", tone: "Warm dark", bg: "#14110d", panel: "#211c16", ink: "#efe6d8" },
+  { key: "paper", label: "Paper", tone: "Light", bg: "#ece8e1", panel: "#f7f3eb", ink: "#23211d" },
 ] as const;
 
-const SHORTCUTS: [string, string][] = [
-  ["f", "fit the board to view"],
-  ["1", "zoom to 100%"],
-  ["t", "gather loose windows into a group"],
-  ["Ctrl+Z", "undo the last card move"],
-  ["Ctrl+`", "pop terminal out / put back"],
-  ["?", "command palette"],
-  ["Del", "close the selected cards"],
-  ["right-click", "context menu — spawn, add panels"],
+type Shortcut = { action: string; keys: string[] };
+const SHORTCUT_GROUPS: { title: string; shortcuts: Shortcut[] }[] = [
+  {
+    title: "Navigation",
+    shortcuts: [
+      { action: "Open the command palette", keys: ["⌘", "K"] },
+      { action: "Open the command palette without modifiers", keys: ["?"] },
+      { action: "Search the canvas", keys: ["⌘", "F"] },
+      { action: "Fit the board to view", keys: ["F"] },
+      { action: "Zoom to 100%", keys: ["1"] },
+      { action: "Switch to board 1–9", keys: ["⌘", "1–9"] },
+    ],
+  },
+  {
+    title: "Capture and markup",
+    shortcuts: [
+      { action: "Save a canvas screenshot", keys: ["⌘", "Shift", "S"] },
+      { action: "Capture a region", keys: ["⌘", "Shift", "A"] },
+      { action: "Toggle pencil markup", keys: ["⌘", "Shift", "P"] },
+      { action: "Leave pencil or region capture", keys: ["Esc"] },
+    ],
+  },
+  {
+    title: "Cards",
+    shortcuts: [
+      { action: "Gather loose windows into a group", keys: ["T"] },
+      { action: "Undo the last card move or gather", keys: ["⌘", "Z"] },
+      { action: "Duplicate the selected agent", keys: ["⌘", "D"] },
+      { action: "Close the selected cards", keys: ["Del"] },
+      { action: "Open the card context menu", keys: ["Right click"] },
+    ],
+  },
+  {
+    title: "Terminals",
+    shortcuts: [
+      { action: "Pop terminal out or put it back", keys: ["⌘", "`"] },
+    ],
+  },
+  {
+    title: "Focused minimap",
+    shortcuts: [
+      { action: "Pan the canvas", keys: ["←", "↑", "↓", "→"] },
+      { action: "Pan farther", keys: ["Shift", "Arrows"] },
+      { action: "Zoom in or out", keys: ["+", "−"] },
+      { action: "Fit the canvas", keys: ["0"] },
+    ],
+  },
 ];
 
-const label: React.CSSProperties = {
-  fontSize: "var(--cv-text-xxs)",
-  fontWeight: 400,
-  color: "var(--cv-ink-dim)",
-  padding: "8px 12px 6px",
-  letterSpacing: "0.02em",
-};
 
-const rowBtn: React.CSSProperties = {
-  flex: 1,
-  padding: "7px 6px",
-  border: "none",
-  cursor: "pointer",
-  fontSize: "var(--cv-text-xxs)",
-  color: "var(--cv-ink)",
-};
+
+
+type SettingsSectionKey = "appearance" | "canvas" | "automations" | "integrations" | "notifications" | "system" | "data" | "keyboard";
+type SettingsGroup = "Workspace" | "Support";
+
+const SETTINGS_SECTIONS: { key: SettingsSectionKey; label: string; group: SettingsGroup; icon: string; keywords: string; description: string }[] = [
+  { key: "appearance", label: "Appearance", group: "Workspace", icon: "eye", keywords: "theme color dark light paper sepia obsidian terminal font size preview use obsidian theme use sepia theme use paper theme terminal font size", description: "Theme, preview and terminal typography." },
+  { key: "canvas", label: "Canvas", group: "Workspace", icon: "canvas", keywords: "canvas cards card summaries under titles alignment snap when dropping cards clear exited agents undo card movement vault board actions undo agents command center dock right rail minimap", description: "How the canvas reads, lands and remembers work." },
+  { key: "automations", label: "Automations", group: "Workspace", icon: "automations", keywords: "automations guardrails loops schedules hang unresponsive approval permission policy if a command is not allowed if it stops responding new automation defaults saved automations active loops", description: "Inventory and defaults for new automated runs." },
+  { key: "integrations", label: "Integrations", group: "Workspace", icon: "link", keywords: "integrations obsidian vault canvas bridge follow active note capabilities connected apps", description: "Local app connections and Obsidian bridge state." },
+  { key: "notifications", label: "Notifications", group: "Workspace", icon: "bell", keywords: "notifications alerts permission approvals returns browser alerts enable notifications system notifications notification center history clear", description: "When Siurana can interrupt you outside the canvas." },
+  { key: "system", label: "System", group: "Support", icon: "monitor", keywords: "system daemon diagnostics updates app version restart connection copy report download report client mode desktop updates", description: "Daemon health, diagnostics and desktop updates." },
+  { key: "data", label: "Data", group: "Support", icon: "memory", keywords: "data backup database snapshot export import restore settings json transfer portable backup portable settings file workspace folder board records large local artifacts interface preferences", description: "Portable backups, database recovery and settings transfer." },
+  { key: "keyboard", label: "Keyboard", group: "Support", icon: "keyboard", keywords: "keyboard shortcuts keys command palette zoom undo terminal delete fit board gather loose windows close selected cards pop terminal", description: "Global board shortcuts available while the canvas has focus." },
+];
+
+function SettingsSection({ title, copy, children }: { title: string; copy?: string; children: React.ReactNode }) {
+  return (
+    <section className="settings-section">
+      <div className="settings-section-head">
+        <div className="settings-section-title">{title}</div>
+        {copy && <div className="settings-section-copy">{copy}</div>}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+function SettingsRow({ label, copy, children }: { label: string; copy?: string; children: React.ReactNode }) {
+  return (
+    <div className="settings-row">
+      <div className="settings-row-text">
+        <div className="settings-row-label">{label}</div>
+        {copy && <div className="settings-row-copy">{copy}</div>}
+      </div>
+      <div className="settings-row-control">{children}</div>
+    </div>
+  );
+}
 
 
 type DatabaseSnapshotPreview = {
@@ -135,12 +188,7 @@ type DatabaseSnapshotPreview = {
   tableCounts: Record<string, number | null>;
 };
 
-const backupText: React.CSSProperties = {
-  fontSize: "var(--cv-text-xxs)",
-  color: "var(--cv-ink-dim)",
-  lineHeight: 1.4,
-  overflowWrap: "anywhere",
-};
+
 
 type BackupRestore = { source: string; destination: string } | { workspace: string; transcripts: number };
 
@@ -150,11 +198,14 @@ type WorkspaceLaunchOutcome = "ready" | "starting";
 function BackupPackageControls({
   queue,
   setQueue,
+  restore,
+  setRestore,
 }: {
   queue: BackupQueue | undefined;
   setQueue: (queue: BackupQueue) => void;
+  restore: BackupRestore | null;
+  setRestore: React.Dispatch<React.SetStateAction<BackupRestore | null>>;
 }) {
-  const [restore, setRestore] = useState<BackupRestore | null>(null);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
   const pending = queue?.destination;
@@ -237,53 +288,58 @@ function BackupPackageControls({
   });
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 5, ...backupText }}>
-      <div>A backup package saves board records and terminal transcripts. Repositories, worktrees, linked files, and vaults stay in their original locations.</div>
-      <div style={{ display: "flex", gap: 6 }}>
-        <button className="glass" style={rowBtn} disabled={busy || pending !== null} onClick={() => void scheduleBackup()}>
-          Schedule backup…
-        </button>
-        <button className="glass" style={rowBtn} disabled={busy} onClick={() => void chooseRestore()}>
-          Restore backup…
-        </button>
+    <div className="settings-backup">
+      <div className="settings-row-group">
+        <SettingsRow label="Portable backup" copy="Board records and terminal transcripts. Repositories, worktrees, linked files and vaults stay in place.">
+          <div className="settings-inline-actions">
+            <button className="glass settings-small-button" disabled={busy || pending !== null} onClick={() => void scheduleBackup()}>
+              Schedule backup…
+            </button>
+            <button className="glass settings-small-button" disabled={busy} onClick={() => void chooseRestore()}>
+              Restore backup…
+            </button>
+          </div>
+        </SettingsRow>
+        <SettingsRow label="Workspace folder" copy="Open an existing portable workspace in a separate window.">
+          <button className="glass settings-small-button" disabled={busy} onClick={() => void openWorkspace()}>
+            Open workspace folder…
+          </button>
+        </SettingsRow>
       </div>
-      <button className="glass" style={{ ...rowBtn, alignSelf: "flex-start" }} disabled={busy} onClick={() => void openWorkspace()}>
-        Open workspace folder…
-      </button>
       {pending && (
-        <div>
-          <div role="status">Backup scheduled for <code>{pending}</code>. Quit Canvas and stop any canvasd process using this board, then reopen Canvas.</div>
-          <button className="glass" style={rowBtn} disabled={busy} onClick={() => void cancelBackup()}>
+        <div className="settings-confirmation">
+          <div role="status">Backup scheduled for <code>{pending}</code>. Quit Siurana and stop any canvasd process using this board, then reopen Siurana.</div>
+          <button className="glass settings-small-button" disabled={busy} onClick={() => void cancelBackup()}>
             Cancel scheduled backup
           </button>
         </div>
       )}
       {restore && "source" in restore && (
-        <div role="group" aria-label="Confirm backup restore">
-          <div>Restore <code>{restore.source}</code> into <code>{restore.destination}</code>. Choose a separate folder without Canvas data to keep your current workspace intact. Use a backup you created for a trusted workspace.</div>
-          <div style={{ display: "flex", gap: 6, marginTop: 5 }}>
-            <button className="glass" style={rowBtn} disabled={busy} onClick={() => setRestore(null)}>
+        <div role="group" aria-label="Confirm backup restore" className="settings-confirmation">
+          <div>Restore <code>{restore.source}</code> into <code>{restore.destination}</code>. Choose a separate folder without Siurana data to keep your current workspace intact. Use a backup you created for a trusted workspace.</div>
+          <div className="settings-inline-actions">
+            <button className="glass settings-small-button" disabled={busy} onClick={() => setRestore(null)}>
               Cancel backup restore
             </button>
-            <button className="glass" style={rowBtn} disabled={busy} onClick={() => void confirmRestore()}>
+            <button className="glass settings-small-button" disabled={busy} onClick={() => void confirmRestore()}>
               Restore to this folder
             </button>
           </div>
         </div>
       )}
       {restore && "workspace" in restore && (
-        <div>
+        <div className="settings-confirmation">
           <div role="status">
             Board restored to <code>{restore.workspace}</code> with {restore.transcripts} terminal {restore.transcripts === 1 ? "transcript" : "transcripts"}.
           </div>
-          <button className="glass" style={rowBtn} disabled={busy} onClick={() => void openWorkspace(restore.workspace)}>
+          <button className="glass settings-small-button" disabled={busy} onClick={() => void openWorkspace(restore.workspace)}>
             Open restored workspace
           </button>
         </div>
       )}
-      {busy && !feedback && <div role="status">Working…</div>}
+      {busy && !feedback && <div role="status" className="settings-note">Working…</div>}
       {(feedback ?? queue?.error) && (
-        <div role="status" style={{ color: "var(--cv-accent)" }}>{feedback ?? queue?.error}</div>
+        <div role="status" className="settings-feedback">{feedback ?? queue?.error}</div>
       )}
     </div>
   );
@@ -306,6 +362,17 @@ export function SettingsPanel() {
   const snapAlign = useBoard((s) => s.snapAlign);
   const toggleSnapAlign = useBoard((s) => s.toggleSnapAlign);
   const vaultDir = useBoard((s) => s.vaultDir);
+  const commandDockOpen = useBoard((s) => s.commandDockOpen);
+  const setCommandDockOpen = useBoard((s) => s.setCommandDockOpen);
+  const guardrails = useBoard((s) => s.guardrails);
+  const setGuardrails = useBoard((s) => s.setGuardrails);
+  const automations = useBoard((s) => s.automations);
+  const loops = useBoard((s) => s.loops);
+  const obsidianBridge = useBoard((s) => s.obsidianBridge);
+  const obsidianFollow = useBoard((s) => s.obsidianFollow);
+  const setObsidianFollow = useBoard((s) => s.setObsidianFollow);
+  const notificationLog = useBoard((s) => s.notificationLog);
+  const clearNotificationLog = useBoard((s) => s.clearNotificationLog);
   const recoveryBackupFile = useBoard((s) => s.recoveryBackupFile);
   const supported = typeof Notification !== "undefined";
   const [perm, setPerm] = useState<NotificationPermission>(supported ? Notification.permission : "denied");
@@ -318,12 +385,27 @@ export function SettingsPanel() {
   const [restorePending, setRestorePending] = useState<boolean | null>(null);
   const [confirmRestore, setConfirmRestore] = useState(false);
   const [backupQueue, setBackupQueue] = useState<BackupQueue>();
+  const [backupRestore, setBackupRestore] = useState<BackupRestore | null>(null);
   const databaseSnapshotPreview = inspectedSnapshot?.preview;
   const snapshotNoteCount = databaseSnapshotPreview?.tableCounts.notes ?? 0;
   const snapshotArtifactCount = databaseSnapshotPreview?.recoverableArtifactCount ?? 0;
   const recoverableItems = snapshotNoteCount + snapshotArtifactCount;
+  const automationCount = Object.keys(automations).length;
+  const activeLoopCount = Object.values(loops).filter((loop) => loop.enabled).length;
+  const bridgeState = obsidianBridge?.state;
   const [localDataPath, setLocalDataPath] = useState<string | null>(null);
   const inDesktopApp = isTauri();
+  const [activeSection, setActiveSection] = useState<SettingsSectionKey>("appearance");
+  const [settingsQuery, setSettingsQuery] = useState("");
+  const normalizedSettingsQuery = settingsQuery.trim().toLowerCase();
+  const visibleSettingsSections = useMemo(() => {
+    if (!normalizedSettingsQuery) return SETTINGS_SECTIONS;
+    return SETTINGS_SECTIONS.filter((section) => `${section.label} ${section.keywords}`.toLowerCase().includes(normalizedSettingsQuery));
+  }, [normalizedSettingsQuery]);
+  const activeSettingsSection = SETTINGS_SECTIONS.find((section) => section.key === activeSection) ?? SETTINGS_SECTIONS[0];
+  const hasVisibleSettingsSections = visibleSettingsSections.length > 0;
+  const settingsInstanceId = useId().replace(/[^a-zA-Z0-9_-]/g, "");
+  const settingsContentRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!inDesktopApp) return;
@@ -347,6 +429,17 @@ export function SettingsPanel() {
       });
     return () => { mounted = false; };
   }, [inDesktopApp]);
+
+  useEffect(() => {
+    if (!normalizedSettingsQuery || visibleSettingsSections.length === 0) return;
+    if (!visibleSettingsSections.some((section) => section.key === activeSection)) setActiveSection(visibleSettingsSections[0].key);
+  }, [activeSection, normalizedSettingsQuery, visibleSettingsSections]);
+
+  useEffect(() => {
+    const content = settingsContentRef.current;
+    if (content && typeof content.scrollTo === "function") content.scrollTo({ top: 0 });
+    else if (content) content.scrollTop = 0;
+  }, [activeSection]);
 
   const exportDatabaseSnapshot = async () => {
     if (!inDesktopApp || databaseSnapshotBusy) return;
@@ -472,353 +565,572 @@ export function SettingsPanel() {
     }
   };
   return (
-    <div
-      style={{ ...panelRoot, padding: "12px 10px", overflow: "hidden" }}
-    >
-      <div style={{ flex: 1, overflowY: "auto", minHeight: 0, display: "flex", flexDirection: "column" }}>
-      <div style={{ fontSize: "var(--cv-text-xxs)", fontWeight: 400, color: "var(--cv-ink-dim)", padding: "0 12px 6px", letterSpacing: "0.02em" }}>
-        Theme
-      </div>
-      <div style={{ display: "flex", gap: 8, padding: "0 12px 8px" }}>
-        {THEMES.map((t) => (
-          <button
-            key={t.key}
-            aria-pressed={theme === t.key}
-            aria-label={`Use ${t.label} theme`}
-            title={`Use ${t.label} theme`}
-            onClick={() => setTheme(t.key)}
-            className="glass"
-            style={{
-              flex: 1,
-              padding: "8px 6px",
-              border: "none",
-              cursor: "pointer",
-              display: "flex",
-              flexDirection: "column",
-              alignItems: "center",
-              gap: 6,
-              outline: theme === t.key ? "1.5px solid var(--cv-accent)" : "none",
-            }}
-          >
-            <span style={{ width: 26, height: 26, borderRadius: 8, background: t.sw, border: "1px solid var(--cv-glass-edge)" }} />
-            <span style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink)" }}>{t.label}</span>
-          </button>
-        ))}
-      </div>
-      <div style={label}>Terminal font</div>
-      <div style={{ padding: "0 12px 8px", display: "flex", alignItems: "center", gap: 8 }}>
-        <button aria-label="Decrease terminal font" className="glass" style={{ ...rowBtn, flex: 0, padding: "7px 14px" }} onClick={() => bumpFont(-1)} disabled={termFont <= 9}>−</button>
-        <span role="status" aria-label={`Terminal font ${termFont} pixels`} style={{ flex: 1, textAlign: "center", fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink)" }}>{termFont}px</span>
-        <button aria-label="Increase terminal font" className="glass" style={{ ...rowBtn, flex: 0, padding: "7px 14px" }} onClick={() => bumpFont(1)} disabled={termFont >= 22}>+</button>
-      </div>
-      <div style={label}>Canvas</div>
-      <div style={{ padding: "0 12px 8px", display: "flex", alignItems: "center", gap: 8 }}>
-        <span style={{ flex: 1, fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)" }}>card summaries under titles</span>
-        <button
-          aria-label={`Card summaries ${panelSummaries ? "on" : "off"}`}
-          aria-pressed={panelSummaries}
-          className="glass"
-          style={{ ...rowBtn, flex: 0, padding: "7px 12px", outline: panelSummaries ? "1.5px solid var(--cv-accent)" : "none" }}
-          onClick={() => togglePanelSummaries()}
-        >
-          {panelSummaries ? "on" : "off"}
-        </button>
-      </div>
-      <div style={{ padding: "0 12px 8px", display: "flex", alignItems: "center", gap: 8 }}>
-        <span style={{ flex: 1, fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)" }}>alignment snap when dropping cards</span>
-        <button
-          aria-label={`Alignment snap ${snapAlign ? "on" : "off"}`}
-          aria-pressed={snapAlign}
-          className="glass"
-          style={{ ...rowBtn, flex: 0, padding: "7px 12px", outline: snapAlign ? "1.5px solid var(--cv-accent)" : "none" }}
-          onClick={() => toggleSnapAlign()}
-        >
-          {snapAlign ? "on" : "off"}
-        </button>
-      </div>
-      <div style={label}>Vault</div>
-      <div style={{ padding: "0 12px 8px", display: "flex", alignItems: "center", gap: 8 }}>
-        <span style={{ flex: 1, fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={vaultDir || "no vault mounted"}>
-          {vaultDir || "no vault mounted — use the vault panel"}
-        </span>
-      </div>
-      <div style={label}>Daemon</div>
-      <div style={{ padding: "0 12px 8px", display: "flex", alignItems: "center", gap: 8 }}>
-        <span
-          style={{
-            width: 8,
-            height: 8,
-            borderRadius: 99,
-            background: connected ? "var(--cv-working)" : "var(--cv-blocked)",
-            flexShrink: 0,
-          }}
-        />
-        <span style={{ flex: 1, fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)" }}>
-          {connected ? "connected — canvasd is driving agents" : "offline — agents can't spawn"}
-        </span>
-        {!connected && (
-          <button className="glass" style={{ ...rowBtn, flex: 0, padding: "7px 12px" }} onClick={() => connect("")}>
-            retry
-          </button>
-        )}
-      </div>
-      <div style={label}>Diagnostics</div>
-      <div style={{ padding: "0 12px 8px", display: "flex", flexDirection: "column", gap: 6 }}>
-        <div style={{ display: "flex", gap: 6 }}>
-          <button aria-label="Copy diagnostics report" className="glass" style={rowBtn} onClick={() => void copyDiagnostics()}>
-            copy report
-          </button>
-          <button aria-label="Download diagnostics report" className="glass" style={rowBtn} onClick={downloadDiagnostics}>
-            download report
-          </button>
-        </div>
-        <div style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)", lineHeight: 1.4 }}>
-          Local only: counts, environment and up to 40 recent captured errors. URLs never include query strings or fragments; token-shaped text is redacted. Nothing is uploaded.
-        </div>
-        {diagnosticsFeedback && (
-          <div role="status" style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-accent)", lineHeight: 1.4 }}>
-            {diagnosticsFeedback}
-          </div>
-        )}
-      </div>
-      {inDesktopApp && (
-        <>
-          <div style={label}>App updates</div>
-          <UpdateControls />
-        </>
-      )}
-      <div style={label}>Canvas</div>
-      <div style={{ padding: "0 12px 8px", display: "flex", gap: 8 }}>
-        <button
-          aria-label="Clear exited agents on this board"
-          className="glass"
-          style={{ ...rowBtn, opacity: connected ? 1 : 0.5, cursor: connected ? "pointer" : "not-allowed" }}
-          disabled={!connected}
-          title={connected ? "Forget exited agents on this board" : "Reconnect to the daemon before clearing exited agents"}
-          onClick={() => setCleared(clearDone())}
-        >
-          {cleared == null ? "clear exited agents on this board" : cleared > 0 ? `cleared ${cleared} exited` : "no exited agents on this board"}
-        </button>
-        <button
-          className="glass"
-          style={{ ...rowBtn, opacity: moveHistory.length ? 1 : 0.45 }}
-          disabled={!moveHistory.length}
-          onClick={() => undoMove()}
-        >
-          undo move{moveHistory.length ? ` (${moveHistory.length})` : ""}
-        </button>
-      </div>
-      <div style={label}>Keyboard</div>
-      <div style={{ padding: "0 12px 8px", display: "flex", flexDirection: "column", gap: 3 }}>
-        {SHORTCUTS.map(([k, what]) => (
-          <div key={k} style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <span
-              style={{
-                minWidth: 52,
-                textAlign: "center",
-                padding: "2px 6px",
-                borderRadius: 5,
-                background: "var(--cv-glass-hi)",
-                border: "1px solid var(--cv-glass-edge)",
-                fontSize: "var(--cv-text-xxs)",
-                fontWeight: 600,
-                color: "var(--cv-ink)",
-                fontFamily: "var(--cv-mono, monospace)",
-              }}
-            >
-              {k}
-            </span>
-            <span style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)" }}>{what}</span>
-          </div>
-        ))}
-      </div>
-      <div style={label}>Notifications
-      </div>
-      <div style={{ padding: "0 12px 8px", display: "flex", alignItems: "center", gap: 8 }}>
-        <button
-          disabled={!supported || perm === "denied"}
-          onClick={async () => {
-            const p = await Notification.requestPermission();
-            setPerm(p);
-          }}
-          className="glass"
-          style={{
-            flex: 1,
-            padding: "7px 6px",
-            border: "none",
-            cursor: supported && perm !== "denied" ? "pointer" : "default",
-            fontSize: "var(--cv-text-xxs)",
-            color: "var(--cv-ink)",
-            opacity: !supported || perm === "denied" ? 0.5 : 1,
-          }}
-        >
-          {!supported
-            ? "not supported here"
-            : perm === "granted"
-              ? "on — approvals & returns alert you"
-              : perm === "denied"
-                ? "blocked in browser"
-                : "enable alerts"}
-        </button>
-      </div>
-      <div style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)", padding: "0 12px 6px", lineHeight: 1.4 }}>
-        Pings you when an agent needs approval or a delegation returns — only while this tab is in the background.
-      </div>
-      <div style={{ fontSize: "var(--cv-text-xxs)", fontWeight: 400, color: "var(--cv-ink-dim)", padding: "8px 12px 6px", letterSpacing: "0.02em" }}>
-        Board data
-      </div>
-      {recoveryBackupFile && (
-        <div style={{ ...backupText, padding: "0 12px 8px" }}>
-          Damaged database kept at <code>.canvas/{recoveryBackupFile}</code> inside the board folder.
-        </div>
-      )}
-      {inDesktopApp && (
-        <div style={{ padding: "0 12px 8px", display: "flex", flexDirection: "column", gap: 5 }}>
-          <BackupPackageControls queue={backupQueue} setQueue={setBackupQueue} />
-          <div style={{ display: "flex", gap: 6 }}>
-            <button
-              aria-label="Export database snapshot"
-              className="glass"
-              disabled={databaseSnapshotBusy}
-              onClick={() => void exportDatabaseSnapshot()}
-              style={{ ...rowBtn, opacity: databaseSnapshotBusy ? 0.6 : 1 }}
-            >
-              {databaseSnapshotBusy ? "working…" : "export snapshot"}
-            </button>
-            <button
-              aria-label="Inspect database snapshot"
-              className="glass"
-              disabled={databaseSnapshotBusy}
-              onClick={() => void inspectDatabaseSnapshot()}
-              style={{ ...rowBtn, opacity: databaseSnapshotBusy ? 0.6 : 1 }}
-            >
-              inspect snapshot
-            </button>
-          </div>
-          <div style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)", lineHeight: 1.4 }}>
-            A snapshot contains local board records and task text. Terminal transcripts, repositories, worktrees, vault files, CLI credentials and visual settings live separately.
-          </div>
-          <div style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)", lineHeight: 1.4 }}>
-            Live data: <code>{localDataPath || "loading local data location…"}</code>. Uninstalling the app does not remove this folder; keep it and your worktrees/vaults when cleaning up.
-          </div>
-          {restorePending && (
-            <div style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)", lineHeight: 1.4 }}>
-              <div role="status">Database restore scheduled. Quit Canvas and stop any canvasd process using this board, then reopen Canvas to apply the snapshot.</div>
-              <button className="glass" style={rowBtn} disabled={databaseSnapshotBusy} onClick={() => void cancelDatabaseRestore()}>
-                Cancel scheduled restore
-              </button>
-            </div>
-          )}
-          {databaseSnapshotPreview && (
-            <div style={{ display: "flex", flexDirection: "column", gap: 5, fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)", lineHeight: 1.4, padding: "5px 7px", border: "1px solid var(--cv-hairline)", borderRadius: 7 }}>
-              <div role="status" aria-label="Database snapshot preview">
-                <div>Integrity: {databaseSnapshotPreview.integrityOk ? "passed" : "failed"} · schema {databaseSnapshotPreview.schemaVersion} · {(databaseSnapshotPreview.fileSizeBytes / (1024 * 1024)).toFixed(1)} MB</div>
-                <div>Boards {databaseSnapshotPreview.tableCounts.boards ?? "—"} · agents {databaseSnapshotPreview.tableCounts.agents ?? "—"} · tasks {databaseSnapshotPreview.tableCounts.delegations ?? "—"} · notes {databaseSnapshotPreview.tableCounts.notes ?? "—"}</div>
-                <div>Canvas ID {databaseSnapshotPreview.canvasId}</div>
-              </div>
-              <div>Recovery copies task notes and {snapshotArtifactCount} text artifacts into new boards named after their source boards. Linked files are excluded.</div>
-              {recoverableItems > 0 && recoverableItems <= 500 && (
-                <button className="glass" style={rowBtn} disabled={databaseSnapshotBusy} onClick={() => void recoverSnapshotContent()}>
-                  Recover board content
-                </button>
-              )}
-              {recoverableItems > 500 && <div>This snapshot exceeds the 500 item recovery limit.</div>}
-              {recoverableItems === 0 && <div>This snapshot has no task notes or inline text artifacts to recover.</div>}
-              {databaseSnapshotPreview.integrityOk && restorePending === false && (
-                <button
-                  aria-expanded={confirmRestore}
-                  className="glass"
-                  style={rowBtn}
-                  disabled={databaseSnapshotBusy}
-                  onClick={() => setConfirmRestore((shown) => !shown)}
-                >
-                  Restore database…
-                </button>
-              )}
-              {confirmRestore && (
-                <div role="group" aria-label="Confirm database restore">
-                  <div>On the next launch, Canvas will save a rollback copy and replace the current board records with this snapshot. Restored jobs will stay paused. Files and transcripts live outside the database.</div>
-                  <div>Use a snapshot you created for a trusted workspace. Save your work before quitting Canvas.</div>
-                  <div style={{ display: "flex", gap: 6, marginTop: 5 }}>
-                    <button className="glass" style={rowBtn} disabled={databaseSnapshotBusy} onClick={() => setConfirmRestore(false)}>
-                      Keep current database
+    <div className="settings-root" style={{ ...panelRoot, overflow: "hidden" }}>
+      <div className="settings-measure">
+        <div className="settings-layout">
+          <nav className="settings-nav" role="tablist" aria-label="Settings sections">
+            {(["Workspace", "Support"] as SettingsGroup[]).map((group) => {
+              const sections = visibleSettingsSections.filter((section) => section.group === group);
+              if (!sections.length) return null;
+              return (
+                <div key={group} className="settings-nav-section">
+                  <div className="settings-nav-group">{group}</div>
+                  {sections.map((section) => (
+                    <button
+                      key={section.key}
+                      type="button"
+                      role="tab"
+                      id={`${settingsInstanceId}-tab-${section.key}`}
+                      aria-selected={hasVisibleSettingsSections && activeSection === section.key}
+                      aria-controls={`${settingsInstanceId}-panel-${section.key}`}
+                      className={`settings-tab${hasVisibleSettingsSections && activeSection === section.key ? " active" : ""}`}
+                      onClick={() => setActiveSection(section.key)}
+                    >
+                      <Icon name={section.icon} size={14} />
+                      <span>{section.label}</span>
                     </button>
-                    <button className="glass" style={rowBtn} disabled={databaseSnapshotBusy} onClick={() => void scheduleDatabaseRestore()}>
-                      Schedule restore
-                    </button>
-                  </div>
+                  ))}
                 </div>
+              );
+            })}
+            {visibleSettingsSections.length === 0 && <div className="settings-nav-empty">No matching settings</div>}
+          </nav>
+
+          <div className="settings-main">
+            <div className="settings-search">
+              <Icon name="search" size={14} />
+              <input
+                type="search"
+                value={settingsQuery}
+                aria-label="Search settings"
+                placeholder="Search settings"
+                onChange={(event) => setSettingsQuery(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Escape") setSettingsQuery("");
+                }}
+              />
+              {settingsQuery && (
+                <button type="button" aria-label="Clear settings search" onClick={() => setSettingsQuery("")}>
+                  <Icon name="x" size={12} />
+                </button>
               )}
             </div>
-          )}
-          {databaseSnapshotFeedback && (
-            <div role="status" style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-accent)" }}>
-              {databaseSnapshotFeedback}
+            <div
+              ref={settingsContentRef}
+              className="settings-content"
+              role={hasVisibleSettingsSections ? "tabpanel" : undefined}
+              id={`${settingsInstanceId}-panel-${activeSection}`}
+              aria-labelledby={hasVisibleSettingsSections ? `${settingsInstanceId}-tab-${activeSection}` : undefined}
+            >
+              <div className="settings-page">
+                {hasVisibleSettingsSections && (
+                  <header className="settings-page-head">
+                    <h1>{activeSettingsSection.label}</h1>
+                    <p>{activeSettingsSection.description}</p>
+                  </header>
+                )}
+            {hasVisibleSettingsSections && activeSection === "appearance" && (
+              <>
+                <SettingsSection title="Theme" copy="Choose the canvas shell. The miniature board and the canvas itself both change immediately.">
+                  <div className="settings-appearance-layout">
+                    <div>
+                      <div className="settings-subhead">Theme and colours</div>
+                      <div className="settings-choice-grid">
+                        {THEMES.map((t) => (
+                          <button
+                            key={t.key}
+                            aria-pressed={theme === t.key}
+                            aria-label={`Use ${t.label} theme`}
+                            title={`Use ${t.label} theme`}
+                            onClick={() => setTheme(t.key)}
+                            className="glass settings-theme-choice"
+                            style={{
+                              "--settings-theme-bg": t.bg,
+                              "--settings-theme-panel": t.panel,
+                              "--settings-theme-ink": t.ink,
+                            } as React.CSSProperties}
+                          >
+                            <span className="settings-theme-thumb" aria-hidden="true">
+                              <span className="settings-theme-thumb-top" />
+                              <span className="settings-theme-thumb-card"><i /><i /><i /></span>
+                              <span className="settings-theme-thumb-chip" />
+                            </span>
+                            <span className="settings-theme-meta">
+                              <span>{t.label}</span>
+                              <small>{t.tone}</small>
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="settings-live-preview-wrap">
+                      <div className="settings-subhead">Live preview</div>
+                      <div className="settings-preview" aria-hidden="true">
+                        <div className="settings-preview-topbar" />
+                        <div className="settings-preview-rail"><span /><span /><span /></div>
+                        <div className="settings-preview-card">
+                          <span />
+                          <strong />
+                          <em />
+                        </div>
+                        <div className="settings-preview-secondary" />
+                        <div className="settings-preview-mini" />
+                      </div>
+                    </div>
+                  </div>
+                </SettingsSection>
+                <SettingsSection title="Terminal font" copy="Scale terminal text without changing the rest of the interface.">
+                  <SettingsRow label="Terminal font size" copy="Applies to live terminals and terminal cards.">
+                    <div className="settings-stepper">
+                      <button aria-label="Decrease terminal font" className="glass" onClick={() => bumpFont(-1)} disabled={termFont <= 9}>−</button>
+                      <span role="status" aria-label={`Terminal font ${termFont} pixels`} className="settings-stepper-value">{termFont}px</span>
+                      <button aria-label="Increase terminal font" className="glass" onClick={() => bumpFont(1)} disabled={termFont >= 22}>+</button>
+                    </div>
+                  </SettingsRow>
+                </SettingsSection>
+              </>
+            )}
+
+            {hasVisibleSettingsSections && activeSection === "canvas" && (
+              <>
+                <SettingsSection title="Canvas behavior" copy="Small aids that change how cards read and land while you arrange work.">
+                  <div className="settings-row-group">
+                  <SettingsRow label="Card summaries under titles" copy="Show the current task preview beneath each agent title.">
+                    <button
+                      aria-label={`Card summaries ${panelSummaries ? "on" : "off"}`}
+                      aria-pressed={panelSummaries}
+                      className="glass settings-toggle"
+                      onClick={() => togglePanelSummaries()}
+                    >
+                      {panelSummaries ? "on" : "off"}
+                    </button>
+                  </SettingsRow>
+                  <SettingsRow label="Alignment snap when dropping cards" copy="Align nearby card edges while arranging the board.">
+                    <button
+                      aria-label={`Alignment snap ${snapAlign ? "on" : "off"}`}
+                      aria-pressed={snapAlign}
+                      className="glass settings-toggle"
+                      onClick={() => toggleSnapAlign()}
+                    >
+                      {snapAlign ? "on" : "off"}
+                    </button>
+                  </SettingsRow>
+                  <SettingsRow label="Command Center dock" copy="Reserve the right edge for live agents instead of opening Command Center as a floating panel.">
+                    <button
+                      aria-label={`Command Center dock ${commandDockOpen ? "on" : "off"}`}
+                      aria-pressed={commandDockOpen}
+                      className="glass settings-toggle"
+                      onClick={() => setCommandDockOpen(!commandDockOpen)}
+                    >
+                      {commandDockOpen ? "on" : "off"}
+                    </button>
+                  </SettingsRow>
+                  </div>
+                </SettingsSection>
+                <SettingsSection title="Vault" copy="The mounted Obsidian vault available to panels and agents.">
+                  <div className="settings-path" title={vaultDir || "no vault mounted"}>
+                    {vaultDir || "No vault mounted — use the vault panel."}
+                  </div>
+                </SettingsSection>
+                <SettingsSection title="Board actions" copy="Housekeeping for this board only.">
+                  <div className="settings-row-group">
+                  <SettingsRow label="Exited agents" copy="Forget agents that already finished on this board.">
+                    <button
+                      aria-label="Clear exited agents on this board"
+                      className="glass settings-small-button"
+                      disabled={!connected}
+                      title={connected ? "Forget exited agents on this board" : "Reconnect to the daemon before clearing exited agents"}
+                      onClick={() => setCleared(clearDone())}
+                    >
+                      {cleared == null ? "clear exited agents" : cleared > 0 ? `cleared ${cleared} exited` : "no exited agents"}
+                    </button>
+                  </SettingsRow>
+                  <SettingsRow label="Undo card movement" copy="Step back through card moves made in this session.">
+                    <button
+                      className="glass settings-small-button"
+                      disabled={!moveHistory.length}
+                      onClick={() => undoMove()}
+                    >
+                      undo move{moveHistory.length ? ` (${moveHistory.length})` : ""}
+                    </button>
+                  </SettingsRow>
+                  </div>
+                </SettingsSection>
+              </>
+            )}
+
+            {hasVisibleSettingsSections && activeSection === "automations" && (
+              <>
+                <SettingsSection title="Run inventory" copy="What is already configured on this canvas.">
+                  <div className="settings-row-group">
+                    <SettingsRow label="Saved automations" copy="Reusable agent runs created from the Automations panel.">
+                      <span className="settings-value">{automationCount}</span>
+                    </SettingsRow>
+                    <SettingsRow label="Active loops" copy="Enabled autopilot loops currently able to fire.">
+                      <span className="settings-value">{activeLoopCount}</span>
+                    </SettingsRow>
+                  </div>
+                </SettingsSection>
+                <SettingsSection title="New automation defaults" copy="Used to seed newly created automations. Saved runs keep the concrete policy they were created with.">
+                  <div className="settings-row-group">
+                    {GUARDRAIL_ROWS.map((row) => (
+                      <SettingsRow key={row.key} label={row.label} copy={row.copy}>
+                        <select
+                          aria-label={row.label}
+                          className="settings-select"
+                          value={guardrails[row.key]}
+                          onChange={(event) => setGuardrails({ [row.key]: event.target.value } as Partial<Guardrails>)}
+                        >
+                          {row.options.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                        </select>
+                      </SettingsRow>
+                    ))}
+                  </div>
+                </SettingsSection>
+                <SettingsSection title="Automation behavior" copy="How these defaults are enforced.">
+                  <div className="settings-row-group">
+                    <SettingsRow label="Existing schedules" copy="Changing these defaults does not rewrite automations that were already saved.">
+                      <span className="settings-value">explicit policy</span>
+                    </SettingsRow>
+                    <SettingsRow label="Operator approvals" copy="Guardrails can pause risky commands instead of letting agents continue unattended.">
+                      <span className="settings-value">local policy</span>
+                    </SettingsRow>
+                  </div>
+                </SettingsSection>
+              </>
+            )}
+
+            {hasVisibleSettingsSections && activeSection === "integrations" && (
+              <>
+                <SettingsSection title="Obsidian" copy="The local vault and official-app bridge available to this canvas.">
+                  <div className="settings-row-group">
+                    <SettingsRow label="Obsidian vault" copy="Mounted vault used by notes, artifacts, memory and pinned markdown cards.">
+                      <span className="settings-value">{vaultDir ? "mounted" : "not mounted"}</span>
+                    </SettingsRow>
+                    <SettingsRow label="Canvas Bridge" copy={bridgeState?.activeFile ? `Active note: ${bridgeState.activeFile}` : "Reports plugin health, capabilities and the active note from the official Obsidian app."}>
+                      <span className="settings-value">
+                        {!vaultDir
+                          ? "no vault"
+                          : obsidianBridge?.installed
+                            ? bridgeState
+                              ? `connected${bridgeState.version ? ` v${bridgeState.version}` : ""}`
+                              : "waiting for app"
+                            : "not installed"}
+                      </span>
+                    </SettingsRow>
+                    <SettingsRow label="Follow Obsidian note changes" copy="When enabled, switching notes in the official Obsidian app updates the vault reader here.">
+                      <button
+                        aria-label={`Follow Obsidian note changes ${obsidianFollow ? "on" : "off"}`}
+                        aria-pressed={obsidianFollow}
+                        className="glass settings-toggle"
+                        onClick={() => setObsidianFollow(!obsidianFollow)}
+                      >
+                        {obsidianFollow ? "on" : "off"}
+                      </button>
+                    </SettingsRow>
+                  </div>
+                  <div className="settings-path" title={vaultDir || "no vault mounted"}>
+                    {vaultDir || "No vault mounted — open or register one from the Vault panel."}
+                  </div>
+                </SettingsSection>
+                <SettingsSection title="Bridge capabilities" copy="What the official Obsidian plugin reported most recently.">
+                  <div className="settings-row-group">
+                    <SettingsRow label="Vault events" copy="File changes can flow from Obsidian into the canvas.">
+                      <span className="settings-value">{bridgeState?.capabilities?.includes("events") ? "available" : "unknown"}</span>
+                    </SettingsRow>
+                    <SettingsRow label="Graph sync" copy="Backlinks and graph data can be mirrored into the vault panel.">
+                      <span className="settings-value">{obsidianBridge?.graph ? `${obsidianBridge.graph.nodes.length} notes` : "not synced"}</span>
+                    </SettingsRow>
+                    <SettingsRow label="Command outbox" copy="Queued note commands waiting for the official app to acknowledge.">
+                      <span className="settings-value">{obsidianBridge?.outbox.length ?? 0}</span>
+                    </SettingsRow>
+                  </div>
+                </SettingsSection>
+              </>
+            )}
+
+            {hasVisibleSettingsSections && activeSection === "notifications" && (
+              <>
+              <SettingsSection title="System notifications" copy="Siurana pings you when an agent needs approval or a delegation returns while this tab is in the background.">
+                <SettingsRow label="Browser alerts" copy="Approvals and returned delegations can notify you while this tab is in the background.">
+                  <button
+                    disabled={!supported || perm === "denied"}
+                    onClick={async () => {
+                      const p = await Notification.requestPermission();
+                      setPerm(p);
+                    }}
+                    className="glass settings-small-button"
+                  >
+                    {!supported
+                      ? "not supported here"
+                      : perm === "granted"
+                        ? "enabled"
+                        : perm === "denied"
+                          ? "blocked"
+                          : "enable alerts"}
+                  </button>
+                </SettingsRow>
+                {!supported && <div className="settings-note">Browser notifications are not available in this environment.</div>}
+                {perm === "denied" && supported && <div className="settings-note">Notifications are blocked by the browser. Enable them in the browser site settings.</div>}
+              </SettingsSection>
+              <SettingsSection title="Notification center" copy="Recent events stay reviewable in Inbox even after their bubbles disappear.">
+                <div className="settings-row-group">
+                  <SettingsRow label="Recent notifications" copy="Stored for this canvas in browser storage, newest last, capped at 60 entries.">
+                    <span className="settings-value">{notificationLog.length} saved</span>
+                  </SettingsRow>
+                  <SettingsRow label="Clear notification history" copy="Removes the saved Inbox feed for this canvas. Pending approvals and returned work are not affected.">
+                    <button
+                      className="glass settings-small-button"
+                      disabled={notificationLog.length === 0}
+                      onClick={() => clearNotificationLog()}
+                    >
+                      clear history
+                    </button>
+                  </SettingsRow>
+                </div>
+              </SettingsSection>
+              </>
+            )}
+
+            {hasVisibleSettingsSections && activeSection === "system" && (
+              <>
+                <SettingsSection title="Daemon" copy="The local canvasd process drives agents, terminals and board state.">
+                  <div className="settings-status">
+                    <span className="settings-status-dot" style={{ background: connected ? "var(--cv-edge-active)" : "var(--cv-blocked)" }} />
+                    <span className="settings-row-label">
+                      {connected ? "Connected — canvasd is driving agents." : "Offline — agents can't spawn."}
+                    </span>
+                    {!connected && (
+                      <button className="glass settings-small-button" onClick={() => connect("")}>
+                        retry
+                      </button>
+                    )}
+                  </div>
+                </SettingsSection>
+                <SettingsSection title="Runtime" copy="The client environment currently showing this board.">
+                  <SettingsRow label="Client mode" copy="Desktop builds can use native backup, restore and updater actions.">
+                    <span className="settings-value">{inDesktopApp ? "desktop app" : "browser client"}</span>
+                  </SettingsRow>
+                </SettingsSection>
+                <SettingsSection title="Diagnostics" copy="Local-only counts, environment and up to 40 recent captured errors. URLs never include query strings or fragments; token-shaped text is redacted. Nothing is uploaded.">
+                  <SettingsRow label="Diagnostics report" copy="Copy it into an issue or save it as a local JSON file.">
+                    <div className="settings-inline-actions">
+                      <button aria-label="Copy diagnostics report" className="glass settings-small-button" onClick={() => void copyDiagnostics()}>
+                        copy report
+                      </button>
+                      <button aria-label="Download diagnostics report" className="glass settings-small-button" onClick={() => void downloadDiagnostics()}>
+                        download report
+                      </button>
+                    </div>
+                  </SettingsRow>
+                  {diagnosticsFeedback && <div role="status" className="settings-feedback">{diagnosticsFeedback}</div>}
+                </SettingsSection>
+                {inDesktopApp && (
+                  <SettingsSection title="App updates" copy="Signed desktop builds are checked on demand.">
+                    <UpdateControls />
+                  </SettingsSection>
+                )}
+              </>
+            )}
+
+            {hasVisibleSettingsSections && activeSection === "data" && (
+              <>
+                <SettingsSection title="Storage model" copy="What Siurana stores locally, and where each kind of state lives.">
+                  <div className="settings-row-group">
+                    <SettingsRow label="Board records" copy="Boards, agents, tasks, notes and connector metadata.">
+                      <span className="settings-value">.canvas/board.db</span>
+                    </SettingsRow>
+                    <SettingsRow label="Large local artifacts" copy="Terminal transcripts, repositories, worktrees and vault files.">
+                      <span className="settings-value">outside the database</span>
+                    </SettingsRow>
+                    <SettingsRow label="Interface preferences" copy="Theme, panel preferences and other portable cv-* settings.">
+                      <span className="settings-value">browser storage</span>
+                    </SettingsRow>
+                  </div>
+                </SettingsSection>
+                {recoveryBackupFile && (
+                  <SettingsSection title="Recovered database" copy="A damaged database was preserved instead of overwritten.">
+                    <div className="settings-note">Kept at <code>.canvas/{recoveryBackupFile}</code> inside the board folder.</div>
+                  </SettingsSection>
+                )}
+                {inDesktopApp && (
+                  <>
+                    <SettingsSection title="Backup package" copy="Save or restore board records and terminal transcripts as a portable package.">
+                      <BackupPackageControls queue={backupQueue} setQueue={setBackupQueue} restore={backupRestore} setRestore={setBackupRestore} />
+                    </SettingsSection>
+                    <SettingsSection title="Database snapshot" copy="Inspect, export or restore local board records. Terminal transcripts, repositories, worktrees, vault files, CLI credentials and visual settings live separately.">
+                      <div className="settings-row-group">
+                        <SettingsRow label="Snapshot file" copy="Export a point-in-time SQLite copy or inspect one before recovering content.">
+                          <div className="settings-inline-actions">
+                            <button
+                              aria-label="Export database snapshot"
+                              className="glass settings-small-button"
+                              disabled={databaseSnapshotBusy}
+                              onClick={() => void exportDatabaseSnapshot()}
+                            >
+                              {databaseSnapshotBusy ? "working…" : "export snapshot"}
+                            </button>
+                            <button
+                              aria-label="Inspect database snapshot"
+                              className="glass settings-small-button"
+                              disabled={databaseSnapshotBusy}
+                              onClick={() => void inspectDatabaseSnapshot()}
+                            >
+                              inspect snapshot
+                            </button>
+                          </div>
+                        </SettingsRow>
+                        <SettingsRow label="Live database" copy="Uninstalling the app does not remove this folder.">
+                          <span className="settings-value">{localDataPath ? "located" : "loading…"}</span>
+                        </SettingsRow>
+                      </div>
+                      <div className="settings-path" title={localDataPath || "loading local data location"}>
+                        {localDataPath || "Loading local data location…"}
+                      </div>
+                      {restorePending && (
+                        <div className="settings-confirmation">
+                          <div role="status">Database restore scheduled. Quit Siurana and stop any canvasd process using this board, then reopen Siurana to apply the snapshot.</div>
+                          <button className="glass settings-small-button" disabled={databaseSnapshotBusy} onClick={() => void cancelDatabaseRestore()}>
+                            Cancel scheduled restore
+                          </button>
+                        </div>
+                      )}
+                      {databaseSnapshotPreview && (
+                        <div className="settings-snapshot">
+                          <div role="status" aria-label="Database snapshot preview">
+                            <div>Integrity: {databaseSnapshotPreview.integrityOk ? "passed" : "failed"} · schema {databaseSnapshotPreview.schemaVersion} · {(databaseSnapshotPreview.fileSizeBytes / (1024 * 1024)).toFixed(1)} MB</div>
+                            <div>Boards {databaseSnapshotPreview.tableCounts.boards ?? "—"} · agents {databaseSnapshotPreview.tableCounts.agents ?? "—"} · tasks {databaseSnapshotPreview.tableCounts.delegations ?? "—"} · notes {databaseSnapshotPreview.tableCounts.notes ?? "—"}</div>
+                            <div>Canvas ID {databaseSnapshotPreview.canvasId}</div>
+                          </div>
+                          <div className="settings-note">Recovery copies task notes and {snapshotArtifactCount} text artifacts into new boards named after their source boards. Linked files are excluded.</div>
+                          {recoverableItems > 0 && recoverableItems <= 500 && (
+                            <button className="glass settings-small-button" disabled={databaseSnapshotBusy} onClick={() => void recoverSnapshotContent()}>
+                              Recover board content
+                            </button>
+                          )}
+                          {recoverableItems > 500 && <div className="settings-note">This snapshot exceeds the 500 item recovery limit.</div>}
+                          {recoverableItems === 0 && <div className="settings-note">This snapshot has no task notes or inline text artifacts to recover.</div>}
+                          {databaseSnapshotPreview.integrityOk && restorePending === false && (
+                            <button
+                              aria-expanded={confirmRestore}
+                              className="glass settings-small-button"
+                              disabled={databaseSnapshotBusy}
+                              onClick={() => setConfirmRestore((shown) => !shown)}
+                            >
+                              Restore database…
+                            </button>
+                          )}
+                          {confirmRestore && (
+                            <div role="group" aria-label="Confirm database restore" className="settings-confirmation">
+                              <div>On the next launch, Siurana will save a rollback copy and replace the current board records with this snapshot. Restored jobs will stay paused. Files and transcripts live outside the database.</div>
+                              <div>Use a snapshot you created for a trusted workspace. Save your work before quitting Siurana.</div>
+                              <div className="settings-actions">
+                                <button className="glass settings-small-button" disabled={databaseSnapshotBusy} onClick={() => setConfirmRestore(false)}>
+                                  Keep current database
+                                </button>
+                                <button className="glass settings-small-button" disabled={databaseSnapshotBusy} onClick={() => void scheduleDatabaseRestore()}>
+                                  Schedule restore
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                      {databaseSnapshotFeedback && <div role="status" className="settings-feedback">{databaseSnapshotFeedback}</div>}
+                    </SettingsSection>
+                  </>
+                )}
+                <SettingsSection title="Settings transfer" copy="Carries your presets, shapes, notes, thread and theme between machines. Canvas layouts live in the daemon's .canvas/board.db.">
+                  <SettingsRow label="Portable settings file" copy="Export or import the cv-* preferences stored in this browser or desktop app.">
+                    <div className="settings-inline-actions">
+                    <button
+                      aria-label="Export board settings as JSON"
+                      onClick={() => {
+                        const data: Record<string, string> = {};
+                        for (let i = 0; i < localStorage.length; i++) {
+                          const k = localStorage.key(i);
+                          if (k?.startsWith("cv-")) data[k] = localStorage.getItem(k) ?? "";
+                        }
+                        const blob = new Blob([JSON.stringify({ app: "agent-canvas", v: 1, data }, null, 2)], { type: "application/json" });
+                        const a = document.createElement("a");
+                        a.href = URL.createObjectURL(blob);
+                        a.download = "canvas-export.json";
+                        a.click();
+                        window.setTimeout(() => URL.revokeObjectURL(a.href), 0);
+                      }}
+                      className="glass settings-small-button"
+                    >
+                      export json
+                    </button>
+                    <label className="glass settings-small-button settings-import-label">
+                      import json
+                      <input
+                        aria-label="Import board settings JSON"
+                        type="file"
+                        accept="application/json"
+                        style={{ display: "none" }}
+                        onChange={(e) => {
+                          const f = e.target.files?.[0];
+                          if (!f) return;
+                          const input = e.currentTarget;
+                          void f.text().then((t) => {
+                            try {
+                              const j: unknown = JSON.parse(t);
+                              if (!j || typeof j !== "object" || (j as { app?: unknown }).app !== "agent-canvas" || ![1, 2].includes((j as { v?: number }).v ?? -1)) {
+                                throw new Error("This file is not a supported Agent Canvas export.");
+                              }
+                              const data = (j as { data?: unknown }).data;
+                              if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error("The export is missing its settings data.");
+                              const entries = Object.entries(data as Record<string, unknown>);
+                              if (entries.some(([k, v]) => !k.startsWith("cv-") || typeof v !== "string")) throw new Error("The export contains invalid settings.");
+                              for (const [k, v] of entries) localStorage.setItem(k, v as string);
+                              setImportFeedback(`Imported ${entries.length} settings. Reloading…`);
+                              location.reload();
+                            } catch (error) {
+                              setImportFeedback(error instanceof Error ? error.message : "Could not read this settings file.");
+                              input.value = "";
+                            }
+                          }).catch(() => setImportFeedback("Could not read this settings file."));
+                        }}
+                      />
+                    </label>
+                    </div>
+                  </SettingsRow>
+                  {importFeedback && <div role="status" className="settings-feedback">{importFeedback}</div>}
+                </SettingsSection>
+              </>
+            )}
+
+            {hasVisibleSettingsSections && activeSection === "keyboard" && (
+              <SettingsSection title="Current shortcuts">
+                <div className="settings-shortcut-groups">
+                  {SHORTCUT_GROUPS.map((group) => (
+                    <section key={group.title} className="settings-shortcut-group" aria-label={group.title}>
+                      <h3>{group.title}</h3>
+                      <div className="settings-shortcut-list">
+                        {group.shortcuts.map((shortcut) => (
+                          <div key={shortcut.action} className="settings-shortcut">
+                            <span className="settings-shortcut-action">{shortcut.action}</span>
+                            <span className="settings-shortcut-keys">
+                              {shortcut.keys.map((key) => <kbd key={key} className="settings-key">{key}</kbd>)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </section>
+                  ))}
+                </div>
+              </SettingsSection>
+            )}
+            {!hasVisibleSettingsSections && (
+              <div className="settings-empty-results" role="status">
+                No settings match “{settingsQuery}”.
+              </div>
+            )}
+              </div>
             </div>
-          )}
+          </div>
         </div>
-      )}
-      <div style={{ padding: "0 12px 8px", display: "flex", gap: 8 }}>
-        <button
-          aria-label="Export board settings as JSON"
-          onClick={() => {
-            const data: Record<string, string> = {};
-            for (let i = 0; i < localStorage.length; i++) {
-              const k = localStorage.key(i);
-              if (k?.startsWith("cv-")) data[k] = localStorage.getItem(k) ?? "";
-            }
-            const blob = new Blob([JSON.stringify({ app: "agent-canvas", v: 1, data }, null, 2)], { type: "application/json" });
-            const a = document.createElement("a");
-            a.href = URL.createObjectURL(blob);
-            a.download = "canvas-export.json";
-            a.click();
-            window.setTimeout(() => URL.revokeObjectURL(a.href), 0);
-          }}
-          className="glass"
-          style={{ flex: 1, padding: "7px 6px", border: "none", cursor: "pointer", fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink)" }}
-        >
-          export json
-        </button>
-        <label
-          className="glass"
-          style={{ flex: 1, padding: "7px 6px", fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink)", textAlign: "center", cursor: "pointer" }}
-        >
-          import json
-          <input
-            aria-label="Import board settings JSON"
-            type="file"
-            accept="application/json"
-            style={{ display: "none" }}
-            onChange={(e) => {
-              const f = e.target.files?.[0];
-              if (!f) return;
-              const input = e.currentTarget;
-              void f.text().then((t) => {
-                try {
-                  const j: unknown = JSON.parse(t);
-                  if (!j || typeof j !== "object" || (j as { app?: unknown }).app !== "agent-canvas" || ![1, 2].includes((j as { v?: number }).v ?? -1)) {
-                    throw new Error("This file is not a supported Agent Canvas export.");
-                  }
-                  const data = (j as { data?: unknown }).data;
-                  if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error("The export is missing its settings data.");
-                  const entries = Object.entries(data as Record<string, unknown>);
-                  if (entries.some(([k, v]) => !k.startsWith("cv-") || typeof v !== "string")) throw new Error("The export contains invalid settings.");
-                  for (const [k, v] of entries) localStorage.setItem(k, v as string);
-                  setImportFeedback(`Imported ${entries.length} settings. Reloading…`);
-                  location.reload();
-                } catch (error) {
-                  setImportFeedback(error instanceof Error ? error.message : "Could not read this settings file.");
-                  input.value = "";
-                }
-              }).catch(() => setImportFeedback("Could not read this settings file."));
-            }}
-          />
-        </label>
-      </div>
-      {importFeedback && <div role="status" style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-accent)", padding: "0 12px 6px" }}>{importFeedback}</div>}
-      <div style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)", padding: "0 12px 6px", lineHeight: 1.4 }}>
-        Carries your presets, shapes, notes, thread and theme between machines — canvas layouts live in the daemon's .canvas/board.db.
-      </div>
       </div>
     </div>
   );

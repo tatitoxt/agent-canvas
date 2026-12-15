@@ -142,9 +142,12 @@ describe("panel nodes", () => {
     });
     useBoard.getState().openPanelNode("settings");
     const n = node("panel-settings")!;
-    expect(n.x).toBeGreaterThanOrEqual(268);
-    expect(n.x).toBeLessThanOrEqual(278);
-    expect(n.x + n.w).toBeLessThanOrEqual(638);
+    const overlaps = (rect: { x: number; y: number; w: number; h: number }) =>
+      Math.max(0, Math.min(n.x + n.w, rect.x + rect.w) - Math.max(n.x, rect.x)) *
+      Math.max(0, Math.min(n.y + n.h, rect.y + rect.h) - Math.max(n.y, rect.y));
+    expect(n.w).toBeLessThan(PANEL_META.settings.w);
+    expect(overlaps({ x: 16, y: 80, w: 240, h: 648 })).toBe(0);
+    expect(overlaps({ x: 650, y: 80, w: 200, h: 648 })).toBe(0);
   });
 
   it("re-opening the same panel focuses instead of duplicating", () => {
