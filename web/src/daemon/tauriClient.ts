@@ -172,7 +172,6 @@ export class TauriCanvasClient {
     holderKind: string;
     holderId: string;
     boardId: string;
-    mode: string;
   }): Promise<ConnectorGrant> {
     return invoke<ConnectorGrant>("slack_grant_create", {
       connectorId: input.connectorId,
@@ -180,7 +179,7 @@ export class TauriCanvasClient {
       holderKind: input.holderKind,
       holderId: input.holderId,
       boardId: input.boardId,
-      mode: input.mode,
+      mode: "allow_always",
     });
   }
 

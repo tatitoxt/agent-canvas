@@ -640,7 +640,7 @@ describe("Tauri connector commands", () => {
     await expect(client.connectors("main")).resolves.toBe(inventory);
     await expect(client.slackConnect("Slack", "xoxb-test", "main")).resolves.toBe(connector);
     await expect(client.slackDisconnect("slack:T1", "main")).resolves.toBe(connector);
-    await expect(client.slackGrantCreate({ connectorId: "slack:T1", channel: "C0123456789", holderKind: "agent", holderId: "agent-1", boardId: "main", mode: "allow_always" })).resolves.toBe(grant);
+    await expect(client.slackGrantCreate({ connectorId: "slack:T1", channel: "C0123456789", holderKind: "agent", holderId: "agent-1", boardId: "main" })).resolves.toBe(grant);
     await expect(client.slackGrantSetEnabled("grant-1", false)).resolves.toBe(grant);
 
     expect(tauriMocks.invoke).toHaveBeenCalledWith("connector_list", { boardId: "main" });
