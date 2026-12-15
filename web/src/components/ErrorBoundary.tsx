@@ -1,6 +1,6 @@
 import { Component, type CSSProperties, type ReactNode } from "react";
-import { downloadDiagnosticsReport, recordDiagnosticError } from "../lib/diagnostics";
-import { currentDiagnosticsReport } from "../lib/diagnosticsReport";
+import { recordDiagnosticError } from "../lib/diagnostics";
+import { currentDiagnosticsReport, exportDiagnosticsReport } from "../lib/diagnosticsReport";
 import { resetRejectedLazyChunks } from "../lib/retryableLazy";
 
 type BoundaryVariant = "app" | "panel" | "overlay";
@@ -46,9 +46,19 @@ export class ErrorBoundary extends Component<Props, State> {
     }
   };
 
-  downloadReport = () => {
-    downloadDiagnosticsReport(currentDiagnosticsReport());
-    this.setState({ feedback: "Diagnostics report downloaded." });
+  downloadReport = async () => {
+    try {
+      const result = await exportDiagnosticsReport(currentDiagnosticsReport());
+      this.setState({
+        feedback: result.status === "cancelled"
+          ? "Diagnostics export canceled."
+          : result.status === "saved"
+            ? "Diagnostics report saved."
+            : "Diagnostics report downloaded.",
+      });
+    } catch {
+      this.setState({ feedback: "Could not save the diagnostics report." });
+    }
   };
 
   render() {
@@ -86,7 +96,7 @@ export class ErrorBoundary extends Component<Props, State> {
               <button className="glass" type="button" onClick={() => void this.copyReport()} style={buttonStyle}>
                 copy report
               </button>
-              <button className="glass" type="button" onClick={this.downloadReport} style={buttonStyle}>
+              <button className="glass" type="button" onClick={() => void this.downloadReport()} style={buttonStyle}>
                 download report
               </button>
               <button className="glass" type="button" onClick={() => window.location.reload()} style={buttonStyle}>

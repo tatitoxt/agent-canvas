@@ -179,12 +179,16 @@ export function buildDiagnosticsReport(summary: DiagnosticsSummary): string {
   }, null, 2);
 }
 
+export function diagnosticsFilename(): string {
+  return `siurana-diagnostics-${new Date().toISOString().replace(/[:.]/g, "-")}.json`;
+}
+
 export function downloadDiagnosticsReport(report: string): void {
   const blob = new Blob([report], { type: "application/json" });
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
   anchor.href = url;
-  anchor.download = `siurana-diagnostics-${new Date().toISOString().replace(/[:.]/g, "-")}.json`;
+  anchor.download = diagnosticsFilename();
   anchor.click();
   window.setTimeout(() => URL.revokeObjectURL(url), 0);
 }

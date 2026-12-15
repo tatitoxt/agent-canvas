@@ -2356,6 +2356,44 @@ fn session_digest(
     Ok(())
 }
 
+const MAX_DIAGNOSTICS_REPORT_BYTES: usize = 1024 * 1024;
+
+fn valid_diagnostics_destination(path: &Path) -> bool {
+    path.extension().is_some_and(|extension| extension == "json")
+        && path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with("siurana-diagnostics-"))
+}
+
+#[tauri::command]
+fn write_diagnostics_report(destination: String, text: String) -> Result<(), String> {
+    if text.len() > MAX_DIAGNOSTICS_REPORT_BYTES {
+        return Err("diagnostics report is too large to write".to_string());
+    }
+    let path = PathBuf::from(destination);
+    if !valid_diagnostics_destination(&path) {
+        return Err("choose a siurana-diagnostics-*.json destination".to_string());
+    }
+    std::fs::write(&path, text).map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod diagnostics_report_tests {
+    use super::*;
+
+    #[test]
+    fn diagnostics_destination_requires_the_report_name_and_json_extension() {
+        assert!(valid_diagnostics_destination(Path::new(
+            "/tmp/siurana-diagnostics-2026-12-15.json"
+        )));
+        assert!(!valid_diagnostics_destination(Path::new("/tmp/other.json")));
+        assert!(!valid_diagnostics_destination(Path::new(
+            "/tmp/siurana-diagnostics-report.txt"
+        )));
+    }
+}
+
 #[tauri::command]
 fn memory_read(state: State<'_, CanvasState>, node_id: String) -> Result<String, String> {
     Ok(std::fs::read_to_string(state.orchestrator.memory_path(&node_id)).unwrap_or_default())
@@ -5962,6 +6000,7 @@ fn main() {
             workspace_view_ready,
             recover_snapshot_content,
             local_data_location,
+            write_diagnostics_report,
         ])
         .run(tauri::generate_context!())
         .expect("error while running canvas");

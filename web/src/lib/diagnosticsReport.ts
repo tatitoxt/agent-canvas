@@ -1,6 +1,6 @@
 import { isTauri } from "../daemon/tauriClient";
 import { useBoard } from "../store/board";
-import { buildDiagnosticsReport } from "./diagnostics";
+import { buildDiagnosticsReport, diagnosticsFilename, downloadDiagnosticsReport } from "./diagnostics";
 
 /** Snapshot-only report summary: counts and identifiers, never task text,
  * paths, transcripts, account names or connector data. */
@@ -28,4 +28,29 @@ export function currentDiagnosticsReport(): string {
       notificationCount: 0,
     });
   }
+}
+
+export type DiagnosticsExportResult =
+  | { status: "downloaded" }
+  | { status: "saved"; destination: string }
+  | { status: "cancelled" };
+
+/** Browser downloads are fire-and-forget blobs; the desktop shell has no
+ * browser download manager, so ask for a destination and write through the
+ * native shell. The Rust command validates the report filename. */
+export async function exportDiagnosticsReport(report: string): Promise<DiagnosticsExportResult> {
+  if (!isTauri()) {
+    downloadDiagnosticsReport(report);
+    return { status: "downloaded" };
+  }
+  const { save } = await import("@tauri-apps/plugin-dialog");
+  const destination = await save({
+    title: "Save diagnostics report",
+    defaultPath: diagnosticsFilename(),
+    filters: [{ name: "Diagnostics report", extensions: ["json"] }],
+  });
+  if (typeof destination !== "string") return { status: "cancelled" };
+  const { invoke } = await import("@tauri-apps/api/core");
+  await invoke("write_diagnostics_report", { destination, text: report });
+  return { status: "saved", destination };
 }

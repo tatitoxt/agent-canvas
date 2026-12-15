@@ -65,6 +65,8 @@ beforeEach(() => {
         return 2;
       case "open_backup_workspace":
         return;
+      case "write_diagnostics_report":
+        return;
       default:
         throw new Error(`Unexpected command ${command}`);
     }
@@ -220,4 +222,26 @@ it("copies a redacted local diagnostics report from Settings", async () => {
   expect(report.environment.location).not.toContain("token=secret");
   expect(report.environment.location).not.toContain("#");
   expect(host.textContent).toContain("Copied diagnostics");
+});
+
+it("saves diagnostics through the native desktop save flow", async () => {
+  const destination = "/tmp/siurana-diagnostics-native.json";
+  desktop.save.mockResolvedValueOnce(destination);
+  await renderSettings();
+  await click("Download diagnostics report");
+  expect(desktop.save).toHaveBeenCalledWith(expect.objectContaining({
+    defaultPath: expect.stringMatching(/^siurana-diagnostics-.*\.json$/),
+    filters: [{ name: "Diagnostics report", extensions: ["json"] }],
+  }));
+  expect(desktop.invoke).toHaveBeenCalledWith("write_diagnostics_report", expect.objectContaining({ destination }));
+  expect(host.textContent).toContain("Saved diagnostics");
+});
+
+it("does not claim a desktop diagnostics save when the dialog is canceled", async () => {
+  desktop.save.mockResolvedValueOnce(null);
+  await renderSettings();
+  await click("Download diagnostics report");
+  expect(desktop.invoke).not.toHaveBeenCalledWith("write_diagnostics_report", expect.anything());
+  expect(host.textContent).toContain("Diagnostics export canceled.");
+  expect(host.textContent).not.toContain("Downloaded diagnostics");
 });

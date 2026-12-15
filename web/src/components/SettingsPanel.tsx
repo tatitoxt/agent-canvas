@@ -3,8 +3,8 @@ import { panelRoot } from "./panelChrome";
 import { useBoard } from "../store/board";
 import { isTauri } from "../daemon/tauriClient";
 import { useUpdater } from "../lib/updater";
-import { diagnosticEvents, downloadDiagnosticsReport } from "../lib/diagnostics";
-import { currentDiagnosticsReport } from "../lib/diagnosticsReport";
+import { diagnosticEvents } from "../lib/diagnostics";
+import { currentDiagnosticsReport, exportDiagnosticsReport } from "../lib/diagnosticsReport";
 
 function formatBytes(n: number): string {
   if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
@@ -459,9 +459,17 @@ export function SettingsPanel() {
     }
   };
 
-  const downloadDiagnostics = () => {
-    downloadDiagnosticsReport(currentDiagnosticsReport());
-    setDiagnosticsFeedback(`Downloaded diagnostics with ${diagnosticEvents().length} captured error${diagnosticEvents().length === 1 ? "" : "s"}.`);
+  const downloadDiagnostics = async () => {
+    const count = diagnosticEvents().length;
+    const suffix = `${count} captured error${count === 1 ? "" : "s"}`;
+    try {
+      const result = await exportDiagnosticsReport(currentDiagnosticsReport());
+      setDiagnosticsFeedback(result.status === "cancelled"
+        ? "Diagnostics export canceled."
+        : `${result.status === "saved" ? "Saved" : "Downloaded"} diagnostics with ${suffix}.`);
+    } catch {
+      setDiagnosticsFeedback("Could not save the diagnostics report.");
+    }
   };
   return (
     <div
