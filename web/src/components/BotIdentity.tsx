@@ -49,8 +49,8 @@ export function BotLabel({bot}:{bot:Bot}) {
 }
 
 export async function avatarFromFile(file:File) {
-  if (!["image/png","image/jpeg","image/webp"].includes(file.type) || file.size>5*1024*1024)
-    throw new Error("Choose a PNG, JPEG or WebP up to 5 MB.");
+  if (!["image/png","image/jpeg","image/webp","image/gif","image/avif"].includes(file.type) || file.size>5*1024*1024)
+    throw new Error("Choose a PNG, JPEG, WebP, GIF or AVIF up to 5 MB.");
   const image=await createImageBitmap(file);
   try {
     const side=Math.min(image.width,image.height);

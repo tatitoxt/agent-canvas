@@ -74,29 +74,30 @@ function Profiles({board}: {board:string}) {
       }}
       onDragOver={e=>{if(e.dataTransfer.types.includes("Files")) e.preventDefault();}}
       onDrop={e=>{e.preventDefault();e.stopPropagation();void upload(e.dataTransfer.files[0]);}}>
-      <h3>{data?.bots.some(b=>b.id===draft.id)?"Edit bot":"Create bot"}</h3>
+      <header className="bot-editor-head">
+        <span>{data?.bots.some(b=>b.id===draft.id)?"Bot profile":"New teammate"}</span>
+        <h3>{data?.bots.some(b=>b.id===draft.id)?"Edit bot":"Create bot"}</h3>
+        <p>Give the bot one clear job. Instructions guide every task; memory is only for durable project context.</p>
+      </header>
       <div className="bot-identity">
-        <button type="button" className="bot-photo" aria-label="Upload bot image" title="Choose an image" disabled={busy} onClick={()=>input.current?.click()}><BotFace bot={draft} size={62}/></button>
-        <input ref={input} hidden type="file" aria-label="Bot image file" accept="image/png,image/jpeg,image/webp" onChange={e=>{
+        <button type="button" className="bot-photo" aria-label="Upload bot image" title="Choose an image" disabled={busy} onClick={()=>input.current?.click()}><BotFace bot={draft} size={68}/></button>
+        <input ref={input} hidden type="file" aria-label="Bot image file" accept="image/png,image/jpeg,image/webp,image/gif,image/avif" onChange={e=>{
           void upload(e.currentTarget.files?.[0]); e.currentTarget.value="";
         }}/>
         <div className="bot-person">
-          <input aria-label="Name" placeholder="Bot name" required maxLength={80} value={draft.name} onChange={e=>edit({...draft,name:e.target.value})}/>
+          <label className="bot-name-field"><span>Name</span><input aria-label="Name" placeholder="Scout" required maxLength={80} value={draft.name} onChange={e=>edit({...draft,name:e.target.value})}/></label>
           <div className="photo-help">
-            <button type="button" disabled={busy} title="PNG, JPEG or WebP up to 5 MB" onClick={()=>input.current?.click()}>{draft.avatar?"Change image":"Upload image"}</button>
-            {draft.avatar?<button type="button" disabled={busy} onClick={()=>edit({...draft,avatar:""})}>Remove image</button>:<small>or drag and drop</small>}
+            <button type="button" disabled={busy} title="PNG, JPEG, WebP, GIF or AVIF up to 5 MB" onClick={()=>input.current?.click()}>{draft.avatar?"Change image":"Upload image"}</button>
+            {draft.avatar?<button type="button" disabled={busy} onClick={()=>edit({...draft,avatar:""})}>Remove image</button>:<small>Drop or paste a custom image</small>}
           </div>
         </div>
       </div>
-      <div className="profile-pair"><label>Agent<span className="bot-choice has-mark"><CliMark cli={draft.cli} size={15} color={cliMeta(draft.cli).color}/><select value={draft.cli} onChange={e=>edit({...draft,cli:e.target.value})}>
-        <option value="codex">Codex</option><option value="claude">Claude Code</option><option value="amp">Amp</option><option value="gemini">Gemini</option>
-      </select></span></label>
-      <label>Workspace<span className="bot-choice"><select value={draft.workspace} onChange={e=>edit({...draft,workspace:e.target.value})}>
-        <option value="">Board repository</option>
-        {Object.values(spaces).filter(w=>(w.board_id??"main")===board).map(w=><option key={w.id} value={w.id}>{w.name}</option>)}
-      </select></span></label></div>
-      <section className="bot-brief">
-        <label>Instructions<textarea placeholder="Describe what the bot should do and how it should report back…" required rows={4} value={draft.instructions} onChange={e=>edit({...draft,instructions:e.target.value})}/></label>
+      <section className="bot-section bot-brief">
+        <div className="bot-section-heading">
+          <div><h4>Job instructions</h4><p>What it owns, what it reads, what it returns and when it asks you.</p></div>
+          <small title="Instructions and memory share a 2,400-byte limit">{bytes(draft.instructions)+bytes(draft.memory)} / 2,400</small>
+        </div>
+        <label><span className="bot-field-label">Instructions</span><textarea placeholder="Own design review for this project. Check every active diff for visual regressions, report risks with file references, and wait for approval before editing." required rows={5} value={draft.instructions} onChange={e=>edit({...draft,instructions:e.target.value})}/></label>
       {!draft.instructions && <div className="bot-starters">{[
         ["Review code","Review the current diff. Report risks, affected files and missing tests. Wait for approval before editing."],
         ["Test UI","Check the main user flow at narrow and wide widths. Report clipping, alignment and keyboard issues."],
@@ -104,14 +105,30 @@ function Profiles({board}: {board:string}) {
       ].map(([label,instructions])=><button type="button" key={label} onClick={()=>edit({...draft,instructions})}>{label}</button>)}</div>}
       </section>
       <details className="bot-context">
-        <summary>Memory <small>{draft.memory_off?"Off":draft.memory.trim()?"Included":"Optional"}</small></summary>
-      <div className="bot-memory"><small>Keep secrets out of memory.</small><label><input type="checkbox" checked={!draft.memory_off} onChange={e=>edit({...draft,memory_off:!e.target.checked})}/>Include in tasks</label></div>
-      <textarea aria-label="Memory" placeholder="Project conventions and preferences" rows={2} value={draft.memory} onChange={e=>edit({...draft,memory:e.target.value})}/>
+        <summary><span><b>Memory</b><small>Durable facts the bot should carry forward.</small></span><em>{draft.memory_off?"Off":draft.memory.trim()?"Included":"Optional"}</em></summary>
+      <div className="memory-body">
+        <p>Keep this short and stable. Do not store secrets, tokens or task-specific details.</p>
+        <label className="memory-toggle"><input type="checkbox" checked={!draft.memory_off} onChange={e=>edit({...draft,memory_off:!e.target.checked})}/><span>Include in tasks</span></label>
+      <textarea aria-label="Memory" placeholder="Example: this repo uses serial Playwright runs; never commit node_modules; prefer small PRs." rows={3} value={draft.memory} onChange={e=>edit({...draft,memory:e.target.value})}/>
+      <div className="memory-foot"><small>{bytes(draft.memory)} bytes</small></div>
+      </div>
       </details>
+      <section className="bot-setup">
+        <div className="bot-section-heading compact">
+          <div><h4>Run setup</h4><p>Choose where tasks start. Every task still waits for your review.</p></div>
+        </div>
+      <div className="profile-pair"><label>Agent<span className="bot-choice has-mark"><CliMark cli={draft.cli} size={15} color={cliMeta(draft.cli).color}/><select value={draft.cli} onChange={e=>edit({...draft,cli:e.target.value})}>
+        <option value="codex">Codex</option><option value="claude">Claude Code</option><option value="amp">Amp</option><option value="gemini">Gemini</option>
+      </select></span></label>
+      <label>Workspace<span className="bot-choice"><select value={draft.workspace} onChange={e=>edit({...draft,workspace:e.target.value})}>
+        <option value="">Board repository</option>
+        {Object.values(spaces).filter(w=>(w.board_id??"main")===board).map(w=><option key={w.id} value={w.id}>{w.name}</option>)}
+      </select></span></label></div>
       <label>Inbox reminder<span className="bot-choice"><select value={draft.minutes ?? 0} onChange={e=>edit({...draft,minutes:Number(e.target.value)})}>
         <option value={0}>Manual only</option><option value={30}>Every 30 minutes</option>
         <option value={60}>Hourly</option><option value={1440}>Daily</option><option value={10080}>Weekly</option>
       </select></span></label>
+      </section>
 
       {invalid && <small role="alert">{invalid}</small>}
       <div className="bot-actions"><button disabled={busy} type="button" onClick={()=>{edit(undefined);fail("")}}>Cancel</button><button disabled={busy||!!invalid||!draft.name.trim()||!draft.instructions.trim()} className="primary">Save bot</button></div>
