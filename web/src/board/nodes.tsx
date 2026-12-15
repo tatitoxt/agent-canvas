@@ -292,6 +292,7 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
   const reconnecting = !ended && !ready;
   const observerReadOnly = ready && !operatorAccess;
   const canSteer = ready && operatorAccess && Boolean(data.id) && !ended;
+  const steeringActive = canSteer && steeringState !== "sending" && steeringText.trim().length > 0;
   const steeringTimer = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(steeringTimer.current), []);
   const statusColor = STATUS_COLOR[data.status];
@@ -758,14 +759,16 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
               minWidth: 30,
               height: 30,
               padding: "0 9px",
-              border: "1px solid color-mix(in srgb, var(--cv-accent) 42%, transparent)",
+              border: steeringActive
+                ? "1px solid color-mix(in srgb, var(--cv-accent) 42%, transparent)"
+                : "1px solid var(--cv-hairline)",
               borderRadius: 8,
-              color: "var(--cv-accent)",
-              background: "color-mix(in srgb, var(--cv-accent) 10%, transparent)",
+              color: steeringActive ? "var(--cv-accent)" : "var(--cv-ink-faint)",
+              background: steeringActive ? "color-mix(in srgb, var(--cv-accent) 10%, transparent)" : "var(--cv-ink-fill-control)",
               fontSize: "var(--cv-text-xxs)",
               fontWeight: 600,
-              cursor: canSteer && steeringText.trim() ? "pointer" : "default",
-              opacity: canSteer && steeringText.trim() ? 1 : 0.48,
+              cursor: steeringActive ? "pointer" : "default",
+              opacity: steeringActive ? 1 : 0.62,
             }}
           >
             {steeringState === "sending" ? "Sending…" : steeringState === "failed" ? "Retry" : steeringState === "sent" ? "Sent" : steeringState === "held" ? "Held" : "Send"}

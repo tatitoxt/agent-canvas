@@ -232,6 +232,25 @@ test("agent card terminal preview emphasizes the latest visible row", async ({ p
   await expect(outputRow.locator("span").filter({ hasText: "preview-latest-row" })).toHaveCSS("font-weight", "700");
 });
 
+test("empty steering input keeps Send visually muted until there is a message", async ({ page }) => {
+  await boot(page);
+  await spawnTerm(page);
+  const card = page.locator(".agent-card").first();
+  const input = card.getByTestId("agent-steering-input");
+  const send = card.getByRole("button", { name: "Send instruction to Terminal 1" });
+  await expect(send).toBeDisabled();
+  const style = async () => send.evaluate((el) => {
+    const computed = getComputedStyle(el);
+    return { color: computed.color, borderColor: computed.borderColor, backgroundColor: computed.backgroundColor };
+  });
+  const muted = await style();
+  await input.fill("printf 'visual-state\\n'");
+  await expect.poll(style).not.toEqual(muted);
+  const active = await style();
+  expect(active.color).not.toBe(muted.color);
+  expect(active.borderColor).not.toBe(muted.borderColor);
+});
+
 test("agent card sends inline steering to the live PTY and preserves Shift+Enter newlines", async ({ page }) => {
   await boot(page);
   await spawnTerm(page);

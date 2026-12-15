@@ -1153,9 +1153,6 @@ button.cv-card-close:hover,
 }
 @media (max-width: 700px) {
   :root { --cv-control-clearance: 142px; }
-  body:has(.cv-command-dock) :is(.cv-bottom-dock-shortcuts-wrap,.cv-bottom-dock-dex-wrap) {
-    display: none !important;
-  }
   .cv-bottom-dock-shortcuts-wrap {
     position: fixed !important;
     left: 50% !important;
