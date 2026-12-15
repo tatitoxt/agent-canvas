@@ -29,7 +29,11 @@ it("does not treat runner option values as commands", () => {
 it("uses runner-specific option semantics", () => {
   expect(cliBin("pnpm exec -w claude")).toBe("claude");
   expect(cliBin("pnpm exec -c claude")).toBe("claude");
+  expect(cliBin("pnpm exec --shell-mode 'claude --model opus'")).toBe("claude");
   expect(cliBin("pnpm exec --dir /tmp/project claude")).toBe("claude");
+  expect(cliBin("pnpm dlx --package @openai/codex codex")).toBe("codex");
+  expect(cliBin("bunx --package @anthropic-ai/claude-code claude")).toBe("claude");
+  expect(cliBin("yarn dlx --package cowsay cowsay")).toBe("cowsay");
 });
 
 it("attributes simple npx call commands without inferring ambiguous shells", () => {

@@ -553,9 +553,15 @@ const NPM_RUNNER_VALUE_OPTIONS = new Set([
   "--otp", "--ca", "--cert", "--key", "--local-address", "--maxsockets",
   "--fetch-retries", "--fetch-timeout", "--fetch-retry-mintimeout", "--fetch-retry-maxtimeout",
 ]);
-const PNPM_RUNNER_VALUE_OPTIONS = new Set(["-C", "--dir"]);
-const BUN_RUNNER_VALUE_OPTIONS = new Set(["--cwd"]);
-const EMPTY_RUNNER_VALUE_OPTIONS = new Set<string>();
+const PNPM_RUNNER_VALUE_OPTIONS = new Set([
+  "-C", "--dir", "-F", "--filter",
+  "--package", "--allow-build", "--cpu", "--os", "--libc", "--env-file",
+  "--store-dir", "--state-dir", "--npmrc-auth-file", "--userconfig", "--workspace-packages",
+  "--registry", "--https-proxy", "--http-proxy", "--no-proxy", "--reporter", "--loglevel",
+  "--filter-prod", "--test-pattern", "--changed-files-ignore-pattern", "--workspace-concurrency",
+]);
+const BUN_RUNNER_VALUE_OPTIONS = new Set(["--cwd", "-p", "--package"]);
+const YARN_RUNNER_VALUE_OPTIONS = new Set(["-p", "--package"]);
 
 function executableBasename(token: string): string {
   return token.split(/[\\/]/).pop() || "?";
@@ -629,9 +635,10 @@ function packageRunnerTarget(tokens: string[], start: number, runnerKind: "npm" 
       ? PNPM_RUNNER_VALUE_OPTIONS
       : runnerKind === "bun"
         ? BUN_RUNNER_VALUE_OPTIONS
-        : EMPTY_RUNNER_VALUE_OPTIONS;
+        : YARN_RUNNER_VALUE_OPTIONS;
   let optionsEnded = false;
   let callCommand: string | null = null;
+  let shellMode = false;
   for (let i = start; i < tokens.length; i += 1) {
     const token = tokens[i];
     if (!optionsEnded && token === "--") {
@@ -639,6 +646,7 @@ function packageRunnerTarget(tokens: string[], start: number, runnerKind: "npm" 
       continue;
     }
     if (!optionsEnded && token.startsWith("-")) {
+      if (runnerKind === "pnpm" && (token === "-c" || token === "--shell-mode")) shellMode = true;
       if (runnerKind === "npm" && token.startsWith("--call=")) callCommand = token.slice("--call=".length);
       const flag = token.split("=", 1)[0];
       if (!token.includes("=") && valueOptions.has(flag)) {
@@ -648,7 +656,7 @@ function packageRunnerTarget(tokens: string[], start: number, runnerKind: "npm" 
       }
       continue;
     }
-    return executableFromPackage(token);
+    return shellMode ? shellCommandTarget(token) ?? executableFromPackage(token) : executableFromPackage(token);
   }
   return callCommand ? shellCommandTarget(callCommand) : null;
 }
