@@ -217,7 +217,7 @@ pub fn runtime_path(shim_dir: &Path, agent_id: &str) -> PathBuf {
 }
 
 /// Write `{port, token}` for canvasctl to pick up. 0600: it is a live
-/// operator credential.
+/// agent-scoped control credential.
 #[cfg(unix)]
 pub fn write_runtime_file(path: &Path, port: u16, token: &str) -> std::io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt;

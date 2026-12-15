@@ -40,8 +40,14 @@ Every credential resolves to a scope at connect/request time:
 
 The per-launch token printed at startup (`CANVASD_TOKEN=…`) is a bootstrap
 `operator` credential: it is not store-backed, never expires, cannot be
-revoked, and dies with its daemon — a restart mints a fresh one. Additional
-tokens live in the `tokens` table of `.canvas/board.db` with
+revoked, and dies with its daemon — a restart mints a fresh one. Agent PTYs
+do not receive this credential: canvasd issues each terminal an in-memory
+agent-bound token. Agent tokens authenticate only a small self-orchestration
+surface (`spawn_agent`, `delegate`, `artifact_create` plus snapshot reads),
+cannot approve or write terminal input, cannot use operator file/admin/control
+commands, inherit at most the parent permission for child spawns, and are
+revoked when the terminal exits. Additional operator/observer tokens live in
+the `tokens` table of `.canvas/board.db` with
 `scope`/`created_at`/`expires_at`/`revoked`; expired or revoked tokens are
 rejected when presented on `/ws` (legacy query auth answers `401`; first-frame
 auth closes the socket) and on REST (`401`), and live `/ws`
@@ -264,10 +270,10 @@ ARCHITECTURE.md.
 In-PTY helper (`crates/canvasd/src/bin/canvasctl.rs`). Shim-backed Unix
 agent PTYs get `CANVAS_STATE_FILE` (plus `CANVAS_PORT` and
 `CANVAS_AGENT_ID`); the runtime file is rewritten by each daemon boot with
-the live port/token and is the credential source canvasctl trusts. Direct
-PTYs — Windows and the Unix fallback path — still receive `CANVAS_TOKEN` in
-the environment. In every case a process inside a terminal can drive its own
-canvas:
+the live port plus a fresh agent-bound token and is the credential source
+canvasctl trusts. Direct PTYs — Windows and the Unix fallback path — receive
+that agent-scoped `CANVAS_TOKEN` in the environment. In every case a process
+inside a terminal can drive its own canvas within its agent identity:
 
 | Command      | Effect |
 |--------------|--------|

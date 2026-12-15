@@ -54,8 +54,9 @@ Spawns each agent with `portable-pty`:
   can't fake a result.
 - **Credentials for `canvasctl`.** Shim-backed Unix PTYs get
   `CANVAS_STATE_FILE` and `CANVAS_AGENT_ID`; the runtime file carries the
-  live port/token and is rewritten on daemon reattach. Direct PTYs (Windows
-  and fallback launches) also get `CANVAS_TOKEN` in the environment.
+  live port plus an agent-bound token and is rewritten on daemon reattach.
+  Direct PTYs (Windows and fallback launches) also get that agent-scoped
+  `CANVAS_TOKEN` in the environment.
 - **Supervised input gate.** In the `supervised` permission mode, operator
   input typed in the terminal is stashed and only written after
   `approve_input` — the daemon holds one pending payload per agent.

@@ -1164,7 +1164,8 @@ impl AgentManager {
     }
 
     /// Extra env injected into every spawned PTY — the daemon seeds
-    /// CANVAS_TOKEN/CANVAS_PORT here so `canvasctl` can reach it.
+    /// CANVAS_PORT here so `canvasctl` can reach it. Its agent hook later
+    /// replaces the compatibility CANVAS_TOKEN seed with a per-agent credential.
     pub fn set_env(&self, key: &str, value: &str) {
         self.extra_env
             .lock()
@@ -1776,11 +1777,13 @@ impl AgentManager {
         for (k, v) in self.extra_env.lock().unwrap().iter() {
             env.push((k.clone(), v.clone()));
         }
-        // Identity-scoped values come after process-wide extra_env so a
-        // per-agent credential can override a host default for this PTY.
+        // Identity-scoped values replace process-wide extra_env entries so a
+        // per-agent credential — not the daemon launch credential — is the
+        // value the spawn spec and direct-PTY fallback carry for this PTY.
         let env_hook = self.agent_env_hook.lock().unwrap().clone();
         if let Some(hook) = env_hook {
             for (k, v) in hook(&id) {
+                env.retain(|(existing, _)| existing != &k);
                 env.push((k, v));
             }
         }
@@ -3894,6 +3897,12 @@ mod tests {
         manager.set_shim_exe(shim_test_exe());
         manager.set_env("CANVAS_PORT", "43210");
         manager.set_env("CANVAS_TOKEN", "launch-secret");
+        manager.set_agent_env_hook(|agent_id| {
+            vec![(
+                "CANVAS_TOKEN".to_string(),
+                format!("agent-secret-{agent_id}"),
+            )]
+        });
         let (out_tx, mut out_rx) = mpsc::channel(1024);
         let (exit_tx, _exit_rx) = mpsc::unbounded_channel();
         manager
@@ -3924,6 +3933,17 @@ mod tests {
         assert!(
             !output.contains("CANVAS_TOKEN=launch-secret"),
             "shim shell inherited the launch token: {output:?}"
+        );
+        let runtime =
+            crate::shim_proto::runtime_path(&crate::shim_proto::shim_dir(&transcripts), id);
+        let runtime_json = std::fs::read_to_string(&runtime).unwrap();
+        assert!(
+            runtime_json.contains(&format!("agent-secret-{id}")),
+            "runtime credential should be agent-scoped: {runtime_json}"
+        );
+        assert!(
+            !runtime_json.contains("launch-secret"),
+            "runtime credential leaked the launch token: {runtime_json}"
         );
 
         manager.kill(id).unwrap();

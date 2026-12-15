@@ -227,7 +227,7 @@ pub enum ControlIdentity {
 #[derive(Clone)]
 pub struct ControlAuth {
     operator_token: String,
-    agent_tokens: std::sync::Arc<Mutex<HashMap<String, String>>>,
+    agent_tokens: std::sync::Arc<Mutex<HashMap<String, (String, std::time::Instant)>>>,
 }
 
 impl ControlAuth {
@@ -244,11 +244,33 @@ impl ControlAuth {
 
     pub fn issue_agent_token(&self, agent_id: &str) -> String {
         let token = generate_token();
+        let mut tokens = self.agent_tokens.lock().unwrap();
+        // A relaunch or reattach replaces the agent's credential. Keeping the
+        // previous bearer token would let a dead or superseded shell keep
+        // acting with the same identity.
+        tokens.retain(|_, (mapped, _)| mapped != agent_id);
+        tokens.insert(
+            token.clone(),
+            (agent_id.to_string(), std::time::Instant::now()),
+        );
+        token
+    }
+
+    pub fn revoke_agent(&self, agent_id: &str) {
         self.agent_tokens
             .lock()
             .unwrap()
-            .insert(token.clone(), agent_id.to_string());
-        token
+            .retain(|_, (mapped, _)| mapped != agent_id);
+    }
+
+    /// Revoke only when the credential predates this process exit. A delayed
+    /// exit watcher must not delete a replacement credential issued after the
+    /// old PTY died and the operator restarted the same agent id.
+    pub fn revoke_agent_exiting_at(&self, agent_id: &str, exited_at: std::time::Instant) {
+        self.agent_tokens
+            .lock()
+            .unwrap()
+            .retain(|_, (mapped, issued_at)| mapped != agent_id || *issued_at > exited_at);
     }
 
     pub fn identity(&self, token: &str) -> Option<ControlIdentity> {
@@ -259,8 +281,7 @@ impl ControlAuth {
             .lock()
             .unwrap()
             .get(token)
-            .cloned()
-            .map(ControlIdentity::Agent)
+            .map(|(agent_id, _)| ControlIdentity::Agent(agent_id.clone()))
     }
 }
 
@@ -1930,6 +1951,44 @@ mod tests {
         assert!(a.chars().all(|c| c.is_ascii_hexdigit()));
         assert_ne!(a, b);
     }
+
+    #[test]
+    fn agent_tokens_are_replaced_and_revoked() {
+        let auth = ControlAuth::new("operator".to_string());
+        let first = auth.issue_agent_token("agent-1");
+        assert_eq!(
+            auth.identity(&first),
+            Some(ControlIdentity::Agent("agent-1".into()))
+        );
+        let replacement = auth.issue_agent_token("agent-1");
+        assert_eq!(auth.identity(&first), None);
+        assert_eq!(
+            auth.identity(&replacement),
+            Some(ControlIdentity::Agent("agent-1".into()))
+        );
+        auth.revoke_agent("agent-1");
+        assert_eq!(auth.identity(&replacement), None);
+    }
+
+    #[test]
+    fn delayed_exit_revocation_preserves_replacement_tokens() {
+        let auth = ControlAuth::new("operator".to_string());
+        let first = auth.issue_agent_token("agent-1");
+        let exited_at = std::time::Instant::now();
+        auth.revoke_agent_exiting_at("agent-1", exited_at);
+        assert_eq!(auth.identity(&first), None);
+
+        let first = auth.issue_agent_token("agent-1");
+        let exited_at = std::time::Instant::now();
+        let replacement = auth.issue_agent_token("agent-1");
+        auth.revoke_agent_exiting_at("agent-1", exited_at);
+        assert_eq!(auth.identity(&first), None);
+        assert_eq!(
+            auth.identity(&replacement),
+            Some(ControlIdentity::Agent("agent-1".into()))
+        );
+    }
+
     #[test]
     fn snapshot_recovers_coordinator_receipts_without_prompt_data() {
         let root = tempfile::tempdir().unwrap();

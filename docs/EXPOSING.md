@@ -96,14 +96,17 @@ for the socket.
 
 ## Agent-shell credential residual risk
 
-New shim-backed Unix shells do not receive `CANVAS_TOKEN` in their
-environment. `canvasctl` reads `<repo>/.canvas/shims/<agent>.runtime.json`
-instead, and canvasd rewrites that file with the fresh port/token whenever it
-reattaches after restart. This closes the stale-dead-token path, but the
-runtime file is still a live operator credential readable by the same local
-user (mode `0600`, inside a `0700` directory). Treat agent commands as
-same-user code: a malicious process in the PTY can read that file while the
-daemon is running. Windows/direct-PTY fallback shells still need
-`CANVAS_TOKEN` in their environment, and shells launched by older versions
-may retain a dead value there; the runtime file takes precedence in current
-`canvasctl`.
+Agent shells use agent-bound control credentials rather than the launch
+operator token. New shim-backed Unix shells do not receive `CANVAS_TOKEN` in
+their environment. `canvasctl` reads
+`<repo>/.canvas/shims/<agent>.runtime.json` instead, and canvasd rewrites
+that file with a fresh agent-scoped credential whenever it reattaches after
+restart. The file is still readable by the same local user (mode `0600`,
+inside a `0700` directory), so treat agent commands as same-user code. The
+credential is limited to agent self-orchestration, cannot approve its own
+input or use operator-only control surfaces, is clamped to the parent
+permission for child spawns, and is revoked when the terminal exits.
+Windows/direct-PTY fallback shells receive the same kind of agent-scoped
+`CANVAS_TOKEN` in their environment; shells launched by older versions may
+retain a dead operator value there, and the runtime file takes precedence in
+current `canvasctl`.
