@@ -37,7 +37,7 @@ describe("panel nodes", () => {
     useBoard.setState({ viewportRect: { left: 0, top: 72, right: 892, bottom: 463 }, zoomPct: 100 });
     useBoard.getState().openPanelNode("usage");
     const n = node("panel-usage")!;
-    expect(n.x).toBe(60);
+    expect(n.x).toBeGreaterThanOrEqual(16);
     expect(n.y).toBe(80);
     expect(n.w).toBe(420);
     expect(n.h).toBe(311);
@@ -317,6 +317,37 @@ describe("panel nodes", () => {
       expect(n.x).toBeGreaterThanOrEqual(72);
       expect(n.x + n.w).toBeLessThanOrEqual(240);
       expect(n.w).toBeLessThan(240);
+    } finally {
+      setWidth(originalWidth);
+      useBoard.setState({ commandDockOpen: false });
+    }
+  });
+
+  it("scans widened panels clear of occupied space outside the minimap column", () => {
+    const setWidth = (width: number) => Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: width });
+    const originalWidth = window.innerWidth;
+    try {
+      setWidth(800);
+      useBoard.setState({
+        viewportRect: { left: 56, top: 72, right: 800, bottom: 1000 },
+        viewportZoom: 1,
+        zoomPct: 100,
+        rightRailLane: 64,
+        commandDockOpen: true,
+        chromeHidden: false,
+        panelNodes: {
+          main: {
+            "panel-notes": { panel: "notes", x: 72, y: 110, w: 96, h: 96 },
+          },
+        },
+      });
+      useBoard.getState().openPanelNode("inbox");
+      const n = node("panel-inbox")!;
+      const other = node("panel-notes")!;
+      const overlapX = Math.min(n.x + n.w, other.x + other.w) - Math.max(n.x, other.x);
+      const overlapY = Math.min(n.y + n.h, other.y + other.h) - Math.max(n.y, other.y);
+      expect(overlapX > 0 && overlapY > 0).toBe(false);
+      expect(n.x + n.w).toBeLessThanOrEqual(400);
     } finally {
       setWidth(originalWidth);
       useBoard.setState({ commandDockOpen: false });

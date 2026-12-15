@@ -458,13 +458,13 @@ export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState,
         w = Math.max(minW, Math.min(w, availableW));
       }
       let placementSafe = safe;
-      const minX = safe.left;
-      const maxX = safe.right - w;
-      const minY = safe.top;
-      const maxY = safe.bottom - h;
+      const minX = scanSafe.left;
+      const maxX = scanSafe.right - w;
+      const minY = scanSafe.top;
+      const maxY = scanSafe.bottom - h;
       if (!pos && maxX >= minX && maxY >= minY) {
         // Default openings belong in the usable viewport, not at a legacy
-        // fixed screen fraction. Center them in the safe area and cascade
+        // fixed screen fraction. Center them in the scan area and cascade
         // additional panels just enough that their headers remain reachable.
         const openCount = Object.keys(get().panelNodes[board] ?? {}).length;
         const cascade = (openCount % 4) * 24;
