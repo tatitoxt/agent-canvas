@@ -72,6 +72,13 @@ export function parseCoordinatorInputResult(value: unknown): CoordinatorInputRes
   return { status: "unconfirmed", message: "The terminal did not return a valid receipt." };
 }
 
+export type DirtyPath = {
+  path: string;
+  original_path?: string;
+  index_status: string;
+  worktree_status: string;
+};
+
 export type SnapshotAgent = {
   agent_id: string;
   name: string;
@@ -91,6 +98,8 @@ export type SnapshotAgent = {
   /** Diff state replayed so fresh clients aren't stuck on "clean". */
   files?: number;
   paths?: string[];
+  /** Porcelain status details aligned with `paths` when supported. */
+  path_details?: DirtyPath[];
   branch?: string;
   /** Exited + worktree intact — the board offers one-click respawn. */
   resumable?: boolean;
@@ -216,7 +225,7 @@ export type ServerMsg =
   | { type: "status"; agent_id: string; status: string; source?: "process" | "canvas" | "heuristic" | "hook" | "stored" }
   | { type: "activity"; agent_id: string; line: string }
   | { type: "usage"; agent_id: string; usage: AgentUsage }
-  | { type: "diff"; agent_id: string; files: number; paths?: string[]; branch?: string }
+  | { type: "diff"; agent_id: string; files: number; paths?: string[]; path_details?: DirtyPath[]; branch?: string }
   | { type: "error"; agent_id: string | null; message: string }
   | { type: "agent_control_result"; agent_id: string | null; action: string; affected: number }
   | { type: "agent_processes_paused" | "agent_processes_resumed"; count: number }
@@ -1088,6 +1097,10 @@ export class CanvasClient {
     this.send({ cmd: "git_push", agent_id: agentId });
   }
 
+
+  supportsSelectiveGitShip(): boolean {
+    return this.supportsGitShipPaths;
+  }
 
   gitShip(agentId: string, target: GitShipTarget, message?: string, paths?: string[] | null): Promise<GitShipResult> {
     if (!this.supportsGitShip) return Promise.reject(new Error("This Canvas daemon does not support git ship yet; restart it before shipping."));

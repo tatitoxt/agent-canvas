@@ -9,7 +9,7 @@
 
 use base64::Engine;
 use canvasd::agent::{
-    canvas_result_line, canvas_result_line_for, dirty_diff, dirty_file_count, dirty_files,
+    canvas_result_line, canvas_result_line_for, dirty_diff, dirty_entries, dirty_file_count,
     worktree_branch, AgentManager,
 };
 use canvasd::orchestrate::{
@@ -2134,13 +2134,18 @@ fn fork_output(
             session: state.store.agent_session(&forked_id).ok().flatten(),
         },
     );
-    let paths = dirty_files(&target_worktree);
+    let path_details = dirty_entries(&target_worktree);
+    let paths = path_details
+        .iter()
+        .map(|entry| entry.path.clone())
+        .collect::<Vec<_>>();
     emit_control(
         &app,
         &ServerMsg::Diff {
             agent_id: forked_id.clone(),
             files: paths.len() as u32,
             paths,
+            path_details,
             branch: worktree_branch(&target_worktree),
         },
     );
@@ -5553,7 +5558,7 @@ fn main() {
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 let mut last: HashMap<String, &'static str> = HashMap::new();
-                let mut last_diff: HashMap<String, (Vec<String>, String)> = HashMap::new();
+                let mut last_diff: HashMap<String, (Vec<String>, Vec<canvasd::git::DirtyPath>, String)> = HashMap::new();
                 let mut last_line: HashMap<String, String> = HashMap::new();
                 let mut last_usage: HashMap<String, canvasd::agent::AgentUsage> = HashMap::new();
                 // Edge detection for 'match' loops — fire once per
@@ -5648,17 +5653,27 @@ fn main() {
                     if tick_n.is_multiple_of(3) {
                         for id in state.agents.ids() {
                             if let Some(wt) = state.agents.worktree(&id) {
-                                let paths = dirty_files(&wt);
+                                let path_details = dirty_entries(&wt);
+                                let paths = path_details
+                                    .iter()
+                                    .map(|entry| entry.path.clone())
+                                    .collect::<Vec<_>>();
                                 let files = paths.len() as u32;
                                 let branch = worktree_branch(&wt);
-                                if last_diff.get(&id) != Some(&(paths.clone(), branch.clone())) {
-                                    last_diff.insert(id.clone(), (paths.clone(), branch.clone()));
+                                if last_diff.get(&id)
+                                    != Some(&(paths.clone(), path_details.clone(), branch.clone()))
+                                {
+                                    last_diff.insert(
+                                        id.clone(),
+                                        (paths.clone(), path_details.clone(), branch.clone()),
+                                    );
                                     emit_control(
                                         &handle,
                                         &ServerMsg::Diff {
                                             agent_id: id,
                                             files,
                                             paths,
+                                            path_details,
                                             branch,
                                         },
                                     );

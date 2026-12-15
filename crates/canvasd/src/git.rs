@@ -13,6 +13,29 @@ pub struct PorcelainStatusEntry {
     pub worktree_status: u8,
 }
 
+/// Serializable form of one porcelain status row. Kept alongside the lossless
+/// path list so clients can distinguish untracked, added, deleted and renamed
+/// files instead of reducing every dirty row to a synthetic "M".
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct DirtyPath {
+    pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub original_path: Option<String>,
+    pub index_status: String,
+    pub worktree_status: String,
+}
+
+impl From<PorcelainStatusEntry> for DirtyPath {
+    fn from(entry: PorcelainStatusEntry) -> Self {
+        Self {
+            path: entry.path,
+            original_path: entry.original_path,
+            index_status: (entry.index_status as char).to_string(),
+            worktree_status: (entry.worktree_status as char).to_string(),
+        }
+    }
+}
+
 /// Parse `git status --porcelain=v1 -z`. The NUL format is the only porcelain
 /// shape that preserves filenames exactly; the quoted line format lossily
 /// escapes non-ASCII and control characters. For a rename or copy, porcelain
@@ -212,9 +235,25 @@ fn select_macos_git(
 
 #[cfg(test)]
 mod tests {
-    use super::{is_executable, select_macos_git, GitAvailability};
+    use super::{
+        is_executable, parse_porcelain_v1_z, select_macos_git, DirtyPath, GitAvailability,
+    };
     use std::cell::Cell;
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn dirty_path_preserves_porcelain_statuses() {
+        let entries = parse_porcelain_v1_z(
+            "?? new.txt\0D  gone.txt\0 M edited.txt\0R  renamed.txt\0old.txt\0",
+        );
+        let details = entries.into_iter().map(DirtyPath::from).collect::<Vec<_>>();
+        assert_eq!(details[0].index_status, "?");
+        assert_eq!(details[0].worktree_status, "?");
+        assert_eq!(details[1].index_status, "D");
+        assert_eq!(details[2].worktree_status, "M");
+        assert_eq!(details[3].index_status, "R");
+        assert_eq!(details[3].original_path.as_deref(), Some("old.txt"));
+    }
 
     #[cfg(unix)]
     #[test]

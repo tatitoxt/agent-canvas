@@ -3,7 +3,7 @@ import { taskOutput } from "./taskOutput";
 import { create } from "zustand";
 import { createConnectionSlice, getDaemonClient, getPendingCanvasClient, TOKEN } from "./board-connect";
 import { createDexSlice } from "./board-dex";
-import type { CoordinatorInputResult, CoordinatorInputStatus, GitShipTarget, SessionDescriptor, SnapshotMemoryCard } from "../daemon/client";
+import type { CoordinatorInputResult, CoordinatorInputStatus, DirtyPath, GitShipTarget, SessionDescriptor, SnapshotMemoryCard } from "../daemon/client";
 import { isTauri } from "../daemon/tauriClient";
 import type { AgentStatus, StatusSource } from "../board/types";
 import { PANEL_META } from "../components/panelMeta";
@@ -193,6 +193,8 @@ export type LiveAgent = {
   files?: number;
   /** Uncommitted file paths in the worktree (tooltip/detail list). */
   paths?: string[];
+  /** Git porcelain statuses aligned with `paths` when the daemon supports them. */
+  pathDetails?: DirtyPath[];
   /** Worktree branch (`canvas/<name>-<id>`) — the node's branch badge. */
   branch?: string;
   /** Path of the agent's git worktree on disk (`.canvas-worktrees/<id>`). */
@@ -1546,7 +1548,7 @@ export const useBoard = create<BoardState>((set, get) => ({
           const agent = st.agents[agentId];
           if (!agent) return st;
           const remaining = result.remaining_paths ?? [];
-          return { agents: { ...st.agents, [agentId]: { ...agent, files: remaining.length, paths: remaining } } };
+          return { agents: { ...st.agents, [agentId]: { ...agent, files: remaining.length, paths: remaining, pathDetails: undefined } } };
         });
       }
       if (!result.success) {

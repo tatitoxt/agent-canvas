@@ -2601,7 +2601,7 @@ fn strip_ansi(s: &str) -> String {
 /// `git status --porcelain` (handles `??` and `old -> new` renames).
 /// `-uall` expands untracked directories into their files — otherwise a
 /// new dir counts as one entry and hides what the child actually wrote.
-pub fn dirty_files(worktree: &Path) -> Vec<String> {
+pub fn dirty_entries(worktree: &Path) -> Vec<crate::git::DirtyPath> {
     let Ok(mut command) = crate::git::command() else {
         return Vec::new();
     };
@@ -2614,8 +2614,15 @@ pub fn dirty_files(worktree: &Path) -> Vec<String> {
     };
     crate::git::parse_porcelain_v1_z(&String::from_utf8_lossy(&out.stdout))
         .into_iter()
-        .map(|entry| entry.path)
+        .map(crate::git::DirtyPath::from)
         .take(200)
+        .collect()
+}
+
+pub fn dirty_files(worktree: &Path) -> Vec<String> {
+    dirty_entries(worktree)
+        .into_iter()
+        .map(|entry| entry.path)
         .collect()
 }
 

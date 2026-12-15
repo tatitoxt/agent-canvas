@@ -1,8 +1,10 @@
 import { useEffect, useState } from "react";
 import { useBoard } from "../store/board";
+import { getDaemonClient } from "../store/board-connect";
 import { panelRoot } from "./panelChrome";
 import { EmptyState } from "./EmptyState";
 import { usePanelActions } from "./panelCtx";
+import type { DirtyPath } from "../daemon/client";
 
 const groupLabel: React.CSSProperties = {
   fontSize: "var(--cv-text-xxs)",
@@ -40,6 +42,22 @@ const STATUS_COLOR: Record<string, string> = {
   exited: "var(--cv-idle)",
 };
 
+function statusLetter(detail: DirtyPath | undefined): string {
+  if (!detail) return "M";
+  const index = detail.index_status;
+  const worktree = detail.worktree_status;
+  if (index === "?" || worktree === "?") return "?";
+  if (index === "R" || worktree === "R") return "R";
+  if (index === "C" || worktree === "C") return "C";
+  if (index === "A") return "A";
+  if (index === "D" || worktree === "D") return "D";
+  if (index === "T" || worktree === "T") return "T";
+  if (index === "U" || worktree === "U") return "U";
+  if (index !== " ") return index;
+  if (worktree !== " ") return worktree;
+  return "M";
+}
+
 /** Source control — every agent worktree on the board: its branch, the
  * files it touched and a push action. Deska-style: one row per tree,
  * paths under it, push on the right. */
@@ -49,17 +67,26 @@ export function SourceControlPanel() {
   const activeBoard = useBoard((s) => s.activeBoard);
   const shipStates = useBoard((s) => s.gitShipStates);
   const [messageDrafts, setMessageDrafts] = useState<Record<string, string>>({});
-  const [excludedPaths, setExcludedPaths] = useState<Record<string, string[]>>({});
+  // `undefined` means the operator has not made a choice yet, so the whole
+  // current dirty list is selected. Once any selection control is touched the
+  // array becomes explicit: files appearing later start unchecked instead of
+  // silently joining a reviewed selection.
+  const [chosenPaths, setChosenPaths] = useState<Record<string, string[] | undefined>>({});
+  const [expandedPaths, setExpandedPaths] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
-    setExcludedPaths((current) => {
+    setChosenPaths((current) => {
       let changed = false;
-      const next: Record<string, string[]> = {};
-      for (const [agentId, excluded] of Object.entries(current)) {
+      const next: Record<string, string[] | undefined> = {};
+      for (const [agentId, selection] of Object.entries(current)) {
+        if (selection === undefined || !agents[agentId]) {
+          changed = true;
+          continue;
+        }
         const available = new Set(agents[agentId]?.paths ?? []);
-        const kept = excluded.filter((path) => available.has(path));
-        if (kept.length) next[agentId] = kept;
-        if (kept.length !== excluded.length) changed = true;
+        const kept = selection.filter((path) => available.has(path));
+        next[agentId] = kept;
+        if (kept.length !== selection.length || kept.some((path, index) => selection[index] !== path)) changed = true;
       }
       if (Object.keys(current).length !== Object.keys(next).length) changed = true;
       return changed ? next : current;
@@ -67,8 +94,10 @@ export function SourceControlPanel() {
   }, [agents]);
 
   const selectedFor = (agentId: string, paths: string[]) => {
-    const excluded = new Set(excludedPaths[agentId] ?? []);
-    return paths.filter((path) => !excluded.has(path));
+    const selection = chosenPaths[agentId];
+    if (selection === undefined) return paths;
+    const chosen = new Set(selection);
+    return paths.filter((path) => chosen.has(path));
   };
 
   const ship = (agentId: string, target: "commit" | "push" | "pr") => {
@@ -79,10 +108,13 @@ export function SourceControlPanel() {
     // pretending the visible list is certainly complete.
     const completeList = (agent?.files ?? 0) === dirtyPaths.length && dirtyPaths.length < 200;
     const selected = completeList ? selectedFor(agentId, dirtyPaths) : dirtyPaths;
-    // Even an all-checked list is sent explicitly: `null` is legacy
-    // stage-everything behavior and could include files created after the
-    // scan the operator actually reviewed.
-    const selection = completeList && dirtyPaths.length > 0 ? selected : null;
+    // Capable daemons receive even an all-checked list explicitly so files
+    // created after the reviewed scan cannot silently join the commit. Older
+    // daemons cannot honor that protection; only an untouched default
+    // selection falls back to legacy stage-everything compatibility there.
+    const explicitSelection = chosenPaths[agentId] !== undefined;
+    const selectiveSupported = getDaemonClient()?.supportsSelectiveGitShip() ?? false;
+    const selection = completeList && dirtyPaths.length > 0 && (explicitSelection || selectiveSupported) ? selected : null;
     void useBoard.getState().gitShip(agentId, target, messageDrafts[agentId], selection).then((ok) => {
       if (!ok) return;
       setMessageDrafts((drafts) => {
@@ -134,13 +166,11 @@ export function SourceControlPanel() {
           const paths = a.paths ?? [];
           const completeList = (a.files ?? 0) === paths.length && paths.length < 200;
           const selected = selectedFor(a.id, paths);
-          const excluded = new Set(excludedPaths[a.id] ?? []);
-          const setExcluded = (next: string[]) => setExcludedPaths((current) => {
-            const copy = { ...current };
-            if (next.length) copy[a.id] = next;
-            else delete copy[a.id];
-            return copy;
-          });
+          const selectedSet = new Set(selected);
+          const setSelected = (next: string[]) => setChosenPaths((current) => ({ ...current, [a.id]: next }));
+          const detailsAligned = a.pathDetails?.length === paths.length;
+          const expanded = expandedPaths[a.id] === true;
+          const visiblePaths = expanded ? paths : paths.slice(0, 8);
           return (
           <div key={a.id}>
             <div style={groupLabel}>
@@ -171,39 +201,54 @@ export function SourceControlPanel() {
                     <>
                       <div style={{ display: "flex", alignItems: "center", gap: 7, margin: "2px 0 4px", fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)" }}>
                         <span>{selected.length}/{paths.length} selected</span>
-                        <button type="button" onClick={() => setExcluded([])} style={{ border: "none", background: "transparent", color: "var(--cv-accent)", padding: 0, cursor: "pointer", fontSize: "inherit" }}>all</button>
-                        <button type="button" onClick={() => setExcluded(paths)} style={{ border: "none", background: "transparent", color: "var(--cv-accent)", padding: 0, cursor: "pointer", fontSize: "inherit" }}>none</button>
+                        <button type="button" onClick={() => setSelected([...paths])} style={{ border: "none", background: "transparent", color: "var(--cv-accent)", padding: 0, cursor: "pointer", fontSize: "inherit" }}>all</button>
+                        <button type="button" onClick={() => setSelected([])} style={{ border: "none", background: "transparent", color: "var(--cv-accent)", padding: 0, cursor: "pointer", fontSize: "inherit" }}>none</button>
                       </div>
-                      {paths.slice(0, 8).map((path) => (
-                        <label key={path} style={{ ...mono, display: "flex", alignItems: "center", gap: 6, fontSize: "var(--cv-text-xxs)", color: "var(--cv-waiting)", overflow: "hidden", whiteSpace: "nowrap" }}>
+                      {visiblePaths.map((path, index) => {
+                        const detail = detailsAligned ? a.pathDetails?.[index] : undefined;
+                        const label = statusLetter(detail);
+                        return (
+                        <label key={`${index}:${path}`} style={{ ...mono, display: "flex", alignItems: "center", gap: 6, fontSize: "var(--cv-text-xxs)", color: "var(--cv-waiting)", overflow: "hidden", whiteSpace: "nowrap" }}>
                           <input
                             type="checkbox"
-                            checked={!excluded.has(path)}
+                            checked={selectedSet.has(path)}
                             aria-label={`select ${path}`}
                             onChange={() => {
-                              const next = new Set(excluded);
+                              const next = new Set(selected);
                               if (next.has(path)) next.delete(path);
                               else next.add(path);
-                              setExcluded(paths.filter((candidate) => next.has(candidate)));
+                              setSelected(paths.filter((candidate) => next.has(candidate)));
                             }}
                             style={{ margin: 0, flex: "none" }}
                           />
-                          <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>M&nbsp;{path}</span>
+                          <span style={{ overflow: "hidden", textOverflow: "ellipsis" }} title={detail?.original_path ? `${detail.original_path} → ${path}` : path}>{label}&nbsp;{path}</span>
                         </label>
-                      ))}
+                        );
+                      })}
                       {paths.length > 8 && (
-                        <div style={{ ...mono, fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)" }}>
-                          +{paths.length - 8} more selected according to their current state
+                        <div style={{ ...mono, display: "flex", alignItems: "center", gap: 7, fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)" }}>
+                          <span>{expanded ? `showing all ${paths.length} files` : `+${paths.length - 8} more hidden`}</span>
+                          <button
+                            type="button"
+                            aria-label={`${expanded ? "show fewer" : "show all"} files for ${a.name}`}
+                            onClick={() => setExpandedPaths((current) => ({ ...current, [a.id]: !expanded }))}
+                            style={{ border: "none", background: "transparent", color: "var(--cv-accent)", padding: 0, cursor: "pointer", fontSize: "inherit" }}
+                          >
+                            {expanded ? "show less" : "show all"}
+                          </button>
                         </div>
                       )}
                     </>
                   ) : (
                     <>
-                      {paths.slice(0, 8).map((path) => (
-                        <div key={path} style={{ ...mono, fontSize: "var(--cv-text-xxs)", color: "var(--cv-waiting)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                          M&nbsp;{path}
+                      {paths.slice(0, 8).map((path, index) => {
+                        const detail = detailsAligned ? a.pathDetails?.[index] : undefined;
+                        return (
+                        <div key={`${index}:${path}`} style={{ ...mono, fontSize: "var(--cv-text-xxs)", color: "var(--cv-waiting)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={detail?.original_path ? `${detail.original_path} → ${path}` : path}>
+                          {statusLetter(detail)}&nbsp;{path}
                         </div>
-                      ))}
+                        );
+                      })}
                       <div style={{ ...mono, fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)" }}>
                         file list truncated; shipping uses all dirty files
                       </div>
