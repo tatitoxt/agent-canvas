@@ -252,6 +252,53 @@ describe("panel nodes", () => {
     }
   });
 
+  it("does not force a right-lane panel left when only the height changes", () => {
+    const setWidth = (width: number) => Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: width });
+    const originalWidth = window.innerWidth;
+    try {
+      setWidth(1600);
+      const before = { left: 0, top: 72, right: 1600, bottom: 1000 };
+      const after = { left: 0, top: 72, right: 1600, bottom: 500 };
+      useBoard.setState({
+        viewportRect: after,
+        viewportZoom: 1,
+        zoomPct: 100,
+        rightRailLane: 0,
+        commandDockOpen: false,
+        panelNodes: { main: { "panel-inbox": { panel: "inbox", x: 1200, y: 100, w: 320, h: 440 } } },
+      });
+      useBoard.getState().fitPanelsToViewport(before, 1600);
+      const n = node("panel-inbox")!;
+      expect(n.x).toBeGreaterThanOrEqual(1124);
+      expect(n.x + n.w).toBeLessThanOrEqual(1568);
+    } finally {
+      setWidth(originalWidth);
+    }
+  });
+
+  it("does not treat minimap-covered panels as visible when resizing hides the minimap", () => {
+    const setWidth = (width: number) => Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: width });
+    const originalWidth = window.innerWidth;
+    try {
+      setWidth(1600);
+      const before = { left: 0, top: 72, right: 1600, bottom: 1000 };
+      const after = { left: 0, top: 72, right: 640, bottom: 841 };
+      useBoard.setState({
+        viewportRect: after,
+        viewportZoom: 1,
+        zoomPct: 100,
+        rightRailLane: 0,
+        commandDockOpen: false,
+        panelNodes: { main: { "panel-inbox": { panel: "inbox", x: 1000, y: 500, w: 320, h: 420 } } },
+      });
+      setWidth(640);
+      useBoard.getState().fitPanelsToViewport(before, 1600);
+      expect(node("panel-inbox")).toMatchObject({ x: 1000, y: 500, w: 320, h: 420 });
+    } finally {
+      setWidth(originalWidth);
+    }
+  });
+
   it("uses the pre-resize dock geometry when deciding whether a panel was visible", () => {
     const setWidth = (width: number) => Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: width });
     const originalWidth = window.innerWidth;

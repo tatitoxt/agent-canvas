@@ -55,9 +55,11 @@ function minimapObstacleRect(
   zoomPct: number,
   widthOverride?: number,
 ): CardRect | null {
-  if (typeof window === "undefined" || minimapHiddenForWidth()) return null;
+  if (typeof window === "undefined") return null;
+  const width = widthOverride ?? window.innerWidth;
+  if (minimapHiddenForWidth(width)) return null;
   const size = readMinimapSize();
-  const layout = minimapLayoutAtWidth(get, widthOverride ?? window.innerWidth);
+  const layout = minimapLayoutAtWidth(get, width);
   const px = flowScale(measuredZoom, zoomPct);
   return {
     x: viewport.right - px(layout.right + size.w),
@@ -153,11 +155,11 @@ function overlapArea(a: CardRect, b: CardRect, gap = 0) {
   return x * y;
 }
 
-function panelSafeViewport(viewport: ViewportRect, measuredZoom: number, zoomPct: number, rightGap = readMinimapRightGap()) {
+function panelSafeViewport(viewport: ViewportRect, measuredZoom: number, zoomPct: number, rightGap = readMinimapRightGap(), width?: number) {
   const zoom = Math.min(2, Math.max(0.2, measuredZoom || (zoomPct || 100) / 100));
   const px = (screenPx: number) => screenPx / zoom;
   const sidePad = px(16);
-  const minimapReserve = px(rightGap + (minimapHiddenForWidth() ? 0 : readMinimapSize().w) + 16);
+  const minimapReserve = px(rightGap + (minimapHiddenForWidth(width) ? 0 : readMinimapSize().w) + 16);
   return {
     left: viewport.left + sidePad,
     top: viewport.top + px(8),
@@ -251,7 +253,8 @@ function scanClearPosition(
   const gap = px(12);
   const xs = new Set<number>([clampX(preferredX), minX, maxX]);
   const ys = new Set<number>([clampY(preferredY), minY, maxY]);
-  for (const other of occupied) {
+  const softOccupied = [...occupied, ...extraObstacles];
+  for (const other of softOccupied) {
     xs.add(clampX(other.x - w - gap));
     xs.add(clampX(other.x + other.w + gap));
     ys.add(clampY(other.y - h - gap));
@@ -259,7 +262,6 @@ function scanClearPosition(
   }
   for (let cx = minX; cx < maxX; cx += step) xs.add(cx);
   for (let cy = minY; cy < maxY; cy += step) ys.add(cy);
-  const softOccupied = [...occupied, ...extraObstacles];
   let best = {
     x: clampX(preferredX),
     y: clampY(preferredY),
@@ -514,7 +516,7 @@ export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState,
     const ids = Object.keys(currentNodes);
     if (!ids.length) return;
     const currentWidth = typeof window === "undefined" ? 0 : window.innerWidth;
-    const conservativeSafe = panelSafeViewport(viewport, get().viewportZoom, get().zoomPct, currentMinimapRightGap(get));
+    const conservativeSafe = panelSafeViewport(viewport, get().viewportZoom, get().zoomPct, currentMinimapRightGap(get), currentWidth);
     const scanSafe = panelScanViewport(get, viewport, conservativeSafe, get().viewportZoom, get().zoomPct, currentWidth);
     const currentObstacle = minimapObstacleRect(get, viewport, get().viewportZoom, get().zoomPct, currentWidth);
     const chromeObstacles = currentObstacle ? [currentObstacle] : [];
@@ -524,6 +526,7 @@ export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState,
       get().viewportZoom,
       get().zoomPct,
       minimapRightGapAtWidth(get, previousWidthValue),
+      previousWidthValue,
     ) : null;
     const previousScanSafe = previousViewport && previousConservativeSafe ? panelScanViewport(
       get,
@@ -535,12 +538,17 @@ export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState,
     ) : null;
     const previousObstacle = previousViewport ? minimapObstacleRect(get, previousViewport, get().viewportZoom, get().zoomPct, previousWidthValue) : null;
     const previousChromeObstacles = previousObstacle ? [previousObstacle] : [];
-    const fitSafeForHeight = (h: number) => {
-      if (!currentObstacle) return scanSafe;
-      // The wider band is valid only when the panel can sit above the
-      // bottom-corner minimap. In short viewports it cannot, so fitting falls
-      // back to the column left of the minimap instead of clipping under it.
-      return currentObstacle.y - h >= scanSafe.top - 0.5 ? scanSafe : conservativeSafe;
+    const chromeGap = flowScale(get().viewportZoom, get().zoomPct)(12);
+    const horizontalFitWidth = (h: number) => {
+      const scanWidth = scanSafe.right - scanSafe.left;
+      if (!currentObstacle) return scanWidth;
+      // When the panel can sit wholly above the bottom-corner minimap it may
+      // use the full scan width. Otherwise it must fit in either horizontal
+      // side lane; using the wider lane avoids forcing right-side panels left.
+      if (currentObstacle.y - h >= scanSafe.top - 0.5) return scanWidth;
+      const leftLane = currentObstacle.x - scanSafe.left - chromeGap;
+      const rightLane = scanSafe.right - (currentObstacle.x + currentObstacle.w) - chromeGap;
+      return Math.max(0, leftLane, rightLane);
     };
     let changed = false;
     const fitted = { ...currentNodes };
@@ -573,8 +581,8 @@ export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState,
       const availableH = Math.max(1, scanSafe.bottom - scanSafe.top);
       let h = n.collapsed ? current.h : Math.min(current.h, availableH);
       if (!n.collapsed) h = Math.max(h, meta?.minH ?? 180);
-      const safe = fitSafeForHeight(h);
-      const availableW = Math.max(1, safe.right - safe.left);
+      const safe = scanSafe;
+      const availableW = Math.max(1, Math.min(scanSafe.right - scanSafe.left, horizontalFitWidth(h)));
       let w = Math.min(current.w, availableW);
       w = Math.max(w, meta?.minW ?? 240);
       let x = Math.min(Math.max(current.x, safe.left), Math.max(safe.left, safe.right - w));

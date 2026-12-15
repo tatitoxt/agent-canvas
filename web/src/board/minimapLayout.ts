@@ -39,8 +39,9 @@ export function readMinimapRightGap() {
 
 /** At phone-width the minimap costs more usable board than it provides. CSS
  * hides it there; placement logic must not keep reserving its width. */
-export function minimapHiddenForWidth() {
-  return typeof window !== "undefined" && window.innerWidth <= MINIMAP_HIDDEN_WIDTH;
+export function minimapHiddenForWidth(width?: number) {
+  const resolved = width ?? (typeof window !== "undefined" ? window.innerWidth : undefined);
+  return resolved !== undefined && resolved <= MINIMAP_HIDDEN_WIDTH;
 }
 
 /** React Flow ends before a docked project list, whereas the composer is
