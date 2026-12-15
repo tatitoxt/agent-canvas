@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useId, useState } from "react";
 import { panelRoot } from "./panelChrome";
 import { useBoard } from "../store/board";
 import { isTauri } from "../daemon/tauriClient";
@@ -24,69 +24,57 @@ function UpdateControls() {
   const restart = useUpdater((s) => s.restart);
 
   return (
-    <div style={{ padding: "0 12px 8px", display: "flex", flexDirection: "column", gap: 6 }}>
+    <div className="settings-update">
       {status.kind === "available" && (
-        <>
-          <div style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)", lineHeight: 1.4 }}>
-            Version {status.version} is ready to download.
-            {status.notes ? <span style={{ display: "block", marginTop: 3, overflowWrap: "anywhere" }}>{status.notes.slice(0, 280)}</span> : null}
-          </div>
-          <button className="glass" style={rowBtn} onClick={() => void install()}>
-            Install update — v{status.version}
+        <SettingsRow label={`Version ${status.version} is ready`} copy={status.notes ? status.notes.slice(0, 280) : "Download the signed update before restarting."}>
+          <button className="glass settings-small-button" onClick={() => void install()}>
+            Install update
           </button>
-        </>
+        </SettingsRow>
       )}
       {status.kind === "downloading" && (
-        <div role="status" aria-label="Update download progress">
-          <div style={{ display: "flex", justifyContent: "space-between", fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)", marginBottom: 4 }}>
+        <div className="settings-progress-card" role="status" aria-label="Update download progress">
+          <div className="settings-progress-meta">
             <span>downloading v{status.version}…</span>
             <span>
               {formatBytes(status.received)}
               {status.total ? ` / ${formatBytes(status.total)}` : ""}
             </span>
           </div>
-          <div style={{ height: 6, borderRadius: 999, background: "var(--cv-glass-hi)", overflow: "hidden" }}>
+          <div className="settings-progress-track">
             <div
-              style={{
-                height: "100%",
-                borderRadius: 999,
-                background: "var(--cv-accent)",
-                width: status.total ? `${Math.min(100, Math.round((status.received / status.total) * 100))}%` : "35%",
-                transition: "width 200ms ease",
-              }}
+              className="settings-progress-fill"
+              style={{ width: status.total ? `${Math.min(100, Math.round((status.received / status.total) * 100))}%` : "35%" }}
             />
           </div>
         </div>
       )}
       {status.kind === "ready" && (
-        <>
-          <div role="status" style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)", lineHeight: 1.4 }}>
-            Version {status.version} is installed. Restart Canvas to apply it — agents and terminals stop, board state is kept.
-          </div>
-          <button className="glass" style={rowBtn} onClick={() => void restart()}>
-            Restart to apply update
+        <SettingsRow label={`Version ${status.version} is installed`} copy="Restart Siurana to apply it. Agents and terminals stop; board state is kept.">
+          <button className="glass settings-small-button" onClick={() => void restart()}>
+            Restart to apply
           </button>
-        </>
+        </SettingsRow>
       )}
       {(status.kind === "idle" || status.kind === "up-to-date" || status.kind === "error") && (
-        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          <span style={{ flex: 1, fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)", lineHeight: 1.4 }}>
-            {status.kind === "up-to-date"
-              ? "Canvas is up to date."
-              : status.kind === "error"
-                ? `update check failed — ${status.message}`
-                : "check GitHub releases for a newer signed build"}
-          </span>
-          <button className="glass" style={{ ...rowBtn, flex: 0, padding: "7px 12px" }} onClick={() => void check()}>
+        <SettingsRow
+          label="Desktop updates"
+          copy={status.kind === "up-to-date"
+            ? "Siurana is up to date."
+            : status.kind === "error"
+              ? `Update check failed — ${status.message}`
+              : "Check GitHub releases for a newer signed build."}
+        >
+          <button className="glass settings-small-button" onClick={() => void check()}>
             check now
           </button>
-        </div>
+        </SettingsRow>
       )}
       {status.kind === "checking" && (
-        <div role="status" style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)" }}>checking for updates…</div>
+        <div role="status" className="settings-note">checking for updates…</div>
       )}
       {notice && (
-        <div role="alert" style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-danger, #e5484d)", lineHeight: 1.4 }}>{notice}</div>
+        <div role="alert" className="settings-error">{notice}</div>
       )}
     </div>
   );
@@ -124,25 +112,18 @@ const SHORTCUT_GROUPS: { title: string; shortcuts: Shortcut[] }[] = [
 ];
 
 
-const rowBtn: React.CSSProperties = {
-  flex: 1,
-  padding: "7px 6px",
-  border: "none",
-  cursor: "pointer",
-  fontSize: "var(--cv-text-xxs)",
-  color: "var(--cv-ink)",
-};
+
 
 type SettingsSectionKey = "appearance" | "canvas" | "notifications" | "system" | "data" | "keyboard";
 type SettingsGroup = "Workspace" | "Support";
 
 const SETTINGS_SECTIONS: { key: SettingsSectionKey; label: string; group: SettingsGroup; icon: string; keywords: string; description: string }[] = [
-  { key: "appearance", label: "Appearance", group: "Workspace", icon: "eye", keywords: "theme color dark light paper sepia obsidian terminal font size preview", description: "Theme, preview and terminal typography." },
-  { key: "canvas", label: "Canvas", group: "Workspace", icon: "canvas", keywords: "canvas cards summaries alignment snap vault board actions undo agents", description: "How the canvas reads, lands and remembers work." },
-  { key: "notifications", label: "Notifications", group: "Workspace", icon: "bell", keywords: "notifications alerts permission approvals returns browser", description: "When Siurana can interrupt you outside the canvas." },
-  { key: "system", label: "System", group: "Support", icon: "monitor", keywords: "system daemon diagnostics updates app version restart connection", description: "Daemon health, diagnostics and desktop updates." },
-  { key: "data", label: "Data", group: "Support", icon: "memory", keywords: "data backup database snapshot export import restore settings json transfer", description: "Portable backups, database recovery and settings transfer." },
-  { key: "keyboard", label: "Keyboard", group: "Support", icon: "keyboard", keywords: "keyboard shortcuts keys command palette zoom undo terminal delete", description: "Global board shortcuts available while the canvas has focus." },
+  { key: "appearance", label: "Appearance", group: "Workspace", icon: "eye", keywords: "theme color dark light paper sepia obsidian terminal font size preview use obsidian theme use sepia theme use paper theme terminal font size", description: "Theme, preview and terminal typography." },
+  { key: "canvas", label: "Canvas", group: "Workspace", icon: "canvas", keywords: "canvas cards card summaries under titles alignment snap when dropping cards clear exited agents undo card movement vault board actions undo agents", description: "How the canvas reads, lands and remembers work." },
+  { key: "notifications", label: "Notifications", group: "Workspace", icon: "bell", keywords: "notifications alerts permission approvals returns browser alerts enable notifications system notifications", description: "When Siurana can interrupt you outside the canvas." },
+  { key: "system", label: "System", group: "Support", icon: "monitor", keywords: "system daemon diagnostics updates app version restart connection copy report download report client mode desktop updates", description: "Daemon health, diagnostics and desktop updates." },
+  { key: "data", label: "Data", group: "Support", icon: "memory", keywords: "data backup database snapshot export import restore settings json transfer portable backup portable settings file workspace folder board records large local artifacts interface preferences", description: "Portable backups, database recovery and settings transfer." },
+  { key: "keyboard", label: "Keyboard", group: "Support", icon: "keyboard", keywords: "keyboard shortcuts keys command palette zoom undo terminal delete fit board gather loose windows close selected cards pop terminal", description: "Global board shortcuts available while the canvas has focus." },
 ];
 
 function SettingsSection({ title, copy, children }: { title: string; copy?: string; children: React.ReactNode }) {
@@ -180,12 +161,7 @@ type DatabaseSnapshotPreview = {
   tableCounts: Record<string, number | null>;
 };
 
-const backupText: React.CSSProperties = {
-  fontSize: "var(--cv-text-xxs)",
-  color: "var(--cv-ink-dim)",
-  lineHeight: 1.4,
-  overflowWrap: "anywhere",
-};
+
 
 type BackupRestore = { source: string; destination: string } | { workspace: string; transcripts: number };
 
@@ -195,11 +171,14 @@ type WorkspaceLaunchOutcome = "ready" | "starting";
 function BackupPackageControls({
   queue,
   setQueue,
+  restore,
+  setRestore,
 }: {
   queue: BackupQueue | undefined;
   setQueue: (queue: BackupQueue) => void;
+  restore: BackupRestore | null;
+  setRestore: React.Dispatch<React.SetStateAction<BackupRestore | null>>;
 }) {
-  const [restore, setRestore] = useState<BackupRestore | null>(null);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
   const pending = queue?.destination;
@@ -282,53 +261,58 @@ function BackupPackageControls({
   });
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 5, ...backupText }}>
-      <div>A backup package saves board records and terminal transcripts. Repositories, worktrees, linked files, and vaults stay in their original locations.</div>
-      <div style={{ display: "flex", gap: 6 }}>
-        <button className="glass" style={rowBtn} disabled={busy || pending !== null} onClick={() => void scheduleBackup()}>
-          Schedule backup…
-        </button>
-        <button className="glass" style={rowBtn} disabled={busy} onClick={() => void chooseRestore()}>
-          Restore backup…
-        </button>
+    <div className="settings-backup">
+      <div className="settings-row-group">
+        <SettingsRow label="Portable backup" copy="Board records and terminal transcripts. Repositories, worktrees, linked files and vaults stay in place.">
+          <div className="settings-inline-actions">
+            <button className="glass settings-small-button" disabled={busy || pending !== null} onClick={() => void scheduleBackup()}>
+              Schedule backup…
+            </button>
+            <button className="glass settings-small-button" disabled={busy} onClick={() => void chooseRestore()}>
+              Restore backup…
+            </button>
+          </div>
+        </SettingsRow>
+        <SettingsRow label="Workspace folder" copy="Open an existing portable workspace in a separate window.">
+          <button className="glass settings-small-button" disabled={busy} onClick={() => void openWorkspace()}>
+            Open workspace folder…
+          </button>
+        </SettingsRow>
       </div>
-      <button className="glass" style={{ ...rowBtn, alignSelf: "flex-start" }} disabled={busy} onClick={() => void openWorkspace()}>
-        Open workspace folder…
-      </button>
       {pending && (
-        <div>
-          <div role="status">Backup scheduled for <code>{pending}</code>. Quit Canvas and stop any canvasd process using this board, then reopen Canvas.</div>
-          <button className="glass" style={rowBtn} disabled={busy} onClick={() => void cancelBackup()}>
+        <div className="settings-confirmation">
+          <div role="status">Backup scheduled for <code>{pending}</code>. Quit Siurana and stop any canvasd process using this board, then reopen Siurana.</div>
+          <button className="glass settings-small-button" disabled={busy} onClick={() => void cancelBackup()}>
             Cancel scheduled backup
           </button>
         </div>
       )}
       {restore && "source" in restore && (
-        <div role="group" aria-label="Confirm backup restore">
-          <div>Restore <code>{restore.source}</code> into <code>{restore.destination}</code>. Choose a separate folder without Canvas data to keep your current workspace intact. Use a backup you created for a trusted workspace.</div>
-          <div style={{ display: "flex", gap: 6, marginTop: 5 }}>
-            <button className="glass" style={rowBtn} disabled={busy} onClick={() => setRestore(null)}>
+        <div role="group" aria-label="Confirm backup restore" className="settings-confirmation">
+          <div>Restore <code>{restore.source}</code> into <code>{restore.destination}</code>. Choose a separate folder without Siurana data to keep your current workspace intact. Use a backup you created for a trusted workspace.</div>
+          <div className="settings-inline-actions">
+            <button className="glass settings-small-button" disabled={busy} onClick={() => setRestore(null)}>
               Cancel backup restore
             </button>
-            <button className="glass" style={rowBtn} disabled={busy} onClick={() => void confirmRestore()}>
+            <button className="glass settings-small-button" disabled={busy} onClick={() => void confirmRestore()}>
               Restore to this folder
             </button>
           </div>
         </div>
       )}
       {restore && "workspace" in restore && (
-        <div>
+        <div className="settings-confirmation">
           <div role="status">
             Board restored to <code>{restore.workspace}</code> with {restore.transcripts} terminal {restore.transcripts === 1 ? "transcript" : "transcripts"}.
           </div>
-          <button className="glass" style={rowBtn} disabled={busy} onClick={() => void openWorkspace(restore.workspace)}>
+          <button className="glass settings-small-button" disabled={busy} onClick={() => void openWorkspace(restore.workspace)}>
             Open restored workspace
           </button>
         </div>
       )}
-      {busy && !feedback && <div role="status">Working…</div>}
+      {busy && !feedback && <div role="status" className="settings-note">Working…</div>}
       {(feedback ?? queue?.error) && (
-        <div role="status" style={{ color: "var(--cv-accent)" }}>{feedback ?? queue?.error}</div>
+        <div role="status" className="settings-feedback">{feedback ?? queue?.error}</div>
       )}
     </div>
   );
@@ -363,6 +347,7 @@ export function SettingsPanel() {
   const [restorePending, setRestorePending] = useState<boolean | null>(null);
   const [confirmRestore, setConfirmRestore] = useState(false);
   const [backupQueue, setBackupQueue] = useState<BackupQueue>();
+  const [backupRestore, setBackupRestore] = useState<BackupRestore | null>(null);
   const databaseSnapshotPreview = inspectedSnapshot?.preview;
   const snapshotNoteCount = databaseSnapshotPreview?.tableCounts.notes ?? 0;
   const snapshotArtifactCount = databaseSnapshotPreview?.recoverableArtifactCount ?? 0;
@@ -377,6 +362,9 @@ export function SettingsPanel() {
     return SETTINGS_SECTIONS.filter((section) => `${section.label} ${section.keywords}`.toLowerCase().includes(normalizedSettingsQuery));
   }, [normalizedSettingsQuery]);
   const activeSettingsSection = SETTINGS_SECTIONS.find((section) => section.key === activeSection) ?? SETTINGS_SECTIONS[0];
+  const hasVisibleSettingsSections = visibleSettingsSections.length > 0;
+  const settingsInstanceId = useId().replace(/[^a-zA-Z0-9_-]/g, "");
+  const settingsContentRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!inDesktopApp) return;
@@ -405,6 +393,12 @@ export function SettingsPanel() {
     if (!normalizedSettingsQuery || visibleSettingsSections.length === 0) return;
     if (!visibleSettingsSections.some((section) => section.key === activeSection)) setActiveSection(visibleSettingsSections[0].key);
   }, [activeSection, normalizedSettingsQuery, visibleSettingsSections]);
+
+  useEffect(() => {
+    const content = settingsContentRef.current;
+    if (content && typeof content.scrollTo === "function") content.scrollTo({ top: 0 });
+    else if (content) content.scrollTop = 0;
+  }, [activeSection]);
 
   const exportDatabaseSnapshot = async () => {
     if (!inDesktopApp || databaseSnapshotBusy) return;
@@ -545,10 +539,10 @@ export function SettingsPanel() {
                       key={section.key}
                       type="button"
                       role="tab"
-                      id={`settings-tab-${section.key}`}
-                      aria-selected={activeSection === section.key}
-                      aria-controls={`settings-panel-${section.key}`}
-                      className={`settings-tab${activeSection === section.key ? " active" : ""}`}
+                      id={`${settingsInstanceId}-tab-${section.key}`}
+                      aria-selected={hasVisibleSettingsSections && activeSection === section.key}
+                      aria-controls={`${settingsInstanceId}-panel-${section.key}`}
+                      className={`settings-tab${hasVisibleSettingsSections && activeSection === section.key ? " active" : ""}`}
                       onClick={() => setActiveSection(section.key)}
                     >
                       <Icon name={section.icon} size={14} />
@@ -581,17 +575,20 @@ export function SettingsPanel() {
               )}
             </div>
             <div
+              ref={settingsContentRef}
               className="settings-content"
-              role="tabpanel"
-              id={`settings-panel-${activeSection}`}
-              aria-labelledby={`settings-tab-${activeSection}`}
+              role={hasVisibleSettingsSections ? "tabpanel" : undefined}
+              id={`${settingsInstanceId}-panel-${activeSection}`}
+              aria-labelledby={hasVisibleSettingsSections ? `${settingsInstanceId}-tab-${activeSection}` : undefined}
             >
               <div className="settings-page">
-                <header className="settings-page-head">
-                  <h1>{activeSettingsSection.label}</h1>
-                  <p>{activeSettingsSection.description}</p>
-                </header>
-            {activeSection === "appearance" && (
+                {hasVisibleSettingsSections && (
+                  <header className="settings-page-head">
+                    <h1>{activeSettingsSection.label}</h1>
+                    <p>{activeSettingsSection.description}</p>
+                  </header>
+                )}
+            {hasVisibleSettingsSections && activeSection === "appearance" && (
               <>
                 <SettingsSection title="Theme" copy="Choose the canvas shell. The miniature board and the canvas itself both change immediately.">
                   <div className="settings-appearance-layout">
@@ -654,7 +651,7 @@ export function SettingsPanel() {
               </>
             )}
 
-            {activeSection === "canvas" && (
+            {hasVisibleSettingsSections && activeSection === "canvas" && (
               <>
                 <SettingsSection title="Canvas behavior" copy="Small aids that change how cards read and land while you arrange work.">
                   <div className="settings-row-group">
@@ -712,7 +709,7 @@ export function SettingsPanel() {
               </>
             )}
 
-            {activeSection === "notifications" && (
+            {hasVisibleSettingsSections && activeSection === "notifications" && (
               <SettingsSection title="System notifications" copy="Siurana pings you when an agent needs approval or a delegation returns while this tab is in the background.">
                 <SettingsRow label="Browser alerts" copy="Approvals and returned delegations can notify you while this tab is in the background.">
                   <button
@@ -737,7 +734,7 @@ export function SettingsPanel() {
               </SettingsSection>
             )}
 
-            {activeSection === "system" && (
+            {hasVisibleSettingsSections && activeSection === "system" && (
               <>
                 <SettingsSection title="Daemon" copy="The local canvasd process drives agents, terminals and board state.">
                   <div className="settings-status">
@@ -778,7 +775,7 @@ export function SettingsPanel() {
               </>
             )}
 
-            {activeSection === "data" && (
+            {hasVisibleSettingsSections && activeSection === "data" && (
               <>
                 <SettingsSection title="Storage model" copy="What Siurana stores locally, and where each kind of state lives.">
                   <div className="settings-row-group">
@@ -801,7 +798,7 @@ export function SettingsPanel() {
                 {inDesktopApp && (
                   <>
                     <SettingsSection title="Backup package" copy="Save or restore board records and terminal transcripts as a portable package.">
-                      <BackupPackageControls queue={backupQueue} setQueue={setBackupQueue} />
+                      <BackupPackageControls queue={backupQueue} setQueue={setBackupQueue} restore={backupRestore} setRestore={setBackupRestore} />
                     </SettingsSection>
                     <SettingsSection title="Database snapshot" copy="Inspect, export or restore local board records. Terminal transcripts, repositories, worktrees, vault files, CLI credentials and visual settings live separately.">
                       <div className="settings-actions">
@@ -939,7 +936,7 @@ export function SettingsPanel() {
               </>
             )}
 
-            {activeSection === "keyboard" && (
+            {hasVisibleSettingsSections && activeSection === "keyboard" && (
               <SettingsSection title="Current shortcuts">
                 <div className="settings-shortcut-groups">
                   {SHORTCUT_GROUPS.map((group) => (
@@ -959,6 +956,11 @@ export function SettingsPanel() {
                   ))}
                 </div>
               </SettingsSection>
+            )}
+            {!hasVisibleSettingsSections && (
+              <div className="settings-empty-results" role="status">
+                No settings match “{settingsQuery}”.
+              </div>
             )}
               </div>
             </div>
