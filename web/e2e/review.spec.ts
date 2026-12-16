@@ -209,7 +209,7 @@ test("Review renders a workspace worktree diff by file and opens from Source Con
     await page.getByRole("dialog", { name: "Tools panel" }).getByRole("button", { name: "Pencil markups" }).click();
     const pencilOverlay = page.getByTestId("pencil-overlay");
     await expect(pencilOverlay).toBeVisible();
-    await expect(approvalBar).toHaveCount(0);
+    await expect(approvalBar).toBeHidden();
     await page.mouse.move(approvalBarBox!.x + approvalBarBox!.width / 2, approvalBarBox!.y + 8);
     await page.mouse.down();
     await page.mouse.move(approvalBarBox!.x + approvalBarBox!.width / 2 + 28, approvalBarBox!.y + 8);

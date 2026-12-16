@@ -28,7 +28,7 @@ function actionButton(tone: "allow" | "deny" | "neutral"): React.CSSProperties {
 /** Global approval bar — a persistent bottom-center surface whenever any
  * supervised terminal is waiting. Inbox remains the full queue; this bar makes
  * the next decision impossible to miss without opening a panel first. */
-export function ApprovalBar({ rightLane = 0 }: { rightLane?: number }) {
+export function ApprovalBar({ rightLane = 0, suspended = false }: { rightLane?: number; suspended?: boolean }) {
   const approvals = useBoard((s) => s.approvals);
   const approvalRequests = useBoard((s) => s.approvalRequests);
   const agents = useBoard((s) => s.agents);
@@ -74,7 +74,7 @@ export function ApprovalBar({ rightLane = 0 }: { rightLane?: number }) {
         right: rightLane,
         bottom: "calc(var(--cv-control-clearance, 64px) + 46px)",
         zIndex: 41,
-        display: "flex",
+        display: suspended ? "none" : "flex",
         justifyContent: "center",
         pointerEvents: "none",
       }}

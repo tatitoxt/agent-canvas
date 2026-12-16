@@ -63,6 +63,24 @@ it("renders the approval queue and navigates without losing the selected request
   expect(host.textContent).toContain("zed · 2/2");
 });
 
+
+it("keeps the selected request when temporarily suspended", async () => {
+  await act(async () => root.render(<ApprovalBar />));
+  await act(async () => {
+    (host.querySelector("button[aria-label='next approval']") as HTMLButtonElement).click();
+  });
+  expect(host.textContent).toContain("zed · 2/2");
+
+  await act(async () => root.render(<ApprovalBar suspended />));
+  const frame = host.querySelector("[data-testid='global-approval-bar-frame']") as HTMLElement;
+  expect(frame.style.display).toBe("none");
+
+  await act(async () => root.render(<ApprovalBar />));
+  expect(frame.style.display).toBe("flex");
+  expect(host.textContent).toContain("zed · 2/2");
+  expect(host.textContent).toContain("rm -rf build");
+});
+
 it("expands long command previews for touch and keyboard users", async () => {
   await act(async () => root.render(<ApprovalBar />));
   const command = [...host.querySelectorAll("button")].find((candidate) => candidate.getAttribute("aria-expanded") === "false") as HTMLButtonElement;

@@ -101,7 +101,7 @@ test("permission lifecycle: supervised gate approve/deny, ladder cycle, daemon s
   await page.keyboard.press("Control+K");
   const palette = page.getByTestId("command-palette");
   await expect(palette).toBeVisible();
-  await expect(approvalBar).toHaveCount(0);
+  await expect(approvalBar).toBeHidden();
   await page.keyboard.press("Escape");
   await expect(palette).toHaveCount(0);
   await expect(approvalBar).toBeVisible();
