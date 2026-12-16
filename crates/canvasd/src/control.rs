@@ -457,6 +457,23 @@ pub fn snapshot_message(
                 // shell — it reports "exited" once the process is gone, so
                 // only a still-running derived status blocks the resume.
                 let running = live.get(&id).map(|s| *s != "exited").unwrap_or(false);
+                let repo = store
+                    .agent_repo(&id)
+                    .ok()
+                    .flatten()
+                    .map(|repo| {
+                        let path = Path::new(&repo);
+                        std::fs::canonicalize(path)
+                            .unwrap_or_else(|_| path.to_path_buf())
+                            .to_string_lossy()
+                            .to_string()
+                    })
+                    .unwrap_or_else(|| {
+                        std::fs::canonicalize(repo_root)
+                            .unwrap_or_else(|_| repo_root.to_path_buf())
+                            .to_string_lossy()
+                            .to_string()
+                    });
                 let resumable = !running
                     && status == "exited"
                     && store
@@ -481,6 +498,7 @@ pub fn snapshot_message(
                     name,
                     command,
                     worktree,
+                    repo: Some(repo),
                     permission,
                     workspace_id,
                     board_id,
@@ -2389,6 +2407,66 @@ mod tests {
         assert_eq!(
             auth.identity(&replacement),
             Some(ControlIdentity::Agent("agent-1".into()))
+        );
+    }
+
+    #[test]
+    fn snapshot_carries_authoritative_agent_repo_scope() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::open(root.path()).unwrap();
+        store
+            .workspace_created("w1", "Workspace", "/workspace-repo", None)
+            .unwrap();
+        store
+            .agent_spawned(
+                "workspace-agent",
+                "Workspace task",
+                "bash",
+                ".canvas-worktrees/workspace-agent",
+                Some("w1"),
+                "supervised",
+                None,
+                None,
+            )
+            .unwrap();
+        store
+            .agent_spawned(
+                "board-agent",
+                "Board task",
+                "bash",
+                ".canvas-worktrees/board-agent",
+                None,
+                "supervised",
+                None,
+                None,
+            )
+            .unwrap();
+
+        let snapshot = snapshot_message(
+            &store,
+            &AgentManager::new(),
+            root.path(),
+            None,
+            HashMap::new(),
+        )
+        .unwrap();
+        let json = serde_json::to_value(snapshot).unwrap();
+        let agents = json["agents"].as_array().unwrap();
+        let repo_for = |id: &str| {
+            agents
+                .iter()
+                .find(|agent| agent["agent_id"] == id)
+                .and_then(|agent| agent["repo"].as_str())
+                .unwrap()
+                .to_string()
+        };
+        assert_eq!(repo_for("workspace-agent"), "/workspace-repo");
+        assert_eq!(
+            repo_for("board-agent"),
+            std::fs::canonicalize(root.path())
+                .unwrap()
+                .to_string_lossy()
+                .to_string()
         );
     }
 

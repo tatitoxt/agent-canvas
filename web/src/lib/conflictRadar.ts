@@ -5,6 +5,7 @@ export type ConflictRadarAgent = {
   pathDetails?: Array<{ original_path?: string }>;
   workspace_id?: string | null;
   worktree?: string;
+  repo?: string;
   branch?: string;
 };
 
@@ -19,6 +20,7 @@ function normalizePath(path: string) {
 }
 
 function conflictScope(agent: ConflictRadarAgent) {
+  if (agent.repo) return `repo:${normalizePath(agent.repo)}`;
   const worktree = normalizePath(agent.worktree ?? "");
   const marker = "/.canvas-worktrees/";
   const index = worktree.indexOf(marker);

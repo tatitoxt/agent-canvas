@@ -219,6 +219,8 @@ export type LiveAgent = {
   branch?: string;
   /** Path of the agent's git worktree on disk (`.canvas-worktrees/<id>`). */
   worktree?: string;
+  /** Repository root containing the worktree, when supplied by the daemon. */
+  repo?: string;
   status: AgentStatus | "exited";
   statusSource?: StatusSource;
   paused?: boolean;

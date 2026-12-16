@@ -164,8 +164,10 @@ test("Review renders a workspace worktree diff by file and opens from Source Con
     const workspaceId = (snapshot.workspaces ?? []).find((workspace: { name?: string; workspace_id?: string }) => workspace.name === workspaceName)?.workspace_id;
     const forked = (snapshot.agents ?? []).find((agent: { workspace_id?: string; name?: string }) => agent.workspace_id === workspaceId && agent.name?.endsWith(" fork"));
     expect(forked?.agent_id).toBeTruthy();
+    expect(forked?.repo).toBe(repo);
     const source = (snapshot.agents ?? []).find((agent: { workspace_id?: string; name?: string }) => agent.workspace_id === workspaceId && !agent.name?.endsWith(" fork"));
     expect(source?.agent_id).toBeTruthy();
+    expect(source?.repo).toBe(repo);
     const sourceBox = await page.locator(`.react-flow__node[data-id='${source.agent_id}']`).boundingBox();
     const forkBox = await page.locator(`.react-flow__node[data-id='${forked.agent_id}']`).boundingBox();
     expect(sourceBox).toBeTruthy();

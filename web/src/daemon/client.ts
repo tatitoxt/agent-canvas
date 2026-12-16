@@ -84,6 +84,8 @@ export type SnapshotAgent = {
   name: string;
   command: string;
   worktree: string;
+  /** Repository root containing the worktree, when the daemon supports it. */
+  repo?: string;
   status: string;
   status_source?: "process" | "canvas" | "heuristic" | "hook" | "stored";
   paused?: boolean;
