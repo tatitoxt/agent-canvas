@@ -3215,6 +3215,13 @@ test("expanded Library does not squeeze maximized card controls away", async ({ 
   expect(card!.width).toBeGreaterThan(220);
   const railRight = await page.locator(".cv-left-rail > nav").first().evaluate((rail) => rail.getBoundingClientRect().right);
   expect(card!.x).toBeGreaterThanOrEqual(railRight + 9);
+  const cornerOverlap = await panel.evaluate((cardElement) => {
+    const corner = document.querySelector(".cv-left-rail-corner")!.getBoundingClientRect();
+    const rect = cardElement.getBoundingClientRect();
+    return Math.max(0, Math.min(corner.right, rect.right) - Math.max(corner.left, rect.left))
+      * Math.max(0, Math.min(corner.bottom, rect.bottom) - Math.max(corner.top, rect.top));
+  });
+  expect(cornerOverlap).toBe(0);
   const close = panel.getByRole("button", { name: "Close panel" });
   await expect(close).toBeVisible();
   const closeHit = await close.evaluate((button) => {

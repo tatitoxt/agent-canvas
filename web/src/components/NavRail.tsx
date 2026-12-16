@@ -523,7 +523,7 @@ export const NavRail = memo(function NavRail({ active, onSelect }: { active: str
       </nav>
       <div style={{ flex: 1 }} />
 
-      <div style={{ display: "flex", alignItems: "center", gap: 8, pointerEvents: "auto", marginBottom: bottomChromeLift }}>
+      <div className="cv-left-rail-corner" style={{ display: "flex", alignItems: "center", gap: 8, pointerEvents: "auto", marginBottom: bottomChromeLift }}>
         <ExtrasBubble side="left" onSelect={onSelect} />
         <OrchestratorsBubble />
       </div>

@@ -27,6 +27,7 @@ export function readSafeCanvasLeft(canvasBounds: CanvasBounds) {
 const MAXIMIZE_CHROME_SELECTORS = [
   ".cv-topbar-fuse",
   ".cv-left-rail > nav",
+  ".cv-left-rail-corner",
   ".cv-right-rail > nav",
   ".cv-bottom-dock-actions",
   ".cv-bottom-dock-dex-wrap",
