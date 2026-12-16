@@ -680,25 +680,47 @@ fn apply_autonomy_chain(tx: &Transaction<'_>, target: &PlanTask, actor: &str) ->
 /// the human deliverable-review gate. A task explicitly marked YOLO or stop-before is
 /// itself a checkpoint and still returns to review. Command approvals and
 /// connector/delegation guardrails are outside this state machine entirely.
+fn has_rejected_upstream(conn: &rusqlite::Connection, target_id: i64) -> Result<bool> {
+    let rejected: bool = conn.query_row(
+        "WITH RECURSIVE upstream(id) AS (
+           SELECT depends_on FROM plan_task_deps WHERE task_id=?1
+           UNION
+           SELECT d.depends_on FROM plan_task_deps d JOIN upstream ON d.task_id=upstream.id
+         )
+         SELECT EXISTS(
+           SELECT 1 FROM plan_tasks t
+           JOIN upstream ON t.id=upstream.id
+           WHERE t.state='rejected'
+         )",
+        [target_id],
+        |row| row.get(0),
+    )?;
+    Ok(rejected)
+}
+
 fn skips_review_for_active_chain(conn: &rusqlite::Connection, task: &PlanTask) -> Result<bool> {
     if task.autonomy != "review" {
         return Ok(false);
     }
-    let active: bool = conn.query_row(
+    let mut stmt = conn.prepare(
         "WITH RECURSIVE downstream(id) AS (
            SELECT task_id FROM plan_task_deps WHERE depends_on=?1
            UNION
            SELECT d.task_id FROM plan_task_deps d JOIN downstream ON d.depends_on=downstream.id
          )
-         SELECT EXISTS(
-           SELECT 1 FROM plan_tasks t
-           JOIN downstream ON t.id=downstream.id
-           WHERE t.autonomy IN ('yolo','stop_before') AND t.state NOT IN ('done','rejected')
-         )",
-        [task.id],
-        |row| row.get(0),
+         SELECT DISTINCT t.id FROM plan_tasks t
+         JOIN downstream ON t.id=downstream.id
+         WHERE t.autonomy IN ('yolo','stop_before') AND t.state NOT IN ('done','rejected')",
     )?;
-    Ok(active)
+    let target_ids = stmt
+        .query_map([task.id], |row| row.get::<_, i64>(0))?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    for target_id in target_ids {
+        if !has_rejected_upstream(conn, target_id)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 impl Store {
@@ -2195,6 +2217,39 @@ mod tests {
         finish_task(&store, checkpoint);
         assert_eq!(task_state(&store, checkpoint), "review");
         assert!(!task_ready(&store, target));
+    }
+
+    #[test]
+    fn rejected_prerequisite_pauses_the_intermediate_review_bypass() {
+        let (_root, store) = store();
+        let rejected = propose(&store, "rejected", "Rejected prerequisite", vec![]);
+        let work = propose(&store, "work", "Parallel work", vec![]);
+        let target = propose_with_autonomy(
+            &store,
+            "target",
+            "Target",
+            vec![PlanTaskRef::Id(rejected), PlanTaskRef::Id(work)],
+            "yolo",
+        );
+        assert_eq!(task_state(&store, target), "todo");
+        store
+            .plan_task_action(
+                PlanTaskAction::SetState {
+                    task_id: rejected,
+                    state: "rejected".into(),
+                    reason: Some("not viable".into()),
+                },
+                "operator",
+            )
+            .unwrap();
+
+        start_task(&store, work);
+        finish_task(&store, work);
+        assert_eq!(
+            task_state(&store, work),
+            "review",
+            "a target blocked by a rejected prerequisite must not keep auto-accepting upstream work"
+        );
     }
 
     #[test]
