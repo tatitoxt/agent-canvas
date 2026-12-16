@@ -44,7 +44,7 @@ export function SearchPanel({
 
   return (
     <div
-      style={{ position: "absolute", inset: 0, zIndex: 40, background: "rgba(10,10,12,0.55)", backdropFilter: "blur(4px)" }}
+      style={{ position: "absolute", inset: 0, zIndex: 42, background: "rgba(10,10,12,0.55)", backdropFilter: "blur(4px)" }}
       onClick={onClose}
     >
       <div

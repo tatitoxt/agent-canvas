@@ -93,6 +93,29 @@ test("permission lifecycle: supervised gate approve/deny, ladder cycle, daemon s
   const approvalZ = await page.getByTestId("global-approval-bar-frame").evaluate((el) => Number(getComputedStyle(el).zIndex));
   expect(approvalZ).toBeGreaterThan(terminalZ);
   await expect(approvalBar.getByRole("button", { name: "allow" })).toBeVisible();
+
+  // A modal palette in a short window wins hit-testing wherever it overlaps
+  // the approval surface; palette clicks must never become approval clicks.
+  const viewport = page.viewportSize();
+  await page.setViewportSize({ width: 680, height: 520 });
+  await page.keyboard.press("Control+K");
+  const palette = page.getByTestId("command-palette");
+  await expect(palette).toBeVisible();
+  await palette.locator("input").fill("spawn");
+  const paletteBox = await palette.boundingBox();
+  const overlapApprovalBox = await approvalBar.boundingBox();
+  expect(paletteBox).toBeTruthy();
+  expect(overlapApprovalBox).toBeTruthy();
+  const hitX = (Math.max(paletteBox!.x, overlapApprovalBox!.x) + Math.min(paletteBox!.x + paletteBox!.width, overlapApprovalBox!.x + overlapApprovalBox!.width)) / 2;
+  const hitY = (Math.max(paletteBox!.y, overlapApprovalBox!.y) + Math.min(paletteBox!.y + paletteBox!.height, overlapApprovalBox!.y + overlapApprovalBox!.height)) / 2;
+  const hitIsPalette = await page.evaluate(([x, y]) => {
+    return Boolean(document.elementFromPoint(x, y)?.closest('[data-testid="command-palette"]'));
+  }, [hitX, hitY]);
+  expect(hitIsPalette, "command palette must intercept overlapping clicks").toBe(true);
+  await page.keyboard.press("Escape");
+  await expect(palette).toHaveCount(0);
+  if (viewport) await page.setViewportSize(viewport);
+
   await drawer.locator("button[title='restore']").click();
 
   // Approve through the live Inbox panel — the stashed payload executes.

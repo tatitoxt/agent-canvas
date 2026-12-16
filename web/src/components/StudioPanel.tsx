@@ -21,7 +21,7 @@ export function StudioPanel() {
       style={{
         position: "absolute",
         inset: 0,
-        zIndex: 40,
+        zIndex: 42,
         display: "grid",
         placeItems: "center",
         background: "color-mix(in srgb, var(--cv-base) 62%, transparent)",
