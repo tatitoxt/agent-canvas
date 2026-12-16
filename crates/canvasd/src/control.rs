@@ -819,7 +819,7 @@ async fn read_bootstrap_token(socket: &mut WebSocket) -> Option<String> {
     }
 }
 
-fn snapshot_for(state: &ControlSocketState) -> Result<ServerMsg> {
+fn snapshot_for(state: &ControlSocketState, identity: &ControlIdentity) -> Result<ServerMsg> {
     let orchestrator = &state.orchestrator;
     let mut snapshot = snapshot_message(
         &orchestrator.store,
@@ -832,6 +832,11 @@ fn snapshot_for(state: &ControlSocketState) -> Result<ServerMsg> {
         if let ServerMsg::Snapshot { features, .. } = &mut snapshot {
             features.push("connectors_slack_post".to_string());
             features.push("connectors_slack_grant_delete".to_string());
+        }
+    }
+    if let ControlIdentity::Agent(caller) = identity {
+        if let ServerMsg::Snapshot { plan_tasks, .. } = &mut snapshot {
+            filter_plan_tasks_for_agent(&orchestrator.store, caller, plan_tasks);
         }
     }
     Ok(snapshot)
@@ -871,7 +876,7 @@ async fn handle_socket(
 
     // Replay board state first — canvasctl's `agents` and `boards` commands
     // are snapshot-only clients and never send a request frame.
-    match snapshot_for(&state) {
+    match snapshot_for(&state, &identity) {
         Ok(snapshot) => {
             if let Ok(text) = serde_json::to_string(&snapshot) {
                 if socket.send(Message::Text(text.into())).await.is_err() {
@@ -922,9 +927,19 @@ async fn handle_socket(
                 }
             }
             control = control_rx.recv() => match control {
-                Ok(msg) => {
-                    if !connector_result_visible(&identity, &msg) {
+                Ok(mut msg) => {
+                    if !connector_result_visible(&identity, &msg)
+                        || !plan_tasks_result_visible(&identity, &msg)
+                    {
                         continue;
+                    }
+                    if let (ControlIdentity::Agent(caller), ServerMsg::PlanTasksChanged { tasks, .. }) =
+                        (&identity, &mut msg)
+                    {
+                        filter_plan_tasks_for_agent(&state.orchestrator.store, caller, tasks);
+                        if tasks.is_empty() {
+                            continue;
+                        }
                     }
                     let Ok(text) = serde_json::to_string(&msg) else {
                         continue;
@@ -1380,6 +1395,51 @@ fn connector_management_allowed(state: &ControlSocketState, identity: &ControlId
     false
 }
 
+/// Board/workspace scope a verified agent credential may observe in the
+/// Plan-DAG. Board-local tasks are shared with every agent on that board;
+/// workspace tasks stay inside their owning workspace.
+pub fn agent_plan_scope(store: &Store, caller: &str) -> Option<(String, Option<String>)> {
+    let parent = store.agent_record(caller).ok().flatten()?;
+    Some((
+        parent.7.as_deref().unwrap_or("main").to_string(),
+        parent.5.clone(),
+    ))
+}
+
+pub fn plan_task_visible_in_scope(
+    task: &crate::store::tasks::PlanTask,
+    board_id: &str,
+    workspace_id: Option<&str>,
+) -> bool {
+    task.board_id == board_id
+        && task
+            .workspace_id
+            .as_deref()
+            .is_none_or(|workspace| Some(workspace) == workspace_id)
+}
+
+pub fn filter_plan_tasks_for_agent(
+    store: &Store,
+    caller: &str,
+    tasks: &mut Vec<crate::store::tasks::PlanTask>,
+) {
+    if let Some((board_id, workspace_id)) = agent_plan_scope(store, caller) {
+        tasks.retain(|task| plan_task_visible_in_scope(task, &board_id, workspace_id.as_deref()));
+    } else {
+        tasks.clear();
+    }
+}
+
+fn plan_tasks_result_visible(identity: &ControlIdentity, msg: &ServerMsg) -> bool {
+    let ServerMsg::PlanTasks { agent_id, .. } = msg else {
+        return true;
+    };
+    match identity {
+        ControlIdentity::Operator => true,
+        ControlIdentity::Agent(caller) => agent_id.as_deref() == Some(caller.as_str()),
+    }
+}
+
 /// Authorize and normalize one Plan-DAG action for an agent-bound control
 /// credential. Operators are intentionally not handled here: this is the
 /// least-privilege seam shared by the daemon transport and the native socket.
@@ -1390,12 +1450,8 @@ pub fn authorize_agent_plan_task(
 ) -> Result<crate::store::tasks::PlanTaskAction, String> {
     use crate::store::tasks::PlanTaskAction;
 
-    let parent = store
-        .agent_record(caller)
-        .map_err(|error| error.to_string())?
+    let (parent_board, parent_workspace) = agent_plan_scope(store, caller)
         .ok_or_else(|| "authenticated agent is no longer registered".to_string())?;
-    let parent_board = parent.7.as_deref().unwrap_or("main").to_string();
-    let parent_workspace = parent.5.clone();
     let board_error = || "task board does not match the authenticated agent".to_string();
 
     let scoped_board = match &action {
@@ -1635,6 +1691,10 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
                 ControlIdentity::Operator => "operator".to_string(),
                 ControlIdentity::Agent(agent) => format!("agent:{agent}"),
             };
+            let response_agent_id = match identity {
+                ControlIdentity::Operator => None,
+                ControlIdentity::Agent(agent) => Some(agent.clone()),
+            };
             let outcome = (|| -> Result<crate::store::tasks::PlanTaskData, String> {
                 let action = if let ControlIdentity::Agent(caller) = identity {
                     authorize_agent_plan_task(&orchestrator.store, caller, action)?
@@ -1649,11 +1709,13 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
             let response = match outcome {
                 Ok(data) => ServerMsg::PlanTasks {
                     request_id,
+                    agent_id: response_agent_id.clone(),
                     data: Some(data),
                     error: None,
                 },
                 Err(error) => ServerMsg::PlanTasks {
                     request_id,
+                    agent_id: response_agent_id,
                     data: None,
                     error: Some(error),
                 },

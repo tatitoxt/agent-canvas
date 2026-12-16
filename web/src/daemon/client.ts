@@ -310,7 +310,13 @@ export type ForkOutputResult = {
 export type ServerMsg =
   | { type: "spawn_failed"; name: string; message: string }
   | { type: "bots"; request_id: string; data: BotData | null; error: string | null }
-  | { type: "plan_tasks"; request_id: string; data: PlanTaskData | null; error: string | null }
+  | {
+      type: "plan_tasks";
+      request_id: string;
+      agent_id?: string | null;
+      data: PlanTaskData | null;
+      error: string | null;
+    }
   | { type: "plan_tasks_changed"; board_id: string; tasks: SnapshotPlanTask[] }
   | { type: "task_branches"; request_id: string; branches: string[]; error?: string }
   | { type: "connector_list_result"; request_id: string; board_id: string; connectors: ConnectorRecord[]; grants: ConnectorGrant[]; audit: ConnectorAuditEvent[]; error?: string | null }

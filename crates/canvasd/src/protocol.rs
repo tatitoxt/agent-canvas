@@ -693,6 +693,10 @@ pub enum ServerMsg {
     },
     PlanTasks {
         request_id: String,
+        /// Agent credential this requester-oriented reply belongs to. Native
+        /// control sockets use it to keep audit history off other agents.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent_id: Option<String>,
         data: Option<crate::store::tasks::PlanTaskData>,
         error: Option<String>,
     },

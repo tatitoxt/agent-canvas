@@ -27,8 +27,8 @@ use canvasd::agent::{
 use canvasd::chain::{command_cli, substitute_cli};
 use canvasd::connectors::secrets::ConnectorSecretStore;
 use canvasd::control::{
-    authorize_agent_plan_task, automation_to_snapshot, generate_token, loop_to_snapshot,
-    plan_tasks_changed_event, token_eq, uuid_like, ControlAuth, ControlIdentity,
+    authorize_agent_plan_task, automation_to_snapshot, filter_plan_tasks_for_agent, generate_token,
+    loop_to_snapshot, plan_tasks_changed_event, token_eq, uuid_like, ControlAuth, ControlIdentity,
     SharedWsIngressLimiter, TokenScope,
 };
 use canvasd::protocol;
@@ -1658,6 +1658,11 @@ async fn handle_socket(
                     });
                 }
             }
+            if let ClientPrincipal::Agent(caller) = &principal {
+                if let ServerMsg::Snapshot { plan_tasks, .. } = &mut snapshot {
+                    filter_plan_tasks_for_agent(&state.store, caller, plan_tasks);
+                }
+            }
             #[derive(serde::Serialize)]
             struct SocketSnapshot {
                 #[serde(flatten)]
@@ -1724,7 +1729,7 @@ async fn handle_socket(
             match rx.recv().await {
                 // A private profile must never be delivered by the shared event stream.
                 Ok(Event::Control(ServerMsg::Bots { .. })) => continue,
-                Ok(Event::Control(msg)) => {
+                Ok(Event::Control(mut msg)) => {
                     // Connector replies are requester-oriented and can carry
                     // workspace/account metadata. Operators receive them;
                     // observers never do; agents receive only the result for
@@ -1801,6 +1806,16 @@ async fn handle_socket(
                             _ => false,
                         };
                         if private_terminal_event {
+                            continue;
+                        }
+                    }
+                    if let (
+                        ClientPrincipal::Agent(caller),
+                        ServerMsg::PlanTasksChanged { tasks, .. },
+                    ) = (&writer_principal, &mut msg)
+                    {
+                        filter_plan_tasks_for_agent(&writer_state.store, caller, tasks);
+                        if tasks.is_empty() {
                             continue;
                         }
                     }
@@ -2306,6 +2321,7 @@ fn handle_client_msg_scoped(
                     Err(message) => {
                         send_control(ServerMsg::PlanTasks {
                             request_id: request_id.clone(),
+                            agent_id: Some(caller.clone()),
                             data: None,
                             error: Some(message),
                         });
@@ -2409,6 +2425,10 @@ fn handle_client_msg_scoped(
                 ClientPrincipal::Agent(agent) => format!("agent:{agent}"),
                 _ => "operator".to_string(),
             };
+            let response_agent_id = match &principal {
+                ClientPrincipal::Agent(agent) => Some(agent.clone()),
+                _ => None,
+            };
             let (data, error) = match state.store.plan_task_action(action, &actor) {
                 Ok(data) => (Some(data), None),
                 Err(error) => (None, Some(error.to_string())),
@@ -2421,6 +2441,7 @@ fn handle_client_msg_scoped(
             };
             send_control(ServerMsg::PlanTasks {
                 request_id,
+                agent_id: response_agent_id,
                 data,
                 error,
             });

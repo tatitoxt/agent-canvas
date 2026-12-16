@@ -447,6 +447,8 @@ async fn canvasctl_plan_tasks_roundtrip_through_native_control() {
                 "propose",
                 "--title",
                 "native plan task",
+                "--brief",
+                "native instructions",
                 "--key",
                 "native-plan",
             ],
@@ -534,9 +536,90 @@ async fn canvasctl_plan_tasks_roundtrip_through_native_control() {
         String::from_utf8_lossy(&shown.stderr)
     );
     let shown = String::from_utf8_lossy(&shown.stdout);
+    assert!(shown.contains("brief	native instructions"), "{shown}");
     assert!(
         shown.contains("finish_summary	native control done"),
         "{shown}"
+    );
+}
+
+#[tokio::test]
+async fn plan_task_replies_and_events_stay_inside_agent_scope() {
+    use futures_util::StreamExt;
+
+    let server = ControlServer::start().await;
+    server
+        .orchestrator
+        .store
+        .workspace_created("ws-scope", "Scoped", ".", Some("main"))
+        .unwrap();
+    for (id, workspace) in [("agent-a", Some("ws-scope")), ("agent-b", None)] {
+        server
+            .orchestrator
+            .store
+            .agent_spawned(id, id, "bash", ".", workspace, "auto", Some("main"), None)
+            .unwrap();
+    }
+    let token_a = server.auth.issue_agent_token("agent-a");
+    let token_b = server.auth.issue_agent_token("agent-b");
+    let connect = |token: String| async move {
+        let (mut ws, _) = tokio_tungstenite::connect_async(format!(
+            "ws://127.0.0.1:{}/ws?token={token}",
+            server.port
+        ))
+        .await
+        .unwrap();
+        let snapshot = wait_for(&mut ws, |v| v["type"] == "snapshot").await;
+        (ws, snapshot)
+    };
+    let (mut ws_a, _) = connect(token_a).await;
+    let (mut ws_b, _) = connect(token_b).await;
+
+    let proposed = server
+        .ctl(
+            &[
+                "task",
+                "propose",
+                "--title",
+                "workspace secret instructions",
+                "--workspace",
+                "ws-scope",
+            ],
+            None,
+        )
+        .await;
+    assert!(
+        proposed.status.success(),
+        "propose failed: {}",
+        String::from_utf8_lossy(&proposed.stderr)
+    );
+
+    let visible = wait_for(&mut ws_a, |v| {
+        v["type"] == "plan_tasks_changed"
+            && v["tasks"].as_array().is_some_and(|tasks| {
+                tasks
+                    .iter()
+                    .any(|task| task["title"] == "workspace secret instructions")
+            })
+    })
+    .await;
+    assert_eq!(visible["type"], "plan_tasks_changed");
+
+    let leaked = tokio::time::timeout(Duration::from_millis(300), ws_b.next()).await;
+    assert!(
+        leaked.is_err(),
+        "out-of-scope agent received a plan task frame: {leaked:?}"
+    );
+
+    let (ws_b_reconnected, snapshot) = connect(server.auth.issue_agent_token("agent-b")).await;
+    drop(ws_b_reconnected);
+    assert!(
+        !snapshot["plan_tasks"].as_array().is_some_and(|tasks| {
+            tasks
+                .iter()
+                .any(|task| task["title"] == "workspace secret instructions")
+        }),
+        "out-of-scope task appeared in agent snapshot: {snapshot}"
     );
 }
 
