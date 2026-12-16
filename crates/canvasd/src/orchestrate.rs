@@ -576,14 +576,23 @@ impl Orchestrator {
 
         self.watch_exits(exit_rx, ready_rx, workspace_id.map(str::to_string));
 
-        let repo_root = match workspace_id {
-            Some(workspace) => PathBuf::from(
-                self.store
-                    .workspace_repo(workspace)
-                    .map_err(|e| e.to_string())?
-                    .ok_or_else(|| "workspace no longer exists".to_string())?,
-            ),
-            None => self.repo_root.clone(),
+        let repo_root = if let Some(existing_id) = existing_id {
+            // Respawn must reopen the durable worktree the agent already used.
+            // Workspace membership can intentionally be gone by then; resolving
+            // from the request would create a fresh checkout in the board repo.
+            self.store
+                .agent_repo_root(existing_id, &self.repo_root)
+                .map_err(|e| e.to_string())?
+        } else {
+            match workspace_id {
+                Some(workspace) => PathBuf::from(
+                    self.store
+                        .workspace_repo(workspace)
+                        .map_err(|e| e.to_string())?
+                        .ok_or_else(|| "workspace no longer exists".to_string())?,
+                ),
+                None => self.repo_root.clone(),
+            }
         };
         // Named account: per-account config dir so several sign-ins of the
         // same CLI coexist.

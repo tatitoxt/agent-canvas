@@ -4942,6 +4942,107 @@ async fn forget_after_workspace_deletion_cleans_original_workspace_worktree() {
     );
 }
 
+#[tokio::test]
+async fn respawn_after_workspace_deletion_reopens_original_worktree() {
+    let workspace_repo = temp_git_repo("workspace-respawn");
+    let d = Daemon::start();
+    let (mut ws, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .expect("ws connect");
+    let _snapshot = next_ctrl(&mut ws, Duration::from_secs(3)).await;
+    ws.send(Message::Text(
+        json!({"cmd":"create_workspace","name":"respawn-workspace","repo":workspace_repo.to_string_lossy()})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let created = collect_until(&mut ws, Duration::from_secs(4), |m| {
+        m["type"] == "workspace_created"
+    })
+    .await;
+    let workspace_id = created
+        .iter()
+        .find(|m| m["type"] == "workspace_created")
+        .expect("workspace should be created")["workspace_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    ws.send(Message::Text(
+        json!({
+            "cmd":"spawn_agent", "name":"workspace-respawn", "command":"bash",
+            "cwd":".", "workspace_id":workspace_id, "permission":"auto"
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let spawned = collect_until(&mut ws, Duration::from_secs(5), |m| m["type"] == "spawned").await;
+    let agent_id = spawned
+        .iter()
+        .find(|m| m["type"] == "spawned")
+        .expect("agent should spawn")["agent_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let original_worktree = workspace_repo.join(".canvas-worktrees").join(&agent_id);
+    std::fs::write(original_worktree.join("marker.txt"), "original work").unwrap();
+    ws.send(Message::Text(
+        json!({"cmd":"confirm_destructive","agent_id":agent_id,"action":"kill"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let killed = collect_until(&mut ws, Duration::from_secs(5), |m| {
+        m["type"] == "status" && m["agent_id"] == agent_id && m["status"] == "exited"
+    })
+    .await;
+    assert!(
+        killed.iter().any(|m| m["type"] == "status"),
+        "agent should exit before workspace deletion: {killed:?}"
+    );
+    ws.send(Message::Text(
+        json!({"cmd":"delete_workspace","workspace_id":workspace_id})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let deleted = collect_until(&mut ws, Duration::from_secs(4), |m| {
+        m["type"] == "workspace_deleted"
+    })
+    .await;
+    assert!(
+        deleted.iter().any(|m| m["type"] == "workspace_deleted"),
+        "workspace should delete once the agent is dead: {deleted:?}"
+    );
+    ws.send(Message::Text(
+        json!({"cmd":"respawn_agent","agent_id":agent_id})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let respawned = collect_until(&mut ws, Duration::from_secs(6), |m| {
+        m["type"] == "spawned" && m["agent_id"] == agent_id
+    })
+    .await;
+    assert!(
+        respawned.iter().any(|m| m["type"] == "spawned"),
+        "detached workspace agent should respawn: {respawned:?}"
+    );
+    assert!(
+        original_worktree.join("marker.txt").exists(),
+        "respawn must keep the original workspace checkout"
+    );
+    assert!(
+        !d.repo.join(".canvas-worktrees").join(&agent_id).exists(),
+        "respawn must not create a replacement checkout in the board repo"
+    );
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn workspace_deletion_during_spawn_preserves_original_repo_and_detaches() {

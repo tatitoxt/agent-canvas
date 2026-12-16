@@ -1115,14 +1115,21 @@ fn spawn_agent_inner(
         }
     });
 
-    let repo_root = match workspace_id {
-        Some(workspace) => PathBuf::from(
-            state
-                .store
-                .workspace_repo(workspace)?
-                .ok_or_else(|| anyhow!("workspace no longer exists"))?,
-        ),
-        None => state.repo_root.clone(),
+    let repo_root = if let Some(existing_id) = existing_id {
+        // Respawn must reopen the durable worktree the agent already used.
+        // Workspace membership can intentionally be gone by then; resolving
+        // from the request would create a fresh checkout in the board repo.
+        state.store.agent_repo_root(existing_id, &state.repo_root)?
+    } else {
+        match workspace_id {
+            Some(workspace) => PathBuf::from(
+                state
+                    .store
+                    .workspace_repo(workspace)?
+                    .ok_or_else(|| anyhow!("workspace no longer exists"))?,
+            ),
+            None => state.repo_root.clone(),
+        }
     };
     // Board: explicit, else the workspace's board, else 'main'. Resolve it
     // before launch because bot reservations are keyed by board and the first
