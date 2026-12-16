@@ -455,7 +455,7 @@ export const NavRail = memo(function NavRail({ active, onSelect }: { active: str
     );
 
   return (
-    <div ref={railRef} className="cv-left-rail" style={{ ...railCol, top: 112, alignItems: expanded ? "stretch" : "center", width: expanded ? 196 : undefined }}>
+    <div ref={railRef} className="cv-left-rail" style={{ ...railCol, top: 112, alignItems: expanded ? "stretch" : "flex-start", width: expanded ? 196 : undefined }}>
       <nav
         className={expanded ? "glass cv-left-rail-library-expanded" : "glass"}
         style={{
@@ -523,7 +523,7 @@ export const NavRail = memo(function NavRail({ active, onSelect }: { active: str
       </nav>
       <div style={{ flex: 1 }} />
 
-      <div style={{ display: "flex", flexDirection: expanded ? "row" : "column", alignItems: "center", gap: 8, pointerEvents: "auto", marginBottom: bottomChromeLift }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 8, pointerEvents: "auto", marginBottom: bottomChromeLift }}>
         <ExtrasBubble side="left" onSelect={onSelect} />
         <OrchestratorsBubble />
       </div>

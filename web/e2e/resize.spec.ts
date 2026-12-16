@@ -450,3 +450,21 @@ test("orchestrator card resizes from edge and corner, persists across reload", a
   expect(box!.width / scale, "remounted width matches the persisted size").toBeCloseTo(afterCorner.w, -1);
   expect(box!.height / scale, "remounted height matches the persisted size").toBeCloseTo(afterCorner.h, -1);
 });
+
+test("collapsed Library tools stay scrollable in short windows", async ({ page }) => {
+  await page.setViewportSize({ width: 780, height: 320 });
+  await boot(page);
+  await expect(page.locator(".cv-left-rail button[title^='browse and preview']").first()).toBeVisible();
+  const scroller = page.locator(".cv-left-rail > nav .cv-menu-scroll").first();
+  const metrics = await scroller.evaluate((el) => ({ clientHeight: el.clientHeight, scrollHeight: el.scrollHeight }));
+  expect(metrics.clientHeight).toBeGreaterThan(30);
+  expect(metrics.scrollHeight).toBeGreaterThan(metrics.clientHeight);
+  await scroller.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+  expect(await scroller.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+  const notesVisible = await page.locator(".cv-left-rail button[title^='notes and tasks']").first().evaluate((button) => {
+    const rect = button.getBoundingClientRect();
+    const clip = button.closest("nav")!.getBoundingClientRect();
+    return rect.bottom > clip.top && rect.top < clip.bottom;
+  });
+  expect(notesVisible).toBe(true);
+});
