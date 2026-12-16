@@ -1543,7 +1543,8 @@ impl Orchestrator {
                         .ok()
                         .flatten()
                         .and_then(|row| {
-                            crate::agent::task_root(&self.store, &self.repo_root, row.5.as_deref())
+                            self.store
+                                .agent_repo_root(agent_id, &self.repo_root)
                                 .ok()
                                 .map(|repo| (row.1, repo))
                         });

@@ -165,6 +165,49 @@ impl Daemon {
     }
 }
 
+fn temp_git_repo(tag: &str) -> std::path::PathBuf {
+    let repo = std::env::temp_dir().join(format!(
+        "canvasd-e2e-{tag}-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&repo).unwrap();
+    for args in [vec!["init", "-q"], vec!["add", "."]] {
+        let output = Command::new("git")
+            .args(&args)
+            .current_dir(&repo)
+            .output()
+            .expect("initialize workspace repo");
+        assert!(
+            output.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    std::fs::write(repo.join("seed.txt"), "workspace seed").unwrap();
+    let add = Command::new("git")
+        .args(["add", "seed.txt"])
+        .current_dir(&repo)
+        .output()
+        .expect("stage workspace seed");
+    assert!(add.status.success());
+    let commit = Command::new("git")
+        .args(["commit", "-qm", "seed"])
+        .current_dir(&repo)
+        .env("GIT_AUTHOR_NAME", "e2e")
+        .env("GIT_AUTHOR_EMAIL", "e2e@canvas")
+        .env("GIT_COMMITTER_NAME", "e2e")
+        .env("GIT_COMMITTER_EMAIL", "e2e@canvas")
+        .output()
+        .expect("commit workspace seed");
+    assert!(
+        commit.status.success(),
+        "git commit failed: {}",
+        String::from_utf8_lossy(&commit.stderr)
+    );
+    repo
+}
+
 fn mock_slack_server() -> (String, std::thread::JoinHandle<usize>) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
@@ -4751,6 +4794,108 @@ async fn forget_preserves_dirty_worktree() {
     assert!(
         worktree.join("uncommitted.txt").exists(),
         "uncommitted work must survive forget cleanup"
+    );
+}
+
+#[tokio::test]
+async fn forget_after_workspace_deletion_cleans_original_workspace_worktree() {
+    let workspace_repo = temp_git_repo("workspace-cleanup");
+    let d = Daemon::start();
+    let (mut ws, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .expect("ws connect");
+    let _snapshot = next_ctrl(&mut ws, Duration::from_secs(3)).await;
+    ws.send(Message::Text(
+        json!({"cmd":"create_workspace","name":"cleanup-workspace","repo":workspace_repo.to_string_lossy()})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let seen = collect_until(&mut ws, Duration::from_secs(4), |m| {
+        m["type"] == "workspace_created"
+    })
+    .await;
+    let workspace_id = seen
+        .iter()
+        .find(|m| m["type"] == "workspace_created")
+        .expect("workspace should be created")["workspace_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    ws.send(Message::Text(
+        json!({
+            "cmd":"spawn_agent", "name":"workspace-cleanup", "command":"bash",
+            "cwd":".", "workspace_id":workspace_id, "permission":"auto"
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let seen = collect_until(&mut ws, Duration::from_secs(5), |m| m["type"] == "spawned").await;
+    let agent_id = seen
+        .iter()
+        .find(|m| m["type"] == "spawned")
+        .expect("agent should spawn")["agent_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    ws.send(Message::Text(
+        json!({"cmd":"confirm_destructive","agent_id":agent_id,"action":"kill"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let killed = collect_until(&mut ws, Duration::from_secs(5), |m| {
+        m["type"] == "status" && m["agent_id"] == agent_id && m["status"] == "exited"
+    })
+    .await;
+    assert!(
+        killed.iter().any(|m| m["type"] == "status"),
+        "agent should exit before workspace deletion: {killed:?}"
+    );
+    ws.send(Message::Text(
+        json!({"cmd":"delete_workspace","workspace_id":workspace_id})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let deleted = collect_until(&mut ws, Duration::from_secs(4), |m| {
+        m["type"] == "workspace_deleted" && m["workspace_id"] == workspace_id
+    })
+    .await;
+    assert!(
+        deleted.iter().any(|m| m["type"] == "workspace_deleted"),
+        "workspace should delete once the agent is dead: {deleted:?}"
+    );
+    ws.send(Message::Text(
+        json!({"cmd":"confirm_destructive","agent_id":agent_id,"action":"forget"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let seen = collect_until(&mut ws, Duration::from_secs(5), |m| {
+        m["type"] == "notice"
+            && m["message"]
+                .as_str()
+                .unwrap_or("")
+                .contains("clean worktree")
+    })
+    .await;
+    assert!(
+        seen.iter().any(|m| m["type"] == "notice"),
+        "expected cleanup feedback, saw {seen:?}"
+    );
+    assert!(
+        !workspace_repo
+            .join(".canvas-worktrees")
+            .join(&agent_id)
+            .exists(),
+        "forget must clean the original workspace worktree even after workspace deletion"
     );
 }
 

@@ -938,7 +938,9 @@ pub(crate) fn handle_confirm_destructive(
                     .ok()
                     .flatten()
                     .and_then(|row| {
-                        canvasd::agent::task_root(&state.store, &state.repo_root, row.5.as_deref())
+                        state
+                            .store
+                            .agent_repo_root(&agent_id, &state.repo_root)
                             .ok()
                             .map(|repo| (row.1, repo))
                     });

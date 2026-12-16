@@ -124,6 +124,46 @@ fn agent_lifecycle_roundtrip() {
 }
 
 #[test]
+fn agent_repo_root_survives_workspace_deletion() {
+    let dir = temp_repo("agent-repo-root");
+    let workspace_repo = temp_repo("agent-repo-root-workspace");
+    let store = Store::open(&dir).unwrap();
+    store
+        .workspace_created("w1", "workspace", &workspace_repo.to_string_lossy(), None)
+        .unwrap();
+    store
+        .agent_spawned(
+            "workspace-agent",
+            "worker",
+            "bash",
+            ".canvas-worktrees/workspace-agent",
+            Some("w1"),
+            "auto",
+            None,
+            None,
+        )
+        .unwrap();
+    assert_eq!(
+        store.agent_repo_root("workspace-agent", &dir).unwrap(),
+        workspace_repo
+    );
+    store.agent_status("workspace-agent", "exited").unwrap();
+    assert!(store.workspace_deleted("w1").unwrap());
+    assert_eq!(store.agent_repo("workspace-agent").unwrap(), None);
+    assert_eq!(
+        store.agent_repo_root("workspace-agent", &dir).unwrap(),
+        workspace_repo
+    );
+    assert_eq!(
+        store
+            .agent_worktree_abs("workspace-agent", &dir)
+            .unwrap()
+            .unwrap(),
+        workspace_repo.join(".canvas-worktrees/workspace-agent")
+    );
+}
+
+#[test]
 fn restarting_agent_preserves_identity_command_and_worktree() {
     let dir = temp_repo("agent-restart");
     let store = Store::open(&dir).unwrap();
