@@ -26,6 +26,26 @@ const kindLabel: Record<string, string> = {
   finish: "Finish summary",
 };
 
+type PlanComposer = { kind: "reject" | "sendback" | "note" | "answer" | "finish"; text: string };
+
+type PlanUiSnapshot = {
+  view: "graph" | "board";
+  selectedId: number | null;
+  draftOpen: boolean;
+  title: string;
+  brief: string;
+  key: string;
+  workspaceId: string;
+  priority: number;
+  autonomy: "review" | "yolo" | "stop_before";
+  dependsOn: number[];
+  startAgentId: string;
+  composers: Record<number, PlanComposer>;
+};
+
+const planUiSnapshots = new Map<string, PlanUiSnapshot>();
+let handledPlanFocusN = 0;
+
 function taskKey(task: SnapshotPlanTask): string {
   return task.task_key || `#${task.id}`;
 }
@@ -112,7 +132,7 @@ function TaskCard({
   );
 }
 
-export function PlanPanel({ panelId }: { panelId?: string }) {
+function PlanPanelInner({ panelId }: { panelId?: string }) {
   const activeBoard = useBoard((state) => state.activeBoard);
   const planTasks = useBoard((state) => state.planTasks);
   const planFocus = useBoard((state) => state.planFocus);
@@ -123,22 +143,24 @@ export function PlanPanel({ panelId }: { panelId?: string }) {
   const openPanelNode = useBoard((state) => state.openPanelNode);
   const { openTerm } = usePanelActions();
 
-  const [view, setView] = useState<"graph" | "board">("graph");
-  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const cacheKey = `${activeBoard}:${panelId ?? "panel-plan"}`;
+  const cached = planUiSnapshots.get(cacheKey);
+  const [view, setView] = useState<"graph" | "board">(cached?.view ?? "graph");
+  const [selectedId, setSelectedId] = useState<number | null>(cached?.selectedId ?? null);
   const [detail, setDetail] = useState<PlanTaskData["detail"]>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [draftOpen, setDraftOpen] = useState(false);
-  const [title, setTitle] = useState("");
-  const [brief, setBrief] = useState("");
-  const [key, setKey] = useState("");
-  const [workspaceId, setWorkspaceId] = useState("");
-  const [priority, setPriority] = useState(0);
-  const [autonomy, setAutonomy] = useState<"review" | "yolo" | "stop_before">("review");
-  const [dependsOn, setDependsOn] = useState<number[]>([]);
-  const [startAgentId, setStartAgentId] = useState("");
-  const [composer, setComposer] = useState<{ kind: "reject" | "sendback" | "note" | "answer" | "finish"; text: string } | null>(null);
-  const handledPlanFocus = useRef(0);
+  const [draftOpen, setDraftOpen] = useState(cached?.draftOpen ?? false);
+  const [title, setTitle] = useState(cached?.title ?? "");
+  const [brief, setBrief] = useState(cached?.brief ?? "");
+  const [key, setKey] = useState(cached?.key ?? "");
+  const [workspaceId, setWorkspaceId] = useState(cached?.workspaceId ?? "");
+  const [priority, setPriority] = useState(cached?.priority ?? 0);
+  const [autonomy, setAutonomy] = useState<"review" | "yolo" | "stop_before">(cached?.autonomy ?? "review");
+  const [dependsOn, setDependsOn] = useState<number[]>(cached?.dependsOn ?? []);
+  const [startAgentId, setStartAgentId] = useState(cached?.startAgentId ?? "");
+  const [composers, setComposers] = useState<Record<number, PlanComposer>>(cached?.composers ?? {});
+  const previousSelectedId = useRef(selectedId);
   const focusTarget = !panelId || panelId === "panel-plan";
 
   const tasks = useMemo(
@@ -153,20 +175,61 @@ export function PlanPanel({ panelId }: { panelId?: string }) {
   );
 
   useEffect(() => {
-    setSelectedId(null);
-    setDetail(null);
-  }, [activeBoard]);
-
-  useEffect(() => {
-    if (!focusTarget || !planFocus || handledPlanFocus.current === planFocus.n || !byId.has(planFocus.taskId)) return;
-    handledPlanFocus.current = planFocus.n;
+    if (!focusTarget || !planFocus || handledPlanFocusN === planFocus.n || !byId.has(planFocus.taskId)) return;
+    handledPlanFocusN = planFocus.n;
     setSelectedId(planFocus.taskId);
   }, [focusTarget, planFocus, byId]);
 
   useEffect(() => {
-    setComposer(null);
+    if (previousSelectedId.current === selectedId) return;
+    previousSelectedId.current = selectedId;
     setStartAgentId("");
   }, [selectedId]);
+
+  const composer = selectedId == null ? null : composers[selectedId] ?? null;
+  const setComposer = (next: PlanComposer | null) => {
+    if (selectedId == null) return;
+    setComposers((current) => {
+      const updated = { ...current };
+      if (next) updated[selectedId] = next;
+      else delete updated[selectedId];
+      return updated;
+    });
+  };
+
+  const uiSnapshot = useRef<PlanUiSnapshot>({
+    view,
+    selectedId,
+    draftOpen,
+    title,
+    brief,
+    key,
+    workspaceId,
+    priority,
+    autonomy,
+    dependsOn,
+    startAgentId,
+    composers,
+  });
+  useEffect(() => {
+    uiSnapshot.current = {
+      view,
+      selectedId,
+      draftOpen,
+      title,
+      brief,
+      key,
+      workspaceId,
+      priority,
+      autonomy,
+      dependsOn,
+      startAgentId,
+      composers,
+    };
+  }, [view, selectedId, draftOpen, title, brief, key, workspaceId, priority, autonomy, dependsOn, startAgentId, composers]);
+  useEffect(() => () => {
+    planUiSnapshots.set(cacheKey, uiSnapshot.current);
+  }, [cacheKey]);
 
   useEffect(() => {
     if (!selected) {
@@ -579,4 +642,10 @@ export function PlanPanel({ panelId }: { panelId?: string }) {
       </div>
     </div>
   );
+}
+
+export function PlanPanel({ panelId }: { panelId?: string }) {
+  const activeBoard = useBoard((state) => state.activeBoard);
+  const instanceKey = `${activeBoard}:${panelId ?? "panel-plan"}`;
+  return <PlanPanelInner key={instanceKey} panelId={panelId} />;
 }
