@@ -45,6 +45,10 @@ export function readSafeMaximizeScreenRect() {
   let { left, top, right, bottom } = fallback;
   for (const selector of MAXIMIZE_CHROME_SELECTORS) {
     for (const element of Array.from(document.querySelectorAll<HTMLElement>(selector))) {
+      // The expanded Library is a temporary wide menu, not part of the slim
+      // permanent rail. Treating it as a hard edge can squeeze a maximized
+      // card until even its close button is unreachable on narrow screens.
+      if (element.classList.contains("cv-left-rail-library-expanded")) continue;
       const rect = element.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) continue;
       const centerX = rect.left + rect.width / 2;

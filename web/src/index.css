@@ -151,7 +151,7 @@ body,
 #root {
   height: 100%;
   margin: 0;
-  overflow-x: hidden;
+  overflow-x: clip;
   background: var(--cv-base);
   color: var(--cv-text-main);
   font-family: var(--cv-font-ui);
@@ -1155,6 +1155,10 @@ button.cv-card-close:hover,
 /* Compact windows keep chrome in its canonical positions. The component
    scales the whole bottom cluster proportionally instead of relocating it
    under the topbar: spatial memory matters more than full-size hit targets. */
+.cv-bottom-dock-frame {
+  overflow: hidden;
+}
+
 .cv-bottom-dock {
   transform-origin: bottom center;
 }
@@ -1192,11 +1196,19 @@ button.cv-card-close:hover,
     display: none;
   }
 }
+@media (max-width: 480px) {
+  /* Below desktop/minimum-app widths there is physically no room for both
+     topbar clusters. Keep identity, status and the action cluster reachable;
+     machine/workspace/worktree/task navigation remains available from the
+     rails, bottom shortcuts and command surfaces. */
+  .cv-topbar-left > div {
+    display: none !important;
+  }
+}
 @media (max-width: 640px) {
-  /* Compact geometry only after every word/chevron is already gone. The
-     controls themselves remain visible: fixed-width icons shrink a little,
-     paddings tighten, and the web fallback may use the otherwise empty left
-     edge. Tauri keeps clearance for the overlay traffic lights. */
+  /* Compact geometry only after every word/chevron is already gone. Fixed
+     icons shrink a little, paddings tighten, and the web fallback may use
+     the otherwise empty left edge. Tauri keeps clearance for traffic lights. */
   .cv-topbar-fuse {
     left: 12px !important;
     right: 8px !important;

@@ -3198,6 +3198,27 @@ test("compact maximize fills the safe area without collapsing width", async ({ p
   }
 });
 
+test("expanded Library does not squeeze maximized card controls away", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 700 });
+  await boot(page);
+  await page.getByRole("button", { name: "Expand Library" }).click();
+  await page.locator("button[title='Settings']").click();
+  const panel = page.locator(".react-flow__node-panel").first();
+  await expect(panel).toBeVisible({ timeout: 8_000 });
+  await panel.getByRole("button", { name: "Maximize panel" }).press("Enter");
+  await expect(panel.getByRole("button", { name: "Restore panel size" })).toBeVisible();
+  const card = await panel.boundingBox();
+  expect(card).toBeTruthy();
+  expect(card!.width).toBeGreaterThan(250);
+  const close = panel.getByRole("button", { name: "Close panel" });
+  await expect(close).toBeVisible();
+  const closeHit = await close.evaluate((button) => {
+    const rect = button.getBoundingClientRect();
+    return document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)?.closest("button") === button;
+  });
+  expect(closeHit).toBe(true);
+});
+
 test("bottom Files opens its own workspace browser while Code editor and Obsidian stay separate", async ({ page }) => {
   await boot(page);
   const filesButton = page.locator("button[title='Files — browse files in the current workspace']");
