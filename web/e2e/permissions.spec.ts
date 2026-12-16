@@ -83,6 +83,32 @@ test("permission lifecycle: supervised gate approve/deny, ladder cycle, daemon s
   let snap = await snapshotOf();
   expect(snap?.approvals?.[agentId!], "daemon must hold the sensitive input").toContain("sudo");
 
+  // A maximized terminal cannot bury the global approval decision. Restore it
+  // afterwards so the rest of this test continues to exercise Inbox delivery.
+  const drawer = page.locator(".terminal-drawer").first();
+  await drawer.locator("button[title='maximize — full terminal']").click();
+  const approvalBar = page.getByTestId("global-approval-bar");
+  await expect(approvalBar).toBeVisible();
+  const terminalZ = await drawer.evaluate((el) => Number(getComputedStyle(el).zIndex));
+  const approvalZ = await page.getByTestId("global-approval-bar-frame").evaluate((el) => Number(getComputedStyle(el).zIndex));
+  expect(approvalZ).toBeGreaterThan(terminalZ);
+  await expect(approvalBar.getByRole("button", { name: "allow" })).toBeVisible();
+
+  // Modal surfaces are transient decision contexts: the approval surface
+  // leaves while one is open, so modal clicks can never become approval clicks.
+  const viewport = page.viewportSize();
+  await page.setViewportSize({ width: 680, height: 520 });
+  await page.keyboard.press("Control+K");
+  const palette = page.getByTestId("command-palette");
+  await expect(palette).toBeVisible();
+  await expect(approvalBar).toBeHidden();
+  await page.keyboard.press("Escape");
+  await expect(palette).toHaveCount(0);
+  await expect(approvalBar).toBeVisible();
+  if (viewport) await page.setViewportSize(viewport);
+
+  await drawer.locator("button[title='restore']").click();
+
   // Approve through the live Inbox panel — the stashed payload executes.
   await page.locator("button[title^='Tools —']").click();
   const dock = page.getByRole("dialog", { name: "Tools panel" });

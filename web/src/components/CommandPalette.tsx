@@ -219,6 +219,7 @@ export function CommandPalette({
       onClick={onClose}
     >
       <div
+        data-testid="command-palette"
         className="glass"
         style={{
           position: "absolute",
