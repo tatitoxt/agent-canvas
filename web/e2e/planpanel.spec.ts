@@ -159,8 +159,8 @@ test("Plan panel renders the durable dependency graph and records human decision
   await expect(detail).toContainText("Ready queue · blocked", { timeout: 8_000 });
   await detail.getByText(`Foundation schema ${suffix}`, { exact: false }).first().click();
   await expect(detail).toContainText("Create the durable base before any dependent work.");
-  await detail.getByRole("button", { name: "Approve" }).click();
   await expect(detail).toContainText("Ready queue · ready", { timeout: 8_000 });
+  await expect(detail).toContainText("auto-approved by stop_before chain");
   await expect(detail).toContainText("Start this task");
   await detail.getByRole("button", { name: "Start", exact: true }).click();
   await expect(detail).toContainText("Doing", { timeout: 8_000 });
@@ -176,10 +176,8 @@ test("Plan panel renders the durable dependency graph and records human decision
   await detail.getByRole("button", { name: "Mark finished" }).click();
   await detail.locator("textarea").fill("Schema landed and verified.");
   await detail.getByRole("button", { name: "Save" }).click();
-  await expect(detail).toContainText("Review", { timeout: 8_000 });
-  await expect(detail).toContainText("Schema landed and verified.");
-  await detail.getByRole("button", { name: "Accept done" }).click();
   await expect(detail).toContainText("Done", { timeout: 8_000 });
+  await expect(detail).toContainText("Schema landed and verified.");
   await expect(panel.getByTestId("plan-column-done")).toContainText(`Foundation schema ${suffix}`);
   await expect(panel.getByTestId("plan-column-todo")).toContainText("ready");
 
