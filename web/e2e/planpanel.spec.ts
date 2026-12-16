@@ -77,7 +77,12 @@ test("Plan panel renders the durable dependency graph and records human decision
     autonomy: "stop_before",
   });
 
-  await page.addInitScript((v) => localStorage.setItem("cv-vault-dir", v), vault);
+  await page.addInitScript((v) => {
+    localStorage.setItem("cv-vault-dir", v);
+    localStorage.setItem("cv-keybindings-v1", JSON.stringify({
+      commandPalette: { key: "Home", mod: true, shift: false, alt: false },
+    }));
+  }, vault);
   await page.goto(`http://127.0.0.1:${port}/?token=${token}`);
   await expect(page.locator(".react-flow")).toBeVisible({ timeout: 15_000 });
 
@@ -140,6 +145,10 @@ test("Plan panel renders the durable dependency graph and records human decision
   await expect(dependencyOptions.nth(1)).toBeFocused();
   await page.keyboard.press("Home");
   await expect(dependencyOptions.first()).toBeFocused();
+  await page.keyboard.press("Control+Home");
+  await expect(page.getByPlaceholder("type a command or search…")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByPlaceholder("type a command or search…")).toHaveCount(0);
   const panelBoxAfterKeys = await panel.boundingBox();
   expect(panelBoxAfterKeys?.x).toBeCloseTo(panelBoxBeforeKeys!.x, 1);
   expect(panelBoxAfterKeys?.y).toBeCloseTo(panelBoxBeforeKeys!.y, 1);
