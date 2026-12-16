@@ -101,7 +101,7 @@ function autonomyText(task: SnapshotPlanTask): string | null {
 }
 
 const AUTONOMY_OPTIONS: Array<{ value: PlanTaskAutonomy; label: string }> = [
-  { value: "review", label: "review every deliverable" },
+  { value: "review", label: "default review policy" },
   { value: "yolo", label: "YOLO chain" },
   { value: "stop_before", label: "stop before this" },
 ];

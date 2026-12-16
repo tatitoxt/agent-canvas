@@ -309,9 +309,9 @@ test("Plan autonomy controls approve chains and restore stop gates", async ({ pa
     await plan.locator(`[data-testid='plan-graph-task-${targetId}']`).click();
     const detail = plan.getByTestId("plan-detail");
     const autonomy = detail.getByTestId("task-autonomy-control");
-    await expect(autonomy).toContainText("review every deliverable");
+    await expect(autonomy).toContainText("default review policy");
     await autonomy.click();
-    const reviewOption = page.getByRole("option", { name: "review every deliverable" });
+    const reviewOption = page.getByRole("option", { name: "default review policy" });
     const yoloOption = page.getByRole("option", { name: "YOLO chain" });
     await expect(reviewOption).toBeFocused();
     await page.keyboard.press("Tab");
