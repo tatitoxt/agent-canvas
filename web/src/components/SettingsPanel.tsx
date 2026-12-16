@@ -4,6 +4,8 @@ import { useBoard, type Guardrails } from "../store/board";
 import { isTauri } from "../daemon/tauriClient";
 import { GUARDRAIL_ROWS } from "./guardrailRows";
 import { ConnectorSettings } from "./ConnectorSettings";
+import { AgentCliSettings } from "./AgentCliSettings";
+import { SettingsRow, SettingsSection } from "./settingsLayout";
 import { useUpdater } from "../lib/updater";
 import { diagnosticEvents } from "../lib/diagnostics";
 import { Icon } from "./icons";
@@ -140,12 +142,13 @@ const SHORTCUT_GROUPS: { title: string; shortcuts: Shortcut[] }[] = [
 
 
 
-type SettingsSectionKey = "appearance" | "canvas" | "automations" | "integrations" | "notifications" | "system" | "data" | "keyboard";
+type SettingsSectionKey = "appearance" | "canvas" | "agents" | "automations" | "integrations" | "notifications" | "system" | "data" | "keyboard";
 type SettingsGroup = "Workspace" | "Support";
 
 const SETTINGS_SECTIONS: { key: SettingsSectionKey; label: string; group: SettingsGroup; icon: string; keywords: string; description: string }[] = [
   { key: "appearance", label: "Appearance", group: "Workspace", icon: "eye", keywords: "theme color dark light paper sepia obsidian terminal font size preview use obsidian theme use sepia theme use paper theme terminal font size", description: "Theme, preview and terminal typography." },
   { key: "canvas", label: "Canvas", group: "Workspace", icon: "canvas", keywords: "canvas cards card summaries under titles alignment snap when dropping cards clear exited agents undo card movement vault board actions undo agents command center dock right rail minimap", description: "How the canvas reads, lands and remembers work." },
+  { key: "agents", label: "Agents", group: "Workspace", icon: "accounts", keywords: "agents cli claude codex gemini account model sign-in detected setup fallback chain workspace launch active exited usage quota named accounts automatic detection", description: "CLI diagnostics, account usage and launch fallbacks." },
   { key: "automations", label: "Automations", group: "Workspace", icon: "automations", keywords: "automations guardrails loops schedules hang unresponsive approval permission policy if a command is not allowed if it stops responding new automation defaults saved automations active loops", description: "Inventory and defaults for new automated runs." },
   { key: "integrations", label: "Integrations", group: "Workspace", icon: "link", keywords: "integrations obsidian vault canvas bridge follow active note capabilities connected apps slack connector posting grants bot token", description: "Local app connections and Obsidian bridge state." },
   { key: "notifications", label: "Notifications", group: "Workspace", icon: "bell", keywords: "notifications alerts permission approvals returns browser alerts enable notifications system notifications notification center history clear", description: "When Siurana can interrupt you outside the canvas." },
@@ -153,31 +156,6 @@ const SETTINGS_SECTIONS: { key: SettingsSectionKey; label: string; group: Settin
   { key: "data", label: "Data", group: "Support", icon: "memory", keywords: "data backup database snapshot export import restore settings json transfer portable backup portable settings file workspace folder board records large local artifacts interface preferences", description: "Portable backups, database recovery and settings transfer." },
   { key: "keyboard", label: "Keyboard", group: "Support", icon: "keyboard", keywords: "keyboard shortcuts keys command palette zoom undo terminal delete fit board gather loose windows close selected cards pop terminal", description: "Global board shortcuts available while the canvas has focus." },
 ];
-
-function SettingsSection({ title, copy, children }: { title: string; copy?: string; children: React.ReactNode }) {
-  return (
-    <section className="settings-section">
-      <div className="settings-section-head">
-        <div className="settings-section-title">{title}</div>
-        {copy && <div className="settings-section-copy">{copy}</div>}
-      </div>
-      {children}
-    </section>
-  );
-}
-
-function SettingsRow({ label, copy, children }: { label: string; copy?: string; children: React.ReactNode }) {
-  return (
-    <div className="settings-row">
-      <div className="settings-row-text">
-        <div className="settings-row-label">{label}</div>
-        {copy && <div className="settings-row-copy">{copy}</div>}
-      </div>
-      <div className="settings-row-control">{children}</div>
-    </div>
-  );
-}
-
 
 type DatabaseSnapshotPreview = {
   format: string;
@@ -760,6 +738,8 @@ export function SettingsPanel() {
                 </SettingsSection>
               </>
             )}
+
+            {hasVisibleSettingsSections && activeSection === "agents" && <AgentCliSettings />}
 
             {hasVisibleSettingsSections && activeSection === "automations" && (
               <>

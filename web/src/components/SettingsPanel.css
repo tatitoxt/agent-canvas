@@ -267,7 +267,9 @@
 
 .settings-row-control {
   display: flex;
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
   align-items: center;
   gap: 6px;
 }
@@ -943,12 +945,171 @@
   }
 }
 
+.settings-agent-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.settings-agent-metric {
+  display: grid;
+  gap: 2px;
+  min-height: 58px;
+  align-content: center;
+  padding: 9px 11px;
+  border: 1px solid var(--cv-hairline);
+  border-radius: 11px;
+  background: var(--cv-ink-fill-control);
+}
+
+.settings-agent-metric strong {
+  color: var(--cv-ink);
+  font-size: 15px;
+  font-weight: 650;
+  line-height: 1.15;
+}
+
+.settings-agent-metric span {
+  color: var(--cv-ink-faint);
+  font-size: 10px;
+}
+
+.settings-cli-empty {
+  padding: 14px;
+  border: 1px dashed var(--cv-hairline-strong);
+  border-radius: 11px;
+  color: var(--cv-ink-dim);
+  font-size: var(--cv-text-xxs);
+  line-height: 1.45;
+}
+
+.settings-cli-table {
+  overflow: hidden;
+  border: 1px solid var(--cv-hairline);
+  border-radius: 11px;
+  background: var(--cv-ink-fill-control);
+}
+
+.settings-cli-row {
+  display: grid;
+  grid-template-columns: minmax(118px, 0.95fr) minmax(205px, 1.7fr) minmax(98px, 0.75fr) minmax(105px, 0.8fr);
+  gap: 12px;
+  align-items: center;
+  padding: 9px 11px;
+  font-size: var(--cv-text-xxs);
+}
+
+.settings-cli-row + .settings-cli-row {
+  border-top: 1px solid var(--cv-hairline);
+}
+
+.settings-cli-head {
+  min-height: 28px;
+  padding-top: 7px;
+  padding-bottom: 7px;
+  color: var(--cv-ink-faint);
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+}
+
+.settings-cli-row > div {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.settings-cli-row strong {
+  overflow: hidden;
+  color: var(--cv-ink);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings-cli-row span {
+  overflow: hidden;
+  color: var(--cv-ink-faint);
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings-cli-head span {
+  font-size: inherit;
+}
+
+.settings-chain-control {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 5px;
+  max-width: min(520px, 100%);
+  min-width: 0;
+}
+
+.settings-chain-chip {
+  display: inline-flex;
+  align-items: center;
+  min-height: 27px;
+  overflow: hidden;
+  border: 1px solid var(--cv-hairline);
+  border-radius: 8px;
+  background: var(--cv-ink-fill-control);
+  color: var(--cv-ink-dim);
+}
+
+.settings-chain-name {
+  padding: 0 4px 0 8px;
+  color: var(--cv-ink);
+  font-size: var(--cv-text-xxs);
+}
+
+.settings-chain-chip button {
+  display: grid;
+  width: 22px;
+  height: 25px;
+  place-items: center;
+  border: 0;
+  border-left: 1px solid transparent;
+  background: transparent;
+  color: var(--cv-ink-faint);
+  cursor: pointer;
+  font: inherit;
+  font-size: 10px;
+}
+
+.settings-chain-chip button:hover:not(:disabled) {
+  background: var(--cv-ink-fill-active);
+  color: var(--cv-ink);
+}
+
+.settings-chain-chip button:disabled {
+  cursor: default;
+  opacity: 0.32;
+}
+
+.settings-chain-add {
+  max-width: 92px;
+}
+
+@container (max-width: 899px) {
+  .settings-cli-row {
+    grid-template-columns: minmax(105px, 0.9fr) minmax(170px, 1.4fr);
+  }
+
+  .settings-cli-head {
+    display: none;
+  }
+}
+
 .settings-tab:focus-visible,
 .settings-root button:focus-visible,
 .settings-root input:focus-visible,
 .settings-root select:focus-visible,
 .settings-root label:focus-within {
-  outline: 2px solid var(--cv-edge-active) !important;
+  outline: 2px solid color-mix(in srgb, var(--cv-ink) 52%, transparent) !important;
   outline-offset: 1px;
 }
 
@@ -1013,6 +1174,10 @@
     grid-template-columns: 1fr;
   }
 
+  .settings-agent-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
   .settings-preview {
     min-height: 132px;
   }
@@ -1054,5 +1219,14 @@
     align-items: flex-start;
     flex-direction: column;
     gap: 7px;
+  }
+
+  .settings-agent-metrics,
+  .settings-cli-row {
+    grid-template-columns: 1fr;
+  }
+
+  .settings-chain-control {
+    justify-content: flex-start;
   }
 }

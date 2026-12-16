@@ -1,25 +1,7 @@
 import { useState } from "react";
 import { panelRoot } from "./panelChrome";
 import { useBoard, acctKey, DEFAULT_WEEK_CAP_KB } from "../store/board";
-
-const CLIS = [
-  { cmd: "claude", label: "◆ Claude Code" },
-  { cmd: "codex", label: "◈ Codex" },
-  { cmd: "gemini", label: "✦ Gemini CLI" },
-  { cmd: "aider", label: "▣ Aider" },
-  { cmd: "cursor-agent", label: "◐ Cursor" },
-  { cmd: "opencode", label: "❖ OpenCode" },
-  { cmd: "amp", label: "▲ Amp" },
-  { cmd: "droid", label: "⬡ Droid" },
-  { cmd: "goose", label: "◈ Goose" },
-  { cmd: "kilocode", label: "◈ Kilocode" },
-  { cmd: "qwen", label: "✧ Qwen Code" },
-  { cmd: "hermes", label: "◧ Hermes" },
-  { cmd: "kimi", label: "◻ Kimi Code" },
-  { cmd: "vibe", label: "▦ Mistral Vibe" },
-  { cmd: "pi", label: "▶ Pi" },
-  { cmd: "antigravity", label: "▲ Antigravity" },
-];
+import { CLI_PROVIDERS } from "../lib/cliProviders";
 
 const inputStyle: React.CSSProperties = {
   background: "var(--cv-glass-hi)",
@@ -147,7 +129,7 @@ export function AccountsPanel() {
               value={cli}
               onChange={(e) => setCli(e.target.value)}
             >
-              {CLIS.map((c) => (
+              {CLI_PROVIDERS.map((c) => (
                 <option key={c.cmd} value={c.cmd}>
                   {c.label}
                 </option>
@@ -207,7 +189,7 @@ export function AccountsPanel() {
                 padding: "6px 12px 3px",
               }}
             >
-              {CLIS.find((c) => c.cmd === groupCli)?.label ?? groupCli}
+              {CLI_PROVIDERS.find((c) => c.cmd === groupCli)?.label ?? groupCli}
             </div>
             {rows.map((a) => {
               const key = acctKey(a.cli, a.label);
@@ -227,7 +209,7 @@ export function AccountsPanel() {
                 >
                   <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
                     <span style={{ fontSize: "var(--cv-text-xs)", color: "var(--cv-accent)", flex: "none" }}>
-                      {CLIS.find((c) => c.cmd === a.cli)?.label.split(" ")[0] ?? "▢"}
+                      {CLI_PROVIDERS.find((c) => c.cmd === a.cli)?.label.split(" ")[0] ?? "▢"}
                     </span>
                     <div style={{ flex: 1, minWidth: 0 }}>
                       <div style={{ fontSize: "var(--cv-text-xs)", fontWeight: 600, color: "var(--cv-ink)" }}>

@@ -539,12 +539,158 @@ export function agentAcctKey(
   return acctKey(bin, a.account_label);
 }
 
-/** First token of a command line as a basename, honoring a leading quote —
- * `"/opt/my tools/claude" --flag` → `claude`, `claude --flag` → `claude`. */
-function cliBin(command?: string): string {
-  const c = (command ?? "").trim();
-  const m = c.match(/^["']([^"']+)["']/) ?? c.match(/^\S+/);
-  return (m?.[1] ?? m?.[0] ?? "?").split("/").pop() || "?";
+const PACKAGE_COMMAND_ALIASES: Record<string, string> = {
+  "@anthropic-ai/claude-code": "claude",
+  "@openai/codex": "codex",
+  "@google/gemini-cli": "gemini",
+};
+
+const NPM_RUNNER_VALUE_OPTIONS = new Set([
+  "-p", "--package",
+  "-c", "--call",
+  "-w", "--workspace",
+  "--cache", "--userconfig", "--registry", "--proxy", "--https-proxy", "--loglevel",
+  "--otp", "--ca", "--cert", "--key", "--local-address", "--maxsockets",
+  "--fetch-retries", "--fetch-timeout", "--fetch-retry-mintimeout", "--fetch-retry-maxtimeout",
+]);
+const PNPM_RUNNER_VALUE_OPTIONS = new Set([
+  "-C", "--dir", "-F", "--filter",
+  "--package", "--allow-build", "--cpu", "--os", "--libc", "--env-file",
+  "--store-dir", "--state-dir", "--npmrc-auth-file", "--userconfig", "--workspace-packages",
+  "--registry", "--https-proxy", "--http-proxy", "--no-proxy", "--reporter", "--loglevel",
+  "--filter-prod", "--test-pattern", "--changed-files-ignore-pattern", "--workspace-concurrency",
+]);
+const BUN_RUNNER_VALUE_OPTIONS = new Set(["--cwd", "-p", "--package"]);
+const YARN_RUNNER_VALUE_OPTIONS = new Set(["-p", "--package"]);
+
+function executableBasename(token: string): string {
+  return token.split(/[\\/]/).pop() || "?";
+}
+
+function commandTokens(line: string): string[] {
+  const tokens: string[] = [];
+  let current = "";
+  let quote: "'" | '"' | null = null;
+  let hasToken = false;
+  const flush = () => {
+    if (!hasToken) return;
+    tokens.push(current);
+    current = "";
+    hasToken = false;
+  };
+  for (let index = 0; index < line.length; index += 1) {
+    const char = line[index];
+    if (quote) {
+      if (char === quote) quote = null;
+      else current += char;
+      continue;
+    }
+    if (/\s/.test(char)) {
+      flush();
+      continue;
+    }
+    if (char === "'" || char === '"') {
+      quote = char;
+      hasToken = true;
+      continue;
+    }
+    if (char === "\\" && index + 1 < line.length) {
+      const next = line[index + 1];
+      if (/\s/.test(next) || next === "'" || next === '"' || next === "\\") {
+        current += next;
+        index += 1;
+      } else {
+        current += char;
+      }
+      hasToken = true;
+      continue;
+    }
+    current += char;
+    hasToken = true;
+  }
+  flush();
+  return tokens;
+}
+
+function packageName(spec: string): string {
+  if (spec.startsWith("@")) {
+    const slash = spec.indexOf("/");
+    const version = slash >= 0 ? spec.indexOf("@", slash + 1) : -1;
+    return version > 0 ? spec.slice(0, version) : spec;
+  }
+  const version = spec.indexOf("@");
+  return version > 0 ? spec.slice(0, version) : spec;
+}
+
+function executableFromPackage(spec: string): string {
+  if (/^(?:[a-zA-Z]:[\\/]|[\\/]|\.{1,2}[\\/])/.test(spec)) return executableBasename(spec);
+  const name = packageName(spec);
+  const alias = Object.prototype.hasOwnProperty.call(PACKAGE_COMMAND_ALIASES, name) ? PACKAGE_COMMAND_ALIASES[name] : undefined;
+  return alias ?? executableBasename(name);
+}
+
+function shellCommandTarget(command: string): string | null {
+  return /[;&|<>]/.test(command) ? null : cliBin(command);
+}
+
+function packageRunnerTarget(tokens: string[], start: number, runnerKind: "npm" | "pnpm" | "bun" | "yarn"): string | null {
+  const valueOptions = runnerKind === "npm"
+    ? NPM_RUNNER_VALUE_OPTIONS
+    : runnerKind === "pnpm"
+      ? PNPM_RUNNER_VALUE_OPTIONS
+      : runnerKind === "bun"
+        ? BUN_RUNNER_VALUE_OPTIONS
+        : YARN_RUNNER_VALUE_OPTIONS;
+  let optionsEnded = false;
+  let callCommand: string | null = null;
+  let shellMode = false;
+  for (let i = start; i < tokens.length; i += 1) {
+    const token = tokens[i];
+    if (!optionsEnded && token === "--") {
+      optionsEnded = true;
+      continue;
+    }
+    if (!optionsEnded && token.startsWith("-")) {
+      if (runnerKind === "pnpm" && (token === "-c" || token === "--shell-mode")) shellMode = true;
+      if (runnerKind === "npm" && token.startsWith("--call=")) callCommand = token.slice("--call=".length);
+      const flag = token.split("=", 1)[0];
+      if (!token.includes("=") && valueOptions.has(flag)) {
+        const value = tokens[i + 1];
+        if (runnerKind === "npm" && (flag === "-c" || flag === "--call")) callCommand = value ?? null;
+        i += 1;
+      }
+      continue;
+    }
+    return shellMode ? shellCommandTarget(token) : executableFromPackage(token);
+  }
+  return callCommand ? shellCommandTarget(callCommand) : null;
+}
+
+/** First executable token of a command line as a basename, honoring quotes.
+ * Package-runner wrappers are attributed to the package they execute so
+ * `npx claude` shares Claude's account, usage and diagnostics. */
+export function cliBin(command?: string): string {
+  const line = (command ?? "").trim();
+  const tokens = commandTokens(line);
+  if (!tokens.length) return "?";
+
+  const runner = executableBasename(tokens[0]);
+  let packageIndex = -1;
+  let runnerKind: "npm" | "pnpm" | "bun" | "yarn" = "npm";
+  if (runner === "npx") {
+    packageIndex = 1;
+    runnerKind = "npm";
+  } else if (runner === "bunx") {
+    packageIndex = 1;
+    runnerKind = "bun";
+  } else if ((runner === "pnpm" || runner === "yarn") && (tokens[1] === "exec" || tokens[1] === "dlx")) {
+    packageIndex = 2;
+    runnerKind = runner;
+  }
+  if (packageIndex >= 0) {
+    return packageRunnerTarget(tokens, packageIndex, runnerKind) ?? runner;
+  }
+  return executableBasename(tokens[0]);
 }
 
 
