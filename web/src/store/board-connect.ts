@@ -348,14 +348,21 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
             break;
           case "workspace_deleted": {
             const { [msg.workspace_id]: _gone, ...rest } = get().workspaces;
-            // Agents of the dead workspace are detached but stay on the board.
+            // Agents and plan tasks of the dead workspace are detached but stay
+            // on the board. The daemon retires scoped keys at the same time.
             const agents = { ...get().agents };
             for (const a of Object.values(agents)) {
               if (a.workspace_id === msg.workspace_id) {
                 agents[a.id] = { ...a, workspace_id: null };
               }
             }
-            set({ workspaces: rest, agents });
+            const planTasks = { ...get().planTasks };
+            for (const [id, task] of Object.entries(planTasks)) {
+              if (task.workspace_id === msg.workspace_id) {
+                planTasks[Number(id)] = { ...task, workspace_id: null, task_key: null };
+              }
+            }
+            set({ workspaces: rest, agents, planTasks });
             break;
           }
           case "board_created": {
@@ -487,11 +494,18 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
                 },
               });
             } else if (w) {
+              const planTasks = { ...get().planTasks };
+              for (const [id, task] of Object.entries(planTasks)) {
+                if (task.workspace_id === msg.node_id) {
+                  planTasks[Number(id)] = { ...task, board_id: msg.board_id };
+                }
+              }
               set({
                 workspaces: {
                   ...get().workspaces,
                   [msg.node_id]: { ...w, board_id: msg.board_id },
                 },
+                planTasks,
               });
             }
             break;

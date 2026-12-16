@@ -1,6 +1,7 @@
 import { describe, expect, it, vi, afterEach } from "vitest";
 import { useBoard } from "./board";
 import { createVaultDraftLock, saveVaultDraftsBeforeUnmount, vaultDraftSavers } from "../board/vaultDraftRegistry";
+import type { SnapshotPlanTask } from "../daemon/client";
 
 /** Two-socket reconnect regression: a resize queued while the socket is
  * down must survive the client replacement and flush into the PTYs the
@@ -1227,6 +1228,68 @@ describe("local board draft protection", () => {
       expect(state.positions[taskId]).toEqual({ x: 50, y: 60 });
       expect(state.positions[webId]).toEqual({ x: 70, y: 80 });
       expect(state.shapes.main["shape-old"]).toBeDefined();
+    } finally {
+      if (socket?.readyState === MockWS.OPEN) socket.close();
+      useBoard.setState(original, true);
+      MockWS.instances = [];
+      vi.unstubAllGlobals();
+      localStorage.clear();
+    }
+  });
+});
+
+describe("plan task workspace lifecycle cache", () => {
+  const planTask = (overrides: Partial<SnapshotPlanTask> & { id: number }): SnapshotPlanTask => ({
+    board_id: "main",
+    workspace_id: null,
+    task_key: null,
+    title: `task ${overrides.id}`,
+    brief: "",
+    state: "todo",
+    autonomy: "review",
+    priority: 0,
+    agent_id: null,
+    pending_question: null,
+    finish_summary: null,
+    rejected_reason: null,
+    created_by: "operator",
+    created_at: "2026-12-16T00:00:00Z",
+    updated_at: "2026-12-16T00:00:00Z",
+    started_at: null,
+    finished_at: null,
+    depends_on: [],
+    blocked_by: [],
+    ready: true,
+    artifact_ids: [],
+    ...overrides,
+  });
+
+  it("moves workspace plan tasks with their board and detaches them on deletion", async () => {
+    vi.stubGlobal("WebSocket", MockWS);
+    const original = useBoard.getState();
+    let socket: MockWS | undefined;
+    try {
+      useBoard.setState({ connected: false, canvasId: "test-canvas" });
+      useBoard.getState().connect("test-token");
+      socket = MockWS.instances.at(-1)!;
+      socket.open();
+      socket.control({ ...snapshotMsg([]), canvas_id: "test-canvas" });
+      useBoard.setState({
+        workspaces: { ws: { id: "ws", name: "Workspace", repo: "/repo", board_id: "main" } },
+        agents: {},
+        planTasks: {
+          1: planTask({ id: 1, workspace_id: "ws", task_key: "scoped" }),
+          2: planTask({ id: 2, title: "board local" }),
+        },
+      });
+
+      socket.control({ type: "board_moved", node_id: "ws", board_id: "other" });
+      expect(useBoard.getState().planTasks[1].board_id).toBe("other");
+      expect(useBoard.getState().planTasks[2].board_id).toBe("main");
+
+      socket.control({ type: "workspace_deleted", workspace_id: "ws" });
+      expect(useBoard.getState().planTasks[1]).toMatchObject({ workspace_id: null, task_key: null });
+      expect(useBoard.getState().planTasks[2].workspace_id).toBeNull();
     } finally {
       if (socket?.readyState === MockWS.OPEN) socket.close();
       useBoard.setState(original, true);
