@@ -67,7 +67,10 @@ describe("editable keybindings", () => {
   it("lets editable fields keep clipboard and undo key combinations", () => {
     const input = document.createElement("input");
     expect(editableFieldOwnsShortcut(keyEvent("v", { ctrlKey: true }), input)).toBe(true);
+    expect(editableFieldOwnsShortcut(keyEvent("x", { ctrlKey: true }), input)).toBe(true);
     expect(editableFieldOwnsShortcut(keyEvent("z", { metaKey: true, shiftKey: true }), input)).toBe(true);
+    expect(editableFieldOwnsShortcut(keyEvent("x", { ctrlKey: true, shiftKey: true }), input)).toBe(false);
+    expect(editableFieldOwnsShortcut(keyEvent("v", { ctrlKey: true, altKey: true }), input)).toBe(false);
     expect(editableFieldOwnsShortcut(keyEvent("f", { ctrlKey: true }), input)).toBe(false);
     expect(editableFieldOwnsShortcut(keyEvent("v", { ctrlKey: true }), document.createElement("div"))).toBe(false);
   });
