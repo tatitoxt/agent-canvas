@@ -151,6 +151,7 @@ body,
 #root {
   height: 100%;
   margin: 0;
+  overflow-x: hidden;
   background: var(--cv-base);
   color: var(--cv-text-main);
   font-family: var(--cv-font-ui);

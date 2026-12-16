@@ -596,11 +596,34 @@ function OrchestratorsBubble() {
   );
 }
 
+function useViewportWidth() {
+  const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth);
+  useEffect(() => {
+    const onResize = () => setViewportWidth(window.innerWidth);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+  return viewportWidth;
+}
+
+// The bottom reference layout is the shortcut tray, gap and composer mirrored
+// around the center. Scaling that whole reference preserves spatial positions
+// instead of letting narrow grids compress one side into the zoom bubble.
+const COMPACT_CHROME_REFERENCE_WIDTH = 728;
+const COMPACT_CHROME_SCREEN_PADDING = 24;
+const COMPACT_CHROME_MIN_SCALE = 0.34;
+
+function compactChromeScale(viewportWidth: number) {
+  return Math.min(1, Math.max(COMPACT_CHROME_MIN_SCALE, (viewportWidth - COMPACT_CHROME_SCREEN_PADDING) / COMPACT_CHROME_REFERENCE_WIDTH));
+}
+
 /** Right rail — Spaces up top; the mini controls bubble (zoom,
  * gather, hide, summaries) parked at the bottom-right edge, right
  * of the minimap. */
 
 export const RightRail = memo(function RightRail() {
+  const viewportWidth = useViewportWidth();
+  const controlsScale = compactChromeScale(viewportWidth);
   const summaries = useBoard((s) => s.panelSummaries);
   const zoomPct = useBoard((s) => s.zoomPct);
   const commandDockOpen = useBoard((s) => s.commandDockOpen);
@@ -646,7 +669,7 @@ export const RightRail = memo(function RightRail() {
       >
         <Icon name="sidebar" size={12} color={commandDockOpen ? "var(--cv-accent)" : "var(--cv-ink-dim)"} />
       </button>
-      <nav className="glass" style={{ ...bubbleRow, padding: "3px 4px", gap: 1, borderRadius: 999, pointerEvents: "auto" }}>
+      <nav className="glass" style={{ ...bubbleRow, padding: "3px 4px", gap: 1, borderRadius: 999, pointerEvents: "auto", transform: `scale(${controlsScale})`, transformOrigin: "bottom right" }}>
         <button title="Zoom out" onClick={() => useBoard.getState().requestZoom(-1)} style={tinyBtn(false)}>
           <Icon name="minus" size={11} />
         </button>
@@ -694,21 +717,14 @@ function readDexHistory(key: string): string[] {
   }
 }
 
-const BOTTOM_DOCK_REFERENCE_WIDTH = 540;
-const BOTTOM_DOCK_SCREEN_PADDING = 24;
-const BOTTOM_DOCK_MIN_SCALE = 0.58;
+const BOTTOM_DOCK_LAYOUT_WIDTH = COMPACT_CHROME_REFERENCE_WIDTH;
 
 /** Bottom dock — the wide Dex pill sits dead-center at the bottom of
- * the screen. A 3-column grid keeps it exactly on the 50% axis:
- * create on its left, the small round inbox on its right. */
+ * the screen. A fixed-width 3-column grid keeps the cluster proportional:
+ * create on its left and no competing bubble on its right. */
 export const BottomDock = memo(function BottomDock({ active, onSelect, onOpenFiles }: { active: string; onSelect: (key: string) => void; onOpenFiles: () => void }) {
-  const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth);
-  useEffect(() => {
-    const onResize = () => setViewportWidth(window.innerWidth);
-    window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
-  }, []);
-  const dockScale = Math.min(1, Math.max(BOTTOM_DOCK_MIN_SCALE, (viewportWidth - BOTTOM_DOCK_SCREEN_PADDING) / BOTTOM_DOCK_REFERENCE_WIDTH));
+  const viewportWidth = useViewportWidth();
+  const dockScale = compactChromeScale(viewportWidth);
   const canvasId = useBoard((s) => s.canvasId);
   const historyKey = canvasId
     ? `${DEX_HISTORY_KEY}:${encodeURIComponent(canvasId)}`
@@ -764,20 +780,31 @@ export const BottomDock = memo(function BottomDock({ active, onSelect, onOpenFil
 
   return (
     <div
-      className="cv-bottom-dock"
+      className="cv-bottom-dock-frame"
       style={{
         position: "absolute",
         left: 0,
         right: "calc(2 * var(--cv-composer-shift, 0px))",
         bottom: 12,
-        transform: `scale(${dockScale})`,
         zIndex: 25,
-        display: "grid",
-        gridTemplateColumns: "1fr auto 1fr",
-        alignItems: "end",
+        display: "flex",
+        justifyContent: "center",
+        alignItems: "flex-end",
         pointerEvents: "none",
       }}
     >
+      <div
+        className="cv-bottom-dock"
+        style={{
+          flex: "0 0 auto",
+          width: BOTTOM_DOCK_LAYOUT_WIDTH,
+          transform: `scale(${dockScale})`,
+          display: "grid",
+          gridTemplateColumns: "1fr auto 1fr",
+          alignItems: "end",
+          pointerEvents: "none",
+        }}
+      >
       {/* ── left of Dex · create ──────────────────────────── */}
       <div className="cv-bottom-dock-shortcuts-wrap" style={{ justifySelf: "end", display: "flex", alignItems: "flex-end", gap: 8, marginRight: 16, pointerEvents: "auto" }}>
         <nav className="glass cv-bottom-dock-actions" aria-label="Canvas shortcuts" style={{ ...bubbleRow, padding: "4px 6px", gap: 4, borderRadius: 999 }}>
@@ -925,6 +952,7 @@ export const BottomDock = memo(function BottomDock({ active, onSelect, onOpenFil
       </div>
 
       {/* inbox lives in ONE place: the topbar bell — no bottom bubble. */}
+      </div>
     </div>
   );
 });
