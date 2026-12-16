@@ -1071,6 +1071,7 @@ impl Orchestrator {
             None,
             false,
         )?;
+        crate::control::restore_automation_guardrail(&self.store, &self.agents, &id);
         let _ = ready.send(());
         let session = self.store.agent_session(&id).ok().flatten();
         self.emit_control(ServerMsg::Spawned {
@@ -1146,6 +1147,7 @@ impl Orchestrator {
             }
         };
         let (id, board, ready) = resumed;
+        crate::control::restore_automation_guardrail(&self.store, &self.agents, &id);
         let worktree = self
             .agents
             .worktree(&id)
@@ -1188,6 +1190,9 @@ impl Orchestrator {
         self.store
             .agent_resume_started(agent_id)
             .map_err(|e| e.to_string())?;
+        if let Err(error) = self.store.automation_supersede_agent(agent_id) {
+            tracing::warn!(%error, agent_id = %agent_id, "failed to supersede automation run for fresh session");
+        }
         let resumed = self.spawn_internal(
             Some(&row.0),
             None,
@@ -1217,9 +1222,6 @@ impl Orchestrator {
             }
             prepared.descriptor
         });
-        if let Err(error) = self.store.automation_supersede_agent(&id) {
-            tracing::warn!(%error, agent_id = %id, "failed to supersede automation run for fresh session");
-        }
         let worktree = self
             .agents
             .worktree(&id)

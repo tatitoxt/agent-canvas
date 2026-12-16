@@ -418,7 +418,7 @@ fn worktree_repo_root(worktree: &Path) -> Option<std::path::PathBuf> {
 
 /// Restore automation guardrails for a reattached agent after daemon/app
 /// handover. Returns false when the agent was not launched by a correlated
-/// automation occurrence or the automation no longer exists.
+/// automation occurrence.
 pub fn restore_automation_guardrail(store: &Store, agents: &AgentManager, agent_id: &str) -> bool {
     let Ok(Some((idle_secs, on_approval))) = store.automation_guardrails_for_agent(agent_id) else {
         return false;
@@ -2436,6 +2436,35 @@ mod tests {
             auth.identity(&replacement),
             Some(ControlIdentity::Agent("agent-1".into()))
         );
+    }
+
+    #[test]
+    fn restore_automation_guardrail_rehydrates_exact_started_policy() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::open(root.path()).unwrap();
+        store
+            .automation_created(
+                "auto",
+                "automation",
+                "check",
+                "bash",
+                None,
+                "supervised",
+                11,
+                "deny",
+                Some(60),
+            )
+            .unwrap();
+        store
+            .automation_manual_started("auto", "worker", 11, "deny")
+            .unwrap();
+        let agents = crate::agent::AgentManager::new();
+
+        assert!(restore_automation_guardrail(&store, &agents, "worker"));
+        let meta = agents.automation("worker").unwrap();
+        assert_eq!(meta.idle_secs, 11);
+        assert!(meta.deny_approvals);
+        assert!(!restore_automation_guardrail(&store, &agents, "other"));
     }
 
     #[test]

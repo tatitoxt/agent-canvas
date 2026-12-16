@@ -427,6 +427,7 @@ pub(crate) fn handle_resume_agent(
         false,
     ) {
         Ok((id, board, ready)) => {
+            canvasd::control::restore_automation_guardrail(&state.store, &state.agents, &id);
             let _ = ready.send(());
             let worktree = state
                 .agents
@@ -494,6 +495,9 @@ pub(crate) fn handle_fresh_agent_session(
         });
         return;
     }
+    if let Err(error) = state.store.automation_supersede_agent(&agent_id) {
+        warn!(%error, agent_id = %agent_id, "failed to supersede automation run for fresh session");
+    }
     match spawn_agent_inner(
         state,
         Some(&row.0),
@@ -517,9 +521,6 @@ pub(crate) fn handle_fresh_agent_session(
                 if let Err(error) = state.store.set_agent_session(&id, descriptor) {
                     warn!(%error, "failed to persist fresh provider session descriptor");
                 }
-            }
-            if let Err(error) = state.store.automation_supersede_agent(&id) {
-                warn!(%error, agent_id = %id, "failed to supersede automation run for fresh session");
             }
             let _ = ready.send(());
             let worktree = state

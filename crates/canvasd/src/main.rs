@@ -1376,6 +1376,7 @@ fn respawn_agent(state: &Arc<AppState>, agent_id: &str) -> Result<()> {
         None,
         false,
     )?;
+    canvasd::control::restore_automation_guardrail(&state.store, &state.agents, &id);
     // A reused id keeps stale match-edge state: clear every `*:{id}` flag
     // so a trigger printed by the new process can fire again.
     {
