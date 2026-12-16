@@ -48,7 +48,7 @@ export function DelegateDialog({
         left: "50%",
         top: "50%",
         transform: "translate(-50%, -50%)",
-        zIndex: 42,
+        zIndex: 30,
         width: 340,
         padding: 18,
         display: "flex",

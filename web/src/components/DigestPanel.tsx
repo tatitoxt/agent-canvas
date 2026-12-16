@@ -29,7 +29,7 @@ export function DigestPanel() {
       style={{
         position: "absolute",
         inset: 0,
-        zIndex: 42,
+        zIndex: 40,
         display: "grid",
         placeItems: "center",
         background: "color-mix(in srgb, var(--cv-base) 62%, transparent)",
