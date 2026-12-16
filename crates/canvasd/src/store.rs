@@ -2117,15 +2117,27 @@ impl Store {
     /// Move a node (agent or workspace) to another board. Returns whether
     /// any row was updated.
     pub fn node_moved_to_board(&self, node_id: &str, board_id: &str) -> Result<bool> {
-        let conn = self.conn.lock().unwrap();
-        let n = conn.execute(
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let agents = tx.execute(
             "UPDATE agents SET board_id = ?2 WHERE id = ?1",
             (node_id, board_id),
-        )? + conn.execute(
+        )?;
+        let workspaces = tx.execute(
             "UPDATE workspaces SET board_id = ?2 WHERE id = ?1",
             (node_id, board_id),
         )?;
-        Ok(n > 0)
+        if workspaces > 0 {
+            // Workspace-scoped plan work belongs with the workspace container.
+            // Leaving it on the old board strands it from workers launched
+            // after the move and hides it from the board that now owns it.
+            tx.execute(
+                "UPDATE plan_tasks SET board_id = ?2, updated_at=datetime('now') WHERE workspace_id = ?1",
+                (node_id, board_id),
+            )?;
+        }
+        tx.commit()?;
+        Ok(agents + workspaces > 0)
     }
 
     /// Rename an agent or workspace node.

@@ -827,6 +827,11 @@ impl Store {
                         "UPDATE plan_tasks SET state=?2,rejected_reason=NULL,finish_summary=NULL,finished_at=NULL,updated_at=datetime('now') WHERE id=?1",
                         (task_id, &state),
                     )?;
+                } else if state == "rejected" {
+                    tx.execute(
+                        "UPDATE plan_tasks SET state=?2,rejected_reason=?3,pending_question=NULL,updated_at=datetime('now') WHERE id=?1",
+                        (task_id, &state, rejected_reason.as_deref()),
+                    )?;
                 } else {
                     tx.execute(
                         "UPDATE plan_tasks SET state=?2,rejected_reason=?3,updated_at=datetime('now') WHERE id=?1",
@@ -1509,6 +1514,70 @@ mod tests {
         let detail = store.plan_task_detail(id).unwrap().unwrap();
         assert!(detail.task.agent_id.is_none());
         assert!(detail.task.started_at.is_none());
+    }
+
+    #[test]
+    fn rejecting_work_clears_a_pending_question() {
+        let (_root, store) = store();
+        let id = propose(&store, "reject-question", "Reject question", vec![]);
+        for action in [
+            PlanTaskAction::SetState {
+                task_id: id,
+                state: "todo".into(),
+                reason: None,
+            },
+            PlanTaskAction::Start {
+                task_id: id,
+                agent_id: None,
+            },
+            PlanTaskAction::Ask {
+                task_id: id,
+                question: "Need input".into(),
+            },
+        ] {
+            store.plan_task_action(action, "operator").unwrap();
+        }
+        store
+            .plan_task_action(
+                PlanTaskAction::SetState {
+                    task_id: id,
+                    state: "rejected".into(),
+                    reason: Some("out of scope".into()),
+                },
+                "operator",
+            )
+            .unwrap();
+        let detail = store.plan_task_detail(id).unwrap().unwrap();
+        assert_eq!(detail.task.state, "rejected");
+        assert!(detail.task.pending_question.is_none());
+    }
+
+    #[test]
+    fn moving_a_workspace_moves_its_plan_tasks() {
+        let (_root, store) = store();
+        store.board_created("other", "Other").unwrap();
+        store
+            .workspace_created("ws", "Workspace", ".", Some("main"))
+            .unwrap();
+        let data = store
+            .plan_task_action(
+                PlanTaskAction::Propose {
+                    board_id: "main".into(),
+                    title: "Workspace work".into(),
+                    brief: String::new(),
+                    task_key: Some("workspace-work".into()),
+                    depends_on: vec![],
+                    workspace_id: Some("ws".into()),
+                    priority: 0,
+                    autonomy: "review".into(),
+                },
+                "operator",
+            )
+            .unwrap();
+        let id = data.detail.unwrap().task.id;
+        assert!(store.node_moved_to_board("ws", "other").unwrap());
+        let detail = store.plan_task_detail(id).unwrap().unwrap();
+        assert_eq!(detail.task.board_id, "other");
     }
 
     #[test]
