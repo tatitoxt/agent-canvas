@@ -157,7 +157,7 @@ test("Review renders a workspace worktree diff by file and opens from Source Con
     expect(forkChipText).toContain("2 changed");
     await expect(review).toContainText("2 worktrees", { timeout: 8_000 });
     await expect(review.getByTestId("conflict-radar")).toBeVisible({ timeout: 8_000 });
-    await expect(review.getByTestId("conflict-radar")).toContainText("2 files touched by multiple worktrees");
+    await expect(review.getByTestId("conflict-radar")).toContainText("2 uncommitted files touched by multiple worktrees");
     await expect(review.getByTestId("conflict-radar")).toContainText("e2e-review.txt");
     await expect(review.locator("button", { hasText: "overlap" })).toHaveCount(2);
     const snapshot = await snapshotOf(port, token);

@@ -159,13 +159,13 @@ export function ReviewPanel() {
           <div style={{ display: "flex", alignItems: "baseline", gap: 8, fontSize: "var(--cv-text-xxs)" }}>
             <strong style={{ color: "var(--cv-waiting)", fontWeight: 650 }}>Conflict radar</strong>
             <span style={{ color: "var(--cv-ink-faint)" }}>
-              {conflicts.length} file{conflicts.length === 1 ? "" : "s"} touched by multiple worktrees
+              {conflicts.length} uncommitted file{conflicts.length === 1 ? "" : "s"} touched by multiple worktrees
             </span>
           </div>
           {conflicts.slice(0, 4).map((conflict) => (
             <div key={`${conflict.scope}:${conflict.path}`} style={{ ...mono, display: "flex", gap: 8, minWidth: 0, color: "var(--cv-ink-dim)" }}>
-              <code style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={conflict.path}>{conflict.path}</code>
-              <span style={{ flex: "none", color: "var(--cv-ink-faint)" }} title={conflict.agents.map((agent) => agent.name).join(", ")}>
+              <code style={{ flex: "1 1 auto", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={conflict.path}>{conflict.path}</code>
+              <span style={{ flex: "0 1 auto", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: "var(--cv-ink-faint)" }} title={conflict.agents.map((agent) => agent.name).join(", ")}>
                 {conflict.agents.map((agent) => agent.name).join(" + ")}
               </span>
             </div>
@@ -220,7 +220,7 @@ export function ReviewPanel() {
                     <span>{(agent.files ?? 0) > 0 ? `${agent.files} changed` : "clean"}</span>
                     {(conflictCounts.get(agent.id) ?? 0) > 0 && (
                       <span
-                        title={`${conflictCounts.get(agent.id)} shared file${conflictCounts.get(agent.id) === 1 ? "" : "s"} touched by another worktree`}
+                        title={`${conflictCounts.get(agent.id)} shared uncommitted file${conflictCounts.get(agent.id) === 1 ? "" : "s"} touched by another worktree`}
                         style={{ color: "var(--cv-waiting)", fontWeight: 650 }}
                       >
                         · overlap
