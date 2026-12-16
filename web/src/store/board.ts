@@ -55,6 +55,14 @@ export type { AcctLedger, Guardrails } from "./board-persist";
 
 const DEX_MAX_PARALLEL_AGENTS = 8;
 
+export const NOTIFICATION_HISTORY_LIMITS = [20, 60, 120] as const;
+export type NotificationHistoryLimit = typeof NOTIFICATION_HISTORY_LIMITS[number];
+
+function loadNotificationHistoryLimit(): NotificationHistoryLimit {
+  const saved = Number(localStorage.getItem("cv-notification-history-limit"));
+  return (NOTIFICATION_HISTORY_LIMITS as readonly number[]).includes(saved) ? saved as NotificationHistoryLimit : 60;
+}
+
 const DEX_HELP =
   [
     "Agents: @<agent> <msg> · @all <msg> · check/focus <agent> · approve/deny <agent>",
@@ -223,9 +231,12 @@ export type LiveAgent = {
 
 /** OS-level notification when the tab isn't focused (agent awaiting input).
  * Click focuses the window AND the agent's card when focusId is given. */
-export function sysNotify(title: string, body: string, focusId?: string) {
+export function sysNotify(title: string, body: string, focusId?: string, kind: "approval" | "return" = "approval") {
   try {
     if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
+    const prefs = useBoard.getState();
+    if (kind === "approval" && !prefs.notificationSystemApprovals) return;
+    if (kind === "return" && !prefs.notificationSystemReturns) return;
     if (!document.hidden) return; // looking at the board already
     const n = new Notification(title, { body, icon: "/siurana-mark.png", tag: `${title}:${body}` });
     n.onclick = () => {
@@ -811,6 +822,15 @@ export type BoardState = {
   notificationLog: { id: number; text: string; at: number }[];
   notificationSeq: number;
   clearNotificationLog: () => void;
+  /** Portable notification preferences. System categories only affect OS/browser alerts; Inbox history still records events. */
+  notificationSystemApprovals: boolean;
+  notificationSystemReturns: boolean;
+  notificationBubbles: boolean;
+  notificationHistoryLimit: NotificationHistoryLimit;
+  setNotificationSystemApprovals: (enabled: boolean) => void;
+  setNotificationSystemReturns: (enabled: boolean) => void;
+  setNotificationBubbles: (enabled: boolean) => void;
+  setNotificationHistoryLimit: (limit: NotificationHistoryLimit) => void;
   /** First-run onboarding is client-wide rather than board-scoped: dismissing
    * the welcome tour must never bring it back on another canvas. */
   onboardingWelcomeDismissed: boolean;
@@ -1410,6 +1430,29 @@ export const useBoard = create<BoardState>((set, get) => ({
     persistCanvasValue(NOTIFICATION_LOG_KEY, get().canvasId, { seq: get().notificationSeq, entries: [] });
     set({ notificationLog: [] });
   },
+  notificationSystemApprovals: localStorage.getItem("cv-notify-system-approvals") !== "false",
+  notificationSystemReturns: localStorage.getItem("cv-notify-system-returns") !== "false",
+  notificationBubbles: localStorage.getItem("cv-notify-bubbles") !== "false",
+  notificationHistoryLimit: loadNotificationHistoryLimit(),
+  setNotificationSystemApprovals: (enabled) => {
+    localStorage.setItem("cv-notify-system-approvals", String(enabled));
+    set({ notificationSystemApprovals: enabled });
+  },
+  setNotificationSystemReturns: (enabled) => {
+    localStorage.setItem("cv-notify-system-returns", String(enabled));
+    set({ notificationSystemReturns: enabled });
+  },
+  setNotificationBubbles: (enabled) => {
+    localStorage.setItem("cv-notify-bubbles", String(enabled));
+    set({ notificationBubbles: enabled, ...(enabled ? {} : { notices: [] }) });
+  },
+  setNotificationHistoryLimit: (limit) => {
+    if (!NOTIFICATION_HISTORY_LIMITS.includes(limit)) return;
+    localStorage.setItem("cv-notification-history-limit", String(limit));
+    const notificationLog = get().notificationLog.slice(-limit);
+    persistCanvasValue(NOTIFICATION_LOG_KEY, get().canvasId, { seq: get().notificationSeq, entries: notificationLog });
+    set({ notificationHistoryLimit: limit, notificationLog });
+  },
   gitShipStates: {},
   forkOutputStates: {},
   onboardingWelcomeDismissed: loadOnboardingState().welcomeDismissed,
@@ -1758,12 +1801,12 @@ export const useBoard = create<BoardState>((set, get) => ({
     const current = get();
     const id = current.notificationSeq + 1;
     const at = Date.now();
-    const notificationLog = [...current.notificationLog, { id, text, at }].slice(-60);
+    const notificationLog = [...current.notificationLog, { id, text, at }].slice(-current.notificationHistoryLimit);
     persistCanvasValue(NOTIFICATION_LOG_KEY, current.canvasId, { seq: id, entries: notificationLog });
     set({
       notice: text,
       notificationSeq: id,
-      notices: [...current.notices, { id, text, at }].slice(-4),
+      notices: current.notificationBubbles ? [...current.notices, { id, text, at }].slice(-4) : current.notices,
       notificationLog,
     });
   },

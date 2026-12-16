@@ -707,6 +707,19 @@ test("Settings sections isolate controls and compact width collapses the sidebar
   await follow.click();
   await expect(settings.getByRole("button", { name: /Follow Obsidian note changes/ })).toHaveAttribute("aria-pressed", "true");
 
+  await settings.getByRole("tab", { name: "Notifications" }).click();
+  const approvalAlerts = settings.getByRole("button", { name: "Approval alerts on" });
+  await expect(approvalAlerts).toHaveAttribute("aria-pressed", "true");
+  await approvalAlerts.click();
+  await expect(settings.getByRole("button", { name: "Approval alerts off" })).toHaveAttribute("aria-pressed", "false");
+  await expect.poll(() => page.evaluate(() => localStorage.getItem("cv-notify-system-approvals"))).toBe("false");
+  const bubbles = settings.getByRole("button", { name: "Notification bubbles on" });
+  await bubbles.click();
+  await expect(settings.getByRole("button", { name: "Notification bubbles off" })).toHaveAttribute("aria-pressed", "false");
+  await settings.getByLabel("Notification history size").selectOption("20");
+  await expect(settings.getByLabel("Notification history size")).toHaveValue("20");
+  await expect(settings.getByText("capped at 20 entries")).toBeVisible();
+
   await settings.getByRole("tab", { name: "Data" }).click();
   await settings.locator(".settings-content").evaluate((content) => { content.scrollTop = content.scrollHeight; });
   await settings.getByRole("tab", { name: "Appearance" }).click();
