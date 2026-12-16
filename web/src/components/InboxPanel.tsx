@@ -145,7 +145,9 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
     const state = useBoard.getState();
     const open = () => {
       state.openPanelNode("plan");
-      state.requestPlanFocus(task.id);
+      const fresh = useBoard.getState();
+      if (fresh.panelNodes[task.board_id]?.["panel-plan"]?.collapsed) fresh.collapsePanelNode("panel-plan");
+      fresh.requestPlanFocus(task.id);
     };
     if (task.board_id === state.activeBoard) {
       open();
