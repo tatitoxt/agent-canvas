@@ -151,6 +151,7 @@ body,
 #root {
   height: 100%;
   margin: 0;
+  overflow-x: clip;
   background: var(--cv-base);
   color: var(--cv-text-main);
   font-family: var(--cv-font-ui);
@@ -1151,73 +1152,15 @@ button.cv-card-close:hover,
 @media (hover: none) {
   .cv-dock-tooltip { display: none; }
 }
-@media (max-width: 700px) {
-  :root { --cv-control-clearance: 142px; }
-  .cv-bottom-dock-shortcuts-wrap {
-    position: fixed !important;
-    left: 50% !important;
-    top: 56px !important;
-    bottom: auto !important;
-    transform: translateX(-50%);
-    justify-self: auto !important;
-    margin: 0 !important;
-  }
-  .cv-bottom-dock-dex-wrap {
-    position: fixed !important;
-    left: 50% !important;
-    top: 120px !important;
-    bottom: auto !important;
-    transform: translateX(-50%);
-    justify-self: auto !important;
-    width: min(320px, calc(100vw - 24px));
-  }
-  .cv-bottom-dock-dex {
-    width: min(320px, calc(100vw - 24px)) !important;
-    min-width: 0 !important;
-    gap: 8px !important;
-    box-sizing: border-box;
-  }
-  .cv-bottom-dock-dex input {
-    min-width: 96px !important;
-  }
+/* Compact windows keep chrome in its canonical positions. The component
+   scales the whole bottom cluster proportionally instead of relocating it
+   under the topbar: spatial memory matters more than full-size hit targets. */
+.cv-bottom-dock-frame {
+  overflow: hidden;
 }
-@media (min-width: 480px) and (max-width: 700px) {
-  .cv-bottom-dock-shortcuts-wrap {
-    left: 12px !important;
-    top: 56px !important;
-    transform: none !important;
-  }
-  .cv-bottom-dock-dex-wrap {
-    left: auto !important;
-    right: 12px !important;
-    top: 56px !important;
-    transform: none !important;
-    width: min(320px, calc(100vw - 240px)) !important;
-  }
-  .cv-bottom-dock-dex {
-    width: min(320px, calc(100vw - 240px)) !important;
-  }
-}
-@media (max-width: 479px) and (max-height: 480px) {
-  body:has(.cv-command-dock) .cv-bottom-dock-shortcuts-wrap {
-    display: none !important;
-  }
-  body:has(.cv-command-dock) .cv-bottom-dock-dex-wrap {
-    top: 56px !important;
-  }
-}
-@media (max-width: 360px) {
-  .cv-bottom-dock-dex {
-    padding-left: 10px !important;
-    padding-right: 6px !important;
-    gap: 4px !important;
-  }
-  .cv-bottom-dock-dictate {
-    display: none !important;
-  }
-}
-@media (max-width: 700px) and (max-height: 560px) {
-  :root { --cv-control-clearance: 142px; }
+
+.cv-bottom-dock {
+  transform-origin: bottom center;
 }
 /* ---------- topbar fusion — Deska-style convergence choreography.
    Invariants:
@@ -1253,11 +1196,19 @@ button.cv-card-close:hover,
     display: none;
   }
 }
+@media (max-width: 480px) {
+  /* Below desktop/minimum-app widths there is physically no room for both
+     topbar clusters. Keep identity, status and the action cluster reachable;
+     machine/workspace/worktree/task navigation remains available from the
+     rails, bottom shortcuts and command surfaces. */
+  .cv-topbar-left > div {
+    display: none !important;
+  }
+}
 @media (max-width: 640px) {
-  /* Compact geometry only after every word/chevron is already gone. The
-     controls themselves remain visible: fixed-width icons shrink a little,
-     paddings tighten, and the web fallback may use the otherwise empty left
-     edge. Tauri keeps clearance for the overlay traffic lights. */
+  /* Compact geometry only after every word/chevron is already gone. Fixed
+     icons shrink a little, paddings tighten, and the web fallback may use
+     the otherwise empty left edge. Tauri keeps clearance for traffic lights. */
   .cv-topbar-fuse {
     left: 12px !important;
     right: 8px !important;
@@ -1317,7 +1268,7 @@ button.cv-card-close:hover,
      webview — push the bar right so they never sit on the buttons. */
   left: 96px;
 }
-.cv-topbar-fuse:hover {
+.cv-topbar-fuse:has(> .glass-pill:hover, > .cv-fuse:hover) {
   box-shadow: var(--cv-shadow-hover);
   transition: box-shadow var(--cv-motion-base) var(--cv-ease-out) 110ms;
 }
@@ -1358,13 +1309,13 @@ button.cv-card-close:hover,
   right: -8px;
   border-radius: 999px 0 0 999px;
 }
-.cv-topbar-fuse:hover .cv-fuse-gap::before {
+.cv-topbar-fuse:has(> .glass-pill:hover, > .cv-fuse:hover) .cv-fuse-gap::before {
   /* half the gap + the gutter + a half-pixel past center so no sub-pixel
      crack can open where the fronts join */
   width: calc(50% + 8.5px);
   border-radius: 0;
 }
-.cv-topbar-fuse:hover .cv-fuse-gap::after {
+.cv-topbar-fuse:has(> .glass-pill:hover, > .cv-fuse:hover) .cv-fuse-gap::after {
   width: calc(50% + 8px);
   border-radius: 0;
 }
@@ -1383,7 +1334,7 @@ button.cv-card-close:hover,
      drives hover-OUT, where the bubbles must not re-materialize until the
      retreating mass is back — a 120ms delay lands the reformation exactly
      as the fronts finish retracting (300ms), so the receding fill never
-     reads as a detached sliver mid-gap. The :hover override below drives
+     reads as a detached sliver mid-gap. The cluster-hover override below drives
      hover-IN with the earlier 60ms start. */
   transition:
     background var(--cv-motion-base) var(--cv-ease-out) 120ms,
@@ -1392,8 +1343,8 @@ button.cv-card-close:hover,
     backdrop-filter var(--cv-motion-base) var(--cv-ease-out) 120ms,
     -webkit-backdrop-filter var(--cv-motion-base) var(--cv-ease-out) 120ms;
 }
-.cv-topbar-fuse:hover > .glass-pill,
-.cv-topbar-fuse:hover > .cv-fuse {
+.cv-topbar-fuse:has(> .glass-pill:hover, > .cv-fuse:hover) > .glass-pill,
+.cv-topbar-fuse:has(> .glass-pill:hover, > .cv-fuse:hover) > .cv-fuse {
   transition:
     background var(--cv-motion-base) var(--cv-ease-out) 60ms,
     border-color var(--cv-motion-base) var(--cv-ease-out) 60ms,
@@ -1420,8 +1371,8 @@ button.cv-card-close:hover,
      on hover-in. */
   transition: opacity var(--cv-motion-base) var(--cv-ease-out) 120ms;
 }
-.cv-topbar-fuse:hover > .glass-pill::before,
-.cv-topbar-fuse:hover > .cv-fuse::before {
+.cv-topbar-fuse:has(> .glass-pill:hover, > .cv-fuse:hover) > .glass-pill::before,
+.cv-topbar-fuse:has(> .glass-pill:hover, > .cv-fuse:hover) > .cv-fuse::before {
   transition: opacity var(--cv-motion-base) var(--cv-ease-out) 60ms;
 }
 .cv-topbar-fuse > .glass-pill::before {
@@ -1438,12 +1389,12 @@ button.cv-card-close:hover,
     inset 0 -1px 0 0 var(--cv-glass-edge),
     inset -1px 0 0 0 var(--cv-glass-edge);
 }
-.cv-topbar-fuse:hover > .glass-pill::before,
-.cv-topbar-fuse:hover > .cv-fuse::before {
+.cv-topbar-fuse:has(> .glass-pill:hover, > .cv-fuse:hover) > .glass-pill::before,
+.cv-topbar-fuse:has(> .glass-pill:hover, > .cv-fuse:hover) > .cv-fuse::before {
   opacity: 1;
 }
-.cv-topbar-fuse:hover .glass-pill,
-.cv-topbar-fuse:hover .cv-fuse {
+.cv-topbar-fuse:has(> .glass-pill:hover, > .cv-fuse:hover) .glass-pill,
+.cv-topbar-fuse:has(> .glass-pill:hover, > .cv-fuse:hover) .cv-fuse {
   background: transparent;
   box-shadow: none;
   border-color: transparent;
@@ -1481,10 +1432,8 @@ button.cv-card-close:hover,
   animation: cv-toast-in-kf var(--cv-motion-slow) var(--cv-ease-out);
 }
 
-/* First-run layout in compact windows: the bottom dock/Ask Clave move under
-   the topbar, so the empty-board invitation must start below that control
-   cluster instead of centering behind it. An empty minimap is only noise in
-   this configuration; hide it until the first real card exists. */
+/* First-run layout in compact windows: the bottom dock stays at the bottom;
+   only the empty minimap is hidden as noise and the invitation narrows. */
 .cv-canvas-empty-card {
   width: min(352px, calc(100vw - 48px));
   transform: translateY(-4vh);
@@ -1495,10 +1444,6 @@ button.cv-card-close:hover,
   .cv-minimap-empty,
   .cv-minimap-resize {
     display: none !important;
-  }
-  .cv-canvas-empty {
-    padding-top: 168px !important;
-    padding-bottom: 52px !important;
   }
   .cv-canvas-empty-card {
     width: min(320px, calc(100vw - 96px));

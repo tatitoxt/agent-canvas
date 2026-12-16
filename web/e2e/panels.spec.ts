@@ -666,7 +666,7 @@ test("Settings alignment preference persists and exports to a portable JSON file
   await expect(restoredSettings.getByRole("button", { name: "Alignment snap on" })).toHaveAttribute("aria-pressed", "true");
 });
 
-test("Settings sections isolate controls and compact width collapses the sidebar", async ({ page }) => {
+test("Settings sections isolate controls and compact width scales proportionally", async ({ page }) => {
   await boot(page);
   await page.locator("button[title='Settings']").click();
   const settingsNode = page.locator('.react-flow__node[data-id="panel-settings"]');
@@ -772,8 +772,40 @@ test("Settings sections isolate controls and compact width collapses the sidebar
     (node as HTMLElement).style.width = "420px";
     (node as HTMLElement).style.height = "520px";
   });
-  await expect.poll(async () => settings.locator(".settings-nav").evaluate((nav) => getComputedStyle(nav).gridTemplateColumns.split(" ").length)).toBe(3);
+  await expect.poll(async () => settings.locator(".settings-layout").evaluate((layout) => new DOMMatrixReadOnly(getComputedStyle(layout).transform).a)).toBeLessThan(0.95);
+  await expect.poll(async () => settings.locator(".settings-layout").evaluate((layout) => getComputedStyle(layout).flexDirection)).toBe("row");
+  const compactGeometry = await settings.evaluate((root) => {
+    const layoutElement = root.querySelector(".settings-layout")!;
+    const layout = layoutElement.getBoundingClientRect();
+    const measure = root.querySelector(".settings-measure")!.getBoundingClientRect();
+    const nav = layoutElement.querySelector(".settings-nav")!.getBoundingClientRect();
+    const main = layoutElement.querySelector(".settings-main")!.getBoundingClientRect();
+    return { layoutTop: layout.top, layoutWidth: layout.width, measureWidth: measure.width, navTop: nav.top, navRight: nav.right, mainLeft: main.left };
+  });
+  expect(Math.abs(compactGeometry.layoutWidth - compactGeometry.measureWidth)).toBeLessThan(2);
+  expect(Math.abs(compactGeometry.navTop - compactGeometry.layoutTop)).toBeLessThan(3);
+  expect(compactGeometry.mainLeft).toBeGreaterThan(compactGeometry.navRight - 2);
+  await settings.getByRole("tab", { name: "Agents" }).click();
+  await expect(settings.getByText("CLI diagnostics", { exact: true })).toBeVisible();
+  await expect.poll(async () => settings.locator(".settings-content").evaluate((content) => content.scrollWidth - content.clientWidth)).toBeLessThanOrEqual(2);
   await expect(settings.getByRole("tab", { name: "Keyboard" })).toBeVisible();
+});
+
+test("Settings proportional scaling stays unzoomed when the canvas zooms", async ({ page }) => {
+  await boot(page);
+  await page.locator("button[title='Settings']").click();
+  const settings = page.locator(".react-flow__node-panel [data-panel='settings']").first();
+  await expect(settings.getByRole("tab", { name: "Appearance" })).toBeVisible();
+  const layoutRatio = async () => settings.evaluate((root) => {
+    const measure = root.querySelector<HTMLElement>(".settings-measure")!;
+    const layout = root.querySelector<HTMLElement>(".settings-layout")!;
+    return layout.clientWidth / measure.clientWidth;
+  });
+  await expect.poll(layoutRatio).toBeLessThan(1.02);
+
+  await page.getByTitle("Zoom in").click();
+  await expect.poll(async () => page.locator(".react-flow__viewport").evaluate((viewport) => new DOMMatrixReadOnly(getComputedStyle(viewport).transform).a)).toBeGreaterThan(1.15);
+  await expect.poll(layoutRatio).toBeLessThan(1.02);
 });
 
 test("Editable keyboard shortcuts rebind the command palette and reject conflicts", async ({ page }) => {
@@ -1302,7 +1334,9 @@ test("topbar controls fuse into one glass bubble on hover", async ({ page }) => 
   const leftCluster = bar.locator(":scope > .glass-pill");
   await expect(bar).toBeVisible();
   await expect(bar).toHaveCSS("box-shadow", "none");
-  await bar.hover({ position: { x: 250, y: 20 } });
+  await bar.locator(".cv-fuse-gap").hover();
+  await expect(bar).toHaveCSS("box-shadow", "none");
+  await leftCluster.hover();
   await expect.poll(() => bar.evaluate((el) => getComputedStyle(el).boxShadow)).not.toBe("none");
   await expect(leftCluster).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
   await page.locator(".react-flow").hover({ position: { x: 500, y: 300 } });
@@ -3092,6 +3126,31 @@ test("panel chrome minimizes, restores, and closes with accessible controls", as
     const rect = await panel.boundingBox();
     return rect!.width * rect!.height;
   }).toBeGreaterThan(original!.width * original!.height * 2);
+  const maximizedOverlaps = await page.evaluate(() => {
+    const cardRect = document.querySelector(".react-flow__node-panel")?.getBoundingClientRect();
+    if (!cardRect) return null;
+    const overlap = (a: DOMRect, b: DOMRect) =>
+      Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left))
+      * Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
+    return Object.fromEntries([
+      ".cv-topbar-fuse",
+      ".cv-left-rail > nav",
+      ".cv-right-rail > nav",
+      ".cv-bottom-dock-actions",
+      ".cv-bottom-dock-dex-wrap",
+      ".react-flow__controls",
+      ".react-flow__minimap",
+      ".cv-minimap-empty",
+      ".cv-minimap-resize",
+    ].map((selector) => [
+      selector,
+      Array.from(document.querySelectorAll<HTMLElement>(selector)).reduce((sum, el) => sum + overlap(cardRect, el.getBoundingClientRect()), 0),
+    ]));
+  });
+  expect(maximizedOverlaps).toBeTruthy();
+  for (const [selector, area] of Object.entries(maximizedOverlaps!)) {
+    expect(area, `${selector} must stay clear of the maximized panel`).toBe(0);
+  }
   const restore = panel.getByRole("button", { name: "Restore panel size" });
   await restore.press("Enter");
   await expect(panel.getByRole("button", { name: "Maximize panel" })).toBeVisible();
@@ -3104,6 +3163,72 @@ test("panel chrome minimizes, restores, and closes with accessible controls", as
   expect(Math.abs(restored!.height - original!.height)).toBeLessThan(3);
   await panel.getByRole("button", { name: "Close panel" }).click();
   await expect(panel).toBeHidden();
+});
+
+test("compact maximize fills the safe area without collapsing width", async ({ page }) => {
+  await page.setViewportSize({ width: 560, height: 700 });
+  await boot(page);
+  await page.locator("button[title='Settings']").click();
+  const panel = page.locator(".react-flow__node-panel").first();
+  await expect(panel).toBeVisible({ timeout: 8_000 });
+  await panel.getByRole("button", { name: "Maximize panel" }).press("Enter");
+  await expect(panel.getByRole("button", { name: "Restore panel size" })).toBeVisible();
+  const geometry = await page.evaluate(() => {
+    const cardRect = document.querySelector(".react-flow__node-panel")?.getBoundingClientRect();
+    if (!cardRect) return null;
+    const overlap = (a: DOMRect, b: DOMRect) =>
+      Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left))
+      * Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
+    const overlaps = Object.fromEntries([
+      ".cv-topbar-fuse",
+      ".cv-left-rail > nav",
+      ".cv-right-rail > nav",
+      ".cv-bottom-dock-actions",
+      ".cv-bottom-dock-dex-wrap",
+    ].map((selector) => [
+      selector,
+      Array.from(document.querySelectorAll<HTMLElement>(selector)).reduce((sum, el) => sum + overlap(cardRect, el.getBoundingClientRect()), 0),
+    ]));
+    return { width: cardRect.width, overlaps };
+  });
+  expect(geometry).toBeTruthy();
+  expect(geometry!.width).toBeGreaterThan(300);
+  for (const [selector, area] of Object.entries(geometry!.overlaps)) {
+    expect(area, `${selector} must stay clear of the compact maximized panel`).toBe(0);
+  }
+});
+
+test("expanded Library does not squeeze maximized card controls away", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 700 });
+  await boot(page);
+  await page.getByRole("button", { name: "Expand Library" }).click();
+  await page.locator("button[title='Settings']").click();
+  const panel = page.locator(".react-flow__node-panel").first();
+  await expect(panel).toBeVisible({ timeout: 8_000 });
+  await panel.getByRole("button", { name: "Maximize panel" }).press("Enter");
+  await expect(panel.getByRole("button", { name: "Restore panel size" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Expand Library" })).toBeVisible();
+  await panel.getByRole("tab", { name: "Agents" }).click();
+  await expect(panel.getByRole("tab", { name: "Agents" })).toHaveAttribute("aria-selected", "true");
+  const card = await panel.boundingBox();
+  expect(card).toBeTruthy();
+  expect(card!.width).toBeGreaterThan(220);
+  const railRight = await page.locator(".cv-left-rail > nav").first().evaluate((rail) => rail.getBoundingClientRect().right);
+  expect(card!.x).toBeGreaterThanOrEqual(railRight + 9);
+  const cornerOverlap = await panel.evaluate((cardElement) => {
+    const corner = document.querySelector(".cv-left-rail-corner")!.getBoundingClientRect();
+    const rect = cardElement.getBoundingClientRect();
+    return Math.max(0, Math.min(corner.right, rect.right) - Math.max(corner.left, rect.left))
+      * Math.max(0, Math.min(corner.bottom, rect.bottom) - Math.max(corner.top, rect.top));
+  });
+  expect(cornerOverlap).toBe(0);
+  const close = panel.getByRole("button", { name: "Close panel" });
+  await expect(close).toBeVisible();
+  const closeHit = await close.evaluate((button) => {
+    const rect = button.getBoundingClientRect();
+    return document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)?.closest("button") === button;
+  });
+  expect(closeHit).toBe(true);
 });
 
 test("bottom Files opens its own workspace browser while Code editor and Obsidian stay separate", async ({ page }) => {
@@ -3226,14 +3351,14 @@ test("Clave command input stays usable at 320px when speech recognition is avail
   expect(inputBounds).not.toBeNull();
   expect(bounds!.x).toBeGreaterThanOrEqual(0);
   expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(320);
-  expect(inputBounds!.width).toBeGreaterThanOrEqual(96);
-  await expect(dex.getByRole("button", { name: /Dictate/ })).toBeHidden();
+  expect(inputBounds!.width).toBeGreaterThanOrEqual(64);
+  await expect(dex.getByRole("button", { name: /Dictate/ })).toBeVisible();
   await expect(dex.getByRole("button", { name: "Open the Clave thread" })).toBeVisible();
   await input.fill("check mobile input");
   await expect(input).toHaveValue("check mobile input");
 });
 
-test("bottom dock switches to the compact layout before the zoom rail can overlap it", async ({ page }) => {
+test("bottom dock scales before the zoom rail can overlap it", async ({ page }) => {
   await boot(page);
   for (const width of [641, 683, 700, 701]) {
     await page.setViewportSize({ width, height: 768 });
@@ -3246,8 +3371,18 @@ test("bottom dock switches to the compact layout before the zoom rail can overla
         overlapY: Math.max(0, Math.min(zoom.bottom, dex.bottom) - Math.max(zoom.top, dex.top)),
       };
     });
-    expect(geometry, `zoom rail overlaps Ask Clave at ${width}px`).not.toBeNull();
-    expect(geometry!.overlapX === 0 || geometry!.overlapY === 0, `zoom rail overlaps Ask Clave at ${width}px`).toBe(true);
+    expect(geometry, `zoom rail missing at ${width}px`).not.toBeNull();
+    await expect.poll(async () => {
+      const current = await page.evaluate(() => {
+        const zoom = document.querySelector("button[title='Zoom out']")?.closest("nav")?.getBoundingClientRect();
+        const dex = document.querySelector(".cv-bottom-dock-dex")?.getBoundingClientRect();
+        if (!zoom || !dex) return false;
+        const overlapX = Math.max(0, Math.min(zoom.right, dex.right) - Math.max(zoom.left, dex.left));
+        const overlapY = Math.max(0, Math.min(zoom.bottom, dex.bottom) - Math.max(zoom.top, dex.top));
+        return overlapX === 0 || overlapY === 0;
+      });
+      return current;
+    }, `zoom rail overlaps Ask Clave at ${width}px`).toBe(true);
   }
 });
 
@@ -3264,7 +3399,7 @@ test("mobile bottom dock stays clear of the spawn and group control band", async
   expect(dexRect).not.toBeNull();
   expect(spawnRect).not.toBeNull();
   expect(dockRect!.x + dockRect!.width).toBeLessThanOrEqual(dexRect!.x);
-  expect(dexRect!.y + dexRect!.height).toBeLessThan(spawnRect!.y);
+  expect(spawnRect!.y + spawnRect!.height).toBeLessThanOrEqual(dexRect!.y + 1);
   const hitTargets = await page.evaluate(() => {
     const dock = document.querySelector(".cv-bottom-dock-actions")!.getBoundingClientRect();
     const dex = document.querySelector(".cv-bottom-dock-dex")!.getBoundingClientRect();
@@ -3283,7 +3418,7 @@ test("mobile bottom dock stays clear of the spawn and group control band", async
   expect(shortDex).not.toBeNull();
   expect(shortSpawn).not.toBeNull();
   expect(shortDock!.y).toBeGreaterThanOrEqual(0);
-  expect(shortDex!.y + shortDex!.height).toBeLessThan(shortSpawn!.y);
+  expect(shortSpawn!.y + shortSpawn!.height).toBeLessThanOrEqual(shortDex!.y + 1);
   expect(shortDex!.y + shortDex!.height).toBeLessThanOrEqual(480);
 });
 

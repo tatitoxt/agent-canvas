@@ -536,7 +536,8 @@ describe("panel nodes", () => {
       expect(n.x + n.w).toBeLessThanOrEqual(392);
       // The compact minimap moves left of the overlay dock. The refit must
       // also clear that concrete obstacle instead of only the dock boundary.
-      expect(n.y + n.h).toBeLessThanOrEqual(606);
+      const minimapTop = 800 - (15 + 74 + readMinimapSize().h + 9);
+      expect(n.y + n.h).toBeLessThanOrEqual(minimapTop);
     } finally {
       setWidth(originalWidth);
       useBoard.setState({ commandDockOpen: false });

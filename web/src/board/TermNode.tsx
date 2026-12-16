@@ -9,6 +9,7 @@ import { CardChrome, CardChromeButton } from "../components/CardChrome";
 import { STATUS_COLOR, STATUS_LABEL, StatusBars, cliMeta } from "./nodes";
 import { countRender } from "../lib/renderProbe";
 import { useChromeResizeGuard } from "./chromeResizeGuard";
+import { readSafeMaximizeScreenRect } from "./viewportChrome";
 import type { AgentStatus } from "./types";
 
 // CSI + OSC escape sequences — good enough to copy a readable transcript.
@@ -187,8 +188,9 @@ export const TermNode = memo(function TermNode({ id, selected, width }: NodeProp
               if (n.maximized) {
                 useBoard.getState().maximizeTermNode(id);
               } else {
-                const tl = rf.screenToFlowPosition({ x: 12, y: 64 });
-                const br = rf.screenToFlowPosition({ x: window.innerWidth - 12, y: window.innerHeight - 12 });
+                const safe = readSafeMaximizeScreenRect();
+                const tl = rf.screenToFlowPosition({ x: safe.left, y: safe.top });
+                const br = rf.screenToFlowPosition({ x: safe.right, y: safe.bottom });
                 useBoard.getState().maximizeTermNode(id, { x: tl.x, y: tl.y, w: br.x - tl.x, h: br.y - tl.y });
               }
             }}

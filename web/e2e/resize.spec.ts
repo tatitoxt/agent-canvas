@@ -205,7 +205,7 @@ test("resize stops before fixed chrome and the visible window edge", async ({ pa
 });
 
 
-test("compact resize avoids chrome moved to the top", async ({ page }) => {
+test("compact resize keeps bottom chrome at the bottom and avoids it", async ({ page }) => {
   await page.setViewportSize({ width: 640, height: 520 });
   await boot(page);
   const card = await openPanelCard(page);
@@ -224,13 +224,13 @@ test("compact resize avoids chrome moved to the top", async ({ page }) => {
     )
     .toBe(true);
 
-  const overlaps = await page.evaluate(() => {
+  const compact = await page.evaluate(() => {
     const cardRect = document.querySelector(".react-flow__node-panel")?.getBoundingClientRect();
     if (!cardRect) return null;
     const overlap = (a: DOMRect, b: DOMRect) =>
       Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left))
       * Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
-    return Object.fromEntries([
+    const overlaps = Object.fromEntries([
       ".cv-bottom-dock-actions",
       ".cv-bottom-dock-dex-wrap",
       ".react-flow__minimap",
@@ -241,11 +241,80 @@ test("compact resize avoids chrome moved to the top", async ({ page }) => {
       selector,
       Array.from(document.querySelectorAll<HTMLElement>(selector)).reduce((sum, el) => sum + overlap(cardRect, el.getBoundingClientRect()), 0),
     ]));
+    const dock = document.querySelector<HTMLElement>(".cv-bottom-dock-dex-wrap")?.getBoundingClientRect();
+    return { overlaps, dockTop: dock?.top ?? 0, viewportHeight: window.innerHeight };
   });
-  expect(overlaps).toBeTruthy();
-  for (const [selector, area] of Object.entries(overlaps!)) {
+  expect(compact).toBeTruthy();
+  expect(compact!.dockTop).toBeGreaterThan(compact!.viewportHeight * 0.65);
+  for (const [selector, area] of Object.entries(compact!.overlaps)) {
     expect(area, `${selector} must stay clear in compact layout`).toBe(0);
   }
+});
+
+test("narrow bottom dock scales in place instead of relocating", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 620 });
+  await boot(page);
+  const readGeometry = () => page.evaluate(() => {
+    const dock = document.querySelector<HTMLElement>(".cv-bottom-dock");
+    const shortcuts = document.querySelector<HTMLElement>(".cv-bottom-dock-shortcuts-wrap")?.getBoundingClientRect();
+    const dex = document.querySelector<HTMLElement>(".cv-bottom-dock-dex-wrap")?.getBoundingClientRect();
+    const thread = document.querySelector<HTMLElement>("button[title='Open the Clave thread']")?.getBoundingClientRect();
+    const zoomNav = Array.from(document.querySelectorAll<HTMLElement>(".cv-right-rail nav"))
+      .find((nav) => nav.querySelector("button[title='Zoom out']"))
+      ?.getBoundingClientRect();
+    if (!dock || !shortcuts || !dex || !thread || !zoomNav) return null;
+    const overlap = (a: DOMRect, b: DOMRect) =>
+      Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left))
+      * Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
+    return {
+      scale: new DOMMatrixReadOnly(getComputedStyle(dock).transform).a,
+      shortcutsTop: shortcuts.top,
+      dexTop: dex.top,
+      dockLeft: dock.getBoundingClientRect().left,
+      dockRight: dock.getBoundingClientRect().right,
+      threadRight: thread.right,
+      zoomOverlap: overlap(dex, zoomNav),
+      viewportHeight: window.innerHeight,
+      viewportWidth: window.innerWidth,
+      overflowX: getComputedStyle(document.documentElement).overflowX,
+    };
+  });
+  await expect.poll(async () => (await readGeometry())?.scale).toBeGreaterThan(0.45);
+  const narrow = await readGeometry();
+  expect(narrow).toBeTruthy();
+  expect(narrow!.scale).toBeCloseTo((390 - 24) / 764, 2);
+  expect(narrow!.shortcutsTop).toBeGreaterThan(narrow!.viewportHeight * 0.65);
+  expect(narrow!.dexTop).toBeGreaterThan(narrow!.viewportHeight * 0.65);
+  expect(narrow!.dockLeft).toBeGreaterThanOrEqual(0);
+  expect(narrow!.dockRight).toBeLessThanOrEqual(narrow!.viewportWidth + 1);
+  expect(narrow!.threadRight).toBeLessThanOrEqual(narrow!.viewportWidth);
+  expect(narrow!.zoomOverlap).toBe(0);
+  expect(narrow!.overflowX).toBe("clip");
+
+  await page.setViewportSize({ width: 600, height: 620 });
+  await expect.poll(async () => (await readGeometry())?.scale).toBeGreaterThan(0.72);
+  const medium = await readGeometry();
+  expect(medium!.scale).toBeCloseTo((600 - 24) / 764, 2);
+  expect(medium!.zoomOverlap).toBe(0);
+});
+
+test("compact bottom shortcut tray stays clear of corner Extras controls", async ({ page }) => {
+  await page.setViewportSize({ width: 500, height: 700 });
+  await boot(page);
+  const extras = page.locator("button[title^='Extras —']");
+  const newTask = page.locator(".cv-bottom-dock-actions button[aria-label='New task']");
+  await expect(extras).toBeVisible();
+  await expect(newTask).toBeVisible();
+  const overlap = await page.evaluate(() => {
+    const extras = document.querySelector("button[title^='Extras —']")!.getBoundingClientRect();
+    const task = document.querySelector(".cv-bottom-dock-actions button[aria-label='New task']")!.getBoundingClientRect();
+    return Math.max(0, Math.min(extras.right, task.right) - Math.max(extras.left, task.left))
+      * Math.max(0, Math.min(extras.bottom, task.bottom) - Math.max(extras.top, task.top));
+  });
+  expect(overlap).toBe(0);
+  await extras.click();
+  await expect(page.getByRole("button", { name: "Code Editor", exact: true })).toBeVisible();
+  await expect(page.locator("[data-panel='task']")).toHaveCount(0);
 });
 
 test("resize affordance is invisible — no visible dots, fat perimeter hit zones", async ({ page }) => {
@@ -380,4 +449,22 @@ test("orchestrator card resizes from edge and corner, persists across reload", a
   });
   expect(box!.width / scale, "remounted width matches the persisted size").toBeCloseTo(afterCorner.w, -1);
   expect(box!.height / scale, "remounted height matches the persisted size").toBeCloseTo(afterCorner.h, -1);
+});
+
+test("collapsed Library tools stay scrollable in short windows", async ({ page }) => {
+  await page.setViewportSize({ width: 780, height: 320 });
+  await boot(page);
+  await expect(page.locator(".cv-left-rail button[title^='browse and preview']").first()).toBeVisible();
+  const scroller = page.locator(".cv-left-rail > nav .cv-menu-scroll").first();
+  const metrics = await scroller.evaluate((el) => ({ clientHeight: el.clientHeight, scrollHeight: el.scrollHeight }));
+  expect(metrics.clientHeight).toBeGreaterThan(30);
+  expect(metrics.scrollHeight).toBeGreaterThan(metrics.clientHeight);
+  await scroller.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+  expect(await scroller.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+  const notesVisible = await page.locator(".cv-left-rail button[title^='notes and tasks']").first().evaluate((button) => {
+    const rect = button.getBoundingClientRect();
+    const clip = button.closest("nav")!.getBoundingClientRect();
+    return rect.bottom > clip.top && rect.top < clip.bottom;
+  });
+  expect(notesVisible).toBe(true);
 });

@@ -775,7 +775,7 @@ function Board() {
       </ReactFlow>
       </div>
       {commandDockOpen && !chromeHidden && (
-        <Overlay onClose={() => useBoard.getState().setCommandDockOpen(false)}><CommandDock docked={dockedCommandCenter} railLane={rightRailLane} compact={windowWidth <= 700} /></Overlay>
+        <Overlay onClose={() => useBoard.getState().setCommandDockOpen(false)}><CommandDock docked={dockedCommandCenter} railLane={rightRailLane} /></Overlay>
       )}
       {boardEmpty && !chromeHidden && !onboardingOpen && <CanvasEmptyState />}
       {connected === false && null}

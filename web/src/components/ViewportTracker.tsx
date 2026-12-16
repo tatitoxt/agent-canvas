@@ -41,8 +41,7 @@ export function ViewportTracker() {
     const canvas = document.querySelector<HTMLElement>(".react-flow");
     const canvasBounds = canvas?.getBoundingClientRect() ?? { left: 0, top: 0, right: winSize.w, bottom: winSize.h };
     // React Flow intentionally spans behind the chrome. Reserve the strips
-    // actually occupied by the topbar, rails and compact top dock so cards
-    // can receive clicks.
+    // actually occupied by the topbar and rails so cards can receive clicks.
     const bounds = {
       left: readSafeCanvasLeft(canvasBounds),
       top: readSafeCanvasTop(canvasBounds),

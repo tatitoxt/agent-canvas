@@ -7,6 +7,7 @@ import { PANEL_DEFS } from "../components/panelRegistry";
 import { ErrorBoundary } from "../components/ErrorBoundary";
 import { countRender } from "../lib/renderProbe";
 import { useChromeResizeGuard } from "./chromeResizeGuard";
+import { readSafeMaximizeScreenRect } from "./viewportChrome";
 
 /** A tool panel living on the canvas — Deska "Add to board": the live
  * panel UI inside a real card (title bar, close X, resizable, movable
@@ -100,10 +101,9 @@ export const PanelNode = memo(function PanelNode({ id, selected }: NodeProps) {
               if (n.maximized) {
                 useBoard.getState().maximizePanelNode(id);
               } else {
-                // y=64 keeps the title bar below the top chrome — otherwise
-                // the restore button lands under the topbar and can't be clicked.
-                const tl = rf.screenToFlowPosition({ x: 12, y: 64 });
-                const br = rf.screenToFlowPosition({ x: window.innerWidth - 12, y: window.innerHeight - 12 });
+                const safe = readSafeMaximizeScreenRect();
+                const tl = rf.screenToFlowPosition({ x: safe.left, y: safe.top });
+                const br = rf.screenToFlowPosition({ x: safe.right, y: safe.bottom });
                 useBoard.getState().maximizePanelNode(id, { x: tl.x, y: tl.y, w: br.x - tl.x, h: br.y - tl.y });
               }
             }}
