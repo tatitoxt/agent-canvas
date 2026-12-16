@@ -827,6 +827,31 @@ test("Editable keyboard shortcuts rebind the command palette and reject conflict
   });
 });
 
+test("Rebound shortcuts keep toolbar search and text editing behavior", async ({ page }) => {
+  const { port, token } = stack();
+  await page.addInitScript(() => {
+    localStorage.setItem("cv-keybindings-v1", JSON.stringify({
+      commandPalette: { key: "v", mod: true, shift: false, alt: false },
+      searchCanvas: { key: "f", mod: true, shift: true, alt: false },
+    }));
+  });
+  await page.goto(`http://127.0.0.1:${port}/?token=${token}`);
+  await expect(page.locator(".react-flow")).toBeVisible({ timeout: 10_000 });
+
+  await page.keyboard.press("?");
+  const paletteInput = page.getByPlaceholder("type a command or search…");
+  await expect(paletteInput).toBeVisible();
+  await page.keyboard.down("Control");
+  await page.keyboard.press("v");
+  await page.keyboard.up("Control");
+  await expect(paletteInput).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(paletteInput).toHaveCount(0);
+
+  await page.locator("button[title^='Search']").click();
+  await expect(page.getByPlaceholder("search agent transcripts…")).toBeVisible();
+});
+
 test("Mouse wheel zoom preference changes canvas wheel behavior", async ({ page }) => {
   const { port } = stack();
   await page.addInitScript(() => localStorage.setItem("cv-zoom-on-scroll", "true"));

@@ -100,6 +100,13 @@ export function matchesShortcut(event: KeyboardEvent, combo: ShortcutCombo): boo
   return normalizeKey(event.key) === normalizeKey(combo.key) && event.shiftKey === combo.shift && event.altKey === combo.alt;
 }
 
+export function editableFieldOwnsShortcut(event: KeyboardEvent, target: HTMLElement | null): boolean {
+  if (!(event.metaKey || event.ctrlKey) || !target) return false;
+  const editable = target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable;
+  if (!editable) return false;
+  return ["a", "c", "v", "x", "y", "z", "Backspace"].includes(normalizeKey(event.key));
+}
+
 export function isReservedShortcutCombo(combo: ShortcutCombo): boolean {
   return /^[1-9]$/.test(combo.key);
 }

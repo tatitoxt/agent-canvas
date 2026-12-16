@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import {
   comboFromKeyEvent,
   DEFAULT_SHORTCUT_BINDINGS,
+  editableFieldOwnsShortcut,
   findShortcutConflict,
   isReservedShortcutCombo,
   loadShortcutBindings,
@@ -61,6 +62,14 @@ describe("editable keybindings", () => {
       "commandPalette",
       DEFAULT_SHORTCUT_BINDINGS.commandPalette,
     )).toBeNull();
+  });
+
+  it("lets editable fields keep clipboard and undo key combinations", () => {
+    const input = document.createElement("input");
+    expect(editableFieldOwnsShortcut(keyEvent("v", { ctrlKey: true }), input)).toBe(true);
+    expect(editableFieldOwnsShortcut(keyEvent("z", { metaKey: true, shiftKey: true }), input)).toBe(true);
+    expect(editableFieldOwnsShortcut(keyEvent("f", { ctrlKey: true }), input)).toBe(false);
+    expect(editableFieldOwnsShortcut(keyEvent("v", { ctrlKey: true }), document.createElement("div"))).toBe(false);
   });
 
   it("loads valid saved overrides and ignores malformed entries", () => {

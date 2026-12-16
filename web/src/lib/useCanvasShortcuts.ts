@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import { useReactFlow } from "@xyflow/react";
 import { useBoard } from "../store/board";
-import { matchesShortcut, type EditableShortcutId } from "./keybindings";
+import { editableFieldOwnsShortcut, matchesShortcut, type EditableShortcutId } from "./keybindings";
 
 interface CanvasShortcutActions {
   pencil: boolean;
@@ -36,6 +36,7 @@ export function useCanvasShortcuts({
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       if (target?.closest?.(".cv-onboarding")) return;
+      if (editableFieldOwnsShortcut(e, target)) return;
       const matches = (id: EditableShortcutId) => matchesShortcut(e, shortcutBindings[id]);
       const inCodeEditor = !!target?.closest?.(".cm-editor");
       if (inCodeEditor && (matches("searchCanvas") || matches("commandPalette"))) return;
