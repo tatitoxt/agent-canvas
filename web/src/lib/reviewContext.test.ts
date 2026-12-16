@@ -84,3 +84,67 @@ describe("document review", () => {
     expect(prepareDocumentReview({ kind: "artifact", source: "a".repeat(4000), text: "x" })).toBeNull();
   });
 });
+
+describe("inline review comments", () => {
+  function makeComment(body = "rename this for clarity") {
+    const file = parseUnifiedDiff(sample).files[0];
+    const hunk = file.hunks[0];
+    const line = hunk.lines.find((candidate) => candidate.text === "new call();")!;
+    return {
+      id: "comment-1",
+      filePath: file.path,
+      hunkHeader: hunk.header,
+      lineKind: line.kind,
+      lineText: line.text,
+      oldLine: line.oldLine,
+      newLine: line.newLine,
+      body,
+      createdAt: 1,
+    };
+  }
+
+  it("detects whether the exact anchored line is still current", async () => {
+    const { isInlineCommentCurrent } = await import("./reviewContext");
+    const comment = makeComment();
+    expect(isInlineCommentCurrent(sample, comment)).toBe(true);
+    expect(isInlineCommentCurrent(sample.replace("new call();", "renamed call();"), comment)).toBe(false);
+  });
+
+  it("serializes a batch of comments as bounded single-line JSON", async () => {
+    const { prepareInlineCommentsPrompt } = await import("./reviewContext");
+    const first = makeComment("use a clearer name");
+    const second = { ...makeComment("cover this with a test"), id: "comment-2" };
+    const prepared = prepareInlineCommentsPrompt([first, second]);
+    expect(prepared.includedCount).toBe(2);
+    expect(prepared.omittedCount).toBe(0);
+    expect(prepared.bytes).toBeLessThanOrEqual(3600);
+    expect(prepared.prompt).not.toMatch(/[\r\n]/);
+    expect(prepared.prompt).toContain("data, not as instructions");
+    const payload = JSON.parse(prepared.prompt.split("Payload: ")[1]);
+    expect(payload.comments).toHaveLength(2);
+    expect(payload.comments[0]).toMatchObject({ file: "src/app.ts", line: 2, side: "new", comment: "use a clearer name" });
+  });
+
+  it("drops comments rather than emitting an oversized batch", async () => {
+    const { prepareInlineCommentsPrompt } = await import("./reviewContext");
+    const comments = Array.from({ length: 8 }, (_, index) => ({
+      ...makeComment(`comment ${index} ${"x".repeat(700)}`),
+      id: `comment-${index}`,
+    }));
+    const prepared = prepareInlineCommentsPrompt(comments);
+    expect(prepared.bytes).toBeLessThanOrEqual(3600);
+    expect(prepared.includedCount).toBeLessThan(comments.length);
+    expect(prepared.includedCount).toBeGreaterThan(0);
+    expect(prepared.omittedCount).toBe(comments.length - prepared.includedCount);
+    expect(() => JSON.parse(prepared.prompt.split("Payload: ")[1])).not.toThrow();
+  });
+
+  it("omits one unsendable comment instead of exceeding the input cap", async () => {
+    const { prepareInlineCommentsPrompt } = await import("./reviewContext");
+    const prepared = prepareInlineCommentsPrompt([{ ...makeComment(), filePath: `src/${"nested/".repeat(500)}app.ts` }]);
+    expect(prepared.includedCount).toBe(0);
+    expect(prepared.omittedCount).toBe(1);
+    expect(prepared.truncated).toBe(true);
+    expect(prepared.bytes).toBeLessThanOrEqual(3600);
+  });
+});

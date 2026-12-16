@@ -27,16 +27,54 @@ export type ParsedDiff = {
   truncated: boolean;
 };
 
+function unquoteGitPath(path: string): string {
+  if (!path.startsWith('"') || !path.endsWith('"') || path.length < 2) return path;
+  const inner = path.slice(1, -1);
+  const encoder = new TextEncoder();
+  const bytes: number[] = [];
+  const pushChar = (char: string) => bytes.push(...encoder.encode(char));
+  for (let index = 0; index < inner.length; index += 1) {
+    const char = inner[index];
+    if (char !== "\\") {
+      pushChar(char);
+      continue;
+    }
+    const escaped = inner[index + 1];
+    if (escaped === undefined) {
+      pushChar("\\");
+      continue;
+    }
+    if (escaped >= "0" && escaped <= "7") {
+      const octal = inner.slice(index + 1, index + 4).match(/^[0-7]{1,3}/)?.[0];
+      if (octal) {
+        bytes.push(parseInt(octal, 8));
+        index += octal.length;
+        continue;
+      }
+    }
+    index += 1;
+    if (escaped === "n") bytes.push(10);
+    else if (escaped === "t") bytes.push(9);
+    else if (escaped === "r") bytes.push(13);
+    else if (escaped === "b") bytes.push(8);
+    else if (escaped === "a") bytes.push(7);
+    else if (escaped === "v") bytes.push(11);
+    else if (escaped === "f") bytes.push(12);
+    else pushChar(escaped);
+  }
+  return new TextDecoder().decode(new Uint8Array(bytes));
+}
+
 function stripGitPrefix(path: string): string {
-  const trimmed = path.trim().replace(/^"|"$/g, "");
+  const trimmed = unquoteGitPath(path.trim());
   if (trimmed === "/dev/null") return trimmed;
   return trimmed.replace(/^[ab]\//, "");
 }
 
 function parseDiffGitPaths(line: string): { oldPath?: string; newPath?: string } {
-  const match = line.match(/^diff --git a\/(.+) b\/(.+)$/);
+  const match = line.match(/^diff --git ((?:"(?:\\.|[^"\\])*")|(?:a\/.+?)) ((?:"(?:\\.|[^"\\])*")|(?:b\/.+))$/);
   if (!match) return {};
-  return { oldPath: match[1], newPath: match[2] };
+  return { oldPath: stripGitPrefix(match[1]), newPath: stripGitPrefix(match[2]) };
 }
 
 function hunkStart(header: string): { oldLine?: number; newLine?: number } {
@@ -62,7 +100,10 @@ export function parseUnifiedDiff(text: string): ParsedDiff {
   };
   const finishFile = () => {
     finishHunk();
-    if (file) files.push(file);
+    if (file) {
+      if (file.path === "unknown" && file.oldPath) file.path = file.oldPath;
+      files.push(file);
+    }
     file = undefined;
   };
 
@@ -95,23 +136,23 @@ export function parseUnifiedDiff(text: string): ParsedDiff {
     }
     if (line.startsWith("rename from ")) {
       file.status = "renamed";
-      file.oldPath = line.slice("rename from ".length).trim();
+      file.oldPath = unquoteGitPath(line.slice("rename from ".length).trim());
       file.meta.push(line);
       continue;
     }
     if (line.startsWith("rename to ")) {
       file.status = "renamed";
-      file.path = line.slice("rename to ".length).trim();
+      file.path = unquoteGitPath(line.slice("rename to ".length).trim());
       file.meta.push(line);
       continue;
     }
-    if (line.startsWith("--- ")) {
+    if (!hunk && line.startsWith("--- ")) {
       const oldPath = stripGitPrefix(line.slice(4));
       if (oldPath === "/dev/null") file.status = "added";
       else file.oldPath = oldPath;
       continue;
     }
-    if (line.startsWith("+++ ")) {
+    if (!hunk && line.startsWith("+++ ")) {
       const newPath = stripGitPrefix(line.slice(4));
       if (newPath === "/dev/null") file.status = "deleted";
       else file.path = newPath;
@@ -130,11 +171,11 @@ export function parseUnifiedDiff(text: string): ParsedDiff {
       continue;
     }
 
-    if (line.startsWith("+") && !line.startsWith("+++")) {
+    if (line.startsWith("+")) {
       hunk.lines.push({ kind: "add", text: line.slice(1), newLine });
       file.additions += 1;
       if (newLine !== undefined) newLine += 1;
-    } else if (line.startsWith("-") && !line.startsWith("---")) {
+    } else if (line.startsWith("-")) {
       hunk.lines.push({ kind: "del", text: line.slice(1), oldLine });
       file.deletions += 1;
       if (oldLine !== undefined) oldLine += 1;

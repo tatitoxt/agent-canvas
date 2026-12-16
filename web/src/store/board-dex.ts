@@ -67,6 +67,7 @@ export function createDexSlice(set: DexSet, get: DexGet, deps: DexSliceDeps): Pi
     label: string,
     text: string,
     payload: Uint8Array,
+    onReceipt?: (receipt: CoordinatorInputResult) => void,
   ): boolean => {
     const id = agent.id;
     const before = get().ptyBuffers[id];
@@ -92,10 +93,12 @@ export function createDexSlice(set: DexSet, get: DexGet, deps: DexSliceDeps): Pi
       if (!get().sendInput(id, payload)) return false;
       activeReplyWatches.get(id)?.();
       startWatch();
+      onReceipt?.({ status: "written" });
       return true;
     }
     if (!claimCoordinatorInput(canvasId, id)) {
       post(`${label}: awaiting a delivery receipt for the previous input.`, id);
+      onReceipt?.({ status: "rejected", message: "awaiting a delivery receipt for the previous input" });
       return true;
     }
     activeReplyWatches.get(id)?.();
@@ -104,8 +107,10 @@ export function createDexSlice(set: DexSet, get: DexGet, deps: DexSliceDeps): Pi
     const tracked = rememberCoordinatorReceipt(canvasId, { requestId, agentId: id, boardId, label });
     void coordinatorInput(id, canvasId, boardId, payload, requestId).then((receipt) => {
       if (tracked && !pendingCoordinatorReceipts(canvasId).some((receipt) => receipt.requestId === requestId)) {
+        onReceipt?.({ status: "unconfirmed", message: "delivery receipt expired before the terminal answered" });
         return;
       }
+      onReceipt?.(receipt);
       const detail = receipt.message ? ` ${receipt.message}` : "";
       switch (receipt.status) {
         case "written":
@@ -118,7 +123,11 @@ export function createDexSlice(set: DexSet, get: DexGet, deps: DexSliceDeps): Pi
           break;
         case "held":
           post(`${label}: input awaiting approval. Review the pending input before approving or denying it.`, id, requestId);
-          holdCoordinatorInputWatch(canvasId, id, startWatchFromApproval);
+          holdCoordinatorInputWatch(canvasId, id, startWatchFromApproval, (resolution) => {
+            if (resolution === "approved") onReceipt?.({ status: "written" });
+            else if (resolution === "denied") onReceipt?.({ status: "denied", message: "approval denied" });
+            else onReceipt?.({ status: "unconfirmed", message: "approval outcome unavailable" });
+          });
           break;
         case "denied":
           post(`${label}: input denied by the agent's policy.${detail}`, id, requestId);
@@ -135,6 +144,7 @@ export function createDexSlice(set: DexSet, get: DexGet, deps: DexSliceDeps): Pi
     }).catch(() => {
       post(`${label}: delivery unconfirmed. Check the terminal before retrying.`, id, requestId);
       markCoordinatorUnconfirmed(canvasId, requestId);
+      onReceipt?.({ status: "unconfirmed", message: "delivery receipt failed" });
     }).finally(() => releaseCoordinatorInput(canvasId, id));
     return true;
   };
@@ -146,7 +156,7 @@ export function createDexSlice(set: DexSet, get: DexGet, deps: DexSliceDeps): Pi
     set((s) => ({ threadLog: logLine(s.threadLog, "you", input, agentId, threadKeyForCanvas(canvas)) }));
     return true;
   },
-  sendAgentMessage: (agentId, text) => {
+  sendAgentMessage: (agentId, text, onReceipt) => {
     const input = text.trim();
     const agent = get().agents[agentId];
     if (!input || !agent) return false;
@@ -167,7 +177,7 @@ export function createDexSlice(set: DexSet, get: DexGet, deps: DexSliceDeps): Pi
       post(`${agent.name}: awaiting a delivery receipt for the previous input.`, agentId);
       return false;
     }
-    return submitInput(post, agent, agent.name, input, new TextEncoder().encode(`${input}\r`));
+    return submitInput(post, agent, agent.name, input, new TextEncoder().encode(`${input}\r`), onReceipt);
   },
   commandAgents: (orchId, text) => {
     const cur = get().orchestrators[orchId];

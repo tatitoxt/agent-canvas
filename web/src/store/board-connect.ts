@@ -471,7 +471,10 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
             break;
           }
           case "diff_detail":
-            set({ diffTexts: { ...get().diffTexts, [msg.agent_id]: msg.diff } });
+            set({
+              diffTexts: { ...get().diffTexts, [msg.agent_id]: msg.diff },
+              diffVersions: { ...get().diffVersions, [msg.agent_id]: (get().diffVersions[msg.agent_id] ?? 0) + 1 },
+            });
             break;
           case "board_moved": {
             const a = get().agents[msg.node_id];
@@ -642,7 +645,8 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
             const heldWatch = get().canvasId
               ? takeCoordinatorInputWatch(get().canvasId!, msg.agent_id)
               : undefined;
-            if (msg.approved) heldWatch?.();
+            if (msg.approved) heldWatch?.startWatch();
+            heldWatch?.resolve?.(msg.approved ? "approved" : "denied");
             break;
           }
           case "approval_failed": {
@@ -653,7 +657,9 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
             set({ approvalRequests, approvals });
             const name = get().agents[msg.agent_id]?.name ?? msg.agent_id;
             set((s) => ({ threadLog: logLine(s.threadLog, "thread", `${msg.pending ? "approval failed; retry available" : "approval expired or already resolved"} for ${name}: ${msg.message}`, msg.agent_id, threadKeyForCanvas(s.canvasId)) }));
-            if (!msg.pending && get().canvasId) takeCoordinatorInputWatch(get().canvasId!, msg.agent_id);
+            if (!msg.pending && get().canvasId) {
+              takeCoordinatorInputWatch(get().canvasId!, msg.agent_id)?.resolve?.("unconfirmed");
+            }
             get().notify(msg.message);
             break;
           }
