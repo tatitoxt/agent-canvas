@@ -972,7 +972,6 @@ export type BoardState = {
   reviewComments: Record<string, InlineReviewComment[]>;
   addReviewComment: (agentId: string, comment: InlineReviewComment) => void;
   removeReviewComment: (agentId: string, commentId: string) => void;
-  clearReviewComments: (agentId: string) => void;
   /** Worktree currently selected in the Review panel. */
   reviewAgentId: string | null;
   setReviewAgent: (agentId: string) => void;
@@ -1661,11 +1660,6 @@ export const useBoard = create<BoardState>((set, get) => ({
       [agentId]: (state.reviewComments[agentId] ?? []).filter((comment) => comment.id !== commentId),
     },
   })),
-  clearReviewComments: (agentId) => set((state) => {
-    const reviewComments = { ...state.reviewComments };
-    delete reviewComments[agentId];
-    return { reviewComments };
-  }),
   reviewAgentId: null,
   setReviewAgent: (agentId) => set({ reviewAgentId: agentId }),
   openReview: (agentId) => {

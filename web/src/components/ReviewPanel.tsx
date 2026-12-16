@@ -43,7 +43,6 @@ export function ReviewPanel() {
   const commentsByAgent = useBoard((s) => s.reviewComments);
   const addReviewComment = useBoard((s) => s.addReviewComment);
   const removeReviewComment = useBoard((s) => s.removeReviewComment);
-  const clearReviewComments = useBoard((s) => s.clearReviewComments);
   const notify = useBoard((s) => s.notify);
   const { openTerm } = usePanelActions();
   const [freshSendBaseline, setFreshSendBaseline] = useState<number | null>(null);
@@ -118,10 +117,11 @@ export function ReviewPanel() {
       notify("review comments are too large to send together; remove one or shorten them");
       return;
     }
+    const sentCommentIds = selectedComments.map((comment) => comment.id);
     const sent = sendAgentMessage(selectedId, preparedComments.prompt, (receipt) => {
       if (receipt.status === "written") {
-        notify(`${selectedComments.length} review comment${selectedComments.length === 1 ? "" : "s"} queued for ${selectedName ?? "agent"}`);
-        clearReviewComments(selectedId);
+        notify(`${sentCommentIds.length} review comment${sentCommentIds.length === 1 ? "" : "s"} queued for ${selectedName ?? "agent"}`);
+        for (const commentId of sentCommentIds) removeReviewComment(selectedId, commentId);
       } else if (receipt.status === "held") {
         notify("review comments are held for approval; kept in the tray until delivery is confirmed");
       } else if (receipt.status === "unconfirmed") {
@@ -131,7 +131,7 @@ export function ReviewPanel() {
       }
     });
     if (!sent) notify("review comments were not sent");
-  }, [selectedId, selectedComments.length, staleComments, preparedComments, sendAgentMessage, notify, selectedName, clearReviewComments]);
+  }, [selectedId, selectedComments, staleComments, preparedComments, sendAgentMessage, notify, selectedName, removeReviewComment]);
   const sendInlineComments = useCallback(() => {
     if (!selectedId || selectedComments.length === 0 || freshSendBaseline !== null) return;
     if (staleComments > 0) {

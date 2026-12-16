@@ -168,11 +168,43 @@ test("Review renders a workspace worktree diff by file and opens from Source Con
     await expect(tray).toHaveCount(0);
 
     await review.locator("button[title='comment on line 1 of e2e-review.txt']").click();
-    await review.getByPlaceholder("comment on e2e-review.txt:1").fill("updated line still needs a clearer name");
+    await review.getByPlaceholder("comment on e2e-review.txt:1").fill("updated line needs git push -f explained");
     await review.getByRole("button", { name: "queue comment" }).click();
     await expect(review.getByTestId("review-comment-tray")).toBeVisible();
     await review.getByRole("button", { name: "send comments" }).click();
-    await expect(page.locator(".glass-pill").filter({ hasText: "1 review comment queued" })).toBeVisible({ timeout: 3_000 });
+    await expect(page.locator(".glass-pill").filter({ hasText: "held for approval" })).toBeVisible({ timeout: 4_000 });
+
+    await review.locator("button[title='comment on line 2 of e2e-review.txt']").click();
+    await review.getByPlaceholder("comment on e2e-review.txt:2").fill("second line can stay separate");
+    await review.getByRole("button", { name: "queue comment" }).click();
+    const approvalSnapshot = await snapshotOf(port, token);
+    const approvalAgent = (approvalSnapshot.agents ?? []).find((agent: { workspace_id?: string; agent_id?: string }) => {
+      const workspaceId = (approvalSnapshot.workspaces ?? []).find((workspace: { name?: string; workspace_id?: string }) => workspace.name === workspaceName)?.workspace_id;
+      return agent.workspace_id === workspaceId;
+    });
+    expect(approvalAgent?.agent_id).toBeTruthy();
+    await controlSocket<void>(port, token, (ws, _snapshot, done, fail) => {
+      ws.send(JSON.stringify({ cmd: "approve_input", agent_id: approvalAgent!.agent_id }));
+      const onMessage = (data: WebSocket.RawData) => {
+        try {
+          const msg = JSON.parse(data.toString());
+          if (msg.type === "approval_resolved" && msg.agent_id === approvalAgent!.agent_id) {
+            ws.off("message", onMessage);
+            done();
+          } else if (msg.type === "approval_failed" || msg.type === "error") {
+            ws.off("message", onMessage);
+            fail(new Error(msg.message ?? "approval failed"));
+          }
+        } catch { /* ignore binary frames */ }
+      };
+      ws.on("message", onMessage);
+    });
+    await expect(page.locator(".glass-pill").filter({ hasText: "1 review comment queued" })).toBeVisible({ timeout: 4_000 });
+    const heldTray = review.getByTestId("review-comment-tray");
+    await expect(heldTray).toContainText("second line can stay separate");
+    await expect(heldTray).not.toContainText("updated line needs git push -f explained");
+    await heldTray.getByRole("button", { name: "remove" }).click();
+    await expect(heldTray).toHaveCount(0);
     await page.waitForTimeout(500);
 
     await addFile.click();
