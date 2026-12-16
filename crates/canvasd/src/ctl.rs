@@ -365,10 +365,6 @@ fn write_text_atomic(path: &Path, text: &str) -> Result<()> {
     std::fs::create_dir_all(parent)?;
     let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
     temporary.write_all(text.as_bytes())?;
-    #[cfg(windows)]
-    if path.exists() {
-        std::fs::remove_file(path)?;
-    }
     temporary
         .persist(path)
         .map_err(|error| anyhow::anyhow!(error.error))
