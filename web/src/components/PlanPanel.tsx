@@ -214,7 +214,14 @@ export function PlanPanel() {
           : composer.kind === "finish"
             ? { op: "finish", task_id: selected.id, summary: text }
             : { op: "note", task_id: selected.id, body: text };
-    const data = await run(action, composer.kind === "answer" ? "Answer recorded." : composer.kind === "note" ? "Plan note added." : composer.kind === "finish" ? "Finish summary recorded." : "Plan task updated.");
+    const success = {
+      answer: "Answer recorded.",
+      note: "Plan note added.",
+      finish: "Finish summary recorded.",
+      reject: "Plan task rejected.",
+      sendback: "Plan task sent back to the agent.",
+    }[composer.kind];
+    const data = await run(action, success);
     if (data) setComposer(null);
   };
 

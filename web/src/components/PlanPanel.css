@@ -4,6 +4,64 @@
   font-size: var(--cv-text-xs);
 }
 
+.plan-main,
+.plan-detail,
+.plan-form,
+.plan-form select,
+.plan-form textarea,
+.plan-composer textarea {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--cv-ink) 20%, transparent) transparent;
+}
+
+.plan-main::-webkit-scrollbar,
+.plan-detail::-webkit-scrollbar,
+.plan-form::-webkit-scrollbar,
+.plan-form select::-webkit-scrollbar,
+.plan-form textarea::-webkit-scrollbar,
+.plan-composer textarea::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.plan-main::-webkit-scrollbar-button,
+.plan-detail::-webkit-scrollbar-button,
+.plan-form::-webkit-scrollbar-button,
+.plan-form select::-webkit-scrollbar-button,
+.plan-form textarea::-webkit-scrollbar-button,
+.plan-composer textarea::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+.plan-main::-webkit-scrollbar-track,
+.plan-detail::-webkit-scrollbar-track,
+.plan-form::-webkit-scrollbar-track,
+.plan-form select::-webkit-scrollbar-track,
+.plan-form textarea::-webkit-scrollbar-track,
+.plan-composer textarea::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.plan-main::-webkit-scrollbar-thumb,
+.plan-detail::-webkit-scrollbar-thumb,
+.plan-form::-webkit-scrollbar-thumb,
+.plan-form select::-webkit-scrollbar-thumb,
+.plan-form textarea::-webkit-scrollbar-thumb,
+.plan-composer textarea::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--cv-ink) 18%, transparent);
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background-clip: padding-box;
+}
+
+.plan-main::-webkit-scrollbar-corner,
+.plan-detail::-webkit-scrollbar-corner,
+.plan-form::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
 .plan-header {
   display: flex;
   align-items: center;
