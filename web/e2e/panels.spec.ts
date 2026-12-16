@@ -827,6 +827,40 @@ test("Left mouse drag preference switches marquee selection and canvas panning",
   }).toBeGreaterThan(20);
 });
 
+test("Left-drag pan mode does not hijack drags inside locked panels", async ({ page }) => {
+  const { port, token } = stack();
+  await page.goto(`http://127.0.0.1:${port}/?token=${token}`);
+  await expect(page.locator(".react-flow")).toBeVisible({ timeout: 10_000 });
+  const viewportTranslate = () => page.locator(".react-flow__viewport").evaluate((element) => {
+    const transform = getComputedStyle(element).transform;
+    const matrix = transform.match(/matrix\(([^)]+)\)/)?.[1]?.split(",").map(Number);
+    return { x: matrix?.[4] ?? 0, y: matrix?.[5] ?? 0 };
+  });
+
+  await page.locator("button[title='Settings']").click();
+  const settingsNode = page.locator('.react-flow__node[data-id="panel-settings"]');
+  const settings = page.locator(".react-flow__node-panel [data-panel='settings']").first();
+  await settings.getByRole("tab", { name: "Canvas" }).click();
+  await settings.getByLabel("Left mouse drag action").selectOption("pan");
+  await expect(settings.getByLabel("Left mouse drag action")).toHaveValue("pan");
+
+  await settingsNode.click({ button: "right", position: { x: 24, y: 24 } });
+  await page.getByRole("button", { name: "Lock position" }).click();
+  await expect.poll(() => settingsNode.evaluate((node) => node.classList.contains("draggable"))).toBe(false);
+
+  const box = await settingsNode.boundingBox();
+  expect(box).not.toBeNull();
+  const before = await viewportTranslate();
+  await page.mouse.move(box!.x + 420, box!.y + 140);
+  await page.mouse.down();
+  await page.mouse.move(box!.x + 520, box!.y + 210, { steps: 6 });
+  await page.mouse.up();
+  await page.waitForTimeout(150);
+  const after = await viewportTranslate();
+  expect(Math.abs(after.x - before.x)).toBeLessThan(1);
+  expect(Math.abs(after.y - before.y)).toBeLessThan(1);
+});
+
 test("Settings Agents page edits workspace fallback chains", async ({ page }) => {
   const { port, token } = stack();
   const repo = mkdtempSync(resolve(tmpdir(), "canvas-agent-settings-"));
