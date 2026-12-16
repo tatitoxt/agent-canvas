@@ -219,8 +219,7 @@ export function PlanPanel() {
   };
 
   const dependencyOptions = tasks.filter((task) =>
-    (workspaceId ? task.workspace_id === workspaceId : !task.workspace_id) &&
-    task.state !== "done" && task.state !== "rejected",
+    workspaceId ? task.workspace_id === workspaceId : !task.workspace_id,
   );
   const startableAgents = selected
     ? Object.values(agents).filter((agent) =>
@@ -229,6 +228,13 @@ export function PlanPanel() {
       agent.status !== "exited",
     )
     : [];
+  const assignedAgent = selected?.agent_id ? agents[selected.agent_id] : undefined;
+  const reviewableAgent = assignedAgent &&
+    (assignedAgent.board_id ?? "main") === activeBoard &&
+    (assignedAgent.worktree || assignedAgent.branch) &&
+    (assignedAgent.status !== "exited" || (assignedAgent.files ?? 0) > 0)
+    ? assignedAgent
+    : undefined;
   const counts = STATES.map((state) => tasks.filter((task) => task.state === state).length);
   const readyCount = tasks.filter((task) => task.state === "todo" && task.ready).length;
   const waitingCount = tasks.filter((task) => task.pending_question).length;
@@ -400,8 +406,8 @@ export function PlanPanel() {
                 {selected.agent_id && agents[selected.agent_id] && (
                   <button type="button" className="plan-button subtle" onClick={() => openTerm({ id: selected.agent_id!, name: agents[selected.agent_id!]?.name ?? "agent" })}>Terminal</button>
                 )}
-                {selected.agent_id && agents[selected.agent_id]?.worktree && (
-                  <button type="button" className="plan-button subtle" onClick={() => { setReviewAgent(selected.agent_id!); openPanelNode("review"); }}>Review diff</button>
+                {reviewableAgent && (
+                  <button type="button" className="plan-button subtle" onClick={() => { setReviewAgent(reviewableAgent.id); openPanelNode("review"); }}>Review diff</button>
                 )}
                 {selected.state === "proposed" && (
                   <button type="button" className="plan-button primary" disabled={busy} onClick={() => void run({ op: "set_state", task_id: selected.id, state: "todo" }, "Plan task approved.")}>Approve</button>

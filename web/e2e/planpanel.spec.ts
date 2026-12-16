@@ -129,6 +129,9 @@ test("Plan panel renders the durable dependency graph and records human decision
   await panel.getByPlaceholder("What should an agent do?").fill(`Human decision task ${suffix}`);
   await panel.getByPlaceholder("Context, acceptance criteria, constraints").fill("Created through the integrated Plan UI.");
   await panel.locator("select").nth(1).selectOption("stop_before");
+  const dependsSelect = panel.locator("select").nth(2);
+  await expect(dependsSelect.locator("option", { hasText: `Foundation schema ${suffix}` })).toHaveCount(1);
+  await dependsSelect.selectOption({ label: `${foundationKey} — Foundation schema ${suffix}` });
   await panel.getByRole("button", { name: "Add proposal" }).click();
   await expect(panel).toContainText(`Human decision task ${suffix}`, { timeout: 8_000 });
   await expect(detail).toContainText("Created through the integrated Plan UI.");
