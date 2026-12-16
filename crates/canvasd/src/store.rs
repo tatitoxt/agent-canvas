@@ -1977,7 +1977,7 @@ impl Store {
     pub fn automation_id_for_agent(&self, agent_id: &str) -> Result<Option<String>> {
         let conn = self.conn.lock().unwrap();
         conn.query_row(
-            "SELECT automation_id FROM automation_ticks WHERE agent_id=?1 ORDER BY rowid DESC LIMIT 1",
+            "SELECT automation_id FROM automation_ticks WHERE agent_id=?1 AND state='started' ORDER BY rowid DESC LIMIT 1",
             [agent_id],
             |row| row.get(0),
         )
@@ -1994,7 +1994,7 @@ impl Store {
             "SELECT COALESCE(t.idle_secs,a.idle_secs),COALESCE(t.on_approval,a.on_approval)
              FROM automation_ticks t
              LEFT JOIN automations a ON a.id=t.automation_id
-             WHERE t.agent_id=?1
+             WHERE t.agent_id=?1 AND t.state='started'
              ORDER BY t.rowid DESC LIMIT 1",
             [agent_id],
             |row| Ok((row.get(0)?, row.get(1)?)),
@@ -2295,12 +2295,22 @@ impl Store {
 
     /// Mark an exited, persisted agent ready for an explicit conversation
     /// resume while retaining its node identity and worktree association.
+    /// Reusing the node for a new process ends the prior automation run:
+    /// restart recovery must not reapply that run's policy to the fresh
+    /// session merely because the agent id stayed the same.
     pub fn agent_restarted(&self, id: &str) -> Result<()> {
-        let changed = self.conn.lock().unwrap().execute(
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let changed = tx.execute(
             "UPDATE agents SET status = 'idle', exited_at = NULL WHERE id = ?1",
             [id],
         )?;
         anyhow::ensure!(changed == 1, "no such agent");
+        tx.execute(
+            "UPDATE automation_ticks SET state='superseded' WHERE agent_id=?1 AND state='started'",
+            [id],
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -4480,6 +4490,55 @@ mod schedule_claim_tests {
             Some((0, "deny".to_string())),
             "restart recovery must use the guardrails captured when this run launched"
         );
+    }
+
+    #[test]
+    fn restarting_agent_supersedes_its_automation_run() {
+        let root = tempfile::tempdir().unwrap();
+        let db = Store::open(root.path()).unwrap();
+        db.automation_created(
+            "a",
+            "review",
+            "check",
+            "codex",
+            None,
+            "supervised",
+            9,
+            "deny",
+            Some(60),
+        )
+        .unwrap();
+        db.agent_spawned(
+            "worker",
+            "worker",
+            "bash",
+            ".canvas-worktrees/worker",
+            None,
+            "supervised",
+            None,
+            None,
+        )
+        .unwrap();
+        db.automation_manual_started("a", "worker").unwrap();
+        assert!(db
+            .automation_guardrails_for_agent("worker")
+            .unwrap()
+            .is_some());
+
+        db.agent_restarted("worker").unwrap();
+        assert_eq!(db.automation_id_for_agent("worker").unwrap(), None);
+        assert_eq!(db.automation_guardrails_for_agent("worker").unwrap(), None);
+        let state: String = db
+            .conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT state FROM automation_ticks WHERE automation_id='a' AND agent_id='worker'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(state, "superseded");
     }
 
     #[test]
