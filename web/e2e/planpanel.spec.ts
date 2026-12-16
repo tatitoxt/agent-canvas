@@ -273,6 +273,65 @@ test("Plan review decisions advance through the review queue", async ({ page }) 
   }
 });
 
+test("Plan autonomy controls approve chains and restore stop gates", async ({ page }) => {
+  const { port, token, vault, repo } = stack();
+  const suffix = Date.now().toString().slice(-6);
+  try {
+    const rootTitle = `Autonomy root ${suffix}`;
+    const targetTitle = `Autonomy target ${suffix}`;
+    const rootCreated = await planAction(port, token, {
+      op: "propose",
+      board_id: "main",
+      title: rootTitle,
+      brief: "Root work for autonomy controls.",
+      task_key: `E2E-AUTOROOT-${suffix}`,
+    });
+    const rootId = rootCreated.detail.task.id;
+    const targetCreated = await planAction(port, token, {
+      op: "propose",
+      board_id: "main",
+      title: targetTitle,
+      brief: "Target for autonomy controls.",
+      task_key: `E2E-AUTOTARGET-${suffix}`,
+      depends_on: [rootId],
+    });
+    const targetId = targetCreated.detail.task.id;
+
+    await page.addInitScript((v) => localStorage.setItem("cv-vault-dir", v), vault);
+    await page.goto(`http://127.0.0.1:${port}/?token=${token}`);
+    await expect(page.locator(".react-flow")).toBeVisible({ timeout: 15_000 });
+    await page.locator("button[title^='Tools —']").click();
+    await page.getByRole("dialog", { name: "Tools panel" }).getByRole("button", { name: "Add Plan to canvas" }).click();
+    const plan = page.locator(".react-flow__node[data-id='panel-plan']");
+    await expect(plan).toBeVisible();
+
+    await plan.locator(`[data-testid='plan-graph-task-${targetId}']`).click();
+    const detail = plan.getByTestId("plan-detail");
+    const autonomy = detail.getByLabel("task autonomy");
+    await expect(autonomy).toHaveValue("review");
+    await autonomy.selectOption("yolo");
+
+    const rootNode = plan.locator(`[data-testid='plan-graph-task-${rootId}']`);
+    const targetNode = plan.locator(`[data-testid='plan-graph-task-${targetId}']`);
+    await expect(rootNode).toContainText("ready", { timeout: 8_000 });
+    await expect(targetNode).toContainText("blocked");
+    await expect(autonomy).toHaveValue("yolo");
+
+    await planAction(port, token, { op: "start", task_id: rootId });
+    await planAction(port, token, { op: "finish", task_id: rootId, summary: "Root finished for autonomy e2e." });
+    await expect(rootNode).toContainText("Done", { timeout: 8_000 });
+    await expect(targetNode).toContainText("ready");
+
+    await autonomy.selectOption("stop_before");
+    await expect(autonomy).toHaveValue("stop_before", { timeout: 8_000 });
+    await expect(detail).toContainText("Proposed");
+    await detail.getByRole("button", { name: "Approve" }).click();
+    await expect(targetNode).toContainText("ready", { timeout: 8_000 });
+  } finally {
+    removePlanTasksForBoard(repo, "main");
+  }
+});
+
 test("Inbox surfaces Plan questions and opens the selected task", async ({ page }) => {
   const { port, token, vault } = stack();
   const suffix = Date.now().toString().slice(-6);

@@ -10,7 +10,7 @@ import {
   type PlanComposer,
   type PlanUiSnapshot,
 } from "../store/planUi";
-import type { PlanTaskAction, PlanTaskData, PlanTaskState, SnapshotPlanTask } from "../daemon/client";
+import type { PlanTaskAction, PlanTaskAutonomy, PlanTaskData, PlanTaskState, SnapshotPlanTask } from "../daemon/client";
 import { layoutPlanGraph, planTaskLineage } from "../lib/planGraph";
 import { EmptyState } from "./EmptyState";
 import { usePanelActions } from "./panelCtx";
@@ -376,6 +376,16 @@ function PlanPanelInner({ panelId }: { panelId?: string }) {
     if (data && currentId != null) advanceReviewSelection(currentId, nextId);
   };
 
+  const updateSelectedAutonomy = async (nextAutonomy: PlanTaskAutonomy) => {
+    if (!selected || nextAutonomy === selected.autonomy) return;
+    const success = nextAutonomy === "yolo"
+      ? "YOLO chain approved."
+      : nextAutonomy === "stop_before"
+        ? "Stop-before boundary set."
+        : "Review policy restored.";
+    await run({ op: "set_autonomy", task_id: selected.id, autonomy: nextAutonomy }, success);
+  };
+
   const submitComposer = async () => {
     if (!selected || !composer?.text.trim()) return;
     const text = composer.text.trim();
@@ -603,7 +613,24 @@ function PlanPanelInner({ panelId }: { panelId?: string }) {
               <dl className="plan-detail-grid">
                 <dt>Key</dt><dd>{taskKey(selected)}</dd>
                 <dt>State</dt><dd>{STATE_LABEL[selected.state]}{selected.state === "todo" ? ` · ${selected.ready ? "ready" : "blocked"}` : ""}</dd>
-                <dt>Autonomy</dt><dd>{selected.autonomy === "review" ? "review every deliverable" : selected.autonomy === "yolo" ? "YOLO chain" : "stop before this"}</dd>
+                <dt>Autonomy</dt>
+                <dd>
+                  {selected.state === "done" || selected.state === "rejected" ? (
+                    selected.autonomy === "review" ? "review every deliverable" : selected.autonomy === "yolo" ? "YOLO chain" : "stop before this"
+                  ) : (
+                    <select
+                      className="plan-input plan-autonomy-select"
+                      aria-label="task autonomy"
+                      value={selected.autonomy}
+                      disabled={busy}
+                      onChange={(event) => void updateSelectedAutonomy(event.target.value as PlanTaskAutonomy)}
+                    >
+                      <option value="review">review every deliverable</option>
+                      <option value="yolo">YOLO chain</option>
+                      <option value="stop_before">stop before this</option>
+                    </select>
+                  )}
+                </dd>
                 <dt>Workspace</dt><dd>{selected.workspace_id ? laneLabel(selected.workspace_id) : "Board"}</dd>
                 <dt>Agent</dt><dd>{selected.agent_id ? agents[selected.agent_id]?.name ?? selected.agent_id : "unassigned"}</dd>
                 <dt>Updated</dt><dd>{shortTime(selected.updated_at)}</dd>
