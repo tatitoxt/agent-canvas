@@ -90,7 +90,7 @@ export function ReviewPanel() {
           flex: "none",
         }}
       >
-        <span style={{ flex: 1, fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)" }}>
+        <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)" }}>
           {trees.length} {trees.length === 1 ? "worktree" : "worktrees"}
           {dirty > 0 ? ` · ${dirty} changed` : ""}
           {conflicts.length > 0 ? ` · ${conflicts.length} shared` : ""}
