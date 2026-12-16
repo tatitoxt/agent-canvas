@@ -173,6 +173,42 @@ export type PlanTaskData = {
   created?: number[];
 };
 
+export type PlanTaskAction =
+  | { op: "list"; board_id: string; state?: PlanTaskState | null; include_events?: boolean }
+  | { op: "ready"; board_id: string }
+  | { op: "show"; task_id: number }
+  | {
+      op: "propose";
+      board_id: string;
+      title: string;
+      brief?: string;
+      task_key?: string | null;
+      depends_on?: Array<number | string>;
+      workspace_id?: string | null;
+      priority?: number;
+      autonomy?: PlanTaskAutonomy;
+    }
+  | {
+      op: "batch";
+      board_id: string;
+      tasks: Array<{
+        title: string;
+        brief?: string;
+        task_key?: string | null;
+        depends_on?: Array<number | string>;
+        workspace_id?: string | null;
+        priority?: number;
+        autonomy?: PlanTaskAutonomy;
+      }>;
+    }
+  | { op: "start"; task_id: number; agent_id?: string | null }
+  | { op: "set_state"; task_id: number; state: PlanTaskState; reason?: string | null }
+  | { op: "note"; task_id: number; body: string }
+  | { op: "ask"; task_id: number; question: string }
+  | { op: "answer"; task_id: number; answer: string }
+  | { op: "finish"; task_id: number; summary: string }
+  | { op: "attach"; task_id: number; kind: string; title: string; path?: string | null; text?: string | null };
+
 
 export type SnapshotMemoryCard = {
   card_id: string;
@@ -545,6 +581,10 @@ export class CanvasClient {
           this.botRequests.get(msg.request_id)?.(msg.data, msg.error);
           return;
         }
+        if (msg.type === "plan_tasks") {
+          this.planTaskRequests.get(msg.request_id)?.(msg.data, msg.error);
+          return;
+        }
         if (msg.type === "task_branches") {
           this.branchRequests.get(msg.request_id)?.(msg.branches, msg.error);
           return;
@@ -766,6 +806,9 @@ export class CanvasClient {
         pending.reject(new Error("Connection closed before Slack confirmed the post; check the channel before retrying."));
         this.slackPostRequests.delete(id);
       }
+      for (const finish of Array.from(this.planTaskRequests.values())) {
+        finish(null, "Connection closed before the plan task action was confirmed.");
+      }
       this.handlers.onClose?.();
     };
   }
@@ -843,6 +886,22 @@ export class CanvasClient {
       const timer = window.setTimeout(() => finish(null, "Request unconfirmed. Refresh to check."), 8000);
       this.botRequests.set(request_id, finish);
       if (!this.send({ cmd: "bots", board, action, request_id }, false)) finish(null, "Offline");
+    });
+  }
+
+  private planTaskRequests = new Map<string, (data: PlanTaskData | null, error: string | null) => void>();
+  planTasks(action: PlanTaskAction): Promise<PlanTaskData> {
+    const request_id = uuidV4();
+    return new Promise((resolve, reject) => {
+      const finish = (data: PlanTaskData | null, error: string | null) => {
+        clearTimeout(timer);
+        this.planTaskRequests.delete(request_id);
+        if (data) resolve(data);
+        else reject(new Error(error || "Plan tasks unavailable"));
+      };
+      const timer = window.setTimeout(() => finish(null, "Request unconfirmed. Refresh to check."), 8000);
+      this.planTaskRequests.set(request_id, finish);
+      if (!this.send({ cmd: "plan_tasks", action, request_id }, false)) finish(null, "Offline");
     });
   }
 

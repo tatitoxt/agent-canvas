@@ -1,0 +1,172 @@
+import { test, expect } from "./fixtures.mjs";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import WebSocket from "ws";
+
+const stack = () => JSON.parse(readFileSync(resolve(import.meta.dirname, ".e2e-stack.json"), "utf8"));
+
+async function controlSocket<T>(port: number, token: string, run: (ws: WebSocket, snapshot: any, done: (value: T) => void, fail: (error: Error) => void) => void): Promise<T> {
+  return new Promise<T>((resolvePromise, rejectPromise) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
+    const timer = setTimeout(() => fail(new Error("timed out waiting for canvasd control socket")), 8_000);
+    const done = (value: T) => {
+      clearTimeout(timer);
+      try { ws.close(); } catch { /* already closed */ }
+      resolvePromise(value);
+    };
+    const fail = (error: Error) => {
+      clearTimeout(timer);
+      try { ws.close(); } catch { /* already closed */ }
+      rejectPromise(error);
+    };
+    ws.on("error", (error) => fail(error instanceof Error ? error : new Error(String(error))));
+    ws.on("open", () => ws.send(JSON.stringify({ cmd: "authenticate", token })));
+    ws.on("message", (data) => {
+      let msg: any;
+      try { msg = JSON.parse(data.toString()); } catch { return; }
+      try {
+        if (msg.type === "error") fail(new Error(msg.message ?? "canvasd control error"));
+        else if (msg.type === "snapshot") run(ws, msg, done, fail);
+      } catch (error) {
+        fail(error instanceof Error ? error : new Error(String(error)));
+      }
+    });
+  });
+}
+
+async function planAction(port: number, token: string, action: Record<string, unknown>): Promise<any> {
+  return controlSocket<any>(port, token, (ws, _snapshot, done, fail) => {
+    const requestId = `plan-e2e-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+    const onMessage = (data: WebSocket.RawData) => {
+      try {
+        const msg = JSON.parse(data.toString());
+        if (msg.type === "plan_tasks" && msg.request_id === requestId) {
+          ws.off("message", onMessage);
+          done(msg.data);
+        } else if (msg.type === "error") {
+          ws.off("message", onMessage);
+          fail(new Error(msg.message ?? "plan task command failed"));
+        }
+      } catch { /* ignore binary frames */ }
+    };
+    ws.on("message", onMessage);
+    ws.send(JSON.stringify({ cmd: "plan_tasks", action, request_id: requestId }));
+  });
+}
+
+test("Plan panel renders the durable dependency graph and records human decisions", async ({ page }) => {
+  const { port, token, vault } = stack();
+  const suffix = Date.now().toString().slice(-6);
+  const foundationKey = `E2E-FOUND-${suffix}`;
+  const dependentKey = `E2E-CHILD-${suffix}`;
+  await planAction(port, token, {
+    op: "propose",
+    board_id: "main",
+    title: `Foundation schema ${suffix}`,
+    brief: "Create the durable base before any dependent work.",
+    task_key: foundationKey,
+    priority: 5,
+  });
+  await planAction(port, token, {
+    op: "propose",
+    board_id: "main",
+    title: `Build on foundation ${suffix}`,
+    brief: "This card must stay behind its dependency until the foundation is done.",
+    task_key: dependentKey,
+    depends_on: [foundationKey],
+    autonomy: "stop_before",
+  });
+
+  await page.addInitScript((v) => {
+    localStorage.setItem("cv-vault-dir", v);
+    localStorage.setItem("cv-keybindings-v1", JSON.stringify({
+      commandPalette: { key: "Home", mod: true, shift: false, alt: false },
+    }));
+  }, vault);
+  await page.goto(`http://127.0.0.1:${port}/?token=${token}`);
+  await expect(page.locator(".react-flow")).toBeVisible({ timeout: 15_000 });
+
+  await page.locator("button[title^='Tools —']").click();
+  await page.getByRole("dialog", { name: "Tools panel" }).getByRole("button", { name: "Add Plan to canvas" }).click();
+  const panel = page.locator(".react-flow__node[data-id='panel-plan']");
+  await expect(panel).toBeVisible();
+  await expect(panel.getByTestId("plan-graph")).toBeVisible();
+  await expect(panel).toContainText(`Foundation schema ${suffix}`);
+  await expect(panel).toContainText(`Build on foundation ${suffix}`);
+  await expect(panel).toContainText("stop before");
+
+  await panel.getByTestId("plan-main").getByText(`Build on foundation ${suffix}`).click();
+  const detail = panel.getByTestId("plan-detail");
+  await expect(detail).toContainText("This card must stay behind its dependency");
+  await expect(detail).toContainText("Depends on");
+  await expect(detail).toContainText(`Foundation schema ${suffix}`);
+  await expect(detail).toContainText("created");
+
+  await detail.getByRole("button", { name: "Approve" }).click();
+  await expect(detail).toContainText("Ready queue · blocked", { timeout: 8_000 });
+  await detail.getByText(`Foundation schema ${suffix}`, { exact: false }).first().click();
+  await expect(detail).toContainText("Create the durable base before any dependent work.");
+  await detail.getByRole("button", { name: "Approve" }).click();
+  await expect(detail).toContainText("Ready queue · ready", { timeout: 8_000 });
+  await expect(detail).toContainText("Start this task");
+  await detail.getByRole("button", { name: "Start", exact: true }).click();
+  await expect(detail).toContainText("Doing", { timeout: 8_000 });
+  await expect(detail).toContainText("started");
+
+  await panel.getByRole("button", { name: "Board" }).click();
+  await expect(panel.getByTestId("plan-kanban")).toBeVisible();
+  await expect(panel.getByTestId("plan-column-doing")).toContainText(`Foundation schema ${suffix}`);
+  await expect(panel.getByTestId("plan-column-todo")).toContainText(`Build on foundation ${suffix}`);
+  await expect(panel.getByTestId("plan-column-todo")).not.toContainText(`Foundation schema ${suffix}`);
+  await expect(panel.getByTestId("plan-column-todo")).toContainText("blocked 1");
+
+  await detail.getByRole("button", { name: "Mark finished" }).click();
+  await detail.locator("textarea").fill("Schema landed and verified.");
+  await detail.getByRole("button", { name: "Save" }).click();
+  await expect(detail).toContainText("Review", { timeout: 8_000 });
+  await expect(detail).toContainText("Schema landed and verified.");
+  await detail.getByRole("button", { name: "Accept done" }).click();
+  await expect(detail).toContainText("Done", { timeout: 8_000 });
+  await expect(panel.getByTestId("plan-column-done")).toContainText(`Foundation schema ${suffix}`);
+  await expect(panel.getByTestId("plan-column-todo")).toContainText("ready");
+
+  await panel.getByRole("button", { name: "New task" }).click();
+  await panel.getByPlaceholder("What should an agent do?").fill(`Human decision task ${suffix}`);
+  await panel.getByPlaceholder("Context, acceptance criteria, constraints").fill("Created through the integrated Plan UI.");
+  await panel.locator("select").nth(1).selectOption("stop_before");
+  const dependsList = panel.getByRole("listbox", { name: "Depends on" });
+  const dependencyOptions = dependsList.getByRole("option");
+  const foundationOption = dependencyOptions.filter({ hasText: `${foundationKey} — Foundation schema ${suffix}` });
+  await expect(foundationOption).toHaveCount(1);
+  const panelBoxBeforeKeys = await panel.boundingBox();
+  expect(panelBoxBeforeKeys).not.toBeNull();
+  await dependencyOptions.first().focus();
+  await page.keyboard.press("ArrowDown");
+  await expect(dependencyOptions.nth(1)).toBeFocused();
+  await page.keyboard.press("Shift+ArrowUp");
+  await expect(dependencyOptions.first()).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(dependencyOptions.nth(1)).toBeFocused();
+  await page.keyboard.press("Home");
+  await expect(dependencyOptions.first()).toBeFocused();
+  await page.keyboard.press("Control+Home");
+  await expect(page.getByPlaceholder("type a command or search…")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByPlaceholder("type a command or search…")).toHaveCount(0);
+  const panelBoxAfterKeys = await panel.boundingBox();
+  expect(panelBoxAfterKeys?.x).toBeCloseTo(panelBoxBeforeKeys!.x, 1);
+  expect(panelBoxAfterKeys?.y).toBeCloseTo(panelBoxBeforeKeys!.y, 1);
+  await foundationOption.click();
+  await expect(foundationOption).toHaveAttribute("aria-selected", "true");
+  await panel.getByRole("button", { name: "Add proposal" }).click();
+  await expect(panel).toContainText(`Human decision task ${suffix}`, { timeout: 8_000 });
+  await expect(detail).toContainText("Created through the integrated Plan UI.");
+  await expect(detail).toContainText("created");
+
+  await detail.getByRole("button", { name: "Reject" }).click();
+  await panel.getByTestId("plan-detail").locator("textarea").fill("Not part of this rehearsal.");
+  await detail.getByRole("button", { name: "Save" }).click();
+  await expect(detail).toContainText("Rejected", { timeout: 8_000 });
+  await expect(detail).toContainText("Not part of this rehearsal.");
+  await expect(panel.getByTestId("plan-column-rejected")).toContainText(`Human decision task ${suffix}`);
+});

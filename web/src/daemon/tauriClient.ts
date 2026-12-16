@@ -18,6 +18,8 @@ import {
   type GitShipResult,
   type GitShipTarget,
   type Handlers,
+  type PlanTaskAction,
+  type PlanTaskData,
   type SlackPostResult,
   type SnapshotMemoryCard,
   sha256Hex,
@@ -213,6 +215,10 @@ export class TauriCanvasClient {
 
   bots(board: string, action: BotAction): Promise<BotData> {
     return invoke<BotData>("bots", { board, action });
+  }
+
+  planTasks(action: PlanTaskAction): Promise<PlanTaskData> {
+    return invoke<PlanTaskData>("plan_tasks", { action });
   }
 
   taskBranches(workspaceId?: string): Promise<string[]> {

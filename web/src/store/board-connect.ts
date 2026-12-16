@@ -348,14 +348,21 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
             break;
           case "workspace_deleted": {
             const { [msg.workspace_id]: _gone, ...rest } = get().workspaces;
-            // Agents of the dead workspace are detached but stay on the board.
+            // Agents and plan tasks of the dead workspace are detached but stay
+            // on the board. The daemon retires scoped keys at the same time.
             const agents = { ...get().agents };
             for (const a of Object.values(agents)) {
               if (a.workspace_id === msg.workspace_id) {
                 agents[a.id] = { ...a, workspace_id: null };
               }
             }
-            set({ workspaces: rest, agents });
+            const planTasks = { ...get().planTasks };
+            for (const [id, task] of Object.entries(planTasks)) {
+              if (task.workspace_id === msg.workspace_id) {
+                planTasks[Number(id)] = { ...task, workspace_id: null, task_key: null };
+              }
+            }
+            set({ workspaces: rest, agents, planTasks });
             break;
           }
           case "board_created": {
@@ -487,11 +494,18 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
                 },
               });
             } else if (w) {
+              const planTasks = { ...get().planTasks };
+              for (const [id, task] of Object.entries(planTasks)) {
+                if (task.workspace_id === msg.node_id) {
+                  planTasks[Number(id)] = { ...task, board_id: msg.board_id };
+                }
+              }
               set({
                 workspaces: {
                   ...get().workspaces,
                   [msg.node_id]: { ...w, board_id: msg.board_id },
                 },
+                planTasks,
               });
             }
             break;
@@ -836,6 +850,15 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
             }
             break;
           }
+          case "plan_tasks_changed": {
+            const planTasks = { ...get().planTasks };
+            for (const [id, task] of Object.entries(planTasks)) {
+              if (task.board_id === msg.board_id) delete planTasks[Number(id)];
+            }
+            for (const task of msg.tasks) planTasks[task.id] = task;
+            set({ planTasks });
+            break;
+          }
           case "snapshot": {
             const snapshotCanvasId = msg.canvas_id ?? null;
             const { canvasId: previousCanvasId, activeBoard, panelNodes } = get();
@@ -934,6 +957,9 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
             );
             const artifacts = Object.fromEntries(
               (msg.artifacts ?? []).map((a) => [a.artifact_id, a]),
+            );
+            const planTasks = Object.fromEntries(
+              (msg.plan_tasks ?? []).map((task) => [task.id, task]),
             );
             const notes = Object.fromEntries(
               (msg.notes ?? []).map((n) => [n.note_id, n]),
@@ -1068,6 +1094,7 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
               accounts,
               notes,
               artifacts,
+              planTasks,
               ...(tnTouched ? { termNodes } : {}),
             });
             // Flush resizes queued while the socket was down — but only into

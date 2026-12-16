@@ -1202,6 +1202,11 @@ button.cv-card-close:hover,
 /* Responsive topbar copy: icons and menus remain fixed in place while text
    labels collapse away in stages. The buttons keep their titles/tooltips, so
    narrow windows lose words — never commands. */
+.cv-topbar-chevron {
+  display: inline-flex;
+  transform: rotate(90deg);
+  opacity: 0.72;
+}
 @media (max-width: 780px) {
   .cv-topbar-brand-label {
     display: none;
