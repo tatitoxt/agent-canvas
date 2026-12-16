@@ -389,9 +389,10 @@ export function SettingsPanel() {
     let frame = 0;
     const measure = () => {
       frame = 0;
-      const rect = element.getBoundingClientRect();
-      const width = Math.round(rect.width * 10) / 10;
-      const height = Math.round(rect.height * 10) / 10;
+      // `getBoundingClientRect` includes the canvas zoom transform; the
+      // inverse-scaled layout needs untransformed CSS dimensions instead.
+      const width = element.clientWidth;
+      const height = element.clientHeight;
       setSettingsViewport((current) => (
         Math.abs(current.width - width) < 0.5 && Math.abs(current.height - height) < 0.5
           ? current
