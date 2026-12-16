@@ -183,22 +183,23 @@ test("Review renders a workspace worktree diff by file and opens from Source Con
       return agent.workspace_id === workspaceId;
     });
     expect(approvalAgent?.agent_id).toBeTruthy();
-    await controlSocket<void>(port, token, (ws, _snapshot, done, fail) => {
-      ws.send(JSON.stringify({ cmd: "approve_input", agent_id: approvalAgent!.agent_id }));
-      const onMessage = (data: WebSocket.RawData) => {
-        try {
-          const msg = JSON.parse(data.toString());
-          if (msg.type === "approval_resolved" && msg.agent_id === approvalAgent!.agent_id) {
-            ws.off("message", onMessage);
-            done();
-          } else if (msg.type === "approval_failed" || msg.type === "error") {
-            ws.off("message", onMessage);
-            fail(new Error(msg.message ?? "approval failed"));
-          }
-        } catch { /* ignore binary frames */ }
-      };
-      ws.on("message", onMessage);
-    });
+    const approvalBar = page.getByTestId("global-approval-bar");
+    await expect(approvalBar).toBeVisible();
+    await expect(approvalBar).toContainText("1 approval");
+    await expect(approvalBar).toContainText("amp");
+    await expect(approvalBar.getByRole("button", { name: "allow" })).toBeVisible();
+    await expect(approvalBar.getByRole("button", { name: "always" })).toBeVisible();
+    await expect(approvalBar.getByRole("button", { name: "deny" })).toBeVisible();
+    const approvalBarBox = await approvalBar.boundingBox();
+    const spawnBarBox = await page.getByTestId("spawn-bar").boundingBox();
+    const bottomDockBox = await page.locator(".cv-bottom-dock-frame").boundingBox();
+    expect(approvalBarBox).toBeTruthy();
+    expect(spawnBarBox).toBeTruthy();
+    expect(bottomDockBox).toBeTruthy();
+    expect(approvalBarBox!.y + approvalBarBox!.height).toBeLessThanOrEqual(spawnBarBox!.y + 1);
+    expect(spawnBarBox!.y + spawnBarBox!.height).toBeLessThanOrEqual(bottomDockBox!.y + 1);
+    await approvalBar.getByRole("button", { name: "allow" }).click();
+    await expect(approvalBar).toHaveCount(0, { timeout: 4_000 });
     await expect(page.locator(".glass-pill").filter({ hasText: "1 review comment queued" })).toBeVisible({ timeout: 4_000 });
     const heldTray = review.getByTestId("review-comment-tray");
     await expect(heldTray).toContainText("second line can stay separate");

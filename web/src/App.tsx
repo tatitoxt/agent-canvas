@@ -21,6 +21,7 @@ import { CanvasEmptyState } from "./components/CanvasEmptyState";
 import { OnboardingHint } from "./components/OnboardingHint";
 import { OnboardingOverlay } from "./components/OnboardingOverlay";
 import { SpawnBar } from "./components/SpawnBar";
+import { ApprovalBar } from "./components/ApprovalBar";
 import { PanelNode } from "./board/PanelNode";
 import { PANEL_DEFS } from "./components/panelRegistry";
 import { PanelActionsCtx } from "./components/panelCtx";
@@ -569,6 +570,7 @@ function Board() {
         />
       )}
       {!chromeHidden && <SpawnBar />}
+      {!chromeHidden && <ApprovalBar rightLane={commandDockLane} />}
       <div style={{ position: "absolute", top: 0, bottom: 0, left: 0, right: commandDockLane, zIndex: 0 }}>
       <ReactFlow
         className={boardEmpty ? "cv-board-empty" : undefined}
