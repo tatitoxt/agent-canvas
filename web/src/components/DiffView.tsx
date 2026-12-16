@@ -1,4 +1,4 @@
-import { Fragment, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import { diffSummary, parseUnifiedDiff, type DiffFile, type DiffHunk } from "../lib/unifiedDiff";
 import { inlineReviewTarget, type InlineReviewTarget } from "../lib/reviewContext";
 
@@ -26,9 +26,12 @@ function statusLabel(file: DiffFile): string {
   return "modified";
 }
 
-function FileDiff({ file, defaultOpen, onAddToChat, onComment }: { file: DiffFile; defaultOpen: boolean; onAddToChat?: (file: DiffFile, hunk?: DiffHunk) => void; onComment?: (target: InlineReviewTarget, body: string) => void }) {
+function FileDiff({ file, defaultOpen, onAddToChat, onComment, commentScope }: { file: DiffFile; defaultOpen: boolean; onAddToChat?: (file: DiffFile, hunk?: DiffHunk) => void; onComment?: (target: InlineReviewTarget, body: string) => void; commentScope?: string }) {
   const [open, setOpen] = useState(defaultOpen);
-  const [composer, setComposer] = useState<{ hunkIndex: number; lineIndex: number; draft: string } | null>(null);
+  const [composer, setComposer] = useState<{ hunkIndex: number; lineIndex: number; target: InlineReviewTarget; draft: string } | null>(null);
+  useEffect(() => {
+    setComposer(null);
+  }, [commentScope]);
   return (
     <section
       style={{
@@ -115,8 +118,8 @@ function FileDiff({ file, defaultOpen, onAddToChat, onComment }: { file: DiffFil
                   const composerOpen = composer?.hunkIndex === hunkIndex && composer.lineIndex === index;
                   const submitComment = () => {
                     const body = composer?.draft.trim();
-                    if (!target || !body) return;
-                    onComment?.(target, body);
+                    if (!composer?.target || !body) return;
+                    onComment?.(composer.target, body);
                     setComposer(null);
                   };
                   return (
@@ -141,7 +144,7 @@ function FileDiff({ file, defaultOpen, onAddToChat, onComment }: { file: DiffFil
                             className="cv-diff-line-anchor"
                             title={`comment on line ${lineNumber} of ${file.path}`}
                             aria-label={`comment on line ${lineNumber} of ${file.path}`}
-                            onClick={() => setComposer(composerOpen ? null : { hunkIndex, lineIndex: index, draft: "" })}
+                            onClick={() => setComposer(composerOpen ? null : { hunkIndex, lineIndex: index, target, draft: "" })}
                           >
                             {lineNumber}
                           </button>
@@ -166,7 +169,7 @@ function FileDiff({ file, defaultOpen, onAddToChat, onComment }: { file: DiffFil
                             value={composer.draft}
                             placeholder={`comment on ${file.path}:${lineNumber}`}
                             aria-label={`comment on ${file.path}:${lineNumber}`}
-                            onChange={(event) => setComposer({ hunkIndex, lineIndex: index, draft: event.target.value })}
+                            onChange={(event) => setComposer({ hunkIndex, lineIndex: index, target: composer.target, draft: event.target.value })}
                             onKeyDown={(event) => {
                               if (event.key === "Enter") {
                                 event.preventDefault();
@@ -211,7 +214,7 @@ function FileDiff({ file, defaultOpen, onAddToChat, onComment }: { file: DiffFil
 /** File-centric unified diff viewer shared by Review and delegation detail.
  * Keeps the transport simple (one unified diff string) while making the
  * output reviewable as files, hunks and added/deleted lines. */
-export function DiffView({ diff, emptyLabel = "clean tree", onAddToChat, onComment }: { diff?: string | null; emptyLabel?: string; onAddToChat?: (file: DiffFile, hunk?: DiffHunk) => void; onComment?: (target: InlineReviewTarget, body: string) => void }) {
+export function DiffView({ diff, emptyLabel = "clean tree", onAddToChat, onComment, commentScope }: { diff?: string | null; emptyLabel?: string; onAddToChat?: (file: DiffFile, hunk?: DiffHunk) => void; onComment?: (target: InlineReviewTarget, body: string) => void; commentScope?: string }) {
   const parsed = useMemo(() => parseUnifiedDiff(diff ?? ""), [diff]);
   if (diff == null) {
     return <div style={{ padding: 18, fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)" }}>loading diff…</div>;
@@ -241,7 +244,7 @@ export function DiffView({ diff, emptyLabel = "clean tree", onAddToChat, onComme
       </div>
       <div style={{ flex: 1, minHeight: 0, overflowY: "auto", display: "flex", flexDirection: "column", gap: 7, paddingBottom: 4 }}>
         {parsed.files.map((file, index) => (
-          <FileDiff key={`${file.path}-${index}`} file={file} defaultOpen={index === 0 || parsed.files.length <= 3} onAddToChat={onAddToChat} onComment={onComment} />
+          <FileDiff key={`${file.path}-${index}`} file={file} defaultOpen={index === 0 || parsed.files.length <= 3} onAddToChat={onAddToChat} onComment={onComment} commentScope={commentScope} />
         ))}
       </div>
     </div>

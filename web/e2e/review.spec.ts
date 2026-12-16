@@ -187,6 +187,11 @@ test("Review renders a workspace worktree diff by file and opens from Source Con
     await expect(review.getByTestId("conflict-radar")).toContainText("2 uncommitted files touched by multiple worktrees");
     await expect(review.getByTestId("conflict-radar")).toContainText("e2e-review.txt");
     await expect(review.locator("button", { hasText: "overlap" })).toHaveCount(2);
+    await review.locator("button[title='comment on line 1 of e2e-review.txt']").click();
+    const crossWorktreeComposer = review.getByPlaceholder("comment on e2e-review.txt:1");
+    await expect(crossWorktreeComposer).toBeVisible();
+    await review.locator("button[title='review amp']").click();
+    await expect(crossWorktreeComposer).toHaveCount(0);
     const snapshot = await snapshotOf(port, token);
     const workspaceId = (snapshot.workspaces ?? []).find((workspace: { name?: string; workspace_id?: string }) => workspace.name === workspaceName)?.workspace_id;
     const forked = (snapshot.agents ?? []).find((agent: { workspace_id?: string; name?: string }) => agent.workspace_id === workspaceId && agent.name?.endsWith(" fork"));

@@ -388,7 +388,7 @@ export function ReviewPanel() {
             </div>
           )}
           <div style={{ flex: 1, minHeight: 0, overflow: "hidden" }}>
-            <DiffView diff={diff} emptyLabel={selected ? "clean tree" : "select a worktree"} onAddToChat={canChat ? addToChat : undefined} onComment={canChat ? addInlineComment : undefined} />
+            <DiffView diff={diff} emptyLabel={selected ? "clean tree" : "select a worktree"} onAddToChat={canChat ? addToChat : undefined} onComment={canChat ? addInlineComment : undefined} commentScope={selectedId} />
           </div>
         </>
       )}
