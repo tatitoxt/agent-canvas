@@ -58,7 +58,7 @@ const sectionLabel: React.CSSProperties = {
 
 function MenuChevron() {
   return (
-    <span className="cv-topbar-chevron" style={{ display: "inline-flex", transform: "rotate(90deg)", opacity: 0.72 }} aria-hidden="true">
+    <span className="cv-topbar-chevron" aria-hidden="true">
       <Icon name="expand" size={8} color="var(--cv-ink-faint)" />
     </span>
   );
