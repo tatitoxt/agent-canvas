@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 26;
+pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 27;
 const PENDING_RESTORE: &str = "restore-pending.db";
 const APPLYING_RESTORE: &str = "restore-applying.db";
 
@@ -789,7 +789,23 @@ impl Store {
                     created_at TEXT NOT NULL DEFAULT(datetime('now'))
                 );
                 CREATE INDEX IF NOT EXISTS connector_audit_board_created
-                  ON connector_audit(board_id, created_at DESC);"
+                  ON connector_audit(board_id, created_at DESC);
+                CREATE TABLE IF NOT EXISTS agent_repos (
+                    agent_id TEXT PRIMARY KEY,
+                    repo TEXT NOT NULL
+                );"
+            )?;
+            // v26 → v27: preserve the repository each workspace agent spawned
+            // in. Rows already detached by workspace deletion are ambiguous
+            // with board-local agents, so their provenance is unrecoverable;
+            // do not encode a guess. Unmapped rows still use the legacy
+            // workspace-or-current-board fallback at runtime.
+            migration.execute(
+                "INSERT OR IGNORE INTO agent_repos (agent_id, repo)
+                 SELECT a.id, w.repo
+                 FROM agents a
+                 JOIN workspaces w ON a.workspace_id = w.id",
+                [],
             )?;
             let has_bot_run_profile: bool = migration.query_row(
                 "SELECT EXISTS(SELECT 1 FROM pragma_table_info('bot_runs') WHERE name='profile')",
@@ -1766,11 +1782,92 @@ impl Store {
         bot_task_id: Option<&str>,
         allow_bot_linkage: bool,
     ) -> Result<()> {
+        self.agent_spawned_in_repo_with_bot_task(
+            id,
+            name,
+            command,
+            worktree,
+            workspace_id,
+            permission,
+            board_id,
+            account_id,
+            bot_task_id,
+            allow_bot_linkage,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn agent_spawned_in_repo_with_bot_task(
+        &self,
+        id: &str,
+        name: &str,
+        command: &str,
+        worktree: &str,
+        workspace_id: Option<&str>,
+        permission: &str,
+        board_id: Option<&str>,
+        account_id: Option<&str>,
+        bot_task_id: Option<&str>,
+        allow_bot_linkage: bool,
+        repo_override: Option<&Path>,
+    ) -> Result<()> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
+        let workspace_still_exists = workspace_id
+            .map(|workspace| {
+                tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM workspaces WHERE id = ?1)",
+                    [workspace],
+                    |row| row.get::<_, bool>(0),
+                )
+            })
+            .transpose()?
+            .unwrap_or(false);
+        // Async spawning validates the workspace before the potentially slow
+        // git worktree creation. The operator can delete that workspace while
+        // creation is still in flight; persist the finished agent as a loose
+        // node in that race rather than failing registration and abandoning
+        // its worktree. Direct store callers without the authoritative repo
+        // override still get the database's normal foreign-key rejection.
+        let persisted_workspace_id =
+            if workspace_id.is_some() && !workspace_still_exists && repo_override.is_some() {
+                None
+            } else {
+                workspace_id
+            };
         tx.execute(
             "INSERT INTO agents (id, name, command, worktree, workspace_id, permission, board_id, account_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, COALESCE(?7, 'main'), ?8)",
-            (id, name, command, worktree, workspace_id, permission, board_id, account_id),
+            (id, name, command, worktree, persisted_workspace_id, permission, board_id, account_id),
+        )?;
+        // An empty repo value means "the board repository itself". Board-local
+        // agents must stay relative to the current board root so a backup
+        // restored or copied into another folder cannot point back at the
+        // source checkout. Workspace agents instead need the external root
+        // captured at launch, because workspace deletion intentionally erases
+        // the foreign key later.
+        let workspace_repo = if workspace_id.is_none() {
+            String::new()
+        } else {
+            repo_override
+                .map(|repo| repo.to_string_lossy().to_string())
+                .or_else(|| {
+                    workspace_id.and_then(|workspace| {
+                        tx.query_row(
+                            "SELECT repo FROM workspaces WHERE id = ?1",
+                            [workspace],
+                            |row| row.get::<_, String>(0),
+                        )
+                        .optional()
+                        .ok()
+                        .flatten()
+                    })
+                })
+                .context("workspace repo unavailable while persisting agent")?
+        };
+        tx.execute(
+            "INSERT INTO agent_repos (agent_id, repo) VALUES (?1, ?2)",
+            (id, workspace_repo),
         )?;
         if name.starts_with("Task ") && permission == "supervised" {
             if let Some(task_id) = bot_task_id.filter(|_| allow_bot_linkage) {
@@ -2003,11 +2100,8 @@ impl Store {
             if p.is_absolute() {
                 p
             } else {
-                self.agent_repo(id)
-                    .ok()
-                    .flatten()
-                    .map(std::path::PathBuf::from)
-                    .unwrap_or_else(|| fallback_root.to_path_buf())
+                self.agent_repo_root(id, fallback_root)
+                    .unwrap_or_else(|_| fallback_root.to_path_buf())
                     .join(p)
             }
         }))
@@ -2022,6 +2116,34 @@ impl Store {
         )?;
         let mut rows = st.query_map([id], |r| r.get::<_, String>(0))?;
         Ok(rows.next().transpose()?)
+    }
+
+    /// Durable repo root captured when the agent spawned. Unlike `agent_repo`,
+    /// this survives workspace deletion, which is exactly when cleanup and
+    /// recovery still need to find the agent's worktree. Board-local agents
+    /// store an empty sentinel and intentionally resolve against the current
+    /// board root so restored/copied databases do not point back to the
+    /// source checkout.
+    pub fn agent_repo_root(&self, id: &str, fallback_root: &Path) -> Result<PathBuf> {
+        let conn = self.conn.lock().unwrap();
+        let repo = conn
+            .query_row(
+                "SELECT repo FROM agent_repos WHERE agent_id = ?1",
+                [id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?;
+        drop(conn);
+        if let Some(repo) = repo {
+            if repo.is_empty() {
+                return Ok(fallback_root.to_path_buf());
+            }
+            return Ok(PathBuf::from(repo));
+        }
+        Ok(self
+            .agent_repo(id)?
+            .map(PathBuf::from)
+            .unwrap_or_else(|| fallback_root.to_path_buf()))
     }
 
     /// Board an agent lives on — a delegation child inherits its parent's.
@@ -2114,6 +2236,7 @@ impl Store {
     pub fn remove_agent(&self, id: &str) -> Result<()> {
         let conn = self.conn.lock().unwrap();
         conn.execute("DELETE FROM agents WHERE id = ?1", (id,))?;
+        conn.execute("DELETE FROM agent_repos WHERE agent_id = ?1", (id,))?;
         conn.execute("DELETE FROM layout WHERE node_id = ?1", (id,))?;
         Ok(())
     }
@@ -3787,6 +3910,88 @@ mod delegation_receipt_tests {
                 main_lineage.then_some("observer")
             );
         }
+    }
+
+    #[test]
+    fn migration_backfills_agent_repo_roots() {
+        let root = tempfile::tempdir().unwrap();
+        let workspace_repo = tempfile::tempdir().unwrap();
+        let store = Store::open(root.path()).unwrap();
+        store
+            .workspace_created(
+                "w1",
+                "workspace",
+                &workspace_repo.path().to_string_lossy(),
+                None,
+            )
+            .unwrap();
+        store
+            .agent_spawned(
+                "agent-1",
+                "worker",
+                "bash",
+                ".canvas-worktrees/agent-1",
+                Some("w1"),
+                "auto",
+                None,
+                None,
+            )
+            .unwrap();
+        {
+            let conn = store.conn.lock().unwrap();
+            conn.execute_batch("DROP TABLE agent_repos; PRAGMA user_version = 26;")
+                .unwrap();
+        }
+        drop(store);
+
+        let reopened = Store::open(root.path()).unwrap();
+        assert_eq!(
+            reopened.agent_repo_root("agent-1", root.path()).unwrap(),
+            workspace_repo.path()
+        );
+    }
+
+    #[test]
+    fn pre_v27_restore_keeps_board_local_worktrees_relative_to_destination() {
+        let root = tempfile::tempdir().unwrap();
+        let original = Store::open(root.path()).unwrap();
+        original
+            .agent_spawned(
+                "board-local-restore",
+                "worker",
+                "bash",
+                ".canvas-worktrees/board-local-restore",
+                None,
+                "auto",
+                None,
+                None,
+            )
+            .unwrap();
+        let snapshot = root.path().join("pre-v27.db");
+        original.backup_database(&snapshot).unwrap();
+        let conn = rusqlite::Connection::open(&snapshot).unwrap();
+        conn.execute_batch("DROP TABLE agent_repos; PRAGMA user_version = 26;")
+            .unwrap();
+        drop(conn);
+
+        let destination = tempfile::tempdir().unwrap();
+        Store::restore_database_snapshot(destination.path(), &snapshot).unwrap();
+        let restored = Store::open(destination.path()).unwrap();
+        assert_eq!(
+            restored
+                .agent_repo_root("board-local-restore", destination.path())
+                .unwrap(),
+            destination.path()
+        );
+        assert_eq!(
+            restored
+                .agent_worktree_abs("board-local-restore", destination.path())
+                .unwrap()
+                .unwrap(),
+            destination
+                .path()
+                .join(".canvas-worktrees/board-local-restore")
+        );
     }
 
     #[test]

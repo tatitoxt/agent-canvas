@@ -289,7 +289,10 @@ fn execute_spawn_job(
                 name,
                 command,
                 permission: level.to_string(),
-                workspace_id,
+                workspace_id: match state.store.agent_record(&id) {
+                    Ok(Some(row)) => row.5,
+                    _ => workspace_id,
+                },
                 board_id: board,
                 fallback_from: None,
                 worktree: wt,
@@ -768,7 +771,10 @@ fn execute_delegate_job(
                 name,
                 command,
                 permission: level.to_string(),
-                workspace_id: workspace_id.clone(),
+                workspace_id: match state.store.agent_record(&id) {
+                    Ok(Some(row)) => row.5,
+                    _ => workspace_id.clone(),
+                },
                 board_id: board,
                 fallback_from: None,
                 worktree: wt,
@@ -938,7 +944,9 @@ pub(crate) fn handle_confirm_destructive(
                     .ok()
                     .flatten()
                     .and_then(|row| {
-                        canvasd::agent::task_root(&state.store, &state.repo_root, row.5.as_deref())
+                        state
+                            .store
+                            .agent_repo_root(&agent_id, &state.repo_root)
                             .ok()
                             .map(|repo| (row.1, repo))
                     });

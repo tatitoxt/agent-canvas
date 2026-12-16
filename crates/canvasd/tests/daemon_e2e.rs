@@ -165,6 +165,47 @@ impl Daemon {
     }
 }
 
+fn temp_git_repo(tag: &str) -> std::path::PathBuf {
+    let repo = std::env::temp_dir().join(format!(
+        "canvasd-e2e-{tag}-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&repo).unwrap();
+    let init = Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&repo)
+        .output()
+        .expect("initialize workspace repo");
+    assert!(
+        init.status.success(),
+        "git init failed: {}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+    std::fs::write(repo.join("seed.txt"), "workspace seed").unwrap();
+    let add = Command::new("git")
+        .args(["add", "seed.txt"])
+        .current_dir(&repo)
+        .output()
+        .expect("stage workspace seed");
+    assert!(add.status.success());
+    let commit = Command::new("git")
+        .args(["commit", "-qm", "seed"])
+        .current_dir(&repo)
+        .env("GIT_AUTHOR_NAME", "e2e")
+        .env("GIT_AUTHOR_EMAIL", "e2e@canvas")
+        .env("GIT_COMMITTER_NAME", "e2e")
+        .env("GIT_COMMITTER_EMAIL", "e2e@canvas")
+        .output()
+        .expect("commit workspace seed");
+    assert!(
+        commit.status.success(),
+        "git commit failed: {}",
+        String::from_utf8_lossy(&commit.stderr)
+    );
+    repo
+}
+
 fn mock_slack_server() -> (String, std::thread::JoinHandle<usize>) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
@@ -4383,6 +4424,51 @@ fn slow_git_path() -> String {
 }
 
 #[cfg(unix)]
+fn gated_git_path() -> (String, std::path::PathBuf, std::path::PathBuf) {
+    let bin = std::env::temp_dir().join(format!(
+        "canvasd-gated-git-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&bin).unwrap();
+    let started = bin.join("worktree-started");
+    let release = bin.join("worktree-release");
+    let real_git = Command::new("sh")
+        .args(["-c", "command -v git"])
+        .output()
+        .expect("locate git");
+    assert!(real_git.status.success());
+    let real_git = String::from_utf8(real_git.stdout)
+        .unwrap()
+        .trim()
+        .to_string();
+    let wrapper = bin.join("git");
+    std::fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = worktree ] && [ \"$2\" = add ]; then touch \"{}\"; while [ ! -f \"{}\" ]; do sleep 0.05; done; fi\nexec \"{real_git}\" \"$@\"\n",
+            started.display(),
+            release.display()
+        ),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    (
+        format!(
+            "{}:{}",
+            bin.display(),
+            std::env::var("PATH").unwrap_or_default()
+        ),
+        started,
+        release,
+    )
+}
+
+#[cfg(unix)]
 #[tokio::test]
 async fn slow_worktree_creation_does_not_block_control_messages() {
     let path = slow_git_path();
@@ -4751,6 +4837,327 @@ async fn forget_preserves_dirty_worktree() {
     assert!(
         worktree.join("uncommitted.txt").exists(),
         "uncommitted work must survive forget cleanup"
+    );
+}
+
+#[tokio::test]
+async fn forget_after_workspace_deletion_cleans_original_workspace_worktree() {
+    let workspace_repo = temp_git_repo("workspace-cleanup");
+    let d = Daemon::start();
+    let (mut ws, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .expect("ws connect");
+    let _snapshot = next_ctrl(&mut ws, Duration::from_secs(3)).await;
+    ws.send(Message::Text(
+        json!({"cmd":"create_workspace","name":"cleanup-workspace","repo":workspace_repo.to_string_lossy()})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let seen = collect_until(&mut ws, Duration::from_secs(4), |m| {
+        m["type"] == "workspace_created"
+    })
+    .await;
+    let workspace_id = seen
+        .iter()
+        .find(|m| m["type"] == "workspace_created")
+        .expect("workspace should be created")["workspace_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    ws.send(Message::Text(
+        json!({
+            "cmd":"spawn_agent", "name":"workspace-cleanup", "command":"bash",
+            "cwd":".", "workspace_id":workspace_id, "permission":"auto"
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let seen = collect_until(&mut ws, Duration::from_secs(5), |m| m["type"] == "spawned").await;
+    let agent_id = seen
+        .iter()
+        .find(|m| m["type"] == "spawned")
+        .expect("agent should spawn")["agent_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    ws.send(Message::Text(
+        json!({"cmd":"confirm_destructive","agent_id":agent_id,"action":"kill"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let killed = collect_until(&mut ws, Duration::from_secs(5), |m| {
+        m["type"] == "status" && m["agent_id"] == agent_id && m["status"] == "exited"
+    })
+    .await;
+    assert!(
+        killed.iter().any(|m| m["type"] == "status"),
+        "agent should exit before workspace deletion: {killed:?}"
+    );
+    ws.send(Message::Text(
+        json!({"cmd":"delete_workspace","workspace_id":workspace_id})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let deleted = collect_until(&mut ws, Duration::from_secs(4), |m| {
+        m["type"] == "workspace_deleted" && m["workspace_id"] == workspace_id
+    })
+    .await;
+    assert!(
+        deleted.iter().any(|m| m["type"] == "workspace_deleted"),
+        "workspace should delete once the agent is dead: {deleted:?}"
+    );
+    ws.send(Message::Text(
+        json!({"cmd":"confirm_destructive","agent_id":agent_id,"action":"forget"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let seen = collect_until(&mut ws, Duration::from_secs(5), |m| {
+        m["type"] == "notice"
+            && m["message"]
+                .as_str()
+                .unwrap_or("")
+                .contains("clean worktree")
+    })
+    .await;
+    assert!(
+        seen.iter().any(|m| m["type"] == "notice"),
+        "expected cleanup feedback, saw {seen:?}"
+    );
+    assert!(
+        !workspace_repo
+            .join(".canvas-worktrees")
+            .join(&agent_id)
+            .exists(),
+        "forget must clean the original workspace worktree even after workspace deletion"
+    );
+}
+
+#[tokio::test]
+async fn respawn_after_workspace_deletion_reopens_original_worktree() {
+    let workspace_repo = temp_git_repo("workspace-respawn");
+    let d = Daemon::start();
+    let (mut ws, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .expect("ws connect");
+    let _snapshot = next_ctrl(&mut ws, Duration::from_secs(3)).await;
+    ws.send(Message::Text(
+        json!({"cmd":"create_workspace","name":"respawn-workspace","repo":workspace_repo.to_string_lossy()})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let created = collect_until(&mut ws, Duration::from_secs(4), |m| {
+        m["type"] == "workspace_created"
+    })
+    .await;
+    let workspace_id = created
+        .iter()
+        .find(|m| m["type"] == "workspace_created")
+        .expect("workspace should be created")["workspace_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    ws.send(Message::Text(
+        json!({
+            "cmd":"spawn_agent", "name":"workspace-respawn", "command":"bash",
+            "cwd":".", "workspace_id":workspace_id, "permission":"auto"
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let spawned = collect_until(&mut ws, Duration::from_secs(5), |m| m["type"] == "spawned").await;
+    let agent_id = spawned
+        .iter()
+        .find(|m| m["type"] == "spawned")
+        .expect("agent should spawn")["agent_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let original_worktree = workspace_repo.join(".canvas-worktrees").join(&agent_id);
+    std::fs::write(original_worktree.join("marker.txt"), "original work").unwrap();
+    ws.send(Message::Text(
+        json!({"cmd":"confirm_destructive","agent_id":agent_id,"action":"kill"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let killed = collect_until(&mut ws, Duration::from_secs(5), |m| {
+        m["type"] == "status" && m["agent_id"] == agent_id && m["status"] == "exited"
+    })
+    .await;
+    assert!(
+        killed.iter().any(|m| m["type"] == "status"),
+        "agent should exit before workspace deletion: {killed:?}"
+    );
+    ws.send(Message::Text(
+        json!({"cmd":"delete_workspace","workspace_id":workspace_id})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let deleted = collect_until(&mut ws, Duration::from_secs(4), |m| {
+        m["type"] == "workspace_deleted"
+    })
+    .await;
+    assert!(
+        deleted.iter().any(|m| m["type"] == "workspace_deleted"),
+        "workspace should delete once the agent is dead: {deleted:?}"
+    );
+    ws.send(Message::Text(
+        json!({"cmd":"respawn_agent","agent_id":agent_id})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let respawned = collect_until(&mut ws, Duration::from_secs(6), |m| {
+        m["type"] == "spawned" && m["agent_id"] == agent_id
+    })
+    .await;
+    assert!(
+        respawned.iter().any(|m| m["type"] == "spawned"),
+        "detached workspace agent should respawn: {respawned:?}"
+    );
+    assert!(
+        original_worktree.join("marker.txt").exists(),
+        "respawn must keep the original workspace checkout"
+    );
+    assert!(
+        !d.repo.join(".canvas-worktrees").join(&agent_id).exists(),
+        "respawn must not create a replacement checkout in the board repo"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn workspace_deletion_during_spawn_preserves_original_repo_and_detaches() {
+    let (path, started, release) = gated_git_path();
+    let workspace_repo = temp_git_repo("racing-workspace-cleanup");
+    let d = Daemon::start_with(&[("PATH", path.as_str())]);
+    let (mut ws, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .expect("ws connect");
+    let _snapshot = next_ctrl(&mut ws, Duration::from_secs(3)).await;
+    ws.send(Message::Text(
+        json!({"cmd":"create_workspace","name":"racing-workspace","repo":workspace_repo.to_string_lossy()})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let created = collect_until(&mut ws, Duration::from_secs(4), |m| {
+        m["type"] == "workspace_created"
+    })
+    .await;
+    let workspace_id = created
+        .iter()
+        .find(|m| m["type"] == "workspace_created")
+        .expect("workspace should be created")["workspace_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    ws.send(Message::Text(
+        json!({
+            "cmd":"spawn_agent", "name":"racing-workspace-agent", "command":"bash",
+            "cwd":".", "workspace_id":workspace_id, "permission":"auto"
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !started.exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "gated git worktree creation did not start"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    ws.send(Message::Text(
+        json!({"cmd":"delete_workspace","workspace_id":workspace_id})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let deleted = collect_until(&mut ws, Duration::from_secs(4), |m| {
+        m["type"] == "workspace_deleted"
+    })
+    .await;
+    assert!(
+        deleted.iter().any(|m| m["type"] == "workspace_deleted"),
+        "workspace deletion should win while the spawn is still unregistered: {deleted:?}"
+    );
+    std::fs::write(&release, "release").unwrap();
+    let spawned = collect_until(&mut ws, Duration::from_secs(6), |m| {
+        m["type"] == "spawned" && m["name"] == "racing-workspace-agent"
+    })
+    .await;
+    let spawned = spawned
+        .iter()
+        .find(|m| m["type"] == "spawned")
+        .expect("spawn should finish after the workspace is deleted");
+    assert!(
+        spawned["workspace_id"].is_null(),
+        "a spawn losing the workspace deletion race must surface as detached: {spawned:?}"
+    );
+    let agent_id = spawned["agent_id"].as_str().unwrap().to_string();
+    ws.send(Message::Text(
+        json!({"cmd":"confirm_destructive","agent_id":agent_id,"action":"kill"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let killed = collect_until(&mut ws, Duration::from_secs(5), |m| {
+        m["type"] == "status" && m["agent_id"] == agent_id && m["status"] == "exited"
+    })
+    .await;
+    assert!(
+        killed.iter().any(|m| m["type"] == "status"),
+        "agent should exit before forget: {killed:?}"
+    );
+    ws.send(Message::Text(
+        json!({"cmd":"confirm_destructive","agent_id":agent_id,"action":"forget"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let forgotten = collect_until(&mut ws, Duration::from_secs(5), |m| {
+        m["type"] == "notice"
+            && m["message"]
+                .as_str()
+                .unwrap_or("")
+                .contains("clean worktree")
+    })
+    .await;
+    assert!(
+        forgotten.iter().any(|m| m["type"] == "notice"),
+        "expected cleanup feedback, saw {forgotten:?}"
+    );
+    assert!(
+        !workspace_repo
+            .join(".canvas-worktrees")
+            .join(&agent_id)
+            .exists(),
+        "forget must clean the original workspace worktree after the deletion race"
     );
 }
 

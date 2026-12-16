@@ -576,14 +576,23 @@ impl Orchestrator {
 
         self.watch_exits(exit_rx, ready_rx, workspace_id.map(str::to_string));
 
-        let repo_root = match workspace_id {
-            Some(workspace) => PathBuf::from(
-                self.store
-                    .workspace_repo(workspace)
-                    .map_err(|e| e.to_string())?
-                    .ok_or_else(|| "workspace no longer exists".to_string())?,
-            ),
-            None => self.repo_root.clone(),
+        let repo_root = if let Some(existing_id) = existing_id {
+            // Respawn must reopen the durable worktree the agent already used.
+            // Workspace membership can intentionally be gone by then; resolving
+            // from the request would create a fresh checkout in the board repo.
+            self.store
+                .agent_repo_root(existing_id, &self.repo_root)
+                .map_err(|e| e.to_string())?
+        } else {
+            match workspace_id {
+                Some(workspace) => PathBuf::from(
+                    self.store
+                        .workspace_repo(workspace)
+                        .map_err(|e| e.to_string())?
+                        .ok_or_else(|| "workspace no longer exists".to_string())?,
+                ),
+                None => self.repo_root.clone(),
+            }
         };
         // Named account: per-account config dir so several sign-ins of the
         // same CLI coexist.
@@ -724,7 +733,7 @@ impl Orchestrator {
         let persist = if existing_id.is_some() {
             self.store.agent_restarted(&id)
         } else {
-            self.store.agent_spawned_with_bot_task(
+            self.store.agent_spawned_in_repo_with_bot_task(
                 &id,
                 name,
                 command,
@@ -735,6 +744,7 @@ impl Orchestrator {
                 account_id,
                 bot_task_id,
                 allow_bot_linkage,
+                Some(&repo_root),
             )
         };
         if let Err(e) = persist {
@@ -1288,7 +1298,10 @@ impl Orchestrator {
             name: params.name,
             command: params.command,
             permission: level.to_string(),
-            workspace_id: params.workspace_id,
+            workspace_id: match self.store.agent_record(&id) {
+                Ok(Some(row)) => row.5,
+                _ => params.workspace_id,
+            },
             board_id: board,
             fallback_from: None,
             worktree: wt,
@@ -1442,7 +1455,10 @@ impl Orchestrator {
             name: params.name,
             command: params.command,
             permission: level.to_string(),
-            workspace_id: params.workspace_id,
+            workspace_id: match self.store.agent_record(&id) {
+                Ok(Some(row)) => row.5,
+                _ => params.workspace_id,
+            },
             board_id: board,
             fallback_from: None,
             worktree: wt,
@@ -1543,7 +1559,8 @@ impl Orchestrator {
                         .ok()
                         .flatten()
                         .and_then(|row| {
-                            crate::agent::task_root(&self.store, &self.repo_root, row.5.as_deref())
+                            self.store
+                                .agent_repo_root(agent_id, &self.repo_root)
                                 .ok()
                                 .map(|repo| (row.1, repo))
                         });

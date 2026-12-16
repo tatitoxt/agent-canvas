@@ -124,6 +124,138 @@ fn agent_lifecycle_roundtrip() {
 }
 
 #[test]
+fn agent_repo_root_survives_workspace_deletion() {
+    let dir = temp_repo("agent-repo-root");
+    let workspace_repo = temp_repo("agent-repo-root-workspace");
+    let store = Store::open(&dir).unwrap();
+    store
+        .workspace_created("w1", "workspace", &workspace_repo.to_string_lossy(), None)
+        .unwrap();
+    store
+        .agent_spawned(
+            "workspace-agent",
+            "worker",
+            "bash",
+            ".canvas-worktrees/workspace-agent",
+            Some("w1"),
+            "auto",
+            None,
+            None,
+        )
+        .unwrap();
+    assert_eq!(
+        store.agent_repo_root("workspace-agent", &dir).unwrap(),
+        workspace_repo
+    );
+    store.agent_status("workspace-agent", "exited").unwrap();
+    assert!(store.workspace_deleted("w1").unwrap());
+    assert_eq!(store.agent_repo("workspace-agent").unwrap(), None);
+    assert_eq!(
+        store.agent_repo_root("workspace-agent", &dir).unwrap(),
+        workspace_repo
+    );
+    assert_eq!(
+        store
+            .agent_worktree_abs("workspace-agent", &dir)
+            .unwrap()
+            .unwrap(),
+        workspace_repo.join(".canvas-worktrees/workspace-agent")
+    );
+}
+
+#[test]
+fn board_local_agent_repo_root_follows_a_restored_board_copy() {
+    let source = temp_repo("agent-repo-copy-source");
+    let restored = temp_repo("agent-repo-copy-restored");
+    let store = Store::open(&source).unwrap();
+    store
+        .agent_spawned(
+            "board-local-agent",
+            "worker",
+            "bash",
+            ".canvas-worktrees/board-local-agent",
+            None,
+            "auto",
+            None,
+            None,
+        )
+        .unwrap();
+    std::fs::create_dir_all(restored.join(".canvas")).unwrap();
+    store
+        .backup_database(&restored.join(".canvas/board.db"))
+        .unwrap();
+    drop(store);
+
+    let restored_store = Store::open(&restored).unwrap();
+    assert_eq!(
+        restored_store
+            .agent_repo_root("board-local-agent", &restored)
+            .unwrap(),
+        restored
+    );
+    assert_eq!(
+        restored_store
+            .agent_worktree_abs("board-local-agent", &restored)
+            .unwrap()
+            .unwrap(),
+        restored.join(".canvas-worktrees/board-local-agent")
+    );
+}
+
+#[test]
+fn spawn_repo_override_survives_workspace_deletion_race() {
+    let dir = temp_repo("agent-repo-override");
+    let workspace_repo = temp_repo("agent-repo-override-workspace");
+    let store = Store::open(&dir).unwrap();
+    store
+        .agent_spawned_in_repo_with_bot_task(
+            "racing-agent",
+            "worker",
+            "bash",
+            ".canvas-worktrees/racing-agent",
+            Some("deleted-before-persist"),
+            "auto",
+            None,
+            None,
+            None,
+            true,
+            Some(&workspace_repo),
+        )
+        .unwrap();
+    assert_eq!(
+        store.agent_repo_root("racing-agent", &dir).unwrap(),
+        workspace_repo
+    );
+    assert_eq!(
+        store
+            .agent_worktree_abs("racing-agent", &dir)
+            .unwrap()
+            .unwrap(),
+        workspace_repo.join(".canvas-worktrees/racing-agent")
+    );
+    assert_eq!(
+        store.agent_record("racing-agent").unwrap().unwrap().5,
+        None,
+        "the finished agent is detached rather than pointing at a deleted workspace"
+    );
+    assert!(
+        store
+            .agent_spawned(
+                "invalid-agent",
+                "worker",
+                "bash",
+                ".canvas-worktrees/invalid-agent",
+                Some("missing-without-override"),
+                "auto",
+                None,
+                None,
+            )
+            .is_err(),
+        "direct callers without an authoritative repo still cannot invent missing workspaces"
+    );
+}
+
+#[test]
 fn restarting_agent_preserves_identity_command_and_worktree() {
     let dir = temp_repo("agent-restart");
     let store = Store::open(&dir).unwrap();
