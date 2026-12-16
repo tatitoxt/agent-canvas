@@ -359,3 +359,44 @@ test("Inbox Plan navigation preserves drafts in their original board", async ({ 
     await deleteBoard(port, token, boardId);
   }
 });
+
+test("Plan invalidates an answer draft when the pending question changes", async ({ page }) => {
+  const { port, token, vault, repo } = stack();
+  const suffix = Date.now().toString().slice(-6);
+  const title = `Answer invalidation task ${suffix}`;
+  const firstQuestion = `Use the first migration path ${suffix}?`;
+  const followUpQuestion = `Use the follow-up migration path ${suffix}?`;
+  try {
+    const created = await planAction(port, token, {
+      op: "propose",
+      board_id: "main",
+      title,
+      brief: "A task used to invalidate superseded answer drafts.",
+      task_key: `E2E-ANSWER-${suffix}`,
+    });
+    const taskId = created.detail.task.id;
+    await planAction(port, token, { op: "set_state", task_id: taskId, state: "todo" });
+    await planAction(port, token, { op: "start", task_id: taskId });
+    await planAction(port, token, { op: "ask", task_id: taskId, question: firstQuestion });
+
+    await page.addInitScript((v) => localStorage.setItem("cv-vault-dir", v), vault);
+    await page.goto(`http://127.0.0.1:${port}/?token=${token}`);
+    await expect(page.locator(".react-flow")).toBeVisible({ timeout: 15_000 });
+    await page.locator("button[title^='Tools —']").click();
+    await page.getByRole("dialog", { name: "Tools panel" }).getByRole("button", { name: "Add Plan to canvas" }).click();
+    const plan = page.locator(".react-flow__node[data-id='panel-plan']");
+    await expect(plan).toBeVisible();
+    await plan.locator(`[data-testid='plan-graph-task-${taskId}'],[data-testid='plan-task-${taskId}']`).click();
+    await plan.getByTestId("plan-detail").getByRole("button", { name: "Answer" }).click();
+    await plan.locator(".plan-composer textarea").fill(`stale answer ${suffix}`);
+
+    await planAction(port, token, { op: "answer", task_id: taskId, answer: "Use the first path.", expected_question: firstQuestion });
+    await planAction(port, token, { op: "ask", task_id: taskId, question: followUpQuestion });
+
+    await expect(plan.locator(".plan-composer")).toHaveCount(0);
+    await plan.getByTestId("plan-detail").getByRole("button", { name: "Answer" }).click();
+    await expect(plan.locator(".plan-composer textarea")).toHaveValue("");
+  } finally {
+    removePlanTasksForBoard(repo, "main");
+  }
+});

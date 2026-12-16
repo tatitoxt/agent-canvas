@@ -166,6 +166,8 @@ pub enum PlanTaskAction {
     Answer {
         task_id: i64,
         answer: String,
+        #[serde(default)]
+        expected_question: Option<String>,
     },
     Finish {
         task_id: i64,
@@ -963,7 +965,11 @@ impl Store {
                     created: Vec::new(),
                 })
             }
-            PlanTaskAction::Answer { task_id, answer } => {
+            PlanTaskAction::Answer {
+                task_id,
+                answer,
+                expected_question,
+            } => {
                 ensure!(
                     !answer.trim().is_empty() && answer.len() <= 8_000,
                     "task answer must be 1-8,000 characters"
@@ -977,6 +983,12 @@ impl Store {
                     task.pending_question.is_some(),
                     "task has no pending question"
                 );
+                if let Some(expected_question) = expected_question.as_deref() {
+                    ensure!(
+                        task.pending_question.as_deref() == Some(expected_question),
+                        "task question changed; review the new question before answering"
+                    );
+                }
                 tx.execute(
                     "UPDATE plan_tasks SET pending_question=NULL,updated_at=datetime('now') WHERE id=?1",
                     [task_id],
@@ -1360,11 +1372,34 @@ mod tests {
             premature_finish.is_err(),
             "pending human input must block finish"
         );
+        let stale_answer = store.plan_task_action(
+            PlanTaskAction::Answer {
+                task_id: id,
+                answer: "Wrong question".into(),
+                expected_question: Some("A superseded question".into()),
+            },
+            "operator",
+        );
+        assert!(
+            stale_answer.is_err(),
+            "stale answers must not clear a follow-up question"
+        );
+        assert_eq!(
+            store
+                .plan_task_detail(id)
+                .unwrap()
+                .unwrap()
+                .task
+                .pending_question
+                .as_deref(),
+            Some("Which API?")
+        );
         store
             .plan_task_action(
                 PlanTaskAction::Answer {
                     task_id: id,
                     answer: "Control protocol".into(),
+                    expected_question: Some("Which API?".into()),
                 },
                 "operator",
             )

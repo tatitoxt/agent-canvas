@@ -205,7 +205,7 @@ export type PlanTaskAction =
   | { op: "set_state"; task_id: number; state: PlanTaskState; reason?: string | null }
   | { op: "note"; task_id: number; body: string }
   | { op: "ask"; task_id: number; question: string }
-  | { op: "answer"; task_id: number; answer: string }
+  | { op: "answer"; task_id: number; answer: string; expected_question?: string | null }
   | { op: "finish"; task_id: number; summary: string }
   | { op: "attach"; task_id: number; kind: string; title: string; path?: string | null; text?: string | null };
 

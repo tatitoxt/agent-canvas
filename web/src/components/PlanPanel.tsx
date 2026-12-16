@@ -30,6 +30,7 @@ const kindLabel: Record<string, string> = {
 type PlanComposer = {
   kind: "reject" | "sendback" | "note" | "answer" | "finish";
   text: string;
+  question?: string | null;
 };
 
 type PlanUiSnapshot = {
@@ -127,7 +128,7 @@ function clearSavedPlanDraft(cacheKey: string, submitted: PlanDraftSnapshot, sub
 }
 
 function sameComposer(left: PlanComposer, right: PlanComposer): boolean {
-  return left.kind === right.kind && left.text === right.text;
+  return left.kind === right.kind && left.text === right.text && (left.question ?? null) === (right.question ?? null);
 }
 
 function clearSavedPlanComposer(cacheKey: string, taskId: number, submitted: PlanComposer) {
@@ -297,7 +298,11 @@ function PlanPanelInner({ panelId }: { panelId?: string }) {
     setStartAgentId("");
   }, [selectedId]);
 
-  const composer = selectedId == null ? null : composers[selectedId] ?? null;
+  const cachedComposer = selectedId == null ? null : composers[selectedId] ?? null;
+  const composer = cachedComposer?.kind === "answer" &&
+    (cachedComposer.question ?? null) !== (selected?.pending_question ?? null)
+    ? null
+    : cachedComposer;
   const setComposer = (next: PlanComposer | null) => {
     if (selectedId == null) return;
     setComposers((current) => {
@@ -307,6 +312,18 @@ function PlanPanelInner({ panelId }: { panelId?: string }) {
       return updated;
     });
   };
+
+  useEffect(() => {
+    if (!selected) return;
+    const pendingQuestion = selected.pending_question ?? null;
+    setComposers((current) => {
+      const existing = current[selected.id];
+      if (existing?.kind !== "answer" || (existing.question ?? null) === pendingQuestion) return current;
+      const updated = { ...current };
+      delete updated[selected.id];
+      return updated;
+    });
+  }, [selected]);
 
   useEffect(() => () => {
     const instanceId = panelId ?? "panel-plan";
@@ -404,7 +421,7 @@ function PlanPanelInner({ panelId }: { panelId?: string }) {
       : composer.kind === "sendback"
         ? { op: "set_state", task_id: selected.id, state: "doing", reason: text }
         : composer.kind === "answer"
-          ? { op: "answer", task_id: selected.id, answer: text }
+          ? { op: "answer", task_id: selected.id, answer: text, expected_question: composer.question ?? null }
           : composer.kind === "finish"
             ? { op: "finish", task_id: selected.id, summary: text }
             : { op: "note", task_id: selected.id, body: text };
@@ -687,7 +704,7 @@ function PlanPanelInner({ panelId }: { panelId?: string }) {
                   <div className="plan-detail-label">Waiting for you</div>
                   <div className="plan-detail-text">{selected.pending_question}</div>
                   <div className="plan-detail-actions">
-                    <button type="button" className="plan-button primary" onClick={() => setComposer({ kind: "answer", text: "" })}>Answer</button>
+                    <button type="button" className="plan-button primary" onClick={() => setComposer({ kind: "answer", text: "", question: selected.pending_question ?? null })}>Answer</button>
                   </div>
                 </section>
               )}
