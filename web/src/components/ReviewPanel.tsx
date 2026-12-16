@@ -7,6 +7,7 @@ import { DiffView } from "./DiffView";
 import { buildReviewPrompt } from "../lib/reviewContext";
 import { isChatAgentCommand } from "../agentChoices";
 import type { DiffFile, DiffHunk } from "../lib/unifiedDiff";
+import { conflictCountByAgent, detectWorktreeConflicts } from "../lib/conflictRadar";
 
 const mono: React.CSSProperties = {
   fontFamily: "var(--cv-mono, ui-monospace, monospace)",
@@ -51,6 +52,17 @@ export function ReviewPanel() {
 
   const diff = selected ? diffTexts[selected.id] : undefined;
   const dirty = trees.reduce((count, agent) => count + (agent.files ?? 0), 0);
+  const conflicts = useMemo(() => {
+    // Cross-worktree collisions are real even when the collaborating agents
+    // were placed on different Spaces. Compute globally, then surface entries
+    // that involve at least one worktree visible in this Review queue.
+    const visible = new Set(trees.map((agent) => agent.id));
+    const allTrees = orderedAgents(Object.values(agents))
+      .filter((agent) => (agent.worktree || agent.branch) && (agent.status !== "exited" || (agent.files ?? 0) > 0));
+    return detectWorktreeConflicts(allTrees)
+      .filter((conflict) => conflict.agents.some((agent) => visible.has(agent.id)));
+  }, [agents, trees]);
+  const conflictCounts = useMemo(() => conflictCountByAgent(conflicts), [conflicts]);
   const selectedName = selected?.name;
   const canChat = selected ? isChatAgentCommand(selected.command) : false;
   const addToChat = useCallback((file: DiffFile, hunk?: DiffHunk) => {
@@ -81,6 +93,7 @@ export function ReviewPanel() {
         <span style={{ flex: 1, fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)" }}>
           {trees.length} {trees.length === 1 ? "worktree" : "worktrees"}
           {dirty > 0 ? ` · ${dirty} changed` : ""}
+          {conflicts.length > 0 ? ` · ${conflicts.length} shared` : ""}
         </span>
         {selected && (
           <>
@@ -128,6 +141,41 @@ export function ReviewPanel() {
         )}
       </div>
 
+      {conflicts.length > 0 && (
+        <div
+          data-testid="conflict-radar"
+          style={{
+            flex: "none",
+            margin: "8px 0 0",
+            padding: "8px 10px",
+            border: "1px solid color-mix(in srgb, var(--cv-waiting) 34%, var(--cv-glass-edge))",
+            borderRadius: 10,
+            background: "color-mix(in srgb, var(--cv-waiting) 8%, transparent)",
+            display: "flex",
+            flexDirection: "column",
+            gap: 6,
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "baseline", gap: 8, fontSize: "var(--cv-text-xxs)" }}>
+            <strong style={{ color: "var(--cv-waiting)", fontWeight: 650 }}>Conflict radar</strong>
+            <span style={{ color: "var(--cv-ink-faint)" }}>
+              {conflicts.length} file{conflicts.length === 1 ? "" : "s"} touched by multiple worktrees
+            </span>
+          </div>
+          {conflicts.slice(0, 4).map((conflict) => (
+            <div key={`${conflict.scope}:${conflict.path}`} style={{ ...mono, display: "flex", gap: 8, minWidth: 0, color: "var(--cv-ink-dim)" }}>
+              <code style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={conflict.path}>{conflict.path}</code>
+              <span style={{ flex: "none", color: "var(--cv-ink-faint)" }} title={conflict.agents.map((agent) => agent.name).join(", ")}>
+                {conflict.agents.map((agent) => agent.name).join(" + ")}
+              </span>
+            </div>
+          ))}
+          {conflicts.length > 4 && (
+            <div style={{ ...mono, color: "var(--cv-ink-faint)" }}>+{conflicts.length - 4} more shared files</div>
+          )}
+        </div>
+      )}
+
       {trees.length === 0 ? (
         <EmptyState compact icon="worktrees" title="No worktrees to review">
           Spawn an agent in a workspace and its uncommitted output appears here as a file-by-file review.
@@ -168,8 +216,16 @@ export function ReviewPanel() {
                   <div style={{ ...mono, marginTop: 3, color: "var(--cv-ink-faint)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={agent.branch}>
                     {agent.branch ?? "—"}
                   </div>
-                  <div style={{ marginTop: 4, fontSize: "var(--cv-text-xxs)", color: (agent.files ?? 0) > 0 ? "var(--cv-waiting)" : "var(--cv-ink-faint)" }}>
-                    {(agent.files ?? 0) > 0 ? `${agent.files} changed` : "clean"}
+                  <div style={{ marginTop: 4, display: "flex", alignItems: "center", gap: 5, fontSize: "var(--cv-text-xxs)", color: (agent.files ?? 0) > 0 ? "var(--cv-waiting)" : "var(--cv-ink-faint)" }}>
+                    <span>{(agent.files ?? 0) > 0 ? `${agent.files} changed` : "clean"}</span>
+                    {(conflictCounts.get(agent.id) ?? 0) > 0 && (
+                      <span
+                        title={`${conflictCounts.get(agent.id)} shared file${conflictCounts.get(agent.id) === 1 ? "" : "s"} touched by another worktree`}
+                        style={{ color: "var(--cv-waiting)", fontWeight: 650 }}
+                      >
+                        · overlap
+                      </span>
+                    )}
                   </div>
                 </button>
               );

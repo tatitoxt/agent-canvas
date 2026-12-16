@@ -156,6 +156,10 @@ test("Review renders a workspace worktree diff by file and opens from Source Con
     const forkChipText = await review.locator("button[title='review amp fork']").textContent();
     expect(forkChipText).toContain("2 changed");
     await expect(review).toContainText("2 worktrees", { timeout: 8_000 });
+    await expect(review.getByTestId("conflict-radar")).toBeVisible({ timeout: 8_000 });
+    await expect(review.getByTestId("conflict-radar")).toContainText("2 files touched by multiple worktrees");
+    await expect(review.getByTestId("conflict-radar")).toContainText("e2e-review.txt");
+    await expect(review.locator("button", { hasText: "overlap" })).toHaveCount(2);
     const snapshot = await snapshotOf(port, token);
     const workspaceId = (snapshot.workspaces ?? []).find((workspace: { name?: string; workspace_id?: string }) => workspace.name === workspaceName)?.workspace_id;
     const forked = (snapshot.agents ?? []).find((agent: { workspace_id?: string; name?: string }) => agent.workspace_id === workspaceId && agent.name?.endsWith(" fork"));

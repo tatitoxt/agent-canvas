@@ -1,0 +1,51 @@
+import { describe, expect, it } from "vitest";
+import { conflictCountByAgent, detectWorktreeConflicts } from "./conflictRadar";
+
+describe("conflict radar", () => {
+  it("detects the same dirty path across agents in one workspace", () => {
+    const conflicts = detectWorktreeConflicts([
+      { id: "a", name: "Builder", workspace_id: "w1", worktree: "/repo/.canvas-worktrees/a", paths: ["src/app.ts", "README.md"] },
+      { id: "b", name: "Reviewer", workspace_id: "w1", worktree: "/repo/.canvas-worktrees/b", paths: ["src/app.ts"] },
+      { id: "c", name: "Docs", workspace_id: "w1", worktree: "/repo/.canvas-worktrees/c", paths: ["docs/guide.md"] },
+    ]);
+    expect(conflicts).toEqual([
+      {
+        scope: "workspace:w1",
+        path: "src/app.ts",
+        agents: [
+          { id: "a", name: "Builder" },
+          { id: "b", name: "Reviewer" },
+        ],
+      },
+    ]);
+    expect(conflictCountByAgent(conflicts)).toEqual(new Map([["a", 1], ["b", 1]]));
+  });
+
+  it("does not flag identical paths in different workspaces or repos", () => {
+    expect(detectWorktreeConflicts([
+      { id: "a", name: "A", workspace_id: "w1", worktree: "/repo-one/.canvas-worktrees/a", paths: ["README.md"] },
+      { id: "b", name: "B", workspace_id: "w2", worktree: "/repo-two/.canvas-worktrees/b", paths: ["README.md"] },
+    ])).toEqual([]);
+    expect(detectWorktreeConflicts([
+      { id: "a", name: "A", worktree: "/repo-one/.canvas-worktrees/a", paths: ["README.md"] },
+      { id: "b", name: "B", worktree: "/repo-two/.canvas-worktrees/b", paths: ["README.md"] },
+    ])).toEqual([]);
+  });
+
+  it("derives a shared repo scope from canvas worktree paths when workspace metadata is absent", () => {
+    const conflicts = detectWorktreeConflicts([
+      { id: "a", name: "A", worktree: "/repo/.canvas-worktrees/a", paths: ["./src/app.ts"] },
+      { id: "b", name: "B", worktree: "/repo/.canvas-worktrees/b", paths: ["src/app.ts"] },
+    ]);
+    expect(conflicts).toHaveLength(1);
+    expect(conflicts[0].scope).toBe("repo:/repo");
+  });
+
+  it("ignores clean trees, duplicate paths inside one agent and unknown scopes", () => {
+    expect(detectWorktreeConflicts([
+      { id: "a", name: "A", workspace_id: "w1", worktree: "/repo/.canvas-worktrees/a", paths: [] },
+      { id: "b", name: "B", workspace_id: "w1", worktree: "/repo/.canvas-worktrees/b", paths: ["src/app.ts", "src/app.ts"] },
+      { id: "c", name: "C", branch: "canvas/c", paths: ["src/app.ts"] },
+    ])).toEqual([]);
+  });
+});
