@@ -49,14 +49,23 @@ export function readSafeMaximizeScreenRect() {
       if (rect.width <= 0 || rect.height <= 0) continue;
       const centerX = rect.left + rect.width / 2;
       const centerY = rect.top + rect.height / 2;
-      if (centerY < window.innerHeight * 0.28) top = Math.max(top, rect.bottom + 10);
-      if (centerY > window.innerHeight * 0.72) bottom = Math.min(bottom, rect.top - 10);
-      if (centerX < window.innerWidth * 0.28) left = Math.max(left, rect.right + 10);
-      if (centerX > window.innerWidth * 0.72) right = Math.min(right, rect.left - 10);
+      const nearTop = centerY < window.innerHeight * 0.28;
+      const nearBottom = centerY > window.innerHeight * 0.72;
+      if (nearTop) {
+        top = Math.max(top, rect.bottom + 10);
+      } else if (nearBottom) {
+        bottom = Math.min(bottom, rect.top - 10);
+      } else {
+        if (centerX < window.innerWidth * 0.28) left = Math.max(left, rect.right + 10);
+        if (centerX > window.innerWidth * 0.72) right = Math.min(right, rect.left - 10);
+      }
     }
   }
-  if (right - left < 180) return fallback;
-  if (bottom - top < 140) return fallback;
-  return { left, top, right, bottom };
+  return {
+    left,
+    top,
+    right: Math.max(right, left + 1),
+    bottom: Math.max(bottom, top + 1),
+  };
 }
 
