@@ -1222,6 +1222,9 @@ export type BoardState = {
   /** Ask the canvas to frame one node (workspace tile, agent card). */
   focusNode: { id: string; n: number } | null;
   requestFocus: (id: string) => void;
+  /** Ask the Plan panel to select one task after it is opened or focused. */
+  planFocus: { taskId: number; n: number } | null;
+  requestPlanFocus: (taskId: number) => void;
   createAutomation: (a: {
     name: string;
     prompt: string;
@@ -2272,6 +2275,9 @@ export const useBoard = create<BoardState>((set, get) => ({
   focusNode: null,
   requestFocus: (id) =>
     set((s) => ({ focusNode: { id, n: (s.focusNode?.n ?? 0) + 1 } })),
+  planFocus: null,
+  requestPlanFocus: (taskId) =>
+    set((s) => ({ planFocus: { taskId, n: (s.planFocus?.n ?? 0) + 1 } })),
 
   /** Symvibe's THREAD — the built-in board commander. Deterministic
    * intent parsing; falls back to quickRequest for local commands. */

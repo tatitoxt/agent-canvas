@@ -170,3 +170,36 @@ test("Plan panel renders the durable dependency graph and records human decision
   await expect(detail).toContainText("Not part of this rehearsal.");
   await expect(panel.getByTestId("plan-column-rejected")).toContainText(`Human decision task ${suffix}`);
 });
+
+test("Inbox surfaces Plan questions and opens the selected task", async ({ page }) => {
+  const { port, token, vault } = stack();
+  const suffix = Date.now().toString().slice(-6);
+  const title = `Questioned migration ${suffix}`;
+  const question = `Which migration style should the agent use for ${suffix}?`;
+  const created = await planAction(port, token, {
+    op: "propose",
+    board_id: "main",
+    title,
+    brief: "A doing task that needs an operator decision.",
+    task_key: `E2E-QUESTION-${suffix}`,
+  });
+  const taskId = created.detail.task.id;
+  await planAction(port, token, { op: "set_state", task_id: taskId, state: "todo", reason: "approved for e2e" });
+  await planAction(port, token, { op: "start", task_id: taskId });
+  await planAction(port, token, { op: "ask", task_id: taskId, question });
+
+  await page.addInitScript((v) => localStorage.setItem("cv-vault-dir", v), vault);
+  await page.goto(`http://127.0.0.1:${port}/?token=${token}`);
+  await expect(page.locator(".react-flow")).toBeVisible({ timeout: 15_000 });
+
+  await page.locator(".cv-topbar-fuse").getByRole("button", { name: "Inbox", exact: true }).click();
+  const inbox = page.locator(".react-flow__node-panel [data-panel='inbox']").first();
+  await expect(inbox).toBeVisible();
+  await expect(inbox).toContainText("Plan questions");
+  await inbox.getByRole("button").filter({ hasText: question }).click();
+
+  const plan = page.locator(".react-flow__node[data-id='panel-plan']");
+  await expect(plan).toBeVisible();
+  await expect(plan.getByTestId("plan-detail")).toContainText(title);
+  await expect(plan.getByTestId("plan-detail")).toContainText(question);
+});

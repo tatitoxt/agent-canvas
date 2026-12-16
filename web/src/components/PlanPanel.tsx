@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { getDaemonClient } from "../store/board-connect";
 import { useBoard } from "../store/board";
 import type { PlanTaskAction, PlanTaskData, PlanTaskState, SnapshotPlanTask } from "../daemon/client";
@@ -115,6 +115,7 @@ function TaskCard({
 export function PlanPanel() {
   const activeBoard = useBoard((state) => state.activeBoard);
   const planTasks = useBoard((state) => state.planTasks);
+  const planFocus = useBoard((state) => state.planFocus);
   const workspaces = useBoard((state) => state.workspaces);
   const agents = useBoard((state) => state.agents);
   const notify = useBoard((state) => state.notify);
@@ -137,6 +138,7 @@ export function PlanPanel() {
   const [dependsOn, setDependsOn] = useState<number[]>([]);
   const [startAgentId, setStartAgentId] = useState("");
   const [composer, setComposer] = useState<{ kind: "reject" | "sendback" | "note" | "answer" | "finish"; text: string } | null>(null);
+  const handledPlanFocus = useRef(0);
 
   const tasks = useMemo(
     () => sortTasks(Object.values(planTasks).filter((task) => task.board_id === activeBoard)),
@@ -153,6 +155,12 @@ export function PlanPanel() {
     setSelectedId(null);
     setDetail(null);
   }, [activeBoard]);
+
+  useEffect(() => {
+    if (!planFocus || handledPlanFocus.current === planFocus.n || !byId.has(planFocus.taskId)) return;
+    handledPlanFocus.current = planFocus.n;
+    setSelectedId(planFocus.taskId);
+  }, [planFocus, byId]);
 
   useEffect(() => {
     setComposer(null);
