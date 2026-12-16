@@ -1,11 +1,21 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { useBoard } from "./board";
+import { sysNotify, useBoard } from "./board";
 import { loadNotificationCenterForCanvas, NOTIFICATION_LOG_KEY } from "./board-persist";
 
 describe("toast stack", () => {
   beforeEach(() => {
     localStorage.clear();
-    useBoard.setState({ notices: [], notice: null, notificationLog: [], notificationSeq: 0, canvasId: null });
+    useBoard.setState({
+      notices: [],
+      notice: null,
+      notificationLog: [],
+      notificationSeq: 0,
+      canvasId: null,
+      notificationSystemApprovals: true,
+      notificationSystemReturns: true,
+      notificationBubbles: true,
+      notificationHistoryLimit: 60,
+    });
   });
 
   it("notify pushes into the stack instead of replacing", () => {
@@ -65,6 +75,60 @@ describe("toast stack", () => {
     expect(notificationLog.every((entry) => entry.at > 0)).toBe(true);
   });
 
+  it("uses the configured notification history limit and trims existing entries", () => {
+    const st = useBoard.getState();
+    st.setNotificationHistoryLimit(20);
+    for (let i = 0; i < 25; i++) st.notify(`event ${i}`);
+    expect(useBoard.getState().notificationLog).toHaveLength(20);
+    expect(useBoard.getState().notificationLog[0].text).toBe("event 5");
+
+    useBoard.getState().setNotificationHistoryLimit(120);
+    expect(useBoard.getState().notificationLog).toHaveLength(20);
+    expect(localStorage.getItem("cv-notification-history-limit")).toBe("120");
+  });
+
+  it("keeps Inbox history while notification bubbles are off", () => {
+    const st = useBoard.getState();
+    st.setNotificationBubbles(false);
+    st.notify("quiet");
+    expect(useBoard.getState().notices).toHaveLength(0);
+    expect(useBoard.getState().notice).toBe("quiet");
+    expect(useBoard.getState().notificationLog.at(-1)?.text).toBe("quiet");
+
+    useBoard.getState().setNotificationBubbles(true);
+    useBoard.getState().notify("visible");
+    expect(useBoard.getState().notices.map((notice) => notice.text)).toEqual(["visible"]);
+  });
+
+  it("filters system notifications by their category preference", () => {
+    const instances: { title: string }[] = [];
+    class MockNotification {
+      static permission = "granted";
+      onclick: (() => void) | null = null;
+      constructor(public title: string) {
+        instances.push({ title });
+      }
+      close() {}
+    }
+    vi.stubGlobal("Notification", MockNotification);
+    Object.defineProperty(document, "hidden", { configurable: true, value: true });
+    try {
+      useBoard.getState().setNotificationSystemApprovals(false);
+      sysNotify("needs approval", "body", undefined, "approval");
+      sysNotify("returned", "body", undefined, "return");
+      expect(instances.map((item) => item.title)).toEqual(["returned"]);
+
+      useBoard.getState().setNotificationSystemApprovals(true);
+      useBoard.getState().setNotificationSystemReturns(false);
+      sysNotify("needs approval", "body", undefined, "approval");
+      sysNotify("returned", "body", undefined, "return");
+      expect(instances.map((item) => item.title)).toEqual(["returned", "needs approval"]);
+    } finally {
+      Object.defineProperty(document, "hidden", { configurable: true, value: false });
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("clears the notification-center log without touching visible toasts", () => {
     const st = useBoard.getState();
     st.notify("visible");
@@ -97,6 +161,17 @@ describe("toast stack", () => {
       { id: 7, text: "restored", at: 10 },
       { id: 8, text: "pending", at: 20 },
     ]);
+  });
+
+  it("restores notification history with the configured limit", () => {
+    const entries = Array.from({ length: 100 }, (_, index) => ({ id: index + 1, text: `event ${index}`, at: index + 1 }));
+    const stored = { seq: 100, entries };
+    localStorage.setItem(`${NOTIFICATION_LOG_KEY}:test-canvas`, JSON.stringify(stored));
+    expect(loadNotificationCenterForCanvas("test-canvas", "other-canvas", { seq: 0, entries: [] }, 120).entries).toHaveLength(100);
+
+    const limited = loadNotificationCenterForCanvas("test-canvas", "other-canvas", { seq: 0, entries: [] }, 20);
+    expect(limited.entries).toHaveLength(20);
+    expect(limited.entries[0].text).toBe("event 80");
   });
 
   it("does not carry another canvas's in-memory notifications into an empty canvas", () => {

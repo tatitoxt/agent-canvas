@@ -86,7 +86,7 @@ type ConnectionSliceDeps = {
   ) => Point[];
   DEFAULT_AGENT_CARD_SIZE: { w: number; h: number };
   AGENT_CARD_GAP: number;
-  sysNotify: (title: string, body: string, focusId?: string) => void;
+  sysNotify: (title: string, body: string, focusId?: string, kind?: "approval" | "return") => void;
   persistCanvasValue: <T>(baseKey: string, canvasId: string | null | undefined, value: T) => boolean;
   loadCanvasValue: <T>(baseKey: string, canvasId: string | null, previousCanvasId: string | null, current: T, mergePendingValues?: (restored: T, pending: T) => T) => T;
   loadThreadLogForCanvas: (canvasId: string | null, previousCanvasId: string | null, currentLog: BoardState["threadLog"]) => BoardState["threadLog"];
@@ -96,6 +96,7 @@ type ConnectionSliceDeps = {
     canvasId: string | null,
     previousCanvasId: string | null,
     current: { seq: number; entries: BoardState["notificationLog"] },
+    maxEntries?: number,
   ) => { seq: number; entries: BoardState["notificationLog"] };
   normalizeSavedShapes: (raw: BoardState["shapes"]) => BoardState["shapes"];
   logLine: (log: BoardState["threadLog"], role: BoardState["threadLog"][number]["role"], text: string, agentId?: string, storageKey?: string | null, metadata?: Pick<BoardState["threadLog"][number], "coordinatorReceiptId">) => BoardState["threadLog"];
@@ -626,7 +627,7 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
           case "needs_approval": {
             set({ approvals: { ...get().approvals, [msg.agent_id]: msg.line } });
             const name = get().agents[msg.agent_id]?.name ?? msg.agent_id;
-            sysNotify(`${name} needs approval`, "Review the pending command in Inbox.", msg.agent_id);
+            sysNotify(`${name} needs approval`, "Review the pending command in Inbox.", msg.agent_id, "approval");
             break;
           }
           case "approval_resolved": {
@@ -781,7 +782,7 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
             const edge = edges[msg.edge_id];
             if (edge) {
               const to = get().agents[edge.to]?.name ?? edge.to;
-              sysNotify(`${to} returned`, "Open Inbox to review the result.", edge.to);
+              sysNotify(`${to} returned`, "Open Inbox to review the result.", edge.to, "return");
               const orchestrator = get().orchestrators[edge.from];
               if (orchestrator) {
                 set((s) => ({ threadLog: logLine(
@@ -967,7 +968,7 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
             const notificationCenter = loadNotificationCenterForCanvas(snapshotCanvasId, previousCanvasId, {
               seq: get().notificationSeq,
               entries: get().notificationLog,
-            });
+            }, get().notificationHistoryLimit);
             // Drop canvas terminal cards whose agent no longer exists
             // (killed server-side) — a card would show a dead shell.
             const scopedTermNodes = loadCanvasValue("cv-termnodes", snapshotCanvasId, previousCanvasId, get().termNodes);

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useId, useState } from "react";
 import { panelRoot } from "./panelChrome";
-import { useBoard, type Guardrails } from "../store/board";
+import { NOTIFICATION_HISTORY_LIMITS, useBoard, type Guardrails, type NotificationHistoryLimit } from "../store/board";
 import { isTauri } from "../daemon/tauriClient";
 import { GUARDRAIL_ROWS } from "./guardrailRows";
 import { ConnectorSettings } from "./ConnectorSettings";
@@ -151,7 +151,7 @@ const SETTINGS_SECTIONS: { key: SettingsSectionKey; label: string; group: Settin
   { key: "agents", label: "Agents", group: "Workspace", icon: "accounts", keywords: "agents cli claude codex gemini account model sign-in detected setup fallback chain workspace launch active exited usage quota named accounts automatic detection", description: "CLI diagnostics, account usage and launch fallbacks." },
   { key: "automations", label: "Automations", group: "Workspace", icon: "automations", keywords: "automations guardrails loops schedules hang unresponsive approval permission policy if a command is not allowed if it stops responding new automation defaults saved automations active loops", description: "Inventory and defaults for new automated runs." },
   { key: "integrations", label: "Integrations", group: "Workspace", icon: "link", keywords: "integrations obsidian vault canvas bridge follow active note capabilities connected apps slack connector posting grants bot token", description: "Local app connections and Obsidian bridge state." },
-  { key: "notifications", label: "Notifications", group: "Workspace", icon: "bell", keywords: "notifications alerts permission approvals returns browser alerts enable notifications system notifications notification center history clear", description: "When Siurana can interrupt you outside the canvas." },
+  { key: "notifications", label: "Notifications", group: "Workspace", icon: "bell", keywords: "notifications alerts permission approvals returned work delegation bubbles history size browser alerts enable notifications system notifications notification center history clear granular", description: "When Siurana can interrupt you outside the canvas." },
   { key: "system", label: "System", group: "Support", icon: "monitor", keywords: "system daemon diagnostics updates app version restart connection copy report download report client mode desktop updates", description: "Daemon health, diagnostics and desktop updates." },
   { key: "data", label: "Data", group: "Support", icon: "memory", keywords: "data backup database snapshot export import restore settings json transfer portable backup portable settings file workspace folder board records large local artifacts interface preferences", description: "Portable backups, database recovery and settings transfer." },
   { key: "keyboard", label: "Keyboard", group: "Support", icon: "keyboard", keywords: "keyboard shortcuts keys command palette zoom undo terminal delete fit board gather loose windows close selected cards pop terminal", description: "Global board shortcuts available while the canvas has focus." },
@@ -353,6 +353,14 @@ export function SettingsPanel() {
   const setObsidianFollow = useBoard((s) => s.setObsidianFollow);
   const notificationLog = useBoard((s) => s.notificationLog);
   const clearNotificationLog = useBoard((s) => s.clearNotificationLog);
+  const notificationSystemApprovals = useBoard((s) => s.notificationSystemApprovals);
+  const notificationSystemReturns = useBoard((s) => s.notificationSystemReturns);
+  const notificationBubbles = useBoard((s) => s.notificationBubbles);
+  const notificationHistoryLimit = useBoard((s) => s.notificationHistoryLimit);
+  const setNotificationSystemApprovals = useBoard((s) => s.setNotificationSystemApprovals);
+  const setNotificationSystemReturns = useBoard((s) => s.setNotificationSystemReturns);
+  const setNotificationBubbles = useBoard((s) => s.setNotificationBubbles);
+  const setNotificationHistoryLimit = useBoard((s) => s.setNotificationHistoryLimit);
   const recoveryBackupFile = useBoard((s) => s.recoveryBackupFile);
   const supported = typeof Notification !== "undefined";
   const [perm, setPerm] = useState<NotificationPermission>(supported ? Notification.permission : "denied");
@@ -855,12 +863,54 @@ export function SettingsPanel() {
                           : "enable alerts"}
                   </button>
                 </SettingsRow>
+                <div className="settings-row-group">
+                  <SettingsRow label="Approval alerts" copy="System notification when an agent holds a command for your approval.">
+                    <button
+                      aria-label={`Approval alerts ${notificationSystemApprovals ? "on" : "off"}`}
+                      aria-pressed={notificationSystemApprovals}
+                      className="glass settings-toggle"
+                      onClick={() => setNotificationSystemApprovals(!notificationSystemApprovals)}
+                    >
+                      {notificationSystemApprovals ? "on" : "off"}
+                    </button>
+                  </SettingsRow>
+                  <SettingsRow label="Returned work alerts" copy="System notification when delegated work returns for review.">
+                    <button
+                      aria-label={`Returned work alerts ${notificationSystemReturns ? "on" : "off"}`}
+                      aria-pressed={notificationSystemReturns}
+                      className="glass settings-toggle"
+                      onClick={() => setNotificationSystemReturns(!notificationSystemReturns)}
+                    >
+                      {notificationSystemReturns ? "on" : "off"}
+                    </button>
+                  </SettingsRow>
+                </div>
                 {!supported && <div className="settings-note">Browser notifications are not available in this environment.</div>}
                 {perm === "denied" && supported && <div className="settings-note">Notifications are blocked by the browser. Enable them in the browser site settings.</div>}
               </SettingsSection>
               <SettingsSection title="Notification center" copy="Recent events stay reviewable in Inbox even after their bubbles disappear.">
                 <div className="settings-row-group">
-                  <SettingsRow label="Recent notifications" copy="Stored for this canvas in browser storage, newest last, capped at 60 entries.">
+                  <SettingsRow label="Notification bubbles" copy="Show transient bubbles on the canvas. Inbox history keeps recording events while bubbles are off.">
+                    <button
+                      aria-label={`Notification bubbles ${notificationBubbles ? "on" : "off"}`}
+                      aria-pressed={notificationBubbles}
+                      className="glass settings-toggle"
+                      onClick={() => setNotificationBubbles(!notificationBubbles)}
+                    >
+                      {notificationBubbles ? "on" : "off"}
+                    </button>
+                  </SettingsRow>
+                  <SettingsRow label="History size" copy="How many recent notification events remain available in each canvas's Inbox.">
+                    <select
+                      className="settings-select"
+                      aria-label="Notification history size"
+                      value={notificationHistoryLimit}
+                      onChange={(event) => setNotificationHistoryLimit(Number(event.target.value) as NotificationHistoryLimit)}
+                    >
+                      {NOTIFICATION_HISTORY_LIMITS.map((limit) => <option key={limit} value={limit}>{limit} events</option>)}
+                    </select>
+                  </SettingsRow>
+                  <SettingsRow label="Recent notifications" copy={`Stored for this canvas in browser storage, newest last, capped at ${notificationHistoryLimit} entries.`}>
                     <span className="settings-value">{notificationLog.length} saved</span>
                   </SettingsRow>
                   <SettingsRow label="Clear notification history" copy="Removes the saved Inbox feed for this canvas. Pending approvals and returned work are not affected.">
