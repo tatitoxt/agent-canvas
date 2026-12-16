@@ -9,6 +9,7 @@
 use anyhow::{bail, Context, Result};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
+use std::io::Write;
 use std::path::Path;
 use std::time::Duration;
 use tokio_tungstenite::{connect_async, tungstenite::Message};
@@ -35,6 +36,8 @@ fn usage() -> ! {
            task answer ID --text T | task finish ID --summary S\n\
            task attach ID --kind K --title T [--path P] [--text T]\n\
            task set-state ID --state S [--reason R]\n\
+           task export [--file F] [--events] [--board B]  export the visible plan as canonical JSON\n\
+           init [--dir .] [--force]  install the portable agent skill files\n\
            slack post --channel C --text T [--connector ID]\n\
            restore-database REPO_ROOT SNAPSHOT  restore SQLite while Canvas and canvasd are closed\n\
            export-backup REPO_ROOT PACKAGE.tar  save board records and terminal transcripts\n\
@@ -205,6 +208,200 @@ fn dependency_cli_ref(part: &str) -> Result<Value> {
     ))
 }
 
+const PLAN_SKILL_MD: &str = r#"---
+name: agent-canvas
+description: Operate the Agent Canvas Plan-DAG from inside a workspace using canvasctl.
+---
+
+# Agent Canvas Plan-DAG
+
+Use `canvasctl task` to coordinate durable work with the operator and other agents. SQLite inside the running Canvas daemon is the source of truth. Never edit exported plan JSON by hand and never treat it as a parallel database.
+
+## Operating loop
+
+1. Inspect the graph with `canvasctl task status` or claimable work with `canvasctl task ready`.
+2. Read one task before changing it: `canvasctl task show ID`.
+3. Claim a ready task with `canvasctl task start ID`.
+4. Leave durable progress with `canvasctl task note ID --text "progress"`.
+5. If a product, architecture or scope decision belongs to a human, run `canvasctl task ask ID --question "question" --wait`. Do not treat shell command approvals as answers to product questions.
+6. Finish only when the deliverable is real: `canvasctl task finish ID --summary "what changed, validation, remaining risk"`.
+7. Attach evidence when useful: `canvasctl task attach ID --kind screenshot --title "evidence" --path evidence.png`.
+
+## Proposing work
+
+Use keys for idempotent automation. Keys and dependencies are scope-local: workspace tasks can reference only tasks in the same workspace, and board-local tasks can reference only board-local tasks.
+
+```sh
+canvasctl task propose --title "Implement X" --brief "acceptance criteria" --key implement-x
+canvasctl task propose --title "Validate X" --depends implement-x --key validate-x
+```
+
+For several tasks use `canvasctl task batch --file plan.json`, where `plan.json` is an array of draft objects such as:
+
+```json
+[
+  {"title":"Implement X","brief":"acceptance criteria","task_key":"implement-x","depends_on":[],"priority":0,"autonomy":"review"},
+  {"title":"Validate X","brief":"run validation","task_key":"validate-x","depends_on":["implement-x"],"priority":0,"autonomy":"review"}
+]
+```
+
+Numeric dependency ids use the explicit `id:N` CLI form because numeric strings are valid task keys: `--depends id:12,other-key`.
+
+## Rules
+
+- Agents may propose review-gated follow-ups, claim ready work, and mutate only tasks assigned to them.
+- Operators make review, rejection, answer and autonomy decisions. Do not try to self-approve with `set-state`, `answer`, or non-default autonomy.
+- `finish` does not bypass command approvals, connectors, publication, push/PR or automation deny policies.
+- Keep notes factual and concise. Include the exact validation command and result in the finish summary.
+- If a task is sent back or rejected, read the events with `task show` before retrying.
+
+## Export
+
+`canvasctl task export --file canvas-plan.json` writes a deterministic, git-friendly snapshot of the caller-visible plan. It is derived state for review or committing alongside a change. Do not edit it to mutate the plan; use `canvasctl task` commands instead.
+"#;
+
+fn copy_present(
+    object: &serde_json::Map<String, Value>,
+    key: &str,
+    out: &mut serde_json::Map<String, Value>,
+) {
+    if let Some(value) = object.get(key).filter(|value| !value.is_null()) {
+        out.insert(key.to_string(), value.clone());
+    }
+}
+
+fn sorted_array(values: Option<&Vec<Value>>, numeric: bool) -> Vec<Value> {
+    let mut values = values.cloned().unwrap_or_default();
+    values.sort_by(|left, right| {
+        if numeric {
+            left.as_i64()
+                .unwrap_or_default()
+                .cmp(&right.as_i64().unwrap_or_default())
+        } else {
+            left.as_str()
+                .unwrap_or_default()
+                .cmp(right.as_str().unwrap_or_default())
+        }
+    });
+    values
+}
+
+fn canonical_plan_task(task: &Value, events: Option<Vec<Value>>) -> Value {
+    let mut out = serde_json::Map::new();
+    let Some(object) = task.as_object() else {
+        return Value::Null;
+    };
+    for key in [
+        "id",
+        "task_key",
+        "title",
+        "brief",
+        "state",
+        "autonomy",
+        "priority",
+        "workspace_id",
+        "agent_id",
+        "pending_question",
+        "finish_summary",
+        "rejected_reason",
+        "created_by",
+        "created_at",
+        "updated_at",
+        "started_at",
+        "finished_at",
+    ] {
+        copy_present(object, key, &mut out);
+    }
+    out.insert(
+        "depends_on".into(),
+        Value::Array(sorted_array(
+            object.get("depends_on").and_then(Value::as_array),
+            true,
+        )),
+    );
+    out.insert(
+        "artifact_ids".into(),
+        Value::Array(sorted_array(
+            object.get("artifact_ids").and_then(Value::as_array),
+            false,
+        )),
+    );
+    if let Some(events) = events {
+        let mut events = events;
+        events.sort_by_key(|event| event["id"].as_i64().unwrap_or_default());
+        let events = events
+            .iter()
+            .map(|event| {
+                let mut exported = serde_json::Map::new();
+                if let Some(object) = event.as_object() {
+                    for key in ["id", "kind", "actor", "body", "created_at"] {
+                        copy_present(object, key, &mut exported);
+                    }
+                }
+                Value::Object(exported)
+            })
+            .collect::<Vec<_>>();
+        out.insert("events".into(), Value::Array(events));
+    }
+    Value::Object(out)
+}
+
+fn canonical_plan_export(board_id: &str, tasks: Vec<Value>) -> Value {
+    let mut tasks = tasks;
+    tasks.sort_by_key(|task| task["id"].as_i64().unwrap_or_default());
+    json!({
+        "kind": "agent-canvas-plan-export",
+        "version": 1,
+        "board_id": board_id,
+        "tasks": tasks,
+    })
+}
+
+fn write_text_atomic(path: &Path, text: &str) -> Result<()> {
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent)?;
+    let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
+    temporary.write_all(text.as_bytes())?;
+    #[cfg(windows)]
+    if path.exists() {
+        std::fs::remove_file(path)?;
+    }
+    temporary
+        .persist(path)
+        .map_err(|error| anyhow::anyhow!(error.error))
+        .with_context(|| format!("cannot write {}", path.display()))?;
+    Ok(())
+}
+
+fn install_plan_skill(root: &Path, force: bool) -> Result<Vec<std::path::PathBuf>> {
+    let mut installed = Vec::new();
+    for relative in [
+        ".agents/skills/agent-canvas/SKILL.md",
+        ".claude/skills/agent-canvas/SKILL.md",
+    ] {
+        let path = root.join(relative);
+        if path.exists() {
+            let existing = std::fs::read_to_string(&path)
+                .with_context(|| format!("cannot read {}", path.display()))?;
+            if existing == PLAN_SKILL_MD {
+                continue;
+            }
+            if !force {
+                bail!(
+                    "{} already exists; rerun with --force to replace it",
+                    path.display()
+                );
+            }
+        }
+        write_text_atomic(&path, PLAN_SKILL_MD)?;
+        installed.push(path);
+    }
+    Ok(installed)
+}
+
 fn print_task_summary(task: &Value) {
     let blocked = task["blocked_by"].as_array().cloned().unwrap_or_default();
     let blocked = blocked
@@ -238,6 +435,17 @@ pub async fn run(args: Vec<String>) -> Result<()> {
     let rest: &[String] = if args.len() > 1 { &args[1..] } else { &[] };
 
     match sub {
+        "init" => {
+            let root = flag(rest, "--dir").unwrap_or_else(|| ".".into());
+            let installed = install_plan_skill(Path::new(&root), has_flag(rest, "--force"))?;
+            if installed.is_empty() {
+                println!("agent skill files are already up to date");
+            } else {
+                for path in installed {
+                    println!("installed {}", path.display());
+                }
+            }
+        }
         "restore-database" => {
             let (repo_root, snapshot) =
                 local_backup_paths(rest, "usage: canvasctl restore-database REPO_ROOT SNAPSHOT")?;
@@ -377,6 +585,44 @@ pub async fn run(args: Vec<String>) -> Result<()> {
                     .or_else(|| std::env::var("CANVAS_BOARD_ID").ok())
                     .unwrap_or_else(|| "main".into())
             });
+            if action_name == "export" {
+                let include_events = has_flag(args, "--events");
+                let data =
+                    plan_task_roundtrip(&mut ws, json!({"op":"list","board_id":board})).await?;
+                let mut exported_tasks = Vec::new();
+                for task in data["tasks"].as_array().cloned().unwrap_or_default() {
+                    let events = if include_events {
+                        let task_id = task["id"]
+                            .as_i64()
+                            .context("task export row is missing its numeric id")?;
+                        let detail =
+                            plan_task_roundtrip(&mut ws, json!({"op":"show","task_id":task_id}))
+                                .await?;
+                        Some(
+                            detail["detail"]["events"]
+                                .as_array()
+                                .cloned()
+                                .unwrap_or_default(),
+                        )
+                    } else {
+                        None
+                    };
+                    exported_tasks.push(canonical_plan_task(&task, events));
+                }
+                let export = canonical_plan_export(&board, exported_tasks);
+                let mut text = serde_json::to_string_pretty(&export)?;
+                text.push('\n');
+                if let Some(file) = flag(args, "--file") {
+                    write_text_atomic(Path::new(&file), &text)?;
+                    println!(
+                        "exported {} tasks to {file}",
+                        export["tasks"].as_array().map_or(0, Vec::len)
+                    );
+                } else {
+                    print!("{text}");
+                }
+                return Ok(());
+            }
             let action = match action_name {
                 "status" => {
                     let mut action = json!({"op": "list", "board_id": board});
@@ -676,6 +922,84 @@ pub fn run_blocking(args: Vec<String>) -> Result<()> {
 mod local_backup_command_tests {
     use super::run;
     use crate::store::Store;
+
+    #[tokio::test]
+    async fn init_installs_the_portable_skill_without_clobbering_edits() {
+        let root = tempfile::tempdir().unwrap();
+        run(vec![
+            "init".into(),
+            "--dir".into(),
+            root.path().to_string_lossy().into(),
+        ])
+        .await
+        .unwrap();
+        let agents_skill = root.path().join(".agents/skills/agent-canvas/SKILL.md");
+        let claude_skill = root.path().join(".claude/skills/agent-canvas/SKILL.md");
+        assert!(agents_skill.is_file());
+        assert_eq!(
+            std::fs::read_to_string(&agents_skill).unwrap(),
+            std::fs::read_to_string(&claude_skill).unwrap()
+        );
+        assert!(std::fs::read_to_string(&agents_skill)
+            .unwrap()
+            .contains("Never edit exported plan JSON"));
+
+        run(vec![
+            "init".into(),
+            "--dir".into(),
+            root.path().to_string_lossy().into(),
+        ])
+        .await
+        .unwrap();
+        std::fs::write(&agents_skill, "operator customization").unwrap();
+        assert!(run(vec![
+            "init".into(),
+            "--dir".into(),
+            root.path().to_string_lossy().into()
+        ])
+        .await
+        .is_err());
+        run(vec![
+            "init".into(),
+            "--dir".into(),
+            root.path().to_string_lossy().into(),
+            "--force".into(),
+        ])
+        .await
+        .unwrap();
+        assert_ne!(
+            std::fs::read_to_string(&agents_skill).unwrap(),
+            "operator customization"
+        );
+    }
+
+    #[test]
+    fn canonical_plan_export_is_sorted_and_omits_derived_fields() {
+        let task = super::canonical_plan_task(
+            &serde_json::json!({
+                "id": 2,
+                "title": "Later",
+                "brief": "",
+                "state": "todo",
+                "autonomy": "review",
+                "priority": 0,
+                "created_by": "operator",
+                "created_at": "2026-01-01",
+                "updated_at": "2026-01-01",
+                "depends_on": [3, 1],
+                "blocked_by": [9],
+                "ready": true,
+                "artifact_ids": ["b", "a"]
+            }),
+            None,
+        );
+        let export = super::canonical_plan_export("main", vec![task]);
+        let task = &export["tasks"][0];
+        assert_eq!(task["depends_on"], serde_json::json!([1, 3]));
+        assert_eq!(task["artifact_ids"], serde_json::json!(["a", "b"]));
+        assert!(task.get("ready").is_none());
+        assert!(task.get("blocked_by").is_none());
+    }
 
     #[tokio::test]
     async fn export_restore_package_and_database_commands_roundtrip() {

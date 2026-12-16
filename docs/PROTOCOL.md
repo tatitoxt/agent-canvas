@@ -129,6 +129,12 @@ Numeric ids are monotonic and permanent. Agent credentials may read and claim
 ready work on their own board/workspace and may mutate only tasks assigned to
 that authenticated agent; operators make review, rejection and autonomy
 decisions. `canvasctl task …` is the PTY-facing client for this surface.
+`canvasctl task export [--events] [--file F]` writes a deterministic
+caller-visible JSON snapshot derived from SQLite; it is suitable for committing
+or reviewing a plan, but it is never editable source truth. `canvasctl init`
+installs the portable `.agents/skills/agent-canvas` and
+`.claude/skills/agent-canvas` instructions without overwriting local edits
+unless `--force` is explicit.
 
 ### Kanban notes, vault, memory, artifacts
 
