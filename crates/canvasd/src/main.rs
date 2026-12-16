@@ -27,8 +27,9 @@ use canvasd::agent::{
 use canvasd::chain::{command_cli, substitute_cli};
 use canvasd::connectors::secrets::ConnectorSecretStore;
 use canvasd::control::{
-    automation_to_snapshot, generate_token, loop_to_snapshot, token_eq, uuid_like, ControlAuth,
-    ControlIdentity, SharedWsIngressLimiter, TokenScope,
+    authorize_agent_plan_task, automation_to_snapshot, generate_token, loop_to_snapshot,
+    plan_tasks_changed_event, token_eq, uuid_like, ControlAuth, ControlIdentity,
+    SharedWsIngressLimiter, TokenScope,
 };
 use canvasd::protocol;
 use canvasd::store;
@@ -1914,7 +1915,7 @@ async fn handle_socket(
                     // happen to choose the same request ID.
                     let direct = std::cell::RefCell::new(Vec::new());
                     handle_client_msg_scoped(&text, &state, &|msg| {
-                        if matches!(msg,ServerMsg::Bots{..}|ServerMsg::TaskBranches{..}|ServerMsg::ConnectorListResult{..}|ServerMsg::SlackConnectResult{..}|ServerMsg::ConnectorGrantResult{..}|ServerMsg::SlackPostResult{..}|ServerMsg::Error{..}|ServerMsg::SpawnFailed{..}|ServerMsg::SessionDigest{..}|ServerMsg::StudioDocMd{..}|ServerMsg::CoordinatorInputResult{..}|ServerMsg::DelegationRejected{..}|ServerMsg::DelegationAlreadyAccepted{..}|ServerMsg::DelegationDispatchUncertain{..}) {
+                        if matches!(msg,ServerMsg::Bots{..}|ServerMsg::PlanTasks{..}|ServerMsg::TaskBranches{..}|ServerMsg::ConnectorListResult{..}|ServerMsg::SlackConnectResult{..}|ServerMsg::ConnectorGrantResult{..}|ServerMsg::SlackPostResult{..}|ServerMsg::Error{..}|ServerMsg::SpawnFailed{..}|ServerMsg::SessionDigest{..}|ServerMsg::StudioDocMd{..}|ServerMsg::CoordinatorInputResult{..}|ServerMsg::DelegationRejected{..}|ServerMsg::DelegationAlreadyAccepted{..}|ServerMsg::DelegationDispatchUncertain{..}) {
                             if let Ok(json)=serde_json::to_string(&msg) {
                                 direct.borrow_mut().push(Message::Text(json.into()));
                             }
@@ -2209,6 +2210,7 @@ fn handle_client_msg_scoped(
                 | ClientMsg::Delegate { .. }
                 | ClientMsg::ArtifactCreate { .. }
                 | ClientMsg::SlackPost { .. }
+                | ClientMsg::PlanTasks { .. }
         );
         if !allowed {
             send_control(ServerMsg::Error {
@@ -2296,6 +2298,19 @@ fn handle_client_msg_scoped(
                         Some("artifact agent does not match the authenticated agent".into());
                 } else {
                     *agent_id = Some(caller.clone());
+                }
+            }
+            ClientMsg::PlanTasks { request_id, action } => {
+                match authorize_agent_plan_task(&state.store, caller, action.clone()) {
+                    Ok(authorized) => *action = authorized,
+                    Err(message) => {
+                        send_control(ServerMsg::PlanTasks {
+                            request_id: request_id.clone(),
+                            data: None,
+                            error: Some(message),
+                        });
+                        return;
+                    }
                 }
             }
             _ => {}
@@ -2387,6 +2402,31 @@ fn handle_client_msg_scoped(
                 data,
                 error,
             });
+        }
+        ClientMsg::PlanTasks { request_id, action } => {
+            let mutating = action.is_mutation();
+            let actor = match &principal {
+                ClientPrincipal::Agent(agent) => format!("agent:{agent}"),
+                _ => "operator".to_string(),
+            };
+            let (data, error) = match state.store.plan_task_action(action, &actor) {
+                Ok(data) => (Some(data), None),
+                Err(error) => (None, Some(error.to_string())),
+            };
+            let changed = if mutating {
+                data.as_ref()
+                    .and_then(|data| plan_tasks_changed_event(&state.store, data))
+            } else {
+                None
+            };
+            send_control(ServerMsg::PlanTasks {
+                request_id,
+                data,
+                error,
+            });
+            if let Some(event) = changed {
+                send_control(event);
+            }
         }
         ClientMsg::TaskBranches {
             request_id,

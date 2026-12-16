@@ -422,6 +422,125 @@ async fn canvasctl_roundtrips_snapshot_artifact_spawn_delegate_and_result() {
 }
 
 #[tokio::test]
+async fn canvasctl_plan_tasks_roundtrip_through_native_control() {
+    let server = ControlServer::start().await;
+    server
+        .orchestrator
+        .store
+        .agent_spawned(
+            "agent-1",
+            "worker",
+            "bash",
+            ".",
+            None,
+            "auto",
+            Some("main"),
+            None,
+        )
+        .unwrap();
+    let agent_token = server.auth.issue_agent_token("agent-1");
+
+    let proposed = server
+        .ctl(
+            &[
+                "task",
+                "propose",
+                "--title",
+                "native plan task",
+                "--key",
+                "native-plan",
+            ],
+            None,
+        )
+        .await;
+    assert!(
+        proposed.status.success(),
+        "propose failed: {}",
+        String::from_utf8_lossy(&proposed.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&proposed.stdout);
+    let task_id = stdout
+        .split_whitespace()
+        .nth(1)
+        .expect("unexpected propose output")
+        .to_string();
+
+    let accepted = server
+        .ctl(&["task", "set-state", &task_id, "--state", "todo"], None)
+        .await;
+    assert!(
+        accepted.status.success(),
+        "accept failed: {}",
+        String::from_utf8_lossy(&accepted.stderr)
+    );
+
+    let ready = server
+        .ctl_with_token(&["task", "ready"], None, &agent_token)
+        .await;
+    assert!(
+        ready.status.success(),
+        "agent ready failed: {}",
+        String::from_utf8_lossy(&ready.stderr)
+    );
+    assert!(String::from_utf8_lossy(&ready.stdout).contains("native plan task"));
+
+    let started = server
+        .ctl_with_token(&["task", "start", &task_id], None, &agent_token)
+        .await;
+    assert!(
+        started.status.success(),
+        "agent start failed: {}",
+        String::from_utf8_lossy(&started.stderr)
+    );
+
+    let finished = server
+        .ctl_with_token(
+            &[
+                "task",
+                "finish",
+                &task_id,
+                "--summary",
+                "native control done",
+            ],
+            None,
+            &agent_token,
+        )
+        .await;
+    assert!(
+        finished.status.success(),
+        "agent finish failed: {}",
+        String::from_utf8_lossy(&finished.stderr)
+    );
+    assert!(String::from_utf8_lossy(&finished.stdout).contains("review"));
+
+    let denied = server
+        .ctl_with_token(
+            &["task", "set-state", &task_id, "--state", "done"],
+            None,
+            &agent_token,
+        )
+        .await;
+    assert!(!denied.status.success(), "agent review decision succeeded");
+    assert!(
+        String::from_utf8_lossy(&denied.stderr).contains("operator identity"),
+        "unexpected denial: {}",
+        String::from_utf8_lossy(&denied.stderr)
+    );
+
+    let shown = server.ctl(&["task", "show", &task_id], None).await;
+    assert!(
+        shown.status.success(),
+        "show failed: {}",
+        String::from_utf8_lossy(&shown.stderr)
+    );
+    let shown = String::from_utf8_lossy(&shown.stdout);
+    assert!(
+        shown.contains("finish_summary	native control done"),
+        "{shown}"
+    );
+}
+
+#[tokio::test]
 async fn agent_control_cannot_move_boards_or_spawn_across_boards() {
     use futures_util::SinkExt;
     let server = ControlServer::start().await;

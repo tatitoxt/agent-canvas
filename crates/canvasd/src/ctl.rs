@@ -27,6 +27,14 @@ fn usage() -> ! {
            spawn  --name N --cmd C [--cwd .] [--workspace W] [--board B]\n\
            delegate --name N --cli C --task T [--cwd .] [--workspace W] [--permission P]
            artifact --kind K --title T [--path P] [--text T]\n\
+           task status|ready [--board B] [--state S]\n\
+           task show ID\n\
+           task propose --title T [--brief B] [--key K] [--depends A,B] [--autonomy A]\n\
+           task batch --file F|--json JSON [--board B]\n\
+           task start ID | task note ID --text T | task ask ID --question Q [--wait]\n\
+           task answer ID --text T | task finish ID --summary S\n\
+           task attach ID --kind K --title T [--path P] [--text T]\n\
+           task set-state ID --state S [--reason R]\n\
            slack post --channel C --text T [--connector ID]\n\
            restore-database REPO_ROOT SNAPSHOT  restore SQLite while Canvas and canvasd are closed\n\
            export-backup REPO_ROOT PACKAGE.tar  save board records and terminal transcripts\n\
@@ -120,6 +128,91 @@ async fn wait_for(
             Err(_) => bail!("timeout waiting for control reply"),
         }
     }
+}
+
+fn control_request_id(prefix: &str) -> String {
+    format!(
+        "{prefix}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|time| time.as_nanos())
+            .unwrap_or_default()
+    )
+}
+
+async fn connect_ready() -> Result<Ws> {
+    let mut ws = connect().await?;
+    let _ = wait_for(&mut ws, Duration::from_secs(10), |v| {
+        v["type"] == "snapshot"
+    })
+    .await?;
+    Ok(ws)
+}
+
+async fn plan_task_roundtrip(ws: &mut Ws, action: Value) -> Result<Value> {
+    let request_id = control_request_id("plan-task");
+    ws.send(Message::text(
+        json!({
+            "cmd": "plan_tasks",
+            "request_id": request_id,
+            "action": action,
+        })
+        .to_string(),
+    ))
+    .await?;
+    let expected = request_id.clone();
+    let reply = wait_for(ws, Duration::from_secs(30), move |v| {
+        v["type"] == "plan_tasks" && v["request_id"] == expected
+    })
+    .await?;
+    if let Some(error) = reply["error"].as_str().filter(|error| !error.is_empty()) {
+        bail!(error.to_string());
+    }
+    Ok(reply["data"].clone())
+}
+
+async fn plan_task_request(action: Value) -> Result<Value> {
+    let mut ws = connect_ready().await?;
+    plan_task_roundtrip(&mut ws, action).await
+}
+
+fn has_flag(args: &[String], name: &str) -> bool {
+    args.iter().any(|arg| arg == name)
+}
+
+fn positional_task_id(args: &[String]) -> Result<i64> {
+    args.first()
+        .filter(|value| !value.starts_with('-'))
+        .ok_or_else(|| anyhow::anyhow!("task id is required"))?
+        .parse::<i64>()
+        .context("task id must be numeric")
+}
+
+fn print_task_summary(task: &Value) {
+    let blocked = task["blocked_by"].as_array().cloned().unwrap_or_default();
+    let blocked = blocked
+        .iter()
+        .filter_map(Value::as_i64)
+        .map(|id| id.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    println!(
+        "{}\t{}\t{}\t{}\t{}",
+        task["id"].as_i64().unwrap_or_default(),
+        task["state"].as_str().unwrap_or(""),
+        if task["ready"].as_bool() == Some(true) {
+            "ready"
+        } else {
+            "-"
+        },
+        if blocked.is_empty() {
+            "-".into()
+        } else {
+            blocked
+        },
+        task["title"].as_str().unwrap_or("")
+    );
 }
 
 /// Run one canvasctl invocation. `args` excludes argv[0]: the first item is
@@ -257,6 +350,214 @@ pub async fn run(args: Vec<String>) -> Result<()> {
                 );
             } else {
                 println!("spawned {}", reply["agent_id"].as_str().unwrap_or(""));
+            }
+        }
+        "task" => {
+            let action_name = rest.first().map(String::as_str).unwrap_or_else(|| usage());
+            let args: &[String] = if rest.len() > 1 { &rest[1..] } else { &[] };
+            let board = flag(args, "--board").unwrap_or_else(|| {
+                std::env::var("CANVAS_BOARD_ID").unwrap_or_else(|_| "main".into())
+            });
+            let action = match action_name {
+                "status" => {
+                    let mut action = json!({"op": "list", "board_id": board});
+                    if let Some(state) = flag(args, "--state") {
+                        action["state"] = json!(state);
+                    }
+                    action
+                }
+                "ready" => json!({"op": "ready", "board_id": board}),
+                "show" => json!({"op": "show", "task_id": positional_task_id(args)?}),
+                "propose" => {
+                    let title = flag(args, "--title").context("--title is required")?;
+                    let mut action = json!({
+                        "op": "propose",
+                        "board_id": board,
+                        "title": title,
+                        "brief": flag(args, "--brief").unwrap_or_default(),
+                    });
+                    if let Some(key) = flag(args, "--key") {
+                        action["task_key"] = json!(key);
+                    }
+                    if let Some(depends) = flag(args, "--depends") {
+                        action["depends_on"] = json!(depends
+                            .split(',')
+                            .map(str::trim)
+                            .filter(|part| !part.is_empty())
+                            .map(|part| {
+                                part.parse::<i64>()
+                                    .map(Value::from)
+                                    .unwrap_or_else(|_| Value::from(part))
+                            })
+                            .collect::<Vec<_>>());
+                    }
+                    if let Some(workspace) = flag(args, "--workspace") {
+                        action["workspace_id"] = json!(workspace);
+                    }
+                    if let Some(priority) = flag(args, "--priority") {
+                        action["priority"] = json!(priority
+                            .parse::<i64>()
+                            .context("--priority must be numeric")?);
+                    }
+                    if let Some(autonomy) = flag(args, "--autonomy") {
+                        action["autonomy"] = json!(autonomy);
+                    }
+                    action
+                }
+                "batch" => {
+                    let raw = if let Some(file) = flag(args, "--file") {
+                        std::fs::read_to_string(&file)
+                            .with_context(|| format!("cannot read task batch file {file}"))?
+                    } else if let Some(json_text) = flag(args, "--json") {
+                        json_text
+                    } else {
+                        bail!("task batch requires --file or --json");
+                    };
+                    let tasks: Value =
+                        serde_json::from_str(&raw).context("invalid task batch JSON")?;
+                    json!({"op": "batch", "board_id": board, "tasks": tasks})
+                }
+                "start" => {
+                    let mut action = json!({"op": "start", "task_id": positional_task_id(args)?});
+                    if let Some(agent) = flag(args, "--agent") {
+                        action["agent_id"] = json!(agent);
+                    }
+                    action
+                }
+                "set-state" => {
+                    let state = flag(args, "--state").context("--state is required")?;
+                    let mut action = json!({
+                        "op": "set_state",
+                        "task_id": positional_task_id(args)?,
+                        "state": state,
+                    });
+                    if let Some(reason) = flag(args, "--reason") {
+                        action["reason"] = json!(reason);
+                    }
+                    action
+                }
+                "note" => json!({
+                    "op": "note",
+                    "task_id": positional_task_id(args)?,
+                    "body": flag(args, "--text").context("--text is required")?,
+                }),
+                "ask" => {
+                    let task_id = positional_task_id(args)?;
+                    let question = flag(args, "--question").context("--question is required")?;
+                    let mut action = json!({
+                        "op": "ask",
+                        "task_id": task_id,
+                        "question": question,
+                    });
+                    if has_flag(args, "--wait") {
+                        action["wait"] = json!(true);
+                    }
+                    action
+                }
+                "answer" => json!({
+                    "op": "answer",
+                    "task_id": positional_task_id(args)?,
+                    "answer": flag(args, "--text").context("--text is required")?,
+                }),
+                "finish" => json!({
+                    "op": "finish",
+                    "task_id": positional_task_id(args)?,
+                    "summary": flag(args, "--summary").context("--summary is required")?,
+                }),
+                "attach" => {
+                    let mut action = json!({
+                        "op": "attach",
+                        "task_id": positional_task_id(args)?,
+                        "kind": flag(args, "--kind").unwrap_or_else(|| "note".into()),
+                        "title": flag(args, "--title").context("--title is required")?,
+                    });
+                    if let Some(path) = flag(args, "--path") {
+                        action["path"] = json!(path);
+                    }
+                    if let Some(text) = flag(args, "--text") {
+                        action["text"] = json!(text);
+                    }
+                    action
+                }
+                _ => usage(),
+            };
+            let wait_for_answer = action_name == "ask" && has_flag(args, "--wait");
+            let mut action = action;
+            let asked_task_id = action["task_id"].as_i64();
+            if let Some(object) = action.as_object_mut() {
+                object.remove("wait");
+            }
+            let data = if wait_for_answer {
+                let mut ws = connect_ready().await?;
+                plan_task_roundtrip(&mut ws, action).await?;
+                let Some(task_id) = asked_task_id else {
+                    bail!("task ask --wait requires a numeric task id");
+                };
+                loop {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    let shown =
+                        plan_task_roundtrip(&mut ws, json!({"op":"show","task_id":task_id}))
+                            .await?;
+                    let detail = &shown["detail"];
+                    if detail["task"]["pending_question"].is_null() {
+                        let events = detail["events"].as_array().cloned().unwrap_or_default();
+                        let question_id = events
+                            .iter()
+                            .rev()
+                            .find(|event| event["kind"] == "question")
+                            .and_then(|event| event["id"].as_i64())
+                            .unwrap_or_default();
+                        let answer = events
+                            .iter()
+                            .rev()
+                            .find(|event| {
+                                event["kind"] == "answer"
+                                    && event["id"].as_i64().unwrap_or_default() > question_id
+                            })
+                            .and_then(|event| event["body"].as_str().map(str::to_string));
+                        let Some(answer) = answer else {
+                            bail!("task question was cleared without an operator answer");
+                        };
+                        println!("answer\t{answer}");
+                        return Ok(());
+                    }
+                }
+            } else {
+                plan_task_request(action).await?
+            };
+            match action_name {
+                "status" | "ready" | "batch" => {
+                    for task in data["tasks"].as_array().cloned().unwrap_or_default() {
+                        print_task_summary(&task);
+                    }
+                }
+                "show" => {
+                    let detail = &data["detail"];
+                    print_task_summary(&detail["task"]);
+                    if let Some(question) = detail["task"]["pending_question"].as_str() {
+                        println!("pending_question\t{question}");
+                    }
+                    if let Some(summary) = detail["task"]["finish_summary"].as_str() {
+                        println!("finish_summary\t{summary}");
+                    }
+                    for event in detail["events"].as_array().cloned().unwrap_or_default() {
+                        println!(
+                            "event\t{}\t{}\t{}\t{}",
+                            event["id"].as_i64().unwrap_or_default(),
+                            event["kind"].as_str().unwrap_or(""),
+                            event["actor"].as_str().unwrap_or(""),
+                            event["body"].as_str().unwrap_or("").replace('\n', " ")
+                        );
+                    }
+                }
+                _ => {
+                    let task = &data["detail"]["task"];
+                    println!(
+                        "task {} {}",
+                        task["id"].as_i64().unwrap_or_default(),
+                        task["state"].as_str().unwrap_or("")
+                    );
+                }
             }
         }
         "slack" => {

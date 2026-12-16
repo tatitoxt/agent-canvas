@@ -1,0 +1,1521 @@
+//! Durable Plan-DAG tasks. SQLite is the source of truth; any future JSON
+//! plan export is derived state, never a parallel database.
+
+use super::Store;
+use anyhow::{ensure, Result};
+use rusqlite::{OptionalExtension, Transaction};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeSet, HashMap};
+
+const STATES: [&str; 6] = ["proposed", "todo", "doing", "review", "done", "rejected"];
+const AUTONOMIES: [&str; 3] = ["review", "yolo", "stop_before"];
+const MAX_DEPENDS: usize = 64;
+const MAX_BATCH: usize = 100;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PlanTask {
+    pub id: i64,
+    pub board_id: String,
+    pub workspace_id: Option<String>,
+    pub task_key: Option<String>,
+    pub title: String,
+    pub brief: String,
+    pub state: String,
+    /// Review policy chosen when the task is accepted. `yolo` only skips the
+    /// deliverable review gate; it never bypasses command approvals or grants.
+    pub autonomy: String,
+    pub priority: i64,
+    pub agent_id: Option<String>,
+    pub pending_question: Option<String>,
+    pub finish_summary: Option<String>,
+    pub rejected_reason: Option<String>,
+    pub created_by: String,
+    pub created_at: String,
+    pub updated_at: String,
+    pub started_at: Option<String>,
+    pub finished_at: Option<String>,
+    #[serde(default)]
+    pub depends_on: Vec<i64>,
+    #[serde(default)]
+    pub blocked_by: Vec<i64>,
+    #[serde(default)]
+    pub ready: bool,
+    #[serde(default)]
+    pub artifact_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PlanTaskEvent {
+    pub id: i64,
+    pub task_id: i64,
+    pub kind: String,
+    pub actor: String,
+    pub body: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PlanTaskDetail {
+    pub task: PlanTask,
+    pub events: Vec<PlanTaskEvent>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum PlanTaskRef {
+    Id(i64),
+    Key(String),
+}
+
+impl From<&str> for PlanTaskRef {
+    fn from(value: &str) -> Self {
+        Self::Key(value.to_string())
+    }
+}
+
+impl From<String> for PlanTaskRef {
+    fn from(value: String) -> Self {
+        Self::Key(value)
+    }
+}
+
+impl From<i64> for PlanTaskRef {
+    fn from(value: i64) -> Self {
+        Self::Id(value)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PlanTaskDraft {
+    pub title: String,
+    #[serde(default)]
+    pub brief: String,
+    #[serde(default)]
+    pub task_key: Option<String>,
+    /// Numeric JSON values are permanent ids; strings are caller-owned task keys.
+    #[serde(default)]
+    pub depends_on: Vec<PlanTaskRef>,
+    #[serde(default)]
+    pub workspace_id: Option<String>,
+    #[serde(default)]
+    pub priority: i64,
+    #[serde(default = "default_autonomy")]
+    pub autonomy: String,
+}
+
+fn default_autonomy() -> String {
+    "review".to_string()
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum PlanTaskAction {
+    List {
+        board_id: String,
+        state: Option<String>,
+    },
+    Ready {
+        board_id: String,
+    },
+    Show {
+        task_id: i64,
+    },
+    Propose {
+        board_id: String,
+        title: String,
+        #[serde(default)]
+        brief: String,
+        #[serde(default)]
+        task_key: Option<String>,
+        #[serde(default)]
+        depends_on: Vec<PlanTaskRef>,
+        #[serde(default)]
+        workspace_id: Option<String>,
+        #[serde(default)]
+        priority: i64,
+        #[serde(default = "default_autonomy")]
+        autonomy: String,
+    },
+    Batch {
+        board_id: String,
+        tasks: Vec<PlanTaskDraft>,
+    },
+    Start {
+        task_id: i64,
+        agent_id: Option<String>,
+    },
+    SetState {
+        task_id: i64,
+        state: String,
+        reason: Option<String>,
+    },
+    Note {
+        task_id: i64,
+        body: String,
+    },
+    Ask {
+        task_id: i64,
+        question: String,
+    },
+    Answer {
+        task_id: i64,
+        answer: String,
+    },
+    Finish {
+        task_id: i64,
+        summary: String,
+    },
+    Attach {
+        task_id: i64,
+        kind: String,
+        title: String,
+        path: Option<String>,
+        text: Option<String>,
+    },
+}
+
+impl PlanTaskAction {
+    pub fn is_mutation(&self) -> bool {
+        !matches!(
+            self,
+            Self::List { .. } | Self::Ready { .. } | Self::Show { .. }
+        )
+    }
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct PlanTaskData {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tasks: Vec<PlanTask>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<PlanTaskDetail>,
+    /// Permanent monotonic ids created by this action. Idempotent retries of
+    /// an existing key return an empty list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub created: Vec<i64>,
+}
+
+const TASK_COLUMNS: &str = "id,board_id,workspace_id,task_key,title,brief,state,autonomy,priority,agent_id,pending_question,finish_summary,rejected_reason,created_by,created_at,updated_at,started_at,finished_at";
+
+fn valid_key(key: &str) -> bool {
+    !key.is_empty()
+        && key.len() <= 120
+        && key
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.' | ':'))
+}
+
+fn validate_common(
+    title: &str,
+    brief: &str,
+    task_key: Option<&str>,
+    depends_on: &[PlanTaskRef],
+    priority: i64,
+    autonomy: &str,
+) -> Result<Option<String>> {
+    ensure!(
+        !title.trim().is_empty() && title.len() <= 240,
+        "task title must be 1-240 characters"
+    );
+    ensure!(
+        brief.len() <= 20_000,
+        "task brief is limited to 20,000 characters"
+    );
+    ensure!(
+        depends_on.len() <= MAX_DEPENDS,
+        "a task can declare at most {MAX_DEPENDS} dependencies"
+    );
+    ensure!(
+        (-999..=999).contains(&priority),
+        "task priority must be between -999 and 999"
+    );
+    ensure!(AUTONOMIES.contains(&autonomy), "unsupported task autonomy");
+    let key = task_key.map(str::trim).filter(|key| !key.is_empty());
+    if let Some(key) = key {
+        ensure!(
+            valid_key(key),
+            "task keys may use letters, numbers, '-', '_', '.' and ':'"
+        );
+        return Ok(Some(key.to_string()));
+    }
+    Ok(None)
+}
+
+fn validate_state(state: &str) -> Result<()> {
+    ensure!(STATES.contains(&state), "unsupported task state");
+    Ok(())
+}
+
+fn insert_event(
+    tx: &Transaction<'_>,
+    task_id: i64,
+    kind: &str,
+    actor: &str,
+    body: &str,
+) -> Result<()> {
+    tx.execute(
+        "INSERT INTO plan_task_events(task_id,kind,actor,body) VALUES(?1,?2,?3,?4)",
+        (task_id, kind, actor, body),
+    )?;
+    Ok(())
+}
+
+fn map_task(row: &rusqlite::Row<'_>) -> rusqlite::Result<PlanTask> {
+    Ok(PlanTask {
+        id: row.get(0)?,
+        board_id: row.get(1)?,
+        workspace_id: row.get(2)?,
+        task_key: row.get(3)?,
+        title: row.get(4)?,
+        brief: row.get(5)?,
+        state: row.get(6)?,
+        autonomy: row.get(7)?,
+        priority: row.get(8)?,
+        agent_id: row.get(9)?,
+        pending_question: row.get(10)?,
+        finish_summary: row.get(11)?,
+        rejected_reason: row.get(12)?,
+        created_by: row.get(13)?,
+        created_at: row.get(14)?,
+        updated_at: row.get(15)?,
+        started_at: row.get(16)?,
+        finished_at: row.get(17)?,
+        depends_on: Vec::new(),
+        blocked_by: Vec::new(),
+        ready: false,
+        artifact_ids: Vec::new(),
+    })
+}
+
+fn decorate_tasks(conn: &rusqlite::Connection, tasks: &mut [PlanTask]) -> Result<()> {
+    let states: HashMap<i64, String> = conn
+        .prepare("SELECT id,state FROM plan_tasks")?
+        .query_map([], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        })?
+        .collect::<std::result::Result<HashMap<_, _>, _>>()?;
+    let mut deps =
+        conn.prepare("SELECT task_id,depends_on FROM plan_task_deps ORDER BY task_id,depends_on")?;
+    let dep_rows = deps
+        .query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)))?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let mut artifacts = conn.prepare(
+        "SELECT task_id,artifact_id FROM plan_task_artifacts ORDER BY task_id,artifact_id",
+    )?;
+    let artifact_rows = artifacts
+        .query_map([], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        })?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let mut deps_by_task: HashMap<i64, Vec<i64>> = HashMap::new();
+    for (task_id, depends_on) in dep_rows {
+        deps_by_task.entry(task_id).or_default().push(depends_on);
+    }
+    let mut artifacts_by_task: HashMap<i64, Vec<String>> = HashMap::new();
+    for (task_id, artifact_id) in artifact_rows {
+        artifacts_by_task
+            .entry(task_id)
+            .or_default()
+            .push(artifact_id);
+    }
+    for task in tasks.iter_mut() {
+        task.depends_on = deps_by_task.remove(&task.id).unwrap_or_default();
+        task.artifact_ids = artifacts_by_task.remove(&task.id).unwrap_or_default();
+        task.blocked_by = task
+            .depends_on
+            .iter()
+            .copied()
+            .filter(|depends_on| states.get(depends_on).is_some_and(|state| state != "done"))
+            .collect();
+        task.ready = task.state == "todo" && task.blocked_by.is_empty();
+    }
+    Ok(())
+}
+
+fn load_task(conn: &rusqlite::Connection, task_id: i64) -> Result<Option<PlanTask>> {
+    let sql = format!("SELECT {TASK_COLUMNS} FROM plan_tasks WHERE id=?1");
+    let mut task = conn.query_row(&sql, [task_id], map_task).optional()?;
+    if let Some(task) = task.as_mut() {
+        decorate_tasks(conn, std::slice::from_mut(task))?;
+    }
+    Ok(task)
+}
+
+fn detail(conn: &rusqlite::Connection, task_id: i64) -> Result<Option<PlanTaskDetail>> {
+    let Some(task) = load_task(conn, task_id)? else {
+        return Ok(None);
+    };
+    let mut events = conn.prepare(
+        "SELECT id,task_id,kind,actor,body,created_at FROM plan_task_events WHERE task_id=?1 ORDER BY id",
+    )?;
+    let events = events
+        .query_map([task_id], |row| {
+            Ok(PlanTaskEvent {
+                id: row.get(0)?,
+                task_id: row.get(1)?,
+                kind: row.get(2)?,
+                actor: row.get(3)?,
+                body: row.get(4)?,
+                created_at: row.get(5)?,
+            })
+        })?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    Ok(Some(PlanTaskDetail { task, events }))
+}
+
+fn tasks_for_board(
+    conn: &rusqlite::Connection,
+    board_id: &str,
+    state: Option<&str>,
+) -> Result<Vec<PlanTask>> {
+    if let Some(state) = state {
+        validate_state(state)?;
+    }
+    let sql = format!(
+        "SELECT {TASK_COLUMNS} FROM plan_tasks WHERE board_id=?1 {} ORDER BY priority DESC,id",
+        if state.is_some() { "AND state=?2" } else { "" }
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let rows: std::result::Result<Vec<_>, _> = if let Some(state) = state {
+        stmt.query_map((board_id, state), map_task)?.collect()
+    } else {
+        stmt.query_map((board_id,), map_task)?.collect()
+    };
+    let mut tasks = rows?;
+    decorate_tasks(conn, &mut tasks)?;
+    Ok(tasks)
+}
+
+fn resolve_dependency(
+    tx: &Transaction<'_>,
+    board_id: &str,
+    reference: &PlanTaskRef,
+) -> Result<i64> {
+    if let PlanTaskRef::Id(id) = reference {
+        let same_board: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM plan_tasks WHERE id=?1 AND board_id=?2)",
+            (*id, board_id),
+            |row| row.get(0),
+        )?;
+        ensure!(
+            same_board,
+            "dependency task {id} is unavailable on this board"
+        );
+        return Ok(*id);
+    }
+    let PlanTaskRef::Key(key) = reference else {
+        unreachable!()
+    };
+    let key = key.trim();
+    ensure!(!key.is_empty(), "dependency references cannot be empty");
+    let id = tx
+        .query_row(
+            "SELECT id FROM plan_tasks WHERE board_id=?1 AND task_key=?2",
+            (board_id, key),
+            |row| row.get::<_, i64>(0),
+        )
+        .optional()?;
+    id.ok_or_else(|| anyhow::anyhow!("dependency task '{key}' does not exist on this board"))
+}
+
+fn insert_dependency(tx: &Transaction<'_>, task_id: i64, depends_on: i64) -> Result<()> {
+    ensure!(task_id != depends_on, "a task cannot depend on itself");
+    tx.execute(
+        "INSERT INTO plan_task_deps(task_id,depends_on) VALUES(?1,?2)",
+        (task_id, depends_on),
+    )?;
+    let cycle: bool = tx.query_row(
+        "WITH RECURSIVE chain(id) AS (
+           SELECT ?2
+           UNION
+           SELECT d.depends_on FROM plan_task_deps d JOIN chain ON d.task_id = chain.id
+         ) SELECT EXISTS(SELECT 1 FROM chain WHERE id=?1)",
+        (task_id, depends_on),
+        |row| row.get(0),
+    )?;
+    ensure!(!cycle, "task dependencies cannot contain cycles");
+    Ok(())
+}
+
+fn insert_dependencies(
+    tx: &Transaction<'_>,
+    board_id: &str,
+    task_id: i64,
+    references: &[PlanTaskRef],
+) -> Result<()> {
+    let mut resolved = BTreeSet::new();
+    for reference in references {
+        resolved.insert(resolve_dependency(tx, board_id, reference)?);
+    }
+    for depends_on in resolved {
+        insert_dependency(tx, task_id, depends_on)?;
+    }
+    Ok(())
+}
+
+fn ensure_workspace_on_board(
+    tx: &Transaction<'_>,
+    board_id: &str,
+    workspace_id: Option<&str>,
+) -> Result<()> {
+    if let Some(workspace_id) = workspace_id {
+        let exists: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM workspaces WHERE id=?1 AND COALESCE(board_id,'main')=?2)",
+            (workspace_id, board_id),
+            |row| row.get(0),
+        )?;
+        ensure!(exists, "workspace is unavailable on this board");
+    }
+    Ok(())
+}
+
+fn insert_draft(
+    tx: &Transaction<'_>,
+    board_id: &str,
+    draft: &PlanTaskDraft,
+    actor: &str,
+) -> Result<(i64, bool)> {
+    let task_key = validate_common(
+        &draft.title,
+        &draft.brief,
+        draft.task_key.as_deref(),
+        &draft.depends_on,
+        draft.priority,
+        &draft.autonomy,
+    )?;
+    ensure_workspace_on_board(tx, board_id, draft.workspace_id.as_deref())?;
+    if let Some(key) = &task_key {
+        let existing = tx
+            .query_row(
+                "SELECT id,title,brief,workspace_id,autonomy,priority FROM plan_tasks WHERE board_id=?1 AND task_key=?2",
+                (board_id, key),
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, Option<String>>(3)?,
+                        row.get::<_, String>(4)?,
+                        row.get::<_, i64>(5)?,
+                    ))
+                },
+            )
+            .optional()?;
+        if let Some((
+            id,
+            existing_title,
+            existing_brief,
+            existing_workspace,
+            existing_autonomy,
+            existing_priority,
+        )) = existing
+        {
+            let same_fields = existing_title == draft.title.trim()
+                && existing_brief == draft.brief
+                && existing_workspace == draft.workspace_id
+                && existing_autonomy == draft.autonomy
+                && existing_priority == draft.priority;
+            ensure!(
+                same_fields,
+                "task key '{key}' already exists with a different definition"
+            );
+            let existing_deps: BTreeSet<i64> = tx
+                .prepare("SELECT depends_on FROM plan_task_deps WHERE task_id=?1")?
+                .query_map([id], |row| row.get::<_, i64>(0))?
+                .collect::<std::result::Result<BTreeSet<_>, _>>()?;
+            let requested_deps = draft
+                .depends_on
+                .iter()
+                .map(|reference| resolve_dependency(tx, board_id, reference))
+                .collect::<Result<BTreeSet<_>>>()?;
+            ensure!(
+                existing_deps == requested_deps,
+                "task key '{key}' already exists with different dependencies"
+            );
+            return Ok((id, false));
+        }
+    }
+    tx.execute(
+        "INSERT INTO plan_tasks(board_id,workspace_id,task_key,title,brief,autonomy,priority,created_by)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+        (
+            board_id,
+            draft.workspace_id.as_deref(),
+            task_key.as_deref(),
+            draft.title.trim(),
+            &draft.brief,
+            &draft.autonomy,
+            draft.priority,
+            actor,
+        ),
+    )?;
+    let id = tx.last_insert_rowid();
+    insert_event(tx, id, "created", actor, &draft.title)?;
+    Ok((id, true))
+}
+
+fn transition_allowed(from: &str, to: &str) -> bool {
+    matches!(
+        (from, to),
+        ("proposed", "todo")
+            | ("proposed", "rejected")
+            | ("todo", "proposed")
+            | ("todo", "rejected")
+            | ("doing", "todo")
+            | ("doing", "rejected")
+            | ("review", "doing")
+            | ("review", "done")
+            | ("review", "rejected")
+            | ("rejected", "todo")
+    )
+}
+
+impl Store {
+    /// Complete task graph across boards. Dependencies, readiness and artifact
+    /// links are derived consistently in one place so snapshots and control
+    /// replies cannot drift apart.
+    pub fn plan_tasks_snapshot(&self) -> Result<Vec<PlanTask>> {
+        let conn = self.conn.lock().unwrap();
+        let sql =
+            format!("SELECT {TASK_COLUMNS} FROM plan_tasks ORDER BY board_id,priority DESC,id");
+        let mut tasks = conn
+            .prepare(&sql)?
+            .query_map([], map_task)?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        decorate_tasks(&conn, &mut tasks)?;
+        Ok(tasks)
+    }
+
+    pub fn plan_task_detail(&self, task_id: i64) -> Result<Option<PlanTaskDetail>> {
+        let conn = self.conn.lock().unwrap();
+        detail(&conn, task_id)
+    }
+
+    /// Apply one Plan-DAG command transactionally. Authorization belongs to
+    /// the control seam; this module owns validation, dependency integrity,
+    /// state transitions, idempotency and the audit event log.
+    pub fn plan_task_action(&self, action: PlanTaskAction, actor: &str) -> Result<PlanTaskData> {
+        ensure!(
+            !actor.trim().is_empty() && actor.len() <= 160,
+            "task actor is required"
+        );
+        match action {
+            PlanTaskAction::List { board_id, state } => {
+                let conn = self.conn.lock().unwrap();
+                let mut tasks = tasks_for_board(&conn, &board_id, state.as_deref())?;
+                if state.is_none() {
+                    tasks.retain(|task| task.board_id == board_id);
+                }
+                Ok(PlanTaskData {
+                    tasks,
+                    detail: None,
+                    created: Vec::new(),
+                })
+            }
+            PlanTaskAction::Ready { board_id } => {
+                let conn = self.conn.lock().unwrap();
+                let mut tasks = tasks_for_board(&conn, &board_id, Some("todo"))?;
+                tasks.retain(|task| task.ready);
+                Ok(PlanTaskData {
+                    tasks,
+                    detail: None,
+                    created: Vec::new(),
+                })
+            }
+            PlanTaskAction::Show { task_id } => {
+                let conn = self.conn.lock().unwrap();
+                let detail = detail(&conn, task_id)?
+                    .ok_or_else(|| anyhow::anyhow!("task {task_id} does not exist"))?;
+                Ok(PlanTaskData {
+                    tasks: Vec::new(),
+                    detail: Some(detail),
+                    created: Vec::new(),
+                })
+            }
+            PlanTaskAction::Propose {
+                board_id,
+                title,
+                brief,
+                task_key,
+                depends_on,
+                workspace_id,
+                priority,
+                autonomy,
+            } => {
+                let draft = PlanTaskDraft {
+                    title,
+                    brief,
+                    task_key,
+                    depends_on,
+                    workspace_id,
+                    priority,
+                    autonomy,
+                };
+                let mut conn = self.conn.lock().unwrap();
+                let tx =
+                    conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+                let (task_id, created) = insert_draft(&tx, &board_id, &draft, actor)?;
+                if created {
+                    insert_dependencies(&tx, &board_id, task_id, &draft.depends_on)?;
+                }
+                let detail = detail(&tx, task_id)?
+                    .ok_or_else(|| anyhow::anyhow!("created task is missing"))?;
+                tx.commit()?;
+                Ok(PlanTaskData {
+                    tasks: Vec::new(),
+                    detail: Some(detail),
+                    created: created.then_some(task_id).into_iter().collect(),
+                })
+            }
+            PlanTaskAction::Batch { board_id, tasks } => {
+                ensure!(!tasks.is_empty(), "batch must contain at least one task");
+                ensure!(
+                    tasks.len() <= MAX_BATCH,
+                    "batch is limited to {MAX_BATCH} tasks"
+                );
+                let mut keys = BTreeSet::new();
+                for draft in &tasks {
+                    if let Some(key) = draft
+                        .task_key
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|key| !key.is_empty())
+                    {
+                        ensure!(
+                            keys.insert(key.to_string()),
+                            "duplicate task key '{key}' in batch"
+                        );
+                    }
+                }
+                let mut conn = self.conn.lock().unwrap();
+                let tx =
+                    conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+                let mut ids = Vec::with_capacity(tasks.len());
+                let mut created = Vec::new();
+                for draft in &tasks {
+                    let (id, was_created) = insert_draft(&tx, &board_id, draft, actor)?;
+                    ids.push(id);
+                    if was_created {
+                        created.push(id);
+                    }
+                }
+                for (draft, id) in tasks.iter().zip(&ids) {
+                    if created.contains(id) {
+                        insert_dependencies(&tx, &board_id, *id, &draft.depends_on)?;
+                    }
+                }
+                let mut out = Vec::with_capacity(ids.len());
+                for id in ids {
+                    out.push(
+                        load_task(&tx, id)?
+                            .ok_or_else(|| anyhow::anyhow!("created task is missing"))?,
+                    );
+                }
+                tx.commit()?;
+                Ok(PlanTaskData {
+                    tasks: out,
+                    detail: None,
+                    created,
+                })
+            }
+            PlanTaskAction::Start { task_id, agent_id } => {
+                let mut conn = self.conn.lock().unwrap();
+                let tx =
+                    conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+                let task = load_task(&tx, task_id)?
+                    .ok_or_else(|| anyhow::anyhow!("task {task_id} does not exist"))?;
+                ensure!(task.state == "todo", "only todo tasks can start");
+                ensure!(task.ready, "task is blocked by unfinished dependencies");
+                if let Some(agent_id) = &agent_id {
+                    let agent: Option<(Option<String>, Option<String>)> = tx
+                        .query_row(
+                            "SELECT workspace_id,board_id FROM agents WHERE id=?1",
+                            [agent_id],
+                            |row| Ok((row.get(0)?, row.get(1)?)),
+                        )
+                        .optional()?;
+                    ensure!(agent.is_some(), "agent is unavailable on this task board");
+                    let (agent_workspace, agent_board) = agent.unwrap();
+                    ensure!(
+                        agent_board.as_deref().unwrap_or("main") == task.board_id,
+                        "agent is unavailable on this task board"
+                    );
+                    if let Some(task_workspace) = &task.workspace_id {
+                        ensure!(
+                            agent_workspace.as_ref() == Some(task_workspace),
+                            "agent is unavailable on this task workspace"
+                        );
+                    }
+                }
+                tx.execute(
+                    "UPDATE plan_tasks SET state='doing',agent_id=?2,started_at=datetime('now'),updated_at=datetime('now'),pending_question=NULL,finish_summary=NULL,rejected_reason=NULL,finished_at=NULL WHERE id=?1",
+                    (task_id, agent_id.as_deref()),
+                )?;
+                insert_event(
+                    &tx,
+                    task_id,
+                    "started",
+                    actor,
+                    agent_id.as_deref().unwrap_or(""),
+                )?;
+                let detail = detail(&tx, task_id)?
+                    .ok_or_else(|| anyhow::anyhow!("started task is missing"))?;
+                tx.commit()?;
+                Ok(PlanTaskData {
+                    tasks: Vec::new(),
+                    detail: Some(detail),
+                    created: Vec::new(),
+                })
+            }
+            PlanTaskAction::SetState {
+                task_id,
+                state,
+                reason,
+            } => {
+                validate_state(&state)?;
+                if let Some(reason) = &reason {
+                    ensure!(
+                        reason.len() <= 2_000,
+                        "state reason is limited to 2,000 characters"
+                    );
+                }
+                let mut conn = self.conn.lock().unwrap();
+                let tx =
+                    conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+                let task = load_task(&tx, task_id)?
+                    .ok_or_else(|| anyhow::anyhow!("task {task_id} does not exist"))?;
+                ensure!(
+                    state != "doing" || task.state == "review",
+                    "use task start to enter doing"
+                );
+                ensure!(
+                    transition_allowed(&task.state, &state),
+                    "cannot move task from {} to {state}",
+                    task.state
+                );
+                let rejected_reason =
+                    (state == "rejected").then(|| reason.clone().unwrap_or_default());
+                if task.state == "rejected" && state == "todo" {
+                    tx.execute(
+                        "UPDATE plan_tasks SET state=?2,rejected_reason=NULL,agent_id=NULL,pending_question=NULL,started_at=NULL,finish_summary=NULL,finished_at=NULL,updated_at=datetime('now') WHERE id=?1",
+                        (task_id, &state),
+                    )?;
+                } else if task.state == "doing" && state == "todo" {
+                    tx.execute(
+                        "UPDATE plan_tasks SET state=?2,rejected_reason=NULL,agent_id=NULL,pending_question=NULL,started_at=NULL,updated_at=datetime('now') WHERE id=?1",
+                        (task_id, &state),
+                    )?;
+                } else if task.state == "review" && state == "doing" {
+                    tx.execute(
+                        "UPDATE plan_tasks SET state=?2,rejected_reason=NULL,finish_summary=NULL,finished_at=NULL,updated_at=datetime('now') WHERE id=?1",
+                        (task_id, &state),
+                    )?;
+                } else {
+                    tx.execute(
+                        "UPDATE plan_tasks SET state=?2,rejected_reason=?3,updated_at=datetime('now') WHERE id=?1",
+                        (task_id, &state, rejected_reason.as_deref()),
+                    )?;
+                }
+                insert_event(
+                    &tx,
+                    task_id,
+                    "state",
+                    actor,
+                    &format!(
+                        "{} → {state}{}",
+                        task.state,
+                        reason
+                            .as_deref()
+                            .map(|r| format!(" — {r}"))
+                            .unwrap_or_default()
+                    ),
+                )?;
+                let detail = detail(&tx, task_id)?
+                    .ok_or_else(|| anyhow::anyhow!("updated task is missing"))?;
+                tx.commit()?;
+                Ok(PlanTaskData {
+                    tasks: Vec::new(),
+                    detail: Some(detail),
+                    created: Vec::new(),
+                })
+            }
+            PlanTaskAction::Note { task_id, body } => {
+                ensure!(
+                    !body.trim().is_empty() && body.len() <= 20_000,
+                    "task note must be 1-20,000 characters"
+                );
+                let mut conn = self.conn.lock().unwrap();
+                let tx =
+                    conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+                ensure!(
+                    load_task(&tx, task_id)?.is_some(),
+                    "task {task_id} does not exist"
+                );
+                insert_event(&tx, task_id, "note", actor, &body)?;
+                tx.execute(
+                    "UPDATE plan_tasks SET updated_at=datetime('now') WHERE id=?1",
+                    [task_id],
+                )?;
+                let detail = detail(&tx, task_id)?
+                    .ok_or_else(|| anyhow::anyhow!("updated task is missing"))?;
+                tx.commit()?;
+                Ok(PlanTaskData {
+                    tasks: Vec::new(),
+                    detail: Some(detail),
+                    created: Vec::new(),
+                })
+            }
+            PlanTaskAction::Ask { task_id, question } => {
+                ensure!(
+                    !question.trim().is_empty() && question.len() <= 4_000,
+                    "task question must be 1-4,000 characters"
+                );
+                let mut conn = self.conn.lock().unwrap();
+                let tx =
+                    conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+                let task = load_task(&tx, task_id)?
+                    .ok_or_else(|| anyhow::anyhow!("task {task_id} does not exist"))?;
+                ensure!(task.state == "doing", "only doing tasks can ask for input");
+                tx.execute(
+                    "UPDATE plan_tasks SET pending_question=?2,updated_at=datetime('now') WHERE id=?1",
+                    (task_id, &question),
+                )?;
+                insert_event(&tx, task_id, "question", actor, &question)?;
+                let detail = detail(&tx, task_id)?
+                    .ok_or_else(|| anyhow::anyhow!("updated task is missing"))?;
+                tx.commit()?;
+                Ok(PlanTaskData {
+                    tasks: Vec::new(),
+                    detail: Some(detail),
+                    created: Vec::new(),
+                })
+            }
+            PlanTaskAction::Answer { task_id, answer } => {
+                ensure!(
+                    !answer.trim().is_empty() && answer.len() <= 8_000,
+                    "task answer must be 1-8,000 characters"
+                );
+                let mut conn = self.conn.lock().unwrap();
+                let tx =
+                    conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+                let task = load_task(&tx, task_id)?
+                    .ok_or_else(|| anyhow::anyhow!("task {task_id} does not exist"))?;
+                ensure!(
+                    task.pending_question.is_some(),
+                    "task has no pending question"
+                );
+                tx.execute(
+                    "UPDATE plan_tasks SET pending_question=NULL,updated_at=datetime('now') WHERE id=?1",
+                    [task_id],
+                )?;
+                insert_event(&tx, task_id, "answer", actor, &answer)?;
+                let detail = detail(&tx, task_id)?
+                    .ok_or_else(|| anyhow::anyhow!("updated task is missing"))?;
+                tx.commit()?;
+                Ok(PlanTaskData {
+                    tasks: Vec::new(),
+                    detail: Some(detail),
+                    created: Vec::new(),
+                })
+            }
+            PlanTaskAction::Finish { task_id, summary } => {
+                ensure!(
+                    !summary.trim().is_empty() && summary.len() <= 20_000,
+                    "finish summary must be 1-20,000 characters"
+                );
+                let mut conn = self.conn.lock().unwrap();
+                let tx =
+                    conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+                let task = load_task(&tx, task_id)?
+                    .ok_or_else(|| anyhow::anyhow!("task {task_id} does not exist"))?;
+                ensure!(task.state == "doing", "only doing tasks can finish");
+                ensure!(
+                    task.pending_question.is_none(),
+                    "answer the pending question before finishing"
+                );
+                let next = if task.autonomy == "yolo" {
+                    "done"
+                } else {
+                    "review"
+                };
+                tx.execute(
+                    "UPDATE plan_tasks SET state=?2,finish_summary=?3,finished_at=datetime('now'),updated_at=datetime('now'),pending_question=NULL WHERE id=?1",
+                    (task_id, next, &summary),
+                )?;
+                insert_event(&tx, task_id, "finish", actor, &summary)?;
+                let detail = detail(&tx, task_id)?
+                    .ok_or_else(|| anyhow::anyhow!("finished task is missing"))?;
+                tx.commit()?;
+                Ok(PlanTaskData {
+                    tasks: Vec::new(),
+                    detail: Some(detail),
+                    created: Vec::new(),
+                })
+            }
+            PlanTaskAction::Attach {
+                task_id,
+                kind,
+                title,
+                path,
+                text,
+            } => {
+                ensure!(
+                    matches!(
+                        kind.as_str(),
+                        "report" | "plan" | "diff" | "log" | "image" | "note"
+                    ),
+                    "unsupported task attachment kind"
+                );
+                ensure!(
+                    !title.trim().is_empty() && title.len() <= 240,
+                    "attachment title must be 1-240 characters"
+                );
+                ensure!(
+                    path.as_deref().is_none_or(|p| p.len() <= 4_000),
+                    "attachment path is too long"
+                );
+                ensure!(
+                    text.as_deref().is_none_or(|t| t.len() <= 100_000),
+                    "attachment text is limited to 100,000 characters"
+                );
+                let mut conn = self.conn.lock().unwrap();
+                let tx =
+                    conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+                let task = load_task(&tx, task_id)?
+                    .ok_or_else(|| anyhow::anyhow!("task {task_id} does not exist"))?;
+                let artifact_id = uuid::Uuid::new_v4().simple().to_string();
+                tx.execute(
+                    "INSERT INTO artifacts(id,board_id,agent_id,kind,title,path,text) VALUES(?1,?2,?3,?4,?5,?6,?7)",
+                    (
+                        &artifact_id,
+                        &task.board_id,
+                        task.agent_id.as_deref(),
+                        &kind,
+                        title.trim(),
+                        path.as_deref(),
+                        text.as_deref(),
+                    ),
+                )?;
+                tx.execute(
+                    "INSERT INTO plan_task_artifacts(task_id,artifact_id) VALUES(?1,?2)",
+                    (task_id, &artifact_id),
+                )?;
+                insert_event(
+                    &tx,
+                    task_id,
+                    "attach",
+                    actor,
+                    &format!("{kind}: {}", title.trim()),
+                )?;
+                tx.execute(
+                    "UPDATE plan_tasks SET updated_at=datetime('now') WHERE id=?1",
+                    [task_id],
+                )?;
+                let detail = detail(&tx, task_id)?
+                    .ok_or_else(|| anyhow::anyhow!("updated task is missing"))?;
+                tx.commit()?;
+                Ok(PlanTaskData {
+                    tasks: Vec::new(),
+                    detail: Some(detail),
+                    created: Vec::new(),
+                })
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PlanTaskAction, PlanTaskDraft, PlanTaskRef};
+    use crate::store::Store;
+
+    fn store() -> (tempfile::TempDir, Store) {
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::open(root.path()).unwrap();
+        (root, store)
+    }
+
+    fn propose(store: &Store, key: &str, title: &str, deps: Vec<PlanTaskRef>) -> i64 {
+        let data = store
+            .plan_task_action(
+                PlanTaskAction::Propose {
+                    board_id: "main".into(),
+                    title: title.into(),
+                    brief: String::new(),
+                    task_key: Some(key.into()),
+                    depends_on: deps,
+                    workspace_id: None,
+                    priority: 0,
+                    autonomy: "review".into(),
+                },
+                "operator",
+            )
+            .unwrap();
+        data.detail.unwrap().task.id
+    }
+
+    #[test]
+    fn propose_is_idempotent_and_ids_are_monotonic() {
+        let (_root, store) = store();
+        let action = PlanTaskAction::Propose {
+            board_id: "main".into(),
+            title: "Write schema".into(),
+            brief: "durable".into(),
+            task_key: Some("schema".into()),
+            depends_on: vec![],
+            workspace_id: None,
+            priority: 0,
+            autonomy: "review".into(),
+        };
+        let first = store.plan_task_action(action.clone(), "operator").unwrap();
+        let second = store.plan_task_action(action, "operator").unwrap();
+        assert_eq!(first.created.len(), 1);
+        assert!(second.created.is_empty());
+        let first_id = first.detail.unwrap().task.id;
+        let second_id = second.detail.unwrap().task.id;
+        assert_eq!(first_id, second_id);
+        let other = propose(&store, "next", "Next", vec![]);
+        assert!(other > second_id);
+        let conflict = store.plan_task_action(
+            PlanTaskAction::Propose {
+                board_id: "main".into(),
+                title: "Write schema".into(),
+                brief: "changed meaning".into(),
+                task_key: Some("schema".into()),
+                depends_on: vec![],
+                workspace_id: None,
+                priority: 0,
+                autonomy: "review".into(),
+            },
+            "operator",
+        );
+        assert!(
+            conflict.is_err(),
+            "a reused key must not silently change meaning"
+        );
+    }
+
+    #[test]
+    fn ready_requires_dependencies_done_and_rejects_cycles() {
+        let (_root, store) = store();
+        let first = propose(&store, "a", "A", vec![]);
+        let second = propose(&store, "b", "B", vec!["a".into()]);
+        for id in [first, second] {
+            store
+                .plan_task_action(
+                    PlanTaskAction::SetState {
+                        task_id: id,
+                        state: "todo".into(),
+                        reason: None,
+                    },
+                    "operator",
+                )
+                .unwrap();
+        }
+        let ready = store
+            .plan_task_action(
+                PlanTaskAction::Ready {
+                    board_id: "main".into(),
+                },
+                "operator",
+            )
+            .unwrap();
+        assert_eq!(
+            ready.tasks.iter().map(|task| task.id).collect::<Vec<_>>(),
+            vec![first]
+        );
+        assert!(
+            !store
+                .plan_task_action(
+                    PlanTaskAction::Start {
+                        task_id: second,
+                        agent_id: None,
+                    },
+                    "operator",
+                )
+                .unwrap_err()
+                .to_string()
+                .is_empty(),
+            "dependent task must not start while its dependency is unfinished"
+        );
+        assert!(store
+            .plan_task_action(
+                PlanTaskAction::Propose {
+                    board_id: "main".into(),
+                    title: "Cycle".into(),
+                    brief: String::new(),
+                    task_key: Some("cycle".into()),
+                    depends_on: vec!["b".into()],
+                    workspace_id: None,
+                    priority: 0,
+                    autonomy: "review".into(),
+                },
+                "operator",
+            )
+            .is_ok());
+        // Direct construction of a closing edge is covered by batch below.
+        let err = store.plan_task_action(
+            PlanTaskAction::Batch {
+                board_id: "main".into(),
+                tasks: vec![
+                    PlanTaskDraft {
+                        title: "C".into(),
+                        brief: String::new(),
+                        task_key: Some("c".into()),
+                        depends_on: vec!["d".into()],
+                        workspace_id: None,
+                        priority: 0,
+                        autonomy: "review".into(),
+                    },
+                    PlanTaskDraft {
+                        title: "D".into(),
+                        brief: String::new(),
+                        task_key: Some("d".into()),
+                        depends_on: vec!["c".into()],
+                        workspace_id: None,
+                        priority: 0,
+                        autonomy: "review".into(),
+                    },
+                ],
+            },
+            "operator",
+        );
+        assert!(err.is_err());
+        let tasks = store.plan_tasks_snapshot().unwrap();
+        assert!(
+            tasks
+                .iter()
+                .all(|task| task.task_key.as_deref() != Some("c")
+                    && task.task_key.as_deref() != Some("d")),
+            "a cyclic batch must roll back atomically"
+        );
+
+        let numeric = store
+            .plan_task_action(
+                PlanTaskAction::Batch {
+                    board_id: "main".into(),
+                    tasks: vec![PlanTaskDraft {
+                        title: "Numeric dependency".into(),
+                        brief: String::new(),
+                        task_key: Some("numeric".into()),
+                        depends_on: vec![PlanTaskRef::Id(first)],
+                        workspace_id: None,
+                        priority: 0,
+                        autonomy: "review".into(),
+                    }],
+                },
+                "operator",
+            )
+            .unwrap();
+        assert_eq!(numeric.tasks[0].depends_on, vec![first]);
+    }
+
+    #[test]
+    fn start_ask_answer_finish_and_attach_are_durable() {
+        let (root, store) = store();
+        let id = propose(&store, "work", "Work", vec![]);
+        store
+            .plan_task_action(
+                PlanTaskAction::SetState {
+                    task_id: id,
+                    state: "todo".into(),
+                    reason: None,
+                },
+                "operator",
+            )
+            .unwrap();
+        store
+            .plan_task_action(
+                PlanTaskAction::Start {
+                    task_id: id,
+                    agent_id: None,
+                },
+                "operator",
+            )
+            .unwrap();
+        store
+            .plan_task_action(
+                PlanTaskAction::Ask {
+                    task_id: id,
+                    question: "Which API?".into(),
+                },
+                "agent:worker",
+            )
+            .unwrap();
+        assert_eq!(
+            store
+                .plan_task_detail(id)
+                .unwrap()
+                .unwrap()
+                .task
+                .pending_question
+                .as_deref(),
+            Some("Which API?")
+        );
+        let premature_finish = store.plan_task_action(
+            PlanTaskAction::Finish {
+                task_id: id,
+                summary: "too early".into(),
+            },
+            "agent:worker",
+        );
+        assert!(
+            premature_finish.is_err(),
+            "pending human input must block finish"
+        );
+        store
+            .plan_task_action(
+                PlanTaskAction::Answer {
+                    task_id: id,
+                    answer: "Control protocol".into(),
+                },
+                "operator",
+            )
+            .unwrap();
+        store
+            .plan_task_action(
+                PlanTaskAction::Attach {
+                    task_id: id,
+                    kind: "note".into(),
+                    title: "Evidence".into(),
+                    path: None,
+                    text: Some("artifact".into()),
+                },
+                "agent:worker",
+            )
+            .unwrap();
+        store
+            .plan_task_action(
+                PlanTaskAction::Finish {
+                    task_id: id,
+                    summary: "Implemented".into(),
+                },
+                "agent:worker",
+            )
+            .unwrap();
+        let detail = store.plan_task_detail(id).unwrap().unwrap();
+        assert_eq!(detail.task.state, "review");
+        assert_eq!(detail.task.finish_summary.as_deref(), Some("Implemented"));
+        assert_eq!(detail.task.artifact_ids.len(), 1);
+        assert!(detail.events.iter().any(|event| event.kind == "question"));
+        assert!(detail.events.iter().any(|event| event.kind == "answer"));
+        drop(store);
+        let reopened = Store::open(root.path()).unwrap();
+        let detail = reopened.plan_task_detail(id).unwrap().unwrap();
+        assert_eq!(detail.task.state, "review");
+        assert_eq!(detail.task.artifact_ids.len(), 1);
+        assert!(detail.events.iter().any(|event| event.kind == "finish"));
+    }
+
+    #[test]
+    fn schema_v29_migration_recreates_plan_tables_on_reopen() {
+        let (root, store) = store();
+        {
+            let conn = store.conn.lock().unwrap();
+            conn.execute_batch(
+                "DROP TABLE plan_task_artifacts;
+                 DROP TABLE plan_task_events;
+                 DROP TABLE plan_task_deps;
+                 DROP TABLE plan_tasks;
+                 PRAGMA user_version = 28;",
+            )
+            .unwrap();
+        }
+        drop(store);
+
+        let reopened = Store::open(root.path()).unwrap();
+        let version: u32 = reopened
+            .conn
+            .lock()
+            .unwrap()
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, crate::store::CURRENT_SCHEMA_VERSION);
+        let data = reopened
+            .plan_task_action(
+                PlanTaskAction::Propose {
+                    board_id: "main".into(),
+                    title: "Migrated".into(),
+                    brief: String::new(),
+                    task_key: Some("migrated".into()),
+                    depends_on: vec![],
+                    workspace_id: None,
+                    priority: 0,
+                    autonomy: "review".into(),
+                },
+                "operator",
+            )
+            .unwrap();
+        assert_eq!(data.created.len(), 1);
+    }
+
+    #[test]
+    fn batch_resolves_forward_keys_and_retries_idempotently() {
+        let (_root, store) = store();
+        let batch = || PlanTaskAction::Batch {
+            board_id: "main".into(),
+            tasks: vec![
+                PlanTaskDraft {
+                    title: "Foundation".into(),
+                    brief: String::new(),
+                    task_key: Some("foundation".into()),
+                    depends_on: vec![],
+                    workspace_id: None,
+                    priority: 0,
+                    autonomy: "review".into(),
+                },
+                PlanTaskDraft {
+                    title: "Follow-up".into(),
+                    brief: String::new(),
+                    task_key: Some("followup".into()),
+                    depends_on: vec!["foundation".into()],
+                    workspace_id: None,
+                    priority: 0,
+                    autonomy: "review".into(),
+                },
+            ],
+        };
+        let first = store.plan_task_action(batch(), "operator").unwrap();
+        assert_eq!(first.created.len(), 2);
+        let followup = first
+            .tasks
+            .iter()
+            .find(|task| task.task_key.as_deref() == Some("followup"))
+            .unwrap();
+        let foundation = first
+            .tasks
+            .iter()
+            .find(|task| task.task_key.as_deref() == Some("foundation"))
+            .unwrap();
+        assert_eq!(followup.depends_on, vec![foundation.id]);
+
+        let retry = store.plan_task_action(batch(), "operator").unwrap();
+        assert!(retry.created.is_empty());
+        assert_eq!(
+            retry.tasks.iter().map(|task| task.id).collect::<Vec<_>>(),
+            first.tasks.iter().map(|task| task.id).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn retrying_work_clears_stale_completion_and_assignment_state() {
+        let (_root, store) = store();
+        let id = propose(&store, "retry", "Retry", vec![]);
+        store
+            .agent_spawned(
+                "one",
+                "One",
+                "bash",
+                ".canvas-worktrees/one",
+                None,
+                "danger-full-access",
+                Some("main"),
+                None,
+            )
+            .unwrap();
+        for action in [
+            PlanTaskAction::SetState {
+                task_id: id,
+                state: "todo".into(),
+                reason: None,
+            },
+            PlanTaskAction::Start {
+                task_id: id,
+                agent_id: Some("one".into()),
+            },
+        ] {
+            store.plan_task_action(action, "operator").unwrap();
+        }
+        store
+            .plan_task_action(
+                PlanTaskAction::Finish {
+                    task_id: id,
+                    summary: "first submission".into(),
+                },
+                "agent:one",
+            )
+            .unwrap();
+        store
+            .plan_task_action(
+                PlanTaskAction::SetState {
+                    task_id: id,
+                    state: "doing".into(),
+                    reason: None,
+                },
+                "operator",
+            )
+            .unwrap();
+        let detail = store.plan_task_detail(id).unwrap().unwrap();
+        assert_eq!(detail.task.state, "doing");
+        assert_eq!(detail.task.agent_id.as_deref(), Some("one"));
+        assert!(detail.task.finish_summary.is_none());
+        assert!(detail.task.finished_at.is_none());
+
+        store
+            .plan_task_action(
+                PlanTaskAction::SetState {
+                    task_id: id,
+                    state: "todo".into(),
+                    reason: None,
+                },
+                "operator",
+            )
+            .unwrap();
+        let detail = store.plan_task_detail(id).unwrap().unwrap();
+        assert!(detail.task.agent_id.is_none());
+        assert!(detail.task.started_at.is_none());
+    }
+
+    #[test]
+    fn yolo_finish_skips_only_the_deliverable_review_gate() {
+        let (_root, store) = store();
+        let data = store
+            .plan_task_action(
+                PlanTaskAction::Propose {
+                    board_id: "main".into(),
+                    title: "Yolo".into(),
+                    brief: String::new(),
+                    task_key: Some("yolo".into()),
+                    depends_on: vec![],
+                    workspace_id: None,
+                    priority: 0,
+                    autonomy: "yolo".into(),
+                },
+                "operator",
+            )
+            .unwrap();
+        let id = data.detail.unwrap().task.id;
+        store
+            .plan_task_action(
+                PlanTaskAction::SetState {
+                    task_id: id,
+                    state: "todo".into(),
+                    reason: None,
+                },
+                "operator",
+            )
+            .unwrap();
+        store
+            .plan_task_action(
+                PlanTaskAction::Start {
+                    task_id: id,
+                    agent_id: None,
+                },
+                "operator",
+            )
+            .unwrap();
+        store
+            .plan_task_action(
+                PlanTaskAction::Finish {
+                    task_id: id,
+                    summary: "done".into(),
+                },
+                "agent:worker",
+            )
+            .unwrap();
+        assert_eq!(
+            store.plan_task_detail(id).unwrap().unwrap().task.state,
+            "done"
+        );
+    }
+}

@@ -67,6 +67,12 @@ pub enum ClientMsg {
         board: String,
         action: crate::store::bots::BotAction,
     },
+    /// Durable Plan-DAG task operation. One envelope keeps the control seam
+    /// small while the store module owns validation and state transitions.
+    PlanTasks {
+        request_id: String,
+        action: crate::store::tasks::PlanTaskAction,
+    },
     TaskBranches {
         request_id: String,
         workspace_id: Option<String>,
@@ -612,6 +618,9 @@ impl ClientMsg {
     /// variant not listed here is `true` so new commands stay operator-only
     /// until deliberately classified.
     pub fn is_mutation(&self) -> bool {
+        if let ClientMsg::PlanTasks { action, .. } = self {
+            return action.is_mutation();
+        }
         !matches!(
             self,
             ClientMsg::VaultList { .. }
@@ -681,6 +690,18 @@ pub enum ServerMsg {
         request_id: String,
         data: Option<crate::store::bots::BotData>,
         error: Option<String>,
+    },
+    PlanTasks {
+        request_id: String,
+        data: Option<crate::store::tasks::PlanTaskData>,
+        error: Option<String>,
+    },
+    /// Broadcast refresh after a successful Plan-DAG mutation. Carrying the
+    /// whole board graph keeps clients convergent when one completion changes
+    /// the readiness of several downstream tasks.
+    PlanTasksChanged {
+        board_id: String,
+        tasks: Vec<crate::store::tasks::PlanTask>,
     },
     TaskBranches {
         request_id: String,
@@ -960,6 +981,10 @@ pub enum ServerMsg {
         notes: Vec<SnapshotNote>,
         /// Agent-produced artifacts.
         artifacts: Vec<SnapshotArtifact>,
+        /// Durable Plan-DAG tasks across boards. Kept out of the empty wire
+        /// form for older/small boards that do not use the planner yet.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        plan_tasks: Vec<crate::store::tasks::PlanTask>,
         /// Autopilot loops across boards.
         loops: Vec<SnapshotLoop>,
         /// The board repo's git remote (https-normalized) — powers the
