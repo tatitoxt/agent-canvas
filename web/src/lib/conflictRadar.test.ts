@@ -10,7 +10,7 @@ describe("conflict radar", () => {
     ]);
     expect(conflicts).toEqual([
       {
-        scope: "workspace:w1",
+        scope: "repo:/repo",
         path: "src/app.ts",
         agents: [
           { id: "a", name: "Builder" },
@@ -39,6 +39,15 @@ describe("conflict radar", () => {
     ]);
     expect(conflicts).toHaveLength(1);
     expect(conflicts[0].scope).toBe("repo:/repo");
+  });
+
+  it("uses the shared repo scope for mixed workspace and board tasks", () => {
+    const conflicts = detectWorktreeConflicts([
+      { id: "a", name: "Workspace task", workspace_id: "w1", worktree: "/repo/.canvas-worktrees/a", paths: ["src/app.ts"] },
+      { id: "b", name: "Board task", worktree: "/repo/.canvas-worktrees/b", paths: ["src/app.ts"] },
+    ]);
+    expect(conflicts).toHaveLength(1);
+    expect(conflicts[0].agents.map((agent) => agent.id).sort()).toEqual(["a", "b"]);
   });
 
   it("treats a rename source as a collision path", () => {

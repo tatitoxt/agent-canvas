@@ -19,11 +19,11 @@ function normalizePath(path: string) {
 }
 
 function conflictScope(agent: ConflictRadarAgent) {
-  if (agent.workspace_id) return `workspace:${agent.workspace_id}`;
   const worktree = normalizePath(agent.worktree ?? "");
   const marker = "/.canvas-worktrees/";
   const index = worktree.indexOf(marker);
   if (index > 0) return `repo:${worktree.slice(0, index)}`;
+  if (agent.workspace_id) return `workspace:${agent.workspace_id}`;
   return null;
 }
 
