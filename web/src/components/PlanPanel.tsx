@@ -53,6 +53,7 @@ function moveDependencyFocus(event: KeyboardEvent<HTMLDivElement>) {
   const options = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('[role="option"]'));
   if (options.length === 0) return;
   event.preventDefault();
+  event.stopPropagation();
   const current = options.findIndex((option) => option === document.activeElement);
   const next = event.key === "Home"
     ? 0

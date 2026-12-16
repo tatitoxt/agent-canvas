@@ -133,11 +133,16 @@ test("Plan panel renders the durable dependency graph and records human decision
   const dependencyOptions = dependsList.getByRole("option");
   const foundationOption = dependencyOptions.filter({ hasText: `${foundationKey} — Foundation schema ${suffix}` });
   await expect(foundationOption).toHaveCount(1);
+  const panelBoxBeforeKeys = await panel.boundingBox();
+  expect(panelBoxBeforeKeys).not.toBeNull();
   await dependencyOptions.first().focus();
   await page.keyboard.press("ArrowDown");
   await expect(dependencyOptions.nth(1)).toBeFocused();
   await page.keyboard.press("Home");
   await expect(dependencyOptions.first()).toBeFocused();
+  const panelBoxAfterKeys = await panel.boundingBox();
+  expect(panelBoxAfterKeys?.x).toBeCloseTo(panelBoxBeforeKeys!.x, 1);
+  expect(panelBoxAfterKeys?.y).toBeCloseTo(panelBoxBeforeKeys!.y, 1);
   await foundationOption.click();
   await expect(foundationOption).toHaveAttribute("aria-selected", "true");
   await panel.getByRole("button", { name: "Add proposal" }).click();
