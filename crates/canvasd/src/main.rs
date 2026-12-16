@@ -1289,7 +1289,7 @@ fn spawn_agent_inner(
     let persist_result = if existing_id.is_some() {
         state.store.agent_restarted(&id)
     } else {
-        state.store.agent_spawned_with_bot_task(
+        state.store.agent_spawned_in_repo_with_bot_task(
             &id,
             name,
             command,
@@ -1300,6 +1300,7 @@ fn spawn_agent_inner(
             account_id,
             bot_task_id,
             bot_reservation_trusted,
+            Some(&repo_root),
         )
     };
     if let Err(e) = persist_result {

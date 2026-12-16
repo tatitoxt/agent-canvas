@@ -724,7 +724,7 @@ impl Orchestrator {
         let persist = if existing_id.is_some() {
             self.store.agent_restarted(&id)
         } else {
-            self.store.agent_spawned_with_bot_task(
+            self.store.agent_spawned_in_repo_with_bot_task(
                 &id,
                 name,
                 command,
@@ -735,6 +735,7 @@ impl Orchestrator {
                 account_id,
                 bot_task_id,
                 allow_bot_linkage,
+                Some(&repo_root),
             )
         };
         if let Err(e) = persist {

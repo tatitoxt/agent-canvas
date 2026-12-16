@@ -164,6 +164,59 @@ fn agent_repo_root_survives_workspace_deletion() {
 }
 
 #[test]
+fn spawn_repo_override_survives_workspace_deletion_race() {
+    let dir = temp_repo("agent-repo-override");
+    let workspace_repo = temp_repo("agent-repo-override-workspace");
+    let store = Store::open(&dir).unwrap();
+    store
+        .agent_spawned_in_repo_with_bot_task(
+            "racing-agent",
+            "worker",
+            "bash",
+            ".canvas-worktrees/racing-agent",
+            Some("deleted-before-persist"),
+            "auto",
+            None,
+            None,
+            None,
+            true,
+            Some(&workspace_repo),
+        )
+        .unwrap();
+    assert_eq!(
+        store.agent_repo_root("racing-agent", &dir).unwrap(),
+        workspace_repo
+    );
+    assert_eq!(
+        store
+            .agent_worktree_abs("racing-agent", &dir)
+            .unwrap()
+            .unwrap(),
+        workspace_repo.join(".canvas-worktrees/racing-agent")
+    );
+    assert_eq!(
+        store.agent_record("racing-agent").unwrap().unwrap().5,
+        None,
+        "the finished agent is detached rather than pointing at a deleted workspace"
+    );
+    assert!(
+        store
+            .agent_spawned(
+                "invalid-agent",
+                "worker",
+                "bash",
+                ".canvas-worktrees/invalid-agent",
+                Some("missing-without-override"),
+                "auto",
+                None,
+                None,
+            )
+            .is_err(),
+        "direct callers without an authoritative repo still cannot invent missing workspaces"
+    );
+}
+
+#[test]
 fn restarting_agent_preserves_identity_command_and_worktree() {
     let dir = temp_repo("agent-restart");
     let store = Store::open(&dir).unwrap();

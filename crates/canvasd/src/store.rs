@@ -1792,23 +1792,78 @@ impl Store {
         bot_task_id: Option<&str>,
         allow_bot_linkage: bool,
     ) -> Result<()> {
+        self.agent_spawned_in_repo_with_bot_task(
+            id,
+            name,
+            command,
+            worktree,
+            workspace_id,
+            permission,
+            board_id,
+            account_id,
+            bot_task_id,
+            allow_bot_linkage,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn agent_spawned_in_repo_with_bot_task(
+        &self,
+        id: &str,
+        name: &str,
+        command: &str,
+        worktree: &str,
+        workspace_id: Option<&str>,
+        permission: &str,
+        board_id: Option<&str>,
+        account_id: Option<&str>,
+        bot_task_id: Option<&str>,
+        allow_bot_linkage: bool,
+        repo_override: Option<&Path>,
+    ) -> Result<()> {
         let fallback_repo = self.repo_root.to_string_lossy().to_string();
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
+        let workspace_still_exists = workspace_id
+            .map(|workspace| {
+                tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM workspaces WHERE id = ?1)",
+                    [workspace],
+                    |row| row.get::<_, bool>(0),
+                )
+            })
+            .transpose()?
+            .unwrap_or(false);
+        // Async spawning validates the workspace before the potentially slow
+        // git worktree creation. The operator can delete that workspace while
+        // creation is still in flight; persist the finished agent as a loose
+        // node in that race rather than failing registration and abandoning
+        // its worktree. Direct store callers without the authoritative repo
+        // override still get the database's normal foreign-key rejection.
+        let persisted_workspace_id =
+            if workspace_id.is_some() && !workspace_still_exists && repo_override.is_some() {
+                None
+            } else {
+                workspace_id
+            };
         tx.execute(
             "INSERT INTO agents (id, name, command, worktree, workspace_id, permission, board_id, account_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, COALESCE(?7, 'main'), ?8)",
-            (id, name, command, worktree, workspace_id, permission, board_id, account_id),
+            (id, name, command, worktree, persisted_workspace_id, permission, board_id, account_id),
         )?;
-        let workspace_repo = workspace_id
-            .and_then(|workspace| {
-                tx.query_row(
-                    "SELECT repo FROM workspaces WHERE id = ?1",
-                    [workspace],
-                    |row| row.get::<_, String>(0),
-                )
-                .optional()
-                .ok()
-                .flatten()
+        let workspace_repo = repo_override
+            .map(|repo| repo.to_string_lossy().to_string())
+            .or_else(|| {
+                workspace_id.and_then(|workspace| {
+                    tx.query_row(
+                        "SELECT repo FROM workspaces WHERE id = ?1",
+                        [workspace],
+                        |row| row.get::<_, String>(0),
+                    )
+                    .optional()
+                    .ok()
+                    .flatten()
+                })
             })
             .unwrap_or(fallback_repo);
         tx.execute(
