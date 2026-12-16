@@ -753,7 +753,7 @@ export function SettingsPanel() {
                       {zoomOnScroll ? "on" : "off"}
                     </button>
                   </SettingsRow>
-                  <SettingsRow label="Left mouse drag" copy="Choose whether dragging empty canvas selects cards or pans the board. Middle and right mouse drag always pan.">
+                  <SettingsRow label="Left mouse drag" copy="Choose whether dragging empty canvas selects cards or pans the board. Middle and right mouse drag pan empty canvas.">
                     <select
                       className="settings-select"
                       aria-label="Left mouse drag action"
