@@ -408,6 +408,10 @@
 }
 
 .plan-form {
+  flex: none;
+  max-height: 58%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 12px;
   border-bottom: 1px solid var(--cv-glass-edge);
   background: color-mix(in srgb, var(--cv-base) 30%, transparent);
