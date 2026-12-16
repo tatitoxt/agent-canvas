@@ -3207,6 +3207,9 @@ test("expanded Library does not squeeze maximized card controls away", async ({ 
   await expect(panel).toBeVisible({ timeout: 8_000 });
   await panel.getByRole("button", { name: "Maximize panel" }).press("Enter");
   await expect(panel.getByRole("button", { name: "Restore panel size" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Expand Library" })).toBeVisible();
+  await panel.getByRole("tab", { name: "Agents" }).click();
+  await expect(panel.getByRole("tab", { name: "Agents" })).toHaveAttribute("aria-selected", "true");
   const card = await panel.boundingBox();
   expect(card).toBeTruthy();
   expect(card!.width).toBeGreaterThan(250);

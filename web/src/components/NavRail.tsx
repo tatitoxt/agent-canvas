@@ -353,6 +353,14 @@ export const NavRail = memo(function NavRail({ active, onSelect }: { active: str
 
   const [expanded, setExpanded] = useState(() => localStorage.getItem("cv-library-expanded") === "1");
   const toggleExpanded = () => setExpanded((e) => { localStorage.setItem("cv-library-expanded", e ? "0" : "1"); return !e; });
+  useEffect(() => {
+    const collapse = () => {
+      localStorage.setItem("cv-library-expanded", "0");
+      setExpanded(false);
+    };
+    window.addEventListener("cv:collapse-library", collapse);
+    return () => window.removeEventListener("cv:collapse-library", collapse);
+  }, []);
   const railRef = useRef<HTMLDivElement>(null);
   const tools: { icon?: string; img?: string; label: string; hint: string; onClick: () => void; key?: string; color?: string; fact?: string; badgeN?: number }[] = [
     { icon: "git", label: "Source Control", hint: `worktrees, push an agent's branch${gitAgents.length ? ` — ${gitAgents.length} live` : ""}`, onClick: () => onSelect("sc"), key: "sc", badgeN: gitAgents.length },

@@ -19,6 +19,10 @@ import type { BoardState } from "./board";
 type SliceSet = (partial: Partial<BoardState> | ((state: BoardState) => Partial<BoardState>)) => void;
 type SliceGet = () => BoardState;
 
+function collapseExpandedLibrary() {
+  if (typeof window !== "undefined") window.dispatchEvent(new Event("cv:collapse-library"));
+}
+
 function minimapLayoutAtWidth(get: SliceGet, width: number, dockOpenOverride?: boolean) {
   const lane = 320 + get().rightRailLane;
   const dockOpen = (dockOpenOverride ?? get().commandDockOpen) && !get().chromeHidden;
@@ -810,6 +814,7 @@ export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState,
     if (!n) return;
     // Deska's maximize: fill the viewport; click again and the card goes
     // back to exactly the rect it floated at before.
+    if (!n.maximized) collapseExpandedLibrary();
     const m = n.maximized
       ? { ...n, maximized: false, ...(n.prevRect ?? {}) }
       : {
@@ -913,6 +918,7 @@ export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState,
     const board = get().activeBoard;
     const n = get().termNodes[board]?.[id];
     if (!n) return;
+    if (!n.maximized) collapseExpandedLibrary();
     const m = n.maximized
       ? { ...n, maximized: false, ...(n.prevRect ?? {}) }
       : {
