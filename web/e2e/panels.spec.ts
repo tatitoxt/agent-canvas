@@ -785,6 +785,9 @@ test("Settings sections isolate controls and compact width scales proportionally
   expect(Math.abs(compactGeometry.layoutWidth - compactGeometry.measureWidth)).toBeLessThan(2);
   expect(Math.abs(compactGeometry.navTop - compactGeometry.layoutTop)).toBeLessThan(3);
   expect(compactGeometry.mainLeft).toBeGreaterThan(compactGeometry.navRight - 2);
+  await settings.getByRole("tab", { name: "Agents" }).click();
+  await expect(settings.getByText("CLI diagnostics", { exact: true })).toBeVisible();
+  await expect.poll(async () => settings.locator(".settings-content").evaluate((content) => content.scrollWidth - content.clientWidth)).toBeLessThanOrEqual(2);
   await expect(settings.getByRole("tab", { name: "Keyboard" })).toBeVisible();
 });
 
