@@ -195,12 +195,14 @@ function AutonomySelect({
         aria-label={`${ariaLabel}: ${autonomyLabel(value)}`}
         aria-haspopup="listbox"
         aria-expanded={open}
-        disabled={disabled}
+        aria-disabled={disabled || undefined}
         onClick={() => {
+          if (disabled) return;
           if (!open) focusMenuOnOpen.current = true;
           setOpen(!open);
         }}
         onKeyDown={(event) => {
+          if (disabled) return;
           if (event.key === "Escape" && open) {
             event.preventDefault();
             event.stopPropagation();

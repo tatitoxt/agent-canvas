@@ -317,6 +317,7 @@ test("Plan autonomy controls approve chains and restore stop gates", async ({ pa
     await page.keyboard.press("ArrowDown");
     await expect(yoloOption).toBeFocused();
     await page.keyboard.press("Enter");
+    await expect(autonomy).toBeFocused();
 
     const rootNode = plan.locator(`[data-testid='plan-graph-task-${rootId}']`);
     const targetNode = plan.locator(`[data-testid='plan-graph-task-${targetId}']`);
@@ -331,6 +332,7 @@ test("Plan autonomy controls approve chains and restore stop gates", async ({ pa
 
     await autonomy.click();
     await page.getByRole("option", { name: "stop before this" }).click();
+    await expect(autonomy).toBeFocused();
     await expect(autonomy).toContainText("stop before this", { timeout: 8_000 });
     await expect(detail).toContainText("Proposed");
     await detail.getByRole("button", { name: "Approve" }).click();

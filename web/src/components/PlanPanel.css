@@ -668,7 +668,7 @@
   padding-bottom: 5px;
 }
 
-.plan-autonomy-trigger:disabled {
+.plan-autonomy-trigger[aria-disabled="true"] {
   cursor: default;
   opacity: 0.62;
 }
