@@ -49,7 +49,7 @@ function autonomyText(task: SnapshotPlanTask): string | null {
 }
 
 function moveDependencyFocus(event: KeyboardEvent<HTMLDivElement>) {
-  if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+  if (event.metaKey || event.ctrlKey || event.altKey) return;
   if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
   const options = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('[role="option"]'));
   if (options.length === 0) return;

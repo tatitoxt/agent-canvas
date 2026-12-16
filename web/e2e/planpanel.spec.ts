@@ -143,6 +143,10 @@ test("Plan panel renders the durable dependency graph and records human decision
   await dependencyOptions.first().focus();
   await page.keyboard.press("ArrowDown");
   await expect(dependencyOptions.nth(1)).toBeFocused();
+  await page.keyboard.press("Shift+ArrowUp");
+  await expect(dependencyOptions.first()).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(dependencyOptions.nth(1)).toBeFocused();
   await page.keyboard.press("Home");
   await expect(dependencyOptions.first()).toBeFocused();
   await page.keyboard.press("Control+Home");
