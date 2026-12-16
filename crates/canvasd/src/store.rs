@@ -2304,12 +2304,35 @@ impl Store {
         Ok(())
     }
 
-    /// End the active automation occurrence for a node whose process is being
-    /// replaced by a fresh conversation. Respawn/resume continuations keep
-    /// their occurrence; only an explicitly fresh session supersedes it.
+    /// Park the active automation occurrence before a fresh conversation
+    /// starts in the same node. The parked state is deliberately not enough
+    /// for guardrail or grant restoration: if the daemon dies mid-launch, the
+    /// surviving shell is treated as fresh rather than as the old automation.
+    pub fn automation_fresh_pending_agent(&self, agent_id: &str) -> Result<()> {
+        self.conn.lock().unwrap().execute(
+            "UPDATE automation_ticks SET state='fresh_pending' WHERE agent_id=?1 AND state='started'",
+            [agent_id],
+        )?;
+        Ok(())
+    }
+
+    /// A fresh launch that never completed registration can hand the node
+    /// back to the prior conversation without losing its automation policy.
+    pub fn automation_reactivate_fresh_pending_agent(&self, agent_id: &str) -> Result<()> {
+        self.conn.lock().unwrap().execute(
+            "UPDATE automation_ticks SET state='started' WHERE agent_id=?1 AND state='fresh_pending'",
+            [agent_id],
+        )?;
+        Ok(())
+    }
+
+    /// End the active or freshly parked automation occurrence for a node
+    /// whose replacement process launched successfully. Respawn/resume
+    /// continuations keep their occurrence; only an explicitly fresh session
+    /// supersedes it.
     pub fn automation_supersede_agent(&self, agent_id: &str) -> Result<()> {
         self.conn.lock().unwrap().execute(
-            "UPDATE automation_ticks SET state='superseded' WHERE agent_id=?1 AND state='started'",
+            "UPDATE automation_ticks SET state='superseded' WHERE agent_id=?1 AND state IN ('started','fresh_pending')",
             [agent_id],
         )?;
         Ok(())
@@ -4532,6 +4555,51 @@ mod schedule_claim_tests {
         db.automation_supersede_agent("worker").unwrap();
         assert_eq!(db.automation_id_for_agent("worker").unwrap(), None);
         assert_eq!(db.automation_guardrails_for_agent("worker").unwrap(), None);
+        let state: String = db
+            .conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT state FROM automation_ticks WHERE automation_id='a' AND agent_id='worker'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(state, "superseded");
+    }
+
+    #[test]
+    fn fresh_pending_hides_policy_until_failure_or_success_resolves_it() {
+        let root = tempfile::tempdir().unwrap();
+        let db = Store::open(root.path()).unwrap();
+        db.automation_created(
+            "a",
+            "review",
+            "check",
+            "codex",
+            None,
+            "supervised",
+            9,
+            "deny",
+            Some(60),
+        )
+        .unwrap();
+        db.automation_manual_started("a", "worker", 9, "deny")
+            .unwrap();
+
+        db.automation_fresh_pending_agent("worker").unwrap();
+        assert_eq!(db.automation_id_for_agent("worker").unwrap(), None);
+        assert_eq!(db.automation_guardrails_for_agent("worker").unwrap(), None);
+
+        db.automation_reactivate_fresh_pending_agent("worker")
+            .unwrap();
+        assert_eq!(
+            db.automation_guardrails_for_agent("worker").unwrap(),
+            Some((9, "deny".to_string()))
+        );
+
+        db.automation_fresh_pending_agent("worker").unwrap();
+        db.automation_supersede_agent("worker").unwrap();
         let state: String = db
             .conn
             .lock()

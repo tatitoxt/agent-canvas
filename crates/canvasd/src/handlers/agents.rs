@@ -495,6 +495,14 @@ pub(crate) fn handle_fresh_agent_session(
         });
         return;
     }
+    if let Err(error) = state.store.automation_fresh_pending_agent(&agent_id) {
+        let _ = state.store.agent_resume_failed(&agent_id);
+        send_control(ServerMsg::Error {
+            agent_id: Some(agent_id),
+            message: format!("could not retire the prior automation run safely: {error}"),
+        });
+        return;
+    }
     match spawn_agent_inner(
         state,
         Some(&row.0),
@@ -542,6 +550,12 @@ pub(crate) fn handle_fresh_agent_session(
         }
         Err(error) => {
             let _ = state.store.agent_resume_failed(&agent_id);
+            if let Err(reactivate_error) = state
+                .store
+                .automation_reactivate_fresh_pending_agent(&agent_id)
+            {
+                warn!(error = %reactivate_error, agent_id = %agent_id, "failed to restore automation run after fresh launch failure");
+            }
             send_control(ServerMsg::Error {
                 agent_id: Some(agent_id),
                 message: error.to_string(),

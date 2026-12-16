@@ -1190,6 +1190,12 @@ impl Orchestrator {
         self.store
             .agent_resume_started(agent_id)
             .map_err(|e| e.to_string())?;
+        if let Err(error) = self.store.automation_fresh_pending_agent(agent_id) {
+            let _ = self.store.agent_resume_failed(agent_id);
+            return Err(format!(
+                "could not retire the prior automation run safely: {error}"
+            ));
+        }
         let resumed = self.spawn_internal(
             Some(&row.0),
             None,
@@ -1210,6 +1216,12 @@ impl Orchestrator {
             Ok(value) => value,
             Err(error) => {
                 let _ = self.store.agent_resume_failed(agent_id);
+                if let Err(reactivate_error) = self
+                    .store
+                    .automation_reactivate_fresh_pending_agent(agent_id)
+                {
+                    tracing::warn!(error = %reactivate_error, agent_id = %agent_id, "failed to restore automation run after fresh launch failure");
+                }
                 return Err(error);
             }
         };
