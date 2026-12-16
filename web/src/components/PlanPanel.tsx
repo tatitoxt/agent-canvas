@@ -216,6 +216,7 @@ function PlanPanelInner({ panelId }: { panelId?: string }) {
     () => sortTasks(Object.values(planTasks).filter((task) => task.board_id === activeBoard)),
     [planTasks, activeBoard],
   );
+  const reviewQueue = useMemo(() => tasks.filter((task) => task.state === "review"), [tasks]);
   const byId = useMemo(() => new Map(tasks.map((task) => [task.id, task])), [tasks]);
   const selected = selectedId == null ? undefined : byId.get(selectedId);
   const visibleWorkspaces = useMemo(
@@ -353,11 +354,36 @@ function PlanPanelInner({ panelId }: { panelId?: string }) {
     }
   };
 
+  const nextReviewIdAfter = (currentId: number): number | null => {
+    const index = reviewQueue.findIndex((task) => task.id === currentId);
+    const next = index >= 0
+      ? reviewQueue[index + 1] ?? reviewQueue.find((task) => task.id !== currentId)
+      : reviewQueue[0];
+    return next && next.id !== currentId ? next.id : null;
+  };
+
+  const advanceReviewSelection = (fromId: number, nextId: number | null) => {
+    if (nextId == null) return;
+    const store = usePlanUiStore.getState();
+    if (store.snapshots[cacheKey]?.selectedId !== fromId) return;
+    store.updateSnapshot(cacheKey, (current) => current.selectedId === fromId ? { ...current, selectedId: nextId } : current);
+  };
+
+  const runReviewDecision = async (action: PlanTaskAction, success: string): Promise<void> => {
+    const currentId = action.op === "set_state" ? action.task_id : null;
+    const nextId = currentId == null ? null : nextReviewIdAfter(currentId);
+    const data = await run(action, success);
+    if (data && currentId != null) advanceReviewSelection(currentId, nextId);
+  };
+
   const submitComposer = async () => {
     if (!selected || !composer?.text.trim()) return;
     const text = composer.text.trim();
     const submittedComposer = composer;
     const submittedTaskId = selected.id;
+    const nextReviewId = selected.state === "review" && (composer.kind === "sendback" || composer.kind === "reject")
+      ? nextReviewIdAfter(selected.id)
+      : null;
     const action: PlanTaskAction = composer.kind === "reject"
       ? { op: "set_state", task_id: selected.id, state: "rejected", reason: text }
       : composer.kind === "sendback"
@@ -375,7 +401,10 @@ function PlanPanelInner({ panelId }: { panelId?: string }) {
       sendback: "Plan task sent back to the agent.",
     }[composer.kind];
     const data = await run(action, success);
-    if (data) clearSavedPlanComposer(submittedTaskId, submittedComposer);
+    if (data) {
+      clearSavedPlanComposer(submittedTaskId, submittedComposer);
+      if (nextReviewId != null) advanceReviewSelection(submittedTaskId, nextReviewId);
+    }
   };
 
   const draftScope = useMemo(
@@ -592,7 +621,7 @@ function PlanPanelInner({ panelId }: { panelId?: string }) {
                 )}
                 {selected.state === "review" && (
                   <>
-                    <button type="button" className="plan-button primary" disabled={busy} onClick={() => void run({ op: "set_state", task_id: selected.id, state: "done" }, "Plan task accepted.")}>Accept done</button>
+                    <button type="button" className="plan-button primary" disabled={busy} onClick={() => void runReviewDecision({ op: "set_state", task_id: selected.id, state: "done" }, "Plan task accepted.")}>Accept done</button>
                     <button type="button" className="plan-button" disabled={busy} onClick={() => setComposer({ kind: "sendback", text: "" })}>Send back</button>
                   </>
                 )}

@@ -224,6 +224,57 @@ test("Plan panel renders the durable dependency graph and records human decision
   await expect(panel.getByTestId("plan-column-rejected")).toContainText(`Human decision task ${suffix}`);
 });
 
+test("Plan review decisions advance through the review queue", async ({ page }) => {
+  const { port, token, vault, repo } = stack();
+  const suffix = Date.now().toString().slice(-6);
+  try {
+    const titles = [
+      `First review task ${suffix}`,
+      `Second review task ${suffix}`,
+      `Third review task ${suffix}`,
+    ];
+    const ids: number[] = [];
+    for (const [index, title] of titles.entries()) {
+      const created = await planAction(port, token, {
+        op: "propose",
+        board_id: "main",
+        title,
+        brief: `Review queue fixture ${index + 1}`,
+        task_key: `E2E-REVIEW-${suffix}-${index + 1}`,
+        priority: 10 - index,
+      });
+      const taskId = created.detail.task.id;
+      ids.push(taskId);
+      await planAction(port, token, { op: "set_state", task_id: taskId, state: "todo" });
+      await planAction(port, token, { op: "start", task_id: taskId });
+      await planAction(port, token, { op: "finish", task_id: taskId, summary: `Finished fixture ${index + 1}` });
+    }
+
+    await page.addInitScript((v) => localStorage.setItem("cv-vault-dir", v), vault);
+    await page.goto(`http://127.0.0.1:${port}/?token=${token}`);
+    await expect(page.locator(".react-flow")).toBeVisible({ timeout: 15_000 });
+    await page.locator("button[title^='Tools —']").click();
+    await page.getByRole("dialog", { name: "Tools panel" }).getByRole("button", { name: "Add Plan to canvas" }).click();
+    const plan = page.locator(".react-flow__node[data-id='panel-plan']");
+    await expect(plan).toBeVisible();
+
+    await plan.locator(`[data-testid='plan-graph-task-${ids[0]}'],[data-testid='plan-task-${ids[0]}']`).click();
+    const detail = plan.getByTestId("plan-detail");
+    await expect(detail).toContainText(titles[0]);
+    await detail.getByRole("button", { name: "Accept done" }).click();
+    await expect(detail).toContainText(titles[1], { timeout: 8_000 });
+    await expect(detail).toContainText("Finished fixture 2");
+
+    await detail.getByRole("button", { name: "Send back" }).click();
+    await detail.locator("textarea").fill("Tighten the validation evidence.");
+    await detail.getByRole("button", { name: "Save" }).click();
+    await expect(detail).toContainText(titles[2], { timeout: 8_000 });
+    await expect(detail).toContainText("Finished fixture 3");
+  } finally {
+    removePlanTasksForBoard(repo, "main");
+  }
+});
+
 test("Inbox surfaces Plan questions and opens the selected task", async ({ page }) => {
   const { port, token, vault } = stack();
   const suffix = Date.now().toString().slice(-6);
