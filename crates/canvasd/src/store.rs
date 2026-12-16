@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 29;
+pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 30;
 const PENDING_RESTORE: &str = "restore-pending.db";
 const APPLYING_RESTORE: &str = "restore-applying.db";
 
@@ -894,7 +894,12 @@ impl Store {
                     artifact_id TEXT NOT NULL,
                     created_at TEXT NOT NULL DEFAULT(datetime('now')),
                     PRIMARY KEY(task_id,artifact_id)
-                );",
+                );
+                -- v29 → v30: caller-owned task keys are database-global. That
+                -- lets a workspace move boards without key collisions or
+                -- ambiguity when an edge still points at work left behind.
+                CREATE UNIQUE INDEX IF NOT EXISTS plan_tasks_task_key_unique
+                  ON plan_tasks(task_key) WHERE task_key IS NOT NULL;",
             )?;
             migration.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)?;
             migration.commit()?;

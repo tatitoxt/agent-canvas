@@ -392,21 +392,14 @@ fn tasks_for_board(
     Ok(tasks)
 }
 
-fn resolve_dependency(
-    tx: &Transaction<'_>,
-    board_id: &str,
-    reference: &PlanTaskRef,
-) -> Result<i64> {
+fn resolve_dependency(tx: &Transaction<'_>, reference: &PlanTaskRef) -> Result<i64> {
     if let PlanTaskRef::Id(id) = reference {
-        let same_board: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM plan_tasks WHERE id=?1 AND board_id=?2)",
-            (*id, board_id),
+        let exists: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM plan_tasks WHERE id=?1)",
+            [*id],
             |row| row.get(0),
         )?;
-        ensure!(
-            same_board,
-            "dependency task {id} is unavailable on this board"
-        );
+        ensure!(exists, "dependency task {id} does not exist");
         return Ok(*id);
     }
     let PlanTaskRef::Key(key) = reference else {
@@ -416,12 +409,12 @@ fn resolve_dependency(
     ensure!(!key.is_empty(), "dependency references cannot be empty");
     let id = tx
         .query_row(
-            "SELECT id FROM plan_tasks WHERE board_id=?1 AND task_key=?2",
-            (board_id, key),
+            "SELECT id FROM plan_tasks WHERE task_key=?1",
+            [key],
             |row| row.get::<_, i64>(0),
         )
         .optional()?;
-    id.ok_or_else(|| anyhow::anyhow!("dependency task '{key}' does not exist on this board"))
+    id.ok_or_else(|| anyhow::anyhow!("dependency task '{key}' does not exist"))
 }
 
 fn insert_dependency(tx: &Transaction<'_>, task_id: i64, depends_on: i64) -> Result<()> {
@@ -445,13 +438,12 @@ fn insert_dependency(tx: &Transaction<'_>, task_id: i64, depends_on: i64) -> Res
 
 fn insert_dependencies(
     tx: &Transaction<'_>,
-    board_id: &str,
     task_id: i64,
     references: &[PlanTaskRef],
 ) -> Result<()> {
     let mut resolved = BTreeSet::new();
     for reference in references {
-        resolved.insert(resolve_dependency(tx, board_id, reference)?);
+        resolved.insert(resolve_dependency(tx, reference)?);
     }
     for depends_on in resolved {
         insert_dependency(tx, task_id, depends_on)?;
@@ -504,22 +496,24 @@ fn insert_draft(
     if let Some(key) = &task_key {
         let existing = tx
             .query_row(
-                "SELECT id,title,brief,workspace_id,autonomy,priority FROM plan_tasks WHERE board_id=?1 AND task_key=?2",
-                (board_id, key),
+                "SELECT id,board_id,title,brief,workspace_id,autonomy,priority FROM plan_tasks WHERE task_key=?1",
+                [key],
                 |row| {
                     Ok((
                         row.get::<_, i64>(0)?,
                         row.get::<_, String>(1)?,
                         row.get::<_, String>(2)?,
-                        row.get::<_, Option<String>>(3)?,
-                        row.get::<_, String>(4)?,
-                        row.get::<_, i64>(5)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, Option<String>>(4)?,
+                        row.get::<_, String>(5)?,
+                        row.get::<_, i64>(6)?,
                     ))
                 },
             )
             .optional()?;
         if let Some((
             id,
+            existing_board,
             existing_title,
             existing_brief,
             existing_workspace,
@@ -527,6 +521,10 @@ fn insert_draft(
             existing_priority,
         )) = existing
         {
+            ensure!(
+                existing_board == board_id,
+                "task key '{key}' already exists on another board"
+            );
             let same_fields = existing_title == draft.title.trim()
                 && existing_brief == draft.brief
                 && existing_workspace == draft.workspace_id
@@ -543,7 +541,7 @@ fn insert_draft(
             let requested_deps = draft
                 .depends_on
                 .iter()
-                .map(|reference| resolve_dependency(tx, board_id, reference))
+                .map(|reference| resolve_dependency(tx, reference))
                 .collect::<Result<BTreeSet<_>>>()?;
             ensure!(
                 existing_deps == requested_deps,
@@ -673,7 +671,7 @@ impl Store {
                     conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
                 let (task_id, created) = insert_draft(&tx, &board_id, &draft, actor)?;
                 if created {
-                    insert_dependencies(&tx, &board_id, task_id, &draft.depends_on)?;
+                    insert_dependencies(&tx, task_id, &draft.depends_on)?;
                 }
                 let detail = detail(&tx, task_id)?
                     .ok_or_else(|| anyhow::anyhow!("created task is missing"))?;
@@ -718,7 +716,7 @@ impl Store {
                 }
                 for (draft, id) in tasks.iter().zip(&ids) {
                     if created.contains(id) {
-                        insert_dependencies(&tx, &board_id, *id, &draft.depends_on)?;
+                        insert_dependencies(&tx, *id, &draft.depends_on)?;
                     }
                 }
                 let mut out = Vec::with_capacity(ids.len());
@@ -1578,6 +1576,58 @@ mod tests {
         assert!(store.node_moved_to_board("ws", "other").unwrap());
         let detail = store.plan_task_detail(id).unwrap().unwrap();
         assert_eq!(detail.task.board_id, "other");
+    }
+
+    #[test]
+    fn moving_a_workspace_preserves_keyed_retries_and_global_keys() {
+        let (_root, store) = store();
+        store.board_created("other", "Other").unwrap();
+        store
+            .workspace_created("ws", "Workspace", ".", Some("main"))
+            .unwrap();
+        let root = propose(&store, "root", "Root", vec![]);
+        let child_action = |board_id: &str| PlanTaskAction::Propose {
+            board_id: board_id.into(),
+            title: "Child".into(),
+            brief: "same instructions".into(),
+            task_key: Some("child".into()),
+            depends_on: vec!["root".into()],
+            workspace_id: Some("ws".into()),
+            priority: 0,
+            autonomy: "review".into(),
+        };
+        let first = store
+            .plan_task_action(child_action("main"), "operator")
+            .unwrap();
+        let child_id = first.detail.unwrap().task.id;
+        assert!(store.node_moved_to_board("ws", "other").unwrap());
+
+        let retry = store
+            .plan_task_action(child_action("other"), "operator")
+            .unwrap();
+        assert!(retry.created.is_empty());
+        assert_eq!(retry.detail.unwrap().task.id, child_id);
+        let detail = store.plan_task_detail(child_id).unwrap().unwrap();
+        assert_eq!(detail.task.board_id, "other");
+        assert_eq!(detail.task.depends_on, vec![root]);
+
+        let collision = store.plan_task_action(
+            PlanTaskAction::Propose {
+                board_id: "main".into(),
+                title: "Collision".into(),
+                brief: String::new(),
+                task_key: Some("child".into()),
+                depends_on: vec![],
+                workspace_id: None,
+                priority: 0,
+                autonomy: "review".into(),
+            },
+            "operator",
+        );
+        assert!(
+            collision.is_err(),
+            "caller-owned keys stay globally unambiguous across boards"
+        );
     }
 
     #[test]
