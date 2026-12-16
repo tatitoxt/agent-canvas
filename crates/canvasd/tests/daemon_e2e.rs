@@ -4484,8 +4484,19 @@ async fn slow_delegated_worktree_creation_does_not_block_control_messages() {
         board_first.iter().any(|m| m["type"] == "board_created"),
         "board creation waited behind delegated worktree creation: {board_first:?}"
     );
+    // Direct duplicate replies share the socket writer with forwarded board
+    // broadcasts but do not have a guaranteed relative order against them.
+    // Wait for both halves instead of assuming the original edge arrives first.
+    let saw_delegation = std::cell::Cell::new(false);
+    let saw_duplicate = std::cell::Cell::new(false);
     let delegated = collect_until(&mut ws, Duration::from_secs(5), |m| {
-        m["type"] == "delegation_already_accepted" && m["request_id"] == "slow-delegate"
+        if m["type"] == "delegation" && m["request_id"] == "slow-delegate" {
+            saw_delegation.set(true);
+        }
+        if m["type"] == "delegation_already_accepted" && m["request_id"] == "slow-delegate" {
+            saw_duplicate.set(true);
+        }
+        saw_delegation.get() && saw_duplicate.get()
     })
     .await;
     assert!(
