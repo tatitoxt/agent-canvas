@@ -1,5 +1,7 @@
 type CanvasBounds = { left: number; top: number; bottom: number };
 
+export const COLLAPSED_LIBRARY_WIDTH = 48;
+
 /** Canvas geometry starts below the fixed topbar. Bottom chrome stays at the
  * bottom in compact layouts, so it never inflates this top reserve. */
 export function readSafeCanvasTop(canvasBounds: CanvasBounds) {
@@ -45,11 +47,21 @@ export function readSafeMaximizeScreenRect() {
   let { left, top, right, bottom } = fallback;
   for (const selector of MAXIMIZE_CHROME_SELECTORS) {
     for (const element of Array.from(document.querySelectorAll<HTMLElement>(selector))) {
-      // The expanded Library is a temporary wide menu, not part of the slim
-      // permanent rail. Treating it as a hard edge can squeeze a maximized
-      // card until even its close button is unreachable on narrow screens.
-      if (element.classList.contains("cv-left-rail-library-expanded")) continue;
-      const rect = element.getBoundingClientRect();
+      const measured = element.getBoundingClientRect();
+      // Maximizing collapses the temporary expanded Library before the card
+      // opens, but measurement happens in the same click before React commits
+      // that collapse. Use the collapsed rail width for its hard edge.
+      const expandedLibrary = element.classList.contains("cv-left-rail-library-expanded");
+      const rect = expandedLibrary
+        ? {
+            left: measured.left,
+            right: measured.left + COLLAPSED_LIBRARY_WIDTH,
+            top: measured.top,
+            bottom: measured.bottom,
+            width: COLLAPSED_LIBRARY_WIDTH,
+            height: measured.height,
+          }
+        : measured;
       if (rect.width <= 0 || rect.height <= 0) continue;
       const centerX = rect.left + rect.width / 2;
       const centerY = rect.top + rect.height / 2;

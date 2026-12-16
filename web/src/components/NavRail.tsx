@@ -1,6 +1,7 @@
 import { ChromeCount } from "./ChromeCount";
 import { memo, useEffect, useRef, useState } from "react";
 import { useBoard } from "../store/board";
+import { COLLAPSED_LIBRARY_WIDTH } from "../board/viewportChrome";
 import { Icon } from "./icons";
 
 const railCol: React.CSSProperties = {
@@ -464,6 +465,8 @@ export const NavRail = memo(function NavRail({ active, onSelect }: { active: str
           padding: expanded ? 0 : bubble.padding,
           gap: expanded ? 0 : bubble.gap,
           flex: "0 1 auto",
+          width: expanded ? undefined : COLLAPSED_LIBRARY_WIDTH,
+          minWidth: 0,
           minHeight: 0,
           overflow: "hidden",
         }}
@@ -520,7 +523,7 @@ export const NavRail = memo(function NavRail({ active, onSelect }: { active: str
       </nav>
       <div style={{ flex: 1 }} />
 
-      <div style={{ display: "flex", gap: 8, pointerEvents: "auto", marginBottom: bottomChromeLift }}>
+      <div style={{ display: "flex", flexDirection: expanded ? "row" : "column", alignItems: "center", gap: 8, pointerEvents: "auto", marginBottom: bottomChromeLift }}>
         <ExtrasBubble side="left" onSelect={onSelect} />
         <OrchestratorsBubble />
       </div>

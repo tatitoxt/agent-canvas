@@ -3212,7 +3212,9 @@ test("expanded Library does not squeeze maximized card controls away", async ({ 
   await expect(panel.getByRole("tab", { name: "Agents" })).toHaveAttribute("aria-selected", "true");
   const card = await panel.boundingBox();
   expect(card).toBeTruthy();
-  expect(card!.width).toBeGreaterThan(250);
+  expect(card!.width).toBeGreaterThan(220);
+  const railRight = await page.locator(".cv-left-rail > nav").first().evaluate((rail) => rail.getBoundingClientRect().right);
+  expect(card!.x).toBeGreaterThanOrEqual(railRight + 9);
   const close = panel.getByRole("button", { name: "Close panel" });
   await expect(close).toBeVisible();
   const closeHit = await close.evaluate((button) => {
