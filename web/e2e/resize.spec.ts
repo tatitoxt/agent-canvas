@@ -251,6 +251,33 @@ test("compact resize keeps bottom chrome at the bottom and avoids it", async ({ 
   }
 });
 
+test("narrow bottom dock scales in place instead of relocating", async ({ page }) => {
+  await page.setViewportSize({ width: 480, height: 620 });
+  await boot(page);
+  const geometry = await page.evaluate(() => {
+    const dock = document.querySelector<HTMLElement>(".cv-bottom-dock");
+    const shortcuts = document.querySelector<HTMLElement>(".cv-bottom-dock-shortcuts-wrap")?.getBoundingClientRect();
+    const dex = document.querySelector<HTMLElement>(".cv-bottom-dock-dex-wrap")?.getBoundingClientRect();
+    if (!dock || !shortcuts || !dex) return null;
+    return {
+      scale: new DOMMatrixReadOnly(getComputedStyle(dock).transform).a,
+      shortcutsTop: shortcuts.top,
+      dexTop: dex.top,
+      dockLeft: dock.getBoundingClientRect().left,
+      dockRight: dock.getBoundingClientRect().right,
+      viewportHeight: window.innerHeight,
+      viewportWidth: window.innerWidth,
+    };
+  });
+  expect(geometry).toBeTruthy();
+  expect(geometry!.scale).toBeGreaterThan(0.8);
+  expect(geometry!.scale).toBeLessThan(0.9);
+  expect(geometry!.shortcutsTop).toBeGreaterThan(geometry!.viewportHeight * 0.65);
+  expect(geometry!.dexTop).toBeGreaterThan(geometry!.viewportHeight * 0.65);
+  expect(geometry!.dockLeft).toBeGreaterThanOrEqual(0);
+  expect(geometry!.dockRight).toBeLessThanOrEqual(geometry!.viewportWidth + 1);
+});
+
 test("resize affordance is invisible — no visible dots, fat perimeter hit zones", async ({ page }) => {
   await boot(page);
   const card = await openPanelCard(page);

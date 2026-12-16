@@ -694,6 +694,10 @@ function readDexHistory(key: string): string[] {
   }
 }
 
+const BOTTOM_DOCK_REFERENCE_WIDTH = 540;
+const BOTTOM_DOCK_SCREEN_PADDING = 24;
+const BOTTOM_DOCK_MIN_SCALE = 0.58;
+
 /** Bottom dock — the wide Dex pill sits dead-center at the bottom of
  * the screen. A 3-column grid keeps it exactly on the 50% axis:
  * create on its left, the small round inbox on its right. */
@@ -704,7 +708,7 @@ export const BottomDock = memo(function BottomDock({ active, onSelect, onOpenFil
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
   }, []);
-  const dockScale = Math.min(1, Math.max(0.58, (viewportWidth - 24) / 540));
+  const dockScale = Math.min(1, Math.max(BOTTOM_DOCK_MIN_SCALE, (viewportWidth - BOTTOM_DOCK_SCREEN_PADDING) / BOTTOM_DOCK_REFERENCE_WIDTH));
   const canvasId = useBoard((s) => s.canvasId);
   const historyKey = canvasId
     ? `${DEX_HISTORY_KEY}:${encodeURIComponent(canvasId)}`
