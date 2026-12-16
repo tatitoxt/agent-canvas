@@ -201,9 +201,20 @@ function AutonomySelect({
           setOpen(!open);
         }}
         onKeyDown={(event) => {
+          if (event.key === "Escape" && open) {
+            event.preventDefault();
+            event.stopPropagation();
+            closeAndFocusTrigger();
+            return;
+          }
           if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
           event.preventDefault();
           event.stopPropagation();
+          if (open) {
+            const selected = menuRef.current?.querySelector<HTMLElement>('[aria-selected="true"]');
+            (selected ?? menuRef.current?.querySelector<HTMLElement>('[role="option"]'))?.focus();
+            return;
+          }
           focusMenuOnOpen.current = true;
           setOpen(true);
         }}
