@@ -229,6 +229,7 @@ function Board() {
   const [mmSize, setMmSize] = useState(readMinimapSize);
   const minimapVisible = useBoard((s) => s.minimapVisible);
   const zoomOnScroll = useBoard((s) => s.zoomOnScroll);
+  const leftDragAction = useBoard((s) => s.leftDragAction);
   const bottom = minimapVisible
     ? bottomLayout(windowWidth, mmSize.w, commandDockLane,
       commandDockOpen && !chromeHidden && !dockedCommandCenter ? 320 + rightRailLane : 0)
@@ -617,8 +618,8 @@ function Board() {
         }}
         minZoom={0.15}
         maxZoom={2}
-        selectionOnDrag
-        panOnDrag={[1, 2]}
+        selectionOnDrag={leftDragAction === "select"}
+        panOnDrag={leftDragAction === "select" ? [1, 2] : [0, 1, 2]}
         panOnScroll={!zoomOnScroll}
         zoomOnScroll={zoomOnScroll}
         // Keep nodes mounted across panning. Terminal cards in particular are

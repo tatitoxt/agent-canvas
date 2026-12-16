@@ -147,7 +147,7 @@ type SettingsGroup = "Workspace" | "Support";
 
 const SETTINGS_SECTIONS: { key: SettingsSectionKey; label: string; group: SettingsGroup; icon: string; keywords: string; description: string }[] = [
   { key: "appearance", label: "Appearance", group: "Workspace", icon: "eye", keywords: "theme color dark light paper sepia obsidian terminal font size preview use obsidian theme use sepia theme use paper theme terminal font size", description: "Theme, preview and terminal typography." },
-  { key: "canvas", label: "Canvas", group: "Workspace", icon: "canvas", keywords: "canvas cards card summaries under titles alignment snap when dropping cards clear exited agents undo card movement vault board actions undo agents command center dock right rail canvas minimap minimap visibility map navigation overview mouse wheel zoom scroll pan", description: "How the canvas reads, lands and remembers work." },
+  { key: "canvas", label: "Canvas", group: "Workspace", icon: "canvas", keywords: "canvas cards card summaries under titles alignment snap when dropping cards clear exited agents undo card movement vault board actions undo agents command center dock right rail canvas minimap minimap visibility map navigation overview mouse wheel zoom scroll pan left mouse drag select cards pan canvas board inventory open agent terminals exited agents open panels terminal cards workspace frames", description: "How the canvas reads, lands and remembers work." },
   { key: "agents", label: "Agents", group: "Workspace", icon: "accounts", keywords: "agents cli claude codex gemini account model sign-in detected setup fallback chain workspace launch active exited usage quota named accounts automatic detection", description: "CLI diagnostics, account usage and launch fallbacks." },
   { key: "automations", label: "Automations", group: "Workspace", icon: "automations", keywords: "automations guardrails loops schedules hang unresponsive approval permission policy if a command is not allowed if it stops responding new automation defaults saved automations active loops", description: "Inventory and defaults for new automated runs." },
   { key: "integrations", label: "Integrations", group: "Workspace", icon: "link", keywords: "integrations obsidian vault canvas bridge follow active note capabilities connected apps slack connector posting grants bot token", description: "Local app connections and Obsidian bridge state." },
@@ -345,6 +345,12 @@ export function SettingsPanel() {
   const setMinimapVisible = useBoard((s) => s.setMinimapVisible);
   const zoomOnScroll = useBoard((s) => s.zoomOnScroll);
   const setZoomOnScroll = useBoard((s) => s.setZoomOnScroll);
+  const leftDragAction = useBoard((s) => s.leftDragAction);
+  const setLeftDragAction = useBoard((s) => s.setLeftDragAction);
+  const agents = useBoard((s) => s.agents);
+  const workspaces = useBoard((s) => s.workspaces);
+  const panelNodes = useBoard((s) => s.panelNodes);
+  const termNodes = useBoard((s) => s.termNodes);
   const vaultDir = useBoard((s) => s.vaultDir);
   const commandDockOpen = useBoard((s) => s.commandDockOpen);
   const setCommandDockOpen = useBoard((s) => s.setCommandDockOpen);
@@ -384,6 +390,16 @@ export function SettingsPanel() {
   const recoverableItems = snapshotNoteCount + snapshotArtifactCount;
   const automationCount = Object.keys(automations).length;
   const activeLoopCount = Object.values(loops).filter((loop) => loop.enabled).length;
+  const boardInventory = useMemo(() => {
+    const boardAgents = Object.values(agents).filter((agent) => (agent.board_id ?? "main") === activeBoard);
+    return {
+      openAgents: boardAgents.filter((agent) => agent.status !== "exited").length,
+      exitedAgents: boardAgents.filter((agent) => agent.status === "exited").length,
+      panels: Object.keys(panelNodes[activeBoard] ?? {}).length,
+      terminals: Object.keys(termNodes[activeBoard] ?? {}).length,
+      workspaces: Object.values(workspaces).filter((workspace) => (workspace.board_id ?? "main") === activeBoard).length,
+    };
+  }, [activeBoard, agents, panelNodes, termNodes, workspaces]);
   const bridgeState = obsidianBridge?.state;
   const [localDataPath, setLocalDataPath] = useState<string | null>(null);
   const inDesktopApp = isTauri();
@@ -737,6 +753,36 @@ export function SettingsPanel() {
                       {zoomOnScroll ? "on" : "off"}
                     </button>
                   </SettingsRow>
+                  <SettingsRow label="Left mouse drag" copy="Choose whether dragging empty canvas selects cards or pans the board. Middle and right mouse drag pan empty canvas.">
+                    <select
+                      className="settings-select"
+                      aria-label="Left mouse drag action"
+                      value={leftDragAction}
+                      onChange={(event) => setLeftDragAction(event.target.value as "select" | "pan")}
+                    >
+                      <option value="select">select cards</option>
+                      <option value="pan">pan canvas</option>
+                    </select>
+                  </SettingsRow>
+                  </div>
+                </SettingsSection>
+                <SettingsSection title="Board inventory" copy="Live counts for the board currently open in the canvas.">
+                  <div className="settings-row-group">
+                    <SettingsRow label="Open agent terminals" copy="Agents on this board whose terminal session has not exited.">
+                      <span className="settings-value">{boardInventory.openAgents}</span>
+                    </SettingsRow>
+                    <SettingsRow label="Exited agents" copy="Finished agents still visible or recoverable on this board.">
+                      <span className="settings-value">{boardInventory.exitedAgents}</span>
+                    </SettingsRow>
+                    <SettingsRow label="Open panels" copy="Floating panels currently open on this board.">
+                      <span className="settings-value">{boardInventory.panels}</span>
+                    </SettingsRow>
+                    <SettingsRow label="Terminal cards" copy="Standalone terminal cards placed on this board.">
+                      <span className="settings-value">{boardInventory.terminals}</span>
+                    </SettingsRow>
+                    <SettingsRow label="Workspace frames" copy="Project workspaces assigned to this board.">
+                      <span className="settings-value">{boardInventory.workspaces}</span>
+                    </SettingsRow>
                   </div>
                 </SettingsSection>
                 <SettingsSection title="Vault" copy="The mounted Obsidian vault available to panels and agents.">

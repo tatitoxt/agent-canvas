@@ -208,7 +208,7 @@ export function useBaseNodes() {
         style: { width: n.w, height: n.h },
         draggable: !n.locked,
         zIndex: cardZ[id] ?? 0,
-        className: motionClassFor(id).trim() || undefined,
+        className: [n.locked ? "nopan" : "", motionClassFor(id).trim()].filter(Boolean).join(" ") || undefined,
         data: { kind: "panel" as const, id },
       }),
     );
@@ -220,7 +220,7 @@ export function useBaseNodes() {
         style: { width: n.w, height: n.h },
         draggable: !n.locked,
         zIndex: cardZ[id] ?? 0,
-        className: motionClassFor(id).trim() || undefined,
+        className: [n.locked ? "nopan" : "", motionClassFor(id).trim()].filter(Boolean).join(" ") || undefined,
         data: { kind: "term" as const, id },
       }),
     );

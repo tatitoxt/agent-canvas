@@ -689,6 +689,14 @@ test("Settings sections isolate controls and compact width collapses the sidebar
   await expect.poll(() => page.evaluate(() => localStorage.getItem("cv-zoom-on-scroll"))).toBe("true");
   await settings.getByRole("button", { name: "Mouse wheel zoom on" }).click();
   await expect.poll(() => page.evaluate(() => localStorage.getItem("cv-zoom-on-scroll"))).toBe("false");
+  await settings.getByLabel("Left mouse drag action").selectOption("pan");
+  await expect(settings.getByLabel("Left mouse drag action")).toHaveValue("pan");
+  await expect.poll(() => page.evaluate(() => localStorage.getItem("cv-left-drag-action"))).toBe("pan");
+  await settings.getByLabel("Left mouse drag action").selectOption("select");
+  await expect.poll(() => page.evaluate(() => localStorage.getItem("cv-left-drag-action"))).toBe("select");
+  await expect(settings.getByText("Board inventory", { exact: true })).toBeVisible();
+  await expect(settings.getByText("Open agent terminals")).toBeVisible();
+  await expect(settings.getByText("Open panels")).toBeVisible();
 
   await settings.getByRole("tab", { name: "System" }).click();
   await expect(settings.getByRole("tab", { name: "System", selected: true })).toBeVisible();
@@ -783,6 +791,74 @@ test("Mouse wheel zoom preference changes canvas wheel behavior", async ({ page 
   await page.mouse.move(1120, 320);
   await page.mouse.wheel(0, -240);
   await expect.poll(viewportScale).toBeGreaterThan(before);
+});
+
+test("Left mouse drag preference switches marquee selection and canvas panning", async ({ page }) => {
+  const { port, token } = stack();
+  const viewportTranslate = () => page.locator(".react-flow__viewport").evaluate((element) => {
+    const transform = getComputedStyle(element).transform;
+    const matrix = transform.match(/matrix\(([^)]+)\)/)?.[1]?.split(",").map(Number);
+    return { x: matrix?.[4] ?? 0, y: matrix?.[5] ?? 0 };
+  });
+  const dragEmptyCanvas = async () => {
+    await page.mouse.move(560, 340);
+    await page.mouse.down();
+    await page.mouse.move(680, 420, { steps: 6 });
+    await page.mouse.up();
+  };
+
+  await page.goto(`http://127.0.0.1:${port}/?token=${token}`);
+  await expect(page.locator(".react-flow")).toBeVisible({ timeout: 10_000 });
+  const selectBefore = await viewportTranslate();
+  await dragEmptyCanvas();
+  await page.waitForTimeout(150);
+  const selectAfter = await viewportTranslate();
+  expect(Math.abs(selectAfter.x - selectBefore.x)).toBeLessThan(1);
+  expect(Math.abs(selectAfter.y - selectBefore.y)).toBeLessThan(1);
+
+  await page.evaluate(() => localStorage.setItem("cv-left-drag-action", "pan"));
+  await page.reload();
+  await expect(page.locator(".react-flow")).toBeVisible({ timeout: 10_000 });
+  const panBefore = await viewportTranslate();
+  await dragEmptyCanvas();
+  await expect.poll(async () => {
+    const after = await viewportTranslate();
+    return Math.hypot(after.x - panBefore.x, after.y - panBefore.y);
+  }).toBeGreaterThan(20);
+});
+
+test("Left-drag pan mode does not hijack drags inside locked panels", async ({ page }) => {
+  const { port, token } = stack();
+  await page.goto(`http://127.0.0.1:${port}/?token=${token}`);
+  await expect(page.locator(".react-flow")).toBeVisible({ timeout: 10_000 });
+  const viewportTranslate = () => page.locator(".react-flow__viewport").evaluate((element) => {
+    const transform = getComputedStyle(element).transform;
+    const matrix = transform.match(/matrix\(([^)]+)\)/)?.[1]?.split(",").map(Number);
+    return { x: matrix?.[4] ?? 0, y: matrix?.[5] ?? 0 };
+  });
+
+  await page.locator("button[title='Settings']").click();
+  const settingsNode = page.locator('.react-flow__node[data-id="panel-settings"]');
+  const settings = page.locator(".react-flow__node-panel [data-panel='settings']").first();
+  await settings.getByRole("tab", { name: "Canvas" }).click();
+  await settings.getByLabel("Left mouse drag action").selectOption("pan");
+  await expect(settings.getByLabel("Left mouse drag action")).toHaveValue("pan");
+
+  await settingsNode.click({ button: "right", position: { x: 24, y: 24 } });
+  await page.getByRole("button", { name: "Lock position" }).click();
+  await expect.poll(() => settingsNode.evaluate((node) => node.classList.contains("draggable"))).toBe(false);
+
+  const box = await settingsNode.boundingBox();
+  expect(box).not.toBeNull();
+  const before = await viewportTranslate();
+  await page.mouse.move(box!.x + 420, box!.y + 140);
+  await page.mouse.down();
+  await page.mouse.move(box!.x + 520, box!.y + 210, { steps: 6 });
+  await page.mouse.up();
+  await page.waitForTimeout(150);
+  const after = await viewportTranslate();
+  expect(Math.abs(after.x - before.x)).toBeLessThan(1);
+  expect(Math.abs(after.y - before.y)).toBeLessThan(1);
 });
 
 test("Settings Agents page edits workspace fallback chains", async ({ page }) => {
