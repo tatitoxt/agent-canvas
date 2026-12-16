@@ -2186,8 +2186,9 @@ impl Store {
     /// A workspace can only be deleted when no live agent belongs to it —
     /// dead agents keep their records but the container can go.
     pub fn workspace_deleted(&self, id: &str) -> Result<bool> {
-        let conn = self.conn.lock().unwrap();
-        let live: i64 = conn.query_row(
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let live: i64 = tx.query_row(
             "SELECT COUNT(*) FROM agents WHERE workspace_id = ?1 AND status != 'exited'",
             (id,),
             |r| r.get(0),
@@ -2197,15 +2198,18 @@ impl Store {
         }
         // Detach dead agents and plan tasks so their records survive as
         // board-local history instead of pointing at a deleted container.
-        conn.execute(
+        // Idempotency keys belong to the deleted workspace's scope, so retire
+        // them here rather than colliding with unrelated board-local keys.
+        tx.execute(
             "UPDATE agents SET workspace_id = NULL WHERE workspace_id = ?1",
             (id,),
         )?;
-        conn.execute(
-            "UPDATE plan_tasks SET workspace_id = NULL WHERE workspace_id = ?1",
+        tx.execute(
+            "UPDATE plan_tasks SET workspace_id = NULL, task_key = NULL WHERE workspace_id = ?1",
             (id,),
         )?;
-        let n = conn.execute("DELETE FROM workspaces WHERE id = ?1", (id,))?;
+        let n = tx.execute("DELETE FROM workspaces WHERE id = ?1", (id,))?;
+        tx.commit()?;
         Ok(n > 0)
     }
 

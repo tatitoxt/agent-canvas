@@ -1587,6 +1587,60 @@ mod tests {
     }
 
     #[test]
+    fn deleting_a_workspace_retires_scoped_keys_without_losing_history() {
+        let (_root, store) = store();
+        store
+            .workspace_created("ws", "Workspace", ".", Some("main"))
+            .unwrap();
+        let board_key = store
+            .plan_task_action(
+                PlanTaskAction::Propose {
+                    board_id: "main".into(),
+                    title: "Board local".into(),
+                    brief: String::new(),
+                    task_key: Some("shared".into()),
+                    depends_on: vec![],
+                    workspace_id: None,
+                    priority: 0,
+                    autonomy: "review".into(),
+                },
+                "operator",
+            )
+            .unwrap()
+            .detail
+            .unwrap()
+            .task
+            .id;
+        let workspace_key = store
+            .plan_task_action(
+                PlanTaskAction::Propose {
+                    board_id: "main".into(),
+                    title: "Workspace local".into(),
+                    brief: String::new(),
+                    task_key: Some("shared".into()),
+                    depends_on: vec![],
+                    workspace_id: Some("ws".into()),
+                    priority: 0,
+                    autonomy: "review".into(),
+                },
+                "operator",
+            )
+            .unwrap()
+            .detail
+            .unwrap()
+            .task
+            .id;
+
+        assert!(store.workspace_deleted("ws").unwrap());
+        let workspace_task = store.plan_task_detail(workspace_key).unwrap().unwrap();
+        assert_eq!(workspace_task.task.workspace_id, None);
+        assert_eq!(workspace_task.task.task_key, None);
+        assert_eq!(workspace_task.task.title, "Workspace local");
+        let board_task = store.plan_task_detail(board_key).unwrap().unwrap();
+        assert_eq!(board_task.task.task_key.as_deref(), Some("shared"));
+    }
+
+    #[test]
     fn moving_a_workspace_preserves_keyed_retries_inside_its_scope() {
         let (_root, store) = store();
         store.board_created("other", "Other").unwrap();
