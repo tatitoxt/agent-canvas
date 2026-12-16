@@ -698,6 +698,13 @@ function readDexHistory(key: string): string[] {
  * the screen. A 3-column grid keeps it exactly on the 50% axis:
  * create on its left, the small round inbox on its right. */
 export const BottomDock = memo(function BottomDock({ active, onSelect, onOpenFiles }: { active: string; onSelect: (key: string) => void; onOpenFiles: () => void }) {
+  const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth);
+  useEffect(() => {
+    const onResize = () => setViewportWidth(window.innerWidth);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+  const dockScale = Math.min(1, Math.max(0.58, (viewportWidth - 24) / 540));
   const canvasId = useBoard((s) => s.canvasId);
   const historyKey = canvasId
     ? `${DEX_HISTORY_KEY}:${encodeURIComponent(canvasId)}`
@@ -753,11 +760,13 @@ export const BottomDock = memo(function BottomDock({ active, onSelect, onOpenFil
 
   return (
     <div
+      className="cv-bottom-dock"
       style={{
         position: "absolute",
         left: 0,
         right: "calc(2 * var(--cv-composer-shift, 0px))",
         bottom: 12,
+        transform: `scale(${dockScale})`,
         zIndex: 25,
         display: "grid",
         gridTemplateColumns: "1fr auto 1fr",

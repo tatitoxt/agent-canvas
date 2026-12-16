@@ -12,10 +12,10 @@
 }
 
 .settings-measure {
-  container-type: inline-size;
   display: flex;
   flex: 1;
   min-height: 0;
+  overflow: hidden;
 }
 
 .settings-layout {
@@ -24,6 +24,7 @@
   min-width: 0;
   min-height: 0;
   overflow: hidden;
+  transform-origin: top left;
   border: 1px solid var(--cv-hairline);
   border-radius: 18px;
   background: color-mix(in srgb, var(--cv-base) 72%, transparent);
@@ -38,6 +39,8 @@
   padding: 15px 10px;
   border-right: 1px solid var(--cv-hairline);
   background: color-mix(in srgb, var(--cv-ink-fill-control) 58%, transparent);
+  scroll-behavior: smooth;
+  scrollbar-color: color-mix(in srgb, var(--cv-ink) 20%, transparent) transparent;
   scrollbar-width: thin;
 }
 
@@ -158,7 +161,54 @@
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: 20px 28px 34px;
+  scroll-behavior: smooth;
+  scrollbar-color: color-mix(in srgb, var(--cv-ink) 20%, transparent) transparent;
   scrollbar-width: thin;
+}
+
+.settings-nav::-webkit-scrollbar,
+.settings-content::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.settings-nav::-webkit-scrollbar-button,
+.settings-content::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+.settings-nav::-webkit-scrollbar-track,
+.settings-content::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.settings-nav::-webkit-scrollbar-thumb,
+.settings-content::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--cv-ink) 18%, transparent);
+  background-clip: padding-box;
+}
+
+.settings-nav::-webkit-scrollbar-thumb:hover,
+.settings-content::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--cv-ink) 30%, transparent);
+  background-clip: padding-box;
+}
+
+.settings-nav::-webkit-scrollbar-corner,
+.settings-content::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+
+@media (prefers-reduced-motion: reduce) {
+  .settings-nav,
+  .settings-content {
+    scroll-behavior: auto;
+  }
 }
 
 .settings-page {
@@ -957,13 +1007,6 @@
   white-space: nowrap;
 }
 
-@container (max-width: 680px) {
-  .connector-form,
-  .connector-grant-form {
-    grid-template-columns: 1fr;
-  }
-}
-
 .settings-agent-metrics {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -1113,16 +1156,6 @@
   max-width: 92px;
 }
 
-@container (max-width: 899px) {
-  .settings-cli-row {
-    grid-template-columns: minmax(105px, 0.9fr) minmax(170px, 1.4fr);
-  }
-
-  .settings-cli-head {
-    display: none;
-  }
-}
-
 .settings-tab:focus-visible,
 .settings-root button:focus-visible,
 .settings-root input:focus-visible,
@@ -1135,117 +1168,4 @@
 .settings-root input[type="search"]::-webkit-search-cancel-button {
   display: none;
   -webkit-appearance: none;
-}
-
-@container (max-width: 680px) {
-  .settings-root {
-    padding: 8px;
-  }
-
-  .settings-layout {
-    flex-direction: column;
-  }
-
-  .settings-nav {
-    display: grid;
-    flex: none;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 3px;
-    padding: 6px;
-    border-right: 0;
-    border-bottom: 1px solid var(--cv-hairline);
-  }
-
-  .settings-nav-section {
-    display: contents;
-  }
-
-  .settings-nav-section + .settings-nav-section {
-    margin-top: 0;
-  }
-
-  .settings-nav-group {
-    display: none;
-  }
-
-  .settings-tab {
-    justify-content: center;
-    min-height: 30px;
-    gap: 5px;
-    padding: 5px 4px;
-    text-align: center;
-  }
-
-  .settings-search {
-    min-height: 44px;
-    padding: 6px 10px;
-  }
-
-  .settings-content {
-    padding: 13px 10px 18px;
-  }
-
-  .settings-page-head {
-    margin-bottom: 15px;
-  }
-
-  .settings-appearance-layout {
-    grid-template-columns: 1fr;
-  }
-
-  .settings-agent-metrics {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .settings-preview {
-    min-height: 132px;
-  }
-
-  .settings-row {
-    align-items: flex-start;
-    gap: 10px;
-  }
-
-  .settings-actions {
-    flex-direction: column;
-  }
-
-  .settings-actions > * {
-    flex: none;
-    width: 100%;
-  }
-}
-
-@container (max-width: 380px) {
-  .settings-choice-grid {
-    grid-template-columns: 1fr;
-  }
-
-  .settings-theme-choice {
-    min-height: 104px;
-  }
-
-  .settings-row {
-    flex-direction: column;
-    align-items: stretch;
-  }
-
-  .settings-row-control {
-    justify-content: flex-end;
-  }
-
-  .settings-shortcut {
-    align-items: flex-start;
-    flex-direction: column;
-    gap: 7px;
-  }
-
-  .settings-agent-metrics,
-  .settings-cli-row {
-    grid-template-columns: 1fr;
-  }
-
-  .settings-chain-control {
-    justify-content: flex-start;
-  }
 }

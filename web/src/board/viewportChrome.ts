@@ -1,33 +1,11 @@
 type CanvasBounds = { left: number; top: number; bottom: number };
 
-const TOP_DOCK_SELECTORS = [".cv-bottom-dock-shortcuts-wrap", ".cv-bottom-dock-dex-wrap"];
-
-/** Bottom edge of the bottom-dock controls when compact layouts move them
- * beneath the topbar. Hidden/desktop controls contribute zero. */
-export function readTopDockControlsBottom() {
-  if (typeof document === "undefined") return 0;
-  let bottom = 0;
-  for (const selector of TOP_DOCK_SELECTORS) {
-    const rect = document.querySelector<HTMLElement>(selector)?.getBoundingClientRect();
-    if (rect && rect.height > 0) bottom = Math.max(bottom, rect.bottom);
-  }
-  return bottom;
-}
-
-/** Fixed compact chrome can move from the bottom dock to the top of the
- * window. Geometry in flow units must reserve whichever strip is actually at
- * the top; desktop bottom-dock geometry must not inflate the top reserve. */
+/** Canvas geometry starts below the fixed topbar. Bottom chrome stays at the
+ * bottom in compact layouts, so it never inflates this top reserve. */
 export function readSafeCanvasTop(canvasBounds: CanvasBounds) {
   if (typeof document === "undefined") return canvasBounds.top;
   const topbarBottom = document.querySelector<HTMLElement>(".cv-topbar-fuse")?.getBoundingClientRect().bottom;
-  let top = Math.max(canvasBounds.top, (topbarBottom ?? canvasBounds.top) + 24);
-  const midY = canvasBounds.top + (canvasBounds.bottom - canvasBounds.top) / 2;
-  for (const selector of TOP_DOCK_SELECTORS) {
-    const rect = document.querySelector<HTMLElement>(selector)?.getBoundingClientRect();
-    if (!rect || rect.height <= 0 || rect.top >= midY) continue;
-    top = Math.max(top, rect.bottom + 12);
-  }
-  return top;
+  return Math.max(canvasBounds.top, (topbarBottom ?? canvasBounds.top) + 24);
 }
 
 /** The library rail is a fixed clickable strip over the left side of the
@@ -42,5 +20,43 @@ export function readSafeCanvasLeft(canvasBounds: CanvasBounds) {
     if (rect.width > 0 && rect.height > 0) left = Math.max(left, rect.right + 12);
   }
   return left;
+}
+
+const MAXIMIZE_CHROME_SELECTORS = [
+  ".cv-topbar-fuse",
+  ".cv-left-rail > nav",
+  ".cv-right-rail > nav",
+  ".cv-bottom-dock-actions",
+  ".cv-bottom-dock-dex-wrap",
+  ".cv-command-dock",
+  "[data-testid='spawn-bar']",
+  ".react-flow__controls",
+  ".react-flow__minimap",
+  ".cv-minimap-empty",
+  ".cv-minimap-resize",
+];
+
+/** Screen-space safe rectangle for a maximized canvas window. The shell bars
+ * remain visible, so a maximized card treats them as hard edges rather than
+ * sliding underneath their hit targets. */
+export function readSafeMaximizeScreenRect() {
+  const fallback = { left: 12, top: 64, right: window.innerWidth - 12, bottom: window.innerHeight - 12 };
+  if (typeof document === "undefined") return fallback;
+  let { left, top, right, bottom } = fallback;
+  for (const selector of MAXIMIZE_CHROME_SELECTORS) {
+    for (const element of Array.from(document.querySelectorAll<HTMLElement>(selector))) {
+      const rect = element.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) continue;
+      const centerX = rect.left + rect.width / 2;
+      const centerY = rect.top + rect.height / 2;
+      if (centerY < window.innerHeight * 0.28) top = Math.max(top, rect.bottom + 10);
+      if (centerY > window.innerHeight * 0.72) bottom = Math.min(bottom, rect.top - 10);
+      if (centerX < window.innerWidth * 0.28) left = Math.max(left, rect.right + 10);
+      if (centerX > window.innerWidth * 0.72) right = Math.min(right, rect.left - 10);
+    }
+  }
+  if (right - left < 180) return fallback;
+  if (bottom - top < 140) return fallback;
+  return { left, top, right, bottom };
 }
 

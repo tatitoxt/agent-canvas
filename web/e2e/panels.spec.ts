@@ -666,7 +666,7 @@ test("Settings alignment preference persists and exports to a portable JSON file
   await expect(restoredSettings.getByRole("button", { name: "Alignment snap on" })).toHaveAttribute("aria-pressed", "true");
 });
 
-test("Settings sections isolate controls and compact width collapses the sidebar", async ({ page }) => {
+test("Settings sections isolate controls and compact width scales proportionally", async ({ page }) => {
   await boot(page);
   await page.locator("button[title='Settings']").click();
   const settingsNode = page.locator('.react-flow__node[data-id="panel-settings"]');
@@ -772,7 +772,19 @@ test("Settings sections isolate controls and compact width collapses the sidebar
     (node as HTMLElement).style.width = "420px";
     (node as HTMLElement).style.height = "520px";
   });
-  await expect.poll(async () => settings.locator(".settings-nav").evaluate((nav) => getComputedStyle(nav).gridTemplateColumns.split(" ").length)).toBe(3);
+  await expect.poll(async () => settings.locator(".settings-layout").evaluate((layout) => new DOMMatrixReadOnly(getComputedStyle(layout).transform).a)).toBeLessThan(0.95);
+  await expect.poll(async () => settings.locator(".settings-layout").evaluate((layout) => getComputedStyle(layout).flexDirection)).toBe("row");
+  const compactGeometry = await settings.evaluate((root) => {
+    const layoutElement = root.querySelector(".settings-layout")!;
+    const layout = layoutElement.getBoundingClientRect();
+    const measure = root.querySelector(".settings-measure")!.getBoundingClientRect();
+    const nav = layoutElement.querySelector(".settings-nav")!.getBoundingClientRect();
+    const main = layoutElement.querySelector(".settings-main")!.getBoundingClientRect();
+    return { layoutTop: layout.top, layoutWidth: layout.width, measureWidth: measure.width, navTop: nav.top, navRight: nav.right, mainLeft: main.left };
+  });
+  expect(Math.abs(compactGeometry.layoutWidth - compactGeometry.measureWidth)).toBeLessThan(2);
+  expect(Math.abs(compactGeometry.navTop - compactGeometry.layoutTop)).toBeLessThan(3);
+  expect(compactGeometry.mainLeft).toBeGreaterThan(compactGeometry.navRight - 2);
   await expect(settings.getByRole("tab", { name: "Keyboard" })).toBeVisible();
 });
 
@@ -3092,6 +3104,28 @@ test("panel chrome minimizes, restores, and closes with accessible controls", as
     const rect = await panel.boundingBox();
     return rect!.width * rect!.height;
   }).toBeGreaterThan(original!.width * original!.height * 2);
+  const maximizedOverlaps = await page.evaluate(() => {
+    const cardRect = document.querySelector(".react-flow__node-panel")?.getBoundingClientRect();
+    if (!cardRect) return null;
+    const overlap = (a: DOMRect, b: DOMRect) =>
+      Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left))
+      * Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
+    return Object.fromEntries([
+      ".cv-topbar-fuse",
+      ".cv-left-rail > nav",
+      ".cv-right-rail > nav",
+      ".cv-bottom-dock-actions",
+      ".cv-bottom-dock-dex-wrap",
+      ".react-flow__controls",
+    ].map((selector) => [
+      selector,
+      Array.from(document.querySelectorAll<HTMLElement>(selector)).reduce((sum, el) => sum + overlap(cardRect, el.getBoundingClientRect()), 0),
+    ]));
+  });
+  expect(maximizedOverlaps).toBeTruthy();
+  for (const [selector, area] of Object.entries(maximizedOverlaps!)) {
+    expect(area, `${selector} must stay clear of the maximized panel`).toBe(0);
+  }
   const restore = panel.getByRole("button", { name: "Restore panel size" });
   await restore.press("Enter");
   await expect(panel.getByRole("button", { name: "Maximize panel" })).toBeVisible();

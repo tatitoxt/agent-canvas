@@ -312,6 +312,14 @@ function BackupPackageControls({
   );
 }
 
+const SETTINGS_LAYOUT_REFERENCE_WIDTH = 680;
+const SETTINGS_MIN_SCALE = 0.54;
+
+function proportionalSettingsScale(width: number) {
+  if (!width) return 1;
+  return Math.max(SETTINGS_MIN_SCALE, Math.min(1, width / SETTINGS_LAYOUT_REFERENCE_WIDTH));
+}
+
 /** App settings — theme, terminal font, OS notifications, canvas
  * housekeeping, daemon link and a keyboard cheat-sheet. */
 export function SettingsPanel() {
@@ -372,6 +380,52 @@ export function SettingsPanel() {
   const [confirmRestore, setConfirmRestore] = useState(false);
   const [backupQueue, setBackupQueue] = useState<BackupQueue>();
   const [backupRestore, setBackupRestore] = useState<BackupRestore | null>(null);
+  const settingsMeasureRef = useRef<HTMLDivElement>(null);
+  const [settingsViewport, setSettingsViewport] = useState({ width: 0, height: 0 });
+
+  useEffect(() => {
+    const element = settingsMeasureRef.current;
+    if (!element) return;
+    let frame = 0;
+    const measure = () => {
+      frame = 0;
+      const rect = element.getBoundingClientRect();
+      const width = Math.round(rect.width * 10) / 10;
+      const height = Math.round(rect.height * 10) / 10;
+      setSettingsViewport((current) => (
+        Math.abs(current.width - width) < 0.5 && Math.abs(current.height - height) < 0.5
+          ? current
+          : { width, height }
+      ));
+    };
+    const schedule = () => {
+      if (!frame) frame = requestAnimationFrame(measure);
+    };
+    schedule();
+    if (typeof ResizeObserver === "undefined") {
+      window.addEventListener("resize", schedule);
+      return () => {
+        if (frame) cancelAnimationFrame(frame);
+        window.removeEventListener("resize", schedule);
+      };
+    }
+    const observer = new ResizeObserver(schedule);
+    observer.observe(element);
+    return () => {
+      if (frame) cancelAnimationFrame(frame);
+      observer.disconnect();
+    };
+  }, []);
+
+  const settingsScale = proportionalSettingsScale(settingsViewport.width);
+  const scaledSettingsLayoutStyle = settingsViewport.width && settingsViewport.height
+    ? {
+        flex: "0 0 auto",
+        width: settingsViewport.width / settingsScale,
+        height: settingsViewport.height / settingsScale,
+        transform: `scale(${settingsScale})`,
+      }
+    : undefined;
   const databaseSnapshotPreview = inspectedSnapshot?.preview;
   const snapshotNoteCount = databaseSnapshotPreview?.tableCounts.notes ?? 0;
   const snapshotArtifactCount = databaseSnapshotPreview?.recoverableArtifactCount ?? 0;
@@ -562,8 +616,8 @@ export function SettingsPanel() {
   };
   return (
     <div className="settings-root" style={{ ...panelRoot, overflow: "hidden" }}>
-      <div className="settings-measure">
-        <div className="settings-layout">
+      <div className="settings-measure" ref={settingsMeasureRef}>
+        <div className="settings-layout" style={scaledSettingsLayoutStyle}>
           <nav className="settings-nav" role="tablist" aria-label="Settings sections">
             {(["Workspace", "Support"] as SettingsGroup[]).map((group) => {
               const sections = visibleSettingsSections.filter((section) => section.group === group);

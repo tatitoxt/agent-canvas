@@ -205,7 +205,7 @@ test("resize stops before fixed chrome and the visible window edge", async ({ pa
 });
 
 
-test("compact resize avoids chrome moved to the top", async ({ page }) => {
+test("compact resize keeps bottom chrome at the bottom and avoids it", async ({ page }) => {
   await page.setViewportSize({ width: 640, height: 520 });
   await boot(page);
   const card = await openPanelCard(page);
@@ -224,13 +224,13 @@ test("compact resize avoids chrome moved to the top", async ({ page }) => {
     )
     .toBe(true);
 
-  const overlaps = await page.evaluate(() => {
+  const compact = await page.evaluate(() => {
     const cardRect = document.querySelector(".react-flow__node-panel")?.getBoundingClientRect();
     if (!cardRect) return null;
     const overlap = (a: DOMRect, b: DOMRect) =>
       Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left))
       * Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
-    return Object.fromEntries([
+    const overlaps = Object.fromEntries([
       ".cv-bottom-dock-actions",
       ".cv-bottom-dock-dex-wrap",
       ".react-flow__minimap",
@@ -241,9 +241,12 @@ test("compact resize avoids chrome moved to the top", async ({ page }) => {
       selector,
       Array.from(document.querySelectorAll<HTMLElement>(selector)).reduce((sum, el) => sum + overlap(cardRect, el.getBoundingClientRect()), 0),
     ]));
+    const dock = document.querySelector<HTMLElement>(".cv-bottom-dock-dex-wrap")?.getBoundingClientRect();
+    return { overlaps, dockTop: dock?.top ?? 0, viewportHeight: window.innerHeight };
   });
-  expect(overlaps).toBeTruthy();
-  for (const [selector, area] of Object.entries(overlaps!)) {
+  expect(compact).toBeTruthy();
+  expect(compact!.dockTop).toBeGreaterThan(compact!.viewportHeight * 0.65);
+  for (const [selector, area] of Object.entries(compact!.overlaps)) {
     expect(area, `${selector} must stay clear in compact layout`).toBe(0);
   }
 });
