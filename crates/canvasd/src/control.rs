@@ -394,6 +394,24 @@ pub fn approval_lines(pending_inputs: &Mutex<HashMap<String, Vec<u8>>>) -> HashM
         .collect()
 }
 
+fn canonical_path_string(path: &Path) -> String {
+    std::fs::canonicalize(path)
+        .unwrap_or_else(|_| path.to_path_buf())
+        .to_string_lossy()
+        .to_string()
+}
+
+fn worktree_repo_root(worktree: &Path) -> Option<std::path::PathBuf> {
+    let mut root = std::path::PathBuf::new();
+    for component in worktree.components() {
+        if component.as_os_str() == ".canvas-worktrees" {
+            return (!root.as_os_str().is_empty()).then_some(root);
+        }
+        root.push(component.as_os_str());
+    }
+    None
+}
+
 /// Build the versioned Snapshot server message exactly once for both
 /// runtimes. Everything in this shape is store-derived except live statuses,
 /// transcript sizes, diff summaries, detected CLI identities, and the repo
@@ -441,14 +459,19 @@ pub fn snapshot_message(
                 let wt = agents
                     .worktree(&id)
                     .or_else(|| store.agent_worktree_abs(&id, repo_root).ok().flatten());
+                let worktree_repo = wt
+                    .as_ref()
+                    .and_then(|worktree| worktree_repo_root(worktree))
+                    .map(|repo| canonical_path_string(&repo));
                 let (files, paths, path_details, branch) = wt
+                    .as_ref()
                     .map(|w| {
-                        let path_details = dirty_entries(&w);
+                        let path_details = dirty_entries(w);
                         let paths = path_details
                             .iter()
                             .map(|entry| entry.path.clone())
                             .collect::<Vec<_>>();
-                        (paths.len() as u32, paths, path_details, worktree_branch(&w))
+                        (paths.len() as u32, paths, path_details, worktree_branch(w))
                     })
                     .unwrap_or_default();
                 // A dead agent is resumable when everything its respawn
@@ -461,19 +484,9 @@ pub fn snapshot_message(
                     .agent_repo(&id)
                     .ok()
                     .flatten()
-                    .map(|repo| {
-                        let path = Path::new(&repo);
-                        std::fs::canonicalize(path)
-                            .unwrap_or_else(|_| path.to_path_buf())
-                            .to_string_lossy()
-                            .to_string()
-                    })
-                    .unwrap_or_else(|| {
-                        std::fs::canonicalize(repo_root)
-                            .unwrap_or_else(|_| repo_root.to_path_buf())
-                            .to_string_lossy()
-                            .to_string()
-                    });
+                    .map(|repo| canonical_path_string(Path::new(&repo)))
+                    .or(worktree_repo)
+                    .unwrap_or_else(|| canonical_path_string(repo_root));
                 let resumable = !running
                     && status == "exited"
                     && store
@@ -2467,6 +2480,62 @@ mod tests {
                 .unwrap()
                 .to_string_lossy()
                 .to_string()
+        );
+    }
+
+    #[test]
+    fn snapshot_keeps_detached_agent_repo_from_its_worktree() {
+        let root = tempfile::tempdir().unwrap();
+        let workspace_root = tempfile::tempdir().unwrap();
+        let worktree = workspace_root
+            .path()
+            .join(".canvas-worktrees")
+            .join("detached-agent");
+        std::fs::create_dir_all(&worktree).unwrap();
+        let store = Store::open(root.path()).unwrap();
+        store
+            .workspace_created(
+                "w1",
+                "Workspace",
+                &workspace_root.path().to_string_lossy(),
+                None,
+            )
+            .unwrap();
+        store
+            .agent_spawned(
+                "detached-agent",
+                "Detached task",
+                "bash",
+                &worktree.to_string_lossy(),
+                Some("w1"),
+                "supervised",
+                None,
+                None,
+            )
+            .unwrap();
+        store.agent_status("detached-agent", "exited").unwrap();
+        assert!(store.workspace_deleted("w1").unwrap());
+
+        let snapshot = snapshot_message(
+            &store,
+            &AgentManager::new(),
+            root.path(),
+            None,
+            HashMap::new(),
+        )
+        .unwrap();
+        let json = serde_json::to_value(snapshot).unwrap();
+        let agent = json["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|agent| agent["agent_id"] == "detached-agent")
+            .unwrap();
+        assert_eq!(
+            agent["repo"].as_str().unwrap(),
+            std::fs::canonicalize(workspace_root.path())
+                .unwrap()
+                .to_string_lossy()
         );
     }
 
