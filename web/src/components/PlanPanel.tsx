@@ -43,6 +43,11 @@ function sortTasks(tasks: SnapshotPlanTask[]): SnapshotPlanTask[] {
   return [...tasks].sort((a, b) => b.priority - a.priority || a.id - b.id);
 }
 
+function autonomyText(task: SnapshotPlanTask): string | null {
+  if (task.autonomy === "review") return null;
+  return task.autonomy === "yolo" ? "auto chain" : "stop before";
+}
+
 function TaskCard({
   task,
   selected,
@@ -70,12 +75,20 @@ function TaskCard({
         <span className="plan-key">{taskKey(task)}</span>
       </span>
       <span className="plan-card-meta">
-        {task.state === "todo" && <span className={`plan-chip ${task.ready ? "ready" : "blocked"}`}>{task.ready ? "ready" : `blocked ${task.blocked_by.length}`}</span>}
-        {task.autonomy !== "review" && <span className="plan-chip yolo">{task.autonomy === "yolo" ? "YOLO" : "stop before"}</span>}
-        {task.pending_question && <span className="plan-chip question">waiting for you</span>}
-        {workspace && <span className="plan-chip">{workspace}</span>}
-        {agent && <span className="plan-chip">{agent}</span>}
-        {task.depends_on.length > 0 && <span>{task.depends_on.length} dep{task.depends_on.length === 1 ? "" : "s"}</span>}
+        {(task.state === "todo" || autonomyText(task) || task.pending_question) && (
+          <span className="plan-meta-line plan-meta-primary">
+            {task.state === "todo" && <span className="plan-meta-item emphasis">{task.ready ? "ready" : `blocked ${task.blocked_by.length}`}</span>}
+            {autonomyText(task) && <span className="plan-meta-item">{autonomyText(task)}</span>}
+            {task.pending_question && <span className="plan-meta-item emphasis">waiting for you</span>}
+          </span>
+        )}
+        {(workspace || agent || task.depends_on.length > 0) && (
+          <span className="plan-meta-line plan-meta-secondary">
+            {workspace && <span className="plan-meta-item">{workspace}</span>}
+            {agent && <span className="plan-meta-item">{agent}</span>}
+            {task.depends_on.length > 0 && <span className="plan-meta-item">{task.depends_on.length} dep{task.depends_on.length === 1 ? "" : "s"}</span>}
+          </span>
+        )}
       </span>
     </button>
   );
@@ -302,12 +315,29 @@ export function PlanPanel() {
                 <option value="stop_before">stop before this</option>
               </select>
             </label>
-            <label className="wide">
-              Depends on
-              <select multiple value={dependsOn.map(String)} onChange={(event) => setDependsOn(Array.from(event.target.selectedOptions).map((option) => Number(option.value)))}>
-                {dependencyOptions.map((task) => <option key={task.id} value={task.id}>{taskKey(task)} — {task.title}</option>)}
-              </select>
-            </label>
+            <div className="plan-field wide">
+              <span>Depends on</span>
+              <div className="plan-dependency-list" role="listbox" aria-multiselectable="true" aria-label="Depends on">
+                {dependencyOptions.length === 0 ? (
+                  <div className="plan-dependency-empty">No tasks in this scope yet.</div>
+                ) : dependencyOptions.map((task) => {
+                  const chosen = dependsOn.includes(task.id);
+                  return (
+                    <button
+                      type="button"
+                      role="option"
+                      aria-selected={chosen}
+                      key={task.id}
+                      className={`plan-dependency-option${chosen ? " selected" : ""}`}
+                      onClick={() => setDependsOn((current) => chosen ? current.filter((id) => id !== task.id) : [...current, task.id])}
+                    >
+                      <span className="plan-dependency-title">{taskKey(task)} — {task.title}</span>
+                      <span className="plan-dependency-check" aria-hidden="true">{chosen ? "✓" : ""}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
           </div>
           <div className="plan-form-actions">
             <button type="button" className="plan-button subtle" onClick={() => setDraftOpen(false)}>Cancel</button>
@@ -348,17 +378,12 @@ export function PlanPanel() {
                 </div>
               ))}
               <svg className="plan-graph-edges" width={graph.width} height={graph.height} aria-hidden="true">
-                <defs>
-                  <marker id="plan-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
-                    <path d="M 0 1 L 8 5 L 0 9" fill="none" stroke="currentColor" strokeWidth="1.5" />
-                  </marker>
-                </defs>
                 {graph.edges.filter((edge) => !edge.redundant).map((edge) => {
                   const active = selected && ((edge.from === selected.id || edge.to === selected.id) ||
                     (lineage.upstream.has(edge.from) && lineage.upstream.has(edge.to)) ||
                     (lineage.downstream.has(edge.from) && lineage.downstream.has(edge.to)));
                   const dimmed = selected && !active;
-                  return <path key={edge.id} className={`plan-edge${active ? " active" : ""}${dimmed ? " dimmed" : ""}`} d={edge.path} markerEnd="url(#plan-arrow)" />;
+                  return <path key={edge.id} className={`plan-edge${active ? " active" : ""}${dimmed ? " dimmed" : ""}`} d={edge.path} />;
                 })}
               </svg>
               {graph.nodes.map((node) => {
@@ -377,10 +402,11 @@ export function PlanPanel() {
                       <span className="plan-key">{taskKey(node.task)}</span>
                     </span>
                     <span className="plan-card-meta">
-                      <span>{STATE_LABEL[node.task.state]}</span>
-                      {node.task.state === "todo" && <span className={`plan-chip ${node.task.ready ? "ready" : "blocked"}`}>{node.task.ready ? "ready" : "blocked"}</span>}
-                      {node.task.autonomy !== "review" && <span className="plan-chip yolo">{node.task.autonomy === "yolo" ? "YOLO" : "stop before"}</span>}
-                      {node.task.pending_question && <span className="plan-chip question">waiting</span>}
+                      <span className="plan-meta-line plan-meta-primary">
+                        <span className={`plan-meta-item${node.task.state === "todo" ? " emphasis" : ""}`}>{node.task.state === "todo" ? (node.task.ready ? "ready" : "blocked") : STATE_LABEL[node.task.state]}</span>
+                        {autonomyText(node.task) && <span className="plan-meta-item">{autonomyText(node.task)}</span>}
+                        {node.task.pending_question && <span className="plan-meta-item emphasis">waiting</span>}
+                      </span>
                     </span>
                   </button>
                 );

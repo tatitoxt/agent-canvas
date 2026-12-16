@@ -56,6 +56,14 @@ const sectionLabel: React.CSSProperties = {
   padding: "8px 10px 3px",
 };
 
+function MenuChevron() {
+  return (
+    <span className="cv-topbar-chevron" style={{ display: "inline-flex", transform: "rotate(90deg)", opacity: 0.72 }} aria-hidden="true">
+      <Icon name="expand" size={8} color="var(--cv-ink-faint)" />
+    </span>
+  );
+}
+
 /** Desktop update pill — only appears when there is something to act on:
  * a newer signed build, an in-flight download, or a restart waiting. */
 function UpdatePill({ onNav }: { onNav: (key: string) => void }) {
@@ -394,7 +402,7 @@ export const Topbar = memo(function Topbar({
           >
             <Icon name="monitor" size={13} color="var(--cv-ink-dim)" />
             <span className="cv-topbar-label">This Mac</span>
-            <span className="cv-topbar-chevron" style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)" }}>▾</span>
+            <MenuChevron />
           </button>
           {drop("machine", (
             <>
@@ -423,7 +431,7 @@ export const Topbar = memo(function Topbar({
           >
             <Icon name="ws" size={13} color="var(--cv-ink-dim)" />
             <span className="cv-topbar-label">{wsList.length > 0 ? `${wsList.length} ws` : "Workspaces"}</span>
-            <span className="cv-topbar-chevron" style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)" }}>▾</span>
+            <MenuChevron />
           </button>
           {drop("ws", (
             <>
@@ -480,7 +488,7 @@ export const Topbar = memo(function Topbar({
           >
             <Icon name="worktree" size={13} color="var(--cv-ink-dim)" />
             <span className="cv-topbar-label">Worktrees</span>
-            <span className="cv-topbar-chevron" style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)" }}>▾</span>
+            <MenuChevron />
           </button>
           {drop("wt", (
             <>
@@ -509,7 +517,7 @@ export const Topbar = memo(function Topbar({
           >
             <Icon name="tasks" size={13} color="var(--cv-ink-dim)" />
             <span className="cv-topbar-label">Tasks{taskCount > 0 ? ` ${taskCount}` : ""}</span>
-            <span className="cv-topbar-chevron" style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)" }}>▾</span>
+            <MenuChevron />
           </button>
           {drop("tasks", (
             <>

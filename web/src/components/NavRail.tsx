@@ -208,7 +208,7 @@ function SpacesBubble({ navRef }: { navRef: React.RefObject<HTMLElement | null> 
                 gap: 5,
                 fontSize: "var(--cv-text-xs)",
                 fontWeight: 700,
-                color: active ? "var(--cv-accent)" : "var(--cv-ink-dim)",
+                color: active ? "var(--cv-ink)" : "var(--cv-ink-dim)",
                 overflow: "hidden",
                 whiteSpace: "nowrap",
                 display: "flex",
