@@ -403,13 +403,17 @@ fn canonical_path_string(path: &Path) -> String {
 
 fn worktree_repo_root(worktree: &Path) -> Option<std::path::PathBuf> {
     let mut root = std::path::PathBuf::new();
+    let mut repo = None;
     for component in worktree.components() {
-        if component.as_os_str() == ".canvas-worktrees" {
-            return (!root.as_os_str().is_empty()).then_some(root);
+        if component.as_os_str() == ".canvas-worktrees" && !root.as_os_str().is_empty() {
+            // A canvas checkout can itself be opened as the project. Use the
+            // innermost marker: the repository is the checkout containing the
+            // nested `.canvas-worktrees` directory, not the outer parent repo.
+            repo = Some(root.clone());
         }
         root.push(component.as_os_str());
     }
-    None
+    repo
 }
 
 /// Build the versioned Snapshot server message exactly once for both
@@ -2420,6 +2424,22 @@ mod tests {
         assert_eq!(
             auth.identity(&replacement),
             Some(ControlIdentity::Agent("agent-1".into()))
+        );
+    }
+
+    #[test]
+    fn worktree_repo_root_uses_innermost_canvas_checkout() {
+        assert_eq!(
+            worktree_repo_root(Path::new(
+                "/parent/.canvas-worktrees/agent-checkout/.canvas-worktrees/child-agent"
+            )),
+            Some(std::path::PathBuf::from(
+                "/parent/.canvas-worktrees/agent-checkout"
+            ))
+        );
+        assert_eq!(
+            worktree_repo_root(Path::new("/repo/.canvas-worktrees/agent")),
+            Some(std::path::PathBuf::from("/repo"))
         );
     }
 
