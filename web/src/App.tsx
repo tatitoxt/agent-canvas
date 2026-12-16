@@ -570,7 +570,7 @@ function Board() {
         />
       )}
       {!chromeHidden && <SpawnBar />}
-      {!chromeHidden && <ApprovalBar rightLane={commandDockLane} />}
+      {!chromeHidden && !pencil && !shotMode && <ApprovalBar rightLane={commandDockLane} />}
       <div style={{ position: "absolute", top: 0, bottom: 0, left: 0, right: commandDockLane, zIndex: 0 }}>
       <ReactFlow
         className={boardEmpty ? "cv-board-empty" : undefined}

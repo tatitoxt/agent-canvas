@@ -209,18 +209,15 @@ test("Review renders a workspace worktree diff by file and opens from Source Con
     await page.getByRole("dialog", { name: "Tools panel" }).getByRole("button", { name: "Pencil markups" }).click();
     const pencilOverlay = page.getByTestId("pencil-overlay");
     await expect(pencilOverlay).toBeVisible();
-    const pencilZ = await pencilOverlay.evaluate((el) => Number(getComputedStyle(el).zIndex));
-    const approvalZ = await page.getByTestId("global-approval-bar-frame").evaluate((el) => Number(getComputedStyle(el).zIndex));
-    expect(pencilZ).toBeGreaterThan(approvalZ);
-    const strokeStart = await approvalBar.boundingBox();
-    expect(strokeStart).toBeTruthy();
-    await page.mouse.move(strokeStart!.x + strokeStart!.width / 2, strokeStart!.y + 8);
+    await expect(approvalBar).toHaveCount(0);
+    await page.mouse.move(approvalBarBox!.x + approvalBarBox!.width / 2, approvalBarBox!.y + 8);
     await page.mouse.down();
-    await page.mouse.move(strokeStart!.x + strokeStart!.width / 2 + 28, strokeStart!.y + 8);
+    await page.mouse.move(approvalBarBox!.x + approvalBarBox!.width / 2 + 28, approvalBarBox!.y + 8);
     await page.mouse.up();
     await expect(pencilOverlay.locator("polyline")).toHaveCount(1);
     await page.keyboard.press("Escape");
     await expect(pencilOverlay).toHaveCount(0);
+    await expect(approvalBar).toBeVisible();
 
     await approvalBar.getByRole("button", { name: "allow" }).click();
     await expect(approvalBar).toHaveCount(0, { timeout: 4_000 });
