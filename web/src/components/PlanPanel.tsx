@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type KeyboardEvent } from "react";
 import { getDaemonClient } from "../store/board-connect";
 import { useBoard } from "../store/board";
 import type { PlanTaskAction, PlanTaskData, PlanTaskState, SnapshotPlanTask } from "../daemon/client";
@@ -46,6 +46,22 @@ function sortTasks(tasks: SnapshotPlanTask[]): SnapshotPlanTask[] {
 function autonomyText(task: SnapshotPlanTask): string | null {
   if (task.autonomy === "review") return null;
   return task.autonomy === "yolo" ? "auto chain" : "stop before";
+}
+
+function moveDependencyFocus(event: KeyboardEvent<HTMLDivElement>) {
+  if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+  const options = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('[role="option"]'));
+  if (options.length === 0) return;
+  event.preventDefault();
+  const current = options.findIndex((option) => option === document.activeElement);
+  const next = event.key === "Home"
+    ? 0
+    : event.key === "End"
+      ? options.length - 1
+      : current < 0
+        ? event.key === "ArrowDown" ? 0 : options.length - 1
+        : Math.max(0, Math.min(options.length - 1, current + (event.key === "ArrowDown" ? 1 : -1)));
+  options[next]?.focus();
 }
 
 function TaskCard({
@@ -317,10 +333,10 @@ export function PlanPanel() {
             </label>
             <div className="plan-field wide">
               <span>Depends on</span>
-              <div className="plan-dependency-list" role="listbox" aria-multiselectable="true" aria-label="Depends on">
+              <div className="plan-dependency-list" role="listbox" aria-multiselectable="true" aria-label="Depends on" onKeyDown={moveDependencyFocus}>
                 {dependencyOptions.length === 0 ? (
                   <div className="plan-dependency-empty">No tasks in this scope yet.</div>
-                ) : dependencyOptions.map((task) => {
+                ) : dependencyOptions.map((task, index) => {
                   const chosen = dependsOn.includes(task.id);
                   return (
                     <button
@@ -328,6 +344,7 @@ export function PlanPanel() {
                       role="option"
                       aria-selected={chosen}
                       key={task.id}
+                      tabIndex={index === 0 ? 0 : -1}
                       className={`plan-dependency-option${chosen ? " selected" : ""}`}
                       onClick={() => setDependsOn((current) => chosen ? current.filter((id) => id !== task.id) : [...current, task.id])}
                     >

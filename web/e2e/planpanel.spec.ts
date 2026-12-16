@@ -130,8 +130,14 @@ test("Plan panel renders the durable dependency graph and records human decision
   await panel.getByPlaceholder("Context, acceptance criteria, constraints").fill("Created through the integrated Plan UI.");
   await panel.locator("select").nth(1).selectOption("stop_before");
   const dependsList = panel.getByRole("listbox", { name: "Depends on" });
-  const foundationOption = dependsList.getByRole("option").filter({ hasText: `${foundationKey} — Foundation schema ${suffix}` });
+  const dependencyOptions = dependsList.getByRole("option");
+  const foundationOption = dependencyOptions.filter({ hasText: `${foundationKey} — Foundation schema ${suffix}` });
   await expect(foundationOption).toHaveCount(1);
+  await dependencyOptions.first().focus();
+  await page.keyboard.press("ArrowDown");
+  await expect(dependencyOptions.nth(1)).toBeFocused();
+  await page.keyboard.press("Home");
+  await expect(dependencyOptions.first()).toBeFocused();
   await foundationOption.click();
   await expect(foundationOption).toHaveAttribute("aria-selected", "true");
   await panel.getByRole("button", { name: "Add proposal" }).click();
