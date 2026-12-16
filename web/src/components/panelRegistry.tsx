@@ -90,7 +90,7 @@ export const PANEL_DEFS: Record<string, PanelDef> = {
   bots: { ...PANEL_META.bots, render: () => <BotsPanel /> },
   task: { ...PANEL_META.task, render: id => id ? <TaskWindow id={id} /> : null },
   command: { ...PANEL_META.command, render: () => <CommandCenterPanel /> },
-  plan: { ...PANEL_META.plan, render: () => <PlanPanel /> },
+  plan: { ...PANEL_META.plan, render: (panelId) => <PlanPanel panelId={panelId} /> },
   inbox: { ...PANEL_META.inbox, render: () => <InboxNode /> },
   automations: { ...PANEL_META.automations, render: () => <AutomationsPanel /> },
   loops: { ...PANEL_META.loops, render: () => <LoopsPanel /> },

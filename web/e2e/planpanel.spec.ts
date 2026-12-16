@@ -175,7 +175,16 @@ test("Inbox surfaces Plan questions and opens the selected task", async ({ page 
   const { port, token, vault } = stack();
   const suffix = Date.now().toString().slice(-6);
   const title = `Questioned migration ${suffix}`;
+  const otherTitle = `Independent note target ${suffix}`;
+  const draft = `unsaved split draft ${suffix}`;
   const question = `Which migration style should the agent use for ${suffix}?`;
+  await planAction(port, token, {
+    op: "propose",
+    board_id: "main",
+    title: otherTitle,
+    brief: "A second card used to keep a split-panel draft anchored elsewhere.",
+    task_key: `E2E-OTHER-${suffix}`,
+  });
   const created = await planAction(port, token, {
     op: "propose",
     board_id: "main",
@@ -192,14 +201,26 @@ test("Inbox surfaces Plan questions and opens the selected task", async ({ page 
   await page.goto(`http://127.0.0.1:${port}/?token=${token}`);
   await expect(page.locator(".react-flow")).toBeVisible({ timeout: 15_000 });
 
+  await page.locator("button[title^='Tools —']").click();
+  await page.getByRole("dialog", { name: "Tools panel" }).getByRole("button", { name: "Add Plan to canvas" }).click();
+  const plan = page.locator(".react-flow__node[data-id='panel-plan']");
+  await expect(plan).toBeVisible();
+  await plan.click({ button: "right", position: { x: 40, y: 12 } });
+  await page.getByRole("button", { name: "Split Right" }).click();
+  const splitPlan = page.locator(".react-flow__node[data-id='panel-plan-2']");
+  await expect(splitPlan).toBeVisible();
+  await splitPlan.getByText(otherTitle).first().click();
+  await splitPlan.getByTestId("plan-detail").getByRole("button", { name: "Add note" }).click();
+  await splitPlan.locator(".plan-composer textarea").fill(draft);
+
   await page.locator(".cv-topbar-fuse").getByRole("button", { name: "Inbox", exact: true }).click();
   const inbox = page.locator(".react-flow__node-panel [data-panel='inbox']").first();
   await expect(inbox).toBeVisible();
   await expect(inbox).toContainText("Plan questions");
   await inbox.getByRole("button").filter({ hasText: question }).click();
 
-  const plan = page.locator(".react-flow__node[data-id='panel-plan']");
-  await expect(plan).toBeVisible();
   await expect(plan.getByTestId("plan-detail")).toContainText(title);
   await expect(plan.getByTestId("plan-detail")).toContainText(question);
+  await expect(splitPlan.getByTestId("plan-detail")).toContainText(otherTitle);
+  await expect(splitPlan.locator(".plan-composer textarea")).toHaveValue(draft);
 });
