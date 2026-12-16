@@ -212,6 +212,8 @@ test("Inbox surfaces Plan questions and opens the selected task", async ({ page 
   await splitPlan.getByText(otherTitle).first().click();
   await splitPlan.getByTestId("plan-detail").getByRole("button", { name: "Add note" }).click();
   await splitPlan.locator(".plan-composer textarea").fill(draft);
+  await plan.getByRole("button", { name: "Minimize panel" }).evaluate((button) => (button as HTMLButtonElement).click());
+  await expect(plan.getByTestId("plan-detail")).toHaveCount(0);
 
   await page.locator(".cv-topbar-fuse").getByRole("button", { name: "Inbox", exact: true }).click();
   const inbox = page.locator(".react-flow__node-panel [data-panel='inbox']").first();
