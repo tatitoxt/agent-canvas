@@ -1185,6 +1185,9 @@ export type BoardState = {
   /** Wheel behavior on the canvas: off keeps Deska-style panning, on makes the wheel zoom. */
   zoomOnScroll: boolean;
   setZoomOnScroll: (enabled: boolean) => void;
+  /** Empty-canvas left mouse drag: marquee-select cards or pan the viewport. */
+  leftDragAction: "select" | "pan";
+  setLeftDragAction: (action: "select" | "pan") => void;
   requestZoom: (dir: number) => void;
   /** Ask the board to open a terminal panel for an agent (Panels menu). */
   termRequest: { id: string; name: string; n: number } | null;
@@ -2195,6 +2198,12 @@ export const useBoard = create<BoardState>((set, get) => ({
   setZoomOnScroll: (enabled) => {
     localStorage.setItem("cv-zoom-on-scroll", String(enabled));
     set({ zoomOnScroll: enabled });
+  },
+  leftDragAction: localStorage.getItem("cv-left-drag-action") === "pan" ? "pan" : "select",
+  setLeftDragAction: (action) => {
+    if (action !== "select" && action !== "pan") return;
+    localStorage.setItem("cv-left-drag-action", action);
+    set({ leftDragAction: action });
   },
   viewportZoom: 1,
   requestZoom: (dir) => set((s) => ({ zoomN: { dir, n: s.zoomN.n + 1 } })),
