@@ -709,6 +709,11 @@
   background: color-mix(in srgb, var(--cv-ink) 8%, transparent);
 }
 
+.plan-autonomy-option:focus-visible {
+  outline: 1.5px solid color-mix(in srgb, var(--cv-ink) 42%, transparent) !important;
+  outline-offset: 1px;
+}
+
 .plan-autonomy-option.selected {
   background: color-mix(in srgb, var(--cv-ink) 10%, transparent);
 }
