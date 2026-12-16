@@ -945,6 +945,31 @@ pub fn cleanup_agent_worktree(repo_root: &Path, agent_id: &str) -> Result<Worktr
     if !status.stdout.is_empty() {
         return Ok(WorktreeCleanup::KeptDirty);
     }
+    if branch.is_empty() {
+        // A detached checkout has no branch ref protecting HEAD. Remove it only
+        // when another ref already contains that commit; otherwise cleanup
+        // would drop the last reference to agent work.
+        let containing = bootstrap_git(&dir).and_then(|mut command| {
+            command
+                .args(["for-each-ref", "--contains", "HEAD", "--format=%(refname)"])
+                .output()
+                .context("failed to inspect detached agent worktree refs")
+        })?;
+        if !containing.status.success() {
+            anyhow::bail!(
+                "could not inspect detached agent worktree {}: {}",
+                dir.display(),
+                String::from_utf8_lossy(&containing.stderr).trim()
+            );
+        }
+        if containing
+            .stdout
+            .iter()
+            .all(|byte| byte.is_ascii_whitespace())
+        {
+            return Ok(WorktreeCleanup::KeptDirty);
+        }
+    }
     let removed = bootstrap_git(repo_root).and_then(|mut command| {
         command
             .args([
@@ -3429,6 +3454,39 @@ mod tests {
             WorktreeCleanup::KeptDirty
         );
         assert!(wt.join("ignored.log").exists());
+        std::fs::remove_dir_all(&repo).unwrap();
+    }
+
+    #[test]
+    fn cleanup_preserves_unreferenced_detached_head() {
+        let repo = initialized_git_root();
+        let wt = ensure_worktree(&repo, "testagent06", "Terminal").unwrap();
+        std::fs::write(wt.join("detached.txt"), "unique work").unwrap();
+        assert!(git(&["add", "detached.txt"], &wt).status.success());
+        assert!(git(
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.org",
+                "commit",
+                "-qm",
+                "detached work"
+            ],
+            &wt
+        )
+        .status
+        .success());
+        let branch = git(&["branch", "--show-current"], &wt);
+        let branch = String::from_utf8_lossy(&branch.stdout).trim().to_string();
+        assert!(git(&["checkout", "--detach", "HEAD"], &wt).status.success());
+        assert!(git(&["branch", "-D", &branch], &repo).status.success());
+
+        assert_eq!(
+            cleanup_agent_worktree(&repo, "testagent06").unwrap(),
+            WorktreeCleanup::KeptDirty
+        );
+        assert!(wt.join("detached.txt").exists());
         std::fs::remove_dir_all(&repo).unwrap();
     }
 
