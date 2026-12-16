@@ -293,6 +293,7 @@ test("Inbox Plan navigation preserves drafts in their original board", async ({ 
   const suffix = Date.now().toString().slice(-6);
   const boardName = `plan-nav-${suffix}`;
   const boardId = await createBoard(port, token, boardName);
+  const moveBoardId = await createBoard(port, token, `plan-move-${suffix}`);
   try {
     const title = `Cross-board question ${suffix}`;
     const draftTitle = `Unsaved main-board proposal ${suffix}`;
@@ -353,10 +354,22 @@ test("Inbox Plan navigation preserves drafts in their original board", async ({ 
     await expect.poll(() => new URL(page.url()).searchParams.get("board"), { timeout: 8_000 }).toBe("main");
     await expect(plan.locator(".plan-form input").first()).toHaveValue(draftTitle);
     await expect(plan.locator(".plan-composer textarea")).toHaveValue(noteDraft);
+
+    await plan.click({ button: "right", position: { x: 40, y: 12 } });
+    await page.getByRole("button", { name: "Move to board ▸" }).click();
+    await page.getByTestId(`move-card-board-${moveBoardId}`).click();
+    await expect.poll(() => new URL(page.url()).searchParams.get("board"), { timeout: 8_000 }).toBe(moveBoardId);
+    await expect(plan.locator(".plan-form input").first()).toHaveValue(draftTitle);
+    await plan.click({ button: "right", position: { x: 40, y: 12 } });
+    await page.getByRole("button", { name: "Move to board ▸" }).click();
+    await page.getByTestId("move-card-board-main").click();
+    await expect.poll(() => new URL(page.url()).searchParams.get("board"), { timeout: 8_000 }).toBe("main");
+    await expect(plan.locator(".plan-form input").first()).toHaveValue(draftTitle);
   } finally {
     removePlanTasksForBoard(repo, boardId);
     removePlanTasksForBoard(repo, "main");
     await deleteBoard(port, token, boardId);
+    await deleteBoard(port, token, moveBoardId);
   }
 });
 

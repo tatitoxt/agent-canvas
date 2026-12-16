@@ -155,6 +155,7 @@ export function CardMenu({
             {Object.entries(boards).map(([id, name]) => (
               <button
                 key={id}
+                data-testid={`move-card-board-${id}`}
                 onClick={() => { st.moveCardToBoard(nodeId, id); onClose(); }}
                 style={{
                   display: "block",
