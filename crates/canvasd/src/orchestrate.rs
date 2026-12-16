@@ -1289,7 +1289,10 @@ impl Orchestrator {
             name: params.name,
             command: params.command,
             permission: level.to_string(),
-            workspace_id: params.workspace_id,
+            workspace_id: match self.store.agent_record(&id) {
+                Ok(Some(row)) => row.5,
+                _ => params.workspace_id,
+            },
             board_id: board,
             fallback_from: None,
             worktree: wt,
@@ -1443,7 +1446,10 @@ impl Orchestrator {
             name: params.name,
             command: params.command,
             permission: level.to_string(),
-            workspace_id: params.workspace_id,
+            workspace_id: match self.store.agent_record(&id) {
+                Ok(Some(row)) => row.5,
+                _ => params.workspace_id,
+            },
             board_id: board,
             fallback_from: None,
             worktree: wt,
