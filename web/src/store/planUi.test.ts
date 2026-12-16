@@ -20,3 +20,18 @@ test("moving a Plan card carries its ephemeral draft to the destination board", 
   expect(usePlanUiStore.getState().snapshots[source]).toBeUndefined();
   expect(usePlanUiStore.getState().snapshots[target]?.title).toBe("draft proposal");
 });
+
+test("first canvas connection migrates pending Plan drafts without touching other canvases", () => {
+  const pending = planUiCacheKey(null, "main", "panel-plan");
+  const migrated = planUiCacheKey("canvas-1", "main", "panel-plan");
+  const other = planUiCacheKey("canvas-2", "main", "panel-plan");
+  usePlanUiStore.getState().updateSnapshot(pending, (current) => ({ ...current, title: "offline draft" }));
+  usePlanUiStore.getState().updateSnapshot(other, (current) => ({ ...current, title: "other draft" }));
+
+  migratePendingPlanUiCanvas("canvas-1");
+
+  const snapshots = usePlanUiStore.getState().snapshots;
+  expect(snapshots[pending]).toBeUndefined();
+  expect(snapshots[migrated]?.title).toBe("offline draft");
+  expect(snapshots[other]?.title).toBe("other draft");
+});

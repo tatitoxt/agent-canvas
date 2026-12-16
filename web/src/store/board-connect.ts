@@ -21,6 +21,7 @@ import {
 import type { BoardState, LiveAgent, LiveEdge } from "./board";
 import { coordinatorInputInFlight, forgetCoordinatorReceipt, markCoordinatorUnconfirmed, pendingCoordinatorReceipts, takeCoordinatorInputWatch } from "./coordinatorRequests";
 import type { SnapshotCoordinatorInput } from "../daemon/client";
+import { migratePendingPlanUiCanvas } from "./planUi";
 
 type DaemonTransport = CanvasClient | TauriCanvasClient;
 
@@ -915,6 +916,7 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
             }
             if (changingCanvas) {
               invalidateVaultReads();
+              if (snapshotCanvasId && previousCanvasId === null) migratePendingPlanUiCanvas(snapshotCanvasId);
             }
             const agents = Object.fromEntries(
               msg.agents.map((a) => [
