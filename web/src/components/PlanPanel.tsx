@@ -1,0 +1,515 @@
+import { useEffect, useMemo, useState } from "react";
+import { getDaemonClient } from "../store/board-connect";
+import { useBoard } from "../store/board";
+import type { PlanTaskAction, PlanTaskData, PlanTaskState, SnapshotPlanTask } from "../daemon/client";
+import { layoutPlanGraph, planTaskLineage } from "../lib/planGraph";
+import { EmptyState } from "./EmptyState";
+import { usePanelActions } from "./panelCtx";
+import { panelRoot } from "./panelChrome";
+import "./PlanPanel.css";
+
+const STATES: PlanTaskState[] = ["proposed", "todo", "doing", "review", "done", "rejected"];
+const STATE_LABEL: Record<PlanTaskState, string> = {
+  proposed: "Proposed",
+  todo: "Ready queue",
+  doing: "Doing",
+  review: "Review",
+  done: "Done",
+  rejected: "Rejected",
+};
+
+const kindLabel: Record<string, string> = {
+  reject: "Reason for rejection",
+  sendback: "Feedback for the agent",
+  note: "Plan note",
+  answer: "Answer for the agent",
+  finish: "Finish summary",
+};
+
+function taskKey(task: SnapshotPlanTask): string {
+  return task.task_key || `#${task.id}`;
+}
+
+function shortTime(value?: string | null): string {
+  if (!value) return "—";
+  return value.replace("T", " ").replace(/\.\d+Z?$/, "").replace(/Z$/, " UTC");
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function sortTasks(tasks: SnapshotPlanTask[]): SnapshotPlanTask[] {
+  return [...tasks].sort((a, b) => b.priority - a.priority || a.id - b.id);
+}
+
+function TaskCard({
+  task,
+  selected,
+  dimmed,
+  onSelect,
+}: {
+  task: SnapshotPlanTask;
+  selected: boolean;
+  dimmed?: boolean;
+  onSelect: () => void;
+}) {
+  const agents = useBoard((state) => state.agents);
+  const workspaces = useBoard((state) => state.workspaces);
+  const workspace = task.workspace_id ? workspaces[task.workspace_id]?.name ?? task.workspace_id : null;
+  const agent = task.agent_id ? agents[task.agent_id]?.name ?? task.agent_id.slice(0, 8) : null;
+  return (
+    <button
+      type="button"
+      data-testid={`plan-task-${task.id}`}
+      className={`plan-task-card state-${task.state}${selected ? " selected" : ""}${dimmed ? " dimmed" : ""}`}
+      onClick={onSelect}
+    >
+      <span className="plan-card-top">
+        <span className="plan-card-title">{task.title}</span>
+        <span className="plan-key">{taskKey(task)}</span>
+      </span>
+      <span className="plan-card-meta">
+        {task.state === "todo" && <span className={`plan-chip ${task.ready ? "ready" : "blocked"}`}>{task.ready ? "ready" : `blocked ${task.blocked_by.length}`}</span>}
+        {task.autonomy !== "review" && <span className="plan-chip yolo">{task.autonomy === "yolo" ? "YOLO" : "stop before"}</span>}
+        {task.pending_question && <span className="plan-chip question">waiting for you</span>}
+        {workspace && <span className="plan-chip">{workspace}</span>}
+        {agent && <span className="plan-chip">{agent}</span>}
+        {task.depends_on.length > 0 && <span>{task.depends_on.length} dep{task.depends_on.length === 1 ? "" : "s"}</span>}
+      </span>
+    </button>
+  );
+}
+
+export function PlanPanel() {
+  const activeBoard = useBoard((state) => state.activeBoard);
+  const planTasks = useBoard((state) => state.planTasks);
+  const workspaces = useBoard((state) => state.workspaces);
+  const agents = useBoard((state) => state.agents);
+  const notify = useBoard((state) => state.notify);
+  const setReviewAgent = useBoard((state) => state.setReviewAgent);
+  const openPanelNode = useBoard((state) => state.openPanelNode);
+  const { openTerm } = usePanelActions();
+
+  const [view, setView] = useState<"graph" | "board">("graph");
+  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [detail, setDetail] = useState<PlanTaskData["detail"]>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [draftOpen, setDraftOpen] = useState(false);
+  const [title, setTitle] = useState("");
+  const [brief, setBrief] = useState("");
+  const [key, setKey] = useState("");
+  const [workspaceId, setWorkspaceId] = useState("");
+  const [priority, setPriority] = useState(0);
+  const [autonomy, setAutonomy] = useState<"review" | "yolo" | "stop_before">("review");
+  const [dependsOn, setDependsOn] = useState<number[]>([]);
+  const [startAgentId, setStartAgentId] = useState("");
+  const [composer, setComposer] = useState<{ kind: "reject" | "sendback" | "note" | "answer" | "finish"; text: string } | null>(null);
+
+  const tasks = useMemo(
+    () => sortTasks(Object.values(planTasks).filter((task) => task.board_id === activeBoard)),
+    [planTasks, activeBoard],
+  );
+  const byId = useMemo(() => new Map(tasks.map((task) => [task.id, task])), [tasks]);
+  const selected = selectedId == null ? undefined : byId.get(selectedId);
+  const visibleWorkspaces = useMemo(
+    () => Object.values(workspaces).filter((workspace) => (workspace.board_id ?? "main") === activeBoard),
+    [workspaces, activeBoard],
+  );
+
+  useEffect(() => {
+    setSelectedId(null);
+    setDetail(null);
+  }, [activeBoard]);
+
+  useEffect(() => {
+    setComposer(null);
+    setStartAgentId("");
+  }, [selectedId]);
+
+  useEffect(() => {
+    if (!selected) {
+      setDetail(null);
+      return;
+    }
+    const client = getDaemonClient();
+    if (!client) return;
+    let cancelled = false;
+    setDetailLoading(true);
+    void client.planTasks({ op: "show", task_id: selected.id }).then((data) => {
+      if (!cancelled) setDetail(data.detail ?? null);
+    }).catch((error) => {
+      if (!cancelled) notify(`Could not load plan task: ${errorMessage(error)}`);
+    }).finally(() => {
+      if (!cancelled) setDetailLoading(false);
+    });
+    return () => { cancelled = true; };
+  }, [selected, notify]);
+
+  const laneLabel = (workspace: string | null) => {
+    if (!workspace) return "Board";
+    return workspaces[workspace]?.name ?? workspace;
+  };
+  const graph = useMemo(() => layoutPlanGraph(tasks, laneLabel), [tasks, workspaces]);
+  const lineage = useMemo(
+    () => selected ? planTaskLineage(tasks, selected.id) : { upstream: new Set<number>(), downstream: new Set<number>() },
+    [tasks, selected],
+  );
+
+  const run = async (action: PlanTaskAction, success?: string): Promise<PlanTaskData | null> => {
+    const client = getDaemonClient();
+    if (!client) {
+      notify("Plan tasks are unavailable until the daemon connects.");
+      return null;
+    }
+    setBusy(true);
+    try {
+      const data = await client.planTasks(action);
+      if (success) notify(success);
+      return data;
+    } catch (error) {
+      notify(errorMessage(error));
+      return null;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const submitDraft = async () => {
+    const trimmed = title.trim();
+    if (!trimmed) return;
+    const data = await run({
+      op: "propose",
+      board_id: activeBoard,
+      title: trimmed,
+      brief: brief.trim(),
+      task_key: key.trim() || null,
+      depends_on: dependsOn,
+      workspace_id: workspaceId || null,
+      priority,
+      autonomy,
+    }, "Plan task proposed.");
+    if (!data) return;
+    const created = data.created?.[0] ?? data.detail?.task.id;
+    if (created) setSelectedId(created);
+    setTitle("");
+    setBrief("");
+    setKey("");
+    setDependsOn([]);
+    setPriority(0);
+    setAutonomy("review");
+    setDraftOpen(false);
+  };
+
+  const submitComposer = async () => {
+    if (!selected || !composer?.text.trim()) return;
+    const text = composer.text.trim();
+    const action: PlanTaskAction = composer.kind === "reject"
+      ? { op: "set_state", task_id: selected.id, state: "rejected", reason: text }
+      : composer.kind === "sendback"
+        ? { op: "set_state", task_id: selected.id, state: "doing", reason: text }
+        : composer.kind === "answer"
+          ? { op: "answer", task_id: selected.id, answer: text }
+          : composer.kind === "finish"
+            ? { op: "finish", task_id: selected.id, summary: text }
+            : { op: "note", task_id: selected.id, body: text };
+    const data = await run(action, composer.kind === "answer" ? "Answer recorded." : composer.kind === "note" ? "Plan note added." : composer.kind === "finish" ? "Finish summary recorded." : "Plan task updated.");
+    if (data) setComposer(null);
+  };
+
+  const dependencyOptions = tasks.filter((task) =>
+    (workspaceId ? task.workspace_id === workspaceId : !task.workspace_id) &&
+    task.state !== "done" && task.state !== "rejected",
+  );
+  const startableAgents = selected
+    ? Object.values(agents).filter((agent) =>
+      (agent.board_id ?? "main") === selected.board_id &&
+      (!selected.workspace_id || agent.workspace_id === selected.workspace_id) &&
+      agent.status !== "exited",
+    )
+    : [];
+  const counts = STATES.map((state) => tasks.filter((task) => task.state === state).length);
+  const readyCount = tasks.filter((task) => task.state === "todo" && task.ready).length;
+  const waitingCount = tasks.filter((task) => task.pending_question).length;
+
+  return (
+    <div className="plan-panel" style={panelRoot} data-testid="plan-panel">
+      <div className="plan-header">
+        <div className="plan-titleblock">
+          <strong>Plan</strong>
+          <span>{tasks.length} tasks · {readyCount} ready{waitingCount ? ` · ${waitingCount} waiting for you` : ""}</span>
+        </div>
+        <div className="plan-segmented" role="tablist" aria-label="Plan view">
+          <button type="button" className={view === "graph" ? "active" : ""} onClick={() => setView("graph")}>Graph</button>
+          <button type="button" className={view === "board" ? "active" : ""} onClick={() => setView("board")}>Board</button>
+        </div>
+        <button type="button" className="plan-button primary" onClick={() => setDraftOpen((open) => !open)}>
+          {draftOpen ? "Close" : "New task"}
+        </button>
+      </div>
+
+      {draftOpen && (
+        <form
+          className="plan-form"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void submitDraft();
+          }}
+        >
+          <div className="plan-form-grid">
+            <label className="wide">
+              Title
+              <input value={title} onChange={(event) => setTitle(event.target.value)} placeholder="What should an agent do?" maxLength={240} autoFocus />
+            </label>
+            <label className="wide">
+              Brief
+              <textarea value={brief} onChange={(event) => setBrief(event.target.value)} placeholder="Context, acceptance criteria, constraints" />
+            </label>
+            <label>
+              Key
+              <input value={key} onChange={(event) => setKey(event.target.value)} placeholder="optional, e.g. OR-03" maxLength={80} />
+            </label>
+            <label>
+              Workspace
+              <select value={workspaceId} onChange={(event) => { setWorkspaceId(event.target.value); setDependsOn([]); }}>
+                <option value="">Board</option>
+                {visibleWorkspaces.map((workspace) => <option key={workspace.id} value={workspace.id}>{workspace.name}</option>)}
+              </select>
+            </label>
+            <label>
+              Priority
+              <input type="number" value={priority} onChange={(event) => setPriority(Number(event.target.value) || 0)} min={-999} max={999} />
+            </label>
+            <label>
+              Autonomy
+              <select value={autonomy} onChange={(event) => setAutonomy(event.target.value as typeof autonomy)}>
+                <option value="review">review every deliverable</option>
+                <option value="yolo">YOLO chain</option>
+                <option value="stop_before">stop before this</option>
+              </select>
+            </label>
+            <label className="wide">
+              Depends on
+              <select multiple value={dependsOn.map(String)} onChange={(event) => setDependsOn(Array.from(event.target.selectedOptions).map((option) => Number(option.value)))}>
+                {dependencyOptions.map((task) => <option key={task.id} value={task.id}>{taskKey(task)} — {task.title}</option>)}
+              </select>
+            </label>
+          </div>
+          <div className="plan-form-actions">
+            <button type="button" className="plan-button subtle" onClick={() => setDraftOpen(false)}>Cancel</button>
+            <button type="submit" className="plan-button primary" disabled={!title.trim() || busy}>Add proposal</button>
+          </div>
+        </form>
+      )}
+
+      <div className="plan-body">
+        <div className="plan-main" data-testid="plan-main">
+          {tasks.length === 0 ? (
+            <div className="plan-empty-wrap">
+              <EmptyState compact icon="plan" title="No plan tasks yet" hint="propose the first task or let an agent use canvasctl task">
+                A durable Plan-DAG turns loose agents into an ordered software factory.
+              </EmptyState>
+            </div>
+          ) : view === "board" ? (
+            <div className="plan-kanban" data-testid="plan-kanban">
+              {STATES.map((state, index) => {
+                const column = tasks.filter((task) => task.state === state);
+                return (
+                  <section className="plan-column" key={state} data-testid={`plan-column-${state}`}>
+                    <div className="plan-column-head"><span>{STATE_LABEL[state]}</span><span>{counts[index]}</span></div>
+                    <div className="plan-column-body">
+                      {column.map((task) => (
+                        <TaskCard key={task.id} task={task} selected={selected?.id === task.id} onSelect={() => setSelectedId(task.id)} />
+                      ))}
+                    </div>
+                  </section>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="plan-graph-canvas" data-testid="plan-graph" style={{ width: graph.width, height: graph.height }}>
+              {graph.lanes.map((lane) => (
+                <div key={lane.key || "board"} className="plan-lane" style={{ top: lane.y, height: lane.height }}>
+                  <span className="plan-lane-label">{lane.label}</span>
+                </div>
+              ))}
+              <svg className="plan-graph-edges" width={graph.width} height={graph.height} aria-hidden="true">
+                <defs>
+                  <marker id="plan-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+                    <path d="M 0 1 L 8 5 L 0 9" fill="none" stroke="currentColor" strokeWidth="1.5" />
+                  </marker>
+                </defs>
+                {graph.edges.filter((edge) => !edge.redundant).map((edge) => {
+                  const active = selected && ((edge.from === selected.id || edge.to === selected.id) ||
+                    (lineage.upstream.has(edge.from) && lineage.upstream.has(edge.to)) ||
+                    (lineage.downstream.has(edge.from) && lineage.downstream.has(edge.to)));
+                  const dimmed = selected && !active;
+                  return <path key={edge.id} className={`plan-edge${active ? " active" : ""}${dimmed ? " dimmed" : ""}`} d={edge.path} markerEnd="url(#plan-arrow)" />;
+                })}
+              </svg>
+              {graph.nodes.map((node) => {
+                const inLineage = !selected || node.task.id === selected.id || lineage.upstream.has(node.task.id) || lineage.downstream.has(node.task.id);
+                return (
+                  <button
+                    type="button"
+                    key={node.task.id}
+                    data-testid={`plan-graph-task-${node.task.id}`}
+                    className={`plan-graph-node state-${node.task.state}${selected?.id === node.task.id ? " selected" : ""}${inLineage ? "" : " dimmed"}`}
+                    style={{ left: node.x, top: node.y }}
+                    onClick={() => setSelectedId(node.task.id)}
+                  >
+                    <span className="plan-card-top">
+                      <span className="plan-card-title">{node.task.title}</span>
+                      <span className="plan-key">{taskKey(node.task)}</span>
+                    </span>
+                    <span className="plan-card-meta">
+                      <span>{STATE_LABEL[node.task.state]}</span>
+                      {node.task.state === "todo" && <span className={`plan-chip ${node.task.ready ? "ready" : "blocked"}`}>{node.task.ready ? "ready" : "blocked"}</span>}
+                      {node.task.autonomy !== "review" && <span className="plan-chip yolo">{node.task.autonomy === "yolo" ? "YOLO" : "stop before"}</span>}
+                      {node.task.pending_question && <span className="plan-chip question">waiting</span>}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        <aside className="plan-detail" data-testid="plan-detail">
+          {!selected ? (
+            <>
+              <h2>Task detail</h2>
+              <div className="plan-detail-section">
+                <div className="plan-detail-text">Select a card to review its brief, dependencies, audit trail and human decisions.</div>
+              </div>
+            </>
+          ) : (
+            <>
+              <h2>{selected.title}</h2>
+              <dl className="plan-detail-grid">
+                <dt>Key</dt><dd>{taskKey(selected)}</dd>
+                <dt>State</dt><dd>{STATE_LABEL[selected.state]}{selected.state === "todo" ? ` · ${selected.ready ? "ready" : "blocked"}` : ""}</dd>
+                <dt>Autonomy</dt><dd>{selected.autonomy === "review" ? "review every deliverable" : selected.autonomy === "yolo" ? "YOLO chain" : "stop before this"}</dd>
+                <dt>Workspace</dt><dd>{selected.workspace_id ? laneLabel(selected.workspace_id) : "Board"}</dd>
+                <dt>Agent</dt><dd>{selected.agent_id ? agents[selected.agent_id]?.name ?? selected.agent_id : "unassigned"}</dd>
+                <dt>Updated</dt><dd>{shortTime(selected.updated_at)}</dd>
+              </dl>
+
+              <div className="plan-detail-actions">
+                {selected.agent_id && agents[selected.agent_id] && (
+                  <button type="button" className="plan-button subtle" onClick={() => openTerm({ id: selected.agent_id!, name: agents[selected.agent_id!]?.name ?? "agent" })}>Terminal</button>
+                )}
+                {selected.agent_id && agents[selected.agent_id]?.worktree && (
+                  <button type="button" className="plan-button subtle" onClick={() => { setReviewAgent(selected.agent_id!); openPanelNode("review"); }}>Review diff</button>
+                )}
+                {selected.state === "proposed" && (
+                  <button type="button" className="plan-button primary" disabled={busy} onClick={() => void run({ op: "set_state", task_id: selected.id, state: "todo" }, "Plan task approved.")}>Approve</button>
+                )}
+                {selected.state === "review" && (
+                  <>
+                    <button type="button" className="plan-button primary" disabled={busy} onClick={() => void run({ op: "set_state", task_id: selected.id, state: "done" }, "Plan task accepted.")}>Accept done</button>
+                    <button type="button" className="plan-button" disabled={busy} onClick={() => setComposer({ kind: "sendback", text: "" })}>Send back</button>
+                  </>
+                )}
+                {selected.state === "doing" && (
+                  <>
+                    <button type="button" className="plan-button primary" disabled={busy} onClick={() => setComposer({ kind: "finish", text: "" })}>Mark finished</button>
+                    <button type="button" className="plan-button" disabled={busy} onClick={() => void run({ op: "set_state", task_id: selected.id, state: "todo" }, "Plan task returned to the ready queue.")}>Return to queue</button>
+                  </>
+                )}
+                {selected.state === "todo" && (
+                  <button type="button" className="plan-button" disabled={busy} onClick={() => void run({ op: "set_state", task_id: selected.id, state: "proposed" }, "Plan task returned to proposals.")}>Back to proposed</button>
+                )}
+                {selected.state === "rejected" && (
+                  <button type="button" className="plan-button primary" disabled={busy} onClick={() => void run({ op: "set_state", task_id: selected.id, state: "todo" }, "Plan task reopened.")}>Reopen</button>
+                )}
+                {(selected.state === "proposed" || selected.state === "todo" || selected.state === "doing" || selected.state === "review") && (
+                  <button type="button" className="plan-button danger" disabled={busy} onClick={() => setComposer({ kind: "reject", text: "" })}>Reject</button>
+                )}
+                <button type="button" className="plan-button subtle" disabled={busy} onClick={() => setComposer({ kind: "note", text: "" })}>Add note</button>
+              </div>
+
+              {selected.state === "todo" && selected.ready && (
+                <section className="plan-detail-section">
+                  <div className="plan-detail-label">Start this task</div>
+                  <div className="plan-start-row">
+                    <select className="plan-input" value={startAgentId} onChange={(event) => setStartAgentId(event.target.value)} aria-label="assign task to agent">
+                      <option value="">unassigned / manual</option>
+                      {startableAgents.map((agent) => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
+                    </select>
+                    <button type="button" className="plan-button primary" disabled={busy} onClick={() => void run({ op: "start", task_id: selected.id, agent_id: startAgentId || null }, "Plan task started.")}>Start</button>
+                  </div>
+                  <div className="plan-detail-text">Starting records the assignment in the durable plan; it does not type into the agent for you.</div>
+                </section>
+              )}
+
+              {composer && (
+                <div className="plan-composer">
+                  <div className="plan-detail-label">{kindLabel[composer.kind]}</div>
+                  <textarea value={composer.text} onChange={(event) => setComposer({ ...composer, text: event.target.value })} autoFocus />
+                  <div className="plan-composer-actions">
+                    <button type="button" className="plan-button subtle" onClick={() => setComposer(null)}>Cancel</button>
+                    <button type="button" className="plan-button primary" disabled={!composer.text.trim() || busy} onClick={() => void submitComposer()}>Save</button>
+                  </div>
+                </div>
+              )}
+
+              {selected.brief && (
+                <section className="plan-detail-section">
+                  <div className="plan-detail-label">Brief</div>
+                  <div className="plan-detail-text">{selected.brief}</div>
+                </section>
+              )}
+              {selected.pending_question && (
+                <section className="plan-detail-section">
+                  <div className="plan-detail-label">Waiting for you</div>
+                  <div className="plan-detail-text">{selected.pending_question}</div>
+                  <div className="plan-detail-actions">
+                    <button type="button" className="plan-button primary" onClick={() => setComposer({ kind: "answer", text: "" })}>Answer</button>
+                  </div>
+                </section>
+              )}
+              {selected.finish_summary && (
+                <section className="plan-detail-section">
+                  <div className="plan-detail-label">Finish summary</div>
+                  <div className="plan-detail-text">{selected.finish_summary}</div>
+                </section>
+              )}
+              {selected.rejected_reason && (
+                <section className="plan-detail-section">
+                  <div className="plan-detail-label">Rejected because</div>
+                  <div className="plan-detail-text">{selected.rejected_reason}</div>
+                </section>
+              )}
+              {selected.depends_on.length > 0 && (
+                <section className="plan-detail-section">
+                  <div className="plan-detail-label">Depends on</div>
+                  {selected.depends_on.map((id) => {
+                    const dep = byId.get(id);
+                    return dep ? (
+                      <button key={id} type="button" className="plan-link-button" onClick={() => setSelectedId(id)}>{taskKey(dep)} — {dep.title}</button>
+                    ) : <div key={id} className="plan-detail-text">#{id}</div>;
+                  })}
+                </section>
+              )}
+              <section className="plan-detail-section">
+                <div className="plan-detail-label">Audit trail{detailLoading ? " · loading" : ""}</div>
+                <div className="plan-events">
+                  {(detail?.events ?? []).slice(-8).reverse().map((event) => (
+                    <div key={event.id} className="plan-event">
+                      <strong>{event.kind}</strong> · {event.actor}
+                      <div>{event.body}</div>
+                      <time>{shortTime(event.created_at)}</time>
+                    </div>
+                  ))}
+                  {!detailLoading && (detail?.events.length ?? 0) === 0 && <div className="plan-detail-text">No audit events yet.</div>}
+                </div>
+              </section>
+            </>
+          )}
+        </aside>
+      </div>
+    </div>
+  );
+}

@@ -69,6 +69,7 @@ export function CommandPalette({
     }
     for (const [key, label] of [
       ["inbox", "open inbox"],
+      ["plan", "open plan"],
       ["prs", "open pull requests"],
       ["issues", "open issues"],
       ["tickets", "open clave tickets"],

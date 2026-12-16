@@ -345,6 +345,25 @@ fn bots(
 }
 
 #[tauri::command]
+fn plan_tasks(
+    app: AppHandle,
+    state: State<'_, CanvasState>,
+    action: canvasd::store::tasks::PlanTaskAction,
+) -> Result<canvasd::store::tasks::PlanTaskData, String> {
+    let mutating = action.is_mutation();
+    let data = state
+        .store
+        .plan_task_action(action, "operator")
+        .map_err(|e| e.to_string())?;
+    if mutating {
+        if let Some(event) = canvasd::control::plan_tasks_changed_event(&state.store, &data) {
+            emit_control(&app, &event);
+        }
+    }
+    Ok(data)
+}
+
+#[tauri::command]
 fn task_branches(
     state: State<'_, CanvasState>,
     workspace_id: Option<String>,
@@ -6098,6 +6117,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             bots,
+            plan_tasks,
             task_branches,
             spawn_agent,
             respawn_agent,

@@ -12,6 +12,7 @@ const PANEL_ITEMS = [
   { key: "inbox", icon: "inbox", label: "Inbox", hint: "tasks and agent requests" },
   { key: "sc", icon: "git", label: "Source Control", hint: "branches, changed files and push" },
   { key: "review", icon: "eye", label: "Review", hint: "inspect agent output by file" },
+  { key: "plan", icon: "plan", label: "Plan", hint: "durable task graph and review gates" },
   { key: "prs", icon: "pr-branch", label: "Pull requests", hint: "review and merge requests" },
   { key: "files", icon: "files", label: "Files", hint: "browse and preview workspace files" },
   { key: "explorer", icon: "explorer", label: "Explorer", hint: "browse repository files and preview code" },

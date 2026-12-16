@@ -365,6 +365,7 @@ export const NavRail = memo(function NavRail({ active, onSelect }: { active: str
   const railRef = useRef<HTMLDivElement>(null);
   const tools: { icon?: string; img?: string; label: string; hint: string; onClick: () => void; key?: string; color?: string; fact?: string; badgeN?: number }[] = [
     { icon: "git", label: "Source Control", hint: `worktrees, push an agent's branch${gitAgents.length ? ` — ${gitAgents.length} live` : ""}`, onClick: () => onSelect("sc"), key: "sc", badgeN: gitAgents.length },
+    { icon: "plan", label: "Plan", hint: "durable task graph, dependencies and review gates", onClick: () => onSelect("plan"), key: "plan" },
     { icon: "files", label: "Files", hint: "browse and preview workspace files", onClick: () => onSelect("files"), key: "files" },
     { img: "/obsidian.svg", label: "Obsidian", hint: "your real vault — 'obsidian <note>' in Clave writes to it", onClick: () => onSelect("vault"), key: "vault", color: "#8B5CF6" },
     ...(repoUrl ? [

@@ -836,6 +836,15 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
             }
             break;
           }
+          case "plan_tasks_changed": {
+            const planTasks = { ...get().planTasks };
+            for (const [id, task] of Object.entries(planTasks)) {
+              if (task.board_id === msg.board_id) delete planTasks[Number(id)];
+            }
+            for (const task of msg.tasks) planTasks[task.id] = task;
+            set({ planTasks });
+            break;
+          }
           case "snapshot": {
             const snapshotCanvasId = msg.canvas_id ?? null;
             const { canvasId: previousCanvasId, activeBoard, panelNodes } = get();
@@ -934,6 +943,9 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
             );
             const artifacts = Object.fromEntries(
               (msg.artifacts ?? []).map((a) => [a.artifact_id, a]),
+            );
+            const planTasks = Object.fromEntries(
+              (msg.plan_tasks ?? []).map((task) => [task.id, task]),
             );
             const notes = Object.fromEntries(
               (msg.notes ?? []).map((n) => [n.note_id, n]),
@@ -1068,6 +1080,7 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
               accounts,
               notes,
               artifacts,
+              planTasks,
               ...(tnTouched ? { termNodes } : {}),
             });
             // Flush resizes queued while the socket was down — but only into

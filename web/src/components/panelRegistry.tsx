@@ -47,6 +47,7 @@ function lazyPanel<C extends ComponentType<any>>(
 }
 
 const CommandCenterPanel = lazyPanel(async () => ({ default: (await import("./CommandCenterPanel")).CommandCenterPanel }));
+const PlanPanel = lazyPanel(async () => ({ default: (await import("./PlanPanel")).PlanPanel }));
 const InboxPanel = lazyPanel(async () => ({ default: (await import("./InboxPanel")).InboxPanel }));
 const AutomationsPanel = lazyPanel(async () => ({ default: (await import("./AutomationsPanel")).AutomationsPanel }));
 const BotsPanel = lazyPanel(async () => ({ default: (await import("./BotsPanel")).BotsPanel }));
@@ -89,6 +90,7 @@ export const PANEL_DEFS: Record<string, PanelDef> = {
   bots: { ...PANEL_META.bots, render: () => <BotsPanel /> },
   task: { ...PANEL_META.task, render: id => id ? <TaskWindow id={id} /> : null },
   command: { ...PANEL_META.command, render: () => <CommandCenterPanel /> },
+  plan: { ...PANEL_META.plan, render: () => <PlanPanel /> },
   inbox: { ...PANEL_META.inbox, render: () => <InboxNode /> },
   automations: { ...PANEL_META.automations, render: () => <AutomationsPanel /> },
   loops: { ...PANEL_META.loops, render: () => <LoopsPanel /> },

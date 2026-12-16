@@ -3,7 +3,7 @@ import { taskOutput } from "./taskOutput";
 import { create } from "zustand";
 import { createConnectionSlice, getDaemonClient, getPendingCanvasClient, TOKEN } from "./board-connect";
 import { createDexSlice } from "./board-dex";
-import type { CoordinatorInputResult, CoordinatorInputStatus, DirtyPath, GitShipTarget, SessionDescriptor, SnapshotMemoryCard } from "../daemon/client";
+import type { CoordinatorInputResult, CoordinatorInputStatus, DirtyPath, GitShipTarget, SessionDescriptor, SnapshotMemoryCard, SnapshotPlanTask } from "../daemon/client";
 import { isTauri } from "../daemon/tauriClient";
 import type { AgentStatus, StatusSource } from "../board/types";
 import { PANEL_META } from "../components/panelMeta";
@@ -898,6 +898,8 @@ export type BoardState = {
   setTheme: (t: string) => void;
   /** Artifacts by id — deliverables agents produced. */
   artifacts: Record<string, import("../daemon/client").SnapshotArtifact>;
+  /** Durable Plan-DAG tasks by numeric id across boards. */
+  planTasks: Record<number, SnapshotPlanTask>;
   /** Kanban notes by id (all boards; filtered by activeBoard in UI). */
   notes: Record<string, { note_id: string; board_id: string; col: string; text: string; pos: number; due?: string }>;
   /** Saved node positions — replayed from the daemon's layout table. */
@@ -1534,6 +1536,7 @@ export const useBoard = create<BoardState>((set, get) => ({
   },
   notes: {},
   artifacts: {},
+  planTasks: {},
   positions: {},
   approvals: {},
   approvalRequests: {},
