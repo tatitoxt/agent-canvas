@@ -4524,6 +4524,31 @@ async fn slow_delegated_worktree_creation_does_not_block_control_messages() {
             .any(|m| m["type"] == "delegation_already_accepted"),
         "correlated duplicate replies must stay on the requesting socket: {witness_seen:?}"
     );
+    ws.send(Message::Text(
+        json!({
+            "cmd":"delegate", "from":parent_id, "name":"missing-workspace-child", "command":"bash",
+            "task":"inspect", "cwd":".", "workspace_id":"missing-workspace", "permission":"auto"
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let error = collect_until(&mut ws, Duration::from_secs(4), |m| {
+        m["type"] == "error" && m["agent_id"].is_null()
+    })
+    .await;
+    assert!(
+        error.iter().any(|m| m["type"] == "error"),
+        "requester should receive the delegation failure: {error:?}"
+    );
+    let witness_error = collect_until(&mut witness, Duration::from_millis(500), |_| false).await;
+    assert!(
+        !witness_error
+            .iter()
+            .any(|m| m["type"] == "error" && m["agent_id"].is_null()),
+        "delegation failure details must stay on the requesting socket: {witness_error:?}"
+    );
 }
 
 #[tokio::test]

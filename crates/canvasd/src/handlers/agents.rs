@@ -124,6 +124,7 @@ fn run_delegate_job(job: DelegateJob) {
             ServerMsg::DelegationRejected { .. }
                 | ServerMsg::DelegationAlreadyAccepted { .. }
                 | ServerMsg::DelegationDispatchUncertain { .. }
+                | ServerMsg::Error { .. }
         ) {
             direct.send(msg);
         } else {
