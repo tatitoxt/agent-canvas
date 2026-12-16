@@ -1130,7 +1130,7 @@ fn spawn_agent_inner(
     let board = board_id
         .map(|b| b.to_string())
         .or_else(|| workspace_id.and_then(|w| state.store.workspace_board(w).ok().flatten()));
-    let private = bot_task_id.is_some()
+    let private = (bot_task_id.is_some() && bot_reservation_trusted)
         || (bot_reservation_trusted
             && state
                 .store
@@ -1706,6 +1706,7 @@ async fn handle_socket(
 
     // Fan-out task: broadcast events → socket (JSON for control, binary for PTY).
     let (out_tx, mut out_rx) = mpsc::channel::<Message>(256);
+    let direct_control = handlers::agents::DirectControlTx::new(out_tx.clone());
     let writer_state = state.clone();
     let writer_principal = principal.clone();
     tokio::spawn(async move {
@@ -1904,14 +1905,14 @@ async fn handle_socket(
                     // happen to choose the same request ID.
                     let direct = std::cell::RefCell::new(Vec::new());
                     handle_client_msg_scoped(&text, &state, &|msg| {
-                        if matches!(msg,ServerMsg::Bots{..}|ServerMsg::TaskBranches{..}|ServerMsg::ConnectorListResult{..}|ServerMsg::SlackConnectResult{..}|ServerMsg::ConnectorGrantResult{..}|ServerMsg::SlackPostResult{..}|ServerMsg::Error{..}|ServerMsg::SpawnFailed{..}|ServerMsg::SessionDigest{..}|ServerMsg::StudioDocMd{..}|ServerMsg::CoordinatorInputResult{..}) {
+                        if matches!(msg,ServerMsg::Bots{..}|ServerMsg::TaskBranches{..}|ServerMsg::ConnectorListResult{..}|ServerMsg::SlackConnectResult{..}|ServerMsg::ConnectorGrantResult{..}|ServerMsg::SlackPostResult{..}|ServerMsg::Error{..}|ServerMsg::SpawnFailed{..}|ServerMsg::SessionDigest{..}|ServerMsg::StudioDocMd{..}|ServerMsg::CoordinatorInputResult{..}|ServerMsg::DelegationRejected{..}|ServerMsg::DelegationAlreadyAccepted{..}|ServerMsg::DelegationDispatchUncertain{..}) {
                             if let Ok(json)=serde_json::to_string(&msg) {
                                 direct.borrow_mut().push(Message::Text(json.into()));
                             }
                         } else {
                             let _ = state.events.send(Event::Control(msg));
                         }
-                    }, principal.clone());
+                    }, principal.clone(), Some(direct_control.clone()));
                     for reply in direct.into_inner() {
                         if socket.send(reply).await.is_err() {return;}
                     }
@@ -2170,7 +2171,7 @@ const OBSERVER_READ_ONLY: &str = "forbidden: observer tokens are read-only";
 /// their resolved scope to `handle_client_msg_scoped`).
 #[cfg(test)]
 fn handle_client_msg(text: &str, state: &Arc<AppState>, send_control: &impl Fn(ServerMsg)) {
-    handle_client_msg_scoped(text, state, send_control, ClientPrincipal::Operator);
+    handle_client_msg_scoped(text, state, send_control, ClientPrincipal::Operator, None);
 }
 
 fn handle_client_msg_scoped(
@@ -2178,6 +2179,7 @@ fn handle_client_msg_scoped(
     state: &Arc<AppState>,
     send_control: &impl Fn(ServerMsg),
     principal: ClientPrincipal,
+    direct_control: Option<handlers::agents::DirectControlTx>,
 ) {
     let mut msg: ClientMsg = match serde_json::from_str(text) {
         Ok(m) => m,
@@ -2485,6 +2487,7 @@ fn handle_client_msg_scoped(
             state,
             base_ref,
             send_control,
+            direct_control.clone(),
             name,
             command,
             cwd,
@@ -2529,6 +2532,8 @@ fn handle_client_msg_scoped(
             initial_input,
             request_id,
             matches!(principal, ClientPrincipal::Operator),
+            direct_control.is_some(),
+            direct_control.clone(),
         ),
         ClientMsg::PtyInput { agent_id, data } => {
             handlers::agents::handle_pty_input(state, send_control, agent_id, data)
@@ -4374,7 +4379,7 @@ mod scope_tests {
         let messages = std::sync::Mutex::new(Vec::new());
         {
             let send = |msg: ServerMsg| messages.lock().unwrap().push(msg);
-            handle_client_msg_scoped(&cmd.to_string(), state, &send, principal);
+            handle_client_msg_scoped(&cmd.to_string(), state, &send, principal, None);
         }
         messages.into_inner().unwrap()
     }

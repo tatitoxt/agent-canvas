@@ -1536,12 +1536,39 @@ impl Orchestrator {
                 // seconds of launch must not respawn as a fallback. Disarm
                 // BEFORE the kill so the exit watcher can't claim the retry
                 // in between.
+                let cleanup_private = self.store.bot_run_has_agent(agent_id).unwrap_or(false);
+                let cleanup_context =
+                    self.store
+                        .agent_record(agent_id)
+                        .ok()
+                        .flatten()
+                        .and_then(|row| {
+                            crate::agent::task_root(&self.store, &self.repo_root, row.5.as_deref())
+                                .ok()
+                                .map(|repo| (row.1, repo))
+                        });
                 self.pending_fallbacks.lock().unwrap().remove(agent_id);
                 // no-op if the agent is already gone
                 let _ = self.agents.kill(agent_id);
                 self.store
                     .remove_agent(agent_id)
                     .map_err(|e| e.to_string())?;
+                if let Some((name, repo_root)) = cleanup_context {
+                    let orchestrator = self.clone();
+                    let cleanup_agent_id = agent_id.to_string();
+                    std::thread::spawn(move || {
+                        let message = crate::agent::worktree_cleanup_notice(
+                            &repo_root,
+                            &cleanup_agent_id,
+                            &name,
+                        );
+                        if !cleanup_private {
+                            if let Some(message) = message {
+                                orchestrator.emit_control(ServerMsg::Notice { message });
+                            }
+                        }
+                    });
+                }
                 self.emit_control(ServerMsg::Status {
                     agent_id: agent_id.to_string(),
                     status: AgentStatus::Exited,
@@ -2067,5 +2094,82 @@ mod resume_tests {
                 .contains("prior Claude transcript")
         );
         agents.kill(&fresh_id).unwrap();
+    }
+
+    #[tokio::test]
+    async fn forget_cleans_native_spawned_worktree() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        for args in [
+            vec!["init"],
+            vec!["config", "user.email", "canvas@test"],
+            vec!["config", "user.name", "Canvas Test"],
+        ] {
+            assert!(Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(args)
+                .status()
+                .unwrap()
+                .success());
+        }
+        std::fs::write(root.join("README.md"), "fixture\n").unwrap();
+        assert!(Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(["add", "README.md"])
+            .status()
+            .unwrap()
+            .success());
+        assert!(Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(["commit", "-qm", "fixture"])
+            .status()
+            .unwrap()
+            .success());
+        let store = Arc::new(Store::open(&root).unwrap());
+        let agents = Arc::new(AgentManager::new());
+        let orchestrator = Orchestrator::new(
+            store.clone(),
+            agents.clone(),
+            root.clone(),
+            tokio_task_spawner(),
+        );
+        let agent_id = orchestrator
+            .spawn_node(SpawnParams {
+                base_ref: None,
+                name: "native cleanup".into(),
+                command: "bash".into(),
+                cwd: ".".into(),
+                workspace_id: None,
+                permission: Some("auto".into()),
+                board_id: None,
+                account_id: None,
+                initial_input: None,
+                bot_task_id: None,
+                chain_override: None,
+                bot_reservation_trusted: true,
+            })
+            .unwrap();
+        let worktree = root.join(".canvas-worktrees").join(&agent_id);
+        assert!(worktree.exists());
+        orchestrator
+            .confirm_destructive(&agent_id, "forget")
+            .unwrap();
+        for _ in 0..100 {
+            if !worktree.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(!worktree.exists(), "forget should remove a clean worktree");
+        let branches = Command::new("git")
+            .args(["branch", "--list", "canvas/*"])
+            .current_dir(&root)
+            .output()
+            .unwrap();
+        assert!(String::from_utf8_lossy(&branches.stdout).trim().is_empty());
     }
 }

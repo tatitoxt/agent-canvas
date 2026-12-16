@@ -356,7 +356,7 @@ fn task_branches(
 
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
-fn spawn_agent(
+async fn spawn_agent(
     state: State<'_, CanvasState>,
     name: String,
     command: String,
@@ -369,20 +369,25 @@ fn spawn_agent(
     base_ref: Option<String>,
     bot_task_id: Option<String>,
 ) -> Result<String, String> {
-    state.orchestrator.spawn_node(SpawnParams {
-        base_ref,
-        name,
-        command,
-        cwd,
-        workspace_id,
-        permission,
-        board_id,
-        account_id,
-        initial_input,
-        bot_task_id,
-        chain_override: None,
-        bot_reservation_trusted: true,
+    let orchestrator = state.orchestrator.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        orchestrator.spawn_node(SpawnParams {
+            base_ref,
+            name,
+            command,
+            cwd,
+            workspace_id,
+            permission,
+            board_id,
+            account_id,
+            initial_input,
+            bot_task_id,
+            chain_override: None,
+            bot_reservation_trusted: true,
+        })
     })
+    .await
+    .map_err(|e| format!("spawn worker failed: {e}"))?
 }
 
 /// Re-launch an exited agent in its saved worktree — the durable-session
@@ -2622,7 +2627,7 @@ fn uuid_v4ish() -> String {
 
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
-fn delegate(
+async fn delegate(
     state: State<'_, CanvasState>,
     from: String,
     name: String,
@@ -2636,25 +2641,29 @@ fn delegate(
     initial_input: Option<String>,
     request_id: Option<String>,
 ) -> Result<String, String> {
-    state
-        .orchestrator
-        .delegate(DelegateParams {
-            from,
-            name,
-            command,
-            task,
-            cwd,
-            workspace_id,
-            permission,
-            account_id,
-            board_id,
-            initial_input,
-            request_id,
-            // The desktop UI can delegate from orchestrator cards. Those cards
-            // are operator-owned board objects, not agent rows.
-            allow_unpersisted_parent: true,
-        })?
-        .ok_or_else(|| "delegation dispatch is unconfirmed".to_string())
+    let orchestrator = state.orchestrator.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        orchestrator
+            .delegate(DelegateParams {
+                from,
+                name,
+                command,
+                task,
+                cwd,
+                workspace_id,
+                permission,
+                account_id,
+                board_id,
+                initial_input,
+                request_id,
+                // The desktop UI can delegate from orchestrator cards. Those cards
+                // are operator-owned board objects, not agent rows.
+                allow_unpersisted_parent: true,
+            })
+            .map(|child| child.ok_or_else(|| "delegation dispatch is unconfirmed".to_string()))
+    })
+    .await
+    .map_err(|e| format!("delegate worker failed: {e}"))??
 }
 
 fn loop_targets(state: &CanvasState, board_id: &str, target: &str) -> Vec<String> {

@@ -1,5 +1,191 @@
 use crate::*;
+use axum::extract::ws::Message;
 use tracing::warn;
+
+/// Requester-only control replies that must be deliverable after the spawn
+/// worker finishes. Broadcast events are unsafe for spawn failures because the
+/// error can disclose filesystem or workspace details to other clients.
+#[derive(Clone)]
+pub(crate) struct DirectControlTx {
+    tx: tokio::sync::mpsc::Sender<Message>,
+}
+
+impl DirectControlTx {
+    pub(crate) fn new(tx: tokio::sync::mpsc::Sender<Message>) -> Self {
+        Self { tx }
+    }
+
+    pub(crate) fn send(&self, msg: ServerMsg) {
+        if let Ok(json) = serde_json::to_string(&msg) {
+            // The socket writer is already backpressured if this fills; a
+            // spawn failure must never block the dedicated worker.
+            let _ = self.tx.try_send(Message::Text(json.into()));
+        }
+    }
+}
+
+struct SpawnJob {
+    state: Arc<AppState>,
+    base_ref: Option<String>,
+    direct: DirectControlTx,
+    name: String,
+    command: String,
+    cwd: String,
+    workspace_id: Option<String>,
+    permission: Option<String>,
+    board_id: Option<String>,
+    account_id: Option<String>,
+    initial_input: Option<String>,
+    bot_task_id: Option<String>,
+    bot_reservation_trusted: bool,
+}
+
+struct DelegateJob {
+    state: Arc<AppState>,
+    direct: DirectControlTx,
+    from: String,
+    name: String,
+    command: String,
+    task: String,
+    cwd: String,
+    workspace_id: Option<String>,
+    permission: Option<String>,
+    account_id: Option<String>,
+    board_id: Option<String>,
+    initial_input: Option<String>,
+    request_id: Option<String>,
+    bot_reservation_trusted: bool,
+}
+
+enum SpawnWork {
+    Agent(SpawnJob),
+    Delegate(DelegateJob),
+}
+
+fn spawn_queue() -> &'static std::sync::mpsc::SyncSender<SpawnWork> {
+    static QUEUE: std::sync::OnceLock<std::sync::mpsc::SyncSender<SpawnWork>> =
+        std::sync::OnceLock::new();
+    QUEUE.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<SpawnWork>(32);
+        std::thread::Builder::new()
+            .name("canvas-spawn-worker".into())
+            .spawn(move || {
+                // Agent spawning itself creates tokio output/exit tasks. Keep a
+                // small runtime entered in the worker so synchronous git work no
+                // longer occupies the websocket runtime that serves control input.
+                let runtime = tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(2)
+                    .enable_all()
+                    .build()
+                    .expect("spawn worker runtime");
+                let _guard = runtime.enter();
+                while let Ok(job) = rx.recv() {
+                    // A panicking spawn must not silently retire the only
+                    // lifecycle worker and turn every later launch into a
+                    // queue-full failure.
+                    let result =
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match job {
+                            SpawnWork::Agent(job) => run_spawn_job(job),
+                            SpawnWork::Delegate(job) => run_delegate_job(job),
+                        }));
+                    if result.is_err() {
+                        warn!("spawn worker recovered from a job panic");
+                    }
+                }
+            })
+            .expect("spawn worker thread");
+        tx
+    })
+}
+
+fn run_delegate_job(job: DelegateJob) {
+    let DelegateJob {
+        state,
+        direct,
+        from,
+        name,
+        command,
+        task,
+        cwd,
+        workspace_id,
+        permission,
+        account_id,
+        board_id,
+        initial_input,
+        request_id,
+        bot_reservation_trusted,
+    } = job;
+    let events = state.events.clone();
+    let send_control = move |msg| {
+        // Dispatch outcomes are correlated RPC replies for the requester.
+        // Successful spawns/edges remain board-visible broadcasts.
+        if matches!(
+            msg,
+            ServerMsg::DelegationRejected { .. }
+                | ServerMsg::DelegationAlreadyAccepted { .. }
+                | ServerMsg::DelegationDispatchUncertain { .. }
+        ) {
+            direct.send(msg);
+        } else {
+            let _ = events.send(Event::Control(msg));
+        }
+    };
+    execute_delegate_job(
+        &state,
+        &send_control,
+        from,
+        name,
+        command,
+        task,
+        cwd,
+        workspace_id,
+        permission,
+        account_id,
+        board_id,
+        initial_input,
+        request_id,
+        bot_reservation_trusted,
+    );
+}
+
+fn run_spawn_job(job: SpawnJob) {
+    let SpawnJob {
+        state,
+        base_ref,
+        direct,
+        name,
+        command,
+        cwd,
+        workspace_id,
+        permission,
+        board_id,
+        account_id,
+        initial_input,
+        bot_task_id,
+        bot_reservation_trusted,
+    } = job;
+    let failure = |msg| direct.send(msg);
+    let events = state.events.clone();
+    let spawned = move |msg| {
+        let _ = events.send(Event::Control(msg));
+    };
+    execute_spawn_job(
+        &state,
+        base_ref,
+        &failure,
+        &spawned,
+        name,
+        command,
+        cwd,
+        workspace_id,
+        permission,
+        board_id,
+        account_id,
+        initial_input,
+        bot_task_id,
+        bot_reservation_trusted,
+    );
+}
 
 pub(crate) fn handle_set_permission(
     state: &Arc<AppState>,
@@ -19,10 +205,11 @@ pub(crate) fn handle_set_permission(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn handle_spawn_agent(
+fn execute_spawn_job(
     state: &Arc<AppState>,
     base_ref: Option<String>,
-    send_control: &impl Fn(ServerMsg),
+    send_failure: &dyn Fn(ServerMsg),
+    send_spawned: &dyn Fn(ServerMsg),
     name: String,
     command: String,
     cwd: String,
@@ -45,7 +232,7 @@ pub(crate) fn handle_spawn_agent(
     {
         Ok(value) => value,
         Err(err) => {
-            send_control(ServerMsg::SpawnFailed {
+            send_failure(ServerMsg::SpawnFailed {
                 name,
                 message: err.to_string(),
             });
@@ -95,7 +282,7 @@ pub(crate) fn handle_spawn_agent(
                 .agents
                 .worktree(&id)
                 .map(|p| p.to_string_lossy().to_string());
-            send_control(ServerMsg::Spawned {
+            send_spawned(ServerMsg::Spawned {
                 private: crate::agent_is_private(state, &id),
                 agent_id: id.clone(),
                 name,
@@ -108,11 +295,73 @@ pub(crate) fn handle_spawn_agent(
                 session: state.store.agent_session(&id).ok().flatten(),
             });
         }
-        Err(e) => send_control(ServerMsg::SpawnFailed {
+        Err(e) => send_failure(ServerMsg::SpawnFailed {
             name,
             message: e.to_string(),
         }),
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn handle_spawn_agent(
+    state: &Arc<AppState>,
+    base_ref: Option<String>,
+    send_control: &impl Fn(ServerMsg),
+    direct_control: Option<DirectControlTx>,
+    name: String,
+    command: String,
+    cwd: String,
+    workspace_id: Option<String>,
+    permission: Option<String>,
+    board_id: Option<String>,
+    account_id: Option<String>,
+    initial_input: Option<String>,
+    bot_task_id: Option<String>,
+    bot_reservation_trusted: bool,
+) {
+    if let Some(direct) = direct_control {
+        let failure_name = name.clone();
+        let job = SpawnJob {
+            state: state.clone(),
+            base_ref,
+            direct: direct.clone(),
+            name,
+            command,
+            cwd,
+            workspace_id,
+            permission,
+            board_id,
+            account_id,
+            initial_input,
+            bot_task_id,
+            bot_reservation_trusted,
+        };
+        if spawn_queue().try_send(SpawnWork::Agent(job)).is_err() {
+            direct.send(ServerMsg::SpawnFailed {
+                name: failure_name,
+                message: "spawn queue is busy; retry in a moment".into(),
+            });
+        }
+        return;
+    }
+    // Unit tests drive the synchronous harness without a websocket. Preserve
+    // the old inline behavior there; live sockets always provide DirectControlTx.
+    execute_spawn_job(
+        state,
+        base_ref,
+        send_control,
+        send_control,
+        name,
+        command,
+        cwd,
+        workspace_id,
+        permission,
+        board_id,
+        account_id,
+        initial_input,
+        bot_task_id,
+        bot_reservation_trusted,
+    );
 }
 
 pub(crate) fn handle_resume_agent(
@@ -295,6 +544,87 @@ pub(crate) fn handle_fresh_agent_session(
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn handle_delegate(
+    state: &Arc<AppState>,
+    send_control: &impl Fn(ServerMsg),
+    from: String,
+    name: String,
+    command: String,
+    task: String,
+    cwd: String,
+    workspace_id: Option<String>,
+    permission: Option<String>,
+    account_id: Option<String>,
+    board_id: Option<String>,
+    initial_input: Option<String>,
+    request_id: Option<String>,
+    bot_reservation_trusted: bool,
+    queue_async: bool,
+    direct_control: Option<DirectControlTx>,
+) {
+    if queue_async {
+        let Some(direct_control) = direct_control else {
+            execute_delegate_job(
+                state,
+                send_control,
+                from,
+                name,
+                command,
+                task,
+                cwd,
+                workspace_id,
+                permission,
+                account_id,
+                board_id,
+                initial_input,
+                request_id,
+                bot_reservation_trusted,
+            );
+            return;
+        };
+        let job = DelegateJob {
+            state: state.clone(),
+            direct: direct_control,
+            from: from.clone(),
+            name: name.clone(),
+            command: command.clone(),
+            task: task.clone(),
+            cwd: cwd.clone(),
+            workspace_id: workspace_id.clone(),
+            permission: permission.clone(),
+            account_id: account_id.clone(),
+            board_id: board_id.clone(),
+            initial_input: initial_input.clone(),
+            request_id: request_id.clone(),
+            bot_reservation_trusted,
+        };
+        if spawn_queue().try_send(SpawnWork::Delegate(job)).is_ok() {
+            return;
+        }
+        // Correctness beats nonblocking behavior in the rare full-queue case:
+        // the launch must not be dropped merely because other worktrees are
+        // still being created.
+        warn!("spawn queue full; running delegation inline");
+    }
+    execute_delegate_job(
+        state,
+        send_control,
+        from,
+        name,
+        command,
+        task,
+        cwd,
+        workspace_id,
+        permission,
+        account_id,
+        board_id,
+        initial_input,
+        request_id,
+        bot_reservation_trusted,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute_delegate_job(
     state: &Arc<AppState>,
     send_control: &impl Fn(ServerMsg),
     from: String,
@@ -599,15 +929,46 @@ pub(crate) fn handle_confirm_destructive(
             // within seconds of launch must not respawn as a fallback.
             // Disarm BEFORE the kill so the exit watcher can't claim
             // the retry in between.
+            let cleanup_private = crate::agent_is_private(state, &agent_id);
+            let cleanup_context =
+                state
+                    .store
+                    .agent_record(&agent_id)
+                    .ok()
+                    .flatten()
+                    .and_then(|row| {
+                        canvasd::agent::task_root(&state.store, &state.repo_root, row.5.as_deref())
+                            .ok()
+                            .map(|repo| (row.1, repo))
+                    });
             state.pending_fallbacks.lock().unwrap().remove(&agent_id);
             // no-op if the agent is already gone
             let _ = state.agents.kill(&agent_id);
             match state.store.remove_agent(&agent_id) {
-                Ok(()) => send_control(ServerMsg::Status {
-                    agent_id,
-                    status: AgentStatus::Exited,
-                    source: canvasd::protocol::StatusSource::Process,
-                }),
+                Ok(()) => {
+                    if let Some((name, repo_root)) = cleanup_context {
+                        let events = state.events.clone();
+                        let cleanup_agent_id = agent_id.clone();
+                        std::thread::spawn(move || {
+                            let message = canvasd::agent::worktree_cleanup_notice(
+                                &repo_root,
+                                &cleanup_agent_id,
+                                &name,
+                            );
+                            if !cleanup_private {
+                                if let Some(message) = message {
+                                    let _ =
+                                        events.send(Event::Control(ServerMsg::Notice { message }));
+                                }
+                            }
+                        });
+                    }
+                    send_control(ServerMsg::Status {
+                        agent_id,
+                        status: AgentStatus::Exited,
+                        source: canvasd::protocol::StatusSource::Process,
+                    });
+                }
                 Err(e) => send_control(ServerMsg::Error {
                     agent_id: Some(agent_id),
                     message: e.to_string(),

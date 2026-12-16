@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { blankTask, taskError, taskPrompt, taskCommand, readTaskFile } from "./canvasTask";
+import { blankTask, taskError, taskPrompt, taskCommand, taskRunName, botTaskRunName, readTaskFile } from "./canvasTask";
 import { besideTask } from "./spawnLayout";
 import { useBoard } from "./board";
 
@@ -60,6 +60,15 @@ it("rejects oversized, binary and unsupported files before submitting", async ()
   await expect(readTaskFile(file("a.md", "a".repeat(3601)))).rejects.toThrow("smaller");
   await expect(readTaskFile(file("a.txt", "ab\0cd"))).rejects.toThrow("UTF-8");
   await expect(readTaskFile(file("secret.env", "value"))).rejects.toThrow("Markdown");
+});
+
+it("derives compact unique task run names from the first prompt", () => {
+  expect(taskRunName("Fix the login redirect loop", "ABC-def123")).toBe("fix-the-login-redirect-abcdef12");
+  expect(taskRunName("¡Revisá el menú móvil!", "1234567890")).toBe("revisa-el-menu-movil-12345678");
+  expect(taskRunName("!!!", "abcdef00")).toBe("task-abcdef00");
+  expect(taskRunName("one two three four five six", "abcdef00")).toBe("one-two-three-four-abcdef00");
+  expect(botTaskRunName("abc-def123456789")).toBe("Task abcdef123456");
+  expect(botTaskRunName("---")).toBe("Task run");
 });
 
 it("keeps bot tasks supervised and sends context only with that bot", () => {

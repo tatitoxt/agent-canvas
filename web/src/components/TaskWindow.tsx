@@ -5,7 +5,7 @@ import { TaskBranchPicker } from "./TaskBranchPicker";
 import { useEffect, useRef, useState } from "react";
 import { PERMISSION_LEVELS, useBoard } from "../store/board";
 import { getDaemonClient } from "../store/board-connect";
-import { blankTask, modelsFor, readTaskFile, taskAgents, taskCommand, taskError, taskPrompt, type CanvasTask } from "../store/canvasTask";
+import { blankTask, modelsFor, readTaskFile, taskAgents, taskCommand, taskError, taskPrompt, taskRunName, botTaskRunName, type CanvasTask } from "../store/canvasTask";
 import { ProjectThread } from "./ProjectThread";
 import { cliMeta } from "../board/nodes";
 import { CliMark } from "./CliMark";
@@ -98,7 +98,10 @@ export function TaskWindow({ id }: { id: string }) {
     const s = useBoard.getState();
     const current = s.panelNodes[board]?.[id];
     if (reading || !current || current.task?.run || !ready || error || !task.text.trim() || !canvas || canvas !== s.canvasId || board !== s.activeBoard) return;
-    const run = "Task " + uuidV4().slice(0, task.bot ? 12 : 8);
+    const token = uuidV4();
+    // Bot runs can contain operator-private instructions/tasks, so their
+    // branch/run names stay opaque instead of leaking prompt words into git.
+    const run = task.bot ? botTaskRunName(token) : taskRunName(task.text, token);
     if (!save(id, { ...task, run, started: Date.now() })) {
       save(id, task);
       setNotice("Could not save task. Check storage before starting.");
