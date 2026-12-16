@@ -879,6 +879,11 @@ impl Orchestrator {
                                     to: new_id.clone(),
                                 });
                             }
+                            if let Err(error) =
+                                watcher.store.automation_reassign_agent(&id, &new_id)
+                            {
+                                tracing::warn!(%error, from = %id, to = %new_id, "could not move automation run to fallback agent");
+                            }
                             let edge = watcher.pending_results.lock().unwrap().remove(&id);
                             if let Some(edge) = edge {
                                 // The replacement may have exited in the microseconds
@@ -1066,6 +1071,7 @@ impl Orchestrator {
             None,
             false,
         )?;
+        crate::control::restore_automation_guardrail(&self.store, &self.agents, &id);
         let _ = ready.send(());
         let session = self.store.agent_session(&id).ok().flatten();
         self.emit_control(ServerMsg::Spawned {
@@ -1141,6 +1147,7 @@ impl Orchestrator {
             }
         };
         let (id, board, ready) = resumed;
+        crate::control::restore_automation_guardrail(&self.store, &self.agents, &id);
         let worktree = self
             .agents
             .worktree(&id)
@@ -1183,6 +1190,12 @@ impl Orchestrator {
         self.store
             .agent_resume_started(agent_id)
             .map_err(|e| e.to_string())?;
+        if let Err(error) = self.store.automation_fresh_pending_agent(agent_id) {
+            let _ = self.store.agent_resume_failed(agent_id);
+            return Err(format!(
+                "could not retire the prior automation run safely: {error}"
+            ));
+        }
         let resumed = self.spawn_internal(
             Some(&row.0),
             None,
@@ -1203,9 +1216,18 @@ impl Orchestrator {
             Ok(value) => value,
             Err(error) => {
                 let _ = self.store.agent_resume_failed(agent_id);
+                if let Err(reactivate_error) = self
+                    .store
+                    .automation_reactivate_fresh_pending_agent(agent_id)
+                {
+                    tracing::warn!(error = %reactivate_error, agent_id = %agent_id, "failed to restore automation run after fresh launch failure");
+                }
                 return Err(error);
             }
         };
+        if let Err(error) = self.store.automation_supersede_agent(&id) {
+            tracing::warn!(%error, agent_id = %id, "failed to supersede automation run for fresh session");
+        }
         let session = prepared.map(|prepared| {
             if let Err(error) = self.store.set_agent_session(&id, &prepared.descriptor) {
                 tracing::warn!(%error, "failed to persist fresh provider session descriptor");
@@ -1788,6 +1810,57 @@ mod resume_tests {
     }
 
     #[tokio::test]
+    async fn failed_fresh_session_keeps_automation_occurrence_resumable() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        let store = Arc::new(Store::open(&root).unwrap());
+        store
+            .agent_spawned(
+                "fresh-failed-id",
+                "worker",
+                "bash",
+                ".canvas-worktrees/fresh-failed-id",
+                None,
+                "supervised",
+                None,
+                None,
+            )
+            .unwrap();
+        store
+            .automation_created(
+                "fresh-failed-automation",
+                "automation",
+                "check",
+                "bash",
+                None,
+                "supervised",
+                9,
+                "deny",
+                Some(60),
+            )
+            .unwrap();
+        store
+            .automation_manual_started("fresh-failed-automation", "fresh-failed-id", 9, "deny")
+            .unwrap();
+        store.agent_status("fresh-failed-id", "exited").unwrap();
+        let agents = Arc::new(AgentManager::new());
+        let orchestrator = Orchestrator::new(store.clone(), agents, root, tokio_task_spawner());
+
+        let error = orchestrator
+            .fresh_agent_session("fresh-failed-id")
+            .unwrap_err();
+
+        assert!(!error.is_empty());
+        assert_eq!(store.agents_snapshot().unwrap()[0].4, "exited");
+        assert_eq!(
+            store.automation_guardrails_for_agent("fresh-failed-id").unwrap(),
+            Some((9, "deny".to_string())),
+            "a failed fresh launch must not retire the automation run the operator may still resume"
+        );
+    }
+
+    #[tokio::test]
     async fn fresh_session_supports_custom_commands_without_provider_metadata() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("repo");
@@ -1840,6 +1913,22 @@ mod resume_tests {
         store
             .set_agent_cwd("fresh-custom-id", "docs/guide")
             .unwrap();
+        store
+            .automation_created(
+                "fresh-automation",
+                "automation",
+                "check",
+                "bash",
+                None,
+                "supervised",
+                5,
+                "deny",
+                Some(60),
+            )
+            .unwrap();
+        store
+            .automation_manual_started("fresh-automation", "fresh-custom-id", 5, "deny")
+            .unwrap();
         store.agent_status("fresh-custom-id", "exited").unwrap();
         let agents = Arc::new(AgentManager::new());
         let cwd_path = temp.path().join("fresh-cwd.txt");
@@ -1851,6 +1940,11 @@ mod resume_tests {
 
         assert_eq!(fresh_id, "fresh-custom-id");
         assert!(store.agent_session(&fresh_id).unwrap().is_none());
+        assert_eq!(
+            store.automation_guardrails_for_agent(&fresh_id).unwrap(),
+            None,
+            "a fresh conversation must not inherit the prior automation run's policy"
+        );
         assert_ne!(agents.status(&fresh_id), Some("exited"));
         for _ in 0..100 {
             if cwd_path.exists() {

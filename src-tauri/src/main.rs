@@ -3036,7 +3036,9 @@ fn run_automation_row(
         Some(at) => state
             .store
             .automation_record_tick(&automation_id, &at, Some(&id)),
-        None => state.store.automation_ran(&automation_id),
+        None => state
+            .store
+            .automation_manual_started(&automation_id, &id, idle_secs, &on_approval),
     };
     if let Err(e) = receipt {
         eprintln!("automation receipt unavailable {e}");
@@ -5231,12 +5233,15 @@ fn restore_native_sessions(
             ) else {
                 continue;
             };
+            canvasd::control::restore_automation_guardrail(&core.store, &core.agents, &id);
             if let Some(port) = port {
-                canvasd::shim_proto::write_runtime_file(
+                if let Err(error) = canvasd::shim_proto::write_runtime_file(
                     &canvasd::shim_proto::runtime_path(&shim_root, &id),
                     port,
                     &auth.issue_agent_token(&id),
-                )?;
+                ) {
+                    warn!(%error, agent_id = %id, "could not refresh reattached canvasctl credential");
+                }
             } else {
                 let runtime = canvasd::shim_proto::runtime_path(&shim_root, &id);
                 if let Err(error) = std::fs::remove_file(&runtime) {

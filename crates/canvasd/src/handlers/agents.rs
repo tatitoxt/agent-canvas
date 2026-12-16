@@ -427,6 +427,7 @@ pub(crate) fn handle_resume_agent(
         false,
     ) {
         Ok((id, board, ready)) => {
+            canvasd::control::restore_automation_guardrail(&state.store, &state.agents, &id);
             let _ = ready.send(());
             let worktree = state
                 .agents
@@ -494,6 +495,14 @@ pub(crate) fn handle_fresh_agent_session(
         });
         return;
     }
+    if let Err(error) = state.store.automation_fresh_pending_agent(&agent_id) {
+        let _ = state.store.agent_resume_failed(&agent_id);
+        send_control(ServerMsg::Error {
+            agent_id: Some(agent_id),
+            message: format!("could not retire the prior automation run safely: {error}"),
+        });
+        return;
+    }
     match spawn_agent_inner(
         state,
         Some(&row.0),
@@ -512,6 +521,9 @@ pub(crate) fn handle_fresh_agent_session(
         false,
     ) {
         Ok((id, board, ready)) => {
+            if let Err(error) = state.store.automation_supersede_agent(&agent_id) {
+                warn!(%error, agent_id = %agent_id, "failed to supersede automation run for fresh session");
+            }
             let session = prepared.map(|prepared| prepared.descriptor);
             if let Some(descriptor) = session.as_ref() {
                 if let Err(error) = state.store.set_agent_session(&id, descriptor) {
@@ -538,6 +550,12 @@ pub(crate) fn handle_fresh_agent_session(
         }
         Err(error) => {
             let _ = state.store.agent_resume_failed(&agent_id);
+            if let Err(reactivate_error) = state
+                .store
+                .automation_reactivate_fresh_pending_agent(&agent_id)
+            {
+                warn!(error = %reactivate_error, agent_id = %agent_id, "failed to restore automation run after fresh launch failure");
+            }
             send_control(ServerMsg::Error {
                 agent_id: Some(agent_id),
                 message: error.to_string(),

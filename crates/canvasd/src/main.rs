@@ -1376,6 +1376,7 @@ fn respawn_agent(state: &Arc<AppState>, agent_id: &str) -> Result<()> {
         None,
         false,
     )?;
+    canvasd::control::restore_automation_guardrail(&state.store, &state.agents, &id);
     // A reused id keeps stale match-edge state: clear every `*:{id}` flag
     // so a trigger printed by the new process can fire again.
     {
@@ -3005,7 +3006,12 @@ fn run_automation_row(state: &Arc<AppState>, row: store::AutomationRow, schedule
                 Some(at) => state
                     .store
                     .automation_record_tick(&automation_id, at, Some(&agent_id)),
-                None => state.store.automation_ran(&automation_id),
+                None => state.store.automation_manual_started(
+                    &automation_id,
+                    &agent_id,
+                    idle_secs,
+                    &on_approval,
+                ),
             };
             if let Err(e) = receipt {
                 warn!(error=%e,"automation receipt unavailable");
@@ -3546,6 +3552,7 @@ async fn main() -> Result<()> {
             ) else {
                 continue;
             };
+            canvasd::control::restore_automation_guardrail(&state.store, &state.agents, &id);
             // Fresh agent-bound credentials for canvasctl inside the
             // reattached shell. New shim-backed shells never receive
             // CANVAS_TOKEN in their environment; shells launched by older

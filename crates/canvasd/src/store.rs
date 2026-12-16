@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 27;
+pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 28;
 const PENDING_RESTORE: &str = "restore-pending.db";
 const APPLYING_RESTORE: &str = "restore-applying.db";
 
@@ -814,6 +814,32 @@ impl Store {
             )?;
             if !has_bot_run_profile {
                 migration.execute("ALTER TABLE bot_runs ADD COLUMN profile TEXT", [])?;
+            }
+            // v27 → v28: automation occurrences capture the guardrails they
+            // launched with. The live automation row can be edited while a
+            // worker is still running; exact per-run values let daemon/app
+            // restart reattach restore the policy that actually applied.
+            let has_tick_idle_secs: bool = migration.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('automation_ticks') WHERE name='idle_secs')",
+                [],
+                |row| row.get(0),
+            )?;
+            if !has_tick_idle_secs {
+                migration.execute(
+                    "ALTER TABLE automation_ticks ADD COLUMN idle_secs INTEGER",
+                    [],
+                )?;
+            }
+            let has_tick_on_approval: bool = migration.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('automation_ticks') WHERE name='on_approval')",
+                [],
+                |row| row.get(0),
+            )?;
+            if !has_tick_on_approval {
+                migration.execute(
+                    "ALTER TABLE automation_ticks ADD COLUMN on_approval TEXT",
+                    [],
+                )?;
             }
             migration.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)?;
             migration.commit()?;
@@ -1946,14 +1972,32 @@ impl Store {
         .map_err(Into::into)
     }
 
-    /// Most recent scheduled automation linked to this agent. Manual
-    /// automation runs predate durable run correlation and may return None.
+    /// Most recent automation occurrence linked to this agent. Runs from
+    /// before durable manual-run correlation may still return None.
     pub fn automation_id_for_agent(&self, agent_id: &str) -> Result<Option<String>> {
         let conn = self.conn.lock().unwrap();
         conn.query_row(
-            "SELECT automation_id FROM automation_ticks WHERE agent_id=?1 ORDER BY rowid DESC LIMIT 1",
+            "SELECT automation_id FROM automation_ticks WHERE agent_id=?1 AND state='started' ORDER BY rowid DESC LIMIT 1",
             [agent_id],
             |row| row.get(0),
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    /// Guardrails captured for the newest automation occurrence linked to
+    /// this agent. Legacy occurrences predate the exact columns, so they fall
+    /// back to the current automation row rather than inventing policy.
+    pub fn automation_guardrails_for_agent(&self, agent_id: &str) -> Result<Option<(i64, String)>> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT COALESCE(t.idle_secs,a.idle_secs),COALESCE(t.on_approval,a.on_approval)
+             FROM automation_ticks t
+             LEFT JOIN automations a ON a.id=t.automation_id
+             WHERE t.agent_id=?1 AND t.state='started'
+             ORDER BY t.rowid DESC LIMIT 1",
+            [agent_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()
         .map_err(Into::into)
@@ -2257,6 +2301,40 @@ impl Store {
             [id],
         )?;
         anyhow::ensure!(changed == 1, "no such agent");
+        Ok(())
+    }
+
+    /// Park the active automation occurrence before a fresh conversation
+    /// starts in the same node. The parked state is deliberately not enough
+    /// for guardrail or grant restoration: if the daemon dies mid-launch, the
+    /// surviving shell is treated as fresh rather than as the old automation.
+    pub fn automation_fresh_pending_agent(&self, agent_id: &str) -> Result<()> {
+        self.conn.lock().unwrap().execute(
+            "UPDATE automation_ticks SET state='fresh_pending' WHERE agent_id=?1 AND state='started'",
+            [agent_id],
+        )?;
+        Ok(())
+    }
+
+    /// A fresh launch that never completed registration can hand the node
+    /// back to the prior conversation without losing its automation policy.
+    pub fn automation_reactivate_fresh_pending_agent(&self, agent_id: &str) -> Result<()> {
+        self.conn.lock().unwrap().execute(
+            "UPDATE automation_ticks SET state='started' WHERE agent_id=?1 AND state='fresh_pending'",
+            [agent_id],
+        )?;
+        Ok(())
+    }
+
+    /// End the active or freshly parked automation occurrence for a node
+    /// whose replacement process launched successfully. Respawn/resume
+    /// continuations keep their occurrence; only an explicitly fresh session
+    /// supersedes it.
+    pub fn automation_supersede_agent(&self, agent_id: &str) -> Result<()> {
+        self.conn.lock().unwrap().execute(
+            "UPDATE automation_ticks SET state='superseded' WHERE agent_id=?1 AND state IN ('started','fresh_pending')",
+            [agent_id],
+        )?;
         Ok(())
     }
 
@@ -2959,9 +3037,9 @@ impl Store {
             return Ok(false);
         }
         let claimed = tx.execute(
-            "INSERT INTO automation_ticks(automation_id,due_at) VALUES(?1,?2)
+            "INSERT INTO automation_ticks(automation_id,due_at,idle_secs,on_approval) VALUES(?1,?2,?3,?4)
              ON CONFLICT(automation_id,due_at) DO NOTHING",
-            (&row.0, &row.10),
+            (&row.0, &row.10, row.6, &row.7),
         )?;
         tx.commit()?;
         Ok(claimed == 1)
@@ -3001,17 +3079,32 @@ impl Store {
             .map_err(Into::into)
     }
 
-    /// Record a run: stamp last_run_at and advance an already-enabled
-    /// schedule so a repeating automation fires again interval_secs from now.
-    /// Disabled schedules stay paused when the automation is run manually.
-    pub fn automation_ran(&self, id: &str) -> Result<()> {
-        self.conn.lock().unwrap().execute(
+    /// Record a manually started automation run and link it durably to its
+    /// agent. Scheduled occurrences already have a due timestamp; manual runs
+    /// use the unique agent id as their occurrence key so restart recovery can
+    /// restore the exact guardrails after daemon/app handover.
+    pub fn automation_manual_started(
+        &self,
+        id: &str,
+        agent: &str,
+        idle_secs: i64,
+        on_approval: &str,
+    ) -> Result<()> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        tx.execute(
+            "INSERT INTO automation_ticks(automation_id,due_at,state,agent_id,idle_secs,on_approval)
+             VALUES(?1,?2,'started',?3,?4,?5)",
+            (id, format!("manual:{agent}"), agent, idle_secs, on_approval),
+        )?;
+        tx.execute(
             "UPDATE automations SET last_run_at = datetime('now'),
                 next_run_at = CASE WHEN interval_secs IS NULL OR next_run_at IS NULL THEN NULL
                     ELSE datetime('now', '+' || interval_secs || ' seconds') END
              WHERE id = ?1",
             (id,),
         )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -4397,5 +4490,179 @@ mod schedule_claim_tests {
         );
         let row = db.automation_row("a").unwrap().unwrap();
         assert!(row.8.is_some() && row.10.is_none());
+        assert_eq!(
+            db.automation_guardrails_for_agent("fallback").unwrap(),
+            Some((0, "deny".to_string()))
+        );
+
+        db.automation_manual_started("a", "manual-worker", 0, "deny")
+            .unwrap();
+        assert_eq!(
+            db.automation_id_for_agent("manual-worker")
+                .unwrap()
+                .as_deref(),
+            Some("a")
+        );
+        db.conn
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE automations SET idle_secs=99,on_approval='hold' WHERE id='a'",
+                [],
+            )
+            .unwrap();
+        assert_eq!(
+            db.automation_guardrails_for_agent("manual-worker").unwrap(),
+            Some((0, "deny".to_string())),
+            "restart recovery must use the guardrails captured when this run launched"
+        );
+    }
+
+    #[test]
+    fn fresh_session_supersedes_its_automation_run() {
+        let root = tempfile::tempdir().unwrap();
+        let db = Store::open(root.path()).unwrap();
+        db.automation_created(
+            "a",
+            "review",
+            "check",
+            "codex",
+            None,
+            "supervised",
+            9,
+            "deny",
+            Some(60),
+        )
+        .unwrap();
+        db.agent_spawned(
+            "worker",
+            "worker",
+            "bash",
+            ".canvas-worktrees/worker",
+            None,
+            "supervised",
+            None,
+            None,
+        )
+        .unwrap();
+        db.automation_manual_started("a", "worker", 9, "deny")
+            .unwrap();
+        assert!(db
+            .automation_guardrails_for_agent("worker")
+            .unwrap()
+            .is_some());
+
+        db.automation_supersede_agent("worker").unwrap();
+        assert_eq!(db.automation_id_for_agent("worker").unwrap(), None);
+        assert_eq!(db.automation_guardrails_for_agent("worker").unwrap(), None);
+        let state: String = db
+            .conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT state FROM automation_ticks WHERE automation_id='a' AND agent_id='worker'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(state, "superseded");
+    }
+
+    #[test]
+    fn fresh_pending_hides_policy_until_failure_or_success_resolves_it() {
+        let root = tempfile::tempdir().unwrap();
+        let db = Store::open(root.path()).unwrap();
+        db.automation_created(
+            "a",
+            "review",
+            "check",
+            "codex",
+            None,
+            "supervised",
+            9,
+            "deny",
+            Some(60),
+        )
+        .unwrap();
+        db.automation_manual_started("a", "worker", 9, "deny")
+            .unwrap();
+
+        db.automation_fresh_pending_agent("worker").unwrap();
+        assert_eq!(db.automation_id_for_agent("worker").unwrap(), None);
+        assert_eq!(db.automation_guardrails_for_agent("worker").unwrap(), None);
+
+        db.automation_reactivate_fresh_pending_agent("worker")
+            .unwrap();
+        assert_eq!(
+            db.automation_guardrails_for_agent("worker").unwrap(),
+            Some((9, "deny".to_string()))
+        );
+
+        db.automation_fresh_pending_agent("worker").unwrap();
+        db.automation_supersede_agent("worker").unwrap();
+        let state: String = db
+            .conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT state FROM automation_ticks WHERE automation_id='a' AND agent_id='worker'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(state, "superseded");
+    }
+
+    #[test]
+    fn automation_guardrails_cover_legacy_rows_and_deleted_automations() {
+        let root = tempfile::tempdir().unwrap();
+        let db = Store::open(root.path()).unwrap();
+        db.automation_created(
+            "legacy",
+            "review",
+            "check",
+            "codex",
+            None,
+            "supervised",
+            12,
+            "hold",
+            Some(60),
+        )
+        .unwrap();
+        db.conn
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO automation_ticks(automation_id,due_at,state,agent_id)
+                 VALUES('legacy','manual:legacy-worker','started','legacy-worker')",
+                [],
+            )
+            .unwrap();
+        assert_eq!(
+            db.automation_guardrails_for_agent("legacy-worker").unwrap(),
+            Some((12, "hold".to_string())),
+            "rows written before schema v28 should fall back to the live automation policy"
+        );
+
+        db.automation_created(
+            "exact",
+            "review",
+            "check",
+            "codex",
+            None,
+            "supervised",
+            7,
+            "deny",
+            Some(60),
+        )
+        .unwrap();
+        db.automation_deleted("exact").unwrap();
+        db.automation_manual_started("exact", "exact-worker", 7, "deny")
+            .unwrap();
+        assert_eq!(
+            db.automation_guardrails_for_agent("exact-worker").unwrap(),
+            Some((7, "deny".to_string())),
+            "deleting an automation must not strip the safety policy from its active worker"
+        );
     }
 }
