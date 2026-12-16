@@ -147,7 +147,7 @@ type SettingsGroup = "Workspace" | "Support";
 
 const SETTINGS_SECTIONS: { key: SettingsSectionKey; label: string; group: SettingsGroup; icon: string; keywords: string; description: string }[] = [
   { key: "appearance", label: "Appearance", group: "Workspace", icon: "eye", keywords: "theme color dark light paper sepia obsidian terminal font size preview use obsidian theme use sepia theme use paper theme terminal font size", description: "Theme, preview and terminal typography." },
-  { key: "canvas", label: "Canvas", group: "Workspace", icon: "canvas", keywords: "canvas cards card summaries under titles alignment snap when dropping cards clear exited agents undo card movement vault board actions undo agents command center dock right rail minimap", description: "How the canvas reads, lands and remembers work." },
+  { key: "canvas", label: "Canvas", group: "Workspace", icon: "canvas", keywords: "canvas cards card summaries under titles alignment snap when dropping cards clear exited agents undo card movement vault board actions undo agents command center dock right rail minimap minimap visibility map navigation overview mouse wheel zoom scroll pan", description: "How the canvas reads, lands and remembers work." },
   { key: "agents", label: "Agents", group: "Workspace", icon: "accounts", keywords: "agents cli claude codex gemini account model sign-in detected setup fallback chain workspace launch active exited usage quota named accounts automatic detection", description: "CLI diagnostics, account usage and launch fallbacks." },
   { key: "automations", label: "Automations", group: "Workspace", icon: "automations", keywords: "automations guardrails loops schedules hang unresponsive approval permission policy if a command is not allowed if it stops responding new automation defaults saved automations active loops", description: "Inventory and defaults for new automated runs." },
   { key: "integrations", label: "Integrations", group: "Workspace", icon: "link", keywords: "integrations obsidian vault canvas bridge follow active note capabilities connected apps slack connector posting grants bot token", description: "Local app connections and Obsidian bridge state." },
@@ -341,6 +341,10 @@ export function SettingsPanel() {
   const togglePanelSummaries = useBoard((s) => s.togglePanelSummaries);
   const snapAlign = useBoard((s) => s.snapAlign);
   const toggleSnapAlign = useBoard((s) => s.toggleSnapAlign);
+  const minimapVisible = useBoard((s) => s.minimapVisible);
+  const setMinimapVisible = useBoard((s) => s.setMinimapVisible);
+  const zoomOnScroll = useBoard((s) => s.zoomOnScroll);
+  const setZoomOnScroll = useBoard((s) => s.setZoomOnScroll);
   const vaultDir = useBoard((s) => s.vaultDir);
   const commandDockOpen = useBoard((s) => s.commandDockOpen);
   const setCommandDockOpen = useBoard((s) => s.setCommandDockOpen);
@@ -711,6 +715,26 @@ export function SettingsPanel() {
                       onClick={() => setCommandDockOpen(!commandDockOpen)}
                     >
                       {commandDockOpen ? "on" : "off"}
+                    </button>
+                  </SettingsRow>
+                  <SettingsRow label="Canvas minimap" copy="Show the bottom-right navigation map. Hiding it also frees that space for automatic panel placement.">
+                    <button
+                      aria-label={`Canvas minimap ${minimapVisible ? "on" : "off"}`}
+                      aria-pressed={minimapVisible}
+                      className="glass settings-toggle"
+                      onClick={() => setMinimapVisible(!minimapVisible)}
+                    >
+                      {minimapVisible ? "on" : "off"}
+                    </button>
+                  </SettingsRow>
+                  <SettingsRow label="Mouse wheel zoom" copy="Use the mouse wheel or trackpad scroll gesture to zoom the canvas instead of panning it.">
+                    <button
+                      aria-label={`Mouse wheel zoom ${zoomOnScroll ? "on" : "off"}`}
+                      aria-pressed={zoomOnScroll}
+                      className="glass settings-toggle"
+                      onClick={() => setZoomOnScroll(!zoomOnScroll)}
+                    >
+                      {zoomOnScroll ? "on" : "off"}
                     </button>
                   </SettingsRow>
                   </div>

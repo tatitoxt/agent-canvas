@@ -49,7 +49,7 @@ function minimapObstacleRect(
 ): CardRect | null {
   if (typeof window === "undefined") return null;
   const width = widthOverride ?? window.innerWidth;
-  if (minimapHiddenForWidth(width)) return null;
+  if (!get().minimapVisible || minimapHiddenForWidth(width)) return null;
   const size = readMinimapSize();
   const layout = minimapLayoutAtWidth(get, width, dockOpenOverride);
   const px = flowScale(measuredZoom, zoomPct);

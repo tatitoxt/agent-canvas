@@ -1142,6 +1142,9 @@ export type BoardState = {
    * where the pointer lets go. */
   snapAlign: boolean;
   toggleSnapAlign: () => void;
+  /** Bottom-right canvas minimap visibility. Width-based compact hiding still applies when enabled. */
+  minimapVisible: boolean;
+  setMinimapVisible: (visible: boolean) => void;
   /** Whether the spawn chooser is open (summoned by the orchestrator's
    * + or the rail's New Task — there is no permanent spawn button). */
   spawnOpen: boolean;
@@ -1179,6 +1182,9 @@ export type BoardState = {
   zoomN: { dir: number; n: number };
   /** Live canvas zoom percent (synced from the viewport) — the % readout. */
   zoomPct: number;
+  /** Wheel behavior on the canvas: off keeps Deska-style panning, on makes the wheel zoom. */
+  zoomOnScroll: boolean;
+  setZoomOnScroll: (enabled: boolean) => void;
   requestZoom: (dir: number) => void;
   /** Ask the board to open a terminal panel for an agent (Panels menu). */
   termRequest: { id: string; name: string; n: number } | null;
@@ -2145,6 +2151,11 @@ export const useBoard = create<BoardState>((set, get) => ({
     set({ snapAlign });
     get().notify(snapAlign ? "alignment snap on — cards magnetically align when dropped close" : "alignment snap off — free drag");
   },
+  minimapVisible: localStorage.getItem("cv-minimap-visible") !== "false",
+  setMinimapVisible: (visible) => {
+    localStorage.setItem("cv-minimap-visible", String(visible));
+    set({ minimapVisible: visible });
+  },
   spawnOpen: false,
   setSpawnOpen: (v) => set(v ? { spawnOpen: v } : { spawnOpen: v, pendingSpawnPos: null }),
   focusSpawn: () => set({ spawnOpen: true }),
@@ -2180,6 +2191,11 @@ export const useBoard = create<BoardState>((set, get) => ({
   },
   zoomN: { dir: 0, n: 0 },
   zoomPct: 100,
+  zoomOnScroll: localStorage.getItem("cv-zoom-on-scroll") === "true",
+  setZoomOnScroll: (enabled) => {
+    localStorage.setItem("cv-zoom-on-scroll", String(enabled));
+    set({ zoomOnScroll: enabled });
+  },
   viewportZoom: 1,
   requestZoom: (dir) => set((s) => ({ zoomN: { dir, n: s.zoomN.n + 1 } })),
   termRequest: null,
