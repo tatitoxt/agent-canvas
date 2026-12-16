@@ -148,6 +148,33 @@ test("Review renders a workspace worktree diff by file and opens from Source Con
     const addFile = review.locator("button[title='send e2e-review.txt as review context']");
     await expect(addFile).toBeVisible();
     await expect(review.locator("button[title='send this hunk of e2e-review.txt as review context']")).toBeVisible();
+
+    await review.locator("button[title='comment on line 1 of e2e-review.txt']").click();
+    await review.getByPlaceholder("comment on e2e-review.txt:1").fill("make this first line more explicit");
+    await review.getByRole("button", { name: "queue comment" }).click();
+    const tray = review.getByTestId("review-comment-tray");
+    await expect(tray).toBeVisible();
+    await expect(tray).toContainText("Review diff → amp");
+    await expect(tray).toContainText("1 comment");
+    await expect(tray).toContainText("make this first line more explicit");
+    await expect(tray.getByRole("button", { name: "send comments" })).toBeEnabled();
+
+    writeFileSync(resolve(worktree!, "e2e-review.txt"), "hello review updated\nsecond line\n");
+    await review.locator("button[title^='reload diff']").click();
+    await expect(review).toContainText("hello review updated", { timeout: 8_000 });
+    await expect(tray).toContainText("stale", { timeout: 8_000 });
+    await expect(tray.getByRole("button", { name: "send comments" })).toBeDisabled();
+    await tray.getByRole("button", { name: "remove" }).click();
+    await expect(tray).toHaveCount(0);
+
+    await review.locator("button[title='comment on line 1 of e2e-review.txt']").click();
+    await review.getByPlaceholder("comment on e2e-review.txt:1").fill("updated line still needs a clearer name");
+    await review.getByRole("button", { name: "queue comment" }).click();
+    await expect(review.getByTestId("review-comment-tray")).toBeVisible();
+    await review.getByRole("button", { name: "send comments" }).click();
+    await expect(page.locator(".glass-pill").filter({ hasText: "1 review comment queued" })).toBeVisible({ timeout: 3_000 });
+    await page.waitForTimeout(500);
+
     await addFile.click();
     await expect(page.locator(".glass-pill").filter({ hasText: "review context queued" })).toBeVisible({ timeout: 3_000 });
 
@@ -175,7 +202,7 @@ test("Review renders a workspace worktree diff by file and opens from Source Con
     const overlapX = Math.max(0, Math.min(sourceBox!.x + sourceBox!.width, forkBox!.x + forkBox!.width) - Math.max(sourceBox!.x, forkBox!.x));
     const overlapY = Math.max(0, Math.min(sourceBox!.y + sourceBox!.height, forkBox!.y + forkBox!.height) - Math.max(sourceBox!.y, forkBox!.y));
     expect(overlapX * overlapY).toBe(0);
-    expect(readFileSync(resolve(repo, ".canvas-worktrees", forked.agent_id, "e2e-review.txt"), "utf8")).toBe("hello review\nsecond line\n");
+    expect(readFileSync(resolve(repo, ".canvas-worktrees", forked.agent_id, "e2e-review.txt"), "utf8")).toBe("hello review updated\nsecond line\n");
     expect(readFileSync(resolve(repo, ".canvas-worktrees", forked.agent_id, "process-startup.txt"), "utf8")).toBe("process write\n");
   } finally {
     writeFileSync(ampPath, originalAmp);

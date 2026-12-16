@@ -471,7 +471,10 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
             break;
           }
           case "diff_detail":
-            set({ diffTexts: { ...get().diffTexts, [msg.agent_id]: msg.diff } });
+            set({
+              diffTexts: { ...get().diffTexts, [msg.agent_id]: msg.diff },
+              diffVersions: { ...get().diffVersions, [msg.agent_id]: (get().diffVersions[msg.agent_id] ?? 0) + 1 },
+            });
             break;
           case "board_moved": {
             const a = get().agents[msg.node_id];

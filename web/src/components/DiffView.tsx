@@ -1,5 +1,6 @@
-import { useMemo, useState } from "react";
+import { Fragment, useMemo, useState } from "react";
 import { diffSummary, parseUnifiedDiff, type DiffFile, type DiffHunk } from "../lib/unifiedDiff";
+import { inlineReviewTarget, type InlineReviewTarget } from "../lib/reviewContext";
 
 const mono: React.CSSProperties = {
   fontFamily: "var(--cv-mono, ui-monospace, monospace)",
@@ -25,8 +26,9 @@ function statusLabel(file: DiffFile): string {
   return "modified";
 }
 
-function FileDiff({ file, defaultOpen, onAddToChat }: { file: DiffFile; defaultOpen: boolean; onAddToChat?: (file: DiffFile, hunk?: DiffHunk) => void }) {
+function FileDiff({ file, defaultOpen, onAddToChat, onComment }: { file: DiffFile; defaultOpen: boolean; onAddToChat?: (file: DiffFile, hunk?: DiffHunk) => void; onComment?: (target: InlineReviewTarget, body: string) => void }) {
   const [open, setOpen] = useState(defaultOpen);
+  const [composer, setComposer] = useState<{ hunkIndex: number; lineIndex: number; draft: string } | null>(null);
   return (
     <section
       style={{
@@ -107,25 +109,96 @@ function FileDiff({ file, defaultOpen, onAddToChat }: { file: DiffFile; defaultO
                 )}
               </div>
               <div style={{ minWidth: "max-content", paddingBottom: 3 }}>
-                {hunk.lines.map((line, index) => (
-                  <div
-                    key={index}
-                    style={{
-                      ...mono,
-                      display: "grid",
-                      gridTemplateColumns: "18px 34px minmax(0, max-content)",
-                      gap: 6,
-                      padding: "0 9px 0 0",
-                      lineHeight: 1.55,
-                      color: lineColor[line.kind],
-                      background: lineBackground[line.kind],
-                    }}
-                  >
-                    <span style={{ textAlign: "center", opacity: 0.9 }}>{line.kind === "add" ? "+" : line.kind === "del" ? "−" : " "}</span>
-                    <span style={{ textAlign: "right", color: "var(--cv-ink-faint)", opacity: 0.8 }}>{line.newLine ?? line.oldLine ?? ""}</span>
-                    <span style={{ whiteSpace: "pre" }}>{line.text || " "}</span>
-                  </div>
-                ))}
+                {hunk.lines.map((line, index) => {
+                  const target = onComment ? inlineReviewTarget(file, hunk, line) : null;
+                  const lineNumber = line.newLine ?? line.oldLine;
+                  const composerOpen = composer?.hunkIndex === hunkIndex && composer.lineIndex === index;
+                  const submitComment = () => {
+                    const body = composer?.draft.trim();
+                    if (!target || !body) return;
+                    onComment?.(target, body);
+                    setComposer(null);
+                  };
+                  return (
+                    <Fragment key={index}>
+                      <div
+                        className="cv-diff-line"
+                        style={{
+                          ...mono,
+                          display: "grid",
+                          gridTemplateColumns: "18px 34px minmax(0, max-content)",
+                          gap: 6,
+                          padding: "0 9px 0 0",
+                          lineHeight: 1.55,
+                          color: lineColor[line.kind],
+                          background: lineBackground[line.kind],
+                        }}
+                      >
+                        <span style={{ textAlign: "center", opacity: 0.9 }}>{line.kind === "add" ? "+" : line.kind === "del" ? "−" : " "}</span>
+                        {target ? (
+                          <button
+                            type="button"
+                            className="cv-diff-line-anchor"
+                            title={`comment on line ${lineNumber} of ${file.path}`}
+                            aria-label={`comment on line ${lineNumber} of ${file.path}`}
+                            onClick={() => setComposer(composerOpen ? null : { hunkIndex, lineIndex: index, draft: "" })}
+                          >
+                            {lineNumber}
+                          </button>
+                        ) : (
+                          <span style={{ textAlign: "right", color: "var(--cv-ink-faint)", opacity: 0.8 }}>{lineNumber ?? ""}</span>
+                        )}
+                        <span style={{ whiteSpace: "pre" }}>{line.text || " "}</span>
+                      </div>
+                      {composerOpen && (
+                        <div
+                          style={{
+                            display: "flex",
+                            alignItems: "center",
+                            gap: 6,
+                            padding: "4px 9px 6px 58px",
+                            background: lineBackground[line.kind],
+                            borderTop: "1px solid color-mix(in srgb, var(--cv-glass-edge) 55%, transparent)",
+                          }}
+                        >
+                          <input
+                            autoFocus
+                            value={composer.draft}
+                            placeholder={`comment on ${file.path}:${lineNumber}`}
+                            aria-label={`comment on ${file.path}:${lineNumber}`}
+                            onChange={(event) => setComposer({ hunkIndex, lineIndex: index, draft: event.target.value })}
+                            onKeyDown={(event) => {
+                              if (event.key === "Enter") {
+                                event.preventDefault();
+                                submitComment();
+                              } else if (event.key === "Escape") {
+                                event.preventDefault();
+                                setComposer(null);
+                              }
+                            }}
+                            style={{
+                              flex: "0 1 420px",
+                              minWidth: 180,
+                              border: "1px solid var(--cv-glass-edge)",
+                              borderRadius: 7,
+                              background: "rgba(0,0,0,0.24)",
+                              color: "var(--cv-ink)",
+                              padding: "5px 8px",
+                              fontSize: "var(--cv-text-xxs)",
+                              outline: "none",
+                            }}
+                          />
+                          <button type="button" className="cv-mini-btn" style={{ flex: "none", whiteSpace: "nowrap" }} disabled={!composer.draft.trim()} onClick={submitComment}>
+                            queue comment
+                          </button>
+                          <button type="button" className="cv-mini-btn" onClick={() => setComposer(null)}>
+                            cancel
+                          </button>
+                        </div>
+                      )}
+                    </Fragment>
+                  );
+                })}
               </div>
             </div>
           ))}
@@ -138,7 +211,7 @@ function FileDiff({ file, defaultOpen, onAddToChat }: { file: DiffFile; defaultO
 /** File-centric unified diff viewer shared by Review and delegation detail.
  * Keeps the transport simple (one unified diff string) while making the
  * output reviewable as files, hunks and added/deleted lines. */
-export function DiffView({ diff, emptyLabel = "clean tree", onAddToChat }: { diff?: string | null; emptyLabel?: string; onAddToChat?: (file: DiffFile, hunk?: DiffHunk) => void }) {
+export function DiffView({ diff, emptyLabel = "clean tree", onAddToChat, onComment }: { diff?: string | null; emptyLabel?: string; onAddToChat?: (file: DiffFile, hunk?: DiffHunk) => void; onComment?: (target: InlineReviewTarget, body: string) => void }) {
   const parsed = useMemo(() => parseUnifiedDiff(diff ?? ""), [diff]);
   if (diff == null) {
     return <div style={{ padding: 18, fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)" }}>loading diff…</div>;
@@ -163,11 +236,12 @@ export function DiffView({ diff, emptyLabel = "clean tree", onAddToChat }: { dif
         <span>{summary.files} {summary.files === 1 ? "file" : "files"}</span>
         <span style={{ color: "var(--cv-done)", fontFamily: "var(--cv-mono, ui-monospace, monospace)" }}>+{summary.additions}</span>
         <span style={{ color: "var(--cv-blocked)", fontFamily: "var(--cv-mono, ui-monospace, monospace)" }}>-{summary.deletions}</span>
+        {onComment && <span style={{ marginLeft: parsed.truncated ? 0 : "auto" }}>click a line number to comment</span>}
         {parsed.truncated && <span style={{ marginLeft: "auto", color: "var(--cv-waiting)" }}>diff truncated by transport cap</span>}
       </div>
       <div style={{ flex: 1, minHeight: 0, overflowY: "auto", display: "flex", flexDirection: "column", gap: 7, paddingBottom: 4 }}>
         {parsed.files.map((file, index) => (
-          <FileDiff key={`${file.path}-${index}`} file={file} defaultOpen={index === 0 || parsed.files.length <= 3} onAddToChat={onAddToChat} />
+          <FileDiff key={`${file.path}-${index}`} file={file} defaultOpen={index === 0 || parsed.files.length <= 3} onAddToChat={onAddToChat} onComment={onComment} />
         ))}
       </div>
     </div>

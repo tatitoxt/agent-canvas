@@ -288,6 +288,27 @@ body,
   cursor: default;
 }
 
+.cv-diff-line-anchor {
+  appearance: none;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--cv-ink-faint);
+  cursor: pointer;
+  font: inherit;
+  line-height: inherit;
+  opacity: 0.78;
+  padding: 0 2px;
+  text-align: right;
+}
+.cv-diff-line:hover .cv-diff-line-anchor,
+.cv-diff-line-anchor:focus-visible {
+  color: var(--cv-accent);
+  opacity: 1;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
 /* ---------- keyboard focus — one ring, in the system's accent, never the
    browser default blue. The ring lives on :focus-visible only, so it appears
    for keyboard navigation and stays out of the mouse's way.

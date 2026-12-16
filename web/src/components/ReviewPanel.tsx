@@ -1,10 +1,17 @@
-import { useCallback, useEffect, useMemo } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { orderedAgents, useBoard } from "../store/board";
 import { panelRoot } from "./panelChrome";
 import { EmptyState } from "./EmptyState";
 import { usePanelActions } from "./panelCtx";
 import { DiffView } from "./DiffView";
-import { buildReviewPrompt } from "../lib/reviewContext";
+import {
+  buildReviewPrompt,
+  inlineCommentLine,
+  isInlineCommentCurrent,
+  prepareInlineCommentsPrompt,
+  type InlineReviewComment,
+  type InlineReviewTarget,
+} from "../lib/reviewContext";
 import { isChatAgentCommand } from "../agentChoices";
 import type { DiffFile, DiffHunk } from "../lib/unifiedDiff";
 import { conflictCountByAgent, detectWorktreeConflicts } from "../lib/conflictRadar";
@@ -14,20 +21,32 @@ const mono: React.CSSProperties = {
   fontSize: "var(--cv-text-xxs)",
 };
 
+function nextCommentId() {
+  return globalThis.crypto?.randomUUID?.() ?? `comment-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+}
+
+const NO_COMMENTS: InlineReviewComment[] = [];
+
 /** Review panel — one worktree at a time, with the agent's uncommitted output
  * rendered as files and hunks instead of a raw wall of diff text. */
 export function ReviewPanel() {
   const agents = useBoard((s) => s.agents);
   const activeBoard = useBoard((s) => s.activeBoard);
   const diffTexts = useBoard((s) => s.diffTexts);
+  const diffVersions = useBoard((s) => s.diffVersions);
   const requestDiff = useBoard((s) => s.requestDiff);
   const reviewAgentId = useBoard((s) => s.reviewAgentId);
   const setReviewAgent = useBoard((s) => s.setReviewAgent);
   const sendAgentMessage = useBoard((s) => s.sendAgentMessage);
   const forkOutput = useBoard((s) => s.forkOutput);
   const forkOutputStates = useBoard((s) => s.forkOutputStates);
+  const commentsByAgent = useBoard((s) => s.reviewComments);
+  const addReviewComment = useBoard((s) => s.addReviewComment);
+  const removeReviewComment = useBoard((s) => s.removeReviewComment);
+  const clearReviewComments = useBoard((s) => s.clearReviewComments);
   const notify = useBoard((s) => s.notify);
   const { openTerm } = usePanelActions();
+  const [freshSendBaseline, setFreshSendBaseline] = useState<number | null>(null);
 
   const trees = useMemo(
     () =>
@@ -41,10 +60,15 @@ export function ReviewPanel() {
 
   const selectedId = selected?.id;
   const selectedFiles = selected?.files ?? 0;
+  const selectedDiffVersion = selectedId ? diffVersions[selectedId] ?? 0 : 0;
 
   useEffect(() => {
     if (selectedId && selectedId !== reviewAgentId) setReviewAgent(selectedId);
   }, [selectedId, reviewAgentId, setReviewAgent]);
+
+  useEffect(() => {
+    setFreshSendBaseline(null);
+  }, [selectedId]);
 
   useEffect(() => {
     if (selectedId) requestDiff(selectedId);
@@ -65,6 +89,70 @@ export function ReviewPanel() {
   const conflictCounts = useMemo(() => conflictCountByAgent(conflicts), [conflicts]);
   const selectedName = selected?.name;
   const canChat = selected ? isChatAgentCommand(selected.command) : false;
+  const selectedComments = selectedId ? commentsByAgent[selectedId] ?? NO_COMMENTS : NO_COMMENTS;
+  const commentRows = useMemo(
+    () => selectedComments.map((comment) => ({
+      comment,
+      current: diff == null ? true : isInlineCommentCurrent(diff, comment),
+    })),
+    [selectedComments, diff],
+  );
+  const staleComments = commentRows.filter((row) => !row.current).length;
+  const preparedComments = useMemo(() => prepareInlineCommentsPrompt(selectedComments), [selectedComments]);
+  const addInlineComment = useCallback((target: InlineReviewTarget, body: string) => {
+    if (!selectedId) return;
+    const comment: InlineReviewComment = { ...target, id: nextCommentId(), body: body.trim(), createdAt: Date.now() };
+    addReviewComment(selectedId, comment);
+  }, [selectedId, addReviewComment]);
+  const removeInlineComment = useCallback((commentId: string) => {
+    if (!selectedId) return;
+    removeReviewComment(selectedId, commentId);
+  }, [selectedId, removeReviewComment]);
+  const deliverInlineComments = useCallback(() => {
+    if (!selectedId || selectedComments.length === 0) return;
+    if (staleComments > 0) {
+      notify("review diff changed — remove or refresh stale comments before sending");
+      return;
+    }
+    if (preparedComments.omittedCount > 0) {
+      notify("review comments are too large to send together; remove one or shorten them");
+      return;
+    }
+    const sent = sendAgentMessage(selectedId, preparedComments.prompt);
+    notify(sent
+      ? `${selectedComments.length} review comment${selectedComments.length === 1 ? "" : "s"} queued for ${selectedName ?? "agent"}`
+      : "review comments were not sent");
+    if (!sent) return;
+    clearReviewComments(selectedId);
+  }, [selectedId, selectedComments.length, staleComments, preparedComments, sendAgentMessage, notify, selectedName, clearReviewComments]);
+  const sendInlineComments = useCallback(() => {
+    if (!selectedId || selectedComments.length === 0 || freshSendBaseline !== null) return;
+    if (staleComments > 0) {
+      notify("review diff changed — remove or refresh stale comments before sending");
+      return;
+    }
+    if (preparedComments.omittedCount > 0) {
+      notify("review comments are too large to send together; remove one or shorten them");
+      return;
+    }
+    // Never validate against a possibly old diff. Refresh first, then the
+    // effect below delivers only after this agent's diff response arrives.
+    setFreshSendBaseline(selectedDiffVersion);
+    requestDiff(selectedId);
+  }, [selectedId, selectedComments.length, freshSendBaseline, staleComments, preparedComments.omittedCount, selectedDiffVersion, requestDiff, notify]);
+  useEffect(() => {
+    if (freshSendBaseline === null || selectedDiffVersion <= freshSendBaseline) return;
+    setFreshSendBaseline(null);
+    deliverInlineComments();
+  }, [freshSendBaseline, selectedDiffVersion, deliverInlineComments]);
+  useEffect(() => {
+    if (freshSendBaseline === null) return;
+    const timeout = window.setTimeout(() => {
+      setFreshSendBaseline(null);
+      notify("review diff refresh timed out; comments were not sent");
+    }, 6_000);
+    return () => window.clearTimeout(timeout);
+  }, [freshSendBaseline, notify]);
   const addToChat = useCallback((file: DiffFile, hunk?: DiffHunk) => {
     if (!selectedId) return;
     const sent = sendAgentMessage(selectedId, buildReviewPrompt(file, hunk));
@@ -231,8 +319,69 @@ export function ReviewPanel() {
               );
             })}
           </div>
+          {selectedComments.length > 0 && (
+            <div
+              data-testid="review-comment-tray"
+              style={{
+                flex: "none",
+                marginBottom: 7,
+                border: "1px solid var(--cv-glass-edge)",
+                borderRadius: 10,
+                background: "rgba(255,255,255,0.03)",
+                overflow: "hidden",
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "7px 9px", borderBottom: "1px solid var(--cv-glass-edge)", fontSize: "var(--cv-text-xxs)" }}>
+                <strong style={{ color: "var(--cv-ink)", fontWeight: 650, flex: "none" }}>Review diff → {selectedName ?? "agent"}</strong>
+                <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: "var(--cv-ink-faint)" }}>
+                  {selectedComments.length} comment{selectedComments.length === 1 ? "" : "s"} · {preparedComments.bytes} B
+                  {preparedComments.truncated ? " · payload trimmed" : ""}
+                  {staleComments > 0 ? ` · ${staleComments} stale` : ""}
+                </span>
+                <button
+                  type="button"
+                  className="cv-mini-btn"
+                  disabled={!canChat || freshSendBaseline !== null || staleComments > 0 || preparedComments.omittedCount > 0}
+                  title={staleComments > 0
+                    ? "the diff changed; remove stale comments before sending"
+                    : preparedComments.omittedCount > 0
+                      ? "the batch is too large; remove or shorten comments"
+                      : freshSendBaseline !== null
+                        ? "refreshing the diff before sending"
+                        : `refresh the diff and send ${selectedComments.length} comments to ${selectedName ?? "agent"}`}
+                  onClick={sendInlineComments}
+                >
+                  {freshSendBaseline !== null ? "checking diff…" : "send comments"}
+                </button>
+              </div>
+              <div style={{ maxHeight: 112, overflowY: "auto", padding: "6px 9px", display: "flex", flexDirection: "column", gap: 6 }}>
+                {commentRows.map(({ comment, current }) => (
+                  <div key={comment.id} style={{ display: "flex", alignItems: "baseline", gap: 7, minWidth: 0, fontSize: "var(--cv-text-xxs)" }}>
+                    <code style={{ ...mono, flex: "none", color: current ? "var(--cv-accent)" : "var(--cv-blocked)" }}>
+                      {comment.filePath}:{inlineCommentLine(comment) ?? "?"}
+                    </code>
+                    {!current && <span style={{ flex: "none", color: "var(--cv-blocked)", fontWeight: 650 }}>stale</span>}
+                    <span style={{ ...mono, flex: "0 1 150px", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: "var(--cv-ink-faint)" }} title={comment.lineText}>
+                      {comment.lineText}
+                    </span>
+                    <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: "var(--cv-ink)" }} title={comment.body}>
+                      {comment.body}
+                    </span>
+                    <button
+                      type="button"
+                      className="cv-mini-btn"
+                      title="remove this review comment"
+                      onClick={() => removeInlineComment(comment.id)}
+                    >
+                      remove
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
           <div style={{ flex: 1, minHeight: 0, overflow: "hidden" }}>
-            <DiffView diff={diff} emptyLabel={selected ? "clean tree" : "select a worktree"} onAddToChat={canChat ? addToChat : undefined} />
+            <DiffView diff={diff} emptyLabel={selected ? "clean tree" : "select a worktree"} onAddToChat={canChat ? addToChat : undefined} onComment={canChat ? addInlineComment : undefined} />
           </div>
         </>
       )}

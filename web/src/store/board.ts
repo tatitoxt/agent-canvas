@@ -10,6 +10,7 @@ import { PANEL_META } from "../components/panelMeta";
 import { ptyBufferCursor, ptyBufferWindow, recordPtyBuffer } from "../board/ptyBufferMeta";
 import { hasDirtyVaultPins, saveVaultDraftEditors, vaultDraftSavers } from "../board/vaultDraftRegistry";
 import { detectPreviewUrl } from "../lib/preview";
+import type { InlineReviewComment } from "../lib/reviewContext";
 import {
   DEFAULT_SHORTCUT_BINDINGS,
   findShortcutConflict,
@@ -960,7 +961,18 @@ export type BoardState = {
   deleteWorkspace: (workspaceId: string) => void;
   /** agent_id → latest fetched unified diff text. */
   diffTexts: Record<string, string>;
+  /** agent_id → monotone count of completed diff_detail responses. The text
+   * itself can be unchanged, so freshness-sensitive UI cannot rely on a string
+   * identity change. */
+  diffVersions: Record<string, number>;
   requestDiff: (agentId: string) => void;
+  /** agent_id → unsent line-anchored comments composed in Review. Kept in
+   * session state rather than component state so closing/reopening the panel
+   * does not silently discard operator review work. */
+  reviewComments: Record<string, InlineReviewComment[]>;
+  addReviewComment: (agentId: string, comment: InlineReviewComment) => void;
+  removeReviewComment: (agentId: string, commentId: string) => void;
+  clearReviewComments: (agentId: string) => void;
   /** Worktree currently selected in the Review panel. */
   reviewAgentId: string | null;
   setReviewAgent: (agentId: string) => void;
@@ -1632,7 +1644,26 @@ export const useBoard = create<BoardState>((set, get) => ({
   deleteEdge: (edgeId) => daemon.client?.deleteDelegation(edgeId),
   deleteWorkspace: (workspaceId) => daemon.client?.deleteWorkspace(workspaceId),
   diffTexts: {},
+  diffVersions: {},
   requestDiff: (agentId) => daemon.client?.diffDetail(agentId),
+  reviewComments: {},
+  addReviewComment: (agentId, comment) => set((state) => ({
+    reviewComments: {
+      ...state.reviewComments,
+      [agentId]: [...(state.reviewComments[agentId] ?? []), comment],
+    },
+  })),
+  removeReviewComment: (agentId, commentId) => set((state) => ({
+    reviewComments: {
+      ...state.reviewComments,
+      [agentId]: (state.reviewComments[agentId] ?? []).filter((comment) => comment.id !== commentId),
+    },
+  })),
+  clearReviewComments: (agentId) => set((state) => {
+    const reviewComments = { ...state.reviewComments };
+    delete reviewComments[agentId];
+    return { reviewComments };
+  }),
   reviewAgentId: null,
   setReviewAgent: (agentId) => set({ reviewAgentId: agentId }),
   openReview: (agentId) => {
