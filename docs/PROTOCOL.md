@@ -43,10 +43,11 @@ The per-launch token printed at startup (`CANVASD_TOKEN=…`) is a bootstrap
 revoked, and dies with its daemon — a restart mints a fresh one. Agent PTYs
 do not receive this credential: canvasd issues each terminal an in-memory
 agent-bound token. Agent tokens authenticate only a small self-orchestration
-surface (`spawn_agent`, `delegate`, `artifact_create` plus snapshot reads),
-cannot approve or write terminal input, cannot use operator file/admin/control
-commands, inherit at most the parent permission for child spawns, and are
-revoked when the terminal exits. Additional operator/observer tokens live in
+surface (`spawn_agent`, `delegate`, `artifact_create`, scoped `plan_tasks`
+operations plus snapshot reads), cannot approve or write terminal input,
+cannot use operator file/admin/control commands, cannot make Plan-DAG review
+or autonomy decisions, inherit at most the parent permission for child spawns,
+and are revoked when the terminal exits. Additional operator/observer tokens live in
 the `tokens` table of `.canvas/board.db` with
 `scope`/`created_at`/`expires_at`/`revoked`; expired or revoked tokens are
 rejected when presented on `/ws` (legacy query auth answers `401`; first-frame
@@ -102,6 +103,33 @@ keep a connection alive. Mint and revoke via `POST /api/tokens` and
 The child's report comes back as a `CANVAS_RESULT: <text>` PTY line →
 `result` event + the edge resolves.
 
+### Plan-DAG tasks
+
+`plan_tasks` is one envelope (`request_id`, `action`) for the durable task
+graph stored in SQLite. `action` is internally tagged by `op`; schemas live in
+`crates/canvasd/src/store/tasks.rs`.
+
+| op | Fields | Effect |
+|----|--------|--------|
+| `list` | `board_id`, `state?` | List tasks on a board, with dependency ids, blocked ids and readiness. |
+| `ready` | `board_id` | List `todo` tasks whose dependencies are all `done`. |
+| `show` | `task_id` | Return one task plus its ordered audit events. |
+| `propose` | `board_id`, `title`, `brief?`, `task_key?`, `depends_on?`, `workspace_id?`, `priority?`, `autonomy?` | Create a `proposed` task. `task_key` is the idempotency key inside its scope: workspace-scoped for workspace tasks, board-scoped otherwise. Retrying the same key in that scope with the same definition returns the existing permanent numeric id, while a changed definition conflicts. Dependencies accept numeric ids or task keys in the wire format, but they must already exist in the same scope; this keeps workspace graphs self-contained when the workspace moves boards. Because task keys may themselves be numeric, `canvasctl task propose --depends` treats bare values as keys and requires the explicit `id:N` prefix for numeric ids (`key:K` is also accepted). |
+| `batch` | `board_id`, `tasks[]` | Atomically propose up to 100 drafts; dependency keys may refer to tasks created earlier or later in the same batch. Cycles abort the whole batch. |
+| `start` | `task_id`, `agent_id?` | Move a ready `todo` task to `doing` and link its worker. Agent credentials always claim it for themselves. |
+| `set_state` | `task_id`, `state`, `reason?` | Operator-only governance transition: accept `proposed → todo`, complete `review → done`, reject, send review back to `doing`, or reopen `rejected → todo`. Direct entry into `doing` uses `start`. |
+| `note` | `task_id`, `body` | Append a durable progress note. |
+| `ask` | `task_id`, `question` | Record a pending human question on a `doing` task. |
+| `answer` | `task_id`, `answer` | Operator-only answer; clears the pending question and appends it to the audit log. |
+| `finish` | `task_id`, `summary` | Finish a `doing` task after any pending question is answered. `autonomy=review`/`stop_before` moves it to `review`; an operator-approved `autonomy=yolo` task skips only the deliverable review gate, never command approvals, connectors or other guardrails. |
+| `attach` | `task_id`, `kind`, `title`, `path?`, `text?` | Create an artifact and link it as task evidence. |
+
+Task states are `proposed`, `todo`, `doing`, `review`, `done` and `rejected`.
+Numeric ids are monotonic and permanent. Agent credentials may read and claim
+ready work on their own board/workspace and may mutate only tasks assigned to
+that authenticated agent; operators make review, rejection and autonomy
+decisions. `canvasctl task …` is the PTY-facing client for this surface.
+
 ### Kanban notes, vault, memory, artifacts
 
 | cmd               | Fields                                             | Effect |
@@ -153,7 +181,12 @@ Sent once at connect:
 
 | type       | Fields |
 |------------|--------|
-| `snapshot` | `boards[]`, `agents[]`, `delegations[]`, `workspaces[]`, `layout` (node_id → `[x, y]`), `approvals` (agent_id → held input line), `automations[]`, `accounts[]`, `notes[]`, `artifacts[]`, `loops[]`, `repo_url` (normalized https origin, or null). |
+| `snapshot` | `boards[]`, `agents[]`, `delegations[]`, `workspaces[]`, `layout` (node_id → `[x, y]`), `approvals` (agent_id → held input line), `automations[]`, `accounts[]`, `notes[]`, `artifacts[]`, `plan_tasks[]` when present, `loops[]`, `repo_url` (normalized https origin, or null). |
+
+Plan-DAG mutations also broadcast `plan_tasks_changed` with `board_id` and
+the refreshed `tasks[]` for that board. Carrying the board graph keeps clients
+convergent when completing one task unblocks several downstream tasks; read
+operations and idempotent failures do not produce the event.
 
 Live events:
 

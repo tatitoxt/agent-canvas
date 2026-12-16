@@ -38,10 +38,16 @@ files that implement it; "next" items are staged, not committed.
   `agent/<name>-<id>` — `agent.rs` (`spawn`), `main.rs` (`create agent`).
 
 **State & persistence**
-- SQLite board store at `.canvas/canvas.db`: boards, agents, workspaces,
+- SQLite board store at `.canvas/board.db`: boards, agents, workspaces,
   delegations, notes, artifacts, accounts, automations, loops —
   `crates/canvasd/src/store.rs`. Daemon restart replays it into `snapshot`;
   dead agents keep saved transcripts replayable via `transcript`.
+- Durable Plan-DAG core (schema v29): monotonic task ids, idempotent
+  caller keys, dependency edges, audit events and artifact links in
+  SQLite; `plan_tasks` control operations plus `canvasctl task` expose
+  propose/batch/start/ask/answer/finish/attach/review transitions —
+  `crates/canvasd/src/store/tasks.rs`, `control.rs`, `ctl.rs`,
+  `docs/PROTOCOL.md`.
 
 **Safety model**
 - Permission ladder `supervised → auto_accept → auto → full`, unknown
@@ -114,6 +120,13 @@ files that implement it; "next" items are staged, not committed.
   detached `canvasd-agent-shim` supervisors, so a daemon restart
   re-attaches to the still-running shell rather than respawning it
   (`agent.rs` `reattach_detached`, boot-time re-attach in `main.rs`).
+
+**Plan-driven orchestration**
+- Landed core: SQLite-backed task graph and scoped `canvasctl task` surface.
+- Pending: integrated Graph/Kanban planner UI, launch-ready tasks into
+  worktrees, Inbox/ApprovalBar questions, review-in-row with diffs and
+  Conflict Radar, explicit `yolo`/`stop_before` chain execution, and a
+  portable/git-friendly export derived from SQLite rather than replacing it.
 
 **Stage 3 — machines & bridges**
 - The Topbar machine menu already stubs `Cloud box` and `Phone`

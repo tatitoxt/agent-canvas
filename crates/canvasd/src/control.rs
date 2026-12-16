@@ -657,6 +657,7 @@ pub fn snapshot_message(
                 },
             )
             .collect(),
+        plan_tasks: store.plan_tasks_snapshot().unwrap_or_default(),
         loops: store
             .loops_snapshot()
             .unwrap_or_default()
@@ -688,6 +689,7 @@ fn snapshot_features() -> Vec<String> {
         "status_source".to_string(),
         "coordinator_input_ack".to_string(),
         "coordinator_input_recovery".to_string(),
+        "plan_tasks".to_string(),
         "obsidian_bridge".to_string(),
         "git_ship".to_string(),
         "git_ship_paths".to_string(),
@@ -817,7 +819,7 @@ async fn read_bootstrap_token(socket: &mut WebSocket) -> Option<String> {
     }
 }
 
-fn snapshot_for(state: &ControlSocketState) -> Result<ServerMsg> {
+fn snapshot_for(state: &ControlSocketState, identity: &ControlIdentity) -> Result<ServerMsg> {
     let orchestrator = &state.orchestrator;
     let mut snapshot = snapshot_message(
         &orchestrator.store,
@@ -830,6 +832,11 @@ fn snapshot_for(state: &ControlSocketState) -> Result<ServerMsg> {
         if let ServerMsg::Snapshot { features, .. } = &mut snapshot {
             features.push("connectors_slack_post".to_string());
             features.push("connectors_slack_grant_delete".to_string());
+        }
+    }
+    if let ControlIdentity::Agent(caller) = identity {
+        if let ServerMsg::Snapshot { plan_tasks, .. } = &mut snapshot {
+            filter_plan_tasks_for_agent(&orchestrator.store, caller, plan_tasks);
         }
     }
     Ok(snapshot)
@@ -869,7 +876,7 @@ async fn handle_socket(
 
     // Replay board state first — canvasctl's `agents` and `boards` commands
     // are snapshot-only clients and never send a request frame.
-    match snapshot_for(&state) {
+    match snapshot_for(&state, &identity) {
         Ok(snapshot) => {
             if let Ok(text) = serde_json::to_string(&snapshot) {
                 if socket.send(Message::Text(text.into())).await.is_err() {
@@ -920,9 +927,19 @@ async fn handle_socket(
                 }
             }
             control = control_rx.recv() => match control {
-                Ok(msg) => {
-                    if !connector_result_visible(&identity, &msg) {
+                Ok(mut msg) => {
+                    if !connector_result_visible(&identity, &msg)
+                        || !plan_tasks_result_visible(&identity, &msg)
+                    {
                         continue;
+                    }
+                    if let (ControlIdentity::Agent(caller), ServerMsg::PlanTasksChanged { tasks, .. }) =
+                        (&identity, &mut msg)
+                    {
+                        filter_plan_tasks_for_agent(&state.orchestrator.store, caller, tasks);
+                        if tasks.is_empty() {
+                            continue;
+                        }
                     }
                     let Ok(text) = serde_json::to_string(&msg) else {
                         continue;
@@ -1378,6 +1395,216 @@ fn connector_management_allowed(state: &ControlSocketState, identity: &ControlId
     false
 }
 
+/// Board/workspace scope a verified agent credential may observe in the
+/// Plan-DAG. Board-local tasks are shared with every agent on that board;
+/// workspace tasks stay inside their owning workspace.
+pub fn agent_plan_scope(store: &Store, caller: &str) -> Option<(String, Option<String>)> {
+    let parent = store.agent_record(caller).ok().flatten()?;
+    Some((
+        parent.7.as_deref().unwrap_or("main").to_string(),
+        parent.5.clone(),
+    ))
+}
+
+pub fn plan_task_visible_in_scope(
+    task: &crate::store::tasks::PlanTask,
+    board_id: &str,
+    workspace_id: Option<&str>,
+) -> bool {
+    task.board_id == board_id
+        && task
+            .workspace_id
+            .as_deref()
+            .is_none_or(|workspace| Some(workspace) == workspace_id)
+}
+
+pub fn filter_plan_tasks_for_agent(
+    store: &Store,
+    caller: &str,
+    tasks: &mut Vec<crate::store::tasks::PlanTask>,
+) {
+    if let Some((board_id, workspace_id)) = agent_plan_scope(store, caller) {
+        tasks.retain(|task| plan_task_visible_in_scope(task, &board_id, workspace_id.as_deref()));
+    } else {
+        tasks.clear();
+    }
+}
+
+fn plan_tasks_result_visible(identity: &ControlIdentity, msg: &ServerMsg) -> bool {
+    let ServerMsg::PlanTasks { agent_id, .. } = msg else {
+        return true;
+    };
+    match identity {
+        ControlIdentity::Operator => true,
+        ControlIdentity::Agent(caller) => agent_id.as_deref() == Some(caller.as_str()),
+    }
+}
+
+/// Authorize and normalize one Plan-DAG action for an agent-bound control
+/// credential. Operators are intentionally not handled here: this is the
+/// least-privilege seam shared by the daemon transport and the native socket.
+pub fn authorize_agent_plan_task(
+    store: &Store,
+    caller: &str,
+    action: crate::store::tasks::PlanTaskAction,
+) -> Result<crate::store::tasks::PlanTaskAction, String> {
+    use crate::store::tasks::PlanTaskAction;
+
+    let (parent_board, parent_workspace) = agent_plan_scope(store, caller)
+        .ok_or_else(|| "authenticated agent is no longer registered".to_string())?;
+    let board_error = || "task board does not match the authenticated agent".to_string();
+
+    let scoped_board = match &action {
+        PlanTaskAction::List { board_id, .. }
+        | PlanTaskAction::Ready { board_id }
+        | PlanTaskAction::Propose { board_id, .. }
+        | PlanTaskAction::Batch { board_id, .. } => Some(board_id.as_str()),
+        _ => None,
+    };
+    if scoped_board.is_some_and(|board| board != parent_board) {
+        return Err(board_error());
+    }
+
+    match &action {
+        PlanTaskAction::Propose {
+            workspace_id,
+            autonomy,
+            ..
+        } => {
+            if workspace_id
+                .as_ref()
+                .is_some_and(|workspace| Some(workspace) != parent_workspace.as_ref())
+            {
+                return Err("task workspace does not match the authenticated agent".to_string());
+            }
+            if autonomy != "review" {
+                return Err("task autonomy requires operator identity".to_string());
+            }
+        }
+        PlanTaskAction::Batch { tasks, .. } => {
+            if tasks.iter().any(|draft| {
+                draft
+                    .workspace_id
+                    .as_ref()
+                    .is_some_and(|workspace| Some(workspace) != parent_workspace.as_ref())
+            }) {
+                return Err("task workspace does not match the authenticated agent".to_string());
+            }
+            if tasks.iter().any(|draft| draft.autonomy != "review") {
+                return Err("task autonomy requires operator identity".to_string());
+            }
+        }
+        PlanTaskAction::Show { task_id }
+        | PlanTaskAction::Start { task_id, .. }
+        | PlanTaskAction::SetState { task_id, .. }
+        | PlanTaskAction::Note { task_id, .. }
+        | PlanTaskAction::Ask { task_id, .. }
+        | PlanTaskAction::Answer { task_id, .. }
+        | PlanTaskAction::Finish { task_id, .. }
+        | PlanTaskAction::Attach { task_id, .. } => {
+            let detail = store
+                .plan_task_detail(*task_id)
+                .map_err(|error| error.to_string())?
+                .ok_or_else(|| format!("task {task_id} does not exist"))?;
+            if detail.task.board_id != parent_board {
+                // Do not turn task ids into a cross-board existence oracle.
+                return Err(format!("task {task_id} does not exist"));
+            }
+            if detail
+                .task
+                .workspace_id
+                .as_ref()
+                .is_some_and(|workspace| Some(workspace) != parent_workspace.as_ref())
+            {
+                return Err("task workspace does not match the authenticated agent".to_string());
+            }
+            match &action {
+                PlanTaskAction::Show { .. } | PlanTaskAction::Start { .. } => {}
+                PlanTaskAction::Note { .. }
+                | PlanTaskAction::Ask { .. }
+                | PlanTaskAction::Finish { .. }
+                | PlanTaskAction::Attach { .. } => {
+                    if detail.task.agent_id.as_deref() != Some(caller) {
+                        return Err("task is not assigned to the authenticated agent".to_string());
+                    }
+                }
+                PlanTaskAction::SetState { .. } | PlanTaskAction::Answer { .. } => {
+                    return Err("task review decisions require operator identity".to_string());
+                }
+                _ => unreachable!(),
+            }
+        }
+        _ => {}
+    }
+
+    match action {
+        PlanTaskAction::Start { task_id, .. } => {
+            // A worker claiming work from its shell always claims it for itself;
+            // it cannot start work in another agent's name.
+            Ok(PlanTaskAction::Start {
+                task_id,
+                agent_id: Some(caller.to_string()),
+            })
+        }
+        PlanTaskAction::Propose {
+            board_id,
+            title,
+            brief,
+            task_key,
+            depends_on,
+            workspace_id,
+            priority,
+            autonomy,
+        } => Ok(PlanTaskAction::Propose {
+            board_id,
+            title,
+            brief,
+            task_key,
+            depends_on,
+            workspace_id: workspace_id.or(parent_workspace),
+            priority,
+            autonomy,
+        }),
+        PlanTaskAction::Batch { board_id, tasks } => Ok(PlanTaskAction::Batch {
+            board_id,
+            tasks: tasks
+                .into_iter()
+                .map(|mut draft| {
+                    if draft.workspace_id.is_none() {
+                        draft.workspace_id = parent_workspace.clone();
+                    }
+                    draft
+                })
+                .collect(),
+        }),
+        action => Ok(action),
+    }
+}
+
+/// Build the broadcast board refresh for a successful Plan-DAG mutation.
+/// Read-only actions return no detail/tasks and therefore produce no event.
+pub fn plan_tasks_changed_event(
+    store: &Store,
+    data: &crate::store::tasks::PlanTaskData,
+) -> Option<ServerMsg> {
+    let board_id = data
+        .detail
+        .as_ref()
+        .map(|detail| detail.task.board_id.clone())
+        .or_else(|| data.tasks.first().map(|task| task.board_id.clone()))?;
+    let tasks = store
+        .plan_task_action(
+            crate::store::tasks::PlanTaskAction::List {
+                board_id: board_id.clone(),
+                state: None,
+            },
+            "operator",
+        )
+        .ok()?
+        .tasks;
+    Some(ServerMsg::PlanTasksChanged { board_id, tasks })
+}
+
 fn slack_connect_result(
     request_id: String,
     outcome: Result<crate::store::connectors::ConnectorRecord, String>,
@@ -1443,6 +1670,7 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
                 | ClientMsg::Delegate { .. }
                 | ClientMsg::ArtifactCreate { .. }
                 | ClientMsg::SlackPost { .. }
+                | ClientMsg::PlanTasks { .. }
                 | ClientMsg::CoordinatorInput(_)
         );
         if !allowed {
@@ -1457,6 +1685,56 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
         }
         ClientMsg::Bots { .. } => unsupported(orchestrator, "bots"),
         ClientMsg::TaskBranches { .. } => unsupported(orchestrator, "task_branches"),
+        ClientMsg::PlanTasks { request_id, action } => {
+            let mutating = action.is_mutation();
+            let actor = match identity {
+                ControlIdentity::Operator => "operator".to_string(),
+                ControlIdentity::Agent(agent) => format!("agent:{agent}"),
+            };
+            let response_agent_id = match identity {
+                ControlIdentity::Operator => None,
+                ControlIdentity::Agent(agent) => Some(agent.clone()),
+            };
+            let outcome = (|| -> Result<crate::store::tasks::PlanTaskData, String> {
+                let action = if let ControlIdentity::Agent(caller) = identity {
+                    authorize_agent_plan_task(&orchestrator.store, caller, action)?
+                } else {
+                    action
+                };
+                orchestrator
+                    .store
+                    .plan_task_action(action, &actor)
+                    .map_err(|error| error.to_string())
+            })();
+            let response = match outcome {
+                Ok(data) => ServerMsg::PlanTasks {
+                    request_id,
+                    agent_id: response_agent_id.clone(),
+                    data: Some(data),
+                    error: None,
+                },
+                Err(error) => ServerMsg::PlanTasks {
+                    request_id,
+                    agent_id: response_agent_id,
+                    data: None,
+                    error: Some(error),
+                },
+            };
+            let changed = if mutating {
+                match &response {
+                    ServerMsg::PlanTasks {
+                        data: Some(data), ..
+                    } => plan_tasks_changed_event(&orchestrator.store, data),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            orchestrator.emit_control(response);
+            if let Some(event) = changed {
+                orchestrator.emit_control(event);
+            }
+        }
         ClientMsg::SpawnAgent {
             base_ref,
             name,

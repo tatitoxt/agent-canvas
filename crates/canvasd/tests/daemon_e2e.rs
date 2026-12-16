@@ -355,6 +355,34 @@ async fn extract_agent_token(operator: &mut Ws, d: &Daemon, agent_id: &str) -> S
     std::fs::read_to_string(&token_file).expect("agent token file")
 }
 
+async fn plan_task_request(ws: &mut Ws, request_id: &str, action: Value) -> Value {
+    ws.send(Message::Text(
+        json!({
+            "cmd": "plan_tasks",
+            "request_id": request_id,
+            "action": action,
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let expected = request_id.to_string();
+    let replies = collect_until(ws, Duration::from_secs(5), move |m| {
+        m["type"] == "plan_tasks" && m["request_id"] == expected
+    })
+    .await;
+    let reply = replies
+        .iter()
+        .find(|m| m["type"] == "plan_tasks")
+        .unwrap_or_else(|| panic!("plan task reply missing: {replies:?}"));
+    assert!(
+        reply["error"].is_null(),
+        "plan task action failed: {reply:?}"
+    );
+    reply["data"].clone()
+}
+
 #[tokio::test]
 async fn rejects_bad_token() {
     let d = Daemon::start();
@@ -5484,4 +5512,304 @@ async fn canvasctl_slack_post_uses_agent_grants_end_to_end() {
         !detail.contains("hello-e2e") && !detail.contains("xoxb-e2e-token")
     }));
     assert_eq!(slack_calls.join().unwrap(), 2);
+}
+
+#[tokio::test]
+async fn canvasctl_plan_tasks_roundtrip_and_agent_scoping() {
+    let d = Daemon::start();
+    let (mut operator, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .unwrap();
+    let snapshot = next_ctrl(&mut operator, Duration::from_secs(3))
+        .await
+        .expect("operator snapshot");
+    assert_eq!(snapshot["type"], "snapshot");
+    assert!(snapshot["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f == "plan_tasks"));
+    let (mut listener, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .unwrap();
+    assert_eq!(
+        next_ctrl(&mut listener, Duration::from_secs(3))
+            .await
+            .expect("listener snapshot")["type"],
+        "snapshot"
+    );
+
+    let proposed = plan_task_request(
+        &mut operator,
+        "plan-propose-e2e",
+        json!({
+            "op":"propose",
+            "board_id":"main",
+            "title":"Implement plan task",
+            "brief":"exercise the durable task graph",
+            "task_key":"e2e-plan-task",
+            "depends_on":[],
+            "priority":0,
+            "autonomy":"review"
+        }),
+    )
+    .await;
+    let task_id = proposed["detail"]["task"]["id"]
+        .as_i64()
+        .expect("created task id");
+    assert_eq!(proposed["created"], json!([task_id]));
+    assert_eq!(proposed["detail"]["task"]["state"], "proposed");
+    let changed = collect_until(&mut listener, Duration::from_secs(3), |m| {
+        m["type"] == "plan_tasks_changed"
+    })
+    .await;
+    let changed = changed
+        .iter()
+        .find(|m| m["type"] == "plan_tasks_changed")
+        .expect("mutation should broadcast a plan refresh");
+    assert!(changed["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|task| { task["id"] == task_id && task["task_key"] == "e2e-plan-task" }));
+
+    let accepted = plan_task_request(
+        &mut operator,
+        "plan-accept-e2e",
+        json!({"op":"set_state","task_id":task_id,"state":"todo"}),
+    )
+    .await;
+    assert_eq!(accepted["detail"]["task"]["state"], "todo");
+    assert_eq!(accepted["detail"]["task"]["ready"], true);
+
+    operator
+        .send(Message::Text(
+            json!({
+                "cmd":"spawn_agent",
+                "name":"plan-worker",
+                "command":"bash",
+                "cwd":".",
+                "permission":"supervised"
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let spawned = collect_until(&mut operator, Duration::from_secs(6), |m| {
+        m["type"] == "spawned" && m["name"] == "plan-worker"
+    })
+    .await;
+    let worker_id = spawned
+        .iter()
+        .find(|m| m["type"] == "spawned")
+        .expect("worker should spawn")["agent_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    operator
+        .send(Message::Binary(
+            pty_frame(
+                &worker_id,
+                b"canvasctl task ready --board main >task-ready.txt 2>task-ready.err; echo ready-status:$?\n",
+            )
+            .into(),
+        ))
+        .await
+        .unwrap();
+    assert!(
+        collect_pty_until(&mut operator, Duration::from_secs(8), b"ready-status:0").await,
+        "canvasctl task ready should authenticate through the agent credential"
+    );
+    let ready_file = d
+        .repo
+        .join(".canvas-worktrees")
+        .join(&worker_id)
+        .join("task-ready.txt");
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline && !ready_file.is_file() {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let ready_listing = std::fs::read_to_string(&ready_file).unwrap_or_default();
+    assert!(
+        ready_listing.contains(&format!("{task_id}\ttodo\tready")),
+        "ready listing should include the accepted task: {ready_listing}"
+    );
+
+    let mutations = format!(
+        "canvasctl task start {task_id} >/dev/null && canvasctl task note {task_id} --text progress >/dev/null && canvasctl task attach {task_id} --kind note --title Evidence --text artifact >/dev/null; mutation_status=$?; (canvasctl task ask {task_id} --question 'Which API?' --wait >task-answer.txt 2>task-answer.err; echo $? >task-answer.status) & echo task-mutations:$mutation_status\n"
+    );
+    operator
+        .send(Message::Binary(
+            pty_frame(&worker_id, mutations.as_bytes()).into(),
+        ))
+        .await
+        .unwrap();
+    assert!(
+        collect_pty_until(&mut operator, Duration::from_secs(12), b"task-mutations:0").await,
+        "assigned agent should start, note, ask and attach through canvasctl"
+    );
+
+    let question_deadline = Instant::now() + Duration::from_secs(6);
+    let shown = loop {
+        let shown = plan_task_request(
+            &mut operator,
+            "plan-show-question-e2e",
+            json!({"op":"show","task_id":task_id}),
+        )
+        .await;
+        if shown["detail"]["task"]["pending_question"] == "Which API?" {
+            break shown;
+        }
+        assert!(
+            Instant::now() < question_deadline,
+            "background task ask never registered: {shown}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert_eq!(shown["detail"]["task"]["agent_id"], worker_id);
+
+    plan_task_request(
+        &mut operator,
+        "plan-answer-e2e",
+        json!({"op":"answer","task_id":task_id,"answer":"Use the control protocol"}),
+    )
+    .await;
+
+    let worker_root = d.repo.join(".canvas-worktrees").join(&worker_id);
+    let answer_deadline = Instant::now() + Duration::from_secs(6);
+    while Instant::now() < answer_deadline && !worker_root.join("task-answer.status").is_file() {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        std::fs::read_to_string(worker_root.join("task-answer.status"))
+            .unwrap_or_default()
+            .trim(),
+        "0",
+        "task ask --wait should return after the operator answer: {}",
+        std::fs::read_to_string(worker_root.join("task-answer.err")).unwrap_or_default()
+    );
+    assert!(std::fs::read_to_string(worker_root.join("task-answer.txt"))
+        .unwrap_or_default()
+        .contains("answer	Use the control protocol"));
+
+    operator
+        .send(Message::Binary(
+            pty_frame(
+                &worker_id,
+                format!(
+                    "canvasctl task finish {task_id} --summary Implemented >/dev/null; echo finish-status:$?\n"
+                )
+                .as_bytes(),
+            )
+            .into(),
+        ))
+        .await
+        .unwrap();
+    assert!(
+        collect_pty_until(&mut operator, Duration::from_secs(8), b"finish-status:0").await,
+        "assigned agent should finish its task"
+    );
+
+    operator
+        .send(Message::Binary(
+            pty_frame(
+                &worker_id,
+                format!(
+                    "canvasctl task set-state {task_id} --state done >/dev/null 2>task-review.err; echo review-decision:$?\n"
+                )
+                .as_bytes(),
+            )
+            .into(),
+        ))
+        .await
+        .unwrap();
+    assert!(
+        collect_pty_until(&mut operator, Duration::from_secs(8), b"review-decision:1").await,
+        "agent credentials must not approve their own review gate"
+    );
+
+    operator
+        .send(Message::Binary(
+            pty_frame(
+                &worker_id,
+                b"canvasctl task propose --title autonomous-escape --autonomy yolo >/dev/null 2>task-autonomy.err; echo autonomy-status:$?
+",
+            )
+            .into(),
+        ))
+        .await
+        .unwrap();
+    assert!(
+        collect_pty_until(&mut operator, Duration::from_secs(8), b"autonomy-status:1").await,
+        "agent credentials must not mint yolo tasks"
+    );
+
+    operator
+        .send(Message::Binary(
+            pty_frame(
+                &worker_id,
+                b"canvasctl task propose --title follow-up --key agent-followup >/dev/null; echo propose-status:$?
+",
+            )
+            .into(),
+        ))
+        .await
+        .unwrap();
+    assert!(
+        collect_pty_until(&mut operator, Duration::from_secs(8), b"propose-status:0").await,
+        "agent credentials should propose review-gated follow-up work"
+    );
+
+    let completed = plan_task_request(
+        &mut operator,
+        "plan-complete-e2e",
+        json!({"op":"set_state","task_id":task_id,"state":"done"}),
+    )
+    .await;
+    assert_eq!(completed["detail"]["task"]["state"], "done");
+    assert_eq!(completed["detail"]["task"]["finish_summary"], "Implemented");
+    assert_eq!(
+        completed["detail"]["task"]["artifact_ids"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let events = completed["detail"]["events"].as_array().unwrap();
+    for kind in [
+        "created", "state", "started", "note", "question", "answer", "attach", "finish",
+    ] {
+        assert!(
+            events.iter().any(|event| event["kind"] == kind),
+            "missing {kind} event: {events:?}"
+        );
+    }
+
+    let listed = plan_task_request(
+        &mut operator,
+        "plan-list-e2e",
+        json!({"op":"list","board_id":"main"}),
+    )
+    .await;
+    assert!(listed["tasks"].as_array().unwrap().iter().any(|task| {
+        task["task_key"] == "agent-followup"
+            && task["state"] == "proposed"
+            && task["autonomy"] == "review"
+    }));
+
+    let (mut second_operator, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .unwrap();
+    let snapshot = next_ctrl(&mut second_operator, Duration::from_secs(3))
+        .await
+        .expect("second operator snapshot");
+    let tasks = snapshot["plan_tasks"].as_array().expect("snapshot tasks");
+    assert!(
+        tasks
+            .iter()
+            .any(|task| task["id"] == task_id && task["state"] == "done"),
+        "snapshot should carry the durable completed task: {tasks:?}"
+    );
 }

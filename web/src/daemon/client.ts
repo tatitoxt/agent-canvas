@@ -130,6 +130,50 @@ export type SnapshotNote = {
   pos: number;
 };
 
+export type PlanTaskState = "proposed" | "todo" | "doing" | "review" | "done" | "rejected";
+export type PlanTaskAutonomy = "review" | "yolo" | "stop_before";
+
+export type SnapshotPlanTask = {
+  id: number;
+  board_id: string;
+  workspace_id?: string | null;
+  task_key?: string | null;
+  title: string;
+  brief: string;
+  state: PlanTaskState;
+  autonomy: PlanTaskAutonomy;
+  priority: number;
+  agent_id?: string | null;
+  pending_question?: string | null;
+  finish_summary?: string | null;
+  rejected_reason?: string | null;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+  started_at?: string | null;
+  finished_at?: string | null;
+  depends_on: number[];
+  blocked_by: number[];
+  ready: boolean;
+  artifact_ids: string[];
+};
+
+export type PlanTaskEvent = {
+  id: number;
+  task_id: number;
+  kind: string;
+  actor: string;
+  body: string;
+  created_at: string;
+};
+
+export type PlanTaskData = {
+  tasks?: SnapshotPlanTask[];
+  detail?: { task: SnapshotPlanTask; events: PlanTaskEvent[] } | null;
+  created?: number[];
+};
+
+
 export type SnapshotMemoryCard = {
   card_id: string;
   scope_id: string;
@@ -266,6 +310,14 @@ export type ForkOutputResult = {
 export type ServerMsg =
   | { type: "spawn_failed"; name: string; message: string }
   | { type: "bots"; request_id: string; data: BotData | null; error: string | null }
+  | {
+      type: "plan_tasks";
+      request_id: string;
+      agent_id?: string | null;
+      data: PlanTaskData | null;
+      error: string | null;
+    }
+  | { type: "plan_tasks_changed"; board_id: string; tasks: SnapshotPlanTask[] }
   | { type: "task_branches"; request_id: string; branches: string[]; error?: string }
   | { type: "connector_list_result"; request_id: string; board_id: string; connectors: ConnectorRecord[]; grants: ConnectorGrant[]; audit: ConnectorAuditEvent[]; error?: string | null }
   | { type: "slack_connect_result"; request_id: string; success: boolean; connector?: ConnectorRecord | null; error?: string | null }
@@ -363,6 +415,7 @@ export type ServerMsg =
       accounts?: SnapshotAccount[];
     notes?: SnapshotNote[];
     artifacts?: SnapshotArtifact[];
+      plan_tasks?: SnapshotPlanTask[];
       repo_url?: string | null;
       git_availability?: "available" | "missing" | "mac_developer_tools_missing";
       cli_identities?: Record<string, { account?: string | null; model?: string | null; source?: string | null }>;

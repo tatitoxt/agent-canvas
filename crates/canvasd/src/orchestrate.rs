@@ -620,6 +620,14 @@ impl Orchestrator {
             "CANVAS_MEMORY".to_string(),
             mem_path.to_string_lossy().to_string(),
         ));
+        let env_board = board_id
+            .map(str::to_string)
+            .or_else(|| workspace_id.and_then(|w| self.store.workspace_board(w).ok().flatten()))
+            .unwrap_or_else(|| "main".to_string());
+        pty_env.push(("CANVAS_BOARD_ID".to_string(), env_board));
+        if let Some(workspace) = workspace_id {
+            pty_env.push(("CANVAS_WORKSPACE_ID".to_string(), workspace.to_string()));
+        }
         // Fallback chain: sync spawn failures (missing binary, bad exec) retry
         // with the next CLI; early PTY deaths retry from the exit watcher.
         let configured = workspace_id.and_then(|w| self.store.workspace_chain(w).ok().flatten());

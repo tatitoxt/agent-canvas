@@ -3,6 +3,7 @@
 
 pub mod bots;
 pub mod connectors;
+pub mod tasks;
 use anyhow::{Context, Result};
 use fs2::FileExt;
 use rusqlite::{Connection, Error as SqliteError, ErrorCode, OpenFlags, OptionalExtension};
@@ -13,7 +14,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 28;
+pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 29;
 const PENDING_RESTORE: &str = "restore-pending.db";
 const APPLYING_RESTORE: &str = "restore-applying.db";
 
@@ -841,6 +842,63 @@ impl Store {
                     [],
                 )?;
             }
+            // v28 → v29: durable Plan-DAG tasks. The graph is local-first and
+            // transactional; JSON exports can be derived later without becoming
+            // a second source of truth.
+            migration.execute_batch(
+                "CREATE TABLE IF NOT EXISTS plan_tasks (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    board_id TEXT NOT NULL,
+                    workspace_id TEXT,
+                    task_key TEXT,
+                    title TEXT NOT NULL,
+                    brief TEXT NOT NULL DEFAULT '',
+                    state TEXT NOT NULL DEFAULT 'proposed'
+                        CHECK(state IN ('proposed','todo','doing','review','done','rejected')),
+                    autonomy TEXT NOT NULL DEFAULT 'review'
+                        CHECK(autonomy IN ('review','yolo','stop_before')),
+                    priority INTEGER NOT NULL DEFAULT 0,
+                    agent_id TEXT,
+                    pending_question TEXT,
+                    finish_summary TEXT,
+                    rejected_reason TEXT,
+                    created_by TEXT NOT NULL DEFAULT 'operator',
+                    created_at TEXT NOT NULL DEFAULT(datetime('now')),
+                    updated_at TEXT NOT NULL DEFAULT(datetime('now')),
+                    started_at TEXT,
+                    finished_at TEXT
+                );
+                CREATE INDEX IF NOT EXISTS plan_tasks_board_state
+                  ON plan_tasks(board_id,state,priority DESC,id);
+                CREATE UNIQUE INDEX IF NOT EXISTS plan_tasks_key_scope_unique
+                  ON plan_tasks(COALESCE(workspace_id,board_id),task_key)
+                  WHERE task_key IS NOT NULL;
+                CREATE TABLE IF NOT EXISTS plan_task_deps (
+                    task_id INTEGER NOT NULL,
+                    depends_on INTEGER NOT NULL,
+                    PRIMARY KEY(task_id,depends_on),
+                    CHECK(task_id != depends_on)
+                );
+                CREATE INDEX IF NOT EXISTS plan_task_deps_upstream
+                  ON plan_task_deps(depends_on,task_id);
+                CREATE TABLE IF NOT EXISTS plan_task_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    task_id INTEGER NOT NULL,
+                    kind TEXT NOT NULL,
+                    actor TEXT NOT NULL,
+                    body TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL DEFAULT(datetime('now'))
+                );
+                CREATE INDEX IF NOT EXISTS plan_task_events_task
+                  ON plan_task_events(task_id,id);
+                CREATE TABLE IF NOT EXISTS plan_task_artifacts (
+                    task_id INTEGER NOT NULL,
+                    artifact_id TEXT NOT NULL,
+                    created_at TEXT NOT NULL DEFAULT(datetime('now')),
+                    PRIMARY KEY(task_id,artifact_id)
+                );
+",
+            )?;
             migration.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)?;
             migration.commit()?;
         }
@@ -1425,6 +1483,10 @@ impl Store {
             ("connectors", 26),
             ("connector_grants", 26),
             ("connector_audit", 26),
+            ("plan_tasks", 29),
+            ("plan_task_deps", 29),
+            ("plan_task_events", 29),
+            ("plan_task_artifacts", 29),
         ];
         for (table, introduced_in) in required_tables {
             if schema_version < introduced_in {
@@ -1523,6 +1585,13 @@ impl Store {
             ("connectors", "SELECT COUNT(*) FROM connectors"),
             ("connector_grants", "SELECT COUNT(*) FROM connector_grants"),
             ("connector_audit", "SELECT COUNT(*) FROM connector_audit"),
+            ("plan_tasks", "SELECT COUNT(*) FROM plan_tasks"),
+            ("plan_task_deps", "SELECT COUNT(*) FROM plan_task_deps"),
+            ("plan_task_events", "SELECT COUNT(*) FROM plan_task_events"),
+            (
+                "plan_task_artifacts",
+                "SELECT COUNT(*) FROM plan_task_artifacts",
+            ),
         ] {
             let exists: bool = conn.query_row(
                 "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
@@ -2051,15 +2120,27 @@ impl Store {
     /// Move a node (agent or workspace) to another board. Returns whether
     /// any row was updated.
     pub fn node_moved_to_board(&self, node_id: &str, board_id: &str) -> Result<bool> {
-        let conn = self.conn.lock().unwrap();
-        let n = conn.execute(
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let agents = tx.execute(
             "UPDATE agents SET board_id = ?2 WHERE id = ?1",
             (node_id, board_id),
-        )? + conn.execute(
+        )?;
+        let workspaces = tx.execute(
             "UPDATE workspaces SET board_id = ?2 WHERE id = ?1",
             (node_id, board_id),
         )?;
-        Ok(n > 0)
+        if workspaces > 0 {
+            // Workspace-scoped plan work belongs with the workspace container.
+            // Leaving it on the old board strands it from workers launched
+            // after the move and hides it from the board that now owns it.
+            tx.execute(
+                "UPDATE plan_tasks SET board_id = ?2, updated_at=datetime('now') WHERE workspace_id = ?1",
+                (node_id, board_id),
+            )?;
+        }
+        tx.commit()?;
+        Ok(agents + workspaces > 0)
     }
 
     /// Rename an agent or workspace node.
@@ -2090,7 +2171,8 @@ impl Store {
         let conn = self.conn.lock().unwrap();
         let used: i64 = conn.query_row(
             "SELECT (SELECT COUNT(*) FROM agents WHERE board_id = ?1) +
-                    (SELECT COUNT(*) FROM workspaces WHERE board_id = ?1)",
+                    (SELECT COUNT(*) FROM workspaces WHERE board_id = ?1) +
+                    (SELECT COUNT(*) FROM plan_tasks WHERE board_id = ?1)",
             (board_id,),
             |r| r.get(0),
         )?;
@@ -2104,8 +2186,9 @@ impl Store {
     /// A workspace can only be deleted when no live agent belongs to it —
     /// dead agents keep their records but the container can go.
     pub fn workspace_deleted(&self, id: &str) -> Result<bool> {
-        let conn = self.conn.lock().unwrap();
-        let live: i64 = conn.query_row(
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let live: i64 = tx.query_row(
             "SELECT COUNT(*) FROM agents WHERE workspace_id = ?1 AND status != 'exited'",
             (id,),
             |r| r.get(0),
@@ -2113,12 +2196,20 @@ impl Store {
         if live > 0 {
             return Ok(false);
         }
-        // Detach dead agents so they stay on the canvas as loose nodes.
-        conn.execute(
+        // Detach dead agents and plan tasks so their records survive as
+        // board-local history instead of pointing at a deleted container.
+        // Idempotency keys belong to the deleted workspace's scope, so retire
+        // them here rather than colliding with unrelated board-local keys.
+        tx.execute(
             "UPDATE agents SET workspace_id = NULL WHERE workspace_id = ?1",
             (id,),
         )?;
-        let n = conn.execute("DELETE FROM workspaces WHERE id = ?1", (id,))?;
+        tx.execute(
+            "UPDATE plan_tasks SET workspace_id = NULL, task_key = NULL WHERE workspace_id = ?1",
+            (id,),
+        )?;
+        let n = tx.execute("DELETE FROM workspaces WHERE id = ?1", (id,))?;
+        tx.commit()?;
         Ok(n > 0)
     }
 
@@ -2674,10 +2765,12 @@ impl Store {
     }
 
     pub fn artifact_deleted(&self, id: &str) -> Result<()> {
-        self.conn
-            .lock()
-            .unwrap()
-            .execute("DELETE FROM artifacts WHERE id = ?1", [id])?;
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "DELETE FROM plan_task_artifacts WHERE artifact_id = ?1",
+            [id],
+        )?;
+        conn.execute("DELETE FROM artifacts WHERE id = ?1", [id])?;
         Ok(())
     }
 
