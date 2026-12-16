@@ -931,7 +931,7 @@ pub fn cleanup_agent_worktree(repo_root: &Path, agent_id: &str) -> Result<Worktr
         .unwrap_or_default();
     let status = bootstrap_git(&dir).and_then(|mut command| {
         command
-            .args(["status", "--porcelain=v1", "-z"])
+            .args(["status", "--porcelain=v1", "-z", "--ignored=matching"])
             .output()
             .context("failed to inspect agent worktree status")
     })?;
@@ -3272,7 +3272,6 @@ mod tests {
         dir
     }
 
-    #[cfg(unix)]
     fn initialized_git_root() -> PathBuf {
         let dir = git_temp_root();
         assert!(git(&["init"], &dir).status.success());
@@ -3416,6 +3415,21 @@ mod tests {
         assert!(error.to_string().contains("must not be a symlink"));
         std::fs::remove_dir_all(&repo).unwrap();
         std::fs::remove_dir_all(&outside).unwrap();
+    }
+
+    #[test]
+    fn cleanup_preserves_ignored_files() {
+        let repo = initialized_git_root();
+        let wt = ensure_worktree(&repo, "testagent05", "Terminal").unwrap();
+        std::fs::write(repo.join(".git/info/exclude"), "ignored.log\n").unwrap();
+        std::fs::write(wt.join("ignored.log"), "keep me").unwrap();
+
+        assert_eq!(
+            cleanup_agent_worktree(&repo, "testagent05").unwrap(),
+            WorktreeCleanup::KeptDirty
+        );
+        assert!(wt.join("ignored.log").exists());
+        std::fs::remove_dir_all(&repo).unwrap();
     }
 
     #[test]
