@@ -163,6 +163,17 @@ describe("toast stack", () => {
     ]);
   });
 
+  it("restores notification history with the configured limit", () => {
+    const entries = Array.from({ length: 100 }, (_, index) => ({ id: index + 1, text: `event ${index}`, at: index + 1 }));
+    const stored = { seq: 100, entries };
+    localStorage.setItem(`${NOTIFICATION_LOG_KEY}:test-canvas`, JSON.stringify(stored));
+    expect(loadNotificationCenterForCanvas("test-canvas", "other-canvas", { seq: 0, entries: [] }, 120).entries).toHaveLength(100);
+
+    const limited = loadNotificationCenterForCanvas("test-canvas", "other-canvas", { seq: 0, entries: [] }, 20);
+    expect(limited.entries).toHaveLength(20);
+    expect(limited.entries[0].text).toBe("event 80");
+  });
+
   it("does not carry another canvas's in-memory notifications into an empty canvas", () => {
     const loaded = loadNotificationCenterForCanvas("other-canvas", "test-canvas", {
       seq: 3,

@@ -96,6 +96,7 @@ type ConnectionSliceDeps = {
     canvasId: string | null,
     previousCanvasId: string | null,
     current: { seq: number; entries: BoardState["notificationLog"] },
+    maxEntries?: number,
   ) => { seq: number; entries: BoardState["notificationLog"] };
   normalizeSavedShapes: (raw: BoardState["shapes"]) => BoardState["shapes"];
   logLine: (log: BoardState["threadLog"], role: BoardState["threadLog"][number]["role"], text: string, agentId?: string, storageKey?: string | null, metadata?: Pick<BoardState["threadLog"][number], "coordinatorReceiptId">) => BoardState["threadLog"];
@@ -967,7 +968,7 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
             const notificationCenter = loadNotificationCenterForCanvas(snapshotCanvasId, previousCanvasId, {
               seq: get().notificationSeq,
               entries: get().notificationLog,
-            });
+            }, get().notificationHistoryLimit);
             // Drop canvas terminal cards whose agent no longer exists
             // (killed server-side) — a card would show a dead shell.
             const scopedTermNodes = loadCanvasValue("cv-termnodes", snapshotCanvasId, previousCanvasId, get().termNodes);

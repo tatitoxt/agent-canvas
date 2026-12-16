@@ -274,14 +274,14 @@ export function loadCanvasValue<T>(
 }
 
 export const NOTIFICATION_LOG_KEY = "cv-notificationlog";
-const MAX_NOTIFICATION_LOG_ENTRIES = 60;
+const DEFAULT_NOTIFICATION_LOG_ENTRIES = 60;
 
 export type NotificationCenterStorage = {
   seq: number;
   entries: BoardState["notificationLog"];
 };
 
-export function normalizeNotificationCenter(value: unknown): NotificationCenterStorage {
+export function normalizeNotificationCenter(value: unknown, maxEntries = DEFAULT_NOTIFICATION_LOG_ENTRIES): NotificationCenterStorage {
   const input = value && typeof value === "object" ? value as Partial<NotificationCenterStorage> : {};
   const entries = (Array.isArray(input.entries) ? input.entries : [])
     .filter((entry): entry is BoardState["notificationLog"][number] =>
@@ -290,7 +290,7 @@ export function normalizeNotificationCenter(value: unknown): NotificationCenterS
       typeof entry.text === "string" &&
       Number.isFinite(entry.at),
     )
-    .slice(-MAX_NOTIFICATION_LOG_ENTRIES);
+    .slice(-maxEntries);
   const maxEntryId = entries.reduce((max, entry) => Math.max(max, entry.id), 0);
   return {
     seq: Math.max(Number.isFinite(input.seq) ? Number(input.seq) : 0, maxEntryId),
@@ -305,11 +305,12 @@ export function loadNotificationCenterForCanvas(
   canvasId: string | null,
   previousCanvasId: string | null,
   current: NotificationCenterStorage,
+  maxEntries = DEFAULT_NOTIFICATION_LOG_ENTRIES,
 ): NotificationCenterStorage {
   const mergePending = (restored: NotificationCenterStorage, pending: NotificationCenterStorage) => {
-    const cleanRestored = normalizeNotificationCenter(restored);
+    const cleanRestored = normalizeNotificationCenter(restored, maxEntries);
     if (previousCanvasId !== null) return cleanRestored;
-    const cleanPending = normalizeNotificationCenter(pending);
+    const cleanPending = normalizeNotificationCenter(pending, maxEntries);
     if (!cleanPending.entries.length) return cleanRestored;
     let seq = Math.max(cleanRestored.seq, cleanPending.seq);
     const entries = [...cleanRestored.entries];
@@ -318,20 +319,20 @@ export function loadNotificationCenterForCanvas(
       entries.push({ ...entry, id: seq });
     }
     entries.sort((a, b) => a.at - b.at || a.id - b.id);
-    return { seq, entries: entries.slice(-MAX_NOTIFICATION_LOG_ENTRIES) };
+    return { seq, entries: entries.slice(-maxEntries) };
   };
   // A failed write means this canvas's in-memory fallback is newer than any
   // stale scoped key. loadCanvasValue only consults fallbacks after the stored
   // keys are missing/invalid, so notification history must check it first.
   const fallback = canvasId ? canvasMemoryFallbacks.get(canvasId)?.get(NOTIFICATION_LOG_KEY) : undefined;
-  if (fallback !== undefined) return normalizeNotificationCenter(fallback);
+  if (fallback !== undefined) return normalizeNotificationCenter(fallback, maxEntries);
   return normalizeNotificationCenter(loadCanvasValue(
     NOTIFICATION_LOG_KEY,
     canvasId,
     previousCanvasId,
     current,
     mergePending,
-  ));
+  ), maxEntries);
 }
 
 export function loadOrchestratorsForCanvas(
