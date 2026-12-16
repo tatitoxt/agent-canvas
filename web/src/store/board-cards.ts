@@ -12,6 +12,7 @@ import {
   vaultDraftSavers,
 } from "../board/vaultDraftRegistry";
 import { persistCanvasValue, persistOrchestrators } from "./board-persist";
+import { movePlanUiSnapshotForCard } from "./planUi";
 import { AGENT_CARD_GAP, DEFAULT_AGENT_CARD_SIZE } from "./spawnLayout";
 import { getDaemonClient } from "./board-connect";
 import type { BoardState } from "./board";
@@ -1064,7 +1065,11 @@ export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState,
       set({ [field]: all } as Partial<BoardState>);
     };
     if (prefix === "term-") set({ termNodes: move(get().termNodes, "cv-termnodes") });
-    else if (prefix === "panel-") set({ panelNodes: move(get().panelNodes, "cv-panelnodes") });
+    else if (prefix === "panel-") {
+      const movingPanel = get().panelNodes[board]?.[id];
+      if (movingPanel?.panel === "plan") movePlanUiSnapshotForCard(canvasId, id, board, boardId);
+      set({ panelNodes: move(get().panelNodes, "cv-panelnodes") });
+    }
     else if (prefix === "shape-" || prefix === "card-") set({ shapes: move(get().shapes, "cv-shapes") });
     else if (prefix === "md-") set({ mdNodes: move(get().mdNodes, "cv-mdnodes") });
     else if (prefix === "web-") {

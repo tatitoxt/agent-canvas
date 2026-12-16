@@ -1,5 +1,6 @@
 import { test, expect } from "./fixtures.mjs";
 import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
 import WebSocket from "ws";
 
@@ -52,6 +53,58 @@ async function planAction(port: number, token: string, action: Record<string, un
     ws.on("message", onMessage);
     ws.send(JSON.stringify({ cmd: "plan_tasks", action, request_id: requestId }));
   });
+}
+
+async function createBoard(port: number, token: string, name: string): Promise<string> {
+  return controlSocket<string>(port, token, (ws, _snapshot, done, fail) => {
+    const onMessage = (data: WebSocket.RawData) => {
+      try {
+        const msg = JSON.parse(data.toString());
+        if (msg.type === "board_created" && msg.name === name) {
+          ws.off("message", onMessage);
+          done(msg.board_id);
+        } else if (msg.type === "error") {
+          ws.off("message", onMessage);
+          fail(new Error(msg.message ?? "board creation failed"));
+        }
+      } catch { /* ignore binary frames */ }
+    };
+    ws.on("message", onMessage);
+    ws.send(JSON.stringify({ cmd: "create_board", name }));
+  });
+}
+
+async function deleteBoard(port: number, token: string, boardId: string): Promise<void> {
+  return controlSocket<void>(port, token, (ws, _snapshot, done, fail) => {
+    const onMessage = (data: WebSocket.RawData) => {
+      try {
+        const msg = JSON.parse(data.toString());
+        if (msg.type === "board_deleted" && msg.board_id === boardId) {
+          ws.off("message", onMessage);
+          done();
+        } else if (msg.type === "error") {
+          ws.off("message", onMessage);
+          fail(new Error(msg.message ?? "board deletion failed"));
+        }
+      } catch { /* ignore binary frames */ }
+    };
+    ws.on("message", onMessage);
+    ws.send(JSON.stringify({ cmd: "delete_board", board_id: boardId }));
+  });
+}
+
+function removePlanTasksForBoard(repo: string, boardId: string) {
+  execFileSync("python3", ["-c", `
+import sqlite3,sys
+with sqlite3.connect(sys.argv[1]) as db:
+    board=sys.argv[2]
+    ids=[row[0] for row in db.execute("SELECT id FROM plan_tasks WHERE board_id=?", (board,))]
+    for task_id in ids:
+        db.execute("DELETE FROM plan_task_artifacts WHERE task_id=?", (task_id,))
+        db.execute("DELETE FROM plan_task_events WHERE task_id=?", (task_id,))
+        db.execute("DELETE FROM plan_task_deps WHERE task_id=? OR depends_on=?", (task_id, task_id))
+        db.execute("DELETE FROM plan_tasks WHERE id=?", (task_id,))
+`, resolve(repo, ".canvas", "board.db"), boardId]);
 }
 
 test("Plan panel renders the durable dependency graph and records human decisions", async ({ page }) => {
@@ -169,4 +222,220 @@ test("Plan panel renders the durable dependency graph and records human decision
   await expect(detail).toContainText("Rejected", { timeout: 8_000 });
   await expect(detail).toContainText("Not part of this rehearsal.");
   await expect(panel.getByTestId("plan-column-rejected")).toContainText(`Human decision task ${suffix}`);
+});
+
+test("Inbox surfaces Plan questions and opens the selected task", async ({ page }) => {
+  const { port, token, vault } = stack();
+  const suffix = Date.now().toString().slice(-6);
+  const title = `Questioned migration ${suffix}`;
+  const otherTitle = `Independent note target ${suffix}`;
+  const draft = `unsaved split draft ${suffix}`;
+  const question = `Which migration style should the agent use for ${suffix}?`;
+  await planAction(port, token, {
+    op: "propose",
+    board_id: "main",
+    title: otherTitle,
+    brief: "A second card used to keep a split-panel draft anchored elsewhere.",
+    task_key: `E2E-OTHER-${suffix}`,
+  });
+  const created = await planAction(port, token, {
+    op: "propose",
+    board_id: "main",
+    title,
+    brief: "A doing task that needs an operator decision.",
+    task_key: `E2E-QUESTION-${suffix}`,
+  });
+  const taskId = created.detail.task.id;
+  await planAction(port, token, { op: "set_state", task_id: taskId, state: "todo", reason: "approved for e2e" });
+  await planAction(port, token, { op: "start", task_id: taskId });
+  await planAction(port, token, { op: "ask", task_id: taskId, question });
+
+  await page.addInitScript((v) => localStorage.setItem("cv-vault-dir", v), vault);
+  await page.goto(`http://127.0.0.1:${port}/?token=${token}`);
+  await expect(page.locator(".react-flow")).toBeVisible({ timeout: 15_000 });
+
+  await page.locator("button[title^='Tools —']").click();
+  await page.getByRole("dialog", { name: "Tools panel" }).getByRole("button", { name: "Add Plan to canvas" }).click();
+  const plan = page.locator(".react-flow__node[data-id='panel-plan']");
+  await expect(plan).toBeVisible();
+  await plan.click({ button: "right", position: { x: 40, y: 12 } });
+  await page.getByRole("button", { name: "Split Right" }).click();
+  const splitPlan = page.locator(".react-flow__node[data-id='panel-plan-2']");
+  await expect(splitPlan).toBeVisible();
+  await splitPlan.getByText(otherTitle).first().click();
+  await splitPlan.getByTestId("plan-detail").getByRole("button", { name: "Add note" }).click();
+  await splitPlan.locator(".plan-composer textarea").fill(draft);
+  await plan.getByRole("button", { name: "Minimize panel" }).evaluate((button) => (button as HTMLButtonElement).click());
+  await expect(plan.getByTestId("plan-detail")).toHaveCount(0);
+
+  await page.locator(".cv-topbar-fuse").getByRole("button", { name: "Inbox", exact: true }).click();
+  const inbox = page.locator(".react-flow__node-panel [data-panel='inbox']").first();
+  await expect(inbox).toBeVisible();
+  await expect(inbox).toContainText("Plan questions");
+  await inbox.getByRole("button").filter({ hasText: question }).click();
+
+  await expect(plan.getByTestId("plan-detail")).toContainText(title);
+  await expect(plan.getByTestId("plan-detail")).toContainText(question);
+  await expect(splitPlan.getByTestId("plan-detail")).toContainText(otherTitle);
+  await expect(splitPlan.locator(".plan-composer textarea")).toHaveValue(draft);
+
+  await splitPlan.getByRole("button", { name: "Close panel" }).evaluate((button) => (button as HTMLButtonElement).click());
+  await expect(splitPlan).toHaveCount(0);
+  await plan.click({ button: "right", position: { x: 40, y: 12 } });
+  await page.getByRole("button", { name: "Split Right" }).click();
+  const resplitPlan = page.locator(".react-flow__node[data-id='panel-plan-2']");
+  await expect(resplitPlan).toBeVisible();
+  await expect(resplitPlan.locator(".plan-composer")).toHaveCount(0);
+});
+
+test("Inbox Plan navigation preserves drafts in their original board", async ({ page }) => {
+  const { port, token, vault, repo } = stack();
+  const suffix = Date.now().toString().slice(-6);
+  const boardName = `plan-nav-${suffix}`;
+  const boardId = await createBoard(port, token, boardName);
+  const moveBoardId = await createBoard(port, token, `plan-move-${suffix}`);
+  try {
+    const title = `Cross-board question ${suffix}`;
+    const draftTitle = `Unsaved main-board proposal ${suffix}`;
+    const mainTitle = `Main-board note target ${suffix}`;
+    const destinationTitle = `Destination-board prerequisite ${suffix}`;
+    const noteDraft = `Unsaved note draft ${suffix}`;
+    const question = `Should the migration run in board ${suffix}?`;
+    const created = await planAction(port, token, {
+      op: "propose",
+      board_id: boardId,
+      title,
+      brief: "A doing task in a second board that needs an operator decision.",
+      task_key: `E2E-XBOARD-${suffix}`,
+    });
+    const taskId = created.detail.task.id;
+    const mainCreated = await planAction(port, token, {
+      op: "propose",
+      board_id: "main",
+      title: mainTitle,
+      brief: "A main-board task used to preserve an unsaved note draft.",
+      task_key: `E2E-XMAIN-${suffix}`,
+    });
+    const mainTaskId = mainCreated.detail.task.id;
+    await planAction(port, token, {
+      op: "propose",
+      board_id: moveBoardId,
+      title: destinationTitle,
+      brief: "A destination-board task that must stay selectable after the move.",
+      task_key: `E2E-XDEST-${suffix}`,
+    });
+    await planAction(port, token, { op: "set_state", task_id: taskId, state: "todo", reason: "approved for e2e" });
+    await planAction(port, token, { op: "start", task_id: taskId });
+    await planAction(port, token, { op: "ask", task_id: taskId, question });
+
+    await page.addInitScript((v) => localStorage.setItem("cv-vault-dir", v), vault);
+    await page.goto(`http://127.0.0.1:${port}/?token=${token}&board=${encodeURIComponent(boardId)}`);
+    await expect(page.locator(".react-flow")).toBeVisible({ timeout: 15_000 });
+
+    await page.locator("button[title^='Tools —']").click();
+    await page.getByRole("dialog", { name: "Tools panel" }).getByRole("button", { name: "Add Plan to canvas" }).click();
+    const plan = page.locator(".react-flow__node[data-id='panel-plan']");
+    await expect(plan).toBeVisible();
+
+    const spaces = page.locator("nav").filter({ hasText: "Spaces" });
+    await spaces.locator("[data-board-tab='main']").click();
+    await expect.poll(() => new URL(page.url()).searchParams.get("board"), { timeout: 8_000 }).toBe("main");
+    await page.locator("button[title^='Tools —']").click();
+    await page.getByRole("dialog", { name: "Tools panel" }).getByRole("button", { name: "Add Plan to canvas" }).click();
+    await expect(plan).toBeVisible();
+    await plan.getByRole("button", { name: "New task" }).click();
+    await plan.locator(".plan-form input").first().fill(draftTitle);
+    await plan.locator(`[data-testid='plan-graph-task-${mainTaskId}'],[data-testid='plan-task-${mainTaskId}']`).click();
+    await plan.getByTestId("plan-detail").getByRole("button", { name: "Add note" }).click();
+    await plan.locator(".plan-composer textarea").fill(noteDraft);
+    const mainDependency = plan.getByRole("option").filter({ hasText: mainTitle });
+    await expect(mainDependency).toHaveCount(1);
+    await mainDependency.click();
+    await expect(mainDependency).toHaveAttribute("aria-selected", "true");
+
+    await page.locator(".cv-topbar-fuse").getByRole("button", { name: "Inbox", exact: true }).click();
+    const inbox = page.locator(".react-flow__node-panel [data-panel='inbox']").first();
+    await expect(inbox).toBeVisible();
+    await inbox.getByRole("button").filter({ hasText: question }).click();
+    await expect.poll(() => new URL(page.url()).searchParams.get("board"), { timeout: 8_000 }).toBe(boardId);
+    await expect(plan.getByTestId("plan-detail")).toContainText(question);
+    await expect(plan.getByRole("button", { name: "New task" })).toBeVisible();
+    await expect(plan.locator(".plan-form input")).toHaveCount(0);
+
+    await spaces.locator("[data-board-tab='main']").click();
+    await expect.poll(() => new URL(page.url()).searchParams.get("board"), { timeout: 8_000 }).toBe("main");
+    await expect(plan.locator(".plan-form input").first()).toHaveValue(draftTitle);
+    await expect(plan.locator(".plan-composer textarea")).toHaveValue(noteDraft);
+
+    await plan.click({ button: "right", position: { x: 40, y: 12 } });
+    await page.getByRole("button", { name: "Move to board ▸" }).click();
+    await page.getByTestId(`move-card-board-${moveBoardId}`).click();
+    await expect.poll(() => new URL(page.url()).searchParams.get("board"), { timeout: 8_000 }).toBe(moveBoardId);
+    await expect(plan.locator(".plan-form input").first()).toHaveValue(draftTitle);
+    await plan.click({ button: "right", position: { x: 40, y: 12 } });
+    await page.getByRole("button", { name: "Move to board ▸" }).click();
+    await page.getByTestId("move-card-board-main").click();
+    await expect.poll(() => new URL(page.url()).searchParams.get("board"), { timeout: 8_000 }).toBe("main");
+    await expect(plan.locator(".plan-form input").first()).toHaveValue(draftTitle);
+    await expect(mainDependency).toHaveAttribute("aria-selected", "true");
+
+    await plan.click({ button: "right", position: { x: 40, y: 12 } });
+    await page.getByRole("button", { name: "Move to board ▸" }).click();
+    await page.getByTestId(`move-card-board-${moveBoardId}`).click();
+    await expect.poll(() => new URL(page.url()).searchParams.get("board"), { timeout: 8_000 }).toBe(moveBoardId);
+    await expect(plan.getByRole("option").filter({ hasText: destinationTitle })).toHaveCount(1);
+    await plan.getByRole("button", { name: "Add proposal" }).click();
+    await expect(plan.getByRole("button", { name: "Add proposal" })).toBeVisible();
+    await plan.getByRole("button", { name: "Add proposal" }).click();
+    await expect(plan).toContainText(draftTitle, { timeout: 8_000 });
+    await expect(plan.getByTestId("plan-detail")).toContainText(draftTitle);
+    await expect(plan.getByTestId("plan-detail")).not.toContainText("Depends on");
+  } finally {
+    removePlanTasksForBoard(repo, boardId);
+    removePlanTasksForBoard(repo, moveBoardId);
+    removePlanTasksForBoard(repo, "main");
+    await deleteBoard(port, token, boardId);
+    await deleteBoard(port, token, moveBoardId);
+  }
+});
+
+test("Plan invalidates an answer draft when the pending question changes", async ({ page }) => {
+  const { port, token, vault, repo } = stack();
+  const suffix = Date.now().toString().slice(-6);
+  const title = `Answer invalidation task ${suffix}`;
+  const firstQuestion = `Use the first migration path ${suffix}?`;
+  const followUpQuestion = `Use the follow-up migration path ${suffix}?`;
+  try {
+    const created = await planAction(port, token, {
+      op: "propose",
+      board_id: "main",
+      title,
+      brief: "A task used to invalidate superseded answer drafts.",
+      task_key: `E2E-ANSWER-${suffix}`,
+    });
+    const taskId = created.detail.task.id;
+    await planAction(port, token, { op: "set_state", task_id: taskId, state: "todo" });
+    await planAction(port, token, { op: "start", task_id: taskId });
+    await planAction(port, token, { op: "ask", task_id: taskId, question: firstQuestion });
+
+    await page.addInitScript((v) => localStorage.setItem("cv-vault-dir", v), vault);
+    await page.goto(`http://127.0.0.1:${port}/?token=${token}`);
+    await expect(page.locator(".react-flow")).toBeVisible({ timeout: 15_000 });
+    await page.locator("button[title^='Tools —']").click();
+    await page.getByRole("dialog", { name: "Tools panel" }).getByRole("button", { name: "Add Plan to canvas" }).click();
+    const plan = page.locator(".react-flow__node[data-id='panel-plan']");
+    await expect(plan).toBeVisible();
+    await plan.locator(`[data-testid='plan-graph-task-${taskId}'],[data-testid='plan-task-${taskId}']`).click();
+    await plan.getByTestId("plan-detail").getByRole("button", { name: "Answer" }).click();
+    await plan.locator(".plan-composer textarea").fill(`stale answer ${suffix}`);
+
+    await planAction(port, token, { op: "answer", task_id: taskId, answer: "Use the first path.", expected_question: firstQuestion });
+    await planAction(port, token, { op: "ask", task_id: taskId, question: followUpQuestion });
+
+    await expect(plan.locator(".plan-composer")).toHaveCount(0);
+    await plan.getByTestId("plan-detail").getByRole("button", { name: "Answer" }).click();
+    await expect(plan.locator(".plan-composer textarea")).toHaveValue("");
+  } finally {
+    removePlanTasksForBoard(repo, "main");
+  }
 });

@@ -1,6 +1,15 @@
-import { useEffect, useMemo, useState, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { getDaemonClient } from "../store/board-connect";
 import { useBoard } from "../store/board";
+import {
+  EMPTY_PLAN_UI_SNAPSHOT,
+  nextPlanDraftRevision,
+  planUiCacheKey,
+  sanitizedPlanDraftScope,
+  usePlanUiStore,
+  type PlanComposer,
+  type PlanUiSnapshot,
+} from "../store/planUi";
 import type { PlanTaskAction, PlanTaskData, PlanTaskState, SnapshotPlanTask } from "../daemon/client";
 import { layoutPlanGraph, planTaskLineage } from "../lib/planGraph";
 import { EmptyState } from "./EmptyState";
@@ -25,6 +34,48 @@ const kindLabel: Record<string, string> = {
   answer: "Answer for the agent",
   finish: "Finish summary",
 };
+
+let handledPlanFocusN = 0;
+
+type StateValue<T> = T | ((current: T) => T);
+
+function stateValue<T>(next: StateValue<T>, current: T): T {
+  return typeof next === "function" ? (next as (current: T) => T)(current) : next;
+}
+
+function clearSavedPlanDraft(submittedRevision: number, submittedSelectedId: number | null): { cacheKey: string; selectionUnchanged: boolean } | null {
+  const store = usePlanUiStore.getState();
+  const entry = Object.entries(store.snapshots).find(([, snapshot]) => snapshot.draftRevision === submittedRevision);
+  if (!entry) return null;
+  const [cacheKey, cached] = entry;
+  store.updateSnapshot(cacheKey, (current) => {
+    if (current.draftRevision !== submittedRevision) return current;
+    return {
+      ...current,
+      draftOpen: false,
+      title: "",
+      brief: "",
+      key: "",
+      workspaceId: "",
+      priority: 0,
+      autonomy: "review",
+      dependsOn: [],
+    };
+  });
+  return { cacheKey, selectionUnchanged: cached.selectedId === submittedSelectedId };
+}
+
+function clearSavedPlanComposer(taskId: number, submitted: PlanComposer) {
+  const store = usePlanUiStore.getState();
+  const cacheKey = Object.keys(store.snapshots).find((key) => store.snapshots[key].composers[taskId] === submitted);
+  if (!cacheKey) return;
+  store.updateSnapshot(cacheKey, (cached) => {
+    if (cached.composers[taskId] !== submitted) return cached;
+    const composers = { ...cached.composers };
+    delete composers[taskId];
+    return { ...cached, composers };
+  });
+}
 
 function taskKey(task: SnapshotPlanTask): string {
   return task.task_key || `#${task.id}`;
@@ -112,9 +163,11 @@ function TaskCard({
   );
 }
 
-export function PlanPanel() {
+function PlanPanelInner({ panelId }: { panelId?: string }) {
   const activeBoard = useBoard((state) => state.activeBoard);
+  const canvasId = useBoard((state) => state.canvasId);
   const planTasks = useBoard((state) => state.planTasks);
+  const planFocus = useBoard((state) => state.planFocus);
   const workspaces = useBoard((state) => state.workspaces);
   const agents = useBoard((state) => state.agents);
   const notify = useBoard((state) => state.notify);
@@ -122,21 +175,42 @@ export function PlanPanel() {
   const openPanelNode = useBoard((state) => state.openPanelNode);
   const { openTerm } = usePanelActions();
 
-  const [view, setView] = useState<"graph" | "board">("graph");
-  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const cacheKey = planUiCacheKey(canvasId, activeBoard, panelId ?? "panel-plan");
+  const uiSnapshot = usePlanUiStore((state) => state.snapshots[cacheKey]) ?? EMPTY_PLAN_UI_SNAPSHOT;
+  const updateSnapshot = usePlanUiStore((state) => state.updateSnapshot);
+  const {
+    view,
+    selectedId,
+    draftOpen,
+    title,
+    brief,
+    key,
+    workspaceId,
+    priority,
+    autonomy,
+    dependsOn,
+    draftRevision,
+    startAgentId,
+    composers,
+  } = uiSnapshot;
+  const updateUi = (updater: (current: PlanUiSnapshot) => PlanUiSnapshot) => updateSnapshot(cacheKey, updater);
+  const setView = (next: StateValue<"graph" | "board">) => updateUi((current) => ({ ...current, view: stateValue(next, current.view) }));
+  const setSelectedId = (next: StateValue<number | null>) => updateUi((current) => ({ ...current, selectedId: stateValue(next, current.selectedId) }));
+  const setDraftOpen = (next: StateValue<boolean>) => updateUi((current) => ({ ...current, draftOpen: stateValue(next, current.draftOpen) }));
+  const setTitle = (next: StateValue<string>) => updateUi((current) => ({ ...current, title: stateValue(next, current.title), draftRevision: nextPlanDraftRevision() }));
+  const setBrief = (next: StateValue<string>) => updateUi((current) => ({ ...current, brief: stateValue(next, current.brief), draftRevision: nextPlanDraftRevision() }));
+  const setKey = (next: StateValue<string>) => updateUi((current) => ({ ...current, key: stateValue(next, current.key), draftRevision: nextPlanDraftRevision() }));
+  const setWorkspaceId = (next: StateValue<string>) => updateUi((current) => ({ ...current, workspaceId: stateValue(next, current.workspaceId), draftRevision: nextPlanDraftRevision() }));
+  const setPriority = (next: StateValue<number>) => updateUi((current) => ({ ...current, priority: stateValue(next, current.priority), draftRevision: nextPlanDraftRevision() }));
+  const setAutonomy = (next: StateValue<"review" | "yolo" | "stop_before">) => updateUi((current) => ({ ...current, autonomy: stateValue(next, current.autonomy), draftRevision: nextPlanDraftRevision() }));
+  const setDependsOn = (next: StateValue<number[]>) => updateUi((current) => ({ ...current, dependsOn: stateValue(next, current.dependsOn), draftRevision: nextPlanDraftRevision() }));
+  const setStartAgentId = (next: StateValue<string>) => updateUi((current) => ({ ...current, startAgentId: stateValue(next, current.startAgentId) }));
+  const setComposers = (next: StateValue<Record<number, PlanComposer>>) => updateUi((current) => ({ ...current, composers: stateValue(next, current.composers) }));
   const [detail, setDetail] = useState<PlanTaskData["detail"]>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [draftOpen, setDraftOpen] = useState(false);
-  const [title, setTitle] = useState("");
-  const [brief, setBrief] = useState("");
-  const [key, setKey] = useState("");
-  const [workspaceId, setWorkspaceId] = useState("");
-  const [priority, setPriority] = useState(0);
-  const [autonomy, setAutonomy] = useState<"review" | "yolo" | "stop_before">("review");
-  const [dependsOn, setDependsOn] = useState<number[]>([]);
-  const [startAgentId, setStartAgentId] = useState("");
-  const [composer, setComposer] = useState<{ kind: "reject" | "sendback" | "note" | "answer" | "finish"; text: string } | null>(null);
+  const previousSelectedId = useRef(selectedId);
+  const focusTarget = !panelId || panelId === "panel-plan";
 
   const tasks = useMemo(
     () => sortTasks(Object.values(planTasks).filter((task) => task.board_id === activeBoard)),
@@ -150,14 +224,49 @@ export function PlanPanel() {
   );
 
   useEffect(() => {
-    setSelectedId(null);
-    setDetail(null);
-  }, [activeBoard]);
+    if (!focusTarget || !planFocus || handledPlanFocusN === planFocus.n || !byId.has(planFocus.taskId)) return;
+    handledPlanFocusN = planFocus.n;
+    setSelectedId(planFocus.taskId);
+  }, [focusTarget, planFocus, byId]);
 
   useEffect(() => {
-    setComposer(null);
+    if (previousSelectedId.current === selectedId) return;
+    previousSelectedId.current = selectedId;
     setStartAgentId("");
   }, [selectedId]);
+
+  const cachedComposer = selectedId == null ? null : composers[selectedId] ?? null;
+  const composer = cachedComposer?.kind === "answer" &&
+    (cachedComposer.question ?? null) !== (selected?.pending_question ?? null)
+    ? null
+    : cachedComposer;
+  const setComposer = (next: PlanComposer | null) => {
+    if (selectedId == null) return;
+    setComposers((current) => {
+      const updated = { ...current };
+      if (next) updated[selectedId] = next;
+      else delete updated[selectedId];
+      return updated;
+    });
+  };
+
+  useEffect(() => {
+    if (!selected) return;
+    const pendingQuestion = selected.pending_question ?? null;
+    setComposers((current) => {
+      const existing = current[selected.id];
+      if (existing?.kind !== "answer" || (existing.question ?? null) === pendingQuestion) return current;
+      const updated = { ...current };
+      delete updated[selected.id];
+      return updated;
+    });
+  }, [selected]);
+
+  useEffect(() => () => {
+    const instanceId = panelId ?? "panel-plan";
+    const stillOpen = Boolean(useBoard.getState().panelNodes[activeBoard]?.[instanceId]);
+    if (!stillOpen) usePlanUiStore.getState().deleteSnapshot(cacheKey);
+  }, [activeBoard, cacheKey, panelId]);
 
   useEffect(() => {
     if (!selected) {
@@ -210,38 +319,51 @@ export function PlanPanel() {
   const submitDraft = async () => {
     const trimmed = title.trim();
     if (!trimmed) return;
+    const submittedRevision = draftRevision;
+    const submittedSelectedId = selectedId;
+    const submittedScope = draftScope;
+    const submittedWorkspaceId = submittedScope.workspaceId;
+    const submittedDependsOn = submittedScope.dependsOn;
+    if (workspaceId !== submittedWorkspaceId || dependsOn.length !== submittedDependsOn.length) {
+      updateUi((current) => ({
+        ...current,
+        workspaceId: submittedWorkspaceId,
+        dependsOn: submittedDependsOn,
+        draftRevision: nextPlanDraftRevision(),
+      }));
+      notify("The proposal's workspace or dependencies moved boards. Review the updated scope, then save it again.");
+      return;
+    }
     const data = await run({
       op: "propose",
       board_id: activeBoard,
       title: trimmed,
       brief: brief.trim(),
       task_key: key.trim() || null,
-      depends_on: dependsOn,
-      workspace_id: workspaceId || null,
+      depends_on: submittedDependsOn,
+      workspace_id: submittedWorkspaceId || null,
       priority,
       autonomy,
     }, "Plan task proposed.");
     if (!data) return;
+    const cleared = clearSavedPlanDraft(submittedRevision, submittedSelectedId);
     const created = data.created?.[0] ?? data.detail?.task.id;
-    if (created) setSelectedId(created);
-    setTitle("");
-    setBrief("");
-    setKey("");
-    setDependsOn([]);
-    setPriority(0);
-    setAutonomy("review");
-    setDraftOpen(false);
+    if (cleared?.selectionUnchanged && created) {
+      usePlanUiStore.getState().updateSnapshot(cleared.cacheKey, (current) => ({ ...current, selectedId: created }));
+    }
   };
 
   const submitComposer = async () => {
     if (!selected || !composer?.text.trim()) return;
     const text = composer.text.trim();
+    const submittedComposer = composer;
+    const submittedTaskId = selected.id;
     const action: PlanTaskAction = composer.kind === "reject"
       ? { op: "set_state", task_id: selected.id, state: "rejected", reason: text }
       : composer.kind === "sendback"
         ? { op: "set_state", task_id: selected.id, state: "doing", reason: text }
         : composer.kind === "answer"
-          ? { op: "answer", task_id: selected.id, answer: text }
+          ? { op: "answer", task_id: selected.id, answer: text, expected_question: composer.question ?? null }
           : composer.kind === "finish"
             ? { op: "finish", task_id: selected.id, summary: text }
             : { op: "note", task_id: selected.id, body: text };
@@ -253,11 +375,15 @@ export function PlanPanel() {
       sendback: "Plan task sent back to the agent.",
     }[composer.kind];
     const data = await run(action, success);
-    if (data) setComposer(null);
+    if (data) clearSavedPlanComposer(submittedTaskId, submittedComposer);
   };
 
+  const draftScope = useMemo(
+    () => sanitizedPlanDraftScope(workspaceId, dependsOn, visibleWorkspaces, tasks),
+    [workspaceId, dependsOn, visibleWorkspaces, tasks],
+  );
   const dependencyOptions = tasks.filter((task) =>
-    workspaceId ? task.workspace_id === workspaceId : !task.workspace_id,
+    draftScope.workspaceId ? task.workspace_id === draftScope.workspaceId : !task.workspace_id,
   );
   const startableAgents = selected
     ? Object.values(agents).filter((agent) =>
@@ -316,7 +442,7 @@ export function PlanPanel() {
             </label>
             <label>
               Workspace
-              <select value={workspaceId} onChange={(event) => { setWorkspaceId(event.target.value); setDependsOn([]); }}>
+              <select value={draftScope.workspaceId} onChange={(event) => { setWorkspaceId(event.target.value); setDependsOn([]); }}>
                 <option value="">Board</option>
                 {visibleWorkspaces.map((workspace) => <option key={workspace.id} value={workspace.id}>{workspace.name}</option>)}
               </select>
@@ -524,7 +650,7 @@ export function PlanPanel() {
                   <div className="plan-detail-label">Waiting for you</div>
                   <div className="plan-detail-text">{selected.pending_question}</div>
                   <div className="plan-detail-actions">
-                    <button type="button" className="plan-button primary" onClick={() => setComposer({ kind: "answer", text: "" })}>Answer</button>
+                    <button type="button" className="plan-button primary" onClick={() => setComposer({ kind: "answer", text: "", question: selected.pending_question ?? null })}>Answer</button>
                   </div>
                 </section>
               )}
@@ -570,4 +696,11 @@ export function PlanPanel() {
       </div>
     </div>
   );
+}
+
+export function PlanPanel({ panelId }: { panelId?: string }) {
+  const activeBoard = useBoard((state) => state.activeBoard);
+  const canvasId = useBoard((state) => state.canvasId);
+  const instanceKey = planUiCacheKey(canvasId, activeBoard, panelId ?? "panel-plan");
+  return <PlanPanelInner key={instanceKey} panelId={panelId} />;
 }

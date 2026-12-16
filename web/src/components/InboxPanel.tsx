@@ -6,6 +6,7 @@ import { inboxItems } from "../store/inbox";
 import { Icon } from "./icons";
 import "./InboxPanel.css";
 import type { Bot } from "../store/bots";
+import type { SnapshotPlanTask } from "../daemon/client";
 import { useEffect, useRef, useState } from "react";
 import { useBoard } from "../store/board";
 import { panelRoot } from "./panelChrome";
@@ -62,6 +63,8 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
   const edges = useBoard((s) => s.edges);
   const dismissedReturns = useBoard((s) => s.dismissedReturns);
   const approvals = useBoard((s) => s.approvals);
+  const planTasks = useBoard((s) => s.planTasks);
+  const boards = useBoard((s) => s.boards);
   useEffect(()=>{
     if(autoChoice && approvals[autoChoice.id]!==autoChoice.line) setAutoChoice(null);
   },[autoChoice,approvals]);
@@ -100,8 +103,8 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
       setBatchAction(null);
     }
   };
-  const { needsYou, possiblyWaiting, inFlight, done } =
-    inboxItems({ agents, edges, approvals, attention, dismissedReturns });
+  const { needsYou, possiblyWaiting, inFlight, done, planQuestions } =
+    inboxItems({ agents, edges, approvals, attention, dismissedReturns, planTasks });
   const reminders = useBotReminders();
   const boardPanels=useBoard(s=>s.panelNodes[s.activeBoard]);
   const board=useBoard(s=>s.activeBoard);
@@ -137,7 +140,23 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
   const recentNotifications = [...notificationLog].reverse();
   const empty = reminders.length === 0 && recentNotifications.length === 0 &&
     held.length === 0 && alerts.length === 0 && needsYou.length === 0 && possiblyWaiting.length === 0 &&
-    inFlight.length === 0 && done.length === 0;
+    inFlight.length === 0 && done.length === 0 && planQuestions.length === 0;
+  const openPlanTask = (task: SnapshotPlanTask) => {
+    const state = useBoard.getState();
+    const open = () => {
+      state.openPanelNode("plan");
+      const fresh = useBoard.getState();
+      if (fresh.panelNodes[task.board_id]?.["panel-plan"]?.collapsed) fresh.collapsePanelNode("panel-plan");
+      fresh.requestPlanFocus(task.id);
+    };
+    if (task.board_id === state.activeBoard) {
+      open();
+      return;
+    }
+    void Promise.resolve(state.setActiveBoard(task.board_id)).then((ok) => {
+      if (ok) open();
+    });
+  };
   const notificationTime = (at: number) => {
     const date = new Date(at);
     const today = new Date();
@@ -185,7 +204,7 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
           <EmptyState
             icon="inbox"
             title="Nothing needs you"
-            hint="blocked · approvals · alerts · returns"
+            hint="blocked · approvals · plan questions · alerts · returns"
           >
             Agents report here when they pause for input, hit a gated command, or return a delegation.
           </EmptyState>
@@ -276,6 +295,20 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
                   </div>}
               </div>
             ))}
+          </NotificationGroup>
+        )}
+        {planQuestions.length > 0 && (
+          <NotificationGroup label="Plan questions" count={planQuestions.length}>
+            {planQuestions.map((task) => {
+              const agentName = task.agent_id ? agents[task.agent_id]?.name ?? task.agent_id.slice(0, 8) : null;
+              return (
+                <button key={task.id} style={rowStyle} className="inbox-row" onClick={() => openPlanTask(task)} title="Open this question in Plan">
+                  <span style={{ fontSize: "var(--cv-text-xs)", fontWeight: 600 }}>{task.task_key || `#${task.id}`} — {task.title}</span>
+                  <span style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink)", lineHeight: 1.4, overflowWrap: "anywhere" }}>{task.pending_question}</span>
+                  <span style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-dim)" }}>{boards[task.board_id] ?? task.board_id} · {task.state}{agentName ? ` · ${agentName}` : ""}</span>
+                </button>
+              );
+            })}
           </NotificationGroup>
         )}
         {needsYou.length > 0 && (

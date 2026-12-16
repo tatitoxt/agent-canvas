@@ -150,6 +150,7 @@ export const Topbar = memo(function Topbar({
   const attention = useBoard(s => s.attention);
   const dismissedReturns = useBoard(s => s.dismissedReturns);
   const approvals = useBoard(s => s.approvals);
+  const planTasks = useBoard(s => s.planTasks);
   const activeBoard = useBoard((s) => s.activeBoard);
   const searchBinding = useBoard((s) => s.shortcutBindings.searchCanvas);
 
@@ -161,7 +162,7 @@ export const Topbar = memo(function Topbar({
     (agents[e.from]?.board_id ?? agents[e.to]?.board_id ?? "main") === activeBoard,
   );
   const delegated = boardEdges.filter((e) => e.state === "delegated").length;
-  const notifCount = useBotReminders().length + inboxItems({ agents, edges, approvals, attention, dismissedReturns }).pending;
+  const notifCount = useBotReminders().length + inboxItems({ agents, edges, approvals, attention, dismissedReturns, planTasks }).pending;
 
   const shapes = useBoard((s) => s.shapes);
   const positions = useBoard((s) => s.positions);
