@@ -123,10 +123,12 @@ files that implement it; "next" items are staged, not committed.
 
 **Plan-driven orchestration**
 - Landed core: SQLite-backed task graph and scoped `canvasctl task` surface.
+- Landed portability: deterministic caller-visible plan JSON export and
+  installable agent skill files, both derived from SQLite rather than
+  replacing it.
 - Pending: integrated Graph/Kanban planner UI, launch-ready tasks into
   worktrees, Inbox/ApprovalBar questions, review-in-row with diffs and
-  Conflict Radar, explicit `yolo`/`stop_before` chain execution, and a
-  portable/git-friendly export derived from SQLite rather than replacing it.
+  Conflict Radar, and explicit `yolo`/`stop_before` chain execution.
 
 **Stage 3 — machines & bridges**
 - The Topbar machine menu already stubs `Cloud box` and `Phone`

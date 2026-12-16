@@ -111,7 +111,7 @@ graph stored in SQLite. `action` is internally tagged by `op`; schemas live in
 
 | op | Fields | Effect |
 |----|--------|--------|
-| `list` | `board_id`, `state?` | List tasks on a board, with dependency ids, blocked ids and readiness. |
+| `list` | `board_id`, `state?`, `include_events?` | List tasks on a board, with dependency ids, blocked ids and readiness; `include_events` embeds ordered audit events for export without extra round trips. |
 | `ready` | `board_id` | List `todo` tasks whose dependencies are all `done`. |
 | `show` | `task_id` | Return one task plus its ordered audit events. |
 | `propose` | `board_id`, `title`, `brief?`, `task_key?`, `depends_on?`, `workspace_id?`, `priority?`, `autonomy?` | Create a `proposed` task. `task_key` is the idempotency key inside its scope: workspace-scoped for workspace tasks, board-scoped otherwise. Retrying the same key in that scope with the same definition returns the existing permanent numeric id, while a changed definition conflicts. Dependencies accept numeric ids or task keys in the wire format, but they must already exist in the same scope; this keeps workspace graphs self-contained when the workspace moves boards. Because task keys may themselves be numeric, `canvasctl task propose --depends` treats bare values as keys and requires the explicit `id:N` prefix for numeric ids (`key:K` is also accepted). |
@@ -129,6 +129,12 @@ Numeric ids are monotonic and permanent. Agent credentials may read and claim
 ready work on their own board/workspace and may mutate only tasks assigned to
 that authenticated agent; operators make review, rejection and autonomy
 decisions. `canvasctl task …` is the PTY-facing client for this surface.
+`canvasctl task export [--events] [--file F]` writes a deterministic
+caller-visible JSON snapshot derived from SQLite; it is suitable for committing
+or reviewing a plan, but it is never editable source truth. `canvasctl init`
+installs the portable `.agents/skills/agent-canvas` and
+`.claude/skills/agent-canvas` instructions without overwriting local edits
+unless `--force` is explicit.
 
 ### Kanban notes, vault, memory, artifacts
 

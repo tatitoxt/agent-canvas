@@ -27,9 +27,9 @@ use canvasd::agent::{
 use canvasd::chain::{command_cli, substitute_cli};
 use canvasd::connectors::secrets::ConnectorSecretStore;
 use canvasd::control::{
-    authorize_agent_plan_task, automation_to_snapshot, filter_plan_tasks_for_agent, generate_token,
-    loop_to_snapshot, plan_tasks_changed_event, token_eq, uuid_like, ControlAuth, ControlIdentity,
-    SharedWsIngressLimiter, TokenScope,
+    authorize_agent_plan_task, automation_to_snapshot, filter_plan_task_data_for_agent,
+    filter_plan_tasks_for_agent, generate_token, loop_to_snapshot, plan_tasks_changed_event,
+    token_eq, uuid_like, ControlAuth, ControlIdentity, SharedWsIngressLimiter, TokenScope,
 };
 use canvasd::protocol;
 use canvasd::store;
@@ -2430,7 +2430,12 @@ fn handle_client_msg_scoped(
                 _ => None,
             };
             let (data, error) = match state.store.plan_task_action(action, &actor) {
-                Ok(data) => (Some(data), None),
+                Ok(mut data) => {
+                    if let ClientPrincipal::Agent(caller) = &principal {
+                        filter_plan_task_data_for_agent(&state.store, caller, &mut data);
+                    }
+                    (Some(data), None)
+                }
                 Err(error) => (None, Some(error.to_string())),
             };
             let changed = if mutating {

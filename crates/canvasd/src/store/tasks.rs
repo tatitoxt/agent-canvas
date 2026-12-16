@@ -42,6 +42,10 @@ pub struct PlanTask {
     pub ready: bool,
     #[serde(default)]
     pub artifact_ids: Vec<String>,
+    /// Audit events are embedded only when explicitly requested by a read
+    /// action. They stay out of ordinary snapshots/list replies.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub events: Vec<PlanTaskEvent>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -113,6 +117,8 @@ pub enum PlanTaskAction {
     List {
         board_id: String,
         state: Option<String>,
+        #[serde(default)]
+        include_events: bool,
     },
     Ready {
         board_id: String,
@@ -284,6 +290,7 @@ fn map_task(row: &rusqlite::Row<'_>) -> rusqlite::Result<PlanTask> {
         blocked_by: Vec::new(),
         ready: false,
         artifact_ids: Vec::new(),
+        events: Vec::new(),
     })
 }
 
@@ -341,6 +348,17 @@ fn load_task(conn: &rusqlite::Connection, task_id: i64) -> Result<Option<PlanTas
     Ok(task)
 }
 
+fn map_event(row: &rusqlite::Row<'_>) -> rusqlite::Result<PlanTaskEvent> {
+    Ok(PlanTaskEvent {
+        id: row.get(0)?,
+        task_id: row.get(1)?,
+        kind: row.get(2)?,
+        actor: row.get(3)?,
+        body: row.get(4)?,
+        created_at: row.get(5)?,
+    })
+}
+
 fn detail(conn: &rusqlite::Connection, task_id: i64) -> Result<Option<PlanTaskDetail>> {
     let Some(task) = load_task(conn, task_id)? else {
         return Ok(None);
@@ -349,18 +367,34 @@ fn detail(conn: &rusqlite::Connection, task_id: i64) -> Result<Option<PlanTaskDe
         "SELECT id,task_id,kind,actor,body,created_at FROM plan_task_events WHERE task_id=?1 ORDER BY id",
     )?;
     let events = events
-        .query_map([task_id], |row| {
-            Ok(PlanTaskEvent {
-                id: row.get(0)?,
-                task_id: row.get(1)?,
-                kind: row.get(2)?,
-                actor: row.get(3)?,
-                body: row.get(4)?,
-                created_at: row.get(5)?,
-            })
-        })?
+        .query_map([task_id], map_event)?
         .collect::<std::result::Result<Vec<_>, _>>()?;
     Ok(Some(PlanTaskDetail { task, events }))
+}
+
+fn decorate_events(
+    conn: &rusqlite::Connection,
+    board_id: &str,
+    tasks: &mut [PlanTask],
+) -> Result<()> {
+    let mut events = conn.prepare(
+        "SELECT e.id,e.task_id,e.kind,e.actor,e.body,e.created_at
+         FROM plan_task_events e
+         JOIN plan_tasks t ON t.id=e.task_id
+         WHERE t.board_id=?1
+         ORDER BY e.task_id,e.id",
+    )?;
+    let rows = events
+        .query_map([board_id], map_event)?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let mut events_by_task: HashMap<i64, Vec<PlanTaskEvent>> = HashMap::new();
+    for event in rows {
+        events_by_task.entry(event.task_id).or_default().push(event);
+    }
+    for task in tasks {
+        task.events = events_by_task.remove(&task.id).unwrap_or_default();
+    }
+    Ok(())
 }
 
 fn tasks_for_board(
@@ -620,11 +654,18 @@ impl Store {
             "task actor is required"
         );
         match action {
-            PlanTaskAction::List { board_id, state } => {
+            PlanTaskAction::List {
+                board_id,
+                state,
+                include_events,
+            } => {
                 let conn = self.conn.lock().unwrap();
                 let mut tasks = tasks_for_board(&conn, &board_id, state.as_deref())?;
                 if state.is_none() {
                     tasks.retain(|task| task.board_id == board_id);
+                }
+                if include_events {
+                    decorate_events(&conn, &board_id, &mut tasks)?;
                 }
                 Ok(PlanTaskData {
                     tasks,

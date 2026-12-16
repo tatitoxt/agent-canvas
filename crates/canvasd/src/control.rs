@@ -1430,6 +1430,27 @@ pub fn filter_plan_tasks_for_agent(
     }
 }
 
+/// Apply the same visibility rules to a direct `plan_tasks` RPC result.
+/// Snapshots and broadcast events are filtered at the transport edge; without
+/// this, a workspace-scoped agent could still enumerate other workspaces by
+/// issuing `list`/`ready` itself.
+pub fn filter_plan_task_data_for_agent(
+    store: &Store,
+    caller: &str,
+    data: &mut crate::store::tasks::PlanTaskData,
+) {
+    filter_plan_tasks_for_agent(store, caller, &mut data.tasks);
+    if let Some((board_id, workspace_id)) = agent_plan_scope(store, caller) {
+        if data.detail.as_ref().is_some_and(|detail| {
+            !plan_task_visible_in_scope(&detail.task, &board_id, workspace_id.as_deref())
+        }) {
+            data.detail = None;
+        }
+    } else {
+        data.detail = None;
+    }
+}
+
 fn plan_tasks_result_visible(identity: &ControlIdentity, msg: &ServerMsg) -> bool {
     let ServerMsg::PlanTasks { agent_id, .. } = msg else {
         return true;
@@ -1597,6 +1618,7 @@ pub fn plan_tasks_changed_event(
             crate::store::tasks::PlanTaskAction::List {
                 board_id: board_id.clone(),
                 state: None,
+                include_events: false,
             },
             "operator",
         )
@@ -1701,10 +1723,14 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
                 } else {
                     action
                 };
-                orchestrator
+                let mut data = orchestrator
                     .store
                     .plan_task_action(action, &actor)
-                    .map_err(|error| error.to_string())
+                    .map_err(|error| error.to_string())?;
+                if let ControlIdentity::Agent(caller) = identity {
+                    filter_plan_task_data_for_agent(&orchestrator.store, caller, &mut data);
+                }
+                Ok(data)
             })();
             let response = match outcome {
                 Ok(data) => ServerMsg::PlanTasks {

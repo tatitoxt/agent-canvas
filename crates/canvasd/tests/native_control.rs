@@ -554,6 +554,69 @@ async fn canvasctl_plan_tasks_roundtrip_through_native_control() {
         shown.contains("finish_summary	native control done"),
         "{shown}"
     );
+
+    let export_path = server._repo.path().join("exports").join("plan.json");
+    let exported = server
+        .ctl(
+            &[
+                "task",
+                "export",
+                "--events",
+                "--file",
+                &export_path.to_string_lossy(),
+            ],
+            None,
+        )
+        .await;
+    assert!(
+        exported.status.success(),
+        "export failed: {}",
+        String::from_utf8_lossy(&exported.stderr)
+    );
+    let first_export = std::fs::read_to_string(&export_path).unwrap();
+    let exported_json: serde_json::Value = serde_json::from_str(&first_export).unwrap();
+    assert_eq!(exported_json["kind"], "agent-canvas-plan-export");
+    assert_eq!(exported_json["version"], 1);
+    assert_eq!(exported_json["board_id"], "main");
+    let task = exported_json["tasks"]
+        .as_array()
+        .and_then(|tasks| tasks.first())
+        .expect("export should contain the task");
+    assert_eq!(task["id"].as_i64().unwrap().to_string(), task_id);
+    assert_eq!(task["task_key"], "native-plan");
+    assert_eq!(task["finish_summary"], "native control done");
+    assert!(
+        task.get("ready").is_none(),
+        "derived readiness leaked into export"
+    );
+    assert!(
+        task.get("blocked_by").is_none(),
+        "derived blocked ids leaked into export"
+    );
+    assert!(task["events"].as_array().is_some_and(|events| {
+        events.iter().any(|event| event["kind"] == "created")
+            && events.iter().any(|event| event["kind"] == "started")
+            && events.iter().any(|event| event["kind"] == "finish")
+    }));
+
+    let exported_again = server
+        .ctl(
+            &[
+                "task",
+                "export",
+                "--events",
+                "--file",
+                &export_path.to_string_lossy(),
+            ],
+            None,
+        )
+        .await;
+    assert!(exported_again.status.success());
+    assert_eq!(
+        std::fs::read_to_string(&export_path).unwrap(),
+        first_export,
+        "unchanged exports must be byte stable for git"
+    );
 }
 
 #[tokio::test]
@@ -699,8 +762,69 @@ async fn canvasctl_numeric_dependency_names_stay_task_keys() {
 }
 
 #[tokio::test]
+async fn canvasctl_export_with_events_survives_large_graphs() {
+    let server = ControlServer::start().await;
+    for chunk in 0..2 {
+        let start = chunk * 100;
+        let end = if chunk == 0 { 100 } else { 130 };
+        let drafts = (start..end)
+            .map(|index| {
+                serde_json::json!({
+                    "title": format!("bulk task {index}"),
+                    "task_key": format!("bulk-{index}"),
+                })
+            })
+            .collect::<Vec<_>>();
+        let output = server
+            .ctl(
+                &[
+                    "task",
+                    "batch",
+                    "--json",
+                    &serde_json::to_string(&drafts).unwrap(),
+                ],
+                None,
+            )
+            .await;
+        assert!(
+            output.status.success(),
+            "batch failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    let export_path = server._repo.path().join("bulk-plan.json");
+    let exported = server
+        .ctl(
+            &[
+                "task",
+                "export",
+                "--events",
+                "--file",
+                &export_path.to_string_lossy(),
+            ],
+            None,
+        )
+        .await;
+    assert!(
+        exported.status.success(),
+        "large event export failed: {}",
+        String::from_utf8_lossy(&exported.stderr)
+    );
+    let exported_json: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&export_path).unwrap()).unwrap();
+    let tasks = exported_json["tasks"].as_array().unwrap();
+    assert_eq!(tasks.len(), 130);
+    assert!(tasks.iter().all(|task| {
+        task["events"]
+            .as_array()
+            .is_some_and(|events| events.iter().any(|event| event["kind"] == "created"))
+    }));
+}
+
+#[tokio::test]
 async fn plan_task_replies_and_events_stay_inside_agent_scope() {
-    use futures_util::StreamExt;
+    use futures_util::{SinkExt, StreamExt};
 
     let server = ControlServer::start().await;
     server
@@ -766,8 +890,7 @@ async fn plan_task_replies_and_events_stay_inside_agent_scope() {
         "out-of-scope agent received a plan task frame: {leaked:?}"
     );
 
-    let (ws_b_reconnected, snapshot) = connect(server.auth.issue_agent_token("agent-b")).await;
-    drop(ws_b_reconnected);
+    let (mut ws_b_reconnected, snapshot) = connect(server.auth.issue_agent_token("agent-b")).await;
     assert!(
         !snapshot["plan_tasks"].as_array().is_some_and(|tasks| {
             tasks
@@ -776,6 +899,35 @@ async fn plan_task_replies_and_events_stay_inside_agent_scope() {
         }),
         "out-of-scope task appeared in agent snapshot: {snapshot}"
     );
+
+    for (ws, request_id, expect_visible) in [
+        (&mut ws_a, "agent-list-a", true),
+        (&mut ws_b_reconnected, "agent-list-b", false),
+    ] {
+        ws.send(tokio_tungstenite::tungstenite::Message::text(
+            serde_json::json!({
+                "cmd":"plan_tasks",
+                "request_id":request_id,
+                "action":{"op":"list","board_id":"main"}
+            })
+            .to_string(),
+        ))
+        .await
+        .unwrap();
+        let reply = wait_for(ws, |v| {
+            v["type"] == "plan_tasks" && v["request_id"] == request_id
+        })
+        .await;
+        let visible_in_reply = reply["data"]["tasks"].as_array().is_some_and(|tasks| {
+            tasks
+                .iter()
+                .any(|task| task["title"] == "workspace secret instructions")
+        });
+        assert_eq!(
+            visible_in_reply, expect_visible,
+            "direct list reply crossed the agent scope: {reply}"
+        );
+    }
 }
 
 #[tokio::test]
