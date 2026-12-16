@@ -10,6 +10,7 @@ import { useUpdater } from "../lib/updater";
 import { diagnosticEvents } from "../lib/diagnostics";
 import { Icon } from "./icons";
 import { currentDiagnosticsReport, exportDiagnosticsReport } from "../lib/diagnosticsReport";
+import { KeybindingSettings } from "./KeybindingSettings";
 import "./SettingsPanel.css";
 
 function formatBytes(n: number): string {
@@ -95,9 +96,7 @@ const SHORTCUT_GROUPS: { title: string; shortcuts: Shortcut[] }[] = [
   {
     title: "Navigation",
     shortcuts: [
-      { action: "Open the command palette", keys: ["⌘", "K"] },
       { action: "Open the command palette without modifiers", keys: ["?"] },
-      { action: "Search the canvas", keys: ["⌘", "F"] },
       { action: "Fit the board to view", keys: ["F"] },
       { action: "Zoom to 100%", keys: ["1"] },
       { action: "Switch to board 1–9", keys: ["⌘", "1–9"] },
@@ -106,9 +105,6 @@ const SHORTCUT_GROUPS: { title: string; shortcuts: Shortcut[] }[] = [
   {
     title: "Capture and markup",
     shortcuts: [
-      { action: "Save a canvas screenshot", keys: ["⌘", "Shift", "S"] },
-      { action: "Capture a region", keys: ["⌘", "Shift", "A"] },
-      { action: "Toggle pencil markup", keys: ["⌘", "Shift", "P"] },
       { action: "Leave pencil or region capture", keys: ["Esc"] },
     ],
   },
@@ -116,16 +112,8 @@ const SHORTCUT_GROUPS: { title: string; shortcuts: Shortcut[] }[] = [
     title: "Cards",
     shortcuts: [
       { action: "Gather loose windows into a group", keys: ["T"] },
-      { action: "Undo the last card move or gather", keys: ["⌘", "Z"] },
-      { action: "Duplicate the selected agent", keys: ["⌘", "D"] },
       { action: "Close the selected cards", keys: ["Del"] },
       { action: "Open the card context menu", keys: ["Right click"] },
-    ],
-  },
-  {
-    title: "Terminals",
-    shortcuts: [
-      { action: "Pop terminal out or put it back", keys: ["⌘", "`"] },
     ],
   },
   {
@@ -154,7 +142,7 @@ const SETTINGS_SECTIONS: { key: SettingsSectionKey; label: string; group: Settin
   { key: "notifications", label: "Notifications", group: "Workspace", icon: "bell", keywords: "notifications alerts permission approvals returned work delegation bubbles history size browser alerts enable notifications system notifications notification center history clear granular", description: "When Siurana can interrupt you outside the canvas." },
   { key: "system", label: "System", group: "Support", icon: "monitor", keywords: "system daemon diagnostics updates app version restart connection copy report download report client mode desktop updates", description: "Daemon health, diagnostics and desktop updates." },
   { key: "data", label: "Data", group: "Support", icon: "memory", keywords: "data backup database snapshot export import restore settings json transfer portable backup portable settings file workspace folder board records large local artifacts interface preferences", description: "Portable backups, database recovery and settings transfer." },
-  { key: "keyboard", label: "Keyboard", group: "Support", icon: "keyboard", keywords: "keyboard shortcuts keys command palette zoom undo terminal delete fit board gather loose windows close selected cards pop terminal", description: "Global board shortcuts available while the canvas has focus." },
+  { key: "keyboard", label: "Keyboard", group: "Support", icon: "keyboard", keywords: "keyboard shortcuts keys command palette zoom undo terminal delete fit board gather loose windows close selected cards pop terminal edit customize reassign reset conflict", description: "Global board shortcuts available while the canvas has focus." },
 ];
 
 type DatabaseSnapshotPreview = {
@@ -1207,25 +1195,28 @@ export function SettingsPanel() {
             )}
 
             {hasVisibleSettingsSections && activeSection === "keyboard" && (
-              <SettingsSection title="Current shortcuts">
-                <div className="settings-shortcut-groups">
-                  {SHORTCUT_GROUPS.map((group) => (
-                    <section key={group.title} className="settings-shortcut-group" aria-label={group.title}>
-                      <h3>{group.title}</h3>
-                      <div className="settings-shortcut-list">
-                        {group.shortcuts.map((shortcut) => (
-                          <div key={shortcut.action} className="settings-shortcut">
-                            <span className="settings-shortcut-action">{shortcut.action}</span>
-                            <span className="settings-shortcut-keys">
-                              {shortcut.keys.map((key) => <kbd key={key} className="settings-key">{key}</kbd>)}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    </section>
-                  ))}
-                </div>
-              </SettingsSection>
+              <>
+                <KeybindingSettings />
+                <SettingsSection title="Fixed shortcuts" copy="These low-level canvas keys remain fixed in this version.">
+                  <div className="settings-shortcut-groups">
+                    {SHORTCUT_GROUPS.map((group) => (
+                      <section key={group.title} className="settings-shortcut-group" aria-label={group.title}>
+                        <h3>{group.title}</h3>
+                        <div className="settings-shortcut-list">
+                          {group.shortcuts.map((shortcut) => (
+                            <div key={shortcut.action} className="settings-shortcut">
+                              <span className="settings-shortcut-action">{shortcut.action}</span>
+                              <span className="settings-shortcut-keys">
+                                {shortcut.keys.map((key) => <kbd key={key} className="settings-key">{key}</kbd>)}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </section>
+                    ))}
+                  </div>
+                </SettingsSection>
+              </>
             )}
             {!hasVisibleSettingsSections && (
               <div className="settings-empty-results" role="status">

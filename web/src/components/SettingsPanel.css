@@ -805,6 +805,25 @@
   box-shadow: inset 0 -1px 0 var(--cv-hairline);
 }
 
+.settings-keybinding-control {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.settings-keybinding-footer {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 2px;
+}
+
+.settings-recording {
+  color: var(--cv-ink-dim);
+  font-size: var(--cv-text-xxs);
+  white-space: nowrap;
+}
 
 .connector-settings {
   display: flex;

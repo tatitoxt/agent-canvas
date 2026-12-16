@@ -776,6 +776,57 @@ test("Settings sections isolate controls and compact width collapses the sidebar
   await expect(settings.getByRole("tab", { name: "Keyboard" })).toBeVisible();
 });
 
+test("Editable keyboard shortcuts rebind the command palette and reject conflicts", async ({ page }) => {
+  const { port, token } = stack();
+  await page.goto(`http://127.0.0.1:${port}/?token=${token}`);
+  await expect(page.locator(".react-flow")).toBeVisible({ timeout: 10_000 });
+
+  await page.locator("button[title='Settings']").click();
+  const settingsNode = page.locator('.react-flow__node[data-id="panel-settings"]');
+  const settings = page.locator(".react-flow__node-panel [data-panel='settings']").first();
+  await settings.getByRole("tab", { name: "Keyboard" }).click();
+  await expect(settings.getByRole("tab", { name: "Keyboard", selected: true })).toBeVisible();
+  await expect(settings.getByText("Editable shortcuts", { exact: true })).toBeVisible();
+
+  const pressCtrlShiftK = async () => {
+    await page.keyboard.down("Control");
+    await page.keyboard.down("Shift");
+    await page.keyboard.press("k");
+    await page.keyboard.up("Shift");
+    await page.keyboard.up("Control");
+  };
+
+  await settings.getByRole("button", { name: "Edit shortcut for Open the command palette" }).click();
+  await expect(settings.getByText("press keys…")).toBeVisible();
+  await pressCtrlShiftK();
+  await expect(settings.getByText("Open the command palette is now Ctrl + Shift + K.")).toBeVisible();
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("cv-keybindings-v1")!).commandPalette)).toEqual({
+    key: "k", mod: true, shift: true, alt: false,
+  });
+
+  await settings.getByRole("button", { name: "Edit shortcut for Search the canvas" }).click();
+  await pressCtrlShiftK();
+  await expect(settings.getByText(/already used by “Open the command palette”/)).toBeVisible();
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("cv-keybindings-v1")!).searchCanvas.key)).toBe("f");
+  await expect(page.getByPlaceholder("type a command or search…")).toHaveCount(0);
+
+  await settingsNode.locator('button[title="Close panel"]').click();
+  await expect(settings).toHaveCount(0);
+  await pressCtrlShiftK();
+  await expect(page.getByPlaceholder("type a command or search…")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByPlaceholder("type a command or search…")).toHaveCount(0);
+
+  await page.locator("button[title='Settings']").click();
+  const reopenedSettings = page.locator(".react-flow__node-panel [data-panel='settings']").first();
+  await reopenedSettings.getByRole("tab", { name: "Keyboard" }).click();
+  await reopenedSettings.getByRole("button", { name: "Reset keyboard shortcuts" }).click();
+  await expect(reopenedSettings.getByText("Editable shortcuts restored to defaults.")).toBeVisible();
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("cv-keybindings-v1")!).commandPalette)).toEqual({
+    key: "k", mod: true, shift: false, alt: false,
+  });
+});
+
 test("Mouse wheel zoom preference changes canvas wheel behavior", async ({ page }) => {
   const { port } = stack();
   await page.addInitScript(() => localStorage.setItem("cv-zoom-on-scroll", "true"));
