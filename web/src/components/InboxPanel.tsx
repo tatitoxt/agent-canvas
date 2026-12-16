@@ -346,7 +346,7 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
                   style={{
                     ...rowStyle,
                     cursor: "default",
-                    borderLeft: `2px solid ${error ? "var(--cv-danger, #e5484d)" : "var(--cv-accent)"}`,
+                    border: "1px solid var(--cv-hairline)",
                     background: "var(--cv-ink-fill-control)",
                   }}
                   title={n.text}
