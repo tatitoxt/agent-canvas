@@ -523,6 +523,7 @@ function Board() {
           <Topbar
             nav={nav}
             onNav={navToggle}
+            onSearch={() => setSearch((open) => !open)}
             tools={topbarTools}
           />
         </>

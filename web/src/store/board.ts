@@ -10,6 +10,16 @@ import { PANEL_META } from "../components/panelMeta";
 import { ptyBufferCursor, ptyBufferWindow, recordPtyBuffer } from "../board/ptyBufferMeta";
 import { hasDirtyVaultPins, saveVaultDraftEditors, vaultDraftSavers } from "../board/vaultDraftRegistry";
 import { detectPreviewUrl } from "../lib/preview";
+import {
+  DEFAULT_SHORTCUT_BINDINGS,
+  findShortcutConflict,
+  isReservedShortcutCombo,
+  loadShortcutBindings,
+  SHORTCUT_STORAGE_KEY,
+  type EditableShortcutId,
+  type ShortcutBindings,
+  type ShortcutCombo,
+} from "../lib/keybindings";
 import { DELEGATION_REQUEST_TTL_MS, rememberDelegationRequest, takeDelegationRequest } from "./delegationRequests";
 import { describeAgentCommands } from "../agentChoices";
 import {
@@ -1211,6 +1221,10 @@ export type BoardState = {
   /** Defaults used when creating automations. */
   guardrails: Guardrails;
   setGuardrails: (patch: Partial<Guardrails>) => void;
+  /** User-editable global shortcuts. `mod` means Cmd on macOS or Ctrl elsewhere. */
+  shortcutBindings: ShortcutBindings;
+  setShortcutBinding: (id: EditableShortcutId, combo: ShortcutCombo) => boolean;
+  resetShortcutBindings: () => void;
   createLoop: (l: {
     board_id: string;
     target: string;
@@ -1517,6 +1531,7 @@ export const useBoard = create<BoardState>((set, get) => ({
   automations: {},
   loops: {},
   guardrails: loadGuardrails(),
+  shortcutBindings: loadShortcutBindings(),
   attention: {},
   ptyListeners: {},
   ptyBuffers: {},
@@ -2110,6 +2125,18 @@ export const useBoard = create<BoardState>((set, get) => ({
     const g = { ...get().guardrails, ...patch };
     saveGuardrails(g);
     set({ guardrails: g });
+  },
+  setShortcutBinding: (id, combo) => {
+    if (isReservedShortcutCombo(combo) || findShortcutConflict(get().shortcutBindings, id, combo)) return false;
+    const shortcutBindings = { ...get().shortcutBindings, [id]: combo };
+    localStorage.setItem(SHORTCUT_STORAGE_KEY, JSON.stringify(shortcutBindings));
+    set({ shortcutBindings });
+    return true;
+  },
+  resetShortcutBindings: () => {
+    const shortcutBindings = { ...DEFAULT_SHORTCUT_BINDINGS };
+    localStorage.setItem(SHORTCUT_STORAGE_KEY, JSON.stringify(shortcutBindings));
+    set({ shortcutBindings });
   },
   createLoop: (l) => daemon.client?.createLoop(l),
   deleteLoop: (loopId) => daemon.client?.deleteLoop(loopId),

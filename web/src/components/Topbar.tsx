@@ -11,6 +11,7 @@ import { PANEL_META } from "./panelMeta";
 import { countRender } from "../lib/renderProbe";
 import { useUpdater } from "../lib/updater";
 import { PRODUCT_NAME } from "../brand";
+import { shortcutLabels } from "../lib/keybindings";
 
 const pill: React.CSSProperties = {
   padding: "6px 11px",
@@ -124,10 +125,12 @@ const miniInput: React.CSSProperties = {
 export const Topbar = memo(function Topbar({
   nav,
   onNav,
+  onSearch,
   tools,
 }: {
   nav: string;
   onNav: (key: string) => void;
+  onSearch: () => void;
   tools: ToolsMenuActions;
 }) {
   countRender("Topbar");
@@ -140,6 +143,7 @@ export const Topbar = memo(function Topbar({
   const dismissedReturns = useBoard(s => s.dismissedReturns);
   const approvals = useBoard(s => s.approvals);
   const activeBoard = useBoard((s) => s.activeBoard);
+  const searchBinding = useBoard((s) => s.shortcutBindings.searchCanvas);
 
   const wsList = Object.values(workspaces);
   const liveAgents = Object.values(agents).filter(
@@ -342,9 +346,6 @@ export const Topbar = memo(function Topbar({
       {dim && <span style={{ fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)" }}>soon</span>}
     </button>
   );
-
-  const openSearch = () =>
-    window.dispatchEvent(new KeyboardEvent("keydown", { key: "f", metaKey: true, bubbles: true }));
 
   return (
     <div
@@ -674,8 +675,8 @@ export const Topbar = memo(function Topbar({
         <button
           className="glass-pill"
           style={{ ...iconBtn(false), background: "transparent", border: "none" }}
-          title="Search — find on the board (⌘F)"
-          onClick={openSearch}
+          title={`Search — find on the board (${shortcutLabels(searchBinding).join("+")})`}
+          onClick={onSearch}
         >
           <Icon name="search" size={16} color="var(--cv-ink-dim)" />
         </button>

@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { useReactFlow } from "@xyflow/react";
 import { useBoard } from "../store/board";
+import { editableFieldOwnsShortcut, matchesShortcut, type EditableShortcutId } from "./keybindings";
 
 interface CanvasShortcutActions {
   pencil: boolean;
@@ -30,27 +31,28 @@ export function useCanvasShortcuts({
   openTerm,
 }: CanvasShortcutActions) {
   const { fitView, zoomTo } = useReactFlow();
+  const shortcutBindings = useBoard((s) => s.shortcutBindings);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       if (target?.closest?.(".cv-onboarding")) return;
+      if (editableFieldOwnsShortcut(e, target)) return;
+      const matches = (id: EditableShortcutId) => matchesShortcut(e, shortcutBindings[id]);
       const inCodeEditor = !!target?.closest?.(".cm-editor");
-      if (inCodeEditor && (e.metaKey || e.ctrlKey) && (
-        e.key.toLowerCase() === "f" || (e.shiftKey && e.key.toLowerCase() === "k")
-      )) return;
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+      if (inCodeEditor && (matches("searchCanvas") || matches("commandPalette"))) return;
+      if (matches("commandPalette")) {
         e.preventDefault();
         setPalette((p) => !p);
-      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f") {
+      } else if (matches("searchCanvas")) {
         e.preventDefault();
         setSearch((s) => !s);
-      } else if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === "s") {
+      } else if (matches("saveScreenshot")) {
         e.preventDefault();
         void shotCanvas();
-      } else if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === "a") {
+      } else if (matches("captureRegion")) {
         e.preventDefault();
         setShotMode((m) => !m);
-      } else if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === "p") {
+      } else if (matches("togglePencil")) {
         e.preventDefault();
         setPencil((m) => !m);
       } else if (e.key === "Escape" && pencil) {
@@ -58,7 +60,7 @@ export function useCanvasShortcuts({
         setPencil(false);
       } else if (e.key === "Escape" && shotMode) {
         setShotMode(false);
-      } else if ((e.metaKey || e.ctrlKey) && e.key === "`") {
+      } else if (matches("popTerminal")) {
         // Pop the selected agent's terminal out as a canvas card, or put an
         // existing card back into the drawer — one keystroke both ways.
         e.preventDefault();
@@ -78,7 +80,7 @@ export function useCanvasShortcuts({
             st.openTermNode(agentId);
           }
         }
-      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "d") {
+      } else if (matches("duplicateAgent")) {
         // Duplicate the selected agent — same CLI, offset +60/+60.
         e.preventDefault();
         const st = useBoard.getState();
@@ -89,7 +91,7 @@ export function useCanvasShortcuts({
           if (p) st.setPendingSpawnPos({ x: p.x + 60, y: p.y + 60 });
           st.spawn(a.name, a.command ?? "bash", a.workspace_id ?? undefined, a.permission);
         }
-      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") {
+      } else if (matches("undoMove")) {
         const t = e.target as HTMLElement;
         if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)) return;
         e.preventDefault();
@@ -135,5 +137,5 @@ export function useCanvasShortcuts({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [pencil, shotMode]);
+  }, [pencil, shotMode, shortcutBindings]);
 }
