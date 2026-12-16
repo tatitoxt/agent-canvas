@@ -42,6 +42,13 @@ export function planUiCacheKey(canvasId: string | null | undefined, boardId: str
   return `${canvasId ?? "no-canvas"}:${boardId}:${panelId}`;
 }
 
+let planDraftRevision = 0;
+
+export function nextPlanDraftRevision(): number {
+  planDraftRevision += 1;
+  return planDraftRevision;
+}
+
 type PlanUiStore = {
   snapshots: Record<string, PlanUiSnapshot>;
   updateSnapshot: (cacheKey: string, updater: (current: PlanUiSnapshot) => PlanUiSnapshot) => void;
@@ -89,10 +96,16 @@ export const usePlanUiStore = create<PlanUiStore>()((set) => ({
 }));
 
 export function movePlanUiSnapshotForCard(canvasId: string | null | undefined, panelId: string, fromBoard: string, toBoard: string) {
-  usePlanUiStore.getState().moveSnapshot(
-    planUiCacheKey(canvasId, fromBoard, panelId),
-    planUiCacheKey(canvasId, toBoard, panelId),
-  );
+  const fromKey = planUiCacheKey(canvasId, fromBoard, panelId);
+  const toKey = planUiCacheKey(canvasId, toBoard, panelId);
+  if (!usePlanUiStore.getState().snapshots[fromKey]) return;
+  usePlanUiStore.getState().moveSnapshot(fromKey, toKey);
+  usePlanUiStore.getState().updateSnapshot(toKey, (current) => ({
+    ...current,
+    workspaceId: "",
+    dependsOn: [],
+    draftRevision: nextPlanDraftRevision(),
+  }));
 }
 
 export function migratePendingPlanUiCanvas(canvasId: string) {

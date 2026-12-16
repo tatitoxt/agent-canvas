@@ -3,6 +3,7 @@ import { getDaemonClient } from "../store/board-connect";
 import { useBoard } from "../store/board";
 import {
   EMPTY_PLAN_UI_SNAPSHOT,
+  nextPlanDraftRevision,
   planUiCacheKey,
   usePlanUiStore,
   type PlanComposer,
@@ -34,12 +35,6 @@ const kindLabel: Record<string, string> = {
 };
 
 let handledPlanFocusN = 0;
-let planDraftRevision = 0;
-
-function nextPlanDraftRevision(): number {
-  planDraftRevision += 1;
-  return planDraftRevision;
-}
 
 type StateValue<T> = T | ((current: T) => T);
 

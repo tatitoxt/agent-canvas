@@ -13,12 +13,25 @@ beforeEach(() => {
 test("moving a Plan card carries its ephemeral draft to the destination board", () => {
   const source = planUiCacheKey("canvas-1", "main", "panel-plan");
   const target = planUiCacheKey("canvas-1", "ops", "panel-plan");
-  usePlanUiStore.getState().updateSnapshot(source, (current) => ({ ...current, title: "draft proposal" }));
+  usePlanUiStore.getState().updateSnapshot(source, (current) => ({
+    ...current,
+    title: "draft proposal",
+    selectedId: 42,
+    workspaceId: "source-workspace",
+    dependsOn: [42],
+    startAgentId: "source-agent",
+    composers: { 42: { kind: "note", text: "source note" } },
+    draftRevision: 7,
+  }));
 
   movePlanUiSnapshotForCard("canvas-1", "panel-plan", "main", "ops");
 
+  const moved = usePlanUiStore.getState().snapshots[target];
   expect(usePlanUiStore.getState().snapshots[source]).toBeUndefined();
-  expect(usePlanUiStore.getState().snapshots[target]?.title).toBe("draft proposal");
+  expect(moved?.title).toBe("draft proposal");
+  expect(moved?.workspaceId).toBe("");
+  expect(moved?.dependsOn).toEqual([]);
+  expect(moved?.draftRevision).not.toBe(7);
 });
 
 test("first canvas connection migrates pending Plan drafts without touching other canvases", () => {
