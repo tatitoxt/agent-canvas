@@ -675,6 +675,21 @@ test("Settings sections isolate controls and compact width collapses the sidebar
   await expect(settings.getByRole("button", { name: "Use Obsidian theme" })).toBeVisible();
   await expect(settings.getByRole("button", { name: "Download diagnostics report" })).toHaveCount(0);
 
+  await settings.getByRole("tab", { name: "Canvas" }).click();
+  const minimap = page.locator(".react-flow__minimap").first();
+  await expect(minimap).toBeVisible();
+  await settings.getByRole("button", { name: "Canvas minimap on" }).click();
+  await expect(settings.getByRole("button", { name: "Canvas minimap off" })).toHaveAttribute("aria-pressed", "false");
+  await expect(minimap).toBeHidden();
+  await expect.poll(() => page.evaluate(() => localStorage.getItem("cv-minimap-visible"))).toBe("false");
+  await settings.getByRole("button", { name: "Canvas minimap off" }).click();
+  await expect(minimap).toBeVisible();
+  await settings.getByRole("button", { name: "Mouse wheel zoom off" }).click();
+  await expect(settings.getByRole("button", { name: "Mouse wheel zoom on" })).toHaveAttribute("aria-pressed", "true");
+  await expect.poll(() => page.evaluate(() => localStorage.getItem("cv-zoom-on-scroll"))).toBe("true");
+  await settings.getByRole("button", { name: "Mouse wheel zoom on" }).click();
+  await expect.poll(() => page.evaluate(() => localStorage.getItem("cv-zoom-on-scroll"))).toBe("false");
+
   await settings.getByRole("tab", { name: "System" }).click();
   await expect(settings.getByRole("tab", { name: "System", selected: true })).toBeVisible();
   await expect(settings.getByRole("button", { name: "Download diagnostics report" })).toBeVisible();
@@ -740,12 +755,34 @@ test("Settings sections isolate controls and compact width collapses the sidebar
   await settings.getByRole("button", { name: "Clear settings search" }).click();
   await expect(settings.getByRole("tab", { name: "Appearance" })).toBeVisible();
 
+  await settings.getByLabel("Search settings").fill("Canvas minimap");
+  await expect(settings.getByRole("tab", { name: "Canvas", selected: true })).toBeVisible();
+  await expect(settings.getByText("Canvas minimap")).toBeVisible();
+  await settings.getByRole("button", { name: "Clear settings search" }).click();
+
   await settingsNode.evaluate((node) => {
     (node as HTMLElement).style.width = "420px";
     (node as HTMLElement).style.height = "520px";
   });
   await expect.poll(async () => settings.locator(".settings-nav").evaluate((nav) => getComputedStyle(nav).gridTemplateColumns.split(" ").length)).toBe(3);
   await expect(settings.getByRole("tab", { name: "Keyboard" })).toBeVisible();
+});
+
+test("Mouse wheel zoom preference changes canvas wheel behavior", async ({ page }) => {
+  const { port } = stack();
+  await page.addInitScript(() => localStorage.setItem("cv-zoom-on-scroll", "true"));
+  await page.goto(`http://127.0.0.1:${port}/`);
+  await expect(page.locator(".react-flow")).toBeVisible({ timeout: 10_000 });
+  const viewportScale = () => page.locator(".react-flow__viewport").evaluate((element) => {
+    const transform = getComputedStyle(element).transform;
+    const matrix = transform.match(/matrix\(([^)]+)\)/)?.[1]?.split(",").map(Number);
+    return matrix?.[0] ?? 1;
+  });
+  await expect.poll(viewportScale).toBeGreaterThan(0);
+  const before = await viewportScale();
+  await page.mouse.move(1120, 320);
+  await page.mouse.wheel(0, -240);
+  await expect.poll(viewportScale).toBeGreaterThan(before);
 });
 
 test("Settings Agents page edits workspace fallback chains", async ({ page }) => {

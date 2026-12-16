@@ -57,6 +57,7 @@ import {
   MINIMAP_MIN_HEIGHT,
   MINIMAP_MIN_WIDTH,
   MINIMAP_RESIZE_HIT,
+  MINIMAP_RIGHT_GAP,
   readMinimapSize,
 } from "./board/minimapLayout";
 import { countRender } from "./lib/renderProbe";
@@ -226,8 +227,12 @@ function Board() {
   const [paneMenu, setPaneMenu] = useState<{ x: number; y: number } | null>(null);
   const [shapeMenu, setShapeMenu] = useState<{ x: number; y: number; id: string } | null>(null);
   const [mmSize, setMmSize] = useState(readMinimapSize);
-  const bottom = bottomLayout(windowWidth, mmSize.w, commandDockLane,
-    commandDockOpen && !chromeHidden && !dockedCommandCenter ? 320 + rightRailLane : 0);
+  const minimapVisible = useBoard((s) => s.minimapVisible);
+  const zoomOnScroll = useBoard((s) => s.zoomOnScroll);
+  const bottom = minimapVisible
+    ? bottomLayout(windowWidth, mmSize.w, commandDockLane,
+      commandDockOpen && !chromeHidden && !dockedCommandCenter ? 320 + rightRailLane : 0)
+    : { right: MINIMAP_RIGHT_GAP, shift: 0, lift: 0 };
   const [sel, setSel] = useState<Array<{ id: string; x: number; y: number; w: number; h: number }>>([]);
   const { onBeforeDelete, onNodesDelete } = useVaultAwareDelete();
   const selRef = useRef(sel);
@@ -614,8 +619,8 @@ function Board() {
         maxZoom={2}
         selectionOnDrag
         panOnDrag={[1, 2]}
-        panOnScroll
-        zoomOnScroll={false}
+        panOnScroll={!zoomOnScroll}
+        zoomOnScroll={zoomOnScroll}
         // Keep nodes mounted across panning. Terminal cards in particular are
         // expensive to recreate (xterm measure/open/replay); visibility-aware
         // write gates inside the cards pause their offscreen work instead.
@@ -642,6 +647,7 @@ function Board() {
             height: MINIMAP_RESIZE_HIT,
             cursor: "nwse-resize",
             zIndex: 10,
+            display: minimapVisible ? "grid" : "none",
           } as React.CSSProperties}
           onKeyDown={(e) => {
             const dw = e.key === "ArrowLeft" ? 8 : e.key === "ArrowRight" ? -8 : 0;
@@ -691,6 +697,7 @@ function Board() {
           aria-keyshortcuts="ArrowUp ArrowDown ArrowLeft ArrowRight Plus - 0"
           tabIndex={0}
           className="cv-map-keys nokey"
+          style={minimapVisible ? undefined : { display: "none" }}
           onKeyDown={event => {
             if (event.metaKey || event.ctrlKey || event.altKey) return;
             const { x, y, zoom } = getViewport();
@@ -730,7 +737,7 @@ function Board() {
             }
           />
         </div>
-        {boardEmpty && (
+        {boardEmpty && minimapVisible && (
           <div
             className="cv-minimap-empty"
             aria-hidden="true"
