@@ -2823,6 +2823,19 @@ async fn agent_spawn_cannot_claim_daemon_bot_reservation() {
         malicious["private"], false,
         "an unlinked agent child must not inherit private bot terminal treatment"
     );
+    let malicious_id = malicious["agent_id"].as_str().unwrap().to_string();
+    // The operator socket receives the same broadcast asynchronously. Drain it
+    // before the legacy operator spawn below: direct bots RPC replies can
+    // otherwise overtake the broadcast and make the stale child spawn look
+    // like the operator's later same-named spawn.
+    let operator_view = collect_until(&mut operator, Duration::from_secs(4), |m| {
+        m["type"] == "spawned" && m["agent_id"] == malicious_id
+    })
+    .await;
+    assert!(
+        operator_view.iter().any(|m| m["type"] == "spawned"),
+        "operator socket should observe the malicious child spawn: {operator_view:?}"
+    );
 
     operator
         .send(Message::Text(
@@ -2869,12 +2882,16 @@ async fn agent_spawn_cannot_claim_daemon_bot_reservation() {
         .await
         .unwrap();
     let operator_spawn = collect_until(&mut operator, Duration::from_secs(6), |m| {
-        m["type"] == "spawned" && m["name"] == "Task daemon-scout"
+        m["type"] == "spawned" && m["name"] == "Task daemon-scout" && m["fallback_from"].is_null()
     })
     .await;
     let operator_spawn = operator_spawn
         .iter()
-        .find(|m| m["type"] == "spawned" && m["name"] == "Task daemon-scout")
+        .find(|m| {
+            m["type"] == "spawned"
+                && m["name"] == "Task daemon-scout"
+                && m["fallback_from"].is_null()
+        })
         .expect("operator legacy bot spawn should succeed");
     let operator_child = operator_spawn["agent_id"].as_str().unwrap().to_string();
 
@@ -2903,7 +2920,7 @@ async fn agent_spawn_cannot_claim_daemon_bot_reservation() {
     assert_eq!(
         run["agent_id"].as_str(),
         Some(operator_child.as_str()),
-        "operator legacy spawn should still claim its matching reservation: {response:?}"
+        "operator legacy spawn should still claim its matching reservation: spawn={operator_spawn:?} bots={response:?}"
     );
 }
 
@@ -4325,6 +4342,415 @@ async fn repeated_coordinator_input_replays_receipt_without_rewriting() {
             .count(),
         1,
         "repeating a confirmed request must not write the PTY again"
+    );
+}
+
+#[cfg(unix)]
+fn slow_git_path() -> String {
+    let bin = std::env::temp_dir().join(format!(
+        "canvasd-slow-git-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&bin).unwrap();
+    let real_git = Command::new("sh")
+        .args(["-c", "command -v git"])
+        .output()
+        .expect("locate git");
+    assert!(real_git.status.success());
+    let real_git = String::from_utf8(real_git.stdout)
+        .unwrap()
+        .trim()
+        .to_string();
+    let wrapper = bin.join("git");
+    std::fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = worktree ] && [ \"$2\" = add ]; then sleep 1; fi\nexec \"{real_git}\" \"$@\"\n"
+        ),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    )
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn slow_worktree_creation_does_not_block_control_messages() {
+    let path = slow_git_path();
+    let d = Daemon::start_with(&[("PATH", path.as_str())]);
+    let (mut ws, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .expect("ws connect");
+    let _snapshot = next_ctrl(&mut ws, Duration::from_secs(3)).await;
+    ws.send(Message::Text(
+        json!({
+            "cmd": "spawn_agent", "name": "slow-worktree", "command": "bash",
+            "cwd": ".", "permission": "auto"
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    ws.send(Message::Text(
+        json!({"cmd":"create_board","name":"still-responsive"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let board_first = collect_until(&mut ws, Duration::from_millis(700), |m| {
+        m["type"] == "board_created"
+    })
+    .await;
+    assert!(
+        board_first.iter().any(|m| m["type"] == "board_created"),
+        "board creation waited behind slow git worktree creation: {board_first:?}"
+    );
+    let spawned = collect_until(&mut ws, Duration::from_secs(5), |m| m["type"] == "spawned").await;
+    assert!(
+        spawned.iter().any(|m| m["type"] == "spawned"),
+        "slow worktree spawn should still complete: {spawned:?}"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn slow_delegated_worktree_creation_does_not_block_control_messages() {
+    let path = slow_git_path();
+    let d = Daemon::start_with(&[("PATH", path.as_str())]);
+    let (mut ws, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .expect("ws connect");
+    let _snapshot = next_ctrl(&mut ws, Duration::from_secs(3)).await;
+    let (mut witness, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .expect("witness ws connect");
+    let _witness_snapshot = next_ctrl(&mut witness, Duration::from_secs(3)).await;
+    ws.send(Message::Text(
+        json!({
+            "cmd": "spawn_agent", "name": "delegate-parent", "command": "bash",
+            "cwd": ".", "permission": "auto"
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let spawned = collect_until(&mut ws, Duration::from_secs(5), |m| {
+        m["type"] == "spawned" && m["name"] == "delegate-parent"
+    })
+    .await;
+    let parent_id = spawned
+        .iter()
+        .find(|m| m["type"] == "spawned")
+        .expect("parent spawned")["agent_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    for _ in 0..2 {
+        ws.send(Message::Text(
+            json!({
+                "cmd":"delegate", "from":parent_id, "name":"slow-child", "command":"bash",
+                "task":"inspect", "cwd":".", "permission":"auto", "request_id":"slow-delegate"
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    }
+    ws.send(Message::Text(
+        json!({"cmd":"create_board","name":"delegate-responsive"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let board_first = collect_until(&mut ws, Duration::from_millis(700), |m| {
+        m["type"] == "board_created"
+    })
+    .await;
+    assert!(
+        board_first.iter().any(|m| m["type"] == "board_created"),
+        "board creation waited behind delegated worktree creation: {board_first:?}"
+    );
+    // Direct duplicate replies share the socket writer with forwarded board
+    // broadcasts but do not have a guaranteed relative order against them.
+    // Wait for both halves instead of assuming the original edge arrives first.
+    let saw_delegation = std::cell::Cell::new(false);
+    let saw_duplicate = std::cell::Cell::new(false);
+    let delegated = collect_until(&mut ws, Duration::from_secs(5), |m| {
+        if m["type"] == "delegation" && m["request_id"] == "slow-delegate" {
+            saw_delegation.set(true);
+        }
+        if m["type"] == "delegation_already_accepted" && m["request_id"] == "slow-delegate" {
+            saw_duplicate.set(true);
+        }
+        saw_delegation.get() && saw_duplicate.get()
+    })
+    .await;
+    assert!(
+        delegated.iter().any(|m| m["type"] == "delegation"),
+        "slow delegated spawn should still complete: {delegated:?}"
+    );
+    assert!(
+        delegated
+            .iter()
+            .any(|m| m["type"] == "delegation_already_accepted"),
+        "the immediate duplicate should reuse the confirmed ticket: {delegated:?}"
+    );
+    assert_eq!(
+        delegated
+            .iter()
+            .filter(|m| m["type"] == "spawned" && m["name"] == "slow-child")
+            .count(),
+        1,
+        "duplicate delegation must not spawn two children: {delegated:?}"
+    );
+    let witness_seen = collect_until(&mut witness, Duration::from_millis(500), |_| false).await;
+    assert!(
+        !witness_seen
+            .iter()
+            .any(|m| m["type"] == "delegation_already_accepted"),
+        "correlated duplicate replies must stay on the requesting socket: {witness_seen:?}"
+    );
+    ws.send(Message::Text(
+        json!({
+            "cmd":"delegate", "from":parent_id, "name":"missing-workspace-child", "command":"bash",
+            "task":"inspect", "cwd":".", "workspace_id":"missing-workspace", "permission":"auto"
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let error = collect_until(&mut ws, Duration::from_secs(4), |m| {
+        m["type"] == "error" && m["agent_id"].is_null()
+    })
+    .await;
+    assert!(
+        error.iter().any(|m| m["type"] == "error"),
+        "requester should receive the delegation failure: {error:?}"
+    );
+    let witness_error = collect_until(&mut witness, Duration::from_millis(500), |_| false).await;
+    assert!(
+        !witness_error
+            .iter()
+            .any(|m| m["type"] == "error" && m["agent_id"].is_null()),
+        "delegation failure details must stay on the requesting socket: {witness_error:?}"
+    );
+}
+
+#[tokio::test]
+async fn forget_removes_clean_worktree_and_merged_branch() {
+    let d = Daemon::start();
+    let (mut ws, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .expect("ws connect");
+    let _snapshot = next_ctrl(&mut ws, Duration::from_secs(3)).await;
+    ws.send(Message::Text(
+        json!({
+            "cmd": "spawn_agent", "name": "cleanup-clean", "command": "bash",
+            "cwd": ".", "permission": "auto"
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let seen = collect_until(&mut ws, Duration::from_secs(5), |m| m["type"] == "spawned").await;
+    let agent_id = seen
+        .iter()
+        .find(|m| m["type"] == "spawned")
+        .expect("spawned")["agent_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    ws.send(Message::Text(
+        json!({"cmd":"confirm_destructive","agent_id":agent_id,"action":"forget"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let seen = collect_until(&mut ws, Duration::from_secs(5), |m| {
+        m["type"] == "notice"
+            && m["message"]
+                .as_str()
+                .unwrap_or("")
+                .contains("clean worktree")
+    })
+    .await;
+    assert!(
+        seen.iter().any(|m| m["type"] == "notice"),
+        "expected cleanup feedback, saw {seen:?}"
+    );
+    let worktree = d.repo.join(".canvas-worktrees").join(&agent_id);
+    assert!(!worktree.exists(), "clean worktree should be removed");
+    let branches = Command::new("git")
+        .args(["branch", "--list", "canvas/*"])
+        .current_dir(&d.repo)
+        .output()
+        .expect("list branches");
+    assert!(
+        String::from_utf8_lossy(&branches.stdout).trim().is_empty(),
+        "merged canvas branch should be deleted: {}",
+        String::from_utf8_lossy(&branches.stdout)
+    );
+}
+
+#[tokio::test]
+async fn forget_removes_clean_worktree_but_keeps_unmerged_branch() {
+    let d = Daemon::start();
+    let (mut ws, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .expect("ws connect");
+    let _snapshot = next_ctrl(&mut ws, Duration::from_secs(3)).await;
+    ws.send(Message::Text(
+        json!({
+            "cmd": "spawn_agent", "name": "cleanup-unmerged", "command": "bash",
+            "cwd": ".", "permission": "auto"
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let seen = collect_until(&mut ws, Duration::from_secs(5), |m| m["type"] == "spawned").await;
+    let agent_id = seen
+        .iter()
+        .find(|m| m["type"] == "spawned")
+        .expect("spawned")["agent_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let worktree = d.repo.join(".canvas-worktrees").join(&agent_id);
+    std::fs::write(worktree.join("committed.txt"), "unfinished work").unwrap();
+    for args in [
+        vec!["add", "committed.txt"],
+        vec![
+            "-c",
+            "user.name=e2e",
+            "-c",
+            "user.email=e2e@canvas",
+            "commit",
+            "-qm",
+            "unfinished work",
+        ],
+    ] {
+        let output = Command::new("git")
+            .args(args)
+            .current_dir(&worktree)
+            .output()
+            .expect("commit worktree change");
+        assert!(
+            output.status.success(),
+            "git commit failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    let branch_output = Command::new("git")
+        .args(["branch", "--show-current"])
+        .current_dir(&worktree)
+        .output()
+        .expect("read branch");
+    let branch = String::from_utf8_lossy(&branch_output.stdout)
+        .trim()
+        .to_string();
+    assert!(branch.starts_with("canvas/"));
+    ws.send(Message::Text(
+        json!({"cmd":"confirm_destructive","agent_id":agent_id,"action":"forget"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let seen = collect_until(&mut ws, Duration::from_secs(5), |m| {
+        m["type"] == "notice"
+            && m["message"]
+                .as_str()
+                .unwrap_or("")
+                .contains("unmerged branch")
+    })
+    .await;
+    assert!(
+        seen.iter().any(|m| m["type"] == "notice"),
+        "expected unmerged-branch feedback, saw {seen:?}"
+    );
+    assert!(
+        !worktree.exists(),
+        "a clean worktree can be removed even when its branch stays"
+    );
+    let branch_exists = Command::new("git")
+        .args(["rev-parse", "--verify", &branch])
+        .current_dir(&d.repo)
+        .output()
+        .expect("check branch");
+    assert!(
+        branch_exists.status.success(),
+        "unmerged branch must be preserved"
+    );
+}
+
+#[tokio::test]
+async fn forget_preserves_dirty_worktree() {
+    let d = Daemon::start();
+    let (mut ws, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .expect("ws connect");
+    let _snapshot = next_ctrl(&mut ws, Duration::from_secs(3)).await;
+    ws.send(Message::Text(
+        json!({
+            "cmd": "spawn_agent", "name": "cleanup-dirty", "command": "bash",
+            "cwd": ".", "permission": "auto"
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let seen = collect_until(&mut ws, Duration::from_secs(5), |m| m["type"] == "spawned").await;
+    let agent_id = seen
+        .iter()
+        .find(|m| m["type"] == "spawned")
+        .expect("spawned")["agent_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let worktree = d.repo.join(".canvas-worktrees").join(&agent_id);
+    std::fs::write(worktree.join("uncommitted.txt"), "keep me").unwrap();
+    ws.send(Message::Text(
+        json!({"cmd":"confirm_destructive","agent_id":agent_id,"action":"forget"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let seen = collect_until(&mut ws, Duration::from_secs(5), |m| {
+        m["type"] == "notice"
+            && m["message"]
+                .as_str()
+                .unwrap_or("")
+                .contains("worktree kept")
+    })
+    .await;
+    assert!(
+        seen.iter().any(|m| m["type"] == "notice"),
+        "expected dirty-worktree feedback, saw {seen:?}"
+    );
+    assert!(
+        worktree.join("uncommitted.txt").exists(),
+        "uncommitted work must survive forget cleanup"
     );
 }
 

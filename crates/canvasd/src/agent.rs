@@ -14,7 +14,7 @@ use std::{
     },
 };
 use tokio::sync::mpsc;
-use tracing::info;
+use tracing::{info, warn};
 
 pub type AgentId = String;
 
@@ -889,6 +889,161 @@ fn ensure_worktree_from(
         );
     }
     Ok(dir)
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum WorktreeCleanup {
+    Removed {
+        branch_deleted: bool,
+        branch: Option<String>,
+    },
+    KeptDirty,
+    Missing,
+}
+
+/// Best-effort cleanup for a forgotten agent. A worktree is removed only when
+/// git proves it has no modified, untracked or otherwise blocking content;
+/// Canvas-created branches are deleted with `git branch -d`, which itself
+/// refuses unmerged work. Anything uncertain is preserved.
+pub fn cleanup_agent_worktree(repo_root: &Path, agent_id: &str) -> Result<WorktreeCleanup> {
+    let dir = repo_root.join(".canvas-worktrees").join(agent_id);
+    if !dir.exists() {
+        return Ok(WorktreeCleanup::Missing);
+    }
+    if std::fs::symlink_metadata(&dir)
+        .with_context(|| format!("failed to inspect agent worktree {}", dir.display()))?
+        .file_type()
+        .is_symlink()
+    {
+        anyhow::bail!(
+            "agent worktree path must not be a symlink: {}",
+            dir.display()
+        );
+    }
+    let branch = bootstrap_git(&dir)
+        .and_then(|mut command| {
+            command
+                .args(["branch", "--show-current"])
+                .output()
+                .context("failed to inspect agent worktree branch")
+        })
+        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
+        .unwrap_or_default();
+    let status = bootstrap_git(&dir).and_then(|mut command| {
+        command
+            .args(["status", "--porcelain=v1", "-z", "--ignored=matching"])
+            .output()
+            .context("failed to inspect agent worktree status")
+    })?;
+    if !status.status.success() {
+        anyhow::bail!(
+            "could not inspect agent worktree {}: {}",
+            dir.display(),
+            String::from_utf8_lossy(&status.stderr).trim()
+        );
+    }
+    if !status.stdout.is_empty() {
+        return Ok(WorktreeCleanup::KeptDirty);
+    }
+    if branch.is_empty() {
+        // A detached checkout has no branch ref protecting HEAD. Remove it only
+        // when another ref already contains that commit; otherwise cleanup
+        // would drop the last reference to agent work.
+        let containing = bootstrap_git(&dir).and_then(|mut command| {
+            command
+                .args(["for-each-ref", "--contains", "HEAD", "--format=%(refname)"])
+                .output()
+                .context("failed to inspect detached agent worktree refs")
+        })?;
+        if !containing.status.success() {
+            anyhow::bail!(
+                "could not inspect detached agent worktree {}: {}",
+                dir.display(),
+                String::from_utf8_lossy(&containing.stderr).trim()
+            );
+        }
+        if containing
+            .stdout
+            .iter()
+            .all(|byte| byte.is_ascii_whitespace())
+        {
+            return Ok(WorktreeCleanup::KeptDirty);
+        }
+    }
+    let removed = bootstrap_git(repo_root).and_then(|mut command| {
+        command
+            .args([
+                "worktree",
+                "remove",
+                dir.to_str().context("non-utf8 worktree path")?,
+            ])
+            .output()
+            .context("failed to run git worktree remove")
+    })?;
+    if !removed.status.success() {
+        let stderr = String::from_utf8_lossy(&removed.stderr);
+        if stderr.contains("modified or untracked") || stderr.contains("is dirty") {
+            return Ok(WorktreeCleanup::KeptDirty);
+        }
+        anyhow::bail!(
+            "git worktree remove failed for {}: {}",
+            dir.display(),
+            stderr.trim()
+        );
+    }
+    let mut branch_deleted = false;
+    if branch.starts_with("canvas/") {
+        branch_deleted = bootstrap_git(repo_root)
+            .and_then(|mut command| {
+                command
+                    .args(["branch", "-d", &branch])
+                    .output()
+                    .context("failed to delete merged agent branch")
+            })
+            .map(|output| output.status.success())
+            .unwrap_or(false);
+    }
+    Ok(WorktreeCleanup::Removed {
+        branch_deleted,
+        branch: (!branch.is_empty()).then_some(branch),
+    })
+}
+
+/// Operator-facing summary for a best-effort forget cleanup. `None` means
+/// there was no worktree to clean and therefore nothing worth surfacing.
+pub fn worktree_cleanup_notice(
+    repo_root: &Path,
+    agent_id: &str,
+    agent_name: &str,
+) -> Option<String> {
+    match cleanup_agent_worktree(repo_root, agent_id) {
+        Ok(WorktreeCleanup::Removed {
+            branch_deleted: true,
+            ..
+        }) => Some(format!(
+            "{agent_name}: clean worktree and merged branch removed"
+        )),
+        Ok(WorktreeCleanup::Removed {
+            branch_deleted: false,
+            branch: Some(branch),
+        }) => Some(format!(
+            "{agent_name}: clean worktree removed; unmerged branch {branch} kept"
+        )),
+        Ok(WorktreeCleanup::Removed {
+            branch_deleted: false,
+            branch: None,
+        }) => Some(format!("{agent_name}: clean worktree removed")),
+        Ok(WorktreeCleanup::KeptDirty) => Some(format!(
+            "{agent_name}: worktree kept — uncommitted or protected files remain"
+        )),
+        Ok(WorktreeCleanup::Missing) => None,
+        Err(error) => {
+            warn!(%error, %agent_id, "worktree cleanup failed");
+            Some(format!(
+                "{agent_name}: worktree cleanup needs a manual check"
+            ))
+        }
+    }
 }
 
 /// Build the platform shell used to launch an agent command inside the PTY.
@@ -3142,7 +3297,6 @@ mod tests {
         dir
     }
 
-    #[cfg(unix)]
     fn initialized_git_root() -> PathBuf {
         let dir = git_temp_root();
         assert!(git(&["init"], &dir).status.success());
@@ -3286,6 +3440,54 @@ mod tests {
         assert!(error.to_string().contains("must not be a symlink"));
         std::fs::remove_dir_all(&repo).unwrap();
         std::fs::remove_dir_all(&outside).unwrap();
+    }
+
+    #[test]
+    fn cleanup_preserves_ignored_files() {
+        let repo = initialized_git_root();
+        let wt = ensure_worktree(&repo, "testagent05", "Terminal").unwrap();
+        std::fs::write(repo.join(".git/info/exclude"), "ignored.log\n").unwrap();
+        std::fs::write(wt.join("ignored.log"), "keep me").unwrap();
+
+        assert_eq!(
+            cleanup_agent_worktree(&repo, "testagent05").unwrap(),
+            WorktreeCleanup::KeptDirty
+        );
+        assert!(wt.join("ignored.log").exists());
+        std::fs::remove_dir_all(&repo).unwrap();
+    }
+
+    #[test]
+    fn cleanup_preserves_unreferenced_detached_head() {
+        let repo = initialized_git_root();
+        let wt = ensure_worktree(&repo, "testagent06", "Terminal").unwrap();
+        std::fs::write(wt.join("detached.txt"), "unique work").unwrap();
+        assert!(git(&["add", "detached.txt"], &wt).status.success());
+        assert!(git(
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.org",
+                "commit",
+                "-qm",
+                "detached work"
+            ],
+            &wt
+        )
+        .status
+        .success());
+        let branch = git(&["branch", "--show-current"], &wt);
+        let branch = String::from_utf8_lossy(&branch.stdout).trim().to_string();
+        assert!(git(&["checkout", "--detach", "HEAD"], &wt).status.success());
+        assert!(git(&["branch", "-D", &branch], &repo).status.success());
+
+        assert_eq!(
+            cleanup_agent_worktree(&repo, "testagent06").unwrap(),
+            WorktreeCleanup::KeptDirty
+        );
+        assert!(wt.join("detached.txt").exists());
+        std::fs::remove_dir_all(&repo).unwrap();
     }
 
     #[test]

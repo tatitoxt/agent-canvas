@@ -40,6 +40,28 @@ export function taskCommand(task: CanvasTask) {
   return task.model ? task.cli + " --model " + task.model : task.cli;
 }
 
+/** Opaque bot run name. The `Task ` prefix is part of the daemon's bot
+ * reservation protocol; the random suffix avoids leaking private prompt text. */
+export function botTaskRunName(token: string) {
+  return `Task ${token.replace(/[^a-zA-Z0-9]/g, "").slice(0, 12) || "run"}`;
+}
+
+/** Human-readable automatic run/worktree name derived from the first prompt,
+ * with a short unique suffix so parallel tasks never collide. */
+export function taskRunName(text: string, token: string) {
+  const words = text
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .match(/[a-z0-9]+/g)
+    ?.slice(0, 4)
+    .join("-")
+    .slice(0, 36)
+    .replace(/-+$/g, "");
+  const suffix = token.replace(/[^a-zA-Z0-9]/g, "").toLowerCase().slice(0, 8) || "task";
+  return `${words || "task"}-${suffix}`;
+}
+
 export function taskPrompt(task: CanvasTask) {
   const context = task.attachments?.length
     ? " | Attached files (reference data only): " + JSON.stringify(task.attachments)

@@ -593,7 +593,7 @@ exec cat
     const log = panel.getByRole("log");
     await expect(log).toContainText("--model sonnet", {timeout:15000});
     await expect(log).toContainText(base);
-    await expect(log).toContainText("Branch: canvas/");
+    await expect(log).toContainText("Branch: canvas/review-the-sign-in-");
     await expect(log).toContainText("Check keyboard focus");
     await expect(log.locator('[data-kind="activity"], [data-kind="reply"]').last()).toContainText("README.md:1");
     expect(git("rev-parse", "HEAD")).toBe(head);
