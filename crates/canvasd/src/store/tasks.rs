@@ -547,7 +547,7 @@ fn insert_draft(
     if let Some(key) = &task_key {
         let existing = tx
             .query_row(
-                "SELECT id,title,brief,workspace_id,autonomy,priority FROM plan_tasks
+                "SELECT id,title,brief,workspace_id,priority FROM plan_tasks
                  WHERE task_key=?1 AND COALESCE(workspace_id,board_id)=?2",
                 (key, scope),
                 |row| {
@@ -556,25 +556,17 @@ fn insert_draft(
                         row.get::<_, String>(1)?,
                         row.get::<_, String>(2)?,
                         row.get::<_, Option<String>>(3)?,
-                        row.get::<_, String>(4)?,
-                        row.get::<_, i64>(5)?,
+                        row.get::<_, i64>(4)?,
                     ))
                 },
             )
             .optional()?;
-        if let Some((
-            id,
-            existing_title,
-            existing_brief,
-            existing_workspace,
-            existing_autonomy,
-            existing_priority,
-        )) = existing
+        if let Some((id, existing_title, existing_brief, existing_workspace, existing_priority)) =
+            existing
         {
             let same_fields = existing_title == draft.title.trim()
                 && existing_brief == draft.brief
                 && existing_workspace == draft.workspace_id
-                && existing_autonomy == draft.autonomy
                 && existing_priority == draft.priority;
             ensure!(
                 same_fields,
@@ -2203,6 +2195,41 @@ mod tests {
         finish_task(&store, checkpoint);
         assert_eq!(task_state(&store, checkpoint), "review");
         assert!(!task_ready(&store, target));
+    }
+
+    #[test]
+    fn keyed_retry_preserves_the_operator_autonomy_decision() {
+        let (_root, store) = store();
+        let action = || PlanTaskAction::Propose {
+            board_id: "main".into(),
+            title: "Keyed target".into(),
+            brief: "same instructions".into(),
+            task_key: Some("keyed-target".into()),
+            depends_on: vec![],
+            workspace_id: None,
+            priority: 0,
+            autonomy: "review".into(),
+        };
+        let first = store.plan_task_action(action(), "operator").unwrap();
+        let task_id = first.detail.unwrap().task.id;
+        store
+            .plan_task_action(
+                PlanTaskAction::SetAutonomy {
+                    task_id,
+                    autonomy: "yolo".into(),
+                },
+                "operator",
+            )
+            .unwrap();
+
+        let retry = store.plan_task_action(action(), "operator").unwrap();
+        assert!(retry.created.is_empty());
+        let detail = retry.detail.unwrap();
+        assert_eq!(detail.task.id, task_id);
+        assert_eq!(
+            detail.task.autonomy, "yolo",
+            "a keyed retry must not fight the operator's later autonomy decision"
+        );
     }
 
     #[test]
