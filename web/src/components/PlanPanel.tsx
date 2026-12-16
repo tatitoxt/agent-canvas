@@ -134,6 +134,7 @@ function TaskCard({
 
 function PlanPanelInner({ panelId }: { panelId?: string }) {
   const activeBoard = useBoard((state) => state.activeBoard);
+  const canvasId = useBoard((state) => state.canvasId);
   const planTasks = useBoard((state) => state.planTasks);
   const planFocus = useBoard((state) => state.planFocus);
   const workspaces = useBoard((state) => state.workspaces);
@@ -143,7 +144,7 @@ function PlanPanelInner({ panelId }: { panelId?: string }) {
   const openPanelNode = useBoard((state) => state.openPanelNode);
   const { openTerm } = usePanelActions();
 
-  const cacheKey = `${activeBoard}:${panelId ?? "panel-plan"}`;
+  const cacheKey = `${canvasId ?? "no-canvas"}:${activeBoard}:${panelId ?? "panel-plan"}`;
   const cached = planUiSnapshots.get(cacheKey);
   const [view, setView] = useState<"graph" | "board">(cached?.view ?? "graph");
   const [selectedId, setSelectedId] = useState<number | null>(cached?.selectedId ?? null);
@@ -646,6 +647,7 @@ function PlanPanelInner({ panelId }: { panelId?: string }) {
 
 export function PlanPanel({ panelId }: { panelId?: string }) {
   const activeBoard = useBoard((state) => state.activeBoard);
-  const instanceKey = `${activeBoard}:${panelId ?? "panel-plan"}`;
+  const canvasId = useBoard((state) => state.canvasId);
+  const instanceKey = `${canvasId ?? "no-canvas"}:${activeBoard}:${panelId ?? "panel-plan"}`;
   return <PlanPanelInner key={instanceKey} panelId={panelId} />;
 }
