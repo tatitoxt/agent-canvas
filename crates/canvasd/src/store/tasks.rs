@@ -21,8 +21,9 @@ pub struct PlanTask {
     pub title: String,
     pub brief: String,
     pub state: String,
-    /// Review policy chosen when the task is accepted. `yolo` only skips the
-    /// deliverable review gate; it never bypasses command approvals or grants.
+    /// Bounded-autonomy policy chosen by an operator. `yolo`/`stop_before`
+    /// approve their upstream chain and skip only intermediate deliverable
+    /// review gates; they never bypass command approvals or grants.
     pub autonomy: String,
     pub priority: i64,
     pub agent_id: Option<String>,
@@ -154,6 +155,10 @@ pub enum PlanTaskAction {
         task_id: i64,
         state: String,
         reason: Option<String>,
+    },
+    SetAutonomy {
+        task_id: i64,
+        autonomy: String,
     },
     Note {
         task_id: i64,
@@ -626,6 +631,84 @@ fn transition_allowed(from: &str, to: &str) -> bool {
     )
 }
 
+fn upstream_rows(conn: &rusqlite::Connection, task_id: i64) -> Result<Vec<(i64, String, String)>> {
+    let mut stmt = conn.prepare(
+        "WITH RECURSIVE upstream(id) AS (
+           SELECT depends_on FROM plan_task_deps WHERE task_id=?1
+           UNION
+           SELECT d.depends_on FROM plan_task_deps d JOIN upstream ON d.task_id=upstream.id
+         )
+         SELECT t.id,t.state,t.autonomy FROM plan_tasks t JOIN upstream ON t.id=upstream.id
+         ORDER BY t.priority DESC,t.id",
+    )?;
+    let rows = stmt
+        .query_map([task_id], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+/// Approve the executable portion of a bounded-autonomy chain. A YOLO target
+/// is executable itself; a stop-before target is the boundary and remains a
+/// proposal until a human explicitly approves it. Stop-before ancestors keep
+/// that same boundary even when a farther downstream target is YOLO.
+fn apply_autonomy_chain(tx: &Transaction<'_>, target: &PlanTask, actor: &str) -> Result<()> {
+    let mut candidates = upstream_rows(tx, target.id)?;
+    if target.autonomy == "yolo" {
+        candidates.push((target.id, target.state.clone(), target.autonomy.clone()));
+    }
+    for (task_id, state, autonomy) in candidates {
+        if state != "proposed" || autonomy == "stop_before" {
+            continue;
+        }
+        tx.execute(
+            "UPDATE plan_tasks SET state='todo',updated_at=datetime('now') WHERE id=?1",
+            [task_id],
+        )?;
+        insert_event(
+            tx,
+            task_id,
+            "state",
+            actor,
+            &format!(
+                "proposed → todo — auto-approved by {} chain to #{}",
+                target.autonomy, target.id
+            ),
+        )?;
+    }
+    Ok(())
+}
+
+/// Intermediate work upstream of an active bounded-autonomy target skips only
+/// the human deliverable-review gate. A task explicitly marked YOLO or stop-before is
+/// itself a checkpoint and still returns to review. Command approvals and
+/// connector/delegation guardrails are outside this state machine entirely.
+fn skips_review_for_active_chain(conn: &rusqlite::Connection, task: &PlanTask) -> Result<bool> {
+    if task.autonomy != "review" {
+        return Ok(false);
+    }
+    let active: bool = conn.query_row(
+        "WITH RECURSIVE downstream(id) AS (
+           SELECT task_id FROM plan_task_deps WHERE depends_on=?1
+           UNION
+           SELECT d.task_id FROM plan_task_deps d JOIN downstream ON d.depends_on=downstream.id
+         )
+         SELECT EXISTS(
+           SELECT 1 FROM plan_tasks t
+           JOIN downstream ON t.id=downstream.id
+           WHERE t.autonomy IN ('yolo','stop_before') AND t.state NOT IN ('done','rejected')
+         )",
+        [task.id],
+        |row| row.get(0),
+    )?;
+    Ok(active)
+}
+
 impl Store {
     /// Complete task graph across boards. Dependencies, readiness and artifact
     /// links are derived consistently in one place so snapshots and control
@@ -721,6 +804,11 @@ impl Store {
                 if created {
                     let scope = dependency_scope(&board_id, draft.workspace_id.as_deref());
                     insert_dependencies(&tx, scope, task_id, &draft.depends_on)?;
+                    if draft.autonomy != "review" {
+                        let target = load_task(&tx, task_id)?
+                            .ok_or_else(|| anyhow::anyhow!("created task is missing"))?;
+                        apply_autonomy_chain(&tx, &target, actor)?;
+                    }
                 }
                 let detail = detail(&tx, task_id)?
                     .ok_or_else(|| anyhow::anyhow!("created task is missing"))?;
@@ -768,6 +856,13 @@ impl Store {
                     if created.contains(id) {
                         let scope = dependency_scope(&board_id, draft.workspace_id.as_deref());
                         insert_dependencies(&tx, scope, *id, &draft.depends_on)?;
+                    }
+                }
+                for (draft, id) in tasks.iter().zip(&ids) {
+                    if created.contains(id) && draft.autonomy != "review" {
+                        let target = load_task(&tx, *id)?
+                            .ok_or_else(|| anyhow::anyhow!("created task is missing"))?;
+                        apply_autonomy_chain(&tx, &target, actor)?;
                     }
                 }
                 let mut out = Vec::with_capacity(ids.len());
@@ -910,6 +1005,61 @@ impl Store {
                     created: Vec::new(),
                 })
             }
+            PlanTaskAction::SetAutonomy { task_id, autonomy } => {
+                ensure!(
+                    AUTONOMIES.contains(&autonomy.as_str()),
+                    "unsupported task autonomy"
+                );
+                let mut conn = self.conn.lock().unwrap();
+                let tx =
+                    conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+                let task = load_task(&tx, task_id)?
+                    .ok_or_else(|| anyhow::anyhow!("task {task_id} does not exist"))?;
+                ensure!(
+                    task.state != "done" && task.state != "rejected",
+                    "terminal task autonomy cannot change"
+                );
+                let previous = task.autonomy.clone();
+                if previous != autonomy {
+                    tx.execute(
+                        "UPDATE plan_tasks SET autonomy=?2,updated_at=datetime('now') WHERE id=?1",
+                        (task_id, &autonomy),
+                    )?;
+                    insert_event(
+                        &tx,
+                        task_id,
+                        "autonomy",
+                        actor,
+                        &format!("{previous} → {autonomy}"),
+                    )?;
+                    if autonomy == "stop_before" && task.state == "todo" {
+                        tx.execute(
+                            "UPDATE plan_tasks SET state='proposed',updated_at=datetime('now') WHERE id=?1",
+                            [task_id],
+                        )?;
+                        insert_event(
+                            &tx,
+                            task_id,
+                            "state",
+                            actor,
+                            "todo → proposed — stop-before boundary restored",
+                        )?;
+                    }
+                }
+                if autonomy != "review" {
+                    let target = load_task(&tx, task_id)?
+                        .ok_or_else(|| anyhow::anyhow!("updated task is missing"))?;
+                    apply_autonomy_chain(&tx, &target, actor)?;
+                }
+                let detail = detail(&tx, task_id)?
+                    .ok_or_else(|| anyhow::anyhow!("updated task is missing"))?;
+                tx.commit()?;
+                Ok(PlanTaskData {
+                    tasks: Vec::new(),
+                    detail: Some(detail),
+                    created: Vec::new(),
+                })
+            }
             PlanTaskAction::Note { task_id, body } => {
                 ensure!(
                     !body.trim().is_empty() && body.len() <= 20_000,
@@ -1018,7 +1168,7 @@ impl Store {
                     task.pending_question.is_none(),
                     "answer the pending question before finishing"
                 );
-                let next = if task.autonomy == "yolo" {
+                let next = if skips_review_for_active_chain(&tx, &task)? {
                     "done"
                 } else {
                     "review"
@@ -1120,7 +1270,13 @@ mod tests {
         (root, store)
     }
 
-    fn propose(store: &Store, key: &str, title: &str, deps: Vec<PlanTaskRef>) -> i64 {
+    fn propose_with_autonomy(
+        store: &Store,
+        key: &str,
+        title: &str,
+        deps: Vec<PlanTaskRef>,
+        autonomy: &str,
+    ) -> i64 {
         let data = store
             .plan_task_action(
                 PlanTaskAction::Propose {
@@ -1131,12 +1287,48 @@ mod tests {
                     depends_on: deps,
                     workspace_id: None,
                     priority: 0,
-                    autonomy: "review".into(),
+                    autonomy: autonomy.into(),
                 },
                 "operator",
             )
             .unwrap();
         data.detail.unwrap().task.id
+    }
+
+    fn propose(store: &Store, key: &str, title: &str, deps: Vec<PlanTaskRef>) -> i64 {
+        propose_with_autonomy(store, key, title, deps, "review")
+    }
+
+    fn task_state(store: &Store, task_id: i64) -> String {
+        store.plan_task_detail(task_id).unwrap().unwrap().task.state
+    }
+
+    fn task_ready(store: &Store, task_id: i64) -> bool {
+        store.plan_task_detail(task_id).unwrap().unwrap().task.ready
+    }
+
+    fn start_task(store: &Store, task_id: i64) {
+        store
+            .plan_task_action(
+                PlanTaskAction::Start {
+                    task_id,
+                    agent_id: None,
+                },
+                "operator",
+            )
+            .unwrap();
+    }
+
+    fn finish_task(store: &Store, task_id: i64) {
+        store
+            .plan_task_action(
+                PlanTaskAction::Finish {
+                    task_id,
+                    summary: "finished".into(),
+                },
+                "agent:worker",
+            )
+            .unwrap();
     }
 
     #[test]
@@ -1804,55 +1996,237 @@ mod tests {
     }
 
     #[test]
-    fn yolo_finish_skips_only_the_deliverable_review_gate() {
+    fn yolo_creation_approves_chain_and_intermediate_finishes_skip_review() {
+        let (_root, store) = store();
+        let first = propose(&store, "first", "First", vec![]);
+        let second = propose(&store, "second", "Second", vec![PlanTaskRef::Id(first)]);
+        let target = propose_with_autonomy(
+            &store,
+            "target",
+            "Target",
+            vec![PlanTaskRef::Id(second)],
+            "yolo",
+        );
+
+        assert_eq!(task_state(&store, first), "todo");
+        assert_eq!(task_state(&store, second), "todo");
+        assert_eq!(task_state(&store, target), "todo");
+        assert!(task_ready(&store, first));
+        assert!(!task_ready(&store, second));
+        assert!(!task_ready(&store, target));
+
+        start_task(&store, first);
+        finish_task(&store, first);
+        assert_eq!(task_state(&store, first), "done");
+        assert!(task_ready(&store, second));
+
+        start_task(&store, second);
+        finish_task(&store, second);
+        assert_eq!(task_state(&store, second), "done");
+        assert!(task_ready(&store, target));
+
+        start_task(&store, target);
+        finish_task(&store, target);
+        assert_eq!(
+            task_state(&store, target),
+            "review",
+            "the YOLO target remains the human checkpoint"
+        );
+    }
+
+    #[test]
+    fn batch_yolo_target_approves_upstream_drafts_from_the_same_batch() {
         let (_root, store) = store();
         let data = store
             .plan_task_action(
-                PlanTaskAction::Propose {
+                PlanTaskAction::Batch {
                     board_id: "main".into(),
-                    title: "Yolo".into(),
-                    brief: String::new(),
-                    task_key: Some("yolo".into()),
-                    depends_on: vec![],
-                    workspace_id: None,
-                    priority: 0,
+                    tasks: vec![
+                        PlanTaskDraft {
+                            title: "Batch root".into(),
+                            brief: String::new(),
+                            task_key: Some("batch-root".into()),
+                            depends_on: vec![],
+                            workspace_id: None,
+                            priority: 0,
+                            autonomy: "review".into(),
+                        },
+                        PlanTaskDraft {
+                            title: "Batch middle".into(),
+                            brief: String::new(),
+                            task_key: Some("batch-middle".into()),
+                            depends_on: vec!["batch-root".into()],
+                            workspace_id: None,
+                            priority: 0,
+                            autonomy: "review".into(),
+                        },
+                        PlanTaskDraft {
+                            title: "Batch target".into(),
+                            brief: String::new(),
+                            task_key: Some("batch-target".into()),
+                            depends_on: vec!["batch-middle".into()],
+                            workspace_id: None,
+                            priority: 0,
+                            autonomy: "yolo".into(),
+                        },
+                    ],
+                },
+                "operator",
+            )
+            .unwrap();
+        assert_eq!(data.created.len(), 3);
+        assert!(
+            data.tasks.iter().all(|task| task.state == "todo"),
+            "every executable task in the batch chain should be approved: {:?}",
+            data.tasks
+        );
+    }
+
+    #[test]
+    fn set_autonomy_approves_an_existing_yolo_chain() {
+        let (_root, store) = store();
+        let first = propose(&store, "first", "First", vec![]);
+        let target = propose(&store, "target", "Target", vec![PlanTaskRef::Id(first)]);
+        assert_eq!(task_state(&store, first), "proposed");
+        assert_eq!(task_state(&store, target), "proposed");
+
+        store
+            .plan_task_action(
+                PlanTaskAction::SetAutonomy {
+                    task_id: target,
                     autonomy: "yolo".into(),
                 },
                 "operator",
             )
             .unwrap();
-        let id = data.detail.unwrap().task.id;
+
+        assert_eq!(task_state(&store, first), "todo");
+        assert_eq!(task_state(&store, target), "todo");
+        let detail = store.plan_task_detail(target).unwrap().unwrap();
+        assert!(detail
+            .events
+            .iter()
+            .any(|event| event.kind == "autonomy" && event.body == "review → yolo"));
+
+        store
+            .plan_task_action(
+                PlanTaskAction::SetAutonomy {
+                    task_id: target,
+                    autonomy: "stop_before".into(),
+                },
+                "operator",
+            )
+            .unwrap();
+        assert_eq!(
+            task_state(&store, target),
+            "proposed",
+            "tightening an unstarted target back to stop-before must close the gate again"
+        );
+    }
+
+    #[test]
+    fn stop_before_completes_upstream_but_keeps_the_gate_closed() {
+        let (_root, store) = store();
+        let upstream = propose(&store, "upstream", "Upstream", vec![]);
+        let gate = propose_with_autonomy(
+            &store,
+            "gate",
+            "Gate",
+            vec![PlanTaskRef::Id(upstream)],
+            "stop_before",
+        );
+        let target = propose_with_autonomy(
+            &store,
+            "target",
+            "Target",
+            vec![PlanTaskRef::Id(gate)],
+            "yolo",
+        );
+
+        assert_eq!(task_state(&store, upstream), "todo");
+        assert_eq!(
+            task_state(&store, gate),
+            "proposed",
+            "the stop-before node must not be auto-approved"
+        );
+        assert_eq!(task_state(&store, target), "todo");
+        assert!(!task_ready(&store, target));
+
+        start_task(&store, upstream);
+        finish_task(&store, upstream);
+        assert_eq!(task_state(&store, upstream), "done");
+        assert_eq!(task_state(&store, gate), "proposed");
+        assert!(!task_ready(&store, target));
+
+        store
+            .plan_task_action(
+                PlanTaskAction::SetState {
+                    task_id: gate,
+                    state: "todo".into(),
+                    reason: Some("human opened the gate".into()),
+                },
+                "operator",
+            )
+            .unwrap();
+        start_task(&store, gate);
+        finish_task(&store, gate);
+        assert_eq!(
+            task_state(&store, gate),
+            "review",
+            "the stop-before node remains a human checkpoint when it eventually runs"
+        );
+    }
+
+    #[test]
+    fn explicit_yolo_checkpoint_still_reviews_before_the_next_chain_segment() {
+        let (_root, store) = store();
+        let first = propose(&store, "first", "First", vec![]);
+        let checkpoint = propose_with_autonomy(
+            &store,
+            "checkpoint",
+            "Checkpoint",
+            vec![PlanTaskRef::Id(first)],
+            "yolo",
+        );
+        let target = propose_with_autonomy(
+            &store,
+            "target",
+            "Target",
+            vec![PlanTaskRef::Id(checkpoint)],
+            "yolo",
+        );
+
+        start_task(&store, first);
+        finish_task(&store, first);
+        assert_eq!(task_state(&store, first), "done");
+        start_task(&store, checkpoint);
+        finish_task(&store, checkpoint);
+        assert_eq!(task_state(&store, checkpoint), "review");
+        assert!(!task_ready(&store, target));
+    }
+
+    #[test]
+    fn terminal_task_autonomy_cannot_change() {
+        let (_root, store) = store();
+        let id = propose(&store, "plain", "Plain", vec![]);
         store
             .plan_task_action(
                 PlanTaskAction::SetState {
                     task_id: id,
-                    state: "todo".into(),
-                    reason: None,
+                    state: "rejected".into(),
+                    reason: Some("not needed".into()),
                 },
                 "operator",
             )
             .unwrap();
-        store
+        assert!(store
             .plan_task_action(
-                PlanTaskAction::Start {
+                PlanTaskAction::SetAutonomy {
                     task_id: id,
-                    agent_id: None,
+                    autonomy: "yolo".into(),
                 },
                 "operator",
             )
-            .unwrap();
-        store
-            .plan_task_action(
-                PlanTaskAction::Finish {
-                    task_id: id,
-                    summary: "done".into(),
-                },
-                "agent:worker",
-            )
-            .unwrap();
-        assert_eq!(
-            store.plan_task_detail(id).unwrap().unwrap().task.state,
-            "done"
-        );
+            .is_err());
     }
 }

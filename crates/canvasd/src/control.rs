@@ -1518,6 +1518,7 @@ pub fn authorize_agent_plan_task(
         PlanTaskAction::Show { task_id }
         | PlanTaskAction::Start { task_id, .. }
         | PlanTaskAction::SetState { task_id, .. }
+        | PlanTaskAction::SetAutonomy { task_id, .. }
         | PlanTaskAction::Note { task_id, .. }
         | PlanTaskAction::Ask { task_id, .. }
         | PlanTaskAction::Answer { task_id, .. }
@@ -1549,8 +1550,12 @@ pub fn authorize_agent_plan_task(
                         return Err("task is not assigned to the authenticated agent".to_string());
                     }
                 }
-                PlanTaskAction::SetState { .. } | PlanTaskAction::Answer { .. } => {
-                    return Err("task review decisions require operator identity".to_string());
+                PlanTaskAction::SetState { .. }
+                | PlanTaskAction::SetAutonomy { .. }
+                | PlanTaskAction::Answer { .. } => {
+                    return Err(
+                        "task review and autonomy decisions require operator identity".to_string(),
+                    );
                 }
                 _ => unreachable!(),
             }

@@ -36,6 +36,7 @@ fn usage() -> ! {
            task answer ID --text T | task finish ID --summary S\n\
            task attach ID --kind K --title T [--path P] [--text T]\n\
            task set-state ID --state S [--reason R]\n\
+           task set-autonomy ID --autonomy A\n\
            task export [--file F] [--events] [--board B]  export the visible plan as canonical JSON\n\
            init [--dir .] [--force]  install the portable agent skill files\n\
            slack post --channel C --text T [--connector ID]\n\
@@ -252,6 +253,7 @@ Numeric dependency ids use the explicit `id:N` CLI form because numeric strings 
 - Agents may propose review-gated follow-ups, claim ready work, and mutate only tasks assigned to them.
 - Operators make review, rejection, answer and autonomy decisions. Do not try to self-approve with `set-state`, `answer`, or non-default autonomy.
 - `finish` does not bypass command approvals, connectors, publication, push/PR or automation deny policies.
+- YOLO and stop-before chains skip only intermediate deliverable reviews; explicit checkpoints still return to human review, and stop-before tasks wait for operator approval.
 - Keep notes factual and concise. Include the exact validation command and result in the finish summary.
 - If a task is sent back or rejected, read the events with `task show` before retrying.
 
@@ -707,6 +709,11 @@ pub async fn run(args: Vec<String>) -> Result<()> {
                     }
                     action
                 }
+                "set-autonomy" => json!({
+                    "op": "set_autonomy",
+                    "task_id": positional_task_id(args)?,
+                    "autonomy": flag(args, "--autonomy").context("--autonomy is required")?,
+                }),
                 "note" => json!({
                     "op": "note",
                     "task_id": positional_task_id(args)?,

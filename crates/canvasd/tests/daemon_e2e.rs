@@ -5750,6 +5750,29 @@ async fn canvasctl_plan_tasks_roundtrip_and_agent_scoping() {
         .send(Message::Binary(
             pty_frame(
                 &worker_id,
+                format!(
+                    "canvasctl task set-autonomy {task_id} --autonomy yolo >/dev/null 2>task-set-autonomy.err; echo set-autonomy-status:$?\n"
+                )
+                .as_bytes(),
+            )
+            .into(),
+        ))
+        .await
+        .unwrap();
+    assert!(
+        collect_pty_until(
+            &mut operator,
+            Duration::from_secs(8),
+            b"set-autonomy-status:1"
+        )
+        .await,
+        "agent credentials must not change task autonomy"
+    );
+
+    operator
+        .send(Message::Binary(
+            pty_frame(
+                &worker_id,
                 b"canvasctl task propose --title follow-up --key agent-followup >/dev/null; echo propose-status:$?
 ",
             )
