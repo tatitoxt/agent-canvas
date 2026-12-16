@@ -279,23 +279,42 @@ test("narrow bottom dock scales in place instead of relocating", async ({ page }
       overflowX: getComputedStyle(document.documentElement).overflowX,
     };
   });
-  await expect.poll(async () => (await readGeometry())?.scale).toBeGreaterThan(0.49);
+  await expect.poll(async () => (await readGeometry())?.scale).toBeGreaterThan(0.45);
   const narrow = await readGeometry();
   expect(narrow).toBeTruthy();
-  expect(narrow!.scale).toBeLessThan(0.52);
+  expect(narrow!.scale).toBeCloseTo((390 - 24) / 764, 2);
   expect(narrow!.shortcutsTop).toBeGreaterThan(narrow!.viewportHeight * 0.65);
   expect(narrow!.dexTop).toBeGreaterThan(narrow!.viewportHeight * 0.65);
   expect(narrow!.dockLeft).toBeGreaterThanOrEqual(0);
   expect(narrow!.dockRight).toBeLessThanOrEqual(narrow!.viewportWidth + 1);
   expect(narrow!.threadRight).toBeLessThanOrEqual(narrow!.viewportWidth);
   expect(narrow!.zoomOverlap).toBe(0);
-  expect(narrow!.overflowX).toBe("hidden");
+  expect(narrow!.overflowX).toBe("clip");
 
   await page.setViewportSize({ width: 600, height: 620 });
-  await expect.poll(async () => (await readGeometry())?.scale).toBeGreaterThan(0.77);
+  await expect.poll(async () => (await readGeometry())?.scale).toBeGreaterThan(0.72);
   const medium = await readGeometry();
-  expect(medium!.scale).toBeLessThan(0.82);
+  expect(medium!.scale).toBeCloseTo((600 - 24) / 764, 2);
   expect(medium!.zoomOverlap).toBe(0);
+});
+
+test("compact bottom shortcut tray stays clear of corner Extras controls", async ({ page }) => {
+  await page.setViewportSize({ width: 500, height: 700 });
+  await boot(page);
+  const extras = page.locator("button[title^='Extras —']");
+  const newTask = page.locator(".cv-bottom-dock-actions button[aria-label='New task']");
+  await expect(extras).toBeVisible();
+  await expect(newTask).toBeVisible();
+  const overlap = await page.evaluate(() => {
+    const extras = document.querySelector("button[title^='Extras —']")!.getBoundingClientRect();
+    const task = document.querySelector(".cv-bottom-dock-actions button[aria-label='New task']")!.getBoundingClientRect();
+    return Math.max(0, Math.min(extras.right, task.right) - Math.max(extras.left, task.left))
+      * Math.max(0, Math.min(extras.bottom, task.bottom) - Math.max(extras.top, task.top));
+  });
+  expect(overlap).toBe(0);
+  await extras.click();
+  await expect(page.getByRole("button", { name: "Code Editor", exact: true })).toBeVisible();
+  await expect(page.locator("[data-panel='task']")).toHaveCount(0);
 });
 
 test("resize affordance is invisible — no visible dots, fat perimeter hit zones", async ({ page }) => {

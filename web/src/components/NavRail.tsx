@@ -338,6 +338,8 @@ function ExtrasBubble({ side, onSelect }: { side: "left" | "right"; onSelect: (k
 /** Left rail — the code bubble up top (source control, explorer,
  * dev ticket, daemon status), Extras parked at the bottom. */
 export const NavRail = memo(function NavRail({ active, onSelect }: { active: string; onSelect: (key: string) => void }) {
+  const viewportWidth = useViewportWidth();
+  const bottomChromeLift = viewportWidth < 960 ? Math.ceil(46 * compactChromeScale(viewportWidth) + 8) : 0;
   const repoUrl = useBoard((s) => s.repoUrl);
   const agents = useBoard((s) => s.agents);
   const activeBoard = useBoard((s) => s.activeBoard);
@@ -510,7 +512,7 @@ export const NavRail = memo(function NavRail({ active, onSelect }: { active: str
       </nav>
       <div style={{ flex: 1 }} />
 
-      <div style={{ display: "flex", gap: 8, pointerEvents: "auto" }}>
+      <div style={{ display: "flex", gap: 8, pointerEvents: "auto", marginBottom: bottomChromeLift }}>
         <ExtrasBubble side="left" onSelect={onSelect} />
         <OrchestratorsBubble />
       </div>
@@ -609,7 +611,7 @@ function useViewportWidth() {
 // The bottom reference layout is the shortcut tray, gap and composer mirrored
 // around the center. Scaling that whole reference preserves spatial positions
 // instead of letting narrow grids compress one side into the zoom bubble.
-const COMPACT_CHROME_REFERENCE_WIDTH = 728;
+const COMPACT_CHROME_REFERENCE_WIDTH = 764;
 const COMPACT_CHROME_SCREEN_PADDING = 24;
 const COMPACT_CHROME_MIN_SCALE = 0.34;
 
@@ -807,7 +809,7 @@ export const BottomDock = memo(function BottomDock({ active, onSelect, onOpenFil
       >
       {/* ── left of Dex · create ──────────────────────────── */}
       <div className="cv-bottom-dock-shortcuts-wrap" style={{ justifySelf: "end", display: "flex", alignItems: "flex-end", gap: 8, marginRight: 16, pointerEvents: "auto" }}>
-        <nav className="glass cv-bottom-dock-actions" aria-label="Canvas shortcuts" style={{ ...bubbleRow, padding: "4px 6px", gap: 4, borderRadius: 999 }}>
+        <nav className="glass cv-bottom-dock-actions" aria-label="Canvas shortcuts" style={{ ...bubbleRow, width: 206, justifyContent: "flex-end", padding: "4px 6px", gap: 4, borderRadius: 999 }}>
           <button
             className="cv-dock-shortcut"
             title="New task — draft on the canvas"
