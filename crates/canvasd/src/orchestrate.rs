@@ -1190,9 +1190,6 @@ impl Orchestrator {
         self.store
             .agent_resume_started(agent_id)
             .map_err(|e| e.to_string())?;
-        if let Err(error) = self.store.automation_supersede_agent(agent_id) {
-            tracing::warn!(%error, agent_id = %agent_id, "failed to supersede automation run for fresh session");
-        }
         let resumed = self.spawn_internal(
             Some(&row.0),
             None,
@@ -1216,6 +1213,9 @@ impl Orchestrator {
                 return Err(error);
             }
         };
+        if let Err(error) = self.store.automation_supersede_agent(&id) {
+            tracing::warn!(%error, agent_id = %id, "failed to supersede automation run for fresh session");
+        }
         let session = prepared.map(|prepared| {
             if let Err(error) = self.store.set_agent_session(&id, &prepared.descriptor) {
                 tracing::warn!(%error, "failed to persist fresh provider session descriptor");
@@ -1795,6 +1795,57 @@ mod resume_tests {
 
         assert!(!error.is_empty());
         assert_eq!(store.agents_snapshot().unwrap()[0].4, "exited");
+    }
+
+    #[tokio::test]
+    async fn failed_fresh_session_keeps_automation_occurrence_resumable() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        let store = Arc::new(Store::open(&root).unwrap());
+        store
+            .agent_spawned(
+                "fresh-failed-id",
+                "worker",
+                "bash",
+                ".canvas-worktrees/fresh-failed-id",
+                None,
+                "supervised",
+                None,
+                None,
+            )
+            .unwrap();
+        store
+            .automation_created(
+                "fresh-failed-automation",
+                "automation",
+                "check",
+                "bash",
+                None,
+                "supervised",
+                9,
+                "deny",
+                Some(60),
+            )
+            .unwrap();
+        store
+            .automation_manual_started("fresh-failed-automation", "fresh-failed-id", 9, "deny")
+            .unwrap();
+        store.agent_status("fresh-failed-id", "exited").unwrap();
+        let agents = Arc::new(AgentManager::new());
+        let orchestrator = Orchestrator::new(store.clone(), agents, root, tokio_task_spawner());
+
+        let error = orchestrator
+            .fresh_agent_session("fresh-failed-id")
+            .unwrap_err();
+
+        assert!(!error.is_empty());
+        assert_eq!(store.agents_snapshot().unwrap()[0].4, "exited");
+        assert_eq!(
+            store.automation_guardrails_for_agent("fresh-failed-id").unwrap(),
+            Some((9, "deny".to_string())),
+            "a failed fresh launch must not retire the automation run the operator may still resume"
+        );
     }
 
     #[tokio::test]

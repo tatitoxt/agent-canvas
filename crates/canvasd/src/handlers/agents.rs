@@ -495,9 +495,6 @@ pub(crate) fn handle_fresh_agent_session(
         });
         return;
     }
-    if let Err(error) = state.store.automation_supersede_agent(&agent_id) {
-        warn!(%error, agent_id = %agent_id, "failed to supersede automation run for fresh session");
-    }
     match spawn_agent_inner(
         state,
         Some(&row.0),
@@ -516,6 +513,9 @@ pub(crate) fn handle_fresh_agent_session(
         false,
     ) {
         Ok((id, board, ready)) => {
+            if let Err(error) = state.store.automation_supersede_agent(&agent_id) {
+                warn!(%error, agent_id = %agent_id, "failed to supersede automation run for fresh session");
+            }
             let session = prepared.map(|prepared| prepared.descriptor);
             if let Some(descriptor) = session.as_ref() {
                 if let Err(error) = state.store.set_agent_session(&id, descriptor) {
