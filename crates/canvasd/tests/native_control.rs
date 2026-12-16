@@ -435,6 +435,160 @@ async fn canvasctl_roundtrips_snapshot_artifact_spawn_delegate_and_result() {
 }
 
 #[tokio::test]
+async fn canvasctl_operator_set_autonomy_approves_yolo_chain() {
+    let server = ControlServer::start().await;
+
+    let root = server
+        .ctl(
+            &[
+                "task",
+                "propose",
+                "--title",
+                "chain root",
+                "--key",
+                "chain-root",
+            ],
+            None,
+        )
+        .await;
+    assert!(
+        root.status.success(),
+        "root propose failed: {}",
+        String::from_utf8_lossy(&root.stderr)
+    );
+    let root_id = String::from_utf8_lossy(&root.stdout)
+        .split_whitespace()
+        .nth(1)
+        .expect("unexpected root propose output")
+        .to_string();
+
+    let target = server
+        .ctl(
+            &[
+                "task",
+                "propose",
+                "--title",
+                "chain target",
+                "--key",
+                "chain-target",
+                "--depends",
+                "chain-root",
+            ],
+            None,
+        )
+        .await;
+    assert!(
+        target.status.success(),
+        "target propose failed: {}",
+        String::from_utf8_lossy(&target.stderr)
+    );
+    let target_id = String::from_utf8_lossy(&target.stdout)
+        .split_whitespace()
+        .nth(1)
+        .expect("unexpected target propose output")
+        .to_string();
+
+    let autonomy = server
+        .ctl(
+            &["task", "set-autonomy", &target_id, "--autonomy", "yolo"],
+            None,
+        )
+        .await;
+    assert!(
+        autonomy.status.success(),
+        "operator set-autonomy failed: {}",
+        String::from_utf8_lossy(&autonomy.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&autonomy.stdout).contains("todo"),
+        "target should become executable: {}",
+        String::from_utf8_lossy(&autonomy.stdout)
+    );
+
+    let shown = server.ctl(&["task", "show", &root_id], None).await;
+    assert!(
+        shown.status.success(),
+        "show failed: {}",
+        String::from_utf8_lossy(&shown.stderr)
+    );
+    let shown = String::from_utf8_lossy(&shown.stdout);
+    assert!(
+        shown.contains("\ttodo\tready\t"),
+        "upstream proposal should be auto-approved ready: {shown}"
+    );
+}
+
+#[tokio::test]
+async fn canvasctl_stop_before_waits_for_operator_approval() {
+    let server = ControlServer::start().await;
+    server
+        .orchestrator
+        .store
+        .agent_spawned(
+            "agent-1",
+            "worker",
+            "bash",
+            ".",
+            None,
+            "auto",
+            Some("main"),
+            None,
+        )
+        .unwrap();
+    let agent_token = server.auth.issue_agent_token("agent-1");
+
+    let gate = server
+        .ctl(
+            &[
+                "task",
+                "propose",
+                "--title",
+                "stop gate",
+                "--key",
+                "stop-gate",
+                "--autonomy",
+                "stop_before",
+            ],
+            None,
+        )
+        .await;
+    assert!(
+        gate.status.success(),
+        "gate propose failed: {}",
+        String::from_utf8_lossy(&gate.stderr)
+    );
+    let gate_stdout = String::from_utf8_lossy(&gate.stdout);
+    assert!(
+        gate_stdout.contains("proposed"),
+        "stop-before gate should stay proposed: {gate_stdout}"
+    );
+    let gate_id = gate_stdout
+        .split_whitespace()
+        .nth(1)
+        .expect("unexpected gate propose output")
+        .to_string();
+
+    let approved = server
+        .ctl(&["task", "set-state", &gate_id, "--state", "todo"], None)
+        .await;
+    assert!(
+        approved.status.success(),
+        "operator approval failed: {}",
+        String::from_utf8_lossy(&approved.stderr)
+    );
+
+    let started = server
+        .ctl_with_token(&["task", "start", &gate_id], None, &agent_token)
+        .await;
+    assert!(
+        started.status.success(),
+        "agent start after operator approval failed: {}",
+        String::from_utf8_lossy(&started.stderr)
+    );
+    assert!(String::from_utf8_lossy(&started.stdout).contains("doing"));
+}
+
+#[tokio::test]
 async fn canvasctl_plan_tasks_roundtrip_through_native_control() {
     let server = ControlServer::start().await;
     server
@@ -540,6 +694,23 @@ async fn canvasctl_plan_tasks_roundtrip_through_native_control() {
         String::from_utf8_lossy(&denied.stderr).contains("operator identity"),
         "unexpected denial: {}",
         String::from_utf8_lossy(&denied.stderr)
+    );
+
+    let denied_autonomy = server
+        .ctl_with_token(
+            &["task", "set-autonomy", &task_id, "--autonomy", "yolo"],
+            None,
+            &agent_token,
+        )
+        .await;
+    assert!(
+        !denied_autonomy.status.success(),
+        "agent autonomy decision succeeded"
+    );
+    assert!(
+        String::from_utf8_lossy(&denied_autonomy.stderr).contains("operator identity"),
+        "unexpected autonomy denial: {}",
+        String::from_utf8_lossy(&denied_autonomy.stderr)
     );
 
     let shown = server.ctl(&["task", "show", &task_id], None).await;
