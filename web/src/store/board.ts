@@ -1147,8 +1147,10 @@ export type BoardState = {
   threadLog: ThreadLine[];
   threadSend: (text: string) => void;
   /** Send operator-authored text into one live agent through the same
-   * acknowledged coordinator-input path used by inline steering. */
-  sendAgentMessage: (agentId: string, text: string) => boolean;
+   * acknowledged coordinator-input path used by inline steering. The optional
+   * receipt callback reports the daemon's asynchronous admission decision;
+   * `written` is the only status that means the PTY write was accepted. */
+  sendAgentMessage: (agentId: string, text: string, onReceipt?: (receipt: CoordinatorInputResult) => void) => boolean;
   sendProjectMessage: (canvas: string | null, agentId: string, text: string) => boolean;
   navRequest: { key: string; n: number } | null;
   edgeDetail: string | null;

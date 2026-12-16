@@ -145,6 +145,23 @@ describe("coordinator terminal delivery", () => {
     expect(threadText()).toContain("release inspection answer");
   });
 
+  it("reports held direct input as written only after operator approval", async () => {
+    const socket = await connect(snapshot("coordinator-direct-held", "held-builder"));
+    const receipts: string[] = [];
+    expect(useBoard.getState().sendAgentMessage("held-builder", "review this output", (receipt) => receipts.push(receipt.status))).toBe(true);
+    const [request] = socket.coordinatorRequests();
+    socket.control({
+      type: "coordinator_input_result", request_id: request.request_id,
+      agent_id: "held-builder", status: "held", message: "Waiting for operator approval.",
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(receipts).toEqual(["held"]);
+
+    socket.control({ type: "approval_resolved", agent_id: "held-builder", approved: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(receipts).toEqual(["held", "written"]);
+  });
+
   it("corrects a recovered unconfirmed receipt when reconnect confirms delivery", async () => {
     const canvasId = "coordinator-confirmed-after-reconnect";
     rememberCoordinatorReceipt(canvasId, {
@@ -240,7 +257,8 @@ describe("coordinator terminal delivery", () => {
 
   it("sendAgentMessage delivers operator text through the acknowledged coordinator path", async () => {
     const socket = await connect(snapshot("coordinator-direct-send", "direct-builder"));
-    expect(useBoard.getState().sendAgentMessage("direct-builder", "review this output")).toBe(true);
+    const receipts: string[] = [];
+    expect(useBoard.getState().sendAgentMessage("direct-builder", "review this output", (receipt) => receipts.push(receipt.status))).toBe(true);
     expect(useBoard.getState().sendAgentMessage("direct-builder", "second review")).toBe(false);
     expect(socket.coordinatorRequests()).toHaveLength(1);
     const [request] = socket.coordinatorRequests();
@@ -253,6 +271,22 @@ describe("coordinator terminal delivery", () => {
       agent_id: "direct-builder", status: "written",
     });
     await vi.advanceTimersByTimeAsync(0);
+    expect(receipts).toEqual(["written"]);
     expect(threadText()).toContain("input queued by Canvas");
+  });
+
+  it("sendAgentMessage reports asynchronous daemon rejection to the receipt callback", async () => {
+    const socket = await connect(snapshot("coordinator-direct-reject", "direct-builder"));
+    const receipts: string[] = [];
+    expect(useBoard.getState().sendAgentMessage("direct-builder", "review this output", (receipt) => receipts.push(receipt.status))).toBe(true);
+    const [request] = socket.coordinatorRequests();
+
+    socket.control({
+      type: "coordinator_input_result", request_id: request.request_id,
+      agent_id: "direct-builder", status: "rejected", message: "approval already pending",
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(receipts).toEqual(["rejected"]);
+    expect(threadText()).toContain("input rejected");
   });
 });

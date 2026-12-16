@@ -118,12 +118,19 @@ export function ReviewPanel() {
       notify("review comments are too large to send together; remove one or shorten them");
       return;
     }
-    const sent = sendAgentMessage(selectedId, preparedComments.prompt);
-    notify(sent
-      ? `${selectedComments.length} review comment${selectedComments.length === 1 ? "" : "s"} queued for ${selectedName ?? "agent"}`
-      : "review comments were not sent");
-    if (!sent) return;
-    clearReviewComments(selectedId);
+    const sent = sendAgentMessage(selectedId, preparedComments.prompt, (receipt) => {
+      if (receipt.status === "written") {
+        notify(`${selectedComments.length} review comment${selectedComments.length === 1 ? "" : "s"} queued for ${selectedName ?? "agent"}`);
+        clearReviewComments(selectedId);
+      } else if (receipt.status === "held") {
+        notify("review comments are held for approval; kept in the tray until delivery is confirmed");
+      } else if (receipt.status === "unconfirmed") {
+        notify("review comment delivery is unconfirmed; comments kept in the tray");
+      } else {
+        notify("review comments were rejected before delivery; comments kept in the tray");
+      }
+    });
+    if (!sent) notify("review comments were not sent");
   }, [selectedId, selectedComments.length, staleComments, preparedComments, sendAgentMessage, notify, selectedName, clearReviewComments]);
   const sendInlineComments = useCallback(() => {
     if (!selectedId || selectedComments.length === 0 || freshSendBaseline !== null) return;
