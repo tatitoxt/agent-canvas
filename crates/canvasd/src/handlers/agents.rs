@@ -518,6 +518,9 @@ pub(crate) fn handle_fresh_agent_session(
                     warn!(%error, "failed to persist fresh provider session descriptor");
                 }
             }
+            if let Err(error) = state.store.automation_supersede_agent(&id) {
+                warn!(%error, agent_id = %id, "failed to supersede automation run for fresh session");
+            }
             let _ = ready.send(());
             let worktree = state
                 .agents

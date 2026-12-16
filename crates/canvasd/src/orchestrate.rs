@@ -1217,6 +1217,9 @@ impl Orchestrator {
             }
             prepared.descriptor
         });
+        if let Err(error) = self.store.automation_supersede_agent(&id) {
+            tracing::warn!(%error, agent_id = %id, "failed to supersede automation run for fresh session");
+        }
         let worktree = self
             .agents
             .worktree(&id)
@@ -1845,6 +1848,22 @@ mod resume_tests {
         store
             .set_agent_cwd("fresh-custom-id", "docs/guide")
             .unwrap();
+        store
+            .automation_created(
+                "fresh-automation",
+                "automation",
+                "check",
+                "bash",
+                None,
+                "supervised",
+                5,
+                "deny",
+                Some(60),
+            )
+            .unwrap();
+        store
+            .automation_manual_started("fresh-automation", "fresh-custom-id", 5, "deny")
+            .unwrap();
         store.agent_status("fresh-custom-id", "exited").unwrap();
         let agents = Arc::new(AgentManager::new());
         let cwd_path = temp.path().join("fresh-cwd.txt");
@@ -1856,6 +1875,11 @@ mod resume_tests {
 
         assert_eq!(fresh_id, "fresh-custom-id");
         assert!(store.agent_session(&fresh_id).unwrap().is_none());
+        assert_eq!(
+            store.automation_guardrails_for_agent(&fresh_id).unwrap(),
+            None,
+            "a fresh conversation must not inherit the prior automation run's policy"
+        );
         assert_ne!(agents.status(&fresh_id), Some("exited"));
         for _ in 0..100 {
             if cwd_path.exists() {

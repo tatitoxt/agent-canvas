@@ -2295,22 +2295,23 @@ impl Store {
 
     /// Mark an exited, persisted agent ready for an explicit conversation
     /// resume while retaining its node identity and worktree association.
-    /// Reusing the node for a new process ends the prior automation run:
-    /// restart recovery must not reapply that run's policy to the fresh
-    /// session merely because the agent id stayed the same.
     pub fn agent_restarted(&self, id: &str) -> Result<()> {
-        let mut conn = self.conn.lock().unwrap();
-        let tx = conn.transaction()?;
-        let changed = tx.execute(
+        let changed = self.conn.lock().unwrap().execute(
             "UPDATE agents SET status = 'idle', exited_at = NULL WHERE id = ?1",
             [id],
         )?;
         anyhow::ensure!(changed == 1, "no such agent");
-        tx.execute(
+        Ok(())
+    }
+
+    /// End the active automation occurrence for a node whose process is being
+    /// replaced by a fresh conversation. Respawn/resume continuations keep
+    /// their occurrence; only an explicitly fresh session supersedes it.
+    pub fn automation_supersede_agent(&self, agent_id: &str) -> Result<()> {
+        self.conn.lock().unwrap().execute(
             "UPDATE automation_ticks SET state='superseded' WHERE agent_id=?1 AND state='started'",
-            [id],
+            [agent_id],
         )?;
-        tx.commit()?;
         Ok(())
     }
 
@@ -4495,7 +4496,7 @@ mod schedule_claim_tests {
     }
 
     #[test]
-    fn restarting_agent_supersedes_its_automation_run() {
+    fn fresh_session_supersedes_its_automation_run() {
         let root = tempfile::tempdir().unwrap();
         let db = Store::open(root.path()).unwrap();
         db.automation_created(
@@ -4528,7 +4529,7 @@ mod schedule_claim_tests {
             .unwrap()
             .is_some());
 
-        db.agent_restarted("worker").unwrap();
+        db.automation_supersede_agent("worker").unwrap();
         assert_eq!(db.automation_id_for_agent("worker").unwrap(), None);
         assert_eq!(db.automation_guardrails_for_agent("worker").unwrap(), None);
         let state: String = db
