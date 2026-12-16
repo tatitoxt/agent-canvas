@@ -3059,18 +3059,19 @@ impl Store {
     /// agent. Scheduled occurrences already have a due timestamp; manual runs
     /// use the unique agent id as their occurrence key so restart recovery can
     /// restore the exact guardrails after daemon/app handover.
-    pub fn automation_manual_started(&self, id: &str, agent: &str) -> Result<()> {
+    pub fn automation_manual_started(
+        &self,
+        id: &str,
+        agent: &str,
+        idle_secs: i64,
+        on_approval: &str,
+    ) -> Result<()> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
-        let (idle_secs, on_approval): (i64, String) = tx.query_row(
-            "SELECT idle_secs,on_approval FROM automations WHERE id=?1",
-            [id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )?;
         tx.execute(
             "INSERT INTO automation_ticks(automation_id,due_at,state,agent_id,idle_secs,on_approval)
              VALUES(?1,?2,'started',?3,?4,?5)",
-            (id, format!("manual:{agent}"), agent, idle_secs, &on_approval),
+            (id, format!("manual:{agent}"), agent, idle_secs, on_approval),
         )?;
         tx.execute(
             "UPDATE automations SET last_run_at = datetime('now'),
@@ -4470,7 +4471,8 @@ mod schedule_claim_tests {
             Some((0, "deny".to_string()))
         );
 
-        db.automation_manual_started("a", "manual-worker").unwrap();
+        db.automation_manual_started("a", "manual-worker", 0, "deny")
+            .unwrap();
         assert_eq!(
             db.automation_id_for_agent("manual-worker")
                 .unwrap()
@@ -4519,7 +4521,8 @@ mod schedule_claim_tests {
             None,
         )
         .unwrap();
-        db.automation_manual_started("a", "worker").unwrap();
+        db.automation_manual_started("a", "worker", 9, "deny")
+            .unwrap();
         assert!(db
             .automation_guardrails_for_agent("worker")
             .unwrap()
@@ -4584,9 +4587,9 @@ mod schedule_claim_tests {
             Some(60),
         )
         .unwrap();
-        db.automation_manual_started("exact", "exact-worker")
-            .unwrap();
         db.automation_deleted("exact").unwrap();
+        db.automation_manual_started("exact", "exact-worker", 7, "deny")
+            .unwrap();
         assert_eq!(
             db.automation_guardrails_for_agent("exact-worker").unwrap(),
             Some((7, "deny".to_string())),

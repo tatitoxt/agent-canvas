@@ -3005,9 +3005,12 @@ fn run_automation_row(state: &Arc<AppState>, row: store::AutomationRow, schedule
                 Some(at) => state
                     .store
                     .automation_record_tick(&automation_id, at, Some(&agent_id)),
-                None => state
-                    .store
-                    .automation_manual_started(&automation_id, &agent_id),
+                None => state.store.automation_manual_started(
+                    &automation_id,
+                    &agent_id,
+                    idle_secs,
+                    &on_approval,
+                ),
             };
             if let Err(e) = receipt {
                 warn!(error=%e,"automation receipt unavailable");

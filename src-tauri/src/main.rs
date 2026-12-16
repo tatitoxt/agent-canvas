@@ -3036,7 +3036,9 @@ fn run_automation_row(
         Some(at) => state
             .store
             .automation_record_tick(&automation_id, &at, Some(&id)),
-        None => state.store.automation_manual_started(&automation_id, &id),
+        None => state
+            .store
+            .automation_manual_started(&automation_id, &id, idle_secs, &on_approval),
     };
     if let Err(e) = receipt {
         eprintln!("automation receipt unavailable {e}");
