@@ -1618,6 +1618,7 @@ pub fn plan_tasks_changed_event(
             crate::store::tasks::PlanTaskAction::List {
                 board_id: board_id.clone(),
                 state: None,
+                include_events: false,
             },
             "operator",
         )

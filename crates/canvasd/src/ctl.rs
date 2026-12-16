@@ -604,26 +604,19 @@ pub async fn run(args: Vec<String>) -> Result<()> {
             });
             if action_name == "export" {
                 let include_events = has_flag(args, "--events");
-                let data =
-                    plan_task_roundtrip(&mut ws, json!({"op":"list","board_id":board})).await?;
+                let data = plan_task_roundtrip(
+                    &mut ws,
+                    json!({
+                        "op":"list",
+                        "board_id":board,
+                        "include_events":include_events,
+                    }),
+                )
+                .await?;
                 let mut exported_tasks = Vec::new();
                 for task in data["tasks"].as_array().cloned().unwrap_or_default() {
-                    let events = if include_events {
-                        let task_id = task["id"]
-                            .as_i64()
-                            .context("task export row is missing its numeric id")?;
-                        let detail =
-                            plan_task_roundtrip(&mut ws, json!({"op":"show","task_id":task_id}))
-                                .await?;
-                        Some(
-                            detail["detail"]["events"]
-                                .as_array()
-                                .cloned()
-                                .unwrap_or_default(),
-                        )
-                    } else {
-                        None
-                    };
+                    let events = include_events
+                        .then(|| task["events"].as_array().cloned().unwrap_or_default());
                     exported_tasks.push(canonical_plan_task(&task, events));
                 }
                 let export = canonical_plan_export(&board, exported_tasks);

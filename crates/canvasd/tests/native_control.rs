@@ -762,6 +762,67 @@ async fn canvasctl_numeric_dependency_names_stay_task_keys() {
 }
 
 #[tokio::test]
+async fn canvasctl_export_with_events_survives_large_graphs() {
+    let server = ControlServer::start().await;
+    for chunk in 0..2 {
+        let start = chunk * 100;
+        let end = if chunk == 0 { 100 } else { 130 };
+        let drafts = (start..end)
+            .map(|index| {
+                serde_json::json!({
+                    "title": format!("bulk task {index}"),
+                    "task_key": format!("bulk-{index}"),
+                })
+            })
+            .collect::<Vec<_>>();
+        let output = server
+            .ctl(
+                &[
+                    "task",
+                    "batch",
+                    "--json",
+                    &serde_json::to_string(&drafts).unwrap(),
+                ],
+                None,
+            )
+            .await;
+        assert!(
+            output.status.success(),
+            "batch failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    let export_path = server._repo.path().join("bulk-plan.json");
+    let exported = server
+        .ctl(
+            &[
+                "task",
+                "export",
+                "--events",
+                "--file",
+                &export_path.to_string_lossy(),
+            ],
+            None,
+        )
+        .await;
+    assert!(
+        exported.status.success(),
+        "large event export failed: {}",
+        String::from_utf8_lossy(&exported.stderr)
+    );
+    let exported_json: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&export_path).unwrap()).unwrap();
+    let tasks = exported_json["tasks"].as_array().unwrap();
+    assert_eq!(tasks.len(), 130);
+    assert!(tasks.iter().all(|task| {
+        task["events"]
+            .as_array()
+            .is_some_and(|events| events.iter().any(|event| event["kind"] == "created"))
+    }));
+}
+
+#[tokio::test]
 async fn plan_task_replies_and_events_stay_inside_agent_scope() {
     use futures_util::{SinkExt, StreamExt};
 
