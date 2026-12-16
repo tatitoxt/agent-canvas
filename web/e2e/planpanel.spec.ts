@@ -314,6 +314,11 @@ test("Plan autonomy controls approve chains and restore stop gates", async ({ pa
     const reviewOption = page.getByRole("option", { name: "review every deliverable" });
     const yoloOption = page.getByRole("option", { name: "YOLO chain" });
     await expect(reviewOption).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(autonomy).toBeFocused();
+    await expect(reviewOption).toHaveCount(0);
+    await autonomy.click();
+    await expect(reviewOption).toBeFocused();
     await page.keyboard.press("ArrowDown");
     await expect(yoloOption).toBeFocused();
     await page.keyboard.press("Enter");

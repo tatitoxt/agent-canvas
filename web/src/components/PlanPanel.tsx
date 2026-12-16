@@ -231,6 +231,12 @@ function AutonomySelect({
           ref={menuRef}
           style={menuPos ?? { left: 0, top: 0, width: 0, visibility: "hidden" }}
           onKeyDown={(event) => {
+            if (event.key === "Tab") {
+              event.preventDefault();
+              event.stopPropagation();
+              closeAndFocusTrigger();
+              return;
+            }
             if (event.key === "Escape") {
               event.preventDefault();
               event.stopPropagation();
