@@ -185,7 +185,7 @@ test("Plan panel renders the durable dependency graph and records human decision
   await panel.getByPlaceholder("What should an agent do?").fill(`Human decision task ${suffix}`);
   await panel.getByPlaceholder("Context, acceptance criteria, constraints").fill("Created through the integrated Plan UI.");
   await panel.getByTestId("draft-autonomy-control").click();
-  await panel.getByRole("option", { name: "stop before this" }).click();
+  await page.getByRole("option", { name: "stop before this" }).click();
   const dependsList = panel.getByRole("listbox", { name: "Depends on" });
   const dependencyOptions = dependsList.getByRole("option");
   const foundationOption = dependencyOptions.filter({ hasText: `${foundationKey} — Foundation schema ${suffix}` });
@@ -311,7 +311,7 @@ test("Plan autonomy controls approve chains and restore stop gates", async ({ pa
     const autonomy = detail.getByTestId("task-autonomy-control");
     await expect(autonomy).toContainText("review every deliverable");
     await autonomy.click();
-    await detail.getByRole("option", { name: "YOLO chain" }).click();
+    await page.getByRole("option", { name: "YOLO chain" }).click();
 
     const rootNode = plan.locator(`[data-testid='plan-graph-task-${rootId}']`);
     const targetNode = plan.locator(`[data-testid='plan-graph-task-${targetId}']`);
@@ -325,7 +325,7 @@ test("Plan autonomy controls approve chains and restore stop gates", async ({ pa
     await expect(targetNode).toContainText("ready");
 
     await autonomy.click();
-    await detail.getByRole("option", { name: "stop before this" }).click();
+    await page.getByRole("option", { name: "stop before this" }).click();
     await expect(autonomy).toContainText("stop before this", { timeout: 8_000 });
     await expect(detail).toContainText("Proposed");
     await detail.getByRole("button", { name: "Approve" }).click();

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { createPortal } from "react-dom";
 import { getDaemonClient } from "../store/board-connect";
 import { useBoard } from "../store/board";
 import {
@@ -125,6 +126,7 @@ function AutonomySelect({
   ariaLabel: string;
 }) {
   const [open, setOpen] = useState(false);
+  const [menuPos, setMenuPos] = useState<{ left: number; top: number; width: number } | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -132,10 +134,38 @@ function AutonomySelect({
   useEffect(() => {
     if (!open) return;
     const closeOnOutsidePress = (event: PointerEvent) => {
-      if (!rootRef.current?.contains(event.target as Node)) setOpen(false);
+      const target = event.target as Node;
+      if (!rootRef.current?.contains(target) && !menuRef.current?.contains(target)) setOpen(false);
     };
     document.addEventListener("pointerdown", closeOnOutsidePress);
     return () => document.removeEventListener("pointerdown", closeOnOutsidePress);
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) {
+      setMenuPos(null);
+      return;
+    }
+    const updatePosition = () => {
+      const rect = triggerRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      const estimatedMenuHeight = 112;
+      const viewportPadding = 8;
+      const openUp = window.innerHeight - rect.bottom < estimatedMenuHeight + viewportPadding
+        && rect.top > estimatedMenuHeight + viewportPadding;
+      const left = Math.max(viewportPadding, Math.min(rect.left, window.innerWidth - rect.width - viewportPadding));
+      const top = openUp
+        ? Math.max(viewportPadding, rect.top - estimatedMenuHeight - 4)
+        : Math.max(viewportPadding, Math.min(window.innerHeight - estimatedMenuHeight - viewportPadding, rect.bottom + 4));
+      setMenuPos({ left, top, width: rect.width });
+    };
+    updatePosition();
+    window.addEventListener("resize", updatePosition);
+    window.addEventListener("scroll", updatePosition, true);
+    return () => {
+      window.removeEventListener("resize", updatePosition);
+      window.removeEventListener("scroll", updatePosition, true);
+    };
   }, [open]);
 
   useEffect(() => {
@@ -173,12 +203,13 @@ function AutonomySelect({
       >
         {autonomyLabel(value)}
       </button>
-      {open && !disabled && (
+      {open && !disabled && createPortal(
         <div
           className="plan-autonomy-menu"
           role="listbox"
           aria-label={ariaLabel}
           ref={menuRef}
+          style={menuPos ?? { left: 0, top: 0, width: 0, visibility: "hidden" }}
           onKeyDown={(event) => {
             if (event.key === "Escape") {
               event.preventDefault();
@@ -209,7 +240,8 @@ function AutonomySelect({
               </button>
             );
           })}
-        </div>
+        </div>,
+        document.body,
       )}
     </div>
   );
