@@ -755,6 +755,11 @@ test("Settings sections isolate controls and compact width collapses the sidebar
   await settings.getByRole("button", { name: "Clear settings search" }).click();
   await expect(settings.getByRole("tab", { name: "Appearance" })).toBeVisible();
 
+  await settings.getByLabel("Search settings").fill("Canvas minimap");
+  await expect(settings.getByRole("tab", { name: "Canvas", selected: true })).toBeVisible();
+  await expect(settings.getByText("Canvas minimap")).toBeVisible();
+  await settings.getByRole("button", { name: "Clear settings search" }).click();
+
   await settingsNode.evaluate((node) => {
     (node as HTMLElement).style.width = "420px";
     (node as HTMLElement).style.height = "520px";
