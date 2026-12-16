@@ -130,6 +130,7 @@ function AutonomySelect({
   const rootRef = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const focusMenuOnOpen = useRef(false);
 
   useEffect(() => {
     if (!open) return;
@@ -153,11 +154,12 @@ function AutonomySelect({
       const viewportPadding = 8;
       const openUp = window.innerHeight - rect.bottom < estimatedMenuHeight + viewportPadding
         && rect.top > estimatedMenuHeight + viewportPadding;
-      const left = Math.max(viewportPadding, Math.min(rect.left, window.innerWidth - rect.width - viewportPadding));
+      const width = Math.max(rect.width, 210);
+      const left = Math.max(viewportPadding, Math.min(rect.left, window.innerWidth - width - viewportPadding));
       const top = openUp
         ? Math.max(viewportPadding, rect.top - estimatedMenuHeight - 4)
         : Math.max(viewportPadding, Math.min(window.innerHeight - estimatedMenuHeight - viewportPadding, rect.bottom + 4));
-      setMenuPos({ left, top, width: rect.width });
+      setMenuPos({ left, top, width });
     };
     updatePosition();
     window.addEventListener("resize", updatePosition);
@@ -169,13 +171,14 @@ function AutonomySelect({
   }, [open]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || !menuPos || !focusMenuOnOpen.current) return;
     const frame = requestAnimationFrame(() => {
+      focusMenuOnOpen.current = false;
       const selected = menuRef.current?.querySelector<HTMLElement>('[aria-selected="true"]');
       (selected ?? menuRef.current?.querySelector<HTMLElement>('[role="option"]'))?.focus();
     });
     return () => cancelAnimationFrame(frame);
-  }, [open]);
+  }, [open, menuPos]);
 
   const closeAndFocusTrigger = () => {
     setOpen(false);
@@ -193,11 +196,15 @@ function AutonomySelect({
         aria-haspopup="listbox"
         aria-expanded={open}
         disabled={disabled}
-        onClick={() => setOpen((current) => !current)}
+        onClick={() => {
+          if (!open) focusMenuOnOpen.current = true;
+          setOpen(!open);
+        }}
         onKeyDown={(event) => {
           if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
           event.preventDefault();
           event.stopPropagation();
+          focusMenuOnOpen.current = true;
           setOpen(true);
         }}
       >

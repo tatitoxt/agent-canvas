@@ -701,6 +701,7 @@
   font: inherit;
   text-align: left;
   cursor: pointer;
+  white-space: nowrap;
 }
 
 .plan-autonomy-option:hover,

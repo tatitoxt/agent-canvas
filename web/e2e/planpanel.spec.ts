@@ -311,7 +311,12 @@ test("Plan autonomy controls approve chains and restore stop gates", async ({ pa
     const autonomy = detail.getByTestId("task-autonomy-control");
     await expect(autonomy).toContainText("review every deliverable");
     await autonomy.click();
-    await page.getByRole("option", { name: "YOLO chain" }).click();
+    const reviewOption = page.getByRole("option", { name: "review every deliverable" });
+    const yoloOption = page.getByRole("option", { name: "YOLO chain" });
+    await expect(reviewOption).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(yoloOption).toBeFocused();
+    await page.keyboard.press("Enter");
 
     const rootNode = plan.locator(`[data-testid='plan-graph-task-${rootId}']`);
     const targetNode = plan.locator(`[data-testid='plan-graph-task-${targetId}']`);
