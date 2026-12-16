@@ -29,7 +29,7 @@ fn usage() -> ! {
            artifact --kind K --title T [--path P] [--text T]\n\
            task status|ready [--board B] [--state S]\n\
            task show ID\n\
-           task propose --title T [--brief B] [--key K] [--depends A,B] [--autonomy A]\n\
+           task propose --title T [--brief B] [--key K] [--depends id:1,key] [--autonomy A]\n\
            task batch --file F|--json JSON [--board B]\n\
            task start ID | task note ID --text T | task ask ID --question Q [--wait]\n\
            task answer ID --text T | task finish ID --summary S\n\
@@ -141,13 +141,22 @@ fn control_request_id(prefix: &str) -> String {
     )
 }
 
-async fn connect_ready() -> Result<Ws> {
+async fn connect_ready_with_snapshot() -> Result<(Ws, Value)> {
     let mut ws = connect().await?;
-    let _ = wait_for(&mut ws, Duration::from_secs(10), |v| {
+    let snapshot = wait_for(&mut ws, Duration::from_secs(10), |v| {
         v["type"] == "snapshot"
     })
     .await?;
-    Ok(ws)
+    Ok((ws, snapshot))
+}
+
+fn task_board_from_snapshot(snapshot: &Value) -> Option<String> {
+    let agent_id = std::env::var("CANVAS_AGENT_ID").ok()?;
+    snapshot["agents"]
+        .as_array()?
+        .iter()
+        .find(|agent| agent["agent_id"].as_str() == Some(agent_id.as_str()))
+        .map(|agent| agent["board_id"].as_str().unwrap_or("main").to_string())
 }
 
 async fn plan_task_roundtrip(ws: &mut Ws, action: Value) -> Result<Value> {
@@ -172,11 +181,6 @@ async fn plan_task_roundtrip(ws: &mut Ws, action: Value) -> Result<Value> {
     Ok(reply["data"].clone())
 }
 
-async fn plan_task_request(action: Value) -> Result<Value> {
-    let mut ws = connect_ready().await?;
-    plan_task_roundtrip(&mut ws, action).await
-}
-
 fn has_flag(args: &[String], name: &str) -> bool {
     args.iter().any(|arg| arg == name)
 }
@@ -187,6 +191,18 @@ fn positional_task_id(args: &[String]) -> Result<i64> {
         .ok_or_else(|| anyhow::anyhow!("task id is required"))?
         .parse::<i64>()
         .context("task id must be numeric")
+}
+
+fn dependency_cli_ref(part: &str) -> Result<Value> {
+    if let Some(id) = part.strip_prefix("id:") {
+        return Ok(Value::from(
+            id.parse::<i64>()
+                .context("numeric dependency ids use 'id:N'")?,
+        ));
+    }
+    Ok(Value::from(
+        part.strip_prefix("key:").unwrap_or(part).to_string(),
+    ))
 }
 
 fn print_task_summary(task: &Value) {
@@ -355,8 +371,11 @@ pub async fn run(args: Vec<String>) -> Result<()> {
         "task" => {
             let action_name = rest.first().map(String::as_str).unwrap_or_else(|| usage());
             let args: &[String] = if rest.len() > 1 { &rest[1..] } else { &[] };
+            let (mut ws, snapshot) = connect_ready_with_snapshot().await?;
             let board = flag(args, "--board").unwrap_or_else(|| {
-                std::env::var("CANVAS_BOARD_ID").unwrap_or_else(|_| "main".into())
+                task_board_from_snapshot(&snapshot)
+                    .or_else(|| std::env::var("CANVAS_BOARD_ID").ok())
+                    .unwrap_or_else(|| "main".into())
             });
             let action = match action_name {
                 "status" => {
@@ -384,12 +403,8 @@ pub async fn run(args: Vec<String>) -> Result<()> {
                             .split(',')
                             .map(str::trim)
                             .filter(|part| !part.is_empty())
-                            .map(|part| {
-                                part.parse::<i64>()
-                                    .map(Value::from)
-                                    .unwrap_or_else(|_| Value::from(part))
-                            })
-                            .collect::<Vec<_>>());
+                            .map(dependency_cli_ref)
+                            .collect::<Result<Vec<_>>>()?);
                     }
                     if let Some(workspace) = flag(args, "--workspace") {
                         action["workspace_id"] = json!(workspace);
@@ -488,7 +503,6 @@ pub async fn run(args: Vec<String>) -> Result<()> {
                 object.remove("wait");
             }
             let data = if wait_for_answer {
-                let mut ws = connect_ready().await?;
                 plan_task_roundtrip(&mut ws, action).await?;
                 let Some(task_id) = asked_task_id else {
                     bail!("task ask --wait requires a numeric task id");
@@ -523,7 +537,7 @@ pub async fn run(args: Vec<String>) -> Result<()> {
                     }
                 }
             } else {
-                plan_task_request(action).await?
+                plan_task_roundtrip(&mut ws, action).await?
             };
             match action_name {
                 "status" | "ready" | "batch" => {
@@ -534,6 +548,12 @@ pub async fn run(args: Vec<String>) -> Result<()> {
                 "show" => {
                     let detail = &data["detail"];
                     print_task_summary(&detail["task"]);
+                    if let Some(brief) = detail["task"]["brief"]
+                        .as_str()
+                        .filter(|brief| !brief.is_empty())
+                    {
+                        println!("brief	{}", brief.replace('\n', " "));
+                    }
                     if let Some(question) = detail["task"]["pending_question"].as_str() {
                         println!("pending_question\t{question}");
                     }

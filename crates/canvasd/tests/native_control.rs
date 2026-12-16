@@ -133,12 +133,25 @@ impl ControlServer {
     }
 
     async fn ctl_with_token(&self, args: &[&str], agent_id: Option<&str>, token: &str) -> Output {
+        self.ctl_with_token_env(args, agent_id, token, &[]).await
+    }
+
+    async fn ctl_with_token_env(
+        &self,
+        args: &[&str],
+        agent_id: Option<&str>,
+        token: &str,
+        extra_env: &[(&str, &str)],
+    ) -> Output {
         let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_canvasctl"));
         cmd.args(args)
             .env("CANVAS_PORT", self.port.to_string())
             .env("CANVAS_TOKEN", token);
         if let Some(id) = agent_id {
             cmd.env("CANVAS_AGENT_ID", id);
+        }
+        for (key, value) in extra_env {
+            cmd.env(key, value);
         }
         cmd.output().await.unwrap()
     }
@@ -541,6 +554,148 @@ async fn canvasctl_plan_tasks_roundtrip_through_native_control() {
         shown.contains("finish_summary	native control done"),
         "{shown}"
     );
+}
+
+#[tokio::test]
+async fn canvasctl_task_uses_the_agents_current_board() {
+    let server = ControlServer::start().await;
+    server
+        .orchestrator
+        .store
+        .board_created("other", "Other")
+        .unwrap();
+    server
+        .orchestrator
+        .store
+        .agent_spawned(
+            "agent-other",
+            "worker",
+            "bash",
+            ".",
+            None,
+            "auto",
+            Some("other"),
+            None,
+        )
+        .unwrap();
+    let agent_token = server.auth.issue_agent_token("agent-other");
+
+    let proposed = server
+        .ctl(
+            &[
+                "task",
+                "propose",
+                "--board",
+                "other",
+                "--title",
+                "current board task",
+            ],
+            None,
+        )
+        .await;
+    assert!(
+        proposed.status.success(),
+        "propose failed: {}",
+        String::from_utf8_lossy(&proposed.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&proposed.stdout);
+    let task_id = stdout.split_whitespace().nth(1).unwrap().to_string();
+    let accepted = server
+        .ctl(&["task", "set-state", &task_id, "--state", "todo"], None)
+        .await;
+    assert!(
+        accepted.status.success(),
+        "accept failed: {}",
+        String::from_utf8_lossy(&accepted.stderr)
+    );
+
+    // A stale launch env must not pin the CLI to main: the live snapshot
+    // carries the agent's current board after moves or non-main spawns.
+    let ready = server
+        .ctl_with_token_env(
+            &["task", "ready"],
+            Some("agent-other"),
+            &agent_token,
+            &[("CANVAS_BOARD_ID", "main")],
+        )
+        .await;
+    assert!(
+        ready.status.success(),
+        "ready failed: {}",
+        String::from_utf8_lossy(&ready.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&ready.stdout).contains("current board task"),
+        "{}",
+        String::from_utf8_lossy(&ready.stdout)
+    );
+}
+
+#[tokio::test]
+async fn canvasctl_numeric_dependency_names_stay_task_keys() {
+    let server = ControlServer::start().await;
+    async fn propose(server: &ControlServer, args: &[&str]) -> i64 {
+        let output = server.ctl(args, None).await;
+        assert!(
+            output.status.success(),
+            "propose failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout)
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .parse::<i64>()
+            .unwrap()
+    }
+
+    // Seed id 1, then create a task whose caller-owned key is also "1".
+    let seeded_id = propose(&server, &["task", "propose", "--title", "seed"]).await;
+    let numeric_key_id = propose(
+        &server,
+        &["task", "propose", "--title", "numeric key", "--key", "1"],
+    )
+    .await;
+    assert!(numeric_key_id > seeded_id);
+    let child_id = propose(
+        &server,
+        &[
+            "task",
+            "propose",
+            "--title",
+            "numeric key child",
+            "--depends",
+            "1",
+        ],
+    )
+    .await;
+    let child = server
+        .orchestrator
+        .store
+        .plan_task_detail(child_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(child.task.depends_on, vec![numeric_key_id]);
+
+    let explicit_id_child = propose(
+        &server,
+        &[
+            "task",
+            "propose",
+            "--title",
+            "explicit id child",
+            "--depends",
+            &format!("id:{seeded_id}"),
+        ],
+    )
+    .await;
+    let child = server
+        .orchestrator
+        .store
+        .plan_task_detail(explicit_id_child)
+        .unwrap()
+        .unwrap();
+    assert_eq!(child.task.depends_on, vec![seeded_id]);
 }
 
 #[tokio::test]
