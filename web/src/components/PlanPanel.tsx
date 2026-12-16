@@ -112,7 +112,7 @@ function TaskCard({
   );
 }
 
-export function PlanPanel() {
+export function PlanPanel({ panelId }: { panelId?: string }) {
   const activeBoard = useBoard((state) => state.activeBoard);
   const planTasks = useBoard((state) => state.planTasks);
   const planFocus = useBoard((state) => state.planFocus);
@@ -139,6 +139,7 @@ export function PlanPanel() {
   const [startAgentId, setStartAgentId] = useState("");
   const [composer, setComposer] = useState<{ kind: "reject" | "sendback" | "note" | "answer" | "finish"; text: string } | null>(null);
   const handledPlanFocus = useRef(0);
+  const focusTarget = !panelId || panelId === "panel-plan";
 
   const tasks = useMemo(
     () => sortTasks(Object.values(planTasks).filter((task) => task.board_id === activeBoard)),
@@ -157,10 +158,10 @@ export function PlanPanel() {
   }, [activeBoard]);
 
   useEffect(() => {
-    if (!planFocus || handledPlanFocus.current === planFocus.n || !byId.has(planFocus.taskId)) return;
+    if (!focusTarget || !planFocus || handledPlanFocus.current === planFocus.n || !byId.has(planFocus.taskId)) return;
     handledPlanFocus.current = planFocus.n;
     setSelectedId(planFocus.taskId);
-  }, [planFocus, byId]);
+  }, [focusTarget, planFocus, byId]);
 
   useEffect(() => {
     setComposer(null);
