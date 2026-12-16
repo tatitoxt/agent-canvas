@@ -2,6 +2,7 @@ export type ConflictRadarAgent = {
   id: string;
   name: string;
   paths?: string[];
+  pathDetails?: Array<{ original_path?: string }>;
   workspace_id?: string | null;
   worktree?: string;
   branch?: string;
@@ -35,7 +36,15 @@ export function detectWorktreeConflicts(agents: ConflictRadarAgent[]): ConflictR
     if (!agent.worktree && !agent.branch) continue;
     const scope = conflictScope(agent);
     if (!scope) continue;
-    const paths = new Set((agent.paths ?? []).map(normalizePath).filter(Boolean));
+    const rawPaths = agent.paths ?? [];
+    const paths = new Set(rawPaths.map(normalizePath).filter(Boolean));
+    // A rename source no longer exists at its old path in this worktree, but
+    // merging it with a branch that edits that source still collides.
+    if (agent.pathDetails?.length === rawPaths.length) {
+      for (const detail of agent.pathDetails) {
+        if (detail.original_path) paths.add(normalizePath(detail.original_path));
+      }
+    }
     if (!paths.size) continue;
     let scoped = byScope.get(scope);
     if (!scoped) {

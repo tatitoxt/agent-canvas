@@ -41,6 +41,21 @@ describe("conflict radar", () => {
     expect(conflicts[0].scope).toBe("repo:/repo");
   });
 
+  it("treats a rename source as a collision path", () => {
+    const conflicts = detectWorktreeConflicts([
+      {
+        id: "a",
+        name: "A",
+        workspace_id: "w1",
+        worktree: "/repo/.canvas-worktrees/a",
+        paths: ["src/new-name.ts"],
+        pathDetails: [{ original_path: "src/old-name.ts" }],
+      },
+      { id: "b", name: "B", workspace_id: "w1", worktree: "/repo/.canvas-worktrees/b", paths: ["src/old-name.ts"] },
+    ]);
+    expect(conflicts.map((conflict) => conflict.path)).toEqual(["src/old-name.ts"]);
+  });
+
   it("ignores clean trees, duplicate paths inside one agent and unknown scopes", () => {
     expect(detectWorktreeConflicts([
       { id: "a", name: "A", workspace_id: "w1", worktree: "/repo/.canvas-worktrees/a", paths: [] },
