@@ -3,6 +3,7 @@ import {
   migratePendingPlanUiCanvas,
   movePlanUiSnapshotForCard,
   planUiCacheKey,
+  sanitizedPlanDraftScope,
   usePlanUiStore,
 } from "./planUi";
 
@@ -29,9 +30,25 @@ test("moving a Plan card carries its ephemeral draft to the destination board", 
   const moved = usePlanUiStore.getState().snapshots[target];
   expect(usePlanUiStore.getState().snapshots[source]).toBeUndefined();
   expect(moved?.title).toBe("draft proposal");
-  expect(moved?.workspaceId).toBe("");
-  expect(moved?.dependsOn).toEqual([]);
-  expect(moved?.draftRevision).not.toBe(7);
+  expect(moved?.workspaceId).toBe("source-workspace");
+  expect(moved?.dependsOn).toEqual([42]);
+  expect(moved?.draftRevision).toBe(7);
+});
+
+test("draft scope filters references missing from the current board", () => {
+  const sanitized = sanitizedPlanDraftScope("source-workspace", [42, 43], [], [
+    { id: 43, workspace_id: null },
+  ]);
+
+  expect(sanitized).toEqual({ workspaceId: "", dependsOn: [43] });
+});
+
+test("draft scope keeps references when their workspace moved with the card", () => {
+  const sanitized = sanitizedPlanDraftScope("workspace-1", [42], [{ id: "workspace-1" }], [
+    { id: 42, workspace_id: "workspace-1" },
+  ]);
+
+  expect(sanitized).toEqual({ workspaceId: "workspace-1", dependsOn: [42] });
 });
 
 test("first canvas connection migrates pending Plan drafts without touching other canvases", () => {

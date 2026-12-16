@@ -95,17 +95,31 @@ export const usePlanUiStore = create<PlanUiStore>()((set) => ({
   }),
 }));
 
+export function sanitizedPlanDraftScope(
+  workspaceId: string,
+  dependsOn: number[],
+  workspaces: Array<{ id: string }>,
+  tasks: Array<{ id: number; workspace_id?: string | null }>,
+): { workspaceId: string; dependsOn: number[] } {
+  const scopedWorkspaceId = workspaceId && workspaces.some((workspace) => workspace.id === workspaceId)
+    ? workspaceId
+    : "";
+  const validDependencyIds = new Set(
+    tasks
+      .filter((task) => scopedWorkspaceId ? task.workspace_id === scopedWorkspaceId : !task.workspace_id)
+      .map((task) => task.id),
+  );
+  return {
+    workspaceId: scopedWorkspaceId,
+    dependsOn: dependsOn.filter((id) => validDependencyIds.has(id)),
+  };
+}
+
 export function movePlanUiSnapshotForCard(canvasId: string | null | undefined, panelId: string, fromBoard: string, toBoard: string) {
   const fromKey = planUiCacheKey(canvasId, fromBoard, panelId);
   const toKey = planUiCacheKey(canvasId, toBoard, panelId);
   if (!usePlanUiStore.getState().snapshots[fromKey]) return;
   usePlanUiStore.getState().moveSnapshot(fromKey, toKey);
-  usePlanUiStore.getState().updateSnapshot(toKey, (current) => ({
-    ...current,
-    workspaceId: "",
-    dependsOn: [],
-    draftRevision: nextPlanDraftRevision(),
-  }));
 }
 
 export function migratePendingPlanUiCanvas(canvasId: string) {

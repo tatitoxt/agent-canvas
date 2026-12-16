@@ -5,6 +5,7 @@ import {
   EMPTY_PLAN_UI_SNAPSHOT,
   nextPlanDraftRevision,
   planUiCacheKey,
+  sanitizedPlanDraftScope,
   usePlanUiStore,
   type PlanComposer,
   type PlanUiSnapshot,
@@ -55,6 +56,7 @@ function clearSavedPlanDraft(submittedRevision: number, submittedSelectedId: num
       title: "",
       brief: "",
       key: "",
+      workspaceId: "",
       priority: 0,
       autonomy: "review",
       dependsOn: [],
@@ -319,14 +321,20 @@ function PlanPanelInner({ panelId }: { panelId?: string }) {
     if (!trimmed) return;
     const submittedRevision = draftRevision;
     const submittedSelectedId = selectedId;
+    const submittedScope = sanitizedPlanDraftScope(workspaceId, dependsOn, visibleWorkspaces, tasks);
+    const submittedWorkspaceId = submittedScope.workspaceId;
+    const submittedDependsOn = submittedScope.dependsOn;
+    if (workspaceId !== submittedWorkspaceId || dependsOn.length !== submittedDependsOn.length) {
+      notify("Workspace and dependencies from another board were left out of this proposal.");
+    }
     const data = await run({
       op: "propose",
       board_id: activeBoard,
       title: trimmed,
       brief: brief.trim(),
       task_key: key.trim() || null,
-      depends_on: dependsOn,
-      workspace_id: workspaceId || null,
+      depends_on: submittedDependsOn,
+      workspace_id: submittedWorkspaceId || null,
       priority,
       autonomy,
     }, "Plan task proposed.");

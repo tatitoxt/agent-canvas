@@ -340,6 +340,10 @@ test("Inbox Plan navigation preserves drafts in their original board", async ({ 
     await plan.locator(`[data-testid='plan-graph-task-${mainTaskId}'],[data-testid='plan-task-${mainTaskId}']`).click();
     await plan.getByTestId("plan-detail").getByRole("button", { name: "Add note" }).click();
     await plan.locator(".plan-composer textarea").fill(noteDraft);
+    const mainDependency = plan.getByRole("option").filter({ hasText: mainTitle });
+    await expect(mainDependency).toHaveCount(1);
+    await mainDependency.click();
+    await expect(mainDependency).toHaveAttribute("aria-selected", "true");
 
     await page.locator(".cv-topbar-fuse").getByRole("button", { name: "Inbox", exact: true }).click();
     const inbox = page.locator(".react-flow__node-panel [data-panel='inbox']").first();
@@ -365,8 +369,19 @@ test("Inbox Plan navigation preserves drafts in their original board", async ({ 
     await page.getByTestId("move-card-board-main").click();
     await expect.poll(() => new URL(page.url()).searchParams.get("board"), { timeout: 8_000 }).toBe("main");
     await expect(plan.locator(".plan-form input").first()).toHaveValue(draftTitle);
+    await expect(mainDependency).toHaveAttribute("aria-selected", "true");
+
+    await plan.click({ button: "right", position: { x: 40, y: 12 } });
+    await page.getByRole("button", { name: "Move to board ▸" }).click();
+    await page.getByTestId(`move-card-board-${moveBoardId}`).click();
+    await expect.poll(() => new URL(page.url()).searchParams.get("board"), { timeout: 8_000 }).toBe(moveBoardId);
+    await plan.getByRole("button", { name: "Add proposal" }).click();
+    await expect(plan).toContainText(draftTitle, { timeout: 8_000 });
+    await expect(plan.getByTestId("plan-detail")).toContainText(draftTitle);
+    await expect(plan.getByTestId("plan-detail")).not.toContainText("Depends on");
   } finally {
     removePlanTasksForBoard(repo, boardId);
+    removePlanTasksForBoard(repo, moveBoardId);
     removePlanTasksForBoard(repo, "main");
     await deleteBoard(port, token, boardId);
     await deleteBoard(port, token, moveBoardId);
