@@ -906,6 +906,7 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
                   board_id: a.board_id ?? "main",
                   account_label: a.account_label ?? null,
                   worktree: a.worktree || undefined,
+                  repo: a.repo || undefined,
                   session: a.session ?? null,
                   output_bytes: a.output_bytes,
                   usage: a.usage,

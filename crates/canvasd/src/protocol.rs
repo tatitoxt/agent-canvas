@@ -1401,6 +1401,10 @@ pub struct SnapshotAgent {
     pub name: String,
     pub command: String,
     pub worktree: String,
+    /// Repository root this agent's worktree belongs to. Older daemons omit
+    /// it, so clients keep path/workspace inference as a compatibility fallback.
+    #[serde(default)]
+    pub repo: Option<String>,
     pub status: String,
     #[serde(default)]
     pub status_source: StatusSource,
