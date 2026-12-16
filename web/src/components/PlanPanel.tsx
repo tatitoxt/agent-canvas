@@ -321,11 +321,18 @@ function PlanPanelInner({ panelId }: { panelId?: string }) {
     if (!trimmed) return;
     const submittedRevision = draftRevision;
     const submittedSelectedId = selectedId;
-    const submittedScope = sanitizedPlanDraftScope(workspaceId, dependsOn, visibleWorkspaces, tasks);
+    const submittedScope = draftScope;
     const submittedWorkspaceId = submittedScope.workspaceId;
     const submittedDependsOn = submittedScope.dependsOn;
     if (workspaceId !== submittedWorkspaceId || dependsOn.length !== submittedDependsOn.length) {
-      notify("Workspace and dependencies from another board were left out of this proposal.");
+      updateUi((current) => ({
+        ...current,
+        workspaceId: submittedWorkspaceId,
+        dependsOn: submittedDependsOn,
+        draftRevision: nextPlanDraftRevision(),
+      }));
+      notify("The proposal's workspace or dependencies moved boards. Review the updated scope, then save it again.");
+      return;
     }
     const data = await run({
       op: "propose",
@@ -371,8 +378,12 @@ function PlanPanelInner({ panelId }: { panelId?: string }) {
     if (data) clearSavedPlanComposer(submittedTaskId, submittedComposer);
   };
 
+  const draftScope = useMemo(
+    () => sanitizedPlanDraftScope(workspaceId, dependsOn, visibleWorkspaces, tasks),
+    [workspaceId, dependsOn, visibleWorkspaces, tasks],
+  );
   const dependencyOptions = tasks.filter((task) =>
-    workspaceId ? task.workspace_id === workspaceId : !task.workspace_id,
+    draftScope.workspaceId ? task.workspace_id === draftScope.workspaceId : !task.workspace_id,
   );
   const startableAgents = selected
     ? Object.values(agents).filter((agent) =>
@@ -431,7 +442,7 @@ function PlanPanelInner({ panelId }: { panelId?: string }) {
             </label>
             <label>
               Workspace
-              <select value={workspaceId} onChange={(event) => { setWorkspaceId(event.target.value); setDependsOn([]); }}>
+              <select value={draftScope.workspaceId} onChange={(event) => { setWorkspaceId(event.target.value); setDependsOn([]); }}>
                 <option value="">Board</option>
                 {visibleWorkspaces.map((workspace) => <option key={workspace.id} value={workspace.id}>{workspace.name}</option>)}
               </select>

@@ -298,6 +298,7 @@ test("Inbox Plan navigation preserves drafts in their original board", async ({ 
     const title = `Cross-board question ${suffix}`;
     const draftTitle = `Unsaved main-board proposal ${suffix}`;
     const mainTitle = `Main-board note target ${suffix}`;
+    const destinationTitle = `Destination-board prerequisite ${suffix}`;
     const noteDraft = `Unsaved note draft ${suffix}`;
     const question = `Should the migration run in board ${suffix}?`;
     const created = await planAction(port, token, {
@@ -316,6 +317,13 @@ test("Inbox Plan navigation preserves drafts in their original board", async ({ 
       task_key: `E2E-XMAIN-${suffix}`,
     });
     const mainTaskId = mainCreated.detail.task.id;
+    await planAction(port, token, {
+      op: "propose",
+      board_id: moveBoardId,
+      title: destinationTitle,
+      brief: "A destination-board task that must stay selectable after the move.",
+      task_key: `E2E-XDEST-${suffix}`,
+    });
     await planAction(port, token, { op: "set_state", task_id: taskId, state: "todo", reason: "approved for e2e" });
     await planAction(port, token, { op: "start", task_id: taskId });
     await planAction(port, token, { op: "ask", task_id: taskId, question });
@@ -375,6 +383,9 @@ test("Inbox Plan navigation preserves drafts in their original board", async ({ 
     await page.getByRole("button", { name: "Move to board ▸" }).click();
     await page.getByTestId(`move-card-board-${moveBoardId}`).click();
     await expect.poll(() => new URL(page.url()).searchParams.get("board"), { timeout: 8_000 }).toBe(moveBoardId);
+    await expect(plan.getByRole("option").filter({ hasText: destinationTitle })).toHaveCount(1);
+    await plan.getByRole("button", { name: "Add proposal" }).click();
+    await expect(plan.getByRole("button", { name: "Add proposal" })).toBeVisible();
     await plan.getByRole("button", { name: "Add proposal" }).click();
     await expect(plan).toContainText(draftTitle, { timeout: 8_000 });
     await expect(plan.getByTestId("plan-detail")).toContainText(draftTitle);
