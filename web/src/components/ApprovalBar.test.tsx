@@ -63,6 +63,17 @@ it("renders the approval queue and navigates without losing the selected request
   expect(host.textContent).toContain("zed · 2/2");
 });
 
+it("expands long command previews for touch and keyboard users", async () => {
+  await act(async () => root.render(<ApprovalBar />));
+  const command = [...host.querySelectorAll("button")].find((candidate) => candidate.getAttribute("aria-expanded") === "false") as HTMLButtonElement;
+  expect(command).toBeTruthy();
+  expect(command.style.whiteSpace).toBe("nowrap");
+
+  await act(async () => { command.click(); });
+  expect(command.getAttribute("aria-expanded")).toBe("true");
+  expect(command.style.whiteSpace).toBe("pre-wrap");
+});
+
 it("sends allow immediately but requires a second step for always", async () => {
   const approveInput = vi.fn(async () => true);
   const approveAlways = vi.fn(async () => true);

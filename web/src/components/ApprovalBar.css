@@ -1,0 +1,16 @@
+.cv-approval-command {
+  appearance: none;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  display: block;
+  padding: 0;
+  text-align: left;
+  width: 100%;
+}
+
+.cv-approval-command:focus-visible {
+  border-radius: 3px;
+  outline: 2px solid var(--cv-accent);
+  outline-offset: 2px;
+}

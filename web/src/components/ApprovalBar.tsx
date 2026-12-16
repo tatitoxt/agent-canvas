@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useBoard } from "../store/board";
 import { Icon } from "./icons";
+import "./ApprovalBar.css";
 
 const mono: React.CSSProperties = {
   fontFamily: "var(--cv-mono, ui-monospace, monospace)",
@@ -37,6 +38,7 @@ export function ApprovalBar({ rightLane = 0 }: { rightLane?: number }) {
   const openPanelNode = useBoard((s) => s.openPanelNode);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [confirmAlways, setConfirmAlways] = useState<string | null>(null);
+  const [expandedCommand, setExpandedCommand] = useState(false);
 
   const held = useMemo(
     () => Object.entries(approvals)
@@ -47,6 +49,7 @@ export function ApprovalBar({ rightLane = 0 }: { rightLane?: number }) {
   const current = held[currentIndex];
   useEffect(() => {
     setConfirmAlways(null);
+    setExpandedCommand(false);
   }, [current?.id, current?.line]);
   useEffect(() => {
     if (!confirmAlways) return;
@@ -106,7 +109,7 @@ export function ApprovalBar({ rightLane = 0 }: { rightLane?: number }) {
             flex: "none",
           }}
         />
-        <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 2 }}>
+        <div style={{ flex: "1 1 180px", minWidth: 0, display: "flex", flexDirection: "column", gap: 2 }}>
           <div style={{ display: "flex", alignItems: "baseline", gap: 7, minWidth: 0 }}>
             <strong style={{ color: "var(--cv-ink)", fontSize: "var(--cv-text-xxs)", fontWeight: 700, flex: "none" }}>
               {held.length} approval{held.length === 1 ? "" : "s"}
@@ -115,18 +118,24 @@ export function ApprovalBar({ rightLane = 0 }: { rightLane?: number }) {
               {current.name}{many ? ` · ${currentIndex + 1}/${held.length}` : ""}
             </span>
           </div>
-          <code
-            title={current.line}
+          <button
+            type="button"
+            className="cv-approval-command"
+            aria-expanded={expandedCommand}
+            title={expandedCommand ? "collapse command preview" : "show full command"}
+            onClick={() => setExpandedCommand((expanded) => !expanded)}
             style={{
               ...mono,
               color: "var(--cv-waiting)",
-              overflow: "hidden",
-              textOverflow: "ellipsis",
-              whiteSpace: "nowrap",
+              maxHeight: expandedCommand ? 96 : undefined,
+              overflow: expandedCommand ? "auto" : "hidden",
+              textOverflow: expandedCommand ? undefined : "ellipsis",
+              whiteSpace: expandedCommand ? "pre-wrap" : "nowrap",
+              wordBreak: "break-word",
             }}
           >
             {current.line}
-          </code>
+          </button>
         </div>
         {many && (
           <div style={{ display: "flex", alignItems: "center", gap: 3, flex: "none" }}>
