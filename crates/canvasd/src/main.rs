@@ -3005,7 +3005,9 @@ fn run_automation_row(state: &Arc<AppState>, row: store::AutomationRow, schedule
                 Some(at) => state
                     .store
                     .automation_record_tick(&automation_id, at, Some(&agent_id)),
-                None => state.store.automation_ran(&automation_id),
+                None => state
+                    .store
+                    .automation_manual_started(&automation_id, &agent_id),
             };
             if let Err(e) = receipt {
                 warn!(error=%e,"automation receipt unavailable");
@@ -3546,6 +3548,7 @@ async fn main() -> Result<()> {
             ) else {
                 continue;
             };
+            canvasd::control::restore_automation_guardrail(&state.store, &state.agents, &id);
             // Fresh agent-bound credentials for canvasctl inside the
             // reattached shell. New shim-backed shells never receive
             // CANVAS_TOKEN in their environment; shells launched by older

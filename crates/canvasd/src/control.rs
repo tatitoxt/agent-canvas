@@ -416,6 +416,17 @@ fn worktree_repo_root(worktree: &Path) -> Option<std::path::PathBuf> {
     repo
 }
 
+/// Restore automation guardrails for a reattached agent after daemon/app
+/// handover. Returns false when the agent was not launched by a correlated
+/// automation occurrence or the automation no longer exists.
+pub fn restore_automation_guardrail(store: &Store, agents: &AgentManager, agent_id: &str) -> bool {
+    let Ok(Some((idle_secs, on_approval))) = store.automation_guardrails_for_agent(agent_id) else {
+        return false;
+    };
+    agents.set_automation(agent_id, idle_secs.max(0) as u64, on_approval == "deny");
+    true
+}
+
 /// Build the versioned Snapshot server message exactly once for both
 /// runtimes. Everything in this shape is store-derived except live statuses,
 /// transcript sizes, diff summaries, detected CLI identities, and the repo

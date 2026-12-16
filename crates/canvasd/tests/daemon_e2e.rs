@@ -1325,6 +1325,103 @@ async fn automation_guardrails_fire() {
     );
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn restart_restores_automation_guardrails_for_reattached_agent() {
+    let mut d = Daemon::start();
+    let (mut ws, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .unwrap();
+    let _ = next_ctrl(&mut ws, Duration::from_secs(3)).await;
+
+    ws.send(Message::Text(
+        json!({
+            "cmd": "create_automation",
+            "name": "restart-guardrails",
+            "prompt": "sleep 60",
+            "command": "bash",
+            "workspace_id": null,
+            "permission": "supervised",
+            "idle_secs": 30,
+            "on_approval": "deny"
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let seen = collect_until(&mut ws, Duration::from_secs(4), |m| {
+        m["type"] == "automation_saved"
+    })
+    .await;
+    let automation_id = seen
+        .iter()
+        .find(|m| m["type"] == "automation_saved")
+        .unwrap()["automation"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    ws.send(Message::Text(
+        json!({"cmd":"run_automation","automation_id":automation_id})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let seen = collect_until(&mut ws, Duration::from_secs(5), |m| m["type"] == "spawned").await;
+    let agent_id = seen.iter().find(|m| m["type"] == "spawned").unwrap()["agent_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    drop(ws);
+
+    d.restart();
+    let (mut ws, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .unwrap();
+    let seen = collect_until(&mut ws, Duration::from_secs(5), |m| m["type"] == "snapshot").await;
+    let snapshot = seen
+        .iter()
+        .find(|m| m["type"] == "snapshot")
+        .expect("restart snapshot");
+    let agent = snapshot["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|agent| agent["agent_id"] == agent_id)
+        .expect("automation agent in restart snapshot");
+    assert_ne!(
+        agent["status"].as_str().unwrap(),
+        "exited",
+        "daemon restart must reattach the still-running automation shell"
+    );
+
+    ws.send(Message::Binary(
+        pty_frame(&agent_id, b"rm -rf ./e2e-no-such-dir\n").into(),
+    ))
+    .await
+    .unwrap();
+    let seen = collect_until(&mut ws, Duration::from_secs(5), |m| {
+        m["type"] == "needs_attention" || m["type"] == "needs_approval"
+    })
+    .await;
+    assert!(
+        seen.iter().any(|m| {
+            m["type"] == "needs_attention"
+                && m["reason"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("automation policy denied")
+        }),
+        "reattached automation agent must restore its deny guardrail: {seen:?}"
+    );
+    assert!(
+        !seen.iter().any(|m| m["type"] == "needs_approval"),
+        "restored deny guardrail must not degrade to an operator approval: {seen:?}"
+    );
+}
+
 /// Chain fallback end-to-end: a workspace chain of fake CLIs where `claude`
 /// dies at launch and `codex` idles. The daemon must announce the original
 /// spawn, then a replacement spawned as the next chain entry with
