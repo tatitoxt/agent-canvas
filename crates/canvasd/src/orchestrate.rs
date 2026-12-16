@@ -879,6 +879,11 @@ impl Orchestrator {
                                     to: new_id.clone(),
                                 });
                             }
+                            if let Err(error) =
+                                watcher.store.automation_reassign_agent(&id, &new_id)
+                            {
+                                tracing::warn!(%error, from = %id, to = %new_id, "could not move automation run to fallback agent");
+                            }
                             let edge = watcher.pending_results.lock().unwrap().remove(&id);
                             if let Some(edge) = edge {
                                 // The replacement may have exited in the microseconds
