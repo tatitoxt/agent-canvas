@@ -138,13 +138,14 @@ export function prepareInlineCommentsPrompt(comments: InlineReviewComment[]): Pr
     while (bodyCap > 80 && build([normalize(comments[0], bodyCap)]).bytes > CONTEXT_CAP) {
       bodyCap = Math.floor(bodyCap / 2);
     }
-    included = [normalize(comments[0], bodyCap)];
+    const smallest = normalize(comments[0], bodyCap);
+    included = build([smallest]).bytes <= CONTEXT_CAP ? [smallest] : [];
   }
 
   const built = build(included);
   return {
     ...built,
-    truncated: included.length < comments.length || comments.some((comment, index) => included[index]?.comment !== comment.body.trim()),
+    truncated: included.length < comments.length || included.some((comment) => comment.truncated),
     includedCount: included.length,
     omittedCount: comments.length - included.length,
   };

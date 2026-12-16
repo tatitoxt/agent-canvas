@@ -138,4 +138,13 @@ describe("inline review comments", () => {
     expect(prepared.omittedCount).toBe(comments.length - prepared.includedCount);
     expect(() => JSON.parse(prepared.prompt.split("Payload: ")[1])).not.toThrow();
   });
+
+  it("omits one unsendable comment instead of exceeding the input cap", async () => {
+    const { prepareInlineCommentsPrompt } = await import("./reviewContext");
+    const prepared = prepareInlineCommentsPrompt([{ ...makeComment(), filePath: `src/${"nested/".repeat(500)}app.ts` }]);
+    expect(prepared.includedCount).toBe(0);
+    expect(prepared.omittedCount).toBe(1);
+    expect(prepared.truncated).toBe(true);
+    expect(prepared.bytes).toBeLessThanOrEqual(3600);
+  });
 });
