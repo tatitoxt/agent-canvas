@@ -252,30 +252,50 @@ test("compact resize keeps bottom chrome at the bottom and avoids it", async ({ 
 });
 
 test("narrow bottom dock scales in place instead of relocating", async ({ page }) => {
-  await page.setViewportSize({ width: 480, height: 620 });
+  await page.setViewportSize({ width: 390, height: 620 });
   await boot(page);
-  const geometry = await page.evaluate(() => {
+  const readGeometry = () => page.evaluate(() => {
     const dock = document.querySelector<HTMLElement>(".cv-bottom-dock");
     const shortcuts = document.querySelector<HTMLElement>(".cv-bottom-dock-shortcuts-wrap")?.getBoundingClientRect();
     const dex = document.querySelector<HTMLElement>(".cv-bottom-dock-dex-wrap")?.getBoundingClientRect();
-    if (!dock || !shortcuts || !dex) return null;
+    const thread = document.querySelector<HTMLElement>("button[title='Open the Clave thread']")?.getBoundingClientRect();
+    const zoomNav = Array.from(document.querySelectorAll<HTMLElement>(".cv-right-rail nav"))
+      .find((nav) => nav.querySelector("button[title='Zoom out']"))
+      ?.getBoundingClientRect();
+    if (!dock || !shortcuts || !dex || !thread || !zoomNav) return null;
+    const overlap = (a: DOMRect, b: DOMRect) =>
+      Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left))
+      * Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
     return {
       scale: new DOMMatrixReadOnly(getComputedStyle(dock).transform).a,
       shortcutsTop: shortcuts.top,
       dexTop: dex.top,
       dockLeft: dock.getBoundingClientRect().left,
       dockRight: dock.getBoundingClientRect().right,
+      threadRight: thread.right,
+      zoomOverlap: overlap(dex, zoomNav),
       viewportHeight: window.innerHeight,
       viewportWidth: window.innerWidth,
+      overflowX: getComputedStyle(document.documentElement).overflowX,
     };
   });
-  expect(geometry).toBeTruthy();
-  expect(geometry!.scale).toBeGreaterThan(0.8);
-  expect(geometry!.scale).toBeLessThan(0.9);
-  expect(geometry!.shortcutsTop).toBeGreaterThan(geometry!.viewportHeight * 0.65);
-  expect(geometry!.dexTop).toBeGreaterThan(geometry!.viewportHeight * 0.65);
-  expect(geometry!.dockLeft).toBeGreaterThanOrEqual(0);
-  expect(geometry!.dockRight).toBeLessThanOrEqual(geometry!.viewportWidth + 1);
+  await expect.poll(async () => (await readGeometry())?.scale).toBeGreaterThan(0.49);
+  const narrow = await readGeometry();
+  expect(narrow).toBeTruthy();
+  expect(narrow!.scale).toBeLessThan(0.52);
+  expect(narrow!.shortcutsTop).toBeGreaterThan(narrow!.viewportHeight * 0.65);
+  expect(narrow!.dexTop).toBeGreaterThan(narrow!.viewportHeight * 0.65);
+  expect(narrow!.dockLeft).toBeGreaterThanOrEqual(0);
+  expect(narrow!.dockRight).toBeLessThanOrEqual(narrow!.viewportWidth + 1);
+  expect(narrow!.threadRight).toBeLessThanOrEqual(narrow!.viewportWidth);
+  expect(narrow!.zoomOverlap).toBe(0);
+  expect(narrow!.overflowX).toBe("hidden");
+
+  await page.setViewportSize({ width: 600, height: 620 });
+  await expect.poll(async () => (await readGeometry())?.scale).toBeGreaterThan(0.77);
+  const medium = await readGeometry();
+  expect(medium!.scale).toBeLessThan(0.82);
+  expect(medium!.zoomOverlap).toBe(0);
 });
 
 test("resize affordance is invisible — no visible dots, fat perimeter hit zones", async ({ page }) => {

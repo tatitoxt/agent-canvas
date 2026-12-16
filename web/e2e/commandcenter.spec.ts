@@ -128,7 +128,7 @@ test("Command Center dock reserves a persistent project lane", async ({ page },i
   const compactDexBox=await dex.boundingBox();
   expect(compactDockBox).toBeTruthy();
   expect(compactDexBox).toBeTruthy();
-  expect(compactDockBox!.y).toBeGreaterThanOrEqual(compactDexBox!.y + compactDexBox!.height - 1);
+  expect(compactDockBox!.y + compactDockBox!.height).toBeLessThanOrEqual(compactDexBox!.y + 1);
   await page.screenshot({path:info.outputPath("compact.png")});
 
   await page.setViewportSize({width:640,height:360});
@@ -136,7 +136,7 @@ test("Command Center dock reserves a persistent project lane", async ({ page },i
   const shortDexBox=await dex.boundingBox();
   expect(shortDockBox).toBeTruthy();
   expect(shortDexBox).toBeTruthy();
-  expect(shortDockBox!.y).toBeGreaterThanOrEqual(shortDexBox!.y + shortDexBox!.height - 1);
+  expect(shortDockBox!.y + shortDockBox!.height).toBeLessThanOrEqual(shortDexBox!.y + 1);
   expect(shortDockBox!.height).toBeGreaterThanOrEqual(170);
   const zoomBox = await page.locator("button[title='Zoom out']").evaluate((el) => el.closest("nav")?.getBoundingClientRect());
   expect(zoomBox).toBeTruthy();
@@ -147,13 +147,13 @@ test("Command Center dock reserves a persistent project lane", async ({ page },i
   await page.screenshot({path:info.outputPath("compact-short.png")});
 
   await page.setViewportSize({width:400,height:360});
-  await expect(shortcuts).toBeHidden();
+  await expect(shortcuts).toBeVisible();
   await expect(dex).toBeVisible();
   const narrowShortDockBox=await dock.boundingBox();
   const narrowShortDexBox=await dex.boundingBox();
   expect(narrowShortDockBox).toBeTruthy();
   expect(narrowShortDexBox).toBeTruthy();
-  expect(narrowShortDockBox!.y).toBeGreaterThanOrEqual(narrowShortDexBox!.y + narrowShortDexBox!.height - 1);
+  expect(narrowShortDockBox!.y + narrowShortDockBox!.height).toBeLessThanOrEqual(narrowShortDexBox!.y + 1);
   expect(narrowShortDockBox!.height).toBeGreaterThanOrEqual(170);
   await expect(dock.getByLabel("Filter projects and agents")).toBeVisible();
 
@@ -162,8 +162,8 @@ test("Command Center dock reserves a persistent project lane", async ({ page },i
   await expect.poll(async () => {
     const dockBox=await dock.boundingBox();
     const dexBox=await dex.boundingBox();
-    return dockBox && dexBox ? dockBox.y - (dexBox.y + dexBox.height - 1) : -1;
-  }).toBeGreaterThanOrEqual(0);
+    return dockBox && dexBox ? dexBox.y - (dockBox.y + dockBox.height) : -999;
+  }).toBeGreaterThanOrEqual(-1);
   const grownDockBox=await dock.boundingBox();
   const grownDexBox=await dex.boundingBox();
   expect(grownDockBox).toBeTruthy();
