@@ -172,18 +172,16 @@ fn temp_git_repo(tag: &str) -> std::path::PathBuf {
         uuid::Uuid::new_v4().simple()
     ));
     std::fs::create_dir_all(&repo).unwrap();
-    for args in [vec!["init", "-q"], vec!["add", "."]] {
-        let output = Command::new("git")
-            .args(&args)
-            .current_dir(&repo)
-            .output()
-            .expect("initialize workspace repo");
-        assert!(
-            output.status.success(),
-            "git {args:?} failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
+    let init = Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&repo)
+        .output()
+        .expect("initialize workspace repo");
+    assert!(
+        init.status.success(),
+        "git init failed: {}",
+        String::from_utf8_lossy(&init.stderr)
+    );
     std::fs::write(repo.join("seed.txt"), "workspace seed").unwrap();
     let add = Command::new("git")
         .args(["add", "seed.txt"])
