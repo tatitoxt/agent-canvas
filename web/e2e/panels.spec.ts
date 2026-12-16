@@ -3117,6 +3117,9 @@ test("panel chrome minimizes, restores, and closes with accessible controls", as
       ".cv-bottom-dock-actions",
       ".cv-bottom-dock-dex-wrap",
       ".react-flow__controls",
+      ".react-flow__minimap",
+      ".cv-minimap-empty",
+      ".cv-minimap-resize",
     ].map((selector) => [
       selector,
       Array.from(document.querySelectorAll<HTMLElement>(selector)).reduce((sum, el) => sum + overlap(cardRect, el.getBoundingClientRect()), 0),

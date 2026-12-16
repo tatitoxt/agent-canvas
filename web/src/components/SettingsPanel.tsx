@@ -321,7 +321,7 @@ function proportionalSettingsScale(width: number) {
 }
 
 /** App settings — theme, terminal font, OS notifications, canvas
- * housekeeping, daemon link and a keyboard cheat-sheet. */
+ * housekeeping, daemon link and editable keyboard shortcuts. */
 export function SettingsPanel() {
   const theme = useBoard((s) => s.theme);
   const setTheme = useBoard((s) => s.setTheme);

@@ -883,7 +883,7 @@
 
 .connector-form {
   display: grid;
-  grid-template-columns: minmax(120px, 0.8fr) minmax(180px, 1.4fr) auto;
+  grid-template-columns: minmax(80px, 0.8fr) minmax(120px, 1.4fr) auto;
   gap: 8px;
   align-items: end;
   border: 1px solid var(--cv-hairline);
@@ -942,7 +942,7 @@
 }
 
 .connector-grant-form {
-  grid-template-columns: minmax(82px, 0.55fr) minmax(140px, 1fr) minmax(150px, 1fr) auto;
+  grid-template-columns: minmax(60px, 0.55fr) minmax(85px, 1fr) minmax(90px, 1fr) auto;
   margin-bottom: 8px;
 }
 
@@ -1055,7 +1055,7 @@
 
 .settings-cli-row {
   display: grid;
-  grid-template-columns: minmax(118px, 0.95fr) minmax(205px, 1.7fr) minmax(98px, 0.75fr) minmax(105px, 0.8fr);
+  grid-template-columns: minmax(70px, 0.95fr) minmax(130px, 1.7fr) minmax(55px, 0.75fr) minmax(70px, 0.8fr);
   gap: 12px;
   align-items: center;
   padding: 9px 11px;
