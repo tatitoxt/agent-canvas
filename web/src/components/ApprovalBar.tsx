@@ -73,7 +73,7 @@ export function ApprovalBar({ rightLane = 0 }: { rightLane?: number }) {
         left: 0,
         right: rightLane,
         bottom: "calc(var(--cv-control-clearance, 64px) + 46px)",
-        zIndex: 46,
+        zIndex: 28,
         display: "flex",
         justifyContent: "center",
         pointerEvents: "none",

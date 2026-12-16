@@ -19,7 +19,7 @@ export function CommandDock({ docked, railLane }: { docked: boolean; railLane: n
         bottom: 76,
         right: railLane,
         width: docked ? 320 : `min(320px, calc(100vw - ${railLane + 16}px))`,
-        zIndex: docked ? 19 : 45,
+        zIndex: docked ? 19 : 27,
         display: "flex",
         flexDirection: "column",
         overflow: "hidden",
