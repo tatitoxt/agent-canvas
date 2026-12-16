@@ -8,7 +8,7 @@ export const MINIMAP_MIN_WIDTH = 96;
 export const MINIMAP_MAX_WIDTH = 320;
 export const MINIMAP_MIN_HEIGHT = 64;
 export const MINIMAP_MAX_HEIGHT = 220;
-export const DEFAULT_MINIMAP_SIZE = { w: 148, h: 96 };
+export const DEFAULT_MINIMAP_SIZE = { w: 118, h: 76 };
 
 const clamp = (value: unknown, min: number, max: number, fallback: number) =>
   typeof value === "number" && Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : fallback;

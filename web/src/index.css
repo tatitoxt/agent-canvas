@@ -1256,7 +1256,7 @@ button.cv-card-close:hover,
      webview — push the bar right so they never sit on the buttons. */
   left: 96px;
 }
-.cv-topbar-fuse:hover {
+.cv-topbar-fuse:has(> .glass-pill:hover, > .cv-fuse:hover) {
   box-shadow: var(--cv-shadow-hover);
   transition: box-shadow var(--cv-motion-base) var(--cv-ease-out) 110ms;
 }
@@ -1297,13 +1297,13 @@ button.cv-card-close:hover,
   right: -8px;
   border-radius: 999px 0 0 999px;
 }
-.cv-topbar-fuse:hover .cv-fuse-gap::before {
+.cv-topbar-fuse:has(> .glass-pill:hover, > .cv-fuse:hover) .cv-fuse-gap::before {
   /* half the gap + the gutter + a half-pixel past center so no sub-pixel
      crack can open where the fronts join */
   width: calc(50% + 8.5px);
   border-radius: 0;
 }
-.cv-topbar-fuse:hover .cv-fuse-gap::after {
+.cv-topbar-fuse:has(> .glass-pill:hover, > .cv-fuse:hover) .cv-fuse-gap::after {
   width: calc(50% + 8px);
   border-radius: 0;
 }
@@ -1322,7 +1322,7 @@ button.cv-card-close:hover,
      drives hover-OUT, where the bubbles must not re-materialize until the
      retreating mass is back — a 120ms delay lands the reformation exactly
      as the fronts finish retracting (300ms), so the receding fill never
-     reads as a detached sliver mid-gap. The :hover override below drives
+     reads as a detached sliver mid-gap. The cluster-hover override below drives
      hover-IN with the earlier 60ms start. */
   transition:
     background var(--cv-motion-base) var(--cv-ease-out) 120ms,
@@ -1331,8 +1331,8 @@ button.cv-card-close:hover,
     backdrop-filter var(--cv-motion-base) var(--cv-ease-out) 120ms,
     -webkit-backdrop-filter var(--cv-motion-base) var(--cv-ease-out) 120ms;
 }
-.cv-topbar-fuse:hover > .glass-pill,
-.cv-topbar-fuse:hover > .cv-fuse {
+.cv-topbar-fuse:has(> .glass-pill:hover, > .cv-fuse:hover) > .glass-pill,
+.cv-topbar-fuse:has(> .glass-pill:hover, > .cv-fuse:hover) > .cv-fuse {
   transition:
     background var(--cv-motion-base) var(--cv-ease-out) 60ms,
     border-color var(--cv-motion-base) var(--cv-ease-out) 60ms,
@@ -1359,8 +1359,8 @@ button.cv-card-close:hover,
      on hover-in. */
   transition: opacity var(--cv-motion-base) var(--cv-ease-out) 120ms;
 }
-.cv-topbar-fuse:hover > .glass-pill::before,
-.cv-topbar-fuse:hover > .cv-fuse::before {
+.cv-topbar-fuse:has(> .glass-pill:hover, > .cv-fuse:hover) > .glass-pill::before,
+.cv-topbar-fuse:has(> .glass-pill:hover, > .cv-fuse:hover) > .cv-fuse::before {
   transition: opacity var(--cv-motion-base) var(--cv-ease-out) 60ms;
 }
 .cv-topbar-fuse > .glass-pill::before {
@@ -1377,12 +1377,12 @@ button.cv-card-close:hover,
     inset 0 -1px 0 0 var(--cv-glass-edge),
     inset -1px 0 0 0 var(--cv-glass-edge);
 }
-.cv-topbar-fuse:hover > .glass-pill::before,
-.cv-topbar-fuse:hover > .cv-fuse::before {
+.cv-topbar-fuse:has(> .glass-pill:hover, > .cv-fuse:hover) > .glass-pill::before,
+.cv-topbar-fuse:has(> .glass-pill:hover, > .cv-fuse:hover) > .cv-fuse::before {
   opacity: 1;
 }
-.cv-topbar-fuse:hover .glass-pill,
-.cv-topbar-fuse:hover .cv-fuse {
+.cv-topbar-fuse:has(> .glass-pill:hover, > .cv-fuse:hover) .glass-pill,
+.cv-topbar-fuse:has(> .glass-pill:hover, > .cv-fuse:hover) .cv-fuse {
   background: transparent;
   box-shadow: none;
   border-color: transparent;

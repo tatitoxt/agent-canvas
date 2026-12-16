@@ -444,7 +444,7 @@ export const NavRail = memo(function NavRail({ active, onSelect }: { active: str
     );
 
   return (
-    <div ref={railRef} className="cv-left-rail" style={{ ...railCol, alignItems: expanded ? "stretch" : "center", width: expanded ? 196 : undefined }}>
+    <div ref={railRef} className="cv-left-rail" style={{ ...railCol, top: 112, alignItems: expanded ? "stretch" : "center", width: expanded ? 196 : undefined }}>
       <nav
         className={expanded ? "glass" : "glass"}
         style={{
