@@ -372,13 +372,34 @@ fn write_text_atomic(path: &Path, text: &str) -> Result<()> {
     Ok(())
 }
 
+fn skill_path_without_symlinks(root: &Path, relative: &str) -> Result<std::path::PathBuf> {
+    let mut current = root.to_path_buf();
+    for component in Path::new(relative).components() {
+        current.push(component.as_os_str());
+        match std::fs::symlink_metadata(&current) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                bail!(
+                    "{} is a symlink; refusing to install the skill outside the project",
+                    current.display()
+                );
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+            Err(error) => {
+                return Err(error).with_context(|| format!("cannot inspect {}", current.display()))
+            }
+        }
+    }
+    Ok(root.join(relative))
+}
+
 fn install_plan_skill(root: &Path, force: bool) -> Result<Vec<std::path::PathBuf>> {
     let mut installed = Vec::new();
     for relative in [
         ".agents/skills/agent-canvas/SKILL.md",
         ".claude/skills/agent-canvas/SKILL.md",
     ] {
-        let path = root.join(relative);
+        let path = skill_path_without_symlinks(root, relative)?;
         if path.exists() {
             let existing = std::fs::read_to_string(&path)
                 .with_context(|| format!("cannot read {}", path.display()))?;
@@ -967,6 +988,23 @@ mod local_backup_command_tests {
             std::fs::read_to_string(&agents_skill).unwrap(),
             "operator customization"
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn init_rejects_symlinked_skill_directories() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(outside.path(), root.path().join(".agents")).unwrap();
+        let error = run(vec![
+            "init".into(),
+            "--dir".into(),
+            root.path().to_string_lossy().into(),
+        ])
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("is a symlink"), "{error}");
+        assert!(!outside.path().join("skills/agent-canvas/SKILL.md").exists());
     }
 
     #[test]
