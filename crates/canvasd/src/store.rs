@@ -1851,21 +1851,31 @@ impl Store {
             "INSERT INTO agents (id, name, command, worktree, workspace_id, permission, board_id, account_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, COALESCE(?7, 'main'), ?8)",
             (id, name, command, worktree, persisted_workspace_id, permission, board_id, account_id),
         )?;
-        let workspace_repo = repo_override
-            .map(|repo| repo.to_string_lossy().to_string())
-            .or_else(|| {
-                workspace_id.and_then(|workspace| {
-                    tx.query_row(
-                        "SELECT repo FROM workspaces WHERE id = ?1",
-                        [workspace],
-                        |row| row.get::<_, String>(0),
-                    )
-                    .optional()
-                    .ok()
-                    .flatten()
+        // An empty repo value means "the board repository itself". Board-local
+        // agents must stay relative to the current board root so a backup
+        // restored or copied into another folder cannot point back at the
+        // source checkout. Workspace agents instead need the external root
+        // captured at launch, because workspace deletion intentionally erases
+        // the foreign key later.
+        let workspace_repo = if workspace_id.is_none() {
+            String::new()
+        } else {
+            repo_override
+                .map(|repo| repo.to_string_lossy().to_string())
+                .or_else(|| {
+                    workspace_id.and_then(|workspace| {
+                        tx.query_row(
+                            "SELECT repo FROM workspaces WHERE id = ?1",
+                            [workspace],
+                            |row| row.get::<_, String>(0),
+                        )
+                        .optional()
+                        .ok()
+                        .flatten()
+                    })
                 })
-            })
-            .unwrap_or(fallback_repo);
+                .unwrap_or(fallback_repo)
+        };
         tx.execute(
             "INSERT INTO agent_repos (agent_id, repo) VALUES (?1, ?2)",
             (id, workspace_repo),
@@ -2121,7 +2131,10 @@ impl Store {
 
     /// Durable repo root captured when the agent spawned. Unlike `agent_repo`,
     /// this survives workspace deletion, which is exactly when cleanup and
-    /// recovery still need to find the agent's worktree.
+    /// recovery still need to find the agent's worktree. Board-local agents
+    /// store an empty sentinel and intentionally resolve against the current
+    /// board root so restored/copied databases do not point back to the
+    /// source checkout.
     pub fn agent_repo_root(&self, id: &str, fallback_root: &Path) -> Result<PathBuf> {
         let conn = self.conn.lock().unwrap();
         let repo = conn
@@ -2133,6 +2146,9 @@ impl Store {
             .optional()?;
         drop(conn);
         if let Some(repo) = repo {
+            if repo.is_empty() {
+                return Ok(fallback_root.to_path_buf());
+            }
             return Ok(PathBuf::from(repo));
         }
         Ok(self

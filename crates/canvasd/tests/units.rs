@@ -164,6 +164,45 @@ fn agent_repo_root_survives_workspace_deletion() {
 }
 
 #[test]
+fn board_local_agent_repo_root_follows_a_restored_board_copy() {
+    let source = temp_repo("agent-repo-copy-source");
+    let restored = temp_repo("agent-repo-copy-restored");
+    let store = Store::open(&source).unwrap();
+    store
+        .agent_spawned(
+            "board-local-agent",
+            "worker",
+            "bash",
+            ".canvas-worktrees/board-local-agent",
+            None,
+            "auto",
+            None,
+            None,
+        )
+        .unwrap();
+    std::fs::create_dir_all(restored.join(".canvas")).unwrap();
+    store
+        .backup_database(&restored.join(".canvas/board.db"))
+        .unwrap();
+    drop(store);
+
+    let restored_store = Store::open(&restored).unwrap();
+    assert_eq!(
+        restored_store
+            .agent_repo_root("board-local-agent", &restored)
+            .unwrap(),
+        restored
+    );
+    assert_eq!(
+        restored_store
+            .agent_worktree_abs("board-local-agent", &restored)
+            .unwrap()
+            .unwrap(),
+        restored.join(".canvas-worktrees/board-local-agent")
+    );
+}
+
+#[test]
 fn spawn_repo_override_survives_workspace_deletion_race() {
     let dir = temp_repo("agent-repo-override");
     let workspace_repo = temp_repo("agent-repo-override-workspace");
