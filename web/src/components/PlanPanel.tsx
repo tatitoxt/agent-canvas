@@ -250,6 +250,7 @@ function AutonomySelect({
                 className={`plan-autonomy-option${selected ? " selected" : ""}`}
                 onClick={() => {
                   setOpen(false);
+                  triggerRef.current?.focus();
                   if (!selected) onChange(option.value);
                 }}
               >
