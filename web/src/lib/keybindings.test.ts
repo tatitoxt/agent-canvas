@@ -77,6 +77,16 @@ describe("editable keybindings", () => {
     expect(loaded.duplicateAgent).toEqual(DEFAULT_SHORTCUT_BINDINGS.duplicateAgent);
   });
 
+  it("loads assignments that reuse a default freed by another action", () => {
+    localStorage.setItem(SHORTCUT_STORAGE_KEY, JSON.stringify({
+      commandPalette: { key: "f", mod: true, shift: false, alt: false },
+      searchCanvas: { key: "f", mod: true, shift: true, alt: false },
+    }));
+    const loaded = loadShortcutBindings();
+    expect(loaded.commandPalette).toEqual({ key: "f", mod: true, shift: false, alt: false });
+    expect(loaded.searchCanvas).toEqual({ key: "f", mod: true, shift: true, alt: false });
+  });
+
   it("store updates persist and reject duplicate assignments", () => {
     const custom = { key: "j", mod: true as const, shift: true, alt: false };
     expect(useBoard.getState().setShortcutBinding("commandPalette", custom)).toBe(true);

@@ -65,13 +65,21 @@ export function loadShortcutBindings(): ShortcutBindings {
     if (!raw) return { ...DEFAULT_SHORTCUT_BINDINGS };
     const parsed = JSON.parse(raw) as unknown;
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return { ...DEFAULT_SHORTCUT_BINDINGS };
-    const next = { ...DEFAULT_SHORTCUT_BINDINGS };
+    const overrides = {} as Partial<Record<EditableShortcutId, ShortcutCombo>>;
     for (const { id } of EDITABLE_SHORTCUTS) {
       const value = (parsed as Record<string, unknown>)[id];
       if (validCombo(value)) {
         const combo = { key: normalizeKey(value.key), mod: true as const, shift: value.shift, alt: value.alt };
-        if (!isReservedShortcutCombo(combo) && !findShortcutConflict(next, id, combo)) next[id] = combo;
+        if (!isReservedShortcutCombo(combo)) overrides[id] = combo;
       }
+    }
+    const next = {} as ShortcutBindings;
+    for (const { id } of EDITABLE_SHORTCUTS) {
+      const desired = overrides[id] ?? DEFAULT_SHORTCUT_BINDINGS[id];
+      const desiredSerialized = serializeShortcut(desired);
+      const conflict = (Object.entries(next) as [EditableShortcutId, ShortcutCombo][])
+        .some(([, combo]) => serializeShortcut(combo) === desiredSerialized);
+      next[id] = conflict ? DEFAULT_SHORTCUT_BINDINGS[id] : desired;
     }
     return next;
   } catch {
