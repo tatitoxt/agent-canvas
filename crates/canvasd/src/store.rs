@@ -194,7 +194,6 @@ pub enum CoordinatorInputReservation {
 pub struct Store {
     conn: Mutex<Connection>,
     db_path: PathBuf,
-    repo_root: PathBuf,
     canvas_id: String,
     startup_notice: Option<String>,
     _runtime_lock: Option<BoardLock>,
@@ -388,11 +387,6 @@ impl Store {
     }
 
     fn open_database(db_path: &Path) -> Result<Self> {
-        let repo_root = db_path
-            .parent()
-            .and_then(Path::parent)
-            .unwrap_or_else(|| Path::new("."))
-            .to_path_buf();
         let mut conn = Connection::open(db_path)?;
         conn.execute_batch(
             "PRAGMA journal_mode=WAL;
@@ -801,20 +795,17 @@ impl Store {
                     repo TEXT NOT NULL
                 );"
             )?;
-            // v26 → v27: preserve the repository each agent spawned in. The
-            // agents row only carries a relative worktree path, and workspace
-            // deletion intentionally detaches it; this side table is the durable
-            // repo mapping needed for later respawn/cleanup. Do not invent the
-            // daemon root for rows whose workspace was already deleted: that
-            // provenance is unrecoverable and a wrong guess is worse than none.
-            let fallback_repo = repo_root.to_string_lossy().to_string();
+            // v26 → v27: preserve the repository each workspace agent spawned
+            // in. Rows already detached by workspace deletion are ambiguous
+            // with board-local agents, so their provenance is unrecoverable;
+            // do not encode a guess. Unmapped rows still use the legacy
+            // workspace-or-current-board fallback at runtime.
             migration.execute(
                 "INSERT OR IGNORE INTO agent_repos (agent_id, repo)
-                 SELECT a.id, COALESCE(w.repo, ?1)
+                 SELECT a.id, w.repo
                  FROM agents a
-                 LEFT JOIN workspaces w ON a.workspace_id = w.id
-                 WHERE a.workspace_id IS NULL OR w.repo IS NOT NULL",
-                [fallback_repo],
+                 JOIN workspaces w ON a.workspace_id = w.id",
+                [],
             )?;
             let has_bot_run_profile: bool = migration.query_row(
                 "SELECT EXISTS(SELECT 1 FROM pragma_table_info('bot_runs') WHERE name='profile')",
@@ -835,7 +826,6 @@ impl Store {
         Ok(Self {
             conn: Mutex::new(conn),
             db_path: db_path.to_path_buf(),
-            repo_root,
             canvas_id,
             startup_notice: None,
             _runtime_lock: None,
@@ -1822,7 +1812,6 @@ impl Store {
         allow_bot_linkage: bool,
         repo_override: Option<&Path>,
     ) -> Result<()> {
-        let fallback_repo = self.repo_root.to_string_lossy().to_string();
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
         let workspace_still_exists = workspace_id
@@ -1874,7 +1863,7 @@ impl Store {
                         .flatten()
                     })
                 })
-                .unwrap_or(fallback_repo)
+                .context("workspace repo unavailable while persisting agent")?
         };
         tx.execute(
             "INSERT INTO agent_repos (agent_id, repo) VALUES (?1, ?2)",
@@ -3959,6 +3948,49 @@ mod delegation_receipt_tests {
         assert_eq!(
             reopened.agent_repo_root("agent-1", root.path()).unwrap(),
             workspace_repo.path()
+        );
+    }
+
+    #[test]
+    fn pre_v27_restore_keeps_board_local_worktrees_relative_to_destination() {
+        let root = tempfile::tempdir().unwrap();
+        let original = Store::open(root.path()).unwrap();
+        original
+            .agent_spawned(
+                "board-local-restore",
+                "worker",
+                "bash",
+                ".canvas-worktrees/board-local-restore",
+                None,
+                "auto",
+                None,
+                None,
+            )
+            .unwrap();
+        let snapshot = root.path().join("pre-v27.db");
+        original.backup_database(&snapshot).unwrap();
+        let conn = rusqlite::Connection::open(&snapshot).unwrap();
+        conn.execute_batch("DROP TABLE agent_repos; PRAGMA user_version = 26;")
+            .unwrap();
+        drop(conn);
+
+        let destination = tempfile::tempdir().unwrap();
+        Store::restore_database_snapshot(destination.path(), &snapshot).unwrap();
+        let restored = Store::open(destination.path()).unwrap();
+        assert_eq!(
+            restored
+                .agent_repo_root("board-local-restore", destination.path())
+                .unwrap(),
+            destination.path()
+        );
+        assert_eq!(
+            restored
+                .agent_worktree_abs("board-local-restore", destination.path())
+                .unwrap()
+                .unwrap(),
+            destination
+                .path()
+                .join(".canvas-worktrees/board-local-restore")
         );
     }
 
