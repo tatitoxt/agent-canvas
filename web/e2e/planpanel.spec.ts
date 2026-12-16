@@ -278,6 +278,14 @@ test("Inbox surfaces Plan questions and opens the selected task", async ({ page 
   await expect(plan.getByTestId("plan-detail")).toContainText(question);
   await expect(splitPlan.getByTestId("plan-detail")).toContainText(otherTitle);
   await expect(splitPlan.locator(".plan-composer textarea")).toHaveValue(draft);
+
+  await splitPlan.getByRole("button", { name: "Close panel" }).evaluate((button) => (button as HTMLButtonElement).click());
+  await expect(splitPlan).toHaveCount(0);
+  await plan.click({ button: "right", position: { x: 40, y: 12 } });
+  await page.getByRole("button", { name: "Split Right" }).click();
+  const resplitPlan = page.locator(".react-flow__node[data-id='panel-plan-2']");
+  await expect(resplitPlan).toBeVisible();
+  await expect(resplitPlan.locator(".plan-composer")).toHaveCount(0);
 });
 
 test("Inbox Plan navigation preserves drafts in their original board", async ({ page }) => {
