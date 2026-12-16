@@ -368,6 +368,12 @@ fn tasks_for_board(
     board_id: &str,
     state: Option<&str>,
 ) -> Result<Vec<PlanTask>> {
+    let board_exists: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM boards WHERE id=?1)",
+        [board_id],
+        |row| row.get(0),
+    )?;
+    ensure!(board_exists, "task board does not exist");
     if let Some(state) = state {
         validate_state(state)?;
     }
@@ -453,6 +459,16 @@ fn insert_dependencies(
     Ok(())
 }
 
+fn ensure_board_exists(tx: &Transaction<'_>, board_id: &str) -> Result<()> {
+    let exists: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM boards WHERE id=?1)",
+        [board_id],
+        |row| row.get(0),
+    )?;
+    ensure!(exists, "task board does not exist");
+    Ok(())
+}
+
 fn ensure_workspace_on_board(
     tx: &Transaction<'_>,
     board_id: &str,
@@ -483,6 +499,7 @@ fn insert_draft(
         draft.priority,
         &draft.autonomy,
     )?;
+    ensure_board_exists(tx, board_id)?;
     ensure_workspace_on_board(tx, board_id, draft.workspace_id.as_deref())?;
     if let Some(key) = &task_key {
         let existing = tx
@@ -876,6 +893,10 @@ impl Store {
                 let task = load_task(&tx, task_id)?
                     .ok_or_else(|| anyhow::anyhow!("task {task_id} does not exist"))?;
                 ensure!(task.state == "doing", "only doing tasks can ask for input");
+                ensure!(
+                    task.pending_question.is_none(),
+                    "task already has a pending question"
+                );
                 tx.execute(
                     "UPDATE plan_tasks SET pending_question=?2,updated_at=datetime('now') WHERE id=?1",
                     (task_id, &question),
@@ -1093,6 +1114,21 @@ mod tests {
             conflict.is_err(),
             "a reused key must not silently change meaning"
         );
+        assert!(store
+            .plan_task_action(
+                PlanTaskAction::Propose {
+                    board_id: "missing-board".into(),
+                    title: "Phantom".into(),
+                    brief: String::new(),
+                    task_key: None,
+                    depends_on: vec![],
+                    workspace_id: None,
+                    priority: 0,
+                    autonomy: "review".into(),
+                },
+                "operator",
+            )
+            .is_err());
     }
 
     #[test]
@@ -1252,6 +1288,15 @@ mod tests {
                 .as_deref(),
             Some("Which API?")
         );
+        assert!(store
+            .plan_task_action(
+                PlanTaskAction::Ask {
+                    task_id: id,
+                    question: "Overwrite?".into(),
+                },
+                "agent:worker",
+            )
+            .is_err());
         let premature_finish = store.plan_task_action(
             PlanTaskAction::Finish {
                 task_id: id,
