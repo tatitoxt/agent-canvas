@@ -99,6 +99,122 @@ function autonomyText(task: SnapshotPlanTask): string | null {
   return task.autonomy === "yolo" ? "auto chain" : "stop before";
 }
 
+const AUTONOMY_OPTIONS: Array<{ value: PlanTaskAutonomy; label: string }> = [
+  { value: "review", label: "review every deliverable" },
+  { value: "yolo", label: "YOLO chain" },
+  { value: "stop_before", label: "stop before this" },
+];
+
+function autonomyLabel(value: PlanTaskAutonomy): string {
+  return AUTONOMY_OPTIONS.find((option) => option.value === value)?.label ?? value;
+}
+
+function AutonomySelect({
+  value,
+  onChange,
+  disabled = false,
+  compact = false,
+  testId,
+  ariaLabel,
+}: {
+  value: PlanTaskAutonomy;
+  onChange: (next: PlanTaskAutonomy) => void;
+  disabled?: boolean;
+  compact?: boolean;
+  testId: string;
+  ariaLabel: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const closeOnOutsidePress = (event: PointerEvent) => {
+      if (!rootRef.current?.contains(event.target as Node)) setOpen(false);
+    };
+    document.addEventListener("pointerdown", closeOnOutsidePress);
+    return () => document.removeEventListener("pointerdown", closeOnOutsidePress);
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const frame = requestAnimationFrame(() => {
+      const selected = menuRef.current?.querySelector<HTMLElement>('[aria-selected="true"]');
+      (selected ?? menuRef.current?.querySelector<HTMLElement>('[role="option"]'))?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [open]);
+
+  const closeAndFocusTrigger = () => {
+    setOpen(false);
+    triggerRef.current?.focus();
+  };
+
+  return (
+    <div className={`plan-autonomy-field${compact ? " compact" : ""}`} ref={rootRef}>
+      <button
+        type="button"
+        ref={triggerRef}
+        data-testid={testId}
+        className="plan-input plan-autonomy-trigger"
+        aria-label={`${ariaLabel}: ${autonomyLabel(value)}`}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        disabled={disabled}
+        onClick={() => setOpen((current) => !current)}
+        onKeyDown={(event) => {
+          if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+          event.preventDefault();
+          event.stopPropagation();
+          setOpen(true);
+        }}
+      >
+        {autonomyLabel(value)}
+      </button>
+      {open && !disabled && (
+        <div
+          className="plan-autonomy-menu"
+          role="listbox"
+          aria-label={ariaLabel}
+          ref={menuRef}
+          onKeyDown={(event) => {
+            if (event.key === "Escape") {
+              event.preventDefault();
+              event.stopPropagation();
+              closeAndFocusTrigger();
+              return;
+            }
+            moveDependencyFocus(event);
+          }}
+        >
+          {AUTONOMY_OPTIONS.map((option) => {
+            const selected = option.value === value;
+            return (
+              <button
+                type="button"
+                role="option"
+                aria-selected={selected}
+                tabIndex={selected ? 0 : -1}
+                key={option.value}
+                className={`plan-autonomy-option${selected ? " selected" : ""}`}
+                onClick={() => {
+                  setOpen(false);
+                  if (!selected) onChange(option.value);
+                }}
+              >
+                <span>{option.label}</span>
+                <span aria-hidden="true">{selected ? "✓" : ""}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function moveDependencyFocus(event: KeyboardEvent<HTMLDivElement>) {
   if (event.metaKey || event.ctrlKey || event.altKey) return;
   if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
@@ -490,14 +606,16 @@ function PlanPanelInner({ panelId }: { panelId?: string }) {
               Priority
               <input type="number" value={priority} onChange={(event) => setPriority(Number(event.target.value) || 0)} min={-999} max={999} />
             </label>
-            <label>
-              Autonomy
-              <select value={autonomy} onChange={(event) => setAutonomy(event.target.value as typeof autonomy)}>
-                <option value="review">review every deliverable</option>
-                <option value="yolo">YOLO chain</option>
-                <option value="stop_before">stop before this</option>
-              </select>
-            </label>
+            <div className="plan-field">
+              <span>Autonomy</span>
+              <AutonomySelect
+                value={autonomy}
+                onChange={(next) => setAutonomy(next)}
+                disabled={busy}
+                testId="draft-autonomy-control"
+                ariaLabel="new task autonomy"
+              />
+            </div>
             <div className="plan-field wide">
               <span>Depends on</span>
               <div className="plan-dependency-list" role="listbox" aria-multiselectable="true" aria-label="Depends on" onKeyDown={moveDependencyFocus}>
@@ -616,19 +734,16 @@ function PlanPanelInner({ panelId }: { panelId?: string }) {
                 <dt>Autonomy</dt>
                 <dd>
                   {selected.state === "done" || selected.state === "rejected" ? (
-                    selected.autonomy === "review" ? "review every deliverable" : selected.autonomy === "yolo" ? "YOLO chain" : "stop before this"
+                    autonomyLabel(selected.autonomy)
                   ) : (
-                    <select
-                      className="plan-input plan-autonomy-select"
-                      aria-label="task autonomy"
+                    <AutonomySelect
+                      compact
                       value={selected.autonomy}
+                      onChange={(next) => void updateSelectedAutonomy(next)}
                       disabled={busy}
-                      onChange={(event) => void updateSelectedAutonomy(event.target.value as PlanTaskAutonomy)}
-                    >
-                      <option value="review">review every deliverable</option>
-                      <option value="yolo">YOLO chain</option>
-                      <option value="stop_before">stop before this</option>
-                    </select>
+                      testId="task-autonomy-control"
+                      ariaLabel="task autonomy"
+                    />
                   )}
                 </dd>
                 <dt>Workspace</dt><dd>{selected.workspace_id ? laneLabel(selected.workspace_id) : "Board"}</dd>

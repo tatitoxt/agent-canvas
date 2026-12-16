@@ -184,7 +184,8 @@ test("Plan panel renders the durable dependency graph and records human decision
   await panel.getByRole("button", { name: "New task" }).click();
   await panel.getByPlaceholder("What should an agent do?").fill(`Human decision task ${suffix}`);
   await panel.getByPlaceholder("Context, acceptance criteria, constraints").fill("Created through the integrated Plan UI.");
-  await panel.locator("select").nth(1).selectOption("stop_before");
+  await panel.getByTestId("draft-autonomy-control").click();
+  await panel.getByRole("option", { name: "stop before this" }).click();
   const dependsList = panel.getByRole("listbox", { name: "Depends on" });
   const dependencyOptions = dependsList.getByRole("option");
   const foundationOption = dependencyOptions.filter({ hasText: `${foundationKey} — Foundation schema ${suffix}` });
@@ -307,23 +308,25 @@ test("Plan autonomy controls approve chains and restore stop gates", async ({ pa
 
     await plan.locator(`[data-testid='plan-graph-task-${targetId}']`).click();
     const detail = plan.getByTestId("plan-detail");
-    const autonomy = detail.getByLabel("task autonomy");
-    await expect(autonomy).toHaveValue("review");
-    await autonomy.selectOption("yolo");
+    const autonomy = detail.getByTestId("task-autonomy-control");
+    await expect(autonomy).toContainText("review every deliverable");
+    await autonomy.click();
+    await detail.getByRole("option", { name: "YOLO chain" }).click();
 
     const rootNode = plan.locator(`[data-testid='plan-graph-task-${rootId}']`);
     const targetNode = plan.locator(`[data-testid='plan-graph-task-${targetId}']`);
     await expect(rootNode).toContainText("ready", { timeout: 8_000 });
     await expect(targetNode).toContainText("blocked");
-    await expect(autonomy).toHaveValue("yolo");
+    await expect(autonomy).toContainText("YOLO chain");
 
     await planAction(port, token, { op: "start", task_id: rootId });
     await planAction(port, token, { op: "finish", task_id: rootId, summary: "Root finished for autonomy e2e." });
     await expect(rootNode).toContainText("Done", { timeout: 8_000 });
     await expect(targetNode).toContainText("ready");
 
-    await autonomy.selectOption("stop_before");
-    await expect(autonomy).toHaveValue("stop_before", { timeout: 8_000 });
+    await autonomy.click();
+    await detail.getByRole("option", { name: "stop before this" }).click();
+    await expect(autonomy).toContainText("stop before this", { timeout: 8_000 });
     await expect(detail).toContainText("Proposed");
     await detail.getByRole("button", { name: "Approve" }).click();
     await expect(targetNode).toContainText("ready", { timeout: 8_000 });
