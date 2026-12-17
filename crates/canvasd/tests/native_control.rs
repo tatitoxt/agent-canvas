@@ -606,6 +606,41 @@ async fn canvasctl_task_deps_are_operator_only_and_replace_edges() {
         "--add must union rather than replace the existing edge"
     );
 
+    let blank = server
+        .ctl(
+            &[
+                "task",
+                "deps",
+                &dependent_id.to_string(),
+                "--depends",
+                " , ",
+            ],
+            None,
+        )
+        .await;
+    assert!(
+        !blank.status.success(),
+        "blank --depends unexpectedly cleared dependency edges"
+    );
+    assert!(
+        String::from_utf8_lossy(&blank.stderr).contains("must name at least one dependency"),
+        "unexpected blank-deps error: {}",
+        String::from_utf8_lossy(&blank.stderr)
+    );
+    assert_eq!(
+        server
+            .orchestrator
+            .store
+            .plan_task_detail(dependent_id)
+            .unwrap()
+            .unwrap()
+            .task
+            .depends_on
+            .len(),
+        2,
+        "a rejected blank edit must preserve existing edges"
+    );
+
     server
         .orchestrator
         .store

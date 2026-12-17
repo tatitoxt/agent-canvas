@@ -162,12 +162,10 @@ pub enum PlanTaskAction {
     },
     SetDependencies {
         task_id: i64,
-        #[serde(default)]
         depends_on: Vec<PlanTaskRef>,
     },
     AddDependencies {
         task_id: i64,
-        #[serde(default)]
         depends_on: Vec<PlanTaskRef>,
     },
     Note {
@@ -2519,6 +2517,24 @@ mod tests {
             task_state(&store, work),
             "review",
             "a target blocked by a rejected prerequisite must not keep auto-accepting upstream work"
+        );
+    }
+
+    #[test]
+    fn dependency_actions_require_an_explicit_edge_list() {
+        assert!(
+            serde_json::from_value::<super::PlanTaskAction>(serde_json::json!({
+                "op": "set_dependencies",
+                "task_id": 1
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<super::PlanTaskAction>(serde_json::json!({
+                "op": "add_dependencies",
+                "task_id": 1
+            }))
+            .is_err()
         );
     }
 

@@ -728,13 +728,17 @@ pub async fn run(args: Vec<String>) -> Result<()> {
                     let depends_on = if clear {
                         Vec::new()
                     } else {
-                        flag(args, "--depends")
+                        let depends_on = flag(args, "--depends")
                             .context("task deps requires --depends or --clear")?
                             .split(',')
                             .map(str::trim)
                             .filter(|part| !part.is_empty())
                             .map(dependency_cli_ref)
-                            .collect::<Result<Vec<_>>>()?
+                            .collect::<Result<Vec<_>>>()?;
+                        if depends_on.is_empty() {
+                            bail!("task deps --depends must name at least one dependency; use --clear to remove all edges");
+                        }
+                        depends_on
                     };
                     json!({
                         "op": if additive { "add_dependencies" } else { "set_dependencies" },
