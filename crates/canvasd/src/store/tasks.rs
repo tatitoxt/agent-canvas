@@ -734,6 +734,14 @@ fn transition_allowed(from: &str, to: &str) -> bool {
     )
 }
 
+fn ensure_dependencies_finished(task: &PlanTask) -> Result<()> {
+    ensure!(
+        task.blocked_by.is_empty(),
+        "task is blocked by unfinished dependencies"
+    );
+    Ok(())
+}
+
 fn upstream_rows(conn: &rusqlite::Connection, task_id: i64) -> Result<Vec<(i64, String, String)>> {
     let mut stmt = conn.prepare(
         "WITH RECURSIVE upstream(id) AS (
@@ -1105,6 +1113,9 @@ impl Store {
                     "cannot move task from {} to {state}",
                     task.state
                 );
+                if state == "done" {
+                    ensure_dependencies_finished(&task)?;
+                }
                 let rejected_reason =
                     (state == "rejected").then(|| reason.clone().unwrap_or_default());
                 if task.state == "rejected" && state == "todo" {
@@ -1327,6 +1338,7 @@ impl Store {
                     task.pending_question.is_none(),
                     "answer the pending question before finishing"
                 );
+                ensure_dependencies_finished(&task)?;
                 let next = if skips_review_for_active_chain(&tx, &task)? {
                     "done"
                 } else {
@@ -2761,6 +2773,107 @@ mod tests {
             "new upstream work must inherit the already approved YOLO chain gate"
         );
         assert!(!task_ready(&store, target));
+    }
+
+    #[test]
+    fn late_dependencies_block_finish_and_completion() {
+        let (_root, store) = store();
+        let upstream = propose(&store, "late-upstream", "Late upstream", vec![]);
+        let downstream = propose(&store, "late-downstream", "Late downstream", vec![]);
+        for task_id in [upstream, downstream] {
+            store
+                .plan_task_action(
+                    PlanTaskAction::SetState {
+                        task_id,
+                        state: "todo".into(),
+                        reason: None,
+                    },
+                    "operator",
+                )
+                .unwrap();
+            start_task(&store, task_id);
+        }
+        store
+            .plan_task_action(
+                PlanTaskAction::AddDependencies {
+                    task_id: downstream,
+                    depends_on: vec![PlanTaskRef::Id(upstream)],
+                },
+                "operator",
+            )
+            .unwrap();
+
+        let finish_error = store
+            .plan_task_action(
+                PlanTaskAction::Finish {
+                    task_id: downstream,
+                    summary: "too early".into(),
+                },
+                "agent:worker",
+            )
+            .unwrap_err();
+        assert!(finish_error
+            .to_string()
+            .contains("blocked by unfinished dependencies"));
+        assert_eq!(task_state(&store, downstream), "doing");
+
+        store
+            .plan_task_action(
+                PlanTaskAction::SetDependencies {
+                    task_id: downstream,
+                    depends_on: vec![],
+                },
+                "operator",
+            )
+            .unwrap();
+        finish_task(&store, downstream);
+        assert_eq!(task_state(&store, downstream), "review");
+        store
+            .plan_task_action(
+                PlanTaskAction::AddDependencies {
+                    task_id: downstream,
+                    depends_on: vec![PlanTaskRef::Id(upstream)],
+                },
+                "operator",
+            )
+            .unwrap();
+        let accept_error = store
+            .plan_task_action(
+                PlanTaskAction::SetState {
+                    task_id: downstream,
+                    state: "done".into(),
+                    reason: None,
+                },
+                "operator",
+            )
+            .unwrap_err();
+        assert!(accept_error
+            .to_string()
+            .contains("blocked by unfinished dependencies"));
+        assert_eq!(task_state(&store, downstream), "review");
+
+        finish_task(&store, upstream);
+        store
+            .plan_task_action(
+                PlanTaskAction::SetState {
+                    task_id: upstream,
+                    state: "done".into(),
+                    reason: None,
+                },
+                "operator",
+            )
+            .unwrap();
+        store
+            .plan_task_action(
+                PlanTaskAction::SetState {
+                    task_id: downstream,
+                    state: "done".into(),
+                    reason: None,
+                },
+                "operator",
+            )
+            .unwrap();
+        assert_eq!(task_state(&store, downstream), "done");
     }
 
     #[test]
