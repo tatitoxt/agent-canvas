@@ -3045,6 +3045,7 @@ fn run_automation_row(
             // the idle alert and approval policy of the original run.
             Some((idle_secs.max(0) as u64, on_approval == "deny")),
             false,
+            false,
         )
         .inspect_err(|_| {
             if let Some(at) = &due {
