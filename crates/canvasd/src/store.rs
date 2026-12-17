@@ -1589,7 +1589,12 @@ impl Store {
                 "database snapshot schema {schema_version} is missing the delegation failure reason column"
             );
         }
-        if schema_version >= 30 {
+        let artifact_binary_column_count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('artifacts') WHERE name IN ('mime', 'blob')",
+            [],
+            |row| row.get(0),
+        )?;
+        if schema_version >= 30 || artifact_binary_column_count > 0 {
             let artifact_binary_columns_valid: bool = conn.query_row(
                 "SELECT COUNT(*) = 2 AND SUM(
                     (name = 'mime' AND upper(type) = 'TEXT' AND pk = 0) OR
@@ -1604,6 +1609,13 @@ impl Store {
                 artifact_binary_columns_valid,
                 "database snapshot schema {schema_version} has invalid artifact binary columns"
             );
+        }
+        let has_artifact_blob: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('artifacts') WHERE name='blob')",
+            [],
+            |row| row.get(0),
+        )?;
+        if has_artifact_blob {
             let oversized_artifact_blob: bool = conn.query_row(
                 "SELECT EXISTS(SELECT 1 FROM artifacts WHERE blob IS NOT NULL AND length(blob) > ?1)",
                 [MAX_IMAGE_ARTIFACT_BYTES as i64],
@@ -4297,6 +4309,15 @@ mod delegation_receipt_tests {
         store.backup_database(&snapshot).unwrap();
         let error = store.inspect_database_snapshot(&snapshot).unwrap_err();
         assert!(error.to_string().contains("oversized artifact evidence"));
+
+        let conn = rusqlite::Connection::open(&snapshot).unwrap();
+        conn.execute_batch("PRAGMA user_version = 29;").unwrap();
+        drop(conn);
+        let error = store.inspect_database_snapshot(&snapshot).unwrap_err();
+        assert!(
+            error.to_string().contains("oversized artifact evidence"),
+            "oversized evidence must be rejected even when hidden behind an older schema version"
+        );
     }
 
     #[test]
