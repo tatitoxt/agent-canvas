@@ -12,7 +12,8 @@ import { screenLines } from "./ptyScreen";
 import { useChromeResizeGuard } from "./chromeResizeGuard";
 import { isChatAgentCommand } from "../agentChoices";
 import { PreviewRegion } from "../components/PreviewRegion";
-import { buildPreviewPrompt, type PreviewAnnotation } from "../lib/preview";
+import { PreviewGrab } from "../components/PreviewGrab";
+import { buildPreviewPrompt, inspectPreviewElement, type PreviewAnnotation, type PreviewElementSelection } from "../lib/preview";
 import type {
   AgentNodeData,
   BoardNodeData,
@@ -1452,9 +1453,12 @@ export const WebNode = memo(function WebNode({
   const activeBoard = useBoard((s) => s.activeBoard);
   const agents = useBoard((s) => s.agents);
   const [annotation, setAnnotation] = useState<PreviewAnnotation | null>(null);
+  const [grab, setGrab] = useState<PreviewElementSelection | null>(null);
   const [drawing, setDrawing] = useState(false);
+  const [grabbing, setGrabbing] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
   const headerRef = useRef<HTMLDivElement>(null);
+  const iframeRef = useRef<HTMLIFrameElement>(null);
   useEffect(() => {
     if (!pickerOpen) return;
     const closeOnOutsidePress = (event: PointerEvent) => {
@@ -1474,7 +1478,7 @@ export const WebNode = memo(function WebNode({
     .filter((agent) => (agent.board_id ?? "main") === activeBoard && agent.status !== "exited" && agent.status !== "done" && isChatAgentCommand(agent.command))
     .sort((a, b) => a.name.localeCompare(b.name)), [agents, activeBoard]);
   const sendToAgent = (agentId: string, agentName: string) => {
-    const sent = sendAgentMessage(agentId, buildPreviewPrompt(data.url, annotation ?? undefined));
+    const sent = sendAgentMessage(agentId, buildPreviewPrompt(data.url, annotation ?? undefined, grab ?? undefined));
     setPickerOpen(false);
     notify(sent ? `preview queued for ${agentName}` : `preview not sent to ${agentName}`);
   };
@@ -1524,9 +1528,14 @@ export const WebNode = memo(function WebNode({
           <CardChromeButton
             icon="annotate"
             title={drawing ? "cancel annotation" : annotation ? "replace region" : "annotate region"}
-            onClick={() => { setPickerOpen(false); setDrawing(!drawing); }}
+            onClick={() => { setPickerOpen(false); setGrabbing(false); setDrawing(!drawing); }}
           />
-          {!drawing && <CardChromeButton
+          <CardChromeButton
+            icon="grab"
+            title={grabbing ? "cancel grab element" : grab ? "replace grabbed element" : "grab element"}
+            onClick={() => { setPickerOpen(false); setDrawing(false); setGrabbing(!grabbing); }}
+          />
+          {!drawing && !grabbing && <CardChromeButton
             icon="thread"
             title="send page to agent"
             onClick={() => setPickerOpen((open) => !open)}
@@ -1563,7 +1572,7 @@ export const WebNode = memo(function WebNode({
             }}
           >
             <div style={{ padding: "5px 8px 7px", fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)" }}>
-              {annotation ? "Send annotated region for review" : "Send this page for review"}
+              {grab ? "Send grabbed element for review" : annotation ? "Send annotated region for review" : "Send this page for review"}
             </div>
             {availableAgents.length === 0 ? (
               <div style={{ padding: "6px 8px 8px", fontSize: "var(--cv-text-xs)", color: "var(--cv-ink-dim)" }}>
@@ -1601,15 +1610,20 @@ export const WebNode = memo(function WebNode({
       </div>
       <div className="cv-preview-body">
         <iframe
+          ref={iframeRef}
           src={data.url}
           title={data.url}
           className="nodrag nowheel"
           style={{ border: "none", background: "#fff" }}
-          onLoad={() => { setAnnotation(null); setDrawing(false); }}
+          onLoad={() => { setAnnotation(null); setGrab(null); setDrawing(false); setGrabbing(false); }}
         />
         <PreviewRegion key={drawing ? "draw" : "saved"} drawing={drawing} saved={annotation}
           cancel={() => setDrawing(false)}
-          commit={value => { setAnnotation(value); setDrawing(false); }} />
+          commit={value => { setAnnotation(value); if (value) setGrab(null); setDrawing(false); }} />
+        <PreviewGrab key={grabbing ? "grab" : "grabbed"} active={grabbing} saved={grab}
+          inspect={(point, viewport) => inspectPreviewElement(iframeRef.current, point, viewport)}
+          cancel={() => setGrabbing(false)}
+          commit={value => { setGrab(value); if (value) setAnnotation(null); setGrabbing(false); }} />
       </div>
     </div>
   );

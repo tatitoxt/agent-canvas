@@ -158,6 +158,82 @@ test("annotate a scrolled localhost preview, cancel replacement, send and clear"
   }
 });
 
+test("grab a cross-origin preview element with explicit coordinate-only fallback", async ({ page }) => {
+  test.setTimeout(60_000);
+  const { createServer } = await import("node:http");
+  const server = createServer((_, res) => {
+    res.setHeader("Content-Type", "text/html");
+    res.end('<body style="margin:0"><button id="save" style="margin:80px;padding:20px">Save changes</button></body>');
+  });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const { port, token } = await boot(page);
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Expected a loopback port");
+    const url = `http://127.0.0.1:${address.port}/`;
+    const name = "grab-" + Date.now();
+    await spawnPreviewAgent(port, token, name, url);
+    const agent = page.locator(".agent-card").filter({ hasText: name });
+    await expect(agent).toBeVisible({ timeout: 10_000 });
+    await agent.getByTitle(`Open preview — ${url}`).evaluate((element: HTMLButtonElement) => element.click());
+    const web = page.locator(".react-flow__node[data-id^='web-']").filter({ hasText: url });
+    await expect(web).toBeVisible();
+    await expect(web.frameLocator("iframe").getByRole("button", { name: "Save changes" })).toBeVisible({ timeout: 8_000 });
+    await web.locator(".glass-panel > div").filter({ hasText: url }).first().click();
+    await web.getByTitle("grab element").click();
+    const surface = web.getByLabel("Grab preview element");
+    await expect(surface).toBeVisible();
+    const box = (await surface.boundingBox())!;
+    await page.mouse.click(box.x + box.width * .28, box.y + box.height * .3);
+    await expect(web.getByText("DOM blocked — normalized point only")).toBeVisible();
+    await web.getByLabel("Element comment").fill("Inspect the save button");
+    await web.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(web.getByTestId("preview-grab-marker")).toBeVisible();
+    await expect(web.getByText(/Grabbed element.*Inspect the save button/)).toBeVisible();
+    await web.getByTitle("send page to agent").click();
+    await web.getByRole("menuitem", { name: new RegExp(name) }).click();
+    await agent.locator("[title='Open terminal']").evaluate((el: HTMLButtonElement) => el.click());
+    const rows = page.locator(".terminal-drawer .xterm-rows").first();
+    await expect(rows).toContainText('"domAccess":"cross-origin-blocked"', { timeout: 8_000 });
+    await expect(rows).toContainText('"comment":"Inspect the save button"');
+    await expect(rows).toContainText("same-origin policy");
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
+});
+
+test("grab a same-origin preview element with structured DOM context", async ({ page }) => {
+  test.setTimeout(60_000);
+  const { port, token } = await boot(page);
+  const url = `http://127.0.0.1:${port}/favicon.svg`;
+  const name = "grab-same-" + Date.now();
+  await spawnPreviewAgent(port, token, name, "http://localhost:5081/");
+  const agent = page.locator(".agent-card").filter({ hasText: name });
+  await expect(agent).toBeVisible({ timeout: 10_000 });
+  await page.locator("button[title^='Tools —']").click();
+  await page.getByRole("button", { name: "Open a page" }).click();
+  await page.getByPlaceholder("address — example.com or localhost:3000").fill(url);
+  await page.keyboard.press("Enter");
+  const web = page.locator(".react-flow__node[data-id^='web-']").filter({ hasText: url });
+  await expect(web).toBeVisible({ timeout: 5_000 });
+  await web.locator(".glass-panel > div").filter({ hasText: url }).first().click();
+  await web.getByTitle("grab element").click();
+  const surface = web.getByLabel("Grab preview element");
+  const box = (await surface.boundingBox())!;
+  await page.mouse.click(box.x + box.width * .5, box.y + box.height * .5);
+  await expect(web.getByTestId("preview-grab-element")).toBeVisible({ timeout: 5_000 });
+  await web.getByLabel("Element comment").fill("Check the mark");
+  await web.getByRole("button", { name: "Save", exact: true }).click();
+  await web.getByTitle("send page to agent").click();
+  await web.getByRole("menuitem", { name: new RegExp(name) }).click();
+  await agent.locator("[title='Open terminal']").evaluate((el: HTMLButtonElement) => el.click());
+  const rows = page.locator(".terminal-drawer .xterm-rows").first();
+  await expect(rows).toContainText('"domAccess":"same-origin"', { timeout: 8_000 });
+  await expect(rows).toContainText('"comment":"Check the mark"');
+  await expect(rows).toContainText('"selector"');
+});
+
 for (const kind of ["note", "artifact"] as const) {
   test(`review a saved ${kind} through the selected chat PTY`, async ({ page }, info) => {
     const name = "review-" + Date.now();
