@@ -158,6 +158,8 @@ export type SnapshotPlanTask = {
   blocked_by: number[];
   ready: boolean;
   artifact_ids: string[];
+  /** Embedded only by explicit include_events reads; ordinary snapshots omit them. */
+  events?: PlanTaskEvent[];
 };
 
 export type PlanTaskEvent = {

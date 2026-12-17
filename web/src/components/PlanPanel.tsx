@@ -14,6 +14,7 @@ import {
 } from "../store/planUi";
 import type { PlanTaskAction, PlanTaskAutonomy, PlanTaskData, PlanTaskState, SnapshotPlanTask } from "../daemon/client";
 import { dependencyCyclePath, layoutPlanGraph, planTaskLineage } from "../lib/planGraph";
+import { buildPlanHtml, collectEvidenceAssets, downloadTextFile, planExportFilename } from "../lib/planExport";
 import { suggestPlanDependencies, type PlanDependencySuggestion } from "../lib/planDependencySuggestions";
 import { EmptyState } from "./EmptyState";
 import { usePanelActions } from "./panelCtx";
@@ -475,6 +476,7 @@ function PlanPanelInner({ panelId }: { panelId?: string }) {
   const [detail, setDetail] = useState<PlanTaskData["detail"]>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const previousSelectedId = useRef(selectedId);
   const focusTarget = !panelId || panelId === "panel-plan";
 
@@ -614,6 +616,39 @@ function PlanPanelInner({ panelId }: { panelId?: string }) {
       return null;
     } finally {
       setBusy(false);
+    }
+  };
+
+  const exportPlanHtml = async () => {
+    const client = getDaemonClient();
+    if (!client) {
+      notify("Plan export is unavailable until the daemon connects.");
+      return;
+    }
+    if (!tasks.length) return;
+    setExporting(true);
+    try {
+      const data = await client.planTasks({ op: "list", board_id: activeBoard, include_events: true });
+      const exportedTasks = data.tasks ?? [];
+      const state = useBoard.getState();
+      const artifactIds = [...new Set(exportedTasks.flatMap((task) => task.artifact_ids))]
+        .filter((artifactId) => state.artifacts[artifactId]?.has_blob);
+      const evidenceAssets = await collectEvidenceAssets(artifactIds, (artifactId) => client.artifactAsset(artifactId));
+      const html = buildPlanHtml({
+        boardId: activeBoard,
+        boardName: state.boards[activeBoard] ?? activeBoard,
+        tasks: exportedTasks,
+        artifacts: state.artifacts,
+        agents: state.agents,
+        workspaces: state.workspaces,
+        evidenceAssets,
+      });
+      downloadTextFile(planExportFilename(activeBoard), html);
+      notify(`Exported a read-only HTML snapshot of ${exportedTasks.length} plan task${exportedTasks.length === 1 ? "" : "s"}.`);
+    } catch (error) {
+      notify(`Could not export the plan: ${errorMessage(error)}`);
+    } finally {
+      setExporting(false);
     }
   };
 
@@ -843,6 +878,9 @@ function PlanPanelInner({ panelId }: { panelId?: string }) {
             {showDone ? "Hide" : "Show"} done · {doneCount}
           </button>
         )}
+        <button type="button" className="plan-button subtle" disabled={exporting || busy || tasks.length === 0} onClick={() => void exportPlanHtml()}>
+          {exporting ? "Exporting…" : "Export HTML"}
+        </button>
         <button type="button" className="plan-button primary" onClick={() => setDraftOpen((open) => !open)}>
           {draftOpen ? "Close" : "New task"}
         </button>
