@@ -25,8 +25,8 @@ test("minimap shows relationships and a positioned resize control", async ({ pag
   const gripBox = await grip.boundingBox();
   expect(mapBox).not.toBeNull();
   expect(gripBox).not.toBeNull();
-  expect(Math.abs((gripBox!.x + gripBox!.width / 2) - mapBox!.x)).toBeLessThanOrEqual(2);
-  expect(Math.abs((gripBox!.y + gripBox!.height / 2) - mapBox!.y)).toBeLessThanOrEqual(2);
+  expect(Math.abs((gripBox!.x + gripBox!.width / 2) - (mapBox!.x + 13))).toBeLessThanOrEqual(1);
+  expect(Math.abs((gripBox!.y + gripBox!.height / 2) - (mapBox!.y + 13))).toBeLessThanOrEqual(1);
 
   const gripCenter = { x: gripBox!.x + gripBox!.width / 2, y: gripBox!.y + gripBox!.height / 2 };
   await page.mouse.move(gripCenter.x, gripCenter.y);
@@ -57,8 +57,8 @@ test("minimap shows relationships and a positioned resize control", async ({ pag
     const handle = await grip.boundingBox();
     if (!map || !handle) return null;
     return {
-      dx: Math.abs((handle.x + handle.width / 2) - map.x),
-      dy: Math.abs((handle.y + handle.height / 2) - map.y),
+      dx: Math.abs((handle.x + handle.width / 2) - (map.x + 13)),
+      dy: Math.abs((handle.y + handle.height / 2) - (map.y + 13)),
     };
   }).toEqual({ dx: 0, dy: 0 });
 });
@@ -68,7 +68,7 @@ test("empty boards explain the blank minimap state", async ({ page }) => {
   const minimap = page.locator(".react-flow__minimap");
   const empty = page.locator(".cv-minimap-empty");
   await expect(empty).toBeVisible();
-  await expect(empty).toContainText("empty space");
+  await expect(empty).toContainText("Empty space");
   const mapBox = await minimap.boundingBox();
   const emptyBox = await empty.boundingBox();
   expect(mapBox).not.toBeNull();

@@ -1,6 +1,5 @@
-export const MINIMAP_RIGHT_GAP = 184;
-export const MINIMAP_RIGHT_GAP_COMPACT = 80;
-export const MINIMAP_COMPACT_WIDTH = 1080;
+export const MINIMAP_RIGHT_GAP = 16;
+export const MINIMAP_BOTTOM_CHROME_LIFT = 38;
 export const MINIMAP_HIDDEN_WIDTH = 700;
 export const MINIMAP_BOTTOM_GAP = 15;
 export const MINIMAP_RESIZE_HIT = 18;
@@ -44,28 +43,16 @@ export function minimapHiddenForWidth(width?: number) {
   return resolved !== undefined && resolved <= MINIMAP_HIDDEN_WIDTH;
 }
 
-/** React Flow ends before a docked project list, whereas the composer is
- * centered in the window. Prefer a minimap immediately right of Ask Clave;
- * when the zoom/dock clearance does not leave enough room, shift the composer
- * left within the safe gutter. If even that cannot fit, raise the map above
- * the bottom chrome instead of letting it sit behind the composer. */
-export function bottomLayout(width: number, mapWidth: number, dockLane: number, overlayLane = 0) {
-  const compact = width <= MINIMAP_COMPACT_WIDTH;
-  const minRight = dockLane ? 18 : overlayLane ? overlayLane + 18 : MINIMAP_RIGHT_GAP;
-  const availableRight = width - dockLane;
-  const composerRight = width / 2 + 160;
-  const desiredRight = availableRight - (composerRight + 16) - mapWidth;
-  if (desiredRight >= minRight) return { right: desiredRight, shift: 0, lift: 0 };
-
-  // Moving the composer one pixel left moves the desired minimap position one
-  // pixel left too. Compute the shift needed to make the far-right placement
-  // exactly adjacent to the composer, bounded by the left shortcut tray.
-  const needed = Math.max(0, Math.ceil(width / 2 + 160 + 16 + mapWidth + minRight - availableRight));
-  const room = Math.max(0, Math.floor(width / 2 - 160 - 206 - 118));
-  const raised = needed > room;
-  // Once the map is vertically clear of the bottom chrome it no longer needs
-  // the zoom pill's horizontal clearance; compact layouts may use the smaller
-  // rail-only inset again. Overlay/docked lanes keep their own hard boundary.
-  const raisedRight = raised && compact && !dockLane && !overlayLane ? MINIMAP_RIGHT_GAP_COMPACT : minRight;
-  return { right: raisedRight, shift: raised ? 0 : needed, lift: raised ? 74 : 0 };
+/** The minimap has one canonical home: the canvas' bottom-right corner,
+ * vertically clear of the bottom controls. It never chases Ask Clave or jumps
+ * into the middle of the board when panels resize. An overlay Command Center
+ * is the visible canvas edge, so the same bottom-right rule applies just left
+ * of that lane. Width and dock arguments remain part of the layout interface
+ * used by callers/tests. */
+export function bottomLayout(_width: number, _mapWidth: number, _dockLane = 0, overlayLane = 0) {
+  return {
+    right: overlayLane ? overlayLane + MINIMAP_RIGHT_GAP : MINIMAP_RIGHT_GAP,
+    shift: 0,
+    lift: MINIMAP_BOTTOM_CHROME_LIFT,
+  };
 }

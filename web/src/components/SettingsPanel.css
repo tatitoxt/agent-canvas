@@ -160,7 +160,7 @@
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 20px 28px 34px;
+  padding: 20px 28px 72px;
   scroll-behavior: smooth;
   scrollbar-color: color-mix(in srgb, var(--cv-ink) 20%, transparent) transparent;
   scrollbar-width: thin;
@@ -428,7 +428,7 @@
 
 .settings-choice-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr));
   gap: 10px;
 }
 

@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useBoard } from "./board";
 import { PANEL_META } from "../components/panelMeta";
-import { readMinimapRightGap, readMinimapSize } from "../board/minimapLayout";
+import { MINIMAP_BOTTOM_CHROME_LIFT, readMinimapRightGap, readMinimapSize } from "../board/minimapLayout";
 import { createVaultDraftLock, vaultDraftSavers } from "../board/vaultDraftRegistry";
 
 const reset = () => {
@@ -202,9 +202,12 @@ describe("panel nodes", () => {
     useBoard.setState({ viewportRect: after, viewportZoom: 1, zoomPct: 100 });
     useBoard.getState().fitPanelsToViewport(before);
     const n = node("panel-vault")!;
-    expect(n.w).toBeLessThan(680);
     expect(n.h).toBeLessThan(520);
-    expect(n.x + n.w).toBeLessThanOrEqual(after.right - (80 + 148 + 16) - 16 + 0.5);
+    const minimapLeft = after.right - (readMinimapRightGap() + readMinimapSize().w + 9);
+    const minimapTop = after.bottom - (15 + MINIMAP_BOTTOM_CHROME_LIFT + readMinimapSize().h + 9);
+    const clearHorizontally = n.x + n.w <= minimapLeft + 0.5;
+    const clearVertically = n.y + n.h <= minimapTop + 0.5;
+    expect(clearHorizontally || clearVertically).toBe(true);
     expect(n.y + n.h).toBeLessThanOrEqual(after.bottom - 72 + 0.5);
     expect(n.viewportFit?.original).toEqual({ x: 169, y: 110, w: 680, h: 520 });
   });
@@ -293,11 +296,11 @@ describe("panel nodes", () => {
         zoomPct: 100,
         rightRailLane: 0,
         commandDockOpen: false,
-        panelNodes: { main: { "panel-inbox": { panel: "inbox", x: 1000, y: 500, w: 320, h: 420 } } },
+        panelNodes: { main: { "panel-inbox": { panel: "inbox", x: 1264, y: 500, w: 320, h: 420 } } },
       });
       setWidth(640);
       useBoard.getState().fitPanelsToViewport(before, 1600);
-      expect(node("panel-inbox")).toMatchObject({ x: 1000, y: 500, w: 320, h: 420 });
+      expect(node("panel-inbox")).toMatchObject({ x: 1264, y: 500, w: 320, h: 420 });
     } finally {
       setWidth(originalWidth);
     }
@@ -536,7 +539,7 @@ describe("panel nodes", () => {
       expect(n.x + n.w).toBeLessThanOrEqual(392);
       // The compact minimap moves left of the overlay dock. The refit must
       // also clear that concrete obstacle instead of only the dock boundary.
-      const minimapTop = 800 - (15 + 74 + readMinimapSize().h + 9);
+      const minimapTop = 800 - (15 + MINIMAP_BOTTOM_CHROME_LIFT + readMinimapSize().h + 9);
       expect(n.y + n.h).toBeLessThanOrEqual(minimapTop);
     } finally {
       setWidth(originalWidth);

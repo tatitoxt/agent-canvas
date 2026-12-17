@@ -14,7 +14,7 @@ import { PRODUCT_NAME } from "../brand";
 import { shortcutLabels } from "../lib/keybindings";
 
 const pill: React.CSSProperties = {
-  padding: "6px 11px",
+  padding: "6px 9px",
   fontSize: "var(--cv-text-xs)",
   fontWeight: 600,
   color: "var(--cv-ink)",
@@ -55,14 +55,6 @@ const menuRow: React.CSSProperties = {
 const sectionLabel: React.CSSProperties = {
   padding: "8px 10px 3px",
 };
-
-function MenuChevron() {
-  return (
-    <span className="cv-topbar-chevron" aria-hidden="true">
-      <Icon name="expand" size={8} color="var(--cv-ink-faint)" />
-    </span>
-  );
-}
 
 /** Desktop update pill — only appears when there is something to act on:
  * a newer signed build, an in-flight download, or a restart waiting. */
@@ -152,6 +144,7 @@ export const Topbar = memo(function Topbar({
   const approvals = useBoard(s => s.approvals);
   const planTasks = useBoard(s => s.planTasks);
   const activeBoard = useBoard((s) => s.activeBoard);
+  const commandDockOpen = useBoard((s) => s.commandDockOpen);
   const searchBinding = useBoard((s) => s.shortcutBindings.searchCanvas);
 
   const wsList = Object.values(workspaces);
@@ -403,7 +396,6 @@ export const Topbar = memo(function Topbar({
           >
             <Icon name="monitor" size={13} color="var(--cv-ink-dim)" />
             <span className="cv-topbar-label">This Mac</span>
-            <MenuChevron />
           </button>
           {drop("machine", (
             <>
@@ -432,7 +424,6 @@ export const Topbar = memo(function Topbar({
           >
             <Icon name="ws" size={13} color="var(--cv-ink-dim)" />
             <span className="cv-topbar-label">{wsList.length > 0 ? `${wsList.length} ws` : "Workspaces"}</span>
-            <MenuChevron />
           </button>
           {drop("ws", (
             <>
@@ -489,7 +480,6 @@ export const Topbar = memo(function Topbar({
           >
             <Icon name="worktree" size={13} color="var(--cv-ink-dim)" />
             <span className="cv-topbar-label">Worktrees</span>
-            <MenuChevron />
           </button>
           {drop("wt", (
             <>
@@ -518,7 +508,6 @@ export const Topbar = memo(function Topbar({
           >
             <Icon name="tasks" size={13} color="var(--cv-ink-dim)" />
             <span className="cv-topbar-label">Tasks{taskCount > 0 ? ` ${taskCount}` : ""}</span>
-            <MenuChevron />
           </button>
           {drop("tasks", (
             <>
@@ -580,6 +569,21 @@ export const Topbar = memo(function Topbar({
           pointerEvents: "auto",
         }}
       >
+        <button
+          className="glass-pill cv-topbar-tip-btn"
+          style={{
+            ...iconBtn(commandDockOpen),
+            background: "transparent",
+            border: "none",
+            color: commandDockOpen ? "var(--cv-accent)" : "var(--cv-ink-dim)",
+          }}
+          aria-label="Toggle Command Center dock"
+          aria-pressed={commandDockOpen}
+          onClick={() => useBoard.getState().toggleCommandDock()}
+        >
+          <Icon name="sidebar" size={15} color={commandDockOpen ? "var(--cv-accent)" : "var(--cv-ink-dim)"} />
+          <span className="cv-topbar-tip" aria-hidden="true">Command Center — projects and agents in a side panel</span>
+        </button>
         <div style={{ position: "relative" }}>
           <button
             className="glass-pill cv-topbar-tip-btn"

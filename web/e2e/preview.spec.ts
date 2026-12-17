@@ -333,8 +333,8 @@ test("Agent counts stay inside the controls and the minimap clears Ask Clave wit
         });
         const adjacentRight = Math.abs(map.left - (ask.right + 16)) <= 3;
         const verticallyClear = map.bottom <= ask.top + 1;
-        return [overflow.length, offset, overlap(map, ask), Math.abs(grip.x + grip.width / 2 - map.x) > 1,
-          Math.abs(grip.y + grip.height / 2 - map.y) > 1,
+        return [overflow.length, offset, overlap(map, ask), Math.abs(grip.x + grip.width / 2 - (map.x + 13)) > 1,
+          Math.abs(grip.y + grip.height / 2 - (map.y + 13)) > 1,
           !(adjacentRight || verticallyClear),
           !!document.querySelector("[data-testid=command-dock]") && overlap(map, rect("[data-testid=command-dock]"))];
       })).toEqual([0, false, false, false, false, false, false]);

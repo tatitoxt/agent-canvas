@@ -143,7 +143,7 @@ test("topbar keeps connection status compact and accessible in demo mode", async
 
 test("topbar collapses before clipping and keeps every control inside narrow viewports", async ({ page }) => {
   await boot(page);
-  for (const width of [1000, 900, 592]) {
+  for (const width of [1000, 992, 900, 592]) {
     await page.setViewportSize({ width, height: 760 });
     await expect.poll(async () => page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
     const geometry = await page.evaluate(() => {
@@ -158,8 +158,17 @@ test("topbar collapses before clipping and keeps every control inside narrow vie
     });
     expect(geometry.settingsRight).toBeLessThanOrEqual(width);
     expect(geometry.topbarRight).toBeLessThanOrEqual(width);
-    expect(geometry.labelsVisible).toBe(width === 1000);
-    if (width === 592) expect(geometry.chevronsVisible).toBe(false);
+    expect(geometry.labelsVisible).toBe(width >= 992);
+    expect(geometry.chevronsVisible).toBe(false);
+    if (width === 992) {
+      // Stress the count chips wider than a normal empty board; even then the
+      // fused bar must collapse internally instead of letting Settings escape.
+      const stressedRight = await page.evaluate(() => {
+        for (const el of document.querySelectorAll(".cv-topbar-right .cv-chrome-count")) el.textContent = "88";
+        return document.querySelector("button[title='Settings']")?.getBoundingClientRect().right;
+      });
+      expect(stressedRight).toBeLessThanOrEqual(width);
+    }
   }
 });
 
@@ -559,6 +568,30 @@ test("Paper theme switches the canvas to a readable warm light palette and persi
   await expect(page.locator("html")).toHaveAttribute("data-theme", "paper");
   await page.locator("button[title='Settings']").click();
   await expect(page.locator(".react-flow__node-panel [data-panel='settings']").first().getByRole("button", { name: "Use Paper theme", pressed: true })).toBeVisible();
+});
+
+test("compact Settings keeps theme choices and bottom content inside the panel", async ({ page }) => {
+  await page.setViewportSize({ width: 900, height: 700 });
+  await boot(page);
+  await page.locator("button[title='Settings']").click();
+  const settings = page.locator(".react-flow__node-panel [data-panel='settings']").first();
+  await expect(settings.getByRole("button", { name: "Use Obsidian theme", pressed: true })).toBeVisible();
+  await expect.poll(() => settings.evaluate((panel) => {
+    const panelRect = panel.getBoundingClientRect();
+    const content = panel.querySelector(".settings-content")!.getBoundingClientRect();
+    const choices = [...panel.querySelectorAll(".settings-theme-choice")].map((el) => el.getBoundingClientRect());
+    return choices.every((choice) => choice.left >= content.left - 1 && choice.right <= content.right + 1) &&
+      choices.some((choice, index) => index > 0 && choice.top > choices[0].top + 20) &&
+      panelRect.bottom <= document.querySelector(".cv-bottom-dock-dex")!.getBoundingClientRect().top + 1;
+  })).toBe(true);
+  await settings.locator(".settings-content").evaluate((el) => { el.scrollTop = el.scrollHeight; });
+  const font = settings.getByRole("status", { name: /Terminal font \d+ pixels/ });
+  await expect(font).toBeVisible();
+  await expect.poll(async () => {
+    const panelRect = await settings.boundingBox();
+    const fontRect = await font.boundingBox();
+    return !!panelRect && !!fontRect && fontRect.y + fontRect.height <= panelRect.y + panelRect.height + 1;
+  }).toBe(true);
 });
 
 test("terminal font setting applies to live terminals, clamps, and persists", async ({ page }) => {
@@ -1326,21 +1359,25 @@ test("topbar Tasks, Worktrees, Search, and Extras actions reach their destinatio
 
 
 
-test("topbar controls fuse into one glass bubble on hover", async ({ page }) => {
+test("topbar is one continuous navigation bar without hover fusion", async ({ page }) => {
   await boot(page);
   const showChrome = page.getByTitle("Show panels and menus");
   if (await showChrome.isVisible().catch(() => false)) await showChrome.click();
   const bar = page.locator(".cv-topbar-fuse");
   const leftCluster = bar.locator(":scope > .glass-pill");
   await expect(bar).toBeVisible();
-  await expect(bar).toHaveCSS("box-shadow", "none");
-  await bar.locator(".cv-fuse-gap").hover();
-  await expect(bar).toHaveCSS("box-shadow", "none");
-  await leftCluster.hover();
-  await expect.poll(() => bar.evaluate((el) => getComputedStyle(el).boxShadow)).not.toBe("none");
+  const before = await bar.evaluate((el) => ({
+    shadow: getComputedStyle(el).boxShadow,
+    background: getComputedStyle(el).backgroundColor,
+    radius: getComputedStyle(el).borderRadius,
+  }));
+  expect(before.shadow).not.toBe("none");
+  expect(before.background).not.toBe("rgba(0, 0, 0, 0)");
   await expect(leftCluster).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
-  await page.locator(".react-flow").hover({ position: { x: 500, y: 300 } });
-  await expect.poll(() => bar.evaluate((el) => getComputedStyle(el).boxShadow)).toBe("none");
+  await leftCluster.hover();
+  await expect.poll(() => bar.evaluate((el) => getComputedStyle(el).boxShadow)).toBe(before.shadow);
+  await bar.locator(".cv-fuse-gap").hover();
+  await expect.poll(() => bar.evaluate((el) => getComputedStyle(el).boxShadow)).toBe(before.shadow);
 });
 
 test("machine menu marks This Mac as selected without exposing a dead action", async ({ page }) => {

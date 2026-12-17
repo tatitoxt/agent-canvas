@@ -467,4 +467,14 @@ test("collapsed Library tools stay scrollable in short windows", async ({ page }
     return rect.bottom > clip.top && rect.top < clip.bottom;
   });
   expect(notesVisible).toBe(true);
+
+  // Short windows hide the nonessential minimap instead of letting it float
+  // unanchored, while the zoom controls move up with the rail and stay usable.
+  await expect(page.locator(".react-flow__minimap")).toBeHidden();
+  const zoomOut = page.getByRole("button", { name: "Zoom out" });
+  await expect(zoomOut).toBeVisible();
+  const zoomBox = await zoomOut.boundingBox();
+  expect(zoomBox).not.toBeNull();
+  expect(zoomBox!.y).toBeGreaterThanOrEqual(0);
+  expect(zoomBox!.y + zoomBox!.height).toBeLessThanOrEqual(320);
 });
