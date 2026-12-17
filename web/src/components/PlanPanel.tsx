@@ -375,6 +375,7 @@ function PlanPanelInner({ panelId }: { panelId?: string }) {
   const notify = useBoard((state) => state.notify);
   const planTaskLaunchSupported = useBoard((state) => state.planTaskLaunchSupported);
   const planTaskDependencyEditSupported = useBoard((state) => state.planTaskDependencyEditSupported);
+  const planTaskDependencyCasSupported = useBoard((state) => state.planTaskDependencyCasSupported);
   const operatorAccess = useBoard((state) => state.botAccess);
   const spawn = useBoard((state) => state.spawn);
   const setReviewAgent = useBoard((state) => state.setReviewAgent);
@@ -761,6 +762,7 @@ function PlanPanelInner({ panelId }: { panelId?: string }) {
     selected &&
     operatorAccess &&
     planTaskDependencyEditSupported &&
+    planTaskDependencyCasSupported &&
     selected.state !== "done" &&
     selected.state !== "rejected",
   );

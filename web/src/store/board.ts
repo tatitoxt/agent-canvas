@@ -786,6 +786,8 @@ export type BoardState = {
   planTaskLaunchSupported: boolean;
   /** Whether the connected daemon can apply operator dependency-edge edits. */
   planTaskDependencyEditSupported: boolean;
+  /** Whether dependency replacement rejects saves based on a stale edge baseline. */
+  planTaskDependencyCasSupported: boolean;
   /** A client exists and is waiting for its first snapshot (canvas identity included). */
   botAccess: boolean;
   snapshotPending: boolean;
@@ -1442,6 +1444,7 @@ export const useBoard = create<BoardState>((set, get) => ({
   coordinatorInputAckSupported: false,
   planTaskLaunchSupported: false,
   planTaskDependencyEditSupported: false,
+  planTaskDependencyCasSupported: false,
   // Don't allow create actions in the brief render before the initial daemon
   // snapshot establishes the active canvas/board identity.
   botAccess: isTauri(),
