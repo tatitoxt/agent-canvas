@@ -509,6 +509,26 @@ fn insert_dependencies(
     Ok(())
 }
 
+fn ensure_existing_dependencies_include(
+    tx: &Transaction<'_>,
+    task_id: i64,
+    scope: &str,
+    references: &[PlanTaskRef],
+) -> Result<()> {
+    let existing: BTreeSet<i64> = tx
+        .prepare("SELECT depends_on FROM plan_task_deps WHERE task_id=?1")?
+        .query_map([task_id], |row| row.get::<_, i64>(0))?
+        .collect::<std::result::Result<BTreeSet<_>, _>>()?;
+    for reference in references {
+        let depends_on = resolve_dependency(tx, scope, reference)?;
+        ensure!(
+            existing.contains(&depends_on),
+            "existing task is missing a requested dependency edge"
+        );
+    }
+    Ok(())
+}
+
 fn edit_dependency_edges(
     tx: &Transaction<'_>,
     task: &PlanTask,
@@ -980,9 +1000,7 @@ impl Store {
                     }
                 } else {
                     let scope = dependency_scope(&board_id, draft.workspace_id.as_deref());
-                    for reference in &draft.depends_on {
-                        resolve_dependency(&tx, scope, reference)?;
-                    }
+                    ensure_existing_dependencies_include(&tx, task_id, scope, &draft.depends_on)?;
                 }
                 let detail = detail(&tx, task_id)?
                     .ok_or_else(|| anyhow::anyhow!("created task is missing"))?;
@@ -1031,9 +1049,7 @@ impl Store {
                     if created.contains(id) {
                         insert_dependencies(&tx, scope, *id, &draft.depends_on)?;
                     } else {
-                        for reference in &draft.depends_on {
-                            resolve_dependency(&tx, scope, reference)?;
-                        }
+                        ensure_existing_dependencies_include(&tx, *id, scope, &draft.depends_on)?;
                     }
                 }
                 for (draft, id) in tasks.iter().zip(&ids) {
@@ -2547,7 +2563,13 @@ mod tests {
     #[test]
     fn keyed_retry_preserves_operator_dependency_edits() {
         let (_root, store) = store();
-        let upstream = propose(
+        let original_upstream = propose(
+            &store,
+            "retry-original-upstream",
+            "Retry original upstream",
+            vec![],
+        );
+        let extra_upstream = propose(
             &store,
             "retry-extra-upstream",
             "Retry extra upstream",
@@ -2558,7 +2580,7 @@ mod tests {
             title: "Keyed dependent".into(),
             brief: "same instructions".into(),
             task_key: Some("keyed-dependent".into()),
-            depends_on: vec![],
+            depends_on: vec![PlanTaskRef::Id(original_upstream)],
             workspace_id: None,
             priority: 0,
             autonomy: "review".into(),
@@ -2569,7 +2591,7 @@ mod tests {
             .plan_task_action(
                 PlanTaskAction::AddDependencies {
                     task_id,
-                    depends_on: vec![PlanTaskRef::Id(upstream)],
+                    depends_on: vec![PlanTaskRef::Id(extra_upstream)],
                 },
                 "operator",
             )
@@ -2581,13 +2603,13 @@ mod tests {
         assert_eq!(detail.task.id, task_id);
         assert_eq!(
             detail.task.depends_on,
-            vec![upstream],
-            "a keyed retry must not fight the operator's later dependency edit"
+            vec![original_upstream, extra_upstream],
+            "a keyed retry must not fight the operator's later additive dependency edit"
         );
     }
 
     #[test]
-    fn existing_batch_keys_can_reference_later_batch_tasks() {
+    fn cyclic_batch_with_existing_key_rolls_back() {
         let (_root, store) = store();
         let existing = propose(&store, "existing-dependent", "Existing dependent", vec![]);
         let batch = PlanTaskAction::Batch {
@@ -2606,7 +2628,7 @@ mod tests {
                     title: "Later foundation".into(),
                     brief: String::new(),
                     task_key: Some("later-foundation".into()),
-                    depends_on: vec![],
+                    depends_on: vec!["existing-dependent".into()],
                     workspace_id: None,
                     priority: 0,
                     autonomy: "review".into(),
@@ -2614,9 +2636,22 @@ mod tests {
             ],
         };
 
-        let retried = store.plan_task_action(batch, "operator").unwrap();
-        assert_eq!(retried.created.len(), 1);
-        assert_eq!(retried.tasks[0].id, existing);
+        let error = store.plan_task_action(batch, "operator").unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("missing a requested dependency edge"));
+        assert!(store
+            .plan_tasks_snapshot()
+            .unwrap()
+            .iter()
+            .all(|task| task.task_key.as_deref() != Some("later-foundation")));
+        assert!(store
+            .plan_task_detail(existing)
+            .unwrap()
+            .unwrap()
+            .task
+            .depends_on
+            .is_empty());
     }
 
     #[test]
