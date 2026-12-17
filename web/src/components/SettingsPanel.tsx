@@ -969,7 +969,7 @@ export function SettingsPanel() {
             )}
 
             {hasVisibleSettingsSections && activeSection === "mobile" && (
-              <SettingsSection title="Phone triage" copy="QR pairing uses scoped, expiring, revocable canvasd tokens. The credential stays in the URL fragment and never travels in HTTP requests.">
+              <SettingsSection title="Phone triage" copy="QR pairing uses scoped, expiring, revocable canvasd tokens. The URL fragment keeps the credential out of the document request and referrer chain.">
                 <MobilePairingPanel />
               </SettingsSection>
             )}

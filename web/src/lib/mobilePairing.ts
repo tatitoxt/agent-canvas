@@ -14,8 +14,9 @@ function hostWithOptionalPort(host: string, port: number | null): string {
 }
 
 /** Pairing links keep the credential in the URL fragment so it never enters
- * HTTP requests, proxy logs or referrers. `triage=1` stays in the query
- * because it is routing state, not a secret. */
+ * document requests, proxy logs or referrers; the client then presents it
+ * explicitly as the daemon credential. `triage=1` stays in the query because
+ * it is routing state, not a secret. */
 export function mobilePairingUrl(host: string, port: number | null, token: string): string {
   let scheme = "http";
   let authority = host.trim();
