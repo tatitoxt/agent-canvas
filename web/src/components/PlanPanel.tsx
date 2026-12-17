@@ -512,8 +512,8 @@ function PlanPanelInner({ panelId }: { panelId?: string }) {
   };
   const doneCount = useMemo(() => tasks.filter((task) => task.state === "done").length, [tasks]);
   const graphTasks = useMemo(
-    () => showDone ? tasks : tasks.filter((task) => task.state !== "done" || task.id === selectedId),
-    [tasks, showDone, selectedId],
+    () => showDone ? tasks : tasks.filter((task) => task.state !== "done"),
+    [tasks, showDone],
   );
   const graph = useMemo(() => layoutPlanGraph(graphTasks, laneLabel), [graphTasks, workspaces]);
   const editingTask = dependencyEdit ? byId.get(dependencyEdit.taskId) : undefined;

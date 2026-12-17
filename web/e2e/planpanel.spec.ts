@@ -591,8 +591,11 @@ test("Plan graph folds done work and edits dependency edges without cycles", asy
     await expect(foldToggle).toBeVisible();
     await foldToggle.click();
     await expect(doneNode).toBeVisible();
+    await doneNode.click();
+    await expect(plan.getByTestId("plan-detail")).toContainText(`Graph completed ${suffix}`);
     await plan.getByRole("button", { name: /done · 1/ }).click();
     await expect(doneNode).toHaveCount(0);
+    await expect(plan.getByTestId("plan-detail")).toContainText(`Graph completed ${suffix}`);
 
     const baseNode = plan.locator(`[data-testid='plan-graph-task-${baseId}']`);
     const downstreamNode = plan.locator(`[data-testid='plan-graph-task-${downstreamId}']`);
