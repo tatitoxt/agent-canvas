@@ -3975,6 +3975,41 @@ async fn scoped_tokens_observer_read_only_and_expiry_revocation() {
     );
     assert_eq!(status, 403, "observers cannot mint tokens");
 
+    // Pairing inventory/network topology is operator-only even though both
+    // endpoints are GETs: token material and interface addresses are not
+    // observer-readable board state.
+    let (status, _) = api_call(&d, "GET", "/api/tokens", Some(&observer), None);
+    assert_eq!(status, 403, "observers cannot list token credentials");
+    let (status, _) = api_call(&d, "GET", "/api/network", Some(&observer), None);
+    assert_eq!(status, 403, "observers cannot read network pairing hints");
+    let (status, _) = api_call(&d, "GET", "/api/github/user", Some(&observer), None);
+    assert_eq!(
+        status, 403,
+        "observers cannot ride operator GitHub credentials"
+    );
+
+    let (status, body) = api_call(&d, "GET", "/api/tokens", Some(&d.token), None);
+    assert_eq!(status, 200, "{body}");
+    let inventory = serde_json::from_str::<Value>(&body).unwrap();
+    let rows = inventory["tokens"].as_array().unwrap();
+    let observer_row = rows
+        .iter()
+        .find(|row| row["token"].as_str() == Some(observer.as_str()))
+        .expect("minted observer token should be listed");
+    assert_eq!(observer_row["scope"], "observer");
+    assert_eq!(observer_row["active"], true);
+    assert!(
+        rows.iter()
+            .all(|row| row["token"].as_str() != Some(d.token.as_str())),
+        "the launch token is not store-backed and must not appear in revocation inventory"
+    );
+
+    let (status, body) = api_call(&d, "GET", "/api/network", Some(&d.token), None);
+    assert_eq!(status, 200, "{body}");
+    let network = serde_json::from_str::<Value>(&body).unwrap();
+    assert_eq!(network["port"].as_u64(), Some(d.port as u64));
+    assert_eq!(network["exposed"], false);
+
     // Revoked tokens stop authenticating on both transports.
     let (status, _) = api_call(
         &d,

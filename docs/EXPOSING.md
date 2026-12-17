@@ -60,6 +60,40 @@ no extra config. For nginx: `proxy_set_header Upgrade $http_upgrade;
 proxy_set_header Connection "upgrade";` plus a long `proxy_read_timeout`
 for the socket.
 
+## Mobile triage pairing
+
+Settings → Mobile mints a scoped, expiring token and renders a QR code for
+`http(s)://host:port/?triage=1#token=…`. The credential is deliberately in
+the URL fragment: browsers do not send fragments in HTTP requests, websocket
+handshakes, or `Referer` headers. The triage page is a lightweight decision
+surface — command approvals, Plan questions and attention alerts — not a
+remote terminal.
+
+Recommended pairing paths:
+
+1. **Tailscale:** bind canvasd to the tailnet interface or expose the loopback
+   daemon with `tailscale serve`, then pair using the detected
+   `100.64.0.0/10` address or tailnet hostname. Tailscale supplies transport encryption and
+   tailnet access control; canvasd still requires the minted token. Never
+   treat tailnet reachability as a substitute for authentication.
+2. **LAN:** bind `CANVASD_HOST=0.0.0.0` only on a trusted LAN and pair using
+   the detected LAN address. Prefer `observer` tokens for watch-only phones.
+3. **Reverse proxy:** terminate TLS as shown above and enter the public
+   hostname in the Mobile panel as `https://canvas.example.com` (or
+   `https://canvas.example.com:port` when non-default). The web client
+   upgrades websocket and API calls to `wss:`/`https:` when loaded over TLS.
+
+`operator` phone tokens can approve commands and answer Plan questions;
+`observer` tokens render the same queue read-only. Revoke a phone from
+Settings → Mobile (`POST /api/tokens/revoke`); live websocket connections are
+re-validated and close shortly after revocation. Inventory rows list only scope
+and a short suffix; the full credential appears only inside the newly-created
+pairing link/QR. The launch token never appears in the revocation inventory.
+
+The current v0 pairing surface requires the daemon-served browser client
+(`CANVASD_WEB_DIR`). The desktop shell's embedded localhost server is not a
+remote UI host, and Tauri does not yet expose mobile pairing.
+
 ## What never to expose
 
 - **The launch token.** `CANVASD_TOKEN` is a bootstrap operator

@@ -29,10 +29,11 @@ Every credential resolves to a scope at connect/request time:
   `vault_peek`, `vault_asset`, `vault_graph`, `vault_search`,
   `vault_discover`, `repo_tree`, `repo_read`, `digest`, `studio_doc`,
   `memory_read`, `memory_cards_read`, `transcript`, `diff_detail`) and call
-  `GET`/`HEAD` API endpoints. Mutate-type commands and PTY input are
+  ordinary `GET`/`HEAD` API endpoints. Mutate-type commands and PTY input are
   rejected with `error: "forbidden: observer tokens are read-only"`;
-  non-GET API calls answer `403`. Bot-launched task terminals are marked
-  `private`: observers still see the agent card/status, but their PTY
+  non-GET API calls answer `403`. Token inventory, network pairing hints and
+  `/api/github/*` are operator-only even though they are GET routes.
+  Bot-launched task terminals are marked `private`: observers still see the agent card/status, but their PTY
   scrollback, live output, output-derived activity lines, held approval
   lines, artifacts, delegation instructions/results, session-digest excerpts
   and transcripts stay operator-only because bot instructions can contain
@@ -296,7 +297,9 @@ that limitation in mind until native lifecycle hooks are available.
 | `GET /share/{id}`         | — (loopback) / `?key=` or token (exposed) | On loopback the unguessable 16-hex id is the capability. When the daemon binds a non-loopback address (`CANVASD_HOST`), a credential is required: the per-share `?key=` embedded in the publish link, `?token=`, or `Authorization: Bearer` (any scope) — see [EXPOSING.md](EXPOSING.md). |
 | `GET /api/export`         | `Authorization: Bearer` | Full board-state dump (boards, layout, agents, workspaces, delegations), `version: 1`. |
 | `POST /api/tokens`        | `Authorization: Bearer` (operator) | Mint a scoped token. Body `{scope: "operator"\|"observer", ttl_secs?: int}` → `{token, scope, expires_at}`. |
+| `GET /api/tokens`         | `Authorization: Bearer` (operator) | Inventory recent minted token rows, newest first, including `revoked` and currently-`active` state. Intended for revocation UX; callers must redact embedded credentials before display. |
 | `POST /api/tokens/revoke` | `Authorization: Bearer` (operator) | Revoke a minted token. Body `{token}` → `{revoked: true}`. The launch token cannot be revoked. |
+| `GET /api/network`        | `Authorization: Bearer` (operator) | Local pairing hints: bound host/port, exposed mode, LAN IPv4 and Tailscale IPv4 when detectable. Contains no credentials. |
 
 Bound to a non-loopback address the daemon runs *exposed* (see
 [EXPOSING.md](EXPOSING.md)): `/share/{id}` requires a token, CORS is

@@ -80,6 +80,8 @@ const PaneMenu = retryableLazy(() => import("./components/PaneMenu").then((m) =>
 const DigestPanel = retryableLazy(() => import("./components/DigestPanel").then((m) => ({ default: m.DigestPanel })));
 const StudioPanel = retryableLazy(() => import("./components/StudioPanel").then((m) => ({ default: m.StudioPanel })));
 const CommandDock = retryableLazy(() => import("./components/CommandDock").then((m) => ({ default: m.CommandDock })));
+const MobileTriage = retryableLazy(() => import("./components/MobileTriage").then((m) => ({ default: m.MobileTriage })));
+const MOBILE_TRIAGE_MODE = new URLSearchParams(window.location.search).get("triage") === "1";
 
 /** One boundary per overlay: a first-open chunk fetch must never blank the
  * rest of the canvas chrome, so each lazy overlay suspends alone. */
@@ -957,7 +959,11 @@ export function App() {
           <feDisplacementMap in="SourceGraphic" in2="n" scale="4" />
         </filter>
       </svg>
-      <Board />
+      {MOBILE_TRIAGE_MODE ? (
+        <Suspense fallback={<div style={{ color: "var(--cv-ink-faint)", padding: 24 }}>Loading triage…</div>}>
+          <MobileTriage />
+        </Suspense>
+      ) : <Board />}
     </ReactFlowProvider>
   );
 }
