@@ -691,6 +691,7 @@ fn snapshot_features() -> Vec<String> {
         "coordinator_input_recovery".to_string(),
         "plan_tasks".to_string(),
         "plan_task_launch".to_string(),
+        "plan_task_dependency_edit".to_string(),
         "obsidian_bridge".to_string(),
         "git_ship".to_string(),
         "git_ship_paths".to_string(),
@@ -1520,6 +1521,8 @@ pub fn authorize_agent_plan_task(
         | PlanTaskAction::Start { task_id, .. }
         | PlanTaskAction::SetState { task_id, .. }
         | PlanTaskAction::SetAutonomy { task_id, .. }
+        | PlanTaskAction::SetDependencies { task_id, .. }
+        | PlanTaskAction::AddDependencies { task_id, .. }
         | PlanTaskAction::Note { task_id, .. }
         | PlanTaskAction::Ask { task_id, .. }
         | PlanTaskAction::Answer { task_id, .. }
@@ -1553,9 +1556,12 @@ pub fn authorize_agent_plan_task(
                 }
                 PlanTaskAction::SetState { .. }
                 | PlanTaskAction::SetAutonomy { .. }
+                | PlanTaskAction::SetDependencies { .. }
+                | PlanTaskAction::AddDependencies { .. }
                 | PlanTaskAction::Answer { .. } => {
                     return Err(
-                        "task review and autonomy decisions require operator identity".to_string(),
+                        "task review, dependency and autonomy decisions require operator identity"
+                            .to_string(),
                     );
                 }
                 _ => unreachable!(),
@@ -2521,6 +2527,9 @@ mod tests {
         assert!(snapshot_features()
             .iter()
             .any(|feature| feature == "plan_task_launch"));
+        assert!(snapshot_features()
+            .iter()
+            .any(|feature| feature == "plan_task_dependency_edit"));
     }
 
     #[test]

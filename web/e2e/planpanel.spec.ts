@@ -1,7 +1,7 @@
 import { test, expect } from "./fixtures.mjs";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
-import { resolve } from "node:path";
+import { isAbsolute, resolve } from "node:path";
 import WebSocket from "ws";
 
 const stack = () => JSON.parse(readFileSync(resolve(import.meta.dirname, ".e2e-stack.json"), "utf8"));
@@ -52,6 +52,40 @@ async function planAction(port: number, token: string, action: Record<string, un
     };
     ws.on("message", onMessage);
     ws.send(JSON.stringify({ cmd: "plan_tasks", action, request_id: requestId }));
+  });
+}
+
+async function controlEvent<T>(
+  port: number,
+  token: string,
+  message: Record<string, unknown>,
+  matches: (msg: any) => T | false,
+): Promise<T> {
+  return controlSocket<T>(port, token, (ws, _snapshot, done, fail) => {
+    const onMessage = (data: WebSocket.RawData) => {
+      try {
+        const msg = JSON.parse(data.toString());
+        if (msg.type === "error") {
+          ws.off("message", onMessage);
+          fail(new Error(msg.message ?? "canvasd control error"));
+          return;
+        }
+        const value = matches(msg);
+        if (value !== false) {
+          ws.off("message", onMessage);
+          done(value);
+        }
+      } catch { /* ignore binary frames */ }
+    };
+    ws.on("message", onMessage);
+    ws.send(JSON.stringify(message));
+  });
+}
+
+async function snapshotOf(port: number, token: string): Promise<any> {
+  return controlSocket<any>(port, token, (ws, _snapshot, done) => {
+    ws.close();
+    done(_snapshot);
   });
 }
 
@@ -343,6 +377,129 @@ test("Plan autonomy controls approve chains and restore stop gates", async ({ pa
     await detail.getByRole("button", { name: "Approve" }).click();
     await expect(targetNode).toContainText("ready", { timeout: 8_000 });
   } finally {
+    removePlanTasksForBoard(repo, "main");
+  }
+});
+
+test("Plan suggests dependencies from real overlapping worktrees", async ({ page }) => {
+  const { port, token, vault, repo } = stack();
+  const suffix = Date.now().toString().slice(-6);
+  const workspaceName = `Plan conflict E2E ${suffix}`;
+  const upstreamKey = `E2E-DEPUP-${suffix}`;
+  const downstreamKey = `E2E-DEPDOWN-${suffix}`;
+  let workspaceId: string | undefined;
+  const agentIds: string[] = [];
+
+  const forgetAgent = async (agentId: string) => {
+    try {
+      await controlEvent<boolean>(port, token, {
+        cmd: "confirm_destructive",
+        agent_id: agentId,
+        action: "forget",
+      }, (msg) => msg.type === "status" && msg.agent_id === agentId ? true : false);
+      await expect.poll(async () => {
+        const snapshot = await snapshotOf(port, token);
+        return (snapshot.agents ?? []).some((agent: { agent_id?: string }) => agent.agent_id === agentId);
+      }, { timeout: 5_000 }).toBe(false);
+    } catch {
+      // The worker may already have exited or been removed with its workspace.
+    }
+  };
+
+  try {
+    workspaceId = await controlEvent<string>(port, token, {
+      cmd: "create_workspace",
+      name: workspaceName,
+      repo,
+    }, (msg) => msg.type === "workspace_created" && msg.name === workspaceName ? msg.workspace_id : false);
+
+    const spawnAgent = async (name: string) => {
+      const agentId = await controlEvent<string>(port, token, {
+        cmd: "spawn_agent",
+        name,
+        command: "amp",
+        cwd: ".",
+        workspace_id: workspaceId,
+        permission: "supervised",
+        board_id: "main",
+      }, (msg) => msg.type === "spawned" && msg.name === name ? msg.agent_id : false);
+      agentIds.push(agentId);
+      return agentId;
+    };
+    const upstreamAgent = await spawnAgent(`radar upstream ${suffix}`);
+    const downstreamAgent = await spawnAgent(`radar downstream ${suffix}`);
+
+    await expect.poll(async () => {
+      const snapshot = await snapshotOf(port, token);
+      return [upstreamAgent, downstreamAgent].every((agentId) => {
+        const agent = (snapshot.agents ?? []).find((row: { agent_id?: string }) => row.agent_id === agentId);
+        return Boolean(agent?.worktree);
+      });
+    }, { timeout: 10_000 }).toBe(true);
+    const snapshot = await snapshotOf(port, token);
+    for (const agentId of [upstreamAgent, downstreamAgent]) {
+      const worktree = (snapshot.agents ?? []).find((row: { agent_id?: string }) => row.agent_id === agentId)?.worktree;
+      expect(worktree).toBeTruthy();
+      const worktreePath = isAbsolute(worktree) ? worktree : resolve(repo, worktree);
+      writeFileSync(resolve(worktreePath, "process-startup.txt"), `overlap ${suffix}\n`);
+      expect(existsSync(resolve(worktreePath, "process-startup.txt"))).toBe(true);
+    }
+
+    const proposeOwned = async (title: string, key: string, priority: number) => {
+      const created = await planAction(port, token, {
+        op: "propose",
+        board_id: "main",
+        workspace_id: workspaceId,
+        title,
+        brief: "Conflict radar dependency suggestion fixture.",
+        task_key: key,
+        priority,
+      });
+      const taskId = created.detail.task.id;
+      await planAction(port, token, { op: "set_state", task_id: taskId, state: "todo" });
+      return taskId;
+    };
+    const upstreamTask = await proposeOwned(`Conflict upstream ${suffix}`, upstreamKey, 10);
+    const downstreamTask = await proposeOwned(`Conflict downstream ${suffix}`, downstreamKey, 1);
+    await planAction(port, token, { op: "start", task_id: upstreamTask, agent_id: upstreamAgent });
+    await planAction(port, token, { op: "start", task_id: downstreamTask, agent_id: downstreamAgent });
+
+    await page.addInitScript((v) => localStorage.setItem("cv-vault-dir", v), vault);
+    await page.goto(`http://127.0.0.1:${port}/?token=${token}`);
+    await expect(page.locator(".react-flow")).toBeVisible({ timeout: 15_000 });
+    await page.locator("button[title^='Tools —']").click();
+    await page.getByRole("dialog", { name: "Tools panel" }).getByRole("button", { name: "Add Plan to canvas" }).click();
+    const plan = page.locator(".react-flow__node[data-id='panel-plan']");
+    await expect(plan).toBeVisible();
+
+    const suggestions = plan.getByTestId("plan-dependency-suggestions");
+    await expect(suggestions).toBeVisible({ timeout: 15_000 });
+    await expect(suggestions).toContainText(`${downstreamKey} should wait for ${upstreamKey}`);
+    await expect(suggestions).toContainText("process-startup.txt");
+    await suggestions.getByRole("button", { name: "Add dependency" }).click();
+    await expect(suggestions).toHaveCount(0, { timeout: 8_000 });
+
+    const shown = await planAction(port, token, { op: "show", task_id: downstreamTask });
+    expect(shown.detail.task.depends_on).toEqual([upstreamTask]);
+    expect(shown.detail.events.some((event: { kind?: string }) => event.kind === "dependencies")).toBe(true);
+    await plan.locator(`[data-testid='plan-graph-task-${downstreamTask}']`).click();
+    const detail = plan.getByTestId("plan-detail");
+    await expect(detail).toContainText("Depends on", { timeout: 8_000 });
+    await expect(detail).toContainText(upstreamKey);
+    await expect(detail.getByTestId("plan-completion-blocked")).toContainText("Completion waits for 1 upstream task");
+    await expect(detail.getByRole("button", { name: "Mark finished" })).toBeDisabled();
+  } finally {
+    for (const agentId of agentIds) await forgetAgent(agentId);
+    if (workspaceId) {
+      try {
+        await controlEvent<boolean>(port, token, {
+          cmd: "delete_workspace",
+          workspace_id: workspaceId,
+        }, (msg) => msg.type === "workspace_deleted" && msg.workspace_id === workspaceId ? true : false);
+      } catch {
+        // Workspace cleanup is best-effort; task rows are removed below.
+      }
+    }
     removePlanTasksForBoard(repo, "main");
   }
 });

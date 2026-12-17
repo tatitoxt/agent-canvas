@@ -204,6 +204,8 @@ export type PlanTaskAction =
   | { op: "start"; task_id: number; agent_id?: string | null }
   | { op: "set_state"; task_id: number; state: PlanTaskState; reason?: string | null }
   | { op: "set_autonomy"; task_id: number; autonomy: PlanTaskAutonomy }
+  | { op: "set_dependencies"; task_id: number; depends_on: Array<number | string> }
+  | { op: "add_dependencies"; task_id: number; depends_on: Array<number | string> }
   | { op: "note"; task_id: number; body: string }
   | { op: "ask"; task_id: number; question: string }
   | { op: "answer"; task_id: number; answer: string; expected_question?: string | null }

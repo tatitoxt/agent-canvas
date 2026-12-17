@@ -160,6 +160,14 @@ pub enum PlanTaskAction {
         task_id: i64,
         autonomy: String,
     },
+    SetDependencies {
+        task_id: i64,
+        depends_on: Vec<PlanTaskRef>,
+    },
+    AddDependencies {
+        task_id: i64,
+        depends_on: Vec<PlanTaskRef>,
+    },
     Note {
         task_id: i64,
         body: String,
@@ -501,6 +509,143 @@ fn insert_dependencies(
     Ok(())
 }
 
+fn ensure_existing_dependencies_include(
+    tx: &Transaction<'_>,
+    task_id: i64,
+    scope: &str,
+    references: &[PlanTaskRef],
+) -> Result<()> {
+    let existing: BTreeSet<i64> = tx
+        .prepare("SELECT depends_on FROM plan_task_deps WHERE task_id=?1")?
+        .query_map([task_id], |row| row.get::<_, i64>(0))?
+        .collect::<std::result::Result<BTreeSet<_>, _>>()?;
+    for reference in references {
+        let depends_on = resolve_dependency(tx, scope, reference)?;
+        ensure!(
+            existing.contains(&depends_on),
+            "existing task is missing a requested dependency edge"
+        );
+    }
+    Ok(())
+}
+
+fn edit_dependency_edges(
+    tx: &Transaction<'_>,
+    task: &PlanTask,
+    references: &[PlanTaskRef],
+    actor: &str,
+    additive: bool,
+) -> Result<()> {
+    ensure!(
+        task.state != "done" && task.state != "rejected",
+        "terminal task dependencies cannot change"
+    );
+    let scope = dependency_scope(&task.board_id, task.workspace_id.as_deref());
+    let mut resolved = BTreeSet::new();
+    for reference in references {
+        resolved.insert(resolve_dependency(tx, scope, reference)?);
+    }
+    let previous: BTreeSet<i64> = task.depends_on.iter().copied().collect();
+    let target = if additive {
+        let mut target = previous.clone();
+        target.extend(resolved);
+        target
+    } else {
+        resolved
+    };
+    ensure!(
+        target.len() <= MAX_DEPENDS,
+        "a task can declare at most {MAX_DEPENDS} dependencies"
+    );
+    ensure!(!target.contains(&task.id), "a task cannot depend on itself");
+    if previous == target {
+        return Ok(());
+    }
+
+    let added: Vec<i64> = target.difference(&previous).copied().collect();
+
+    // Capture active autonomy targets and their upstream membership before
+    // mutating edges. Only proposals newly connected by this edit inherit the
+    // chain gate; proposals that were already upstream may have been returned
+    // to human review deliberately and must not be approved again as a side
+    // effect of repairing another edge.
+    let mut target_ids = Vec::new();
+    if task.autonomy != "review" {
+        target_ids.push(task.id);
+    }
+    let downstream_ids = {
+        let mut stmt = tx.prepare(
+            "WITH RECURSIVE downstream(id) AS (
+               SELECT task_id FROM plan_task_deps WHERE depends_on=?1
+               UNION
+               SELECT d.task_id FROM plan_task_deps d JOIN downstream ON d.depends_on=downstream.id
+             )
+             SELECT DISTINCT t.id FROM plan_tasks t
+             JOIN downstream ON t.id=downstream.id
+             WHERE t.autonomy IN ('yolo','stop_before') AND t.state NOT IN ('done','rejected')
+             ORDER BY t.id",
+        )?;
+        let rows = stmt
+            .query_map([task.id], |row| row.get::<_, i64>(0))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        rows
+    };
+    target_ids.extend(downstream_ids);
+    target_ids.sort_unstable();
+    target_ids.dedup();
+    let mut upstream_before = HashMap::new();
+    for target_id in &target_ids {
+        let ids = upstream_rows(tx, *target_id)?
+            .into_iter()
+            .map(|(task_id, _, _)| task_id)
+            .collect::<BTreeSet<_>>();
+        upstream_before.insert(*target_id, ids);
+    }
+
+    tx.execute("DELETE FROM plan_task_deps WHERE task_id=?1", [task.id])?;
+    for depends_on in &target {
+        insert_dependency(tx, task.id, *depends_on)?;
+    }
+    let body = if additive {
+        format!(
+            "depends on {}",
+            added
+                .iter()
+                .map(|id| format!("#{id}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    } else if target.is_empty() {
+        "dependencies cleared".to_string()
+    } else {
+        format!(
+            "depends on {}",
+            target
+                .iter()
+                .map(|id| format!("#{id}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    };
+    insert_event(tx, task.id, "dependencies", actor, &body)?;
+    tx.execute(
+        "UPDATE plan_tasks SET updated_at=datetime('now') WHERE id=?1",
+        [task.id],
+    )?;
+
+    for target_id in target_ids {
+        let target = load_task(tx, target_id)?
+            .ok_or_else(|| anyhow::anyhow!("autonomy target is missing"))?;
+        let before = upstream_before.get(&target_id).cloned().unwrap_or_default();
+        let newly_connected = upstream_rows(tx, target_id)?
+            .into_iter()
+            .filter(|(task_id, _, _)| !before.contains(task_id))
+            .collect::<Vec<_>>();
+        approve_autonomy_candidates(tx, &target, newly_connected, actor)?;
+    }
+    Ok(())
+}
+
 fn ensure_board_exists(tx: &Transaction<'_>, board_id: &str) -> Result<()> {
     let exists: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM boards WHERE id=?1)",
@@ -572,19 +717,6 @@ fn insert_draft(
                 same_fields,
                 "task key '{key}' already exists with a different definition"
             );
-            let existing_deps: BTreeSet<i64> = tx
-                .prepare("SELECT depends_on FROM plan_task_deps WHERE task_id=?1")?
-                .query_map([id], |row| row.get::<_, i64>(0))?
-                .collect::<std::result::Result<BTreeSet<_>, _>>()?;
-            let requested_deps = draft
-                .depends_on
-                .iter()
-                .map(|reference| resolve_dependency(tx, scope, reference))
-                .collect::<Result<BTreeSet<_>>>()?;
-            ensure!(
-                existing_deps == requested_deps,
-                "task key '{key}' already exists with different dependencies"
-            );
             return Ok((id, false));
         }
     }
@@ -623,6 +755,14 @@ fn transition_allowed(from: &str, to: &str) -> bool {
     )
 }
 
+fn ensure_dependencies_finished(task: &PlanTask) -> Result<()> {
+    ensure!(
+        task.blocked_by.is_empty(),
+        "task is blocked by unfinished dependencies"
+    );
+    Ok(())
+}
+
 fn upstream_rows(conn: &rusqlite::Connection, task_id: i64) -> Result<Vec<(i64, String, String)>> {
     let mut stmt = conn.prepare(
         "WITH RECURSIVE upstream(id) AS (
@@ -649,11 +789,12 @@ fn upstream_rows(conn: &rusqlite::Connection, task_id: i64) -> Result<Vec<(i64, 
 /// is executable itself; a stop-before target is the boundary and remains a
 /// proposal until a human explicitly approves it. Stop-before ancestors keep
 /// that same boundary even when a farther downstream target is YOLO.
-fn apply_autonomy_chain(tx: &Transaction<'_>, target: &PlanTask, actor: &str) -> Result<()> {
-    let mut candidates = upstream_rows(tx, target.id)?;
-    if target.autonomy == "yolo" {
-        candidates.push((target.id, target.state.clone(), target.autonomy.clone()));
-    }
+fn approve_autonomy_candidates(
+    tx: &Transaction<'_>,
+    target: &PlanTask,
+    candidates: Vec<(i64, String, String)>,
+    actor: &str,
+) -> Result<()> {
     for (task_id, state, autonomy) in candidates {
         if state != "proposed" || autonomy == "stop_before" {
             continue;
@@ -674,6 +815,14 @@ fn apply_autonomy_chain(tx: &Transaction<'_>, target: &PlanTask, actor: &str) ->
         )?;
     }
     Ok(())
+}
+
+fn apply_autonomy_chain(tx: &Transaction<'_>, target: &PlanTask, actor: &str) -> Result<()> {
+    let mut candidates = upstream_rows(tx, target.id)?;
+    if target.autonomy == "yolo" {
+        candidates.push((target.id, target.state.clone(), target.autonomy.clone()));
+    }
+    approve_autonomy_candidates(tx, target, candidates, actor)
 }
 
 /// Intermediate work upstream of an active bounded-autonomy target skips only
@@ -742,6 +891,32 @@ impl Store {
     pub fn plan_task_detail(&self, task_id: i64) -> Result<Option<PlanTaskDetail>> {
         let conn = self.conn.lock().unwrap();
         detail(&conn, task_id)
+    }
+
+    fn edit_plan_task_dependencies(
+        &self,
+        task_id: i64,
+        references: &[PlanTaskRef],
+        actor: &str,
+        additive: bool,
+    ) -> Result<PlanTaskData> {
+        ensure!(
+            references.len() <= MAX_DEPENDS,
+            "a task can declare at most {MAX_DEPENDS} dependencies"
+        );
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let task = load_task(&tx, task_id)?
+            .ok_or_else(|| anyhow::anyhow!("task {task_id} does not exist"))?;
+        edit_dependency_edges(&tx, &task, references, actor, additive)?;
+        let detail =
+            detail(&tx, task_id)?.ok_or_else(|| anyhow::anyhow!("updated task is missing"))?;
+        tx.commit()?;
+        Ok(PlanTaskData {
+            tasks: Vec::new(),
+            detail: Some(detail),
+            created: Vec::new(),
+        })
     }
 
     /// Apply one Plan-DAG command transactionally. Authorization belongs to
@@ -823,6 +998,9 @@ impl Store {
                             .ok_or_else(|| anyhow::anyhow!("created task is missing"))?;
                         apply_autonomy_chain(&tx, &target, actor)?;
                     }
+                } else {
+                    let scope = dependency_scope(&board_id, draft.workspace_id.as_deref());
+                    ensure_existing_dependencies_include(&tx, task_id, scope, &draft.depends_on)?;
                 }
                 let detail = detail(&tx, task_id)?
                     .ok_or_else(|| anyhow::anyhow!("created task is missing"))?;
@@ -867,9 +1045,11 @@ impl Store {
                     }
                 }
                 for (draft, id) in tasks.iter().zip(&ids) {
+                    let scope = dependency_scope(&board_id, draft.workspace_id.as_deref());
                     if created.contains(id) {
-                        let scope = dependency_scope(&board_id, draft.workspace_id.as_deref());
                         insert_dependencies(&tx, scope, *id, &draft.depends_on)?;
+                    } else {
+                        ensure_existing_dependencies_include(&tx, *id, scope, &draft.depends_on)?;
                     }
                 }
                 for (draft, id) in tasks.iter().zip(&ids) {
@@ -968,6 +1148,9 @@ impl Store {
                     "cannot move task from {} to {state}",
                     task.state
                 );
+                if state == "done" {
+                    ensure_dependencies_finished(&task)?;
+                }
                 let rejected_reason =
                     (state == "rejected").then(|| reason.clone().unwrap_or_default());
                 if task.state == "rejected" && state == "todo" {
@@ -1074,6 +1257,14 @@ impl Store {
                     created: Vec::new(),
                 })
             }
+            PlanTaskAction::SetDependencies {
+                task_id,
+                depends_on,
+            } => self.edit_plan_task_dependencies(task_id, &depends_on, actor, false),
+            PlanTaskAction::AddDependencies {
+                task_id,
+                depends_on,
+            } => self.edit_plan_task_dependencies(task_id, &depends_on, actor, true),
             PlanTaskAction::Note { task_id, body } => {
                 ensure!(
                     !body.trim().is_empty() && body.len() <= 20_000,
@@ -1182,6 +1373,7 @@ impl Store {
                     task.pending_question.is_none(),
                     "answer the pending question before finishing"
                 );
+                ensure_dependencies_finished(&task)?;
                 let next = if skips_review_for_active_chain(&tx, &task)? {
                     "done"
                 } else {
@@ -2351,6 +2543,118 @@ mod tests {
     }
 
     #[test]
+    fn dependency_actions_require_an_explicit_edge_list() {
+        assert!(
+            serde_json::from_value::<super::PlanTaskAction>(serde_json::json!({
+                "op": "set_dependencies",
+                "task_id": 1
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<super::PlanTaskAction>(serde_json::json!({
+                "op": "add_dependencies",
+                "task_id": 1
+            }))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn keyed_retry_preserves_operator_dependency_edits() {
+        let (_root, store) = store();
+        let original_upstream = propose(
+            &store,
+            "retry-original-upstream",
+            "Retry original upstream",
+            vec![],
+        );
+        let extra_upstream = propose(
+            &store,
+            "retry-extra-upstream",
+            "Retry extra upstream",
+            vec![],
+        );
+        let action = || PlanTaskAction::Propose {
+            board_id: "main".into(),
+            title: "Keyed dependent".into(),
+            brief: "same instructions".into(),
+            task_key: Some("keyed-dependent".into()),
+            depends_on: vec![PlanTaskRef::Id(original_upstream)],
+            workspace_id: None,
+            priority: 0,
+            autonomy: "review".into(),
+        };
+        let first = store.plan_task_action(action(), "operator").unwrap();
+        let task_id = first.detail.unwrap().task.id;
+        store
+            .plan_task_action(
+                PlanTaskAction::AddDependencies {
+                    task_id,
+                    depends_on: vec![PlanTaskRef::Id(extra_upstream)],
+                },
+                "operator",
+            )
+            .unwrap();
+
+        let retry = store.plan_task_action(action(), "operator").unwrap();
+        assert!(retry.created.is_empty());
+        let detail = retry.detail.unwrap();
+        assert_eq!(detail.task.id, task_id);
+        assert_eq!(
+            detail.task.depends_on,
+            vec![original_upstream, extra_upstream],
+            "a keyed retry must not fight the operator's later additive dependency edit"
+        );
+    }
+
+    #[test]
+    fn cyclic_batch_with_existing_key_rolls_back() {
+        let (_root, store) = store();
+        let existing = propose(&store, "existing-dependent", "Existing dependent", vec![]);
+        let batch = PlanTaskAction::Batch {
+            board_id: "main".into(),
+            tasks: vec![
+                PlanTaskDraft {
+                    title: "Existing dependent".into(),
+                    brief: String::new(),
+                    task_key: Some("existing-dependent".into()),
+                    depends_on: vec!["later-foundation".into()],
+                    workspace_id: None,
+                    priority: 0,
+                    autonomy: "review".into(),
+                },
+                PlanTaskDraft {
+                    title: "Later foundation".into(),
+                    brief: String::new(),
+                    task_key: Some("later-foundation".into()),
+                    depends_on: vec!["existing-dependent".into()],
+                    workspace_id: None,
+                    priority: 0,
+                    autonomy: "review".into(),
+                },
+            ],
+        };
+
+        let error = store.plan_task_action(batch, "operator").unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("missing a requested dependency edge"));
+        assert!(store
+            .plan_tasks_snapshot()
+            .unwrap()
+            .iter()
+            .all(|task| task.task_key.as_deref() != Some("later-foundation")));
+        assert!(store
+            .plan_task_detail(existing)
+            .unwrap()
+            .unwrap()
+            .task
+            .depends_on
+            .is_empty());
+    }
+
+    #[test]
     fn keyed_retry_preserves_the_operator_autonomy_decision() {
         let (_root, store) = store();
         let action = || PlanTaskAction::Propose {
@@ -2409,6 +2713,390 @@ mod tests {
             )
             .is_err());
     }
+    #[test]
+    fn set_dependencies_replaces_edges_atomically_and_records_audit() {
+        let (_root, store) = store();
+        let first = propose(&store, "dep-first", "First", vec![]);
+        let second = propose(&store, "dep-second", "Second", vec![]);
+        let dependent = propose(&store, "dependent", "Dependent", vec![]);
+
+        let updated = store
+            .plan_task_action(
+                PlanTaskAction::SetDependencies {
+                    task_id: dependent,
+                    depends_on: vec![
+                        PlanTaskRef::Id(second),
+                        "dep-first".into(),
+                        "dep-first".into(),
+                    ],
+                },
+                "operator",
+            )
+            .unwrap();
+        let detail = updated.detail.unwrap();
+        assert_eq!(detail.task.depends_on, vec![first, second]);
+        assert_eq!(detail.task.blocked_by, vec![first, second]);
+        assert!(!detail.task.ready);
+        assert!(detail.events.iter().any(|event| {
+            event.kind == "dependencies" && event.body == format!("depends on #{first}, #{second}")
+        }));
+
+        let cleared = store
+            .plan_task_action(
+                PlanTaskAction::SetDependencies {
+                    task_id: dependent,
+                    depends_on: vec![],
+                },
+                "operator",
+            )
+            .unwrap();
+        let detail = cleared.detail.unwrap();
+        assert!(detail.task.depends_on.is_empty());
+        assert!(detail
+            .events
+            .iter()
+            .any(|event| { event.kind == "dependencies" && event.body == "dependencies cleared" }));
+    }
+
+    #[test]
+    fn add_dependencies_unions_edges_without_replacing_concurrent_ordering() {
+        let (_root, store) = store();
+        let first = propose(&store, "add-first", "First", vec![]);
+        let second = propose(&store, "add-second", "Second", vec![]);
+        let dependent = propose(&store, "add-dependent", "Dependent", vec![]);
+        store
+            .plan_task_action(
+                PlanTaskAction::SetDependencies {
+                    task_id: dependent,
+                    depends_on: vec![PlanTaskRef::Id(first)],
+                },
+                "operator",
+            )
+            .unwrap();
+
+        let updated = store
+            .plan_task_action(
+                PlanTaskAction::AddDependencies {
+                    task_id: dependent,
+                    depends_on: vec![PlanTaskRef::Id(second), PlanTaskRef::Id(second)],
+                },
+                "operator",
+            )
+            .unwrap();
+        assert_eq!(updated.detail.unwrap().task.depends_on, vec![first, second]);
+
+        let unchanged = store
+            .plan_task_action(
+                PlanTaskAction::AddDependencies {
+                    task_id: dependent,
+                    depends_on: vec![PlanTaskRef::Id(second)],
+                },
+                "operator",
+            )
+            .unwrap();
+        let detail = unchanged.detail.unwrap();
+        assert_eq!(detail.task.depends_on, vec![first, second]);
+        assert_eq!(
+            detail
+                .events
+                .iter()
+                .filter(|event| event.kind == "dependencies")
+                .count(),
+            2,
+            "adding an existing edge must be an idempotent no-op"
+        );
+    }
+
+    #[test]
+    fn set_dependencies_rejects_cycles_without_losing_existing_edges() {
+        let (_root, store) = store();
+        let first = propose(&store, "cycle-first", "First", vec![]);
+        let second = propose(&store, "cycle-second", "Second", vec![]);
+        store
+            .plan_task_action(
+                PlanTaskAction::SetDependencies {
+                    task_id: second,
+                    depends_on: vec![PlanTaskRef::Id(first)],
+                },
+                "operator",
+            )
+            .unwrap();
+
+        let error = store.plan_task_action(
+            PlanTaskAction::SetDependencies {
+                task_id: first,
+                depends_on: vec![PlanTaskRef::Id(second)],
+            },
+            "operator",
+        );
+        assert!(error.is_err(), "the closing edge must be rejected");
+        assert!(store
+            .plan_task_detail(first)
+            .unwrap()
+            .unwrap()
+            .task
+            .depends_on
+            .is_empty());
+        assert_eq!(
+            store
+                .plan_task_detail(second)
+                .unwrap()
+                .unwrap()
+                .task
+                .depends_on,
+            vec![first],
+            "a failed replacement must roll back atomically"
+        );
+    }
+
+    #[test]
+    fn set_dependencies_stays_inside_the_task_scope() {
+        let (_root, store) = store();
+        store
+            .workspace_created("ws-scope", "Scoped", "/tmp/repo", Some("main"))
+            .unwrap();
+        let board_task = propose(&store, "board-task", "Board task", vec![]);
+        let workspace_task = store
+            .plan_task_action(
+                PlanTaskAction::Propose {
+                    board_id: "main".into(),
+                    title: "Workspace task".into(),
+                    brief: String::new(),
+                    task_key: Some("workspace-task".into()),
+                    depends_on: vec![],
+                    workspace_id: Some("ws-scope".into()),
+                    priority: 0,
+                    autonomy: "review".into(),
+                },
+                "operator",
+            )
+            .unwrap()
+            .detail
+            .unwrap()
+            .task
+            .id;
+
+        let error = store.plan_task_action(
+            PlanTaskAction::SetDependencies {
+                task_id: workspace_task,
+                depends_on: vec![PlanTaskRef::Id(board_task)],
+            },
+            "operator",
+        );
+        assert!(
+            error.is_err(),
+            "board-local tasks are outside a workspace task scope"
+        );
+        assert!(store
+            .plan_task_detail(workspace_task)
+            .unwrap()
+            .unwrap()
+            .task
+            .depends_on
+            .is_empty());
+    }
+
+    #[test]
+    fn dependency_edits_reevaluate_active_autonomy_chains() {
+        let (_root, store) = store();
+        let added_upstream = propose(&store, "added-upstream", "Added upstream", vec![]);
+        let target = propose_with_autonomy(&store, "chain-target", "Chain target", vec![], "yolo");
+        assert_eq!(task_state(&store, target), "todo");
+        assert_eq!(task_state(&store, added_upstream), "proposed");
+
+        store
+            .plan_task_action(
+                PlanTaskAction::SetDependencies {
+                    task_id: target,
+                    depends_on: vec![PlanTaskRef::Id(added_upstream)],
+                },
+                "operator",
+            )
+            .unwrap();
+
+        assert_eq!(
+            task_state(&store, added_upstream),
+            "todo",
+            "new upstream work must inherit the already approved YOLO chain gate"
+        );
+        assert!(!task_ready(&store, target));
+    }
+
+    #[test]
+    fn dependency_edits_do_not_reapprove_existing_chain_proposals() {
+        let (_root, store) = store();
+        let existing_upstream =
+            propose(&store, "existing-chain-work", "Existing chain work", vec![]);
+        let target = propose_with_autonomy(
+            &store,
+            "chain-target-preserving-decisions",
+            "Chain target",
+            vec![PlanTaskRef::Id(existing_upstream)],
+            "yolo",
+        );
+        assert_eq!(task_state(&store, existing_upstream), "todo");
+        store
+            .plan_task_action(
+                PlanTaskAction::SetState {
+                    task_id: existing_upstream,
+                    state: "proposed".into(),
+                    reason: Some("operator wants a manual gate".into()),
+                },
+                "operator",
+            )
+            .unwrap();
+        let newly_connected = propose(&store, "new-chain-work", "New chain work", vec![]);
+        assert_eq!(task_state(&store, newly_connected), "proposed");
+
+        store
+            .plan_task_action(
+                PlanTaskAction::AddDependencies {
+                    task_id: target,
+                    depends_on: vec![PlanTaskRef::Id(newly_connected)],
+                },
+                "operator",
+            )
+            .unwrap();
+
+        assert_eq!(
+            task_state(&store, existing_upstream),
+            "proposed",
+            "editing another edge must not undo the operator's manual gate"
+        );
+        assert_eq!(
+            task_state(&store, newly_connected),
+            "todo",
+            "only upstream work newly connected by this edit inherits the chain gate"
+        );
+    }
+
+    #[test]
+    fn late_dependencies_block_finish_and_completion() {
+        let (_root, store) = store();
+        let upstream = propose(&store, "late-upstream", "Late upstream", vec![]);
+        let downstream = propose(&store, "late-downstream", "Late downstream", vec![]);
+        for task_id in [upstream, downstream] {
+            store
+                .plan_task_action(
+                    PlanTaskAction::SetState {
+                        task_id,
+                        state: "todo".into(),
+                        reason: None,
+                    },
+                    "operator",
+                )
+                .unwrap();
+            start_task(&store, task_id);
+        }
+        store
+            .plan_task_action(
+                PlanTaskAction::AddDependencies {
+                    task_id: downstream,
+                    depends_on: vec![PlanTaskRef::Id(upstream)],
+                },
+                "operator",
+            )
+            .unwrap();
+
+        let finish_error = store
+            .plan_task_action(
+                PlanTaskAction::Finish {
+                    task_id: downstream,
+                    summary: "too early".into(),
+                },
+                "agent:worker",
+            )
+            .unwrap_err();
+        assert!(finish_error
+            .to_string()
+            .contains("blocked by unfinished dependencies"));
+        assert_eq!(task_state(&store, downstream), "doing");
+
+        store
+            .plan_task_action(
+                PlanTaskAction::SetDependencies {
+                    task_id: downstream,
+                    depends_on: vec![],
+                },
+                "operator",
+            )
+            .unwrap();
+        finish_task(&store, downstream);
+        assert_eq!(task_state(&store, downstream), "review");
+        store
+            .plan_task_action(
+                PlanTaskAction::AddDependencies {
+                    task_id: downstream,
+                    depends_on: vec![PlanTaskRef::Id(upstream)],
+                },
+                "operator",
+            )
+            .unwrap();
+        let accept_error = store
+            .plan_task_action(
+                PlanTaskAction::SetState {
+                    task_id: downstream,
+                    state: "done".into(),
+                    reason: None,
+                },
+                "operator",
+            )
+            .unwrap_err();
+        assert!(accept_error
+            .to_string()
+            .contains("blocked by unfinished dependencies"));
+        assert_eq!(task_state(&store, downstream), "review");
+
+        finish_task(&store, upstream);
+        store
+            .plan_task_action(
+                PlanTaskAction::SetState {
+                    task_id: upstream,
+                    state: "done".into(),
+                    reason: None,
+                },
+                "operator",
+            )
+            .unwrap();
+        store
+            .plan_task_action(
+                PlanTaskAction::SetState {
+                    task_id: downstream,
+                    state: "done".into(),
+                    reason: None,
+                },
+                "operator",
+            )
+            .unwrap();
+        assert_eq!(task_state(&store, downstream), "done");
+    }
+
+    #[test]
+    fn terminal_task_dependencies_cannot_change() {
+        let (_root, store) = store();
+        let upstream = propose(&store, "terminal-upstream", "Upstream", vec![]);
+        let terminal = propose(&store, "terminal-task", "Terminal", vec![]);
+        store
+            .plan_task_action(
+                PlanTaskAction::SetState {
+                    task_id: terminal,
+                    state: "rejected".into(),
+                    reason: Some("not needed".into()),
+                },
+                "operator",
+            )
+            .unwrap();
+        assert!(store
+            .plan_task_action(
+                PlanTaskAction::SetDependencies {
+                    task_id: terminal,
+                    depends_on: vec![PlanTaskRef::Id(upstream)],
+                },
+                "operator",
+            )
+            .is_err());
+    }
+
     #[test]
     fn startup_release_returns_only_doing_assignments_to_todo() {
         let (_root, store) = store();

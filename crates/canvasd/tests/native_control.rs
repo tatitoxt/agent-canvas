@@ -519,6 +519,183 @@ async fn canvasctl_operator_set_autonomy_approves_yolo_chain() {
 }
 
 #[tokio::test]
+async fn canvasctl_task_deps_are_operator_only_and_replace_edges() {
+    let server = ControlServer::start().await;
+    for (title, key) in [
+        ("dependency root", "dep-root"),
+        ("dependency extra", "dep-extra"),
+        ("dependent work", "dep-dependent"),
+    ] {
+        let output = server
+            .ctl(&["task", "propose", "--title", title, "--key", key], None)
+            .await;
+        assert!(
+            output.status.success(),
+            "propose {key} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    let dependent_id = server
+        .orchestrator
+        .store
+        .plan_tasks_snapshot()
+        .unwrap()
+        .into_iter()
+        .find(|task| task.task_key.as_deref() == Some("dep-dependent"))
+        .map(|task| task.id)
+        .expect("dependent task");
+
+    let updated = server
+        .ctl(
+            &[
+                "task",
+                "deps",
+                &dependent_id.to_string(),
+                "--depends",
+                "dep-root,dep-root",
+            ],
+            None,
+        )
+        .await;
+    assert!(
+        updated.status.success(),
+        "operator deps failed: {}",
+        String::from_utf8_lossy(&updated.stderr)
+    );
+    let detail = server
+        .orchestrator
+        .store
+        .plan_task_detail(dependent_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(detail.task.depends_on.len(), 1);
+    assert!(detail
+        .events
+        .iter()
+        .any(|event| event.kind == "dependencies"));
+
+    let added = server
+        .ctl(
+            &[
+                "task",
+                "deps",
+                &dependent_id.to_string(),
+                "--depends",
+                "dep-extra",
+                "--add",
+            ],
+            None,
+        )
+        .await;
+    assert!(
+        added.status.success(),
+        "operator deps --add failed: {}",
+        String::from_utf8_lossy(&added.stderr)
+    );
+    assert_eq!(
+        server
+            .orchestrator
+            .store
+            .plan_task_detail(dependent_id)
+            .unwrap()
+            .unwrap()
+            .task
+            .depends_on
+            .len(),
+        2,
+        "--add must union rather than replace the existing edge"
+    );
+
+    let blank = server
+        .ctl(
+            &[
+                "task",
+                "deps",
+                &dependent_id.to_string(),
+                "--depends",
+                " , ",
+            ],
+            None,
+        )
+        .await;
+    assert!(
+        !blank.status.success(),
+        "blank --depends unexpectedly cleared dependency edges"
+    );
+    assert!(
+        String::from_utf8_lossy(&blank.stderr).contains("must name at least one dependency"),
+        "unexpected blank-deps error: {}",
+        String::from_utf8_lossy(&blank.stderr)
+    );
+    assert_eq!(
+        server
+            .orchestrator
+            .store
+            .plan_task_detail(dependent_id)
+            .unwrap()
+            .unwrap()
+            .task
+            .depends_on
+            .len(),
+        2,
+        "a rejected blank edit must preserve existing edges"
+    );
+
+    server
+        .orchestrator
+        .store
+        .agent_spawned(
+            "agent-deps",
+            "worker",
+            "bash",
+            ".",
+            None,
+            "auto",
+            Some("main"),
+            None,
+        )
+        .unwrap();
+    let agent_token = server.auth.issue_agent_token("agent-deps");
+    let denied = server
+        .ctl_with_token(
+            &["task", "deps", &dependent_id.to_string(), "--clear"],
+            None,
+            &agent_token,
+        )
+        .await;
+    assert!(
+        !denied.status.success(),
+        "agent unexpectedly replaced dependency edges"
+    );
+    assert!(
+        String::from_utf8_lossy(&denied.stderr).contains("operator identity"),
+        "unexpected agent denial: {}",
+        String::from_utf8_lossy(&denied.stderr)
+    );
+
+    let cleared = server
+        .ctl(
+            &["task", "deps", &dependent_id.to_string(), "--clear"],
+            None,
+        )
+        .await;
+    assert!(
+        cleared.status.success(),
+        "operator deps --clear failed: {}",
+        String::from_utf8_lossy(&cleared.stderr)
+    );
+    assert!(server
+        .orchestrator
+        .store
+        .plan_task_detail(dependent_id)
+        .unwrap()
+        .unwrap()
+        .task
+        .depends_on
+        .is_empty());
+}
+
+#[tokio::test]
 async fn canvasctl_stop_before_waits_for_operator_approval() {
     let server = ControlServer::start().await;
     server
