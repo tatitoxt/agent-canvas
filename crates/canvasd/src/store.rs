@@ -17,6 +17,10 @@ use std::sync::Mutex;
 pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 30;
 const PENDING_RESTORE: &str = "restore-pending.db";
 
+/// Maximum durable image evidence payload. SQLite length is checked before
+/// bytes are materialized so a malformed large blob cannot exhaust memory.
+pub const MAX_IMAGE_ARTIFACT_BYTES: usize = 5 * 1024 * 1024;
+
 /// Browser-safe image artifact types. SVG is deliberately absent because it
 /// can carry active content; these types are served with nosniff.
 pub fn artifact_image_mime_allowed(mime: &str) -> bool {
@@ -1600,6 +1604,15 @@ impl Store {
                 artifact_binary_columns_valid,
                 "database snapshot schema {schema_version} has invalid artifact binary columns"
             );
+            let oversized_artifact_blob: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM artifacts WHERE blob IS NOT NULL AND length(blob) > ?1)",
+                [MAX_IMAGE_ARTIFACT_BYTES as i64],
+                |row| row.get(0),
+            )?;
+            anyhow::ensure!(
+                !oversized_artifact_blob,
+                "database snapshot schema {schema_version} contains oversized artifact evidence"
+            );
         }
         if schema_version >= 20 {
             let receipt_columns_valid: bool = conn.query_row(
@@ -2827,13 +2840,38 @@ impl Store {
     /// Binary image payload, owning agent and safe display metadata for one artifact.
     pub fn artifact_blob_with_owner(&self, id: &str) -> Result<Option<ArtifactBlobRow>> {
         let conn = self.conn.lock().unwrap();
-        Ok(conn
+        let Some((title, agent_id, mime, blob_len)) = conn
             .query_row(
-                "SELECT title, agent_id, COALESCE(mime, 'application/octet-stream'), blob FROM artifacts WHERE id = ?1 AND blob IS NOT NULL",
+                "SELECT title, agent_id, COALESCE(mime, 'application/octet-stream'), length(blob) FROM artifacts WHERE id = ?1 AND blob IS NOT NULL",
                 [id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, i64>(3)?,
+                    ))
+                },
             )
-            .optional()?)
+            .optional()?
+        else {
+            return Ok(None);
+        };
+        anyhow::ensure!(
+            blob_len >= 0 && blob_len as usize <= MAX_IMAGE_ARTIFACT_BYTES,
+            "artifact image payload is too large"
+        );
+        let Some(bytes) = conn
+            .query_row(
+                "SELECT blob FROM artifacts WHERE id = ?1 AND blob IS NOT NULL",
+                [id],
+                |row| row.get::<_, Vec<u8>>(0),
+            )
+            .optional()?
+        else {
+            return Ok(None);
+        };
+        Ok(Some((title, agent_id, mime, bytes)))
     }
 
     /// Binary image payload and safe display metadata for one artifact.
@@ -4183,6 +4221,82 @@ mod delegation_receipt_tests {
                 main_lineage.then_some("observer")
             );
         }
+    }
+
+    #[test]
+    fn migration_adds_durable_artifact_binary_columns() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::open(root.path()).unwrap();
+        store
+            .artifact_created(
+                "legacy-artifact",
+                "main",
+                None,
+                "report",
+                "Legacy report",
+                None,
+                Some("already durable text"),
+            )
+            .unwrap();
+        {
+            let conn = store.conn.lock().unwrap();
+            conn.execute_batch(
+                "ALTER TABLE artifacts DROP COLUMN mime;
+                 ALTER TABLE artifacts DROP COLUMN blob;
+                 PRAGMA user_version = 29;",
+            )
+            .unwrap();
+        }
+        drop(store);
+
+        let reopened = Store::open(root.path()).unwrap();
+        let version: u32 = reopened
+            .conn
+            .lock()
+            .unwrap()
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, CURRENT_SCHEMA_VERSION);
+        let artifact = reopened
+            .artifacts_snapshot()
+            .unwrap()
+            .into_iter()
+            .find(|artifact| artifact.0 == "legacy-artifact")
+            .unwrap();
+        assert_eq!(artifact.8, None);
+        assert!(!artifact.9);
+    }
+
+    #[test]
+    fn oversized_artifact_blobs_are_rejected_before_materializing() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::open(root.path()).unwrap();
+        store
+            .artifact_created(
+                "oversized-image",
+                "main",
+                None,
+                "screenshot",
+                "Oversized capture",
+                None,
+                None,
+            )
+            .unwrap();
+        {
+            let conn = store.conn.lock().unwrap();
+            conn.execute(
+                "UPDATE artifacts SET mime='image/png', blob=zeroblob(?1) WHERE id='oversized-image'",
+                [super::MAX_IMAGE_ARTIFACT_BYTES as i64 + 1],
+            )
+            .unwrap();
+        }
+        let error = store.artifact_blob("oversized-image").unwrap_err();
+        assert!(error.to_string().contains("payload is too large"));
+
+        let snapshot = root.path().join("oversized.db");
+        store.backup_database(&snapshot).unwrap();
+        let error = store.inspect_database_snapshot(&snapshot).unwrap_err();
+        assert!(error.to_string().contains("oversized artifact evidence"));
     }
 
     #[test]

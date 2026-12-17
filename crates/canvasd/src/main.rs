@@ -460,10 +460,21 @@ async fn artifact_asset_http(
     headers: axum::http::HeaderMap,
     Query(q): Query<ArtifactAssetQuery>,
 ) -> axum::response::Response {
-    const MAX_ARTIFACT_BYTES: usize = 5 * 1024 * 1024;
-    let Some((_title, owner_agent_id, mime, bytes)) =
-        state.store.artifact_blob_with_owner(&q.id).ok().flatten()
-    else {
+    let blob = match state.store.artifact_blob_with_owner(&q.id) {
+        Ok(blob) => blob,
+        Err(error) if error.to_string().contains("payload is too large") => {
+            return (StatusCode::PAYLOAD_TOO_LARGE, "artifact asset too large").into_response();
+        }
+        Err(error) => {
+            warn!(%error, artifact_id = %q.id, "could not read artifact asset");
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "could not read artifact asset",
+            )
+                .into_response();
+        }
+    };
+    let Some((_title, owner_agent_id, mime, bytes)) = blob else {
         return (StatusCode::NOT_FOUND, "artifact asset not found").into_response();
     };
     let principal = headers
@@ -486,7 +497,7 @@ async fn artifact_asset_http(
         )
             .into_response();
     }
-    if bytes.len() > MAX_ARTIFACT_BYTES {
+    if bytes.len() > store::MAX_IMAGE_ARTIFACT_BYTES {
         return (StatusCode::PAYLOAD_TOO_LARGE, "artifact asset too large").into_response();
     }
     axum::response::Response::builder()

@@ -1,7 +1,7 @@
 //! Durable Plan-DAG tasks. SQLite is the source of truth; any future JSON
 //! plan export is derived state, never a parallel database.
 
-use super::Store;
+use super::{Store, MAX_IMAGE_ARTIFACT_BYTES};
 use anyhow::{ensure, Context, Result};
 use rusqlite::{OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
@@ -11,7 +11,6 @@ const STATES: [&str; 6] = ["proposed", "todo", "doing", "review", "done", "rejec
 const AUTONOMIES: [&str; 3] = ["review", "yolo", "stop_before"];
 const MAX_DEPENDS: usize = 64;
 const MAX_BATCH: usize = 100;
-const MAX_IMAGE_ARTIFACT_BYTES: usize = 5 * 1024 * 1024;
 const IMAGE_MIMES: [&str; 4] = ["image/png", "image/jpeg", "image/webp", "image/gif"];
 
 fn infer_image_mime(path: &str) -> Option<&'static str> {

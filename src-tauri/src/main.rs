@@ -2340,7 +2340,7 @@ fn artifact_asset(
     if !canvasd::store::artifact_image_mime_allowed(&mime) {
         return Err("unsupported artifact type".into());
     }
-    if bytes.len() > 5 * 1024 * 1024 {
+    if bytes.len() > canvasd::store::MAX_IMAGE_ARTIFACT_BYTES {
         return Err("artifact asset too large".into());
     }
     Ok(ArtifactAssetResponse {
