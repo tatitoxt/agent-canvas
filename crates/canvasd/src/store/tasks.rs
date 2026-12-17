@@ -545,6 +545,45 @@ fn edit_dependency_edges(
     }
 
     let added: Vec<i64> = target.difference(&previous).copied().collect();
+
+    // Capture active autonomy targets and their upstream membership before
+    // mutating edges. Only proposals newly connected by this edit inherit the
+    // chain gate; proposals that were already upstream may have been returned
+    // to human review deliberately and must not be approved again as a side
+    // effect of repairing another edge.
+    let mut target_ids = Vec::new();
+    if task.autonomy != "review" {
+        target_ids.push(task.id);
+    }
+    let downstream_ids = {
+        let mut stmt = tx.prepare(
+            "WITH RECURSIVE downstream(id) AS (
+               SELECT task_id FROM plan_task_deps WHERE depends_on=?1
+               UNION
+               SELECT d.task_id FROM plan_task_deps d JOIN downstream ON d.depends_on=downstream.id
+             )
+             SELECT DISTINCT t.id FROM plan_tasks t
+             JOIN downstream ON t.id=downstream.id
+             WHERE t.autonomy IN ('yolo','stop_before') AND t.state NOT IN ('done','rejected')
+             ORDER BY t.id",
+        )?;
+        let rows = stmt
+            .query_map([task.id], |row| row.get::<_, i64>(0))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        rows
+    };
+    target_ids.extend(downstream_ids);
+    target_ids.sort_unstable();
+    target_ids.dedup();
+    let mut upstream_before = HashMap::new();
+    for target_id in &target_ids {
+        let ids = upstream_rows(tx, *target_id)?
+            .into_iter()
+            .map(|(task_id, _, _)| task_id)
+            .collect::<BTreeSet<_>>();
+        upstream_before.insert(*target_id, ids);
+    }
+
     tx.execute("DELETE FROM plan_task_deps WHERE task_id=?1", [task.id])?;
     for depends_on in &target {
         insert_dependency(tx, task.id, *depends_on)?;
@@ -576,38 +615,15 @@ fn edit_dependency_edges(
         [task.id],
     )?;
 
-    // Dependency edits can add new upstream proposals to an already active
-    // bounded-autonomy chain. Re-evaluate the edited target and active
-    // downstream targets so the new graph remains the source of truth;
-    // removing edges never revokes approvals already explicitly made.
-    let mut target_ids = Vec::new();
-    if task.autonomy != "review" {
-        target_ids.push(task.id);
-    }
-    let downstream_ids = {
-        let mut stmt = tx.prepare(
-            "WITH RECURSIVE downstream(id) AS (
-               SELECT task_id FROM plan_task_deps WHERE depends_on=?1
-               UNION
-               SELECT d.task_id FROM plan_task_deps d JOIN downstream ON d.depends_on=downstream.id
-             )
-             SELECT DISTINCT t.id FROM plan_tasks t
-             JOIN downstream ON t.id=downstream.id
-             WHERE t.autonomy IN ('yolo','stop_before') AND t.state NOT IN ('done','rejected')
-             ORDER BY t.id",
-        )?;
-        let rows = stmt
-            .query_map([task.id], |row| row.get::<_, i64>(0))?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        rows
-    };
-    target_ids.extend(downstream_ids);
-    target_ids.sort_unstable();
-    target_ids.dedup();
     for target_id in target_ids {
         let target = load_task(tx, target_id)?
             .ok_or_else(|| anyhow::anyhow!("autonomy target is missing"))?;
-        apply_autonomy_chain(tx, &target, actor)?;
+        let before = upstream_before.get(&target_id).cloned().unwrap_or_default();
+        let newly_connected = upstream_rows(tx, target_id)?
+            .into_iter()
+            .filter(|(task_id, _, _)| !before.contains(task_id))
+            .collect::<Vec<_>>();
+        approve_autonomy_candidates(tx, &target, newly_connected, actor)?;
     }
     Ok(())
 }
@@ -768,11 +784,12 @@ fn upstream_rows(conn: &rusqlite::Connection, task_id: i64) -> Result<Vec<(i64, 
 /// is executable itself; a stop-before target is the boundary and remains a
 /// proposal until a human explicitly approves it. Stop-before ancestors keep
 /// that same boundary even when a farther downstream target is YOLO.
-fn apply_autonomy_chain(tx: &Transaction<'_>, target: &PlanTask, actor: &str) -> Result<()> {
-    let mut candidates = upstream_rows(tx, target.id)?;
-    if target.autonomy == "yolo" {
-        candidates.push((target.id, target.state.clone(), target.autonomy.clone()));
-    }
+fn approve_autonomy_candidates(
+    tx: &Transaction<'_>,
+    target: &PlanTask,
+    candidates: Vec<(i64, String, String)>,
+    actor: &str,
+) -> Result<()> {
     for (task_id, state, autonomy) in candidates {
         if state != "proposed" || autonomy == "stop_before" {
             continue;
@@ -793,6 +810,14 @@ fn apply_autonomy_chain(tx: &Transaction<'_>, target: &PlanTask, actor: &str) ->
         )?;
     }
     Ok(())
+}
+
+fn apply_autonomy_chain(tx: &Transaction<'_>, target: &PlanTask, actor: &str) -> Result<()> {
+    let mut candidates = upstream_rows(tx, target.id)?;
+    if target.autonomy == "yolo" {
+        candidates.push((target.id, target.state.clone(), target.autonomy.clone()));
+    }
+    approve_autonomy_candidates(tx, target, candidates, actor)
 }
 
 /// Intermediate work upstream of an active bounded-autonomy target skips only
@@ -2773,6 +2798,54 @@ mod tests {
             "new upstream work must inherit the already approved YOLO chain gate"
         );
         assert!(!task_ready(&store, target));
+    }
+
+    #[test]
+    fn dependency_edits_do_not_reapprove_existing_chain_proposals() {
+        let (_root, store) = store();
+        let existing_upstream =
+            propose(&store, "existing-chain-work", "Existing chain work", vec![]);
+        let target = propose_with_autonomy(
+            &store,
+            "chain-target-preserving-decisions",
+            "Chain target",
+            vec![PlanTaskRef::Id(existing_upstream)],
+            "yolo",
+        );
+        assert_eq!(task_state(&store, existing_upstream), "todo");
+        store
+            .plan_task_action(
+                PlanTaskAction::SetState {
+                    task_id: existing_upstream,
+                    state: "proposed".into(),
+                    reason: Some("operator wants a manual gate".into()),
+                },
+                "operator",
+            )
+            .unwrap();
+        let newly_connected = propose(&store, "new-chain-work", "New chain work", vec![]);
+        assert_eq!(task_state(&store, newly_connected), "proposed");
+
+        store
+            .plan_task_action(
+                PlanTaskAction::AddDependencies {
+                    task_id: target,
+                    depends_on: vec![PlanTaskRef::Id(newly_connected)],
+                },
+                "operator",
+            )
+            .unwrap();
+
+        assert_eq!(
+            task_state(&store, existing_upstream),
+            "proposed",
+            "editing another edge must not undo the operator's manual gate"
+        );
+        assert_eq!(
+            task_state(&store, newly_connected),
+            "todo",
+            "only upstream work newly connected by this edit inherits the chain gate"
+        );
     }
 
     #[test]
