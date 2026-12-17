@@ -614,6 +614,13 @@ test("Plan graph folds done work and edits dependency edges without cycles", asy
     await expect(independentNode).toHaveAttribute("aria-pressed", "true");
     await expect(detail.getByTestId("plan-edge-cycle-error")).toHaveCount(0);
     await expect(plan.locator(".plan-edge")).toHaveCount(3);
+
+    await plan.getByRole("button", { name: "Minimize panel" }).evaluate((button) => (button as HTMLButtonElement).click());
+    await expect(plan.getByTestId("plan-edge-editor")).toHaveCount(0);
+    await plan.getByRole("button", { name: "Expand panel" }).evaluate((button) => (button as HTMLButtonElement).click());
+    await expect(plan.getByTestId("plan-edge-editor")).toBeVisible();
+    await expect(independentNode).toHaveAttribute("aria-pressed", "true");
+
     await detail.getByRole("button", { name: "Save edges" }).click();
     await expect(detail.getByTestId("plan-edge-editor")).toHaveCount(0);
     await expect(detail).toContainText(keys.independent, { timeout: 8_000 });
