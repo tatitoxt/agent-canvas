@@ -110,6 +110,11 @@ pub enum ClientMsg {
         /// it only to correlate the run; it is never a capability by itself.
         #[serde(default)]
         bot_task_id: Option<String>,
+        /// Ready Plan-DAG task this new agent should claim once its identity
+        /// and worktree exist. Operator-only; the daemon derives the task
+        /// brief and assignment instead of trusting client prompt text.
+        #[serde(default)]
+        plan_task_id: Option<i64>,
     },
     /// Explicitly continue a provider conversation for an exited agent when
     /// a verified adapter exists. The node/worktree identity is preserved.

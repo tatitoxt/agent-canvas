@@ -70,7 +70,7 @@ keep a connection alive. Mint and revoke via `POST /api/tokens` and
 
 | cmd                 | Fields                                              | Effect |
 |---------------------|-----------------------------------------------------|--------|
-| `spawn_agent`       | `name`, `command`, `cwd`, `workspace_id?`, `permission?`, `board_id?`, `account_id?`, `initial_input?` | New worktree + PTY. `permission`: `supervised` (default) \| `auto_accept` \| `auto` \| `full`. `initial_input` is typed a few seconds after spawn (Enter appended). |
+| `spawn_agent`       | `name`, `command`, `cwd`, `workspace_id?`, `permission?`, `board_id?`, `account_id?`, `initial_input?`, `plan_task_id?` | New worktree + PTY. `permission`: `supervised` (default) \| `auto_accept` \| `auto` \| `full`. `initial_input` is typed a few seconds after spawn (Enter appended). Operator-only `plan_task_id` validates a ready `todo` task, pins the spawn to its board/workspace scope, derives a `canvasctl` launch prompt from SQLite, and claims the task for the spawned agent as soon as registration succeeds; chain fallbacks move that assignment to the replacement agent. |
 | `pty_input`         | `agent_id`, `data` (base64)                          | Bytes → PTY. In `supervised` mode the payload is stashed until `approve_input`. |
 | `pty_resize`        | `agent_id`, `cols`, `rows`                           | Real `TIOCSWINSZ`. |
 | `kill_agent`        | `agent_id`                                           | Terminate the child. |

@@ -387,6 +387,7 @@ async fn spawn_agent(
     initial_input: Option<String>,
     base_ref: Option<String>,
     bot_task_id: Option<String>,
+    plan_task_id: Option<i64>,
 ) -> Result<String, String> {
     let orchestrator = state.orchestrator.clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -400,6 +401,7 @@ async fn spawn_agent(
             board_id,
             account_id,
             initial_input,
+            plan_task_id,
             bot_task_id,
             chain_override: None,
             bot_reservation_trusted: true,

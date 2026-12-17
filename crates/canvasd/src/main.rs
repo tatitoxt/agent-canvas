@@ -995,6 +995,24 @@ fn spawn_agent_inner(
                         if let Err(error) = store2.automation_reassign_agent(&id, &new_id) {
                             warn!(%error, from = %id, to = %new_id, "could not move automation run to fallback agent");
                         }
+                        match store2.reassign_plan_tasks_agent(&id, &new_id, "system") {
+                            Ok(moved) => {
+                                let boards: std::collections::BTreeSet<String> =
+                                    moved.into_iter().map(|(_, board_id)| board_id).collect();
+                                for board_id in boards {
+                                    if let Some(event) =
+                                        canvasd::plan_launch::plan_tasks_changed_event(
+                                            &store2, &board_id,
+                                        )
+                                    {
+                                        let _ = ev2.send(Event::Control(event));
+                                    }
+                                }
+                            }
+                            Err(error) => {
+                                warn!(%error, from = %id, to = %new_id, "could not move plan task assignments to fallback agent");
+                            }
+                        }
                         let edge = state_fb.pending_results.lock().unwrap().remove(&id);
                         if let Some(edge) = edge {
                             // The replacement may have exited in the microseconds
@@ -2250,10 +2268,13 @@ fn handle_client_msg_scoped(
                 board_id,
                 account_id,
                 bot_task_id,
+                plan_task_id,
                 ..
             } => {
                 let parent_board = parent.7.as_deref().unwrap_or("main");
-                if base_ref.is_some() {
+                if plan_task_id.is_some() {
+                    rejection = Some("plan task launches require operator identity".into());
+                } else if base_ref.is_some() {
                     rejection = Some("spawn base refs require operator identity".into());
                 } else if board_id.as_deref().is_some_and(|id| id != parent_board) {
                     rejection = Some("spawn board does not match the authenticated agent".into());
@@ -2558,6 +2579,7 @@ fn handle_client_msg_scoped(
             account_id,
             initial_input,
             bot_task_id,
+            plan_task_id,
         } => handlers::agents::handle_spawn_agent(
             state,
             base_ref,
@@ -2571,6 +2593,7 @@ fn handle_client_msg_scoped(
             board_id,
             account_id,
             initial_input,
+            plan_task_id,
             bot_task_id,
             matches!(principal, ClientPrincipal::Operator),
         ),

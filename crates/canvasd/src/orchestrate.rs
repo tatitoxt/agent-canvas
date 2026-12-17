@@ -10,13 +10,14 @@
 
 use crate::agent::{canvas_result_line_for, dirty_file_count, sensitive_line, AgentManager};
 use crate::chain::{chain_for_spawn, command_cli, substitute_cli};
+use crate::plan_launch::{plan_tasks_changed_event, prepare_plan_launch, start_plan_launch};
 use crate::protocol::{
     self, AgentStatus, CoordinatorInputReceipt, CoordinatorInputRequest, CoordinatorInputStatus,
     ServerMsg,
 };
 use crate::store::{CoordinatorInputReservation, Store};
 use base64::Engine;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tokio::sync::{broadcast, mpsc};
@@ -93,6 +94,9 @@ pub struct SpawnParams {
     pub board_id: Option<String>,
     pub account_id: Option<String>,
     pub initial_input: Option<String>,
+    /// Ready Plan-DAG task this spawn should claim after the agent row exists.
+    /// The orchestrator derives the launch brief from durable task state.
+    pub plan_task_id: Option<i64>,
     /// Local bot task reservation this spawn belongs to. Additive correlation
     /// metadata; missing values keep the legacy name/profile matching path.
     pub bot_task_id: Option<String>,
@@ -385,6 +389,12 @@ impl Orchestrator {
             agent_id,
             message: message.into(),
         });
+    }
+
+    fn emit_plan_tasks_changed(&self, board_id: &str) {
+        if let Some(event) = plan_tasks_changed_event(&self.store, board_id) {
+            self.emit_control(event);
+        }
     }
 
     pub fn emit_notice(&self, message: impl Into<String>) {
@@ -892,6 +902,21 @@ impl Orchestrator {
                             {
                                 tracing::warn!(%error, from = %id, to = %new_id, "could not move automation run to fallback agent");
                             }
+                            match watcher
+                                .store
+                                .reassign_plan_tasks_agent(&id, &new_id, "system")
+                            {
+                                Ok(moved) => {
+                                    let boards: BTreeSet<String> =
+                                        moved.into_iter().map(|(_, board_id)| board_id).collect();
+                                    for board_id in boards {
+                                        watcher.emit_plan_tasks_changed(&board_id);
+                                    }
+                                }
+                                Err(error) => {
+                                    tracing::warn!(%error, from = %id, to = %new_id, "could not move plan task assignments to fallback agent");
+                                }
+                            }
                             let edge = watcher.pending_results.lock().unwrap().remove(&id);
                             if let Some(edge) = edge {
                                 // The replacement may have exited in the microseconds
@@ -1262,9 +1287,25 @@ impl Orchestrator {
         Ok(id)
     }
 
-    /// Normal node spawn: low-level spawn + quick-request injection + Spawned event.
-    pub fn spawn_node(&self, params: SpawnParams) -> Result<String, String> {
+    /// Normal node spawn: low-level spawn + optional Plan-DAG assignment +
+    /// quick-request injection + Spawned event.
+    pub fn spawn_node(&self, mut params: SpawnParams) -> Result<String, String> {
         let level = protocol::normalize_permission(params.permission.as_deref());
+        let plan_task = if let Some(task_id) = params.plan_task_id {
+            let launch = prepare_plan_launch(
+                &self.store,
+                task_id,
+                params.workspace_id.as_deref(),
+                params.board_id.as_deref(),
+                params.initial_input.as_deref(),
+            )?;
+            params.workspace_id = launch.workspace_id.clone();
+            params.board_id = Some(launch.board_id.clone());
+            params.initial_input = Some(launch.initial_input.clone());
+            Some(launch.task)
+        } else {
+            None
+        };
         let prepared = params
             .base_ref
             .as_deref()
@@ -1297,6 +1338,18 @@ impl Orchestrator {
             None,
             params.bot_reservation_trusted,
         )?;
+        if let Some(task) = &plan_task {
+            if let Err(error) = start_plan_launch(&self.store, task.id, &id) {
+                // The task may have been claimed concurrently while the
+                // worktree was being prepared. Do not leave an unassigned
+                // worker running with a task prompt it cannot own.
+                let _ = self.confirm_destructive(&id, "forget");
+                return Err(format!(
+                    "plan task #{} could not be assigned: {error}",
+                    task.id
+                ));
+            }
+        }
         if let Some(text) = params.initial_input.clone() {
             // Quick request: type the task once the CLI has booted. The copy
             // in the fallback state is NOT cleared on write — fallback only
@@ -1337,6 +1390,9 @@ impl Orchestrator {
             worktree: wt,
             session: self.store.agent_session(&id).ok().flatten(),
         });
+        if let Some(task) = &plan_task {
+            self.emit_plan_tasks_changed(&task.board_id);
+        }
         Ok(id)
     }
 
@@ -2267,6 +2323,7 @@ mod resume_tests {
                 board_id: None,
                 account_id: None,
                 initial_input: None,
+                plan_task_id: None,
                 bot_task_id: None,
                 chain_override: None,
                 bot_reservation_trusted: true,
