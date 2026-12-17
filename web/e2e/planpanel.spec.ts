@@ -43,7 +43,8 @@ async function planAction(port: number, token: string, action: Record<string, un
         const msg = JSON.parse(data.toString());
         if (msg.type === "plan_tasks" && msg.request_id === requestId) {
           ws.off("message", onMessage);
-          done(msg.data);
+          if (msg.error) fail(new Error(msg.error));
+          else done(msg.data);
         } else if (msg.type === "error") {
           ws.off("message", onMessage);
           fail(new Error(msg.message ?? "plan task command failed"));
@@ -366,6 +367,9 @@ test("Plan autonomy controls approve chains and restore stop gates", async ({ pa
 
     await planAction(port, token, { op: "start", task_id: rootId });
     await planAction(port, token, { op: "finish", task_id: rootId, summary: "Root finished for autonomy e2e." });
+    const showDone = plan.getByRole("button", { name: /Show done/ });
+    await expect(showDone).toBeVisible({ timeout: 8_000 });
+    await showDone.click();
     await expect(rootNode).toContainText("Done", { timeout: 8_000 });
     await expect(targetNode).toContainText("ready");
 
@@ -490,6 +494,154 @@ test("Plan suggests dependencies from real overlapping worktrees", async ({ page
     await expect(detail.getByRole("button", { name: "Mark finished" })).toBeDisabled();
   } finally {
     for (const agentId of agentIds) await forgetAgent(agentId);
+    if (workspaceId) {
+      try {
+        await controlEvent<boolean>(port, token, {
+          cmd: "delete_workspace",
+          workspace_id: workspaceId,
+        }, (msg) => msg.type === "workspace_deleted" && msg.workspace_id === workspaceId ? true : false);
+      } catch {
+        // Workspace cleanup is best-effort; task rows are removed below.
+      }
+    }
+    removePlanTasksForBoard(repo, "main");
+  }
+});
+
+test("Plan graph folds done work and edits dependency edges without cycles", async ({ page }) => {
+  const { port, token, vault, repo } = stack();
+  const suffix = Date.now().toString().slice(-6);
+  const keys = {
+    base: `E2E-EDGEA-${suffix}`,
+    middle: `E2E-EDGEB-${suffix}`,
+    downstream: `E2E-EDGEC-${suffix}`,
+    independent: `E2E-EDGED-${suffix}`,
+    done: `E2E-EDGEDONE-${suffix}`,
+  };
+  let workspaceId: string | undefined;
+  try {
+    workspaceId = await controlEvent<string>(port, token, {
+      cmd: "create_workspace",
+      name: `Graph scope ${suffix}`,
+      repo,
+    }, (msg) => msg.type === "workspace_created" ? msg.workspace_id : false);
+    const baseCreated = await planAction(port, token, {
+      op: "propose",
+      board_id: "main",
+      title: `Graph base ${suffix}`,
+      brief: "Base card for graph edge editing.",
+      task_key: keys.base,
+    });
+    const baseId = baseCreated.detail.task.id;
+    const middleCreated = await planAction(port, token, {
+      op: "propose",
+      board_id: "main",
+      title: `Graph middle ${suffix}`,
+      brief: "Middle card for cycle prevention.",
+      task_key: keys.middle,
+      depends_on: [baseId],
+    });
+    const middleId = middleCreated.detail.task.id;
+    const downstreamCreated = await planAction(port, token, {
+      op: "propose",
+      board_id: "main",
+      title: `Graph downstream ${suffix}`,
+      brief: "Downstream card that must not become an upstream dependency.",
+      task_key: keys.downstream,
+      depends_on: [middleId],
+    });
+    const downstreamId = downstreamCreated.detail.task.id;
+    const independentCreated = await planAction(port, token, {
+      op: "propose",
+      board_id: "main",
+      title: `Graph independent ${suffix}`,
+      brief: "Independent card that can become a valid dependency.",
+      task_key: keys.independent,
+    });
+    const independentId = independentCreated.detail.task.id;
+    const crossScopeCreated = await planAction(port, token, {
+      op: "propose",
+      board_id: "main",
+      workspace_id: workspaceId,
+      title: `Graph workspace scoped ${suffix}`,
+      brief: "Workspace-scoped card that cannot become a board-local dependency.",
+      task_key: `E2E-EDGEX-${suffix}`,
+    });
+    const crossScopeId = crossScopeCreated.detail.task.id;
+    const doneCreated = await planAction(port, token, {
+      op: "propose",
+      board_id: "main",
+      title: `Graph completed ${suffix}`,
+      brief: "Completed card used to verify graph folding.",
+      task_key: keys.done,
+    });
+    const doneId = doneCreated.detail.task.id;
+    await planAction(port, token, { op: "set_state", task_id: doneId, state: "todo" });
+    await planAction(port, token, { op: "start", task_id: doneId });
+    await planAction(port, token, { op: "finish", task_id: doneId, summary: "Completed for folding coverage." });
+    await planAction(port, token, { op: "set_state", task_id: doneId, state: "done" });
+
+    await page.addInitScript((v) => localStorage.setItem("cv-vault-dir", v), vault);
+    await page.goto(`http://127.0.0.1:${port}/?token=${token}`);
+    await expect(page.locator(".react-flow")).toBeVisible({ timeout: 15_000 });
+    await page.locator("button[title^='Tools —']").click();
+    await page.getByRole("dialog", { name: "Tools panel" }).getByRole("button", { name: "Add Plan to canvas" }).click();
+    const plan = page.locator(".react-flow__node[data-id='panel-plan']");
+    await expect(plan).toBeVisible();
+
+    const doneNode = plan.locator(`[data-testid='plan-graph-task-${doneId}']`);
+    await expect(doneNode).toHaveCount(0);
+    const foldToggle = plan.getByRole("button", { name: /done · 1/ });
+    await expect(foldToggle).toBeVisible();
+    await foldToggle.click();
+    await expect(doneNode).toBeVisible();
+    await doneNode.click();
+    await expect(plan.getByTestId("plan-detail")).toContainText(`Graph completed ${suffix}`);
+    await plan.getByRole("button", { name: /done · 1/ }).click();
+    await expect(doneNode).toHaveCount(0);
+    await expect(plan.getByTestId("plan-detail")).toContainText(`Graph completed ${suffix}`);
+
+    const baseNode = plan.locator(`[data-testid='plan-graph-task-${baseId}']`);
+    const downstreamNode = plan.locator(`[data-testid='plan-graph-task-${downstreamId}']`);
+    const independentNode = plan.locator(`[data-testid='plan-graph-task-${independentId}']`);
+    const crossScopeNode = plan.locator(`[data-testid='plan-graph-task-${crossScopeId}']`);
+    await expect(baseNode).toBeVisible();
+    await baseNode.click();
+    const detail = plan.getByTestId("plan-detail");
+    await detail.getByRole("button", { name: "Edit edges" }).click();
+    await expect(detail.getByTestId("plan-edge-editor")).toBeVisible();
+    await expect(crossScopeNode).toBeDisabled();
+
+    await downstreamNode.click();
+    await expect(detail.getByTestId("plan-edge-cycle-error")).toContainText("dependency cycle");
+    await expect(downstreamNode).toHaveAttribute("aria-pressed", "false");
+    await expect(plan.locator(".plan-edge")).toHaveCount(2);
+
+    await independentNode.click();
+    await expect(independentNode).toHaveAttribute("aria-pressed", "true");
+    await expect(detail.getByTestId("plan-edge-cycle-error")).toHaveCount(0);
+    await expect(plan.locator(".plan-edge")).toHaveCount(3);
+
+    await plan.getByRole("button", { name: "Minimize panel" }).evaluate((button) => (button as HTMLButtonElement).click());
+    await expect(plan.getByTestId("plan-edge-editor")).toHaveCount(0);
+    await plan.getByRole("button", { name: "Expand panel" }).evaluate((button) => (button as HTMLButtonElement).click());
+    await expect(plan.getByTestId("plan-edge-editor")).toBeVisible();
+    await expect(independentNode).toHaveAttribute("aria-pressed", "true");
+
+    await detail.getByRole("button", { name: "Save edges" }).click();
+    await expect(detail.getByTestId("plan-edge-editor")).toHaveCount(0);
+    await expect(detail).toContainText(keys.independent, { timeout: 8_000 });
+    let shown = await planAction(port, token, { op: "show", task_id: baseId });
+    expect(shown.detail.task.depends_on).toEqual([independentId]);
+
+    await detail.getByRole("button", { name: "Edit edges" }).click();
+    await expect(independentNode).toHaveAttribute("aria-pressed", "true");
+    await independentNode.click();
+    await expect(independentNode).toHaveAttribute("aria-pressed", "false");
+    await detail.getByRole("button", { name: "Save edges" }).click();
+    shown = await planAction(port, token, { op: "show", task_id: baseId });
+    expect(shown.detail.task.depends_on).toEqual([]);
+  } finally {
     if (workspaceId) {
       try {
         await controlEvent<boolean>(port, token, {
@@ -669,7 +821,8 @@ test("Inbox Plan navigation preserves drafts in their original board", async ({ 
     await plan.getByRole("button", { name: "Add proposal" }).click();
     await expect(plan).toContainText(draftTitle, { timeout: 8_000 });
     await expect(plan.getByTestId("plan-detail")).toContainText(draftTitle);
-    await expect(plan.getByTestId("plan-detail")).not.toContainText("Depends on");
+    await expect(plan.getByTestId("plan-detail")).toContainText("No upstream dependencies");
+    await expect(plan.getByTestId("plan-detail").getByRole("button", { name: new RegExp(mainTitle) })).toHaveCount(0);
   } finally {
     removePlanTasksForBoard(repo, boardId);
     removePlanTasksForBoard(repo, moveBoardId);

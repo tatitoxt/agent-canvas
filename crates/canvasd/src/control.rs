@@ -692,6 +692,7 @@ fn snapshot_features() -> Vec<String> {
         "plan_tasks".to_string(),
         "plan_task_launch".to_string(),
         "plan_task_dependency_edit".to_string(),
+        "plan_task_dependency_cas".to_string(),
         "obsidian_bridge".to_string(),
         "git_ship".to_string(),
         "git_ship_paths".to_string(),
@@ -2530,6 +2531,9 @@ mod tests {
         assert!(snapshot_features()
             .iter()
             .any(|feature| feature == "plan_task_dependency_edit"));
+        assert!(snapshot_features()
+            .iter()
+            .any(|feature| feature == "plan_task_dependency_cas"));
     }
 
     #[test]
