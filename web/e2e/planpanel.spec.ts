@@ -953,6 +953,21 @@ test("Plan visual evidence survives source cleanup and renders in task detail", 
     const image = evidence.locator("img");
     await expect(image).toBeVisible({ timeout: 8_000 });
     await expect.poll(() => image.evaluate((node) => (node as HTMLImageElement).naturalWidth), { timeout: 8_000 }).toBeGreaterThan(0);
+
+    const pendingDownload = page.waitForEvent("download");
+    await plan.getByRole("button", { name: "Export HTML" }).click();
+    const download = await pendingDownload;
+    expect(download.suggestedFilename()).toMatch(/^agent-canvas-plan-main-.*\.html$/);
+    const downloadPath = await download.path();
+    if (!downloadPath) throw new Error("plan HTML export did not produce a download");
+    const exported = readFileSync(downloadPath, "utf8");
+    expect(exported).toContain(title);
+    expect(exported).toContain(`capture-${suffix}`);
+    expect(exported).toContain("data:image/png;base64,");
+    expect(exported).toContain("Audit trail");
+    expect(exported).toContain("Dependency graph");
+    expect(exported).toContain(`href="#task-${taskId}"`);
+    expect(exported).toContain("static read-only HTML");
   } finally {
     rmSync(evidencePath, { force: true });
     removePlanTasksForBoard(repo, "main");
