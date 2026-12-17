@@ -94,6 +94,7 @@ describe("buildPlanHtml", () => {
     expect(html).toContain("Dependency graph");
     expect(html).toContain('href="#task-7"');
     expect(html).toContain('id="task-7"');
+    expect(html).toContain('class="dependency-link" href="#task-3"');
     expect(html).toContain("no scripts");
   });
 
