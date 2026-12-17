@@ -1192,9 +1192,6 @@ export type BoardState = {
   /** Deska's "Gather loose windows into groups" — pulls every unwired,
    * unparented agent card into a tight grid and reframes the view. */
   gatherLoose: () => number | null;
-  /** Snapshot of the last gather for undo — positions before the moves
-   * plus the frame it created. */
-  lastGather: { board: string; items: { id: string; kind: "agent" | "panel" | "term" | "md" | "web"; x: number; y: number }[]; frameId: string } | null;
   /** Cards currently flying because gather/undo moved them — the canvas adds
    * a temporary transform-transition class only to these nodes. */
   gatherMotion: { ids: string[]; token: number } | null;

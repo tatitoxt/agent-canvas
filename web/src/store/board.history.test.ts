@@ -26,7 +26,6 @@ function resetHistoryState() {
     },
     moveHistory: [],
     redoHistory: [],
-    lastGather: null,
   });
 }
 

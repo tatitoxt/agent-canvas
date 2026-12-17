@@ -21,7 +21,6 @@ function resetGatherState() {
     viewportRect: { left: 0, top: 0, right: 1600, bottom: 1000 },
     moveHistory: [],
     redoHistory: [],
-    lastGather: null,
     gatherMotion: null,
     leavingShapes: {},
     connected: true,
@@ -46,8 +45,9 @@ describe("gatherLoose", () => {
     expect(useBoard.getState().moveHistory.at(-1)?.kind).toBe("gather");
     const gathered = useBoard.getState().positions["agent-1"];
     expect(gathered).not.toEqual({ x: 900, y: 120 });
-    expect(useBoard.getState().lastGather?.items).toContainEqual({ id: "agent-1", kind: "agent", x: 900, y: 120 });
-    const frameId = useBoard.getState().lastGather?.frameId;
+    const gatherEntry = useBoard.getState().moveHistory.at(-1);
+    expect(gatherEntry?.ops.find((op) => op.entity.id === "agent-1")?.before).toMatchObject({ x: 900, y: 120 });
+    const frameId = gatherEntry?.gather?.frameShape.id;
     expect(frameId).toBeTruthy();
     expect(useBoard.getState().shapes.main[frameId!]).toBeTruthy();
 

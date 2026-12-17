@@ -17,7 +17,7 @@ const daemon = {
   },
 };
 
-export function createLayoutSlice(set: SliceSet, get: SliceGet): Pick<BoardState, "agentSizes" | "resizingAgents" | "markAgentResizing" | "resizeAgentCard" | "workspaceSizes" | "resizeWorkspace" | "viewportRect" | "lastGather" | "gatherMotion" | "leavingShapes" | "presets" | "savePreset" | "applyPreset" | "deletePreset" | "gatherLoose" | "undoGather" | "frameNodes"> {
+export function createLayoutSlice(set: SliceSet, get: SliceGet): Pick<BoardState, "agentSizes" | "resizingAgents" | "markAgentResizing" | "resizeAgentCard" | "workspaceSizes" | "resizeWorkspace" | "viewportRect" | "gatherMotion" | "leavingShapes" | "presets" | "savePreset" | "applyPreset" | "deletePreset" | "gatherLoose" | "undoGather" | "frameNodes"> {
   return {
   agentSizes: {},
   resizingAgents: {},
@@ -59,7 +59,6 @@ export function createLayoutSlice(set: SliceSet, get: SliceGet): Pick<BoardState
     }
   },
   viewportRect: null,
-  lastGather: null,
   gatherMotion: null,
   leavingShapes: {},
   presets: {},
@@ -353,7 +352,6 @@ export function createLayoutSlice(set: SliceSet, get: SliceGet): Pick<BoardState
       ops,
       frameShape ? { board: activeBoard, frameShape, restoreFrame: true } : undefined,
     );
-    set({ lastGather: { board: activeBoard, items: snapshotItems, frameId } });
     get().notify(`gathered ${loose.length} window${loose.length === 1 ? "" : "s"} into ${n}`);
 
     // Choreography: windows and camera travel together. The focus effect's

@@ -1044,7 +1044,7 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
               pendingPtyResize,
               ptyBuffers,
               positions,
-              ...(changingCanvas ? { moveHistory: [], redoHistory: [], lastGather: null } : {}),
+              ...(changingCanvas ? { moveHistory: [], redoHistory: [] } : {}),
               edges,
               dismissedReturns: loadCanvasValue(DISMISSED_RETURNS_KEY, snapshotCanvasId, previousCanvasId, get().dismissedReturns),
               notificationLog: notificationCenter.entries,

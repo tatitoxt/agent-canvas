@@ -203,7 +203,6 @@ export function createHistorySlice(set: SliceSet, get: SliceGet): Pick<BoardStat
       set({
         moveHistory: remainingSource,
         redoHistory: capped([...get().redoHistory, inverse]),
-        ...(entry.kind === "gather" ? { lastGather: null } : {}),
       });
     } else {
       set({
