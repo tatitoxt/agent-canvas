@@ -13,7 +13,7 @@
    ============================================================ */
 
 :root {
-  --cv-minimap-right-gap: 184px;
+  --cv-minimap-right-gap: 16px;
   /* Deska dark theme, extracted from the real app over CDP. */
   --cv-base: #0a0b0e;
   --cv-bg: var(--cv-base);
@@ -605,9 +605,8 @@ body,
   pointer-events: none;
   color: color-mix(in srgb, var(--cv-ink) 48%, transparent);
   font-size: 9px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  font-weight: 650;
+  letter-spacing: 0.02em;
 }
 .cv-minimap-empty span {
   max-width: calc(100% - 14px);
@@ -1043,22 +1042,13 @@ button.cv-card-close:hover,
   background: transparent;
 }
 
-/* ---------- topbar right cluster — Deska fusion: loose icons that merge
-   into a single bubble when hovered ---------- */
+/* ---------- topbar right cluster — segments inside the continuous bar ---------- */
 .cv-fuse {
-  border-radius: 999px;
-  padding: 3px 5px;
-  /* The right cluster reads as ONE bubble permanently — the loose-circles
-     look read as scattered widgets. The strip hover-fusion rule below
-     still dissolves it into the end-to-end bar (higher specificity). */
-  background: var(--cv-glass);
-  backdrop-filter: blur(var(--cv-blur)) saturate(1.15);
-  -webkit-backdrop-filter: blur(var(--cv-blur)) saturate(1.15);
-  border: 1px solid var(--cv-glass-edge);
-  box-shadow:
-    inset 0 1px 0 var(--cv-glass-shine),
-    var(--cv-shadow-pill);
-  transition: background var(--cv-motion-base) var(--cv-ease-out), box-shadow var(--cv-motion-base) var(--cv-ease-out), border-color var(--cv-motion-base) var(--cv-ease-out);
+  border-radius: 12px;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
 }
 /* Inside the single bubble the items are segments, not pills — no rings,
    and they fade in/out smoothly when the strip fusion dissolves them. */
@@ -1282,164 +1272,40 @@ button.cv-card-close:hover,
 
 .cv-topbar-fuse {
   left: 58px;
-  border-radius: 999px;
-  --cv-fuse-fill: color-mix(in srgb, var(--cv-ink) 7%, color-mix(in srgb, var(--cv-base) 82%, transparent));
-  /* Only the ambient drop shadow lives on the strip itself. Hover-out
-     (this base timing) lets it fall immediately so the split reads clean;
-     hover-in overrides with a delay so it blooms as the fronts meet. */
-  transition: box-shadow 140ms var(--cv-ease-out);
+  border-radius: 16px;
+  background: var(--cv-glass-popover);
+  backdrop-filter: blur(var(--cv-blur-topbar)) saturate(1.1);
+  -webkit-backdrop-filter: blur(var(--cv-blur-topbar)) saturate(1.1);
+  border: 1px solid var(--cv-glass-edge);
+  box-shadow:
+    inset 0 1px 0 var(--cv-glass-shine),
+    var(--cv-shadow-pill);
+  --cv-fuse-fill: transparent;
 }
 .cv-topbar-fuse.cv-topbar-tauri {
   /* Tauri's overlay titlebar paints the macOS traffic lights over the
      webview — push the bar right so they never sit on the buttons. */
   left: 96px;
 }
-.cv-topbar-fuse:has(> .glass-pill:hover, > .cv-fuse:hover) {
-  box-shadow: var(--cv-shadow-hover);
-  transition: box-shadow var(--cv-motion-base) var(--cv-ease-out) 110ms;
-}
-/* The advancing fronts live in the flex spacer so their geometry IS the
-   true gap. Each one is anchored past the flex gutter (-8px) flush against
-   its bubble's edge — where the extrusion visually attaches — and grows to
-   cover exactly half the gap, so the two noses meet in the middle. The
-   nose travels rounded (organic, liquid) and flattens as it arrives so the
-   meeting seam vanishes. These are absolutely positioned pseudo-elements:
-   animating their width never touches layout. */
+/* The bar is continuous at rest: the spacer only separates the left
+   navigation cluster from the right actions. Hover never changes its
+   geometry or silhouette. */
 .cv-fuse-gap {
   position: relative;
 }
-.cv-fuse-gap::before,
-.cv-fuse-gap::after {
-  content: "";
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  width: 0;
-  background: var(--cv-fuse-fill);
-  backdrop-filter: blur(var(--cv-blur-topbar)) saturate(1.1);
-  -webkit-backdrop-filter: blur(var(--cv-blur-topbar)) saturate(1.1);
-  /* The bar's top/bottom hairlines ride along with the front. */
-  box-shadow:
-    inset 0 1px 0 0 var(--cv-glass-edge),
-    inset 0 -1px 0 0 var(--cv-glass-edge);
-  pointer-events: none;
-  transition:
-    width 300ms var(--cv-ease-out),
-    border-radius 300ms var(--cv-ease-out);
-}
-.cv-fuse-gap::before {
-  left: -8px;
-  border-radius: 0 999px 999px 0;
-}
-.cv-fuse-gap::after {
-  right: -8px;
-  border-radius: 999px 0 0 999px;
-}
-.cv-topbar-fuse:has(> .glass-pill:hover, > .cv-fuse:hover) .cv-fuse-gap::before {
-  /* half the gap + the gutter + a half-pixel past center so no sub-pixel
-     crack can open where the fronts join */
-  width: calc(50% + 8.5px);
-  border-radius: 0;
-}
-.cv-topbar-fuse:has(> .glass-pill:hover, > .cv-fuse:hover) .cv-fuse-gap::after {
-  width: calc(50% + 8px);
-  border-radius: 0;
-}
-/* The bar segments — each cluster bubble carries a ::before pre-shaped as
-   its final bar segment: the fill, blur and perimeter hairlines of the
-   continuous bar with the inner edge already flat. It sits underneath the
-   bubble's own fill (negative z-index inside the strip's stacking context)
-   fully formed; as the bubble dissolves, the segment is simply revealed —
-   a monotone cross-fade with no tonal dip and no double-fill. */
 .cv-topbar-fuse > .glass-pill,
 .cv-topbar-fuse > .cv-fuse {
   position: relative;
-  /* Symmetric dissolution — both bubbles fade fill, ring, shadow and blur
-     together, with no directional stagger: the merge is a mirror-symmetric
-     convergence, not a sweep. Timing is direction-aware: this base rule
-     drives hover-OUT, where the bubbles must not re-materialize until the
-     retreating mass is back — a 120ms delay lands the reformation exactly
-     as the fronts finish retracting (300ms), so the receding fill never
-     reads as a detached sliver mid-gap. The cluster-hover override below drives
-     hover-IN with the earlier 60ms start. */
-  transition:
-    background var(--cv-motion-base) var(--cv-ease-out) 120ms,
-    border-color var(--cv-motion-base) var(--cv-ease-out) 120ms,
-    box-shadow var(--cv-motion-base) var(--cv-ease-out) 120ms,
-    backdrop-filter var(--cv-motion-base) var(--cv-ease-out) 120ms,
-    -webkit-backdrop-filter var(--cv-motion-base) var(--cv-ease-out) 120ms;
+  background: transparent !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
 }
-.cv-topbar-fuse:has(> .glass-pill:hover, > .cv-fuse:hover) > .glass-pill,
-.cv-topbar-fuse:has(> .glass-pill:hover, > .cv-fuse:hover) > .cv-fuse {
-  transition:
-    background var(--cv-motion-base) var(--cv-ease-out) 60ms,
-    border-color var(--cv-motion-base) var(--cv-ease-out) 60ms,
-    box-shadow var(--cv-motion-base) var(--cv-ease-out) 60ms,
-    backdrop-filter var(--cv-motion-base) var(--cv-ease-out) 60ms,
-    -webkit-backdrop-filter var(--cv-motion-base) var(--cv-ease-out) 60ms;
-}
-.cv-topbar-fuse > .glass-pill::before,
-.cv-topbar-fuse > .cv-fuse::before {
-  content: "";
-  position: absolute;
-  /* inset -1px covers the border-box exactly (the anchor is the padding
-     box), so the segment's hairlines land where the bubble's ring was. */
-  inset: -1px;
-  background: var(--cv-fuse-fill);
-  backdrop-filter: blur(var(--cv-blur-topbar)) saturate(1.1);
-  -webkit-backdrop-filter: blur(var(--cv-blur-topbar)) saturate(1.1);
-  pointer-events: none;
-  z-index: -1;
-  opacity: 0;
-  /* Same direction-aware timing as the bubble dissolution above: the
-     segment lingers into hover-out (120ms) so the bar surface never opens
-     a hole while the mass is still retracting, and fades in early (60ms)
-     on hover-in. */
-  transition: opacity var(--cv-motion-base) var(--cv-ease-out) 120ms;
-}
-.cv-topbar-fuse:has(> .glass-pill:hover, > .cv-fuse:hover) > .glass-pill::before,
-.cv-topbar-fuse:has(> .glass-pill:hover, > .cv-fuse:hover) > .cv-fuse::before {
-  transition: opacity var(--cv-motion-base) var(--cv-ease-out) 60ms;
-}
-.cv-topbar-fuse > .glass-pill::before {
-  border-radius: 999px 0 0 999px;
-  box-shadow:
-    inset 0 1px 0 0 var(--cv-glass-edge),
-    inset 0 -1px 0 0 var(--cv-glass-edge),
-    inset 1px 0 0 0 var(--cv-glass-edge);
-}
-.cv-topbar-fuse > .cv-fuse::before {
-  border-radius: 0 999px 999px 0;
-  box-shadow:
-    inset 0 1px 0 0 var(--cv-glass-edge),
-    inset 0 -1px 0 0 var(--cv-glass-edge),
-    inset -1px 0 0 0 var(--cv-glass-edge);
-}
-.cv-topbar-fuse:has(> .glass-pill:hover, > .cv-fuse:hover) > .glass-pill::before,
-.cv-topbar-fuse:has(> .glass-pill:hover, > .cv-fuse:hover) > .cv-fuse::before {
-  opacity: 1;
-}
-.cv-topbar-fuse:has(> .glass-pill:hover, > .cv-fuse:hover) .glass-pill,
-.cv-topbar-fuse:has(> .glass-pill:hover, > .cv-fuse:hover) .cv-fuse {
-  background: transparent;
-  box-shadow: none;
-  border-color: transparent;
-  /* blur(0) rather than none keeps the filter interpolable — the bubbles'
-     blur dissolves with their fill instead of popping off in one frame. */
-  backdrop-filter: blur(0px) saturate(1);
-  -webkit-backdrop-filter: blur(0px) saturate(1);
-}
-/* Reduced motion: the fusion end states are identical, but every step is
-   instant — no travel, no cross-fade. This block must sit AFTER the fusion
-   rules above: equal specificity means source order decides. */
 @media (prefers-reduced-motion: reduce) {
   .cv-topbar-fuse,
-  .cv-fuse-gap::before,
-  .cv-fuse-gap::after,
   .cv-topbar-fuse > .glass-pill,
-  .cv-topbar-fuse > .cv-fuse,
-  .cv-topbar-fuse > .glass-pill::before,
-  .cv-topbar-fuse > .cv-fuse::before {
+  .cv-topbar-fuse > .cv-fuse {
     transition: none;
   }
 }

@@ -648,9 +648,9 @@ function Board() {
           className="cv-minimap-resize"
           style={{
             position: "absolute",
-            right: `calc(var(--cv-minimap-right-gap) + ${mmSize.w - MINIMAP_RESIZE_HIT / 2}px)`,
+            right: `calc(var(--cv-minimap-right-gap) + ${mmSize.w - MINIMAP_RESIZE_HIT - 4}px)`,
             width: MINIMAP_RESIZE_HIT,
-            "--cv-minimap-grip-bottom": `${MINIMAP_BOTTOM_GAP + mmSize.h - MINIMAP_RESIZE_HIT / 2}px`,
+            "--cv-minimap-grip-bottom": `${MINIMAP_BOTTOM_GAP + mmSize.h - MINIMAP_RESIZE_HIT - 4}px`,
             height: MINIMAP_RESIZE_HIT,
             cursor: "nwse-resize",
             zIndex: 10,
@@ -756,7 +756,7 @@ function Board() {
             } as React.CSSProperties}
           >
             <Icon name="plus" size={12} />
-            <span>empty space</span>
+            <span>Empty space</span>
           </div>
         )}
         <ViewportTracker />

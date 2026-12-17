@@ -152,6 +152,7 @@ export const Topbar = memo(function Topbar({
   const approvals = useBoard(s => s.approvals);
   const planTasks = useBoard(s => s.planTasks);
   const activeBoard = useBoard((s) => s.activeBoard);
+  const commandDockOpen = useBoard((s) => s.commandDockOpen);
   const searchBinding = useBoard((s) => s.shortcutBindings.searchCanvas);
 
   const wsList = Object.values(workspaces);
@@ -580,6 +581,21 @@ export const Topbar = memo(function Topbar({
           pointerEvents: "auto",
         }}
       >
+        <button
+          className="glass-pill cv-topbar-tip-btn"
+          style={{
+            ...iconBtn(commandDockOpen),
+            background: "transparent",
+            border: "none",
+            color: commandDockOpen ? "var(--cv-accent)" : "var(--cv-ink-dim)",
+          }}
+          aria-label="Toggle Command Center dock"
+          aria-pressed={commandDockOpen}
+          onClick={() => useBoard.getState().toggleCommandDock()}
+        >
+          <Icon name="sidebar" size={15} color={commandDockOpen ? "var(--cv-accent)" : "var(--cv-ink-dim)"} />
+          <span className="cv-topbar-tip" aria-hidden="true">Command Center — projects and agents in a side panel</span>
+        </button>
         <div style={{ position: "relative" }}>
           <button
             className="glass-pill cv-topbar-tip-btn"
