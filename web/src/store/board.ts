@@ -33,7 +33,7 @@ import { createCardsSlice } from "./board-cards";
 import { createLayoutSlice } from "./board-layout";
 import { createShapesSlice } from "./board-shapes";
 import { createHistorySlice } from "./board-history";
-import { layoutEntityForId, readLayoutPoint, type LayoutGatherMeta, type LayoutHistoryEntry, type LayoutMoveOperation } from "./layout-history";
+import { layoutEntityForId, readLayoutPoint, type LayoutGatherMeta, type LayoutHistoryEntry, type LayoutOperation } from "./layout-history";
 import {
   ACCT_LEDGER_KEY,
   blankLedger,
@@ -927,11 +927,11 @@ export type BoardState = {
   approvalRequests: Record<string, "approve" | "deny">;
   /** Terminal font size — adjustable via the local quick-request router. */
   termFont: number;
-  /** Per-entity layout undo stack — manual card moves and atomic gathers. */
+  /** Per-entity layout undo stack — manual card moves, resizes, and atomic gathers. */
   moveHistory: LayoutHistoryEntry[];
   /** Inverse layout operations available for redo. Cleared by every new layout action. */
   redoHistory: LayoutHistoryEntry[];
-  recordLayoutTransaction: (kind: "move" | "resize" | "gather", label: string, ops: LayoutMoveOperation[], gather?: LayoutGatherMeta) => void;
+  recordLayoutTransaction: (kind: "move" | "resize" | "gather", label: string, ops: LayoutOperation[], gather?: LayoutGatherMeta) => void;
   /** Bump counter telling the canvas to run fitView (local "fit" request). */
   viewCmdN: number;
   /** Saved automations (Deska-style guardrailed task runs). */

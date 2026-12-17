@@ -10,7 +10,7 @@ import {
   type LayoutEntityRef,
   type LayoutGatherMeta,
   type LayoutHistoryEntry,
-  type LayoutMoveOperation,
+  type LayoutOperation,
   type LayoutPoint,
 } from "./layout-history";
 
@@ -132,7 +132,7 @@ function writeGatherFrame(set: SliceSet, get: SliceGet, gather: LayoutGatherMeta
   set({ shapes });
 }
 
-function operationCount(operations: LayoutMoveOperation[]) {
+function operationCount(operations: LayoutOperation[]) {
   return operations.length === 1 ? "1 card" : `${operations.length} cards`;
 }
 
@@ -143,7 +143,7 @@ export function createHistorySlice(set: SliceSet, get: SliceGet): Pick<BoardStat
     const entry = source[source.length - 1];
     if (!entry) return false;
 
-    const applied: LayoutMoveOperation[] = [];
+    const applied: LayoutOperation[] = [];
     let skipped = 0;
     for (const op of entry.ops) {
       const current = readLayoutPoint(get(), op.entity);

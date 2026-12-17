@@ -14,7 +14,7 @@ export type LayoutEntityRef = {
  * still uses its default size rather than a persisted override. */
 export type LayoutPoint = { x: number; y: number; w?: number; h?: number };
 
-export type LayoutMoveOperation = {
+export type LayoutOperation = {
   entity: LayoutEntityRef;
   before?: LayoutPoint;
   after?: LayoutPoint;
@@ -30,7 +30,7 @@ export type LayoutHistoryEntry = {
   id: string;
   kind: "move" | "resize" | "gather";
   label: string;
-  ops: LayoutMoveOperation[];
+  ops: LayoutOperation[];
   gather?: LayoutGatherMeta;
 };
 
