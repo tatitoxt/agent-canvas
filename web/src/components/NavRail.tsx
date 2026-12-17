@@ -340,6 +340,7 @@ function ExtrasBubble({ side, onSelect }: { side: "left" | "right"; onSelect: (k
  * dev ticket, daemon status), Extras parked at the bottom. */
 export const NavRail = memo(function NavRail({ active, onSelect }: { active: string; onSelect: (key: string) => void }) {
   const viewportWidth = useViewportWidth();
+  const viewportHeight = useViewportHeight();
   const bottomChromeLift = viewportWidth < 960 ? Math.ceil(46 * compactChromeScale(viewportWidth) + 8) : 0;
   const repoUrl = useBoard((s) => s.repoUrl);
   const agents = useBoard((s) => s.agents);
@@ -524,7 +525,7 @@ export const NavRail = memo(function NavRail({ active, onSelect }: { active: str
       </nav>
       <div style={{ flex: 1 }} />
 
-      <div className="cv-left-rail-corner" style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 6, pointerEvents: "auto", marginBottom: bottomChromeLift }}>
+      <div className="cv-left-rail-corner" style={{ display: "flex", flexDirection: viewportHeight < 480 ? "row" : "column", alignItems: "center", gap: 6, pointerEvents: "auto", marginBottom: bottomChromeLift }}>
         <ExtrasBubble side="left" onSelect={onSelect} />
         <OrchestratorsBubble />
       </div>
@@ -618,6 +619,16 @@ function useViewportWidth() {
     return () => window.removeEventListener("resize", onResize);
   }, []);
   return viewportWidth;
+}
+
+function useViewportHeight() {
+  const [viewportHeight, setViewportHeight] = useState(() => window.innerHeight);
+  useEffect(() => {
+    const onResize = () => setViewportHeight(window.innerHeight);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+  return viewportHeight;
 }
 
 // The bottom reference layout is the shortcut tray, gap and composer mirrored

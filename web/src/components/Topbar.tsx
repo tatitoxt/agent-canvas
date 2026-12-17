@@ -14,7 +14,7 @@ import { PRODUCT_NAME } from "../brand";
 import { shortcutLabels } from "../lib/keybindings";
 
 const pill: React.CSSProperties = {
-  padding: "6px 11px",
+  padding: "6px 9px",
   fontSize: "var(--cv-text-xs)",
   fontWeight: 600,
   color: "var(--cv-ink)",
