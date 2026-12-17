@@ -396,6 +396,27 @@ describe("Tauri PTY startup replay", () => {
     expect(unlisten).toHaveBeenCalledOnce();
   });
 
+  it("forwards a Plan task claim with the native spawn", async () => {
+    tauriMocks.listen.mockImplementation(async () => () => {});
+    tauriMocks.invoke.mockImplementation((cmd: string) => {
+      if (cmd === "snapshot") return Promise.resolve({ type: "snapshot" });
+      return Promise.resolve(null);
+    });
+    const client = new TauriCanvasClient({ onControl: () => {}, onPty: () => {} });
+    await client.whenOpen();
+
+    client.spawnAgent("plan-7", "claude", ".", "ws-1", "supervised", "main", undefined, undefined, undefined, undefined, 7);
+
+    expect(tauriMocks.invoke).toHaveBeenCalledWith("spawn_agent", expect.objectContaining({
+      name: "plan-7",
+      command: "claude",
+      workspaceId: "ws-1",
+      boardId: "main",
+      planTaskId: 7,
+    }));
+    client.dispose();
+  });
+
   it("surfaces a rejected spawn_agent invoke through onError instead of silence", async () => {
     tauriMocks.listen.mockImplementation(async () => () => {});
     tauriMocks.invoke.mockImplementation((cmd: string) => {

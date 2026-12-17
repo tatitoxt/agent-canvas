@@ -161,7 +161,7 @@ test("Plan panel renders the durable dependency graph and records human decision
   await expect(detail).toContainText("Create the durable base before any dependent work.");
   await expect(detail).toContainText("Ready queue · ready", { timeout: 8_000 });
   await expect(detail).toContainText("auto-approved by stop_before chain");
-  await expect(detail).toContainText("Start this task");
+  await expect(detail).toContainText("Launch or assign");
   await detail.getByRole("button", { name: "Start", exact: true }).click();
   await expect(detail).toContainText("Doing", { timeout: 8_000 });
   await expect(detail).toContainText("started");
@@ -561,4 +561,41 @@ test("Plan invalidates an answer draft when the pending question changes", async
   } finally {
     removePlanTasksForBoard(repo, "main");
   }
+});
+
+test("Plan ready task launches a claimed worktree agent", async ({ page }) => {
+  const { port, token, vault } = stack();
+  const suffix = Date.now().toString().slice(-6);
+  const created = await planAction(port, token, {
+    op: "propose",
+    board_id: "main",
+    title: `Launch worktree task ${suffix}`,
+    brief: "The launch button should create a worker that owns this durable task.",
+    task_key: `E2E-LAUNCH-${suffix}`,
+  });
+  const taskId = created.detail.task.id;
+  await planAction(port, token, { op: "set_state", task_id: taskId, state: "todo" });
+
+  await page.addInitScript((v) => localStorage.setItem("cv-vault-dir", v), vault);
+  await page.goto(`http://127.0.0.1:${port}/?token=${token}`);
+  await expect(page.locator(".react-flow")).toBeVisible({ timeout: 15_000 });
+  await page.locator("button[title^='Tools —']").click();
+  await page.getByRole("dialog", { name: "Tools panel" }).getByRole("button", { name: "Add Plan to canvas" }).click();
+  const panel = page.locator(".react-flow__node[data-id='panel-plan']");
+  await expect(panel).toBeVisible();
+
+  await panel.getByTestId(`plan-graph-task-${taskId}`).click();
+  const detail = panel.getByTestId("plan-detail");
+  await expect(detail).toContainText("Launch or assign");
+  await detail.getByRole("button", { name: "Launch worktree" }).click();
+
+  const card = page.locator(".agent-card").first();
+  await expect(card).toBeVisible({ timeout: 12_000 });
+  await expect(card).toContainText(`plan-${taskId}`);
+  await expect(detail).toContainText("Doing", { timeout: 10_000 });
+  await expect(detail).toContainText(`plan-${taskId}`);
+
+  const shown = await planAction(port, token, { op: "show", task_id: taskId });
+  expect(shown.detail.task.state).toBe("doing");
+  expect(shown.detail.task.agent_id).toBeTruthy();
 });

@@ -227,6 +227,13 @@ fn execute_spawn_job(
     bot_reservation_trusted: bool,
 ) {
     let level = protocol::normalize_permission(permission.as_deref());
+    if plan_task_id.is_some() && !bot_reservation_trusted {
+        send_failure(ServerMsg::SpawnFailed {
+            name,
+            message: "plan task launches require operator identity".into(),
+        });
+        return;
+    }
     let mut workspace_id = workspace_id;
     let mut board_id = board_id;
     let mut initial_input = initial_input;
@@ -295,7 +302,7 @@ fn execute_spawn_job(
                     // running with a prompt for work it does not own.
                     handle_confirm_destructive(
                         state,
-                        &|msg| send_failure(msg),
+                        &|msg| send_spawned(msg),
                         id.clone(),
                         "forget".into(),
                     );

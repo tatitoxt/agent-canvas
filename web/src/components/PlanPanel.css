@@ -475,6 +475,11 @@
   margin-top: 12px;
 }
 
+.plan-launch-row {
+  display: flex;
+  margin-bottom: 7px;
+}
+
 .plan-start-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
