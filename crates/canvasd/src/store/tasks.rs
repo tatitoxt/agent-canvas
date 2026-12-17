@@ -63,11 +63,23 @@ fn visual_attachment_blob(
     };
     let bytes = if let Some(data) = data_base64 {
         use base64::Engine;
+        let max_encoded_len = MAX_IMAGE_ARTIFACT_BYTES.div_ceil(3) * 4;
+        ensure!(
+            data.len() <= max_encoded_len,
+            "image attachments are limited to 5 MiB"
+        );
         base64::engine::general_purpose::STANDARD
             .decode(data)
             .context("image attachment data is not valid base64")?
     } else if let Some(path) = path {
-        std::fs::read(path).with_context(|| format!("cannot read image attachment {path}"))?
+        use std::io::Read;
+        let mut bytes = Vec::new();
+        std::fs::File::open(path)
+            .with_context(|| format!("cannot read image attachment {path}"))?
+            .take((MAX_IMAGE_ARTIFACT_BYTES + 1) as u64)
+            .read_to_end(&mut bytes)
+            .with_context(|| format!("cannot read image attachment {path}"))?;
+        bytes
     } else {
         anyhow::bail!("image attachments require path or binary data");
     };
@@ -399,9 +411,8 @@ fn decorate_tasks(conn: &rusqlite::Connection, tasks: &mut [PlanTask]) -> Result
     let dep_rows = deps
         .query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)))?
         .collect::<std::result::Result<Vec<_>, _>>()?;
-    let mut artifacts = conn.prepare(
-        "SELECT task_id,artifact_id FROM plan_task_artifacts ORDER BY task_id,artifact_id",
-    )?;
+    let mut artifacts =
+        conn.prepare("SELECT task_id,artifact_id FROM plan_task_artifacts ORDER BY task_id,rowid")?;
     let artifact_rows = artifacts
         .query_map([], |row| {
             Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
