@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useReactFlow } from "@xyflow/react";
 import { useBoard } from "../store/board";
+import { readLayoutPoint } from "../store/layout-history";
 import { Icon } from "./icons";
 
 /** Deska-style window menu for canvas cards (right-click / two-finger
@@ -88,22 +89,34 @@ export function CardMenu({
   const close = () => (isPanel ? st.closePanelNode(nodeId) : st.closeTermNode(nodeId));
   const collapse = () => (isPanel ? st.collapsePanelNode(nodeId) : st.collapseTermNode(nodeId));
   const resize = (w: number, h: number) =>
-    isPanel ? st.resizePanelNode(nodeId, w, h) : st.resizeTermNode(nodeId, w, h);
+    isPanel ? st.resizePanelNode(nodeId, w, h, undefined, false) : st.resizeTermNode(nodeId, w, h, undefined, false);
   const move = (x2: number, y2: number) =>
-    isPanel ? st.movePanelNode(nodeId, x2, y2) : st.moveTermNode(nodeId, x2, y2);
+    isPanel ? st.movePanelNode(nodeId, x2, y2, false) : st.moveTermNode(nodeId, x2, y2, false);
+  const recordGeometry = (kind: "move" | "resize", label: string, action: () => void) => {
+    const current = useBoard.getState();
+    const entity = { kind: isPanel ? "panel" as const : "term" as const, id: nodeId, board: current.activeBoard };
+    const before = readLayoutPoint(current, entity);
+    action();
+    const after = readLayoutPoint(useBoard.getState(), entity);
+    useBoard.getState().recordLayoutTransaction(kind, label, [{ entity, before, after }]);
+  };
 
   const maximize = () => {
-    // Fill the visible viewport with ~24px margins.
-    const tl = screenToFlowPosition({ x: 24, y: 64 });
-    const br = screenToFlowPosition({ x: window.innerWidth - 24, y: window.innerHeight - 88 });
-    move(tl.x, tl.y);
-    resize(Math.round(br.x - tl.x), Math.round(br.y - tl.y));
+    recordGeometry("resize", "maximize card", () => {
+      // Fill the visible viewport with ~24px margins.
+      const tl = screenToFlowPosition({ x: 24, y: 64 });
+      const br = screenToFlowPosition({ x: window.innerWidth - 24, y: window.innerHeight - 88 });
+      move(tl.x, tl.y);
+      resize(Math.round(br.x - tl.x), Math.round(br.y - tl.y));
+    });
   };
 
   const dockRight = () => {
-    const w = card?.w ?? 340;
-    const p = screenToFlowPosition({ x: window.innerWidth - w - 20, y: 20 });
-    move(p.x, p.y);
+    recordGeometry("move", "pin card", () => {
+      const w = card?.w ?? 340;
+      const p = screenToFlowPosition({ x: window.innerWidth - w - 20, y: 20 });
+      move(p.x, p.y);
+    });
   };
 
   return (

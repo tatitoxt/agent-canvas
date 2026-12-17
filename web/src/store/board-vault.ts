@@ -11,6 +11,7 @@ import {
 import type { CanvasClient, ObsidianBridgeAck, ObsidianBridgeGraph, ObsidianBridgeState } from "../daemon/client";
 import type { TauriCanvasClient } from "../daemon/tauriClient";
 import type { BoardState } from "./board";
+import { readLayoutPoint } from "./layout-history";
 
 export type VaultMutationState = {
   canvasId: string | null;
@@ -183,7 +184,7 @@ export type VaultSliceActions = {
   setObsidianFollow: (enabled: boolean) => void;
   openObsidian: (path: string) => Promise<void>;
   closeVaultFile: () => void;
-  resizeMdNode: (id: string, w: number, h: number, persist?: boolean, boardId?: string, pos?: { x: number; y: number }) => void;
+  resizeMdNode: (id: string, w: number, h: number, persist?: boolean, boardId?: string, pos?: { x: number; y: number }, recordHistory?: boolean) => void;
   mdNodeAdd: (path: string, anchor?: string, at?: { x: number; y: number }, heading?: { line: number; title: string }) => void;
   mdNodeRemove: (id: string) => void;
   prepareMdNodeRemoval: (id: string) => boolean | Promise<boolean>;
@@ -521,11 +522,20 @@ export function createVaultSlice(set: VaultSet, get: VaultGet, deps: VaultSliceD
       pendingVaultRead?.finish(null);
       set({ vaultFile: null, vaultFileRequestPath: null, vaultReadFailure: null });
     },
-    resizeMdNode: (id, w, h, persist = true, boardId = get().activeBoard, pos) => {
+    resizeMdNode: (id, w, h, persist = true, boardId = get().activeBoard, pos, recordHistory = true) => {
+      const entity = { kind: "node" as const, id, board: boardId, nodeKind: "md" as const };
+      const before = readLayoutPoint(get(), entity);
       const next = { ...get().mdNodeSizes, [`${boardId}:${id}`]: { w: Math.max(260, w), h: Math.max(180, h) } };
       if (persist) deps.persistCanvasValue("cv-mdnodesizes", get().canvasId, next);
       set({ mdNodeSizes: next, ...(pos ? { positions: { ...get().positions, [id]: pos } } : {}) });
       if (persist && pos) deps.getClient()?.moveNode(id, pos.x, pos.y);
+      if (recordHistory) {
+        get().recordLayoutTransaction("resize", "note resize", [{
+          entity,
+          before,
+          after: readLayoutPoint(get(), entity),
+        }]);
+      }
     },
     mdNodeAdd: (path, anchor, at, heading) => {
       const board = get().activeBoard;

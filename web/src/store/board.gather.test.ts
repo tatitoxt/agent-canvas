@@ -20,6 +20,7 @@ function resetGatherState() {
     orchestrators: {},
     viewportRect: { left: 0, top: 0, right: 1600, bottom: 1000 },
     moveHistory: [],
+    redoHistory: [],
     lastGather: null,
     gatherMotion: null,
     leavingShapes: {},
@@ -30,7 +31,7 @@ function resetGatherState() {
 describe("gatherLoose", () => {
   beforeEach(resetGatherState);
 
-  it("does not pollute one-card move history; undo gather restores the snapshot", () => {
+  it("keeps gather atomic in move history and restores it before older moves", () => {
     useBoard.setState({
       agents: {
         "agent-1": { id: "agent-1", name: "builder", status: "working", board_id: "main" },
@@ -41,16 +42,27 @@ describe("gatherLoose", () => {
     expect(useBoard.getState().moveHistory).toHaveLength(1);
 
     useBoard.getState().gatherLoose();
-    expect(useBoard.getState().moveHistory).toHaveLength(1);
+    expect(useBoard.getState().moveHistory).toHaveLength(2);
+    expect(useBoard.getState().moveHistory.at(-1)?.kind).toBe("gather");
     const gathered = useBoard.getState().positions["agent-1"];
     expect(gathered).not.toEqual({ x: 900, y: 120 });
     expect(useBoard.getState().lastGather?.items).toContainEqual({ id: "agent-1", kind: "agent", x: 900, y: 120 });
+    const frameId = useBoard.getState().lastGather?.frameId;
+    expect(frameId).toBeTruthy();
+    expect(useBoard.getState().shapes.main[frameId!]).toBeTruthy();
 
-    useBoard.getState().undoGather();
+    expect(useBoard.getState().undoMove()).toBe(true);
     expect(useBoard.getState().positions["agent-1"]).toEqual({ x: 900, y: 120 });
     expect(useBoard.getState().moveHistory).toHaveLength(1);
+    expect(useBoard.getState().redoHistory).toHaveLength(1);
+    expect(useBoard.getState().shapes.main[frameId!]).toBeUndefined();
 
-    // The manual move that preceded gather is still the next single-card undo.
+    expect(useBoard.getState().redoMove()).toBe(true);
+    expect(useBoard.getState().positions["agent-1"]).toEqual(gathered);
+    expect(useBoard.getState().shapes.main[frameId!]).toBeTruthy();
+    expect(useBoard.getState().moveHistory).toHaveLength(2);
+
+    expect(useBoard.getState().undoMove()).toBe(true);
     expect(useBoard.getState().undoMove()).toBe(true);
     expect(useBoard.getState().positions["agent-1"]).toEqual({ x: 800, y: 100 });
   });

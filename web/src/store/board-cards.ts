@@ -16,6 +16,7 @@ import { movePlanUiSnapshotForCard } from "./planUi";
 import { AGENT_CARD_GAP, DEFAULT_AGENT_CARD_SIZE } from "./spawnLayout";
 import { getDaemonClient } from "./board-connect";
 import type { BoardState } from "./board";
+import { readLayoutPoint } from "./layout-history";
 
 type SliceSet = (partial: Partial<BoardState> | ((state: BoardState) => Partial<BoardState>)) => void;
 type SliceGet = () => BoardState;
@@ -453,11 +454,20 @@ export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState,
   return {
   webNodes: {},
   webNodeSizes: {},
-  resizeWebNode: (id, w, h, persist = true, boardId = get().activeBoard, pos) => {
+  resizeWebNode: (id, w, h, persist = true, boardId = get().activeBoard, pos, recordHistory = true) => {
+    const entity = { kind: "node" as const, id, board: boardId, nodeKind: "web" as const };
+    const before = readLayoutPoint(get(), entity);
     const next = { ...get().webNodeSizes, [`${boardId}:${id}`]: { w: Math.max(320, w), h: Math.max(220, h) } };
     if (persist) persistCanvasValue("cv-webnodesizes", get().canvasId, next);
     set({ webNodeSizes: next, ...(pos ? { positions: { ...get().positions, [id]: pos } } : {}) });
     if (persist && pos) daemon.client?.moveNode(id, pos.x, pos.y);
+    if (recordHistory) {
+      get().recordLayoutTransaction("resize", "preview resize", [{
+        entity,
+        before,
+        after: readLayoutPoint(get(), entity),
+      }]);
+    }
   },
   explorerDir: null,
   explorerRequestSequence: 0,
@@ -662,18 +672,29 @@ export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState,
     persistCanvasValue("cv-panelnodes", get().canvasId, next);
     set({ panelNodes: next });
   },
-  movePanelNode: (id, x, y) => {
+  movePanelNode: (id, x, y, recordHistory = true) => {
     const board = get().activeBoard;
     const n = get().panelNodes[board]?.[id];
     if (!n) return;
+    const entity = { kind: "panel" as const, id, board };
+    const before = readLayoutPoint(get(), entity);
     const next = { ...get().panelNodes, [board]: { ...get().panelNodes[board], [id]: { ...n, x, y } } };
     persistCanvasValue("cv-panelnodes", get().canvasId, next);
     set({ panelNodes: next });
+    if (recordHistory) {
+      get().recordLayoutTransaction("move", "panel move", [{
+        entity,
+        before,
+        after: before ? { ...before, x, y } : { x, y },
+      }]);
+    }
   },
-  resizePanelNode: (id, w, h, pos) => {
+  resizePanelNode: (id, w, h, pos, recordHistory = true) => {
     const board = get().activeBoard;
     const n = get().panelNodes[board]?.[id];
     if (!n) return;
+    const entity = { kind: "panel" as const, id, board };
+    const before = readLayoutPoint(get(), entity);
     // PANEL_META minimums are a hard floor — a card smaller than its content
     // minimum renders a broken, unusable panel.
     const meta = PANEL_META[n.panel];
@@ -682,6 +703,13 @@ export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState,
     const next = { ...get().panelNodes, [board]: { ...get().panelNodes[board], [id]: { ...n, ...(pos ?? {}), w: cw, h: ch } } };
     persistCanvasValue("cv-panelnodes", get().canvasId, next);
     set({ panelNodes: next });
+    if (recordHistory) {
+      get().recordLayoutTransaction("resize", "panel resize", [{
+        entity,
+        before,
+        after: readLayoutPoint(get(), entity),
+      }]);
+    }
   },
   fitPanelsToViewport: (previousViewport = null, previousWidth?, previousDockOpen?) => {
     const viewport = get().viewportRect;
@@ -888,21 +916,39 @@ export function createCardsSlice(set: SliceSet, get: SliceGet): Pick<BoardState,
     persistCanvasValue("cv-termnodes", get().canvasId, next);
     set({ termNodes: next });
   },
-  moveTermNode: (id, x, y) => {
+  moveTermNode: (id, x, y, recordHistory = true) => {
     const board = get().activeBoard;
     const n = get().termNodes[board]?.[id];
     if (!n) return;
+    const entity = { kind: "term" as const, id, board };
+    const before = readLayoutPoint(get(), entity);
     const next = { ...get().termNodes, [board]: { ...get().termNodes[board], [id]: { ...n, x, y } } };
     persistCanvasValue("cv-termnodes", get().canvasId, next);
     set({ termNodes: next });
+    if (recordHistory) {
+      get().recordLayoutTransaction("move", "terminal move", [{
+        entity,
+        before,
+        after: before ? { ...before, x, y } : { x, y },
+      }]);
+    }
   },
-  resizeTermNode: (id, w, h, pos) => {
+  resizeTermNode: (id, w, h, pos, recordHistory = true) => {
     const board = get().activeBoard;
     const n = get().termNodes[board]?.[id];
     if (!n) return;
+    const entity = { kind: "term" as const, id, board };
+    const before = readLayoutPoint(get(), entity);
     const next = { ...get().termNodes, [board]: { ...get().termNodes[board], [id]: { ...n, ...(pos ?? {}), w, h } } };
     persistCanvasValue("cv-termnodes", get().canvasId, next);
     set({ termNodes: next });
+    if (recordHistory) {
+      get().recordLayoutTransaction("resize", "terminal resize", [{
+        entity,
+        before,
+        after: readLayoutPoint(get(), entity),
+      }]);
+    }
   },
   collapseTermNode: (id) => {
     const board = get().activeBoard;

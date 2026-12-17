@@ -264,7 +264,7 @@ export function SpawnBar() {
                     const wsAgents = existing.filter((a) => a.workspace_id === wsId);
                     const row = wsAgents.length;
                     const wsSize = st.workspaceSizes[wsId] ?? { w: 900, h: 540 };
-                    st.resizeWorkspace(wsId, Math.max(wsSize.w, 520), Math.max(wsSize.h, 100 + (row + count) * (DEFAULT_AGENT_CARD_SIZE.h + AGENT_CARD_GAP)));
+                    st.resizeWorkspace(wsId, Math.max(wsSize.w, 520), Math.max(wsSize.h, 100 + (row + count) * (DEFAULT_AGENT_CARD_SIZE.h + AGENT_CARD_GAP)), undefined, false);
                     placements = Array.from({ length: count }, (_, i) => ({ x: 24, y: 64 + (row + i) * (DEFAULT_AGENT_CARD_SIZE.h + AGENT_CARD_GAP) }));
                   } else {
                     const explicit = existing.filter((a) => !a.workspace_id && st.positions[a.id]);

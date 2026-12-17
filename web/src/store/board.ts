@@ -32,6 +32,8 @@ import {
 import { createCardsSlice } from "./board-cards";
 import { createLayoutSlice } from "./board-layout";
 import { createShapesSlice } from "./board-shapes";
+import { createHistorySlice } from "./board-history";
+import { layoutEntityForId, readLayoutPoint, type LayoutGatherMeta, type LayoutHistoryEntry, type LayoutMoveOperation } from "./layout-history";
 import {
   ACCT_LEDGER_KEY,
   blankLedger,
@@ -80,7 +82,7 @@ const DEX_HELP =
     `Run: spawn <cli> [task <text>] · parallel <N> <cli> <task> (up to ${DEX_MAX_PARALLEL_AGENTS} agents)`,
     "Control: kill <agent|all> · pause/resume <agent|all> · resume session <agent>",
     "Boards: switch to/board <name> · new board <name> · apply/save preset <name> · status · dossier/summary",
-    "Canvas: open <panel> · fit view · gather · undo · hide/show chrome · bigger/smaller text · close panels · clear done",
+    "Canvas: open <panel> · fit view · gather · undo/redo · hide/show chrome · bigger/smaller text · close panels · clear done",
     "Tools: run <automation> · handoff <agent> [to <cli>] · permission <agent> <level> · Obsidian <note> · PDF <topic> · share <artifact>",
   ].join("\n\n");
 
@@ -894,11 +896,11 @@ export type BoardState = {
   webNodes: Record<string, Record<string, string>>;
   /** Per-page canvas window dimensions, keyed by board and web node id. */
   webNodeSizes: Record<string, { w: number; h: number }>;
-  resizeWebNode: (id: string, w: number, h: number, persist?: boolean, boardId?: string, pos?: { x: number; y: number }) => void;
+  resizeWebNode: (id: string, w: number, h: number, persist?: boolean, boardId?: string, pos?: { x: number; y: number }, recordHistory?: boolean) => void;
   /** Orchestrator card dimensions, keyed by board and orchestrator id —
    * the canvas resizes every window, command decks included. */
   orchSizes: Record<string, { w: number; h: number }>;
-  resizeOrchestrator: (id: string, w: number, h: number, persist?: boolean, boardId?: string, pos?: { x: number; y: number }) => void;
+  resizeOrchestrator: (id: string, w: number, h: number, persist?: boolean, boardId?: string, pos?: { x: number; y: number }, recordHistory?: boolean) => void;
   /** UI theme — swaps the seed tokens; glass derives via color-mix. */
   theme: string;
   setTheme: (t: string) => void;
@@ -915,18 +917,21 @@ export type BoardState = {
   /** React Flow is the source of transient geometry while a resize gesture is active. */
   resizingAgents: Record<string, boolean>;
   markAgentResizing: (id: string, resizing: boolean) => void;
-  resizeAgentCard: (id: string, w: number, h?: number, persist?: boolean, pos?: { x: number; y: number }) => void;
+  resizeAgentCard: (id: string, w: number, h?: number, persist?: boolean, pos?: { x: number; y: number }, recordHistory?: boolean) => void;
   /** Workspace frame dimensions are local UI state, keyed by workspace ID. */
   workspaceSizes: Record<string, { w: number; h: number }>;
-  resizeWorkspace: (id: string, w: number, h: number, pos?: { x: number; y: number }) => void;
+  resizeWorkspace: (id: string, w: number, h: number, pos?: { x: number; y: number }, recordHistory?: boolean) => void;
   /** agent_id → held command line awaiting operator approval (supervised). */
   approvals: Record<string, string>;
   /** Decisions sent to the daemon and awaiting a correlated approval event. */
   approvalRequests: Record<string, "approve" | "deny">;
   /** Terminal font size — adjustable via the local quick-request router. */
   termFont: number;
-  /** Positions displaced by the last manual moves — for local "undo". */
-  moveHistory: Array<{ id: string; prev?: { x: number; y: number } }>;
+  /** Per-entity layout undo stack — manual card moves and atomic gathers. */
+  moveHistory: LayoutHistoryEntry[];
+  /** Inverse layout operations available for redo. Cleared by every new layout action. */
+  redoHistory: LayoutHistoryEntry[];
+  recordLayoutTransaction: (kind: "move" | "resize" | "gather", label: string, ops: LayoutMoveOperation[], gather?: LayoutGatherMeta) => void;
   /** Bump counter telling the canvas to run fitView (local "fit" request). */
   viewCmdN: number;
   /** Saved automations (Deska-style guardrailed task runs). */
@@ -1053,7 +1058,7 @@ export type BoardState = {
   vaultPinMutations: ReadonlySet<string>;
   /** Per-note canvas card dimensions, keyed by Markdown node ID. */
   mdNodeSizes: Record<string, { w: number; h: number }>;
-  resizeMdNode: (id: string, w: number, h: number, persist?: boolean, boardId?: string, pos?: { x: number; y: number }) => void;
+  resizeMdNode: (id: string, w: number, h: number, persist?: boolean, boardId?: string, pos?: { x: number; y: number }, recordHistory?: boolean) => void;
   mdContents: Record<string, string>;
   /** Binary vault assets (images) as data URLs — filled by vault_asset. */
   vaultAssets: Record<string, string>;
@@ -1071,8 +1076,8 @@ export type BoardState = {
   updateCanvasTask: (id: string, task: import("./canvasTask").CanvasTask) => boolean;
   openPanelNode: (panel: string, pos?: { x: number; y: number }, size?: { w: number; h: number }, task?: import("./canvasTask").CanvasTask) => void;
   closePanelNode: (id: string, draftsSaved?: boolean) => void;
-  movePanelNode: (id: string, x: number, y: number) => void;
-  resizePanelNode: (id: string, w: number, h: number, pos?: { x: number; y: number }) => void;
+  movePanelNode: (id: string, x: number, y: number, recordHistory?: boolean) => void;
+  resizePanelNode: (id: string, w: number, h: number, pos?: { x: number; y: number }, recordHistory?: boolean) => void;
   fitPanelsToViewport: (previousViewport?: { left: number; top: number; right: number; bottom: number } | null, previousWidth?: number, previousDockOpen?: boolean) => void;
   collapsePanelNode: (id: string) => void;
   maximizePanelNode: (id: string, viewRect?: { x: number; y: number; w: number; h: number }) => void;
@@ -1105,10 +1110,10 @@ export type BoardState = {
   setAgentChain: (workspaceId: string, chain: string[]) => void;
   openTermNode: (agentId: string, pos?: { x: number; y: number }) => void;
   closeTermNode: (id: string) => void;
-  moveTermNode: (id: string, x: number, y: number) => void;
+  moveTermNode: (id: string, x: number, y: number, recordHistory?: boolean) => void;
   /** Move any client-side card (term-/panel-/shape-/md-/web-/orch-) to another board. */
   moveCardToBoard: (id: string, boardId: string, draftsSaved?: boolean) => void;
-  resizeTermNode: (id: string, w: number, h: number, pos?: { x: number; y: number }) => void;
+  resizeTermNode: (id: string, w: number, h: number, pos?: { x: number; y: number }, recordHistory?: boolean) => void;
   collapseTermNode: (id: string) => void;
   maximizeTermNode: (id: string, viewRect?: { x: number; y: number; w: number; h: number }) => void;
   studioDocNow: (boardId?: string) => boolean | undefined;
@@ -1144,6 +1149,7 @@ export type BoardState = {
   requestTranscript: (agentId: string) => void;
   bumpFont: (delta: number) => void;
   undoMove: () => boolean;
+  redoMove: () => boolean;
   requestView: () => void;
   clearDone: () => number;
   /** Local short-request router (Deska-style): runs instant commands
@@ -1281,7 +1287,7 @@ export type BoardState = {
   pinArtifact: (artifact: import("../daemon/client").SnapshotArtifact, pos?: { x: number; y: number }) => void;
   /** nodeId -> panel key the card was pinned from (dashed anchor cable). */
   anchors: Record<string, Record<string, string>>;
-  moveShape: (id: string, x: number, y: number) => void;
+  moveShape: (id: string, x: number, y: number, recordHistory?: boolean) => void;
   updateShape: (id: string, patch: Partial<import("../board/types").ShapeDef>, persist?: boolean) => void;
   deleteShape: (id: string) => void;
   /** Symvibe-style orchestrator cards: a board node wired to consoles with
@@ -1438,6 +1444,7 @@ export const useBoard = create<BoardState>((set, get) => ({
   ...createCardsSlice(set, get),
   ...createLayoutSlice(set, get),
   ...createShapesSlice(set, get),
+  ...createHistorySlice(set, get),
   connected: false,
   processSuspendSupported: !/^win/i.test(navigator.platform),
   approvalAckSupported: false,
@@ -1556,7 +1563,6 @@ export const useBoard = create<BoardState>((set, get) => ({
     const saved = Number(localStorage.getItem("cv-term-font"));
     return Number.isFinite(saved) && saved >= 9 && saved <= 22 ? saved : 13;
   })(),
-  moveHistory: [],
   viewCmdN: 0,
   automations: {},
   loops: {},
@@ -2094,31 +2100,27 @@ export const useBoard = create<BoardState>((set, get) => ({
   },
 
   moveNode: (agentId, x, y, recordHistory = true) => {
+    const entity = layoutEntityForId(get(), agentId, get().activeBoard);
+    const before = readLayoutPoint(get(), entity);
     set((s) => ({
       positions: { ...s.positions, [agentId]: { x, y } },
-      // Gather/undo reposition many cards as one atomic operation; only a
-      // deliberate manual move belongs in Cmd+Z card-move history.
-      ...(recordHistory ? { moveHistory: [...s.moveHistory.slice(-49), { id: agentId, prev: s.positions[agentId] }] } : {}),
     }));
     daemon.client?.moveNode(agentId, x, y);
+    // Gather/undo reposition many cards as one atomic operation; only a
+    // deliberate manual move belongs in Cmd+Z card-move history.
+    if (recordHistory) {
+      get().recordLayoutTransaction("move", "card move", [{
+        entity,
+        before,
+        after: before ? { ...before, x, y } : { x, y },
+      }]);
+    }
   },
 
   bumpFont: (delta) => {
     const termFont = Math.min(22, Math.max(9, get().termFont + Math.trunc(delta)));
     localStorage.setItem("cv-term-font", String(termFont));
     set({ termFont });
-  },
-
-  undoMove: () => {
-    const { moveHistory, positions } = get();
-    const last = moveHistory[moveHistory.length - 1];
-    if (!last) return false;
-    const next = { ...positions };
-    if (last.prev) next[last.id] = last.prev;
-    else delete next[last.id];
-    if (last.prev) daemon.client?.moveNode(last.id, last.prev.x, last.prev.y);
-    set({ positions: next, moveHistory: moveHistory.slice(0, -1) });
-    return true;
   },
 
   requestView: () => set((s) => ({ viewCmdN: s.viewCmdN + 1 })),

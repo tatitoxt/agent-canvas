@@ -144,6 +144,40 @@ test("perimeter resize works from all four edges and corners without panning the
 });
 
 
+test("undo and redo restore a real panel resize gesture", async ({ page }) => {
+  await boot(page);
+  const card = await openPanelCard(page);
+  const panelId = (await card.getAttribute("data-id"))!;
+  const before = await panelGeom(page, panelId);
+
+  const grip = card.locator(".react-flow__resize-control.handle.bottom.right");
+  await dragZoneCenter(page, grip, 80, 60);
+  await expect
+    .poll(async () => {
+      const g = await panelGeom(page, panelId);
+      return g && g.w !== before.w && g.h !== before.h;
+    }, { timeout: 5_000 })
+    .toBe(true);
+  const resized = await panelGeom(page, panelId);
+
+  await page.keyboard.press("Control+Z");
+  await expect.poll(() => panelGeom(page, panelId)).toMatchObject({
+    x: before.x,
+    y: before.y,
+    w: before.w,
+    h: before.h,
+  });
+
+  await page.keyboard.press("Control+Shift+Z");
+  await expect.poll(() => panelGeom(page, panelId)).toMatchObject({
+    x: resized.x,
+    y: resized.y,
+    w: resized.w,
+    h: resized.h,
+  });
+});
+
+
 test("resize stops before fixed chrome and the visible window edge", async ({ page }) => {
   await boot(page);
   const card = await openPanelCard(page);

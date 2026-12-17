@@ -6,6 +6,7 @@ import { persistCanvasValue } from "./board-persist";
 import { AGENT_CARD_GAP, DEFAULT_AGENT_CARD_SIZE, getAgentSpawnPositions } from "./spawnLayout";
 import { getDaemonClient } from "./board-connect";
 import type { BoardState } from "./board";
+import { layoutEntityForId, readLayoutPoint } from "./layout-history";
 
 type SliceSet = (partial: Partial<BoardState> | ((state: BoardState) => Partial<BoardState>)) => void;
 type SliceGet = () => BoardState;
@@ -26,18 +27,36 @@ export function createLayoutSlice(set: SliceSet, get: SliceGet): Pick<BoardState
     delete next[id];
     return { resizingAgents: next };
   }),
-  resizeAgentCard: (id, w, h, persist = true, pos) => {
+  resizeAgentCard: (id, w, h, persist = true, pos, recordHistory = true) => {
+    const entity = { kind: "node" as const, id, board: get().activeBoard, nodeKind: "agent" as const };
+    const before = readLayoutPoint(get(), entity);
     const next = { ...get().agentSizes, [id]: { w, h } };
     if (persist) persistCanvasValue("cv-agentsizes", get().canvasId, next);
     set({ agentSizes: next, ...(pos ? { positions: { ...get().positions, [id]: pos } } : {}) });
     if (persist && pos) daemon.client?.moveNode(id, pos.x, pos.y);
+    if (recordHistory) {
+      get().recordLayoutTransaction("resize", "card resize", [{
+        entity,
+        before,
+        after: readLayoutPoint(get(), entity),
+      }]);
+    }
   },
   workspaceSizes: {},
-  resizeWorkspace: (id, w, h, pos) => {
+  resizeWorkspace: (id, w, h, pos, recordHistory = true) => {
+    const entity = { kind: "node" as const, id, board: get().activeBoard, nodeKind: "workspace" as const };
+    const before = readLayoutPoint(get(), entity);
     const next = { ...get().workspaceSizes, [id]: { w: Math.max(520, w), h: Math.max(320, h) } };
     persistCanvasValue("cv-workspacesizes", get().canvasId, next);
     set({ workspaceSizes: next, ...(pos ? { positions: { ...get().positions, [id]: pos } } : {}) });
     if (pos) daemon.client?.moveNode(id, pos.x, pos.y);
+    if (recordHistory) {
+      get().recordLayoutTransaction("resize", "workspace resize", [{
+        entity,
+        before,
+        after: readLayoutPoint(get(), entity),
+      }]);
+    }
   },
   viewportRect: null,
   lastGather: null,
@@ -185,11 +204,11 @@ export function createLayoutSlice(set: SliceSet, get: SliceGet): Pick<BoardState
       // Position lock and maximize are explicit user states. Gather respects
       // them; the card remains in place and becomes an obstacle for the layout.
       if (!n.locked && !n.maximized && !inside(n.x + (n.w ?? 320) / 2, n.y + (n.h ?? 420) / 2))
-        loose.push({ id, x: n.x, y: n.y, w: n.w ?? 320, h: n.h ?? 420, move: (i, x, y) => get().movePanelNode(i, x, y) });
+        loose.push({ id, x: n.x, y: n.y, w: n.w ?? 320, h: n.h ?? 420, move: (i, x, y) => get().movePanelNode(i, x, y, false) });
     }
     for (const [id, n] of Object.entries(termNodes[activeBoard] ?? {})) {
       if (!n.locked && !n.maximized && !inside(n.x + (n.w ?? 560) / 2, n.y + (n.h ?? 320) / 2))
-        loose.push({ id, x: n.x, y: n.y, w: n.w ?? 560, h: n.h ?? 320, move: (i, x, y) => get().moveTermNode(i, x, y) });
+        loose.push({ id, x: n.x, y: n.y, w: n.w ?? 560, h: n.h ?? 320, move: (i, x, y) => get().moveTermNode(i, x, y, false) });
     }
     for (const [id] of Object.entries(mdNodes[activeBoard] ?? {})) {
       const p = positions[id] ?? { x: 640, y: 160 };
@@ -215,6 +234,13 @@ export function createLayoutSlice(set: SliceSet, get: SliceGet): Pick<BoardState
       kind: (l.id.startsWith("panel-") ? "panel" : l.id.startsWith("term-") ? "term" : l.id.startsWith("md-") ? "md" : l.id.startsWith("web-") ? "web" : "agent") as "agent" | "panel" | "term" | "md" | "web",
       x: l.x,
       y: l.y,
+    }));
+    const beforeById = new Map(snapshotItems.map((item) => {
+      const entity = layoutEntityForId(get(), item.id, activeBoard, item.kind);
+      return [item.id, {
+        entity,
+        geometry: readLayoutPoint(get(), entity) ?? { x: item.x, y: item.y },
+      }] as const;
     }));
 
     // Stationary content is sacred: group frames, workspaces, wired/parented
@@ -311,6 +337,22 @@ export function createLayoutSlice(set: SliceSet, get: SliceGet): Pick<BoardState
     const beforeIds = new Set(Object.keys(get().shapes[activeBoard] ?? {}));
     const n = get().frameNodes(plan.frame.x, plan.frame.y, plan.frame.w, plan.frame.h);
     const frameId = Object.keys(get().shapes[activeBoard] ?? {}).find((k) => !beforeIds.has(k)) ?? "";
+    const frameShape = frameId ? { ...get().shapes[activeBoard][frameId] } : undefined;
+    const ops = plan.placements.flatMap((placement) => {
+      const item = beforeById.get(placement.id);
+      if (!item) return [];
+      return [{
+        entity: item.entity,
+        before: item.geometry,
+        after: { ...item.geometry, x: placement.x, y: placement.y },
+      }];
+    });
+    get().recordLayoutTransaction(
+      "gather",
+      `gather ${loose.length} window${loose.length === 1 ? "" : "s"}`,
+      ops,
+      frameShape ? { board: activeBoard, frameShape, restoreFrame: true } : undefined,
+    );
     set({ lastGather: { board: activeBoard, items: snapshotItems, frameId } });
     get().notify(`gathered ${loose.length} window${loose.length === 1 ? "" : "s"} into ${n}`);
 
@@ -324,62 +366,9 @@ export function createLayoutSlice(set: SliceSet, get: SliceGet): Pick<BoardState
     return loose.length;
   },
   undoGather: () => {
-    const g = get().lastGather;
-    if (!g) {
-      get().notify("nothing to undo — no recent gather");
-      return;
-    }
-    // The movers write to the ACTIVE board — jump back to the board the
-    // gather happened on so positions land where the cards actually are.
-    // If that board was deleted there is nothing to restore into: drop
-    // the snapshot instead of resurrecting a board the user closed.
-    if (!get().boards[g.board]) {
-      set({ lastGather: null });
-      get().notify("gather undo expired — that board is gone");
-      return;
-    }
-    if (get().activeBoard !== g.board) {
-      const switched = get().setActiveBoard(g.board);
-      if (typeof switched !== "boolean") {
-        void switched.then((ok) => {
-          if (ok && get().activeBoard === g.board && get().lastGather === g) get().undoGather();
-        });
-        return;
-      }
-      if (!switched) return;
-    }
-    const token = Date.now() + Math.random();
-    set({ gatherMotion: { ids: g.items.map((item) => item.id), token } });
-    for (const item of g.items) {
-      if (item.kind === "panel") get().movePanelNode(item.id, item.x, item.y);
-      else if (item.kind === "term") get().moveTermNode(item.id, item.x, item.y);
-      else get().moveNode(item.id, item.x, item.y, false);
-    }
-    // Let the outgoing region dissolve while the windows fly back; deleting
-    // it in the same frame made undo feel like a hard cut.
-    if (g.frameId) {
-      set((s) => ({ leavingShapes: { ...s.leavingShapes, [g.frameId]: true } }));
-      setTimeout(() => {
-        const boardShapes = { ...(get().shapes[g.board] ?? {}) };
-        delete boardShapes[g.frameId];
-        const next = { ...get().shapes, [g.board]: boardShapes };
-        persistCanvasValue("cv-shapes", get().canvasId, next);
-        set((s) => {
-          const leavingShapes = { ...s.leavingShapes };
-          delete leavingShapes[g.frameId];
-          return { shapes: next, leavingShapes };
-        });
-      }, 180);
-    }
-    set({ lastGather: null });
-    get().notify("gather undone — windows back where they were");
-    // Join the reverse flight immediately. App-level fitView ignores the
-    // dissolving frame, so the camera can follow the windows home instead of
-    // waiting for the region to vanish and missing half the motion.
-    setTimeout(() => get().requestView(), 20);
-    setTimeout(() => {
-      if (get().gatherMotion?.token === token) set({ gatherMotion: null });
-    }, 330);
+    // Kept for command/API compatibility; the history slice owns the atomic,
+    // concurrency-safe implementation and this method is overridden there.
+    get().undoMove();
   },
   /** Drop a translucent "Group N" rect behind a region of the board —
    * shared by gatherLoose and the selection pill. Returns the label. */

@@ -3,6 +3,7 @@
 import { persistCanvasValue, persistOrchestrators } from "./board-persist";
 import { getDaemonClient } from "./board-connect";
 import type { BoardState } from "./board";
+import { readLayoutPoint } from "./layout-history";
 
 type SliceSet = (partial: Partial<BoardState> | ((state: BoardState) => Partial<BoardState>)) => void;
 type SliceGet = () => BoardState;
@@ -18,11 +19,20 @@ export function createShapesSlice(set: SliceSet, get: SliceGet): Pick<BoardState
   orchSizes: (() => {
     try { return JSON.parse(localStorage.getItem("cv-orchsizes") ?? "{}"); } catch { return {}; }
   })(),
-  resizeOrchestrator: (id, w, h, persist = true, boardId = get().activeBoard, pos) => {
+  resizeOrchestrator: (id, w, h, persist = true, boardId = get().activeBoard, pos, recordHistory = true) => {
+    const entity = { kind: "node" as const, id, board: boardId, nodeKind: "orchestrator" as const };
+    const before = readLayoutPoint(get(), entity);
     const next = { ...get().orchSizes, [`${boardId}:${id}`]: { w: Math.max(292, w), h: Math.max(190, h) } };
     if (persist) localStorage.setItem("cv-orchsizes", JSON.stringify(next));
     set({ orchSizes: next, ...(pos ? { positions: { ...get().positions, [id]: pos } } : {}) });
     if (persist && pos) daemon.client?.moveNode(id, pos.x, pos.y);
+    if (recordHistory) {
+      get().recordLayoutTransaction("resize", "orchestrator resize", [{
+        entity,
+        before,
+        after: readLayoutPoint(get(), entity),
+      }]);
+    }
   },
   anchors: (() => {
     try { return JSON.parse(localStorage.getItem("cv-anchors") ?? "{}"); } catch { return {}; }
@@ -112,22 +122,41 @@ export function createShapesSlice(set: SliceSet, get: SliceGet): Pick<BoardState
     get().bringCardToFront(id);
   },
 
-  moveShape: (id, x, y) => {
+  moveShape: (id, x, y, recordHistory = true) => {
     const { activeBoard, shapes } = get();
     const s = shapes[activeBoard]?.[id];
     if (!s) return;
+    const entity = { kind: "shape" as const, id, board: activeBoard };
+    const before = readLayoutPoint(get(), entity);
     const next = { ...shapes, [activeBoard]: { ...shapes[activeBoard], [id]: { ...s, x, y } } };
     persistCanvasValue("cv-shapes", get().canvasId, next);
     set({ shapes: next });
+    if (recordHistory) {
+      get().recordLayoutTransaction("move", "shape move", [{
+        entity,
+        before,
+        after: before ? { ...before, x, y } : { x, y },
+      }]);
+    }
   },
 
   updateShape: (id, patch, persist = true) => {
     const { activeBoard, shapes } = get();
     const s = shapes[activeBoard]?.[id];
     if (!s) return;
+    const geometryTouched = ["x", "y", "w", "h"].some((key) => key in patch);
+    const entity = { kind: "shape" as const, id, board: activeBoard };
+    const before = geometryTouched ? readLayoutPoint(get(), entity) : undefined;
     const next = { ...shapes, [activeBoard]: { ...shapes[activeBoard], [id]: { ...s, ...patch } } };
     if (persist) persistCanvasValue("cv-shapes", get().canvasId, next);
     set({ shapes: next });
+    if (geometryTouched) {
+      get().recordLayoutTransaction("resize", "shape resize", [{
+        entity,
+        before,
+        after: readLayoutPoint(get(), entity),
+      }]);
+    }
   },
 
   deleteShape: (id) => {
@@ -152,7 +181,7 @@ export function createShapesSlice(set: SliceSet, get: SliceGet): Pick<BoardState
       persistOrchestrators(get().canvasId, orchestrators);
     } catch { /* private mode — wiring lives in memory only */ }
     set({ orchestrators });
-    get().moveNode(id, 420, 80);
+    get().moveNode(id, 420, 80, false);
   },
 
   setWiring: (orchId) => set({ wiringFrom: orchId }),
