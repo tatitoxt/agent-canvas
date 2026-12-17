@@ -292,6 +292,7 @@ fn execute_spawn_job(
         prepared.as_ref().map(|_| vec![command.clone()]),
         None,
         bot_reservation_trusted,
+        plan_task_id.is_some(),
     ) {
         Ok((id, board, ready)) => {
             if let Some(task) = &plan_task {
@@ -490,6 +491,7 @@ pub(crate) fn handle_resume_agent(
         Some(vec![resume_command.clone()]),
         None,
         false,
+        false,
     ) {
         Ok((id, board, ready)) => {
             canvasd::control::restore_automation_guardrail(&state.store, &state.agents, &id);
@@ -583,6 +585,7 @@ pub(crate) fn handle_fresh_agent_session(
         None,
         Some(vec![launch_command.clone()]),
         None,
+        false,
         false,
     ) {
         Ok((id, board, ready)) => {
@@ -794,6 +797,7 @@ fn execute_delegate_job(
         None,
         None,
         bot_reservation_trusted,
+        false,
     ) {
         Ok((id, board, ready)) => {
             let edge_id = format!("edge-{}", &id[..8.min(id.len())]);

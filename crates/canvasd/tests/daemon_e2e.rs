@@ -6142,3 +6142,91 @@ async fn plan_assignment_survives_chain_fallback() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn plan_task_startup_failure_returns_task_to_todo() {
+    let d = Daemon::start();
+    let (mut operator, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .unwrap();
+    let _ = next_ctrl(&mut operator, Duration::from_secs(3)).await;
+
+    let proposed = plan_task_request(
+        &mut operator,
+        "plan-startup-release-propose",
+        json!({
+            "op":"propose",
+            "board_id":"main",
+            "title":"Startup failure release",
+            "brief":"a worker that dies before starting must not strand the task",
+            "task_key":"startup-release",
+            "depends_on":[],
+            "priority":0,
+            "autonomy":"review"
+        }),
+    )
+    .await;
+    let task_id = proposed["detail"]["task"]["id"].as_i64().unwrap();
+    plan_task_request(
+        &mut operator,
+        "plan-startup-release-accept",
+        json!({"op":"set_state","task_id":task_id,"state":"todo"}),
+    )
+    .await;
+
+    operator
+        .send(Message::Text(
+            json!({
+                "cmd":"spawn_agent",
+                "name":"plan-startup-failure",
+                "command":"sh -c 'exit 0'",
+                "cwd":".",
+                "permission":"supervised",
+                "plan_task_id":task_id
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let spawned = collect_until(&mut operator, Duration::from_secs(5), |m| {
+        m["type"] == "spawned" && m["name"] == "plan-startup-failure"
+    })
+    .await;
+    assert!(
+        spawned.iter().any(|m| m["type"] == "spawned"),
+        "startup-failure worker should spawn before exiting: {spawned:?}"
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        let shown = plan_task_request(
+            &mut operator,
+            "plan-startup-release-show",
+            json!({"op":"show","task_id":task_id}),
+        )
+        .await;
+        if shown["detail"]["task"]["state"] == "todo"
+            && shown["detail"]["task"]["agent_id"].is_null()
+        {
+            assert!(shown["detail"]["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|event| {
+                    event["kind"] == "state"
+                        && event["body"]
+                            .as_str()
+                            .unwrap_or("")
+                            .contains("worker exited during startup")
+                }));
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "startup failure did not release the plan task: {shown}"
+        );
+        tokio::time::sleep(Duration::from_millis(75)).await;
+    }
+}

@@ -80,6 +80,9 @@ pub struct FallbackState {
     /// Whether that reservation linkage was operator-trusted. Untrusted
     /// agent-launched fallbacks must not enter the legacy run-name path.
     pub allow_bot_linkage: bool,
+    /// Plan-launched workers keep this marker even when there is no CLI
+    /// fallback left, so a startup death can return their task to ready.
+    pub plan_launch: bool,
 }
 
 /// Inputs for a normal node spawn. Optional fields mirror `ClientMsg::SpawnAgent`.
@@ -485,6 +488,7 @@ impl Orchestrator {
         chain_override: Option<Vec<String>>,
         automation: Option<(u64, bool)>,
         allow_bot_linkage: bool,
+        plan_launch: bool,
     ) -> Result<(String, Option<String>, RegistrationGate), String> {
         self.spawn_internal(
             None,
@@ -501,6 +505,7 @@ impl Orchestrator {
             chain_override,
             automation,
             allow_bot_linkage,
+            plan_launch,
         )
     }
 
@@ -539,6 +544,7 @@ impl Orchestrator {
             Some(vec![command.to_string()]),
             automation,
             false,
+            false,
         )
     }
 
@@ -559,6 +565,7 @@ impl Orchestrator {
         chain_override: Option<Vec<String>>,
         automation: Option<(u64, bool)>,
         allow_bot_linkage: bool,
+        plan_launch: bool,
     ) -> Result<(String, Option<String>, RegistrationGate), String> {
         let prepared_session = if existing_id.is_none() {
             crate::cli_session::prepare_session(command)
@@ -708,7 +715,7 @@ impl Orchestrator {
         if let Some((idle_secs, deny)) = automation {
             self.agents.set_automation(&id, idle_secs, deny);
         }
-        if !remaining.is_empty() {
+        if !remaining.is_empty() || plan_launch {
             self.pending_fallbacks.lock().unwrap().insert(
                 id.clone(),
                 FallbackState {
@@ -729,6 +736,7 @@ impl Orchestrator {
                     initial_input: initial_input.map(str::to_string),
                     bot_task_id: bot_task_id.map(str::to_string),
                     allow_bot_linkage,
+                    plan_launch,
                 },
             );
         }
@@ -826,6 +834,11 @@ impl Orchestrator {
                 // gave the operator a working agent — retry the next CLI with
                 // the same parameters and announce the replacement.
                 let fb = watcher.pending_fallbacks.lock().unwrap().remove(&id);
+                let startup_plan_failure = fb.as_ref().is_some_and(|fb| {
+                    fb.plan_launch
+                        && exited_at.saturating_duration_since(fb.spawned_at)
+                            < std::time::Duration::from_secs(5)
+                });
                 let mut fell_back = false;
                 if let Some(fb) = fb {
                     if exited_at.saturating_duration_since(fb.spawned_at)
@@ -867,6 +880,7 @@ impl Orchestrator {
                             // original launch rather than upgrading an
                             // agent-initiated spawn into operator linkage.
                             fb.allow_bot_linkage,
+                            fb.plan_launch,
                         );
                         if let Ok((new_id, new_board, new_ready)) = respawned {
                             fell_back = true;
@@ -961,6 +975,24 @@ impl Orchestrator {
                                 worktree: wt,
                                 session: None,
                             });
+                        }
+                    }
+                }
+                if startup_plan_failure && !fell_back {
+                    match watcher.store.release_plan_tasks_agent(
+                        &id,
+                        "system",
+                        "worker exited during startup",
+                    ) {
+                        Ok(moved) => {
+                            let boards: BTreeSet<String> =
+                                moved.into_iter().map(|(_, board_id)| board_id).collect();
+                            for board_id in boards {
+                                watcher.emit_plan_tasks_changed(&board_id);
+                            }
+                        }
+                        Err(error) => {
+                            tracing::warn!(%error, agent_id = %id, "could not release plan tasks after startup failure");
                         }
                     }
                 }
@@ -1103,6 +1135,7 @@ impl Orchestrator {
             Some(vec![command.clone()]),
             None,
             false,
+            false,
         )?;
         crate::control::restore_automation_guardrail(&self.store, &self.agents, &id);
         let _ = ready.send(());
@@ -1170,6 +1203,7 @@ impl Orchestrator {
             None,
             Some(vec![command.clone()]),
             None,
+            false,
             false,
         );
         let resumed = match resumed {
@@ -1243,6 +1277,7 @@ impl Orchestrator {
             None,
             Some(vec![launch_command.to_string()]),
             None,
+            false,
             false,
         );
         let (id, board, ready) = match resumed {
@@ -1337,6 +1372,7 @@ impl Orchestrator {
                 .or(params.chain_override),
             None,
             params.bot_reservation_trusted,
+            plan_task.is_some(),
         )?;
         if let Some(task) = &plan_task {
             if let Err(error) = start_plan_launch(&self.store, task.id, &id) {
@@ -1490,6 +1526,7 @@ impl Orchestrator {
             None,
             None,
             None,
+            false,
             false,
         )?;
         let edge_id = format!("edge-{}", &id[..8.min(id.len())]);
