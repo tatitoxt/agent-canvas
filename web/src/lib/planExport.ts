@@ -227,7 +227,8 @@ export async function collectEvidenceAssets(
         const response = await fetch(objectUrl);
         if (!response.ok) return null;
         const blob = await response.blob();
-        return { artifactId, size: blob.size, dataUrl: await blobToDataUrl(blob) };
+        const dataUrl = await blobToDataUrl(blob);
+        return { artifactId, size: dataUrl.length, dataUrl };
       } catch {
         return null;
       } finally {
