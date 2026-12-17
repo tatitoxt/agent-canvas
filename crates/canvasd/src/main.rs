@@ -3478,6 +3478,7 @@ async fn tailscale_ipv4() -> Option<std::net::Ipv4Addr> {
         Duration::from_secs(1),
         tokio::process::Command::new("tailscale")
             .args(["ip", "-4"])
+            .kill_on_drop(true)
             .output(),
     )
     .await

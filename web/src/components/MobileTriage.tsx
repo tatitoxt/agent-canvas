@@ -134,7 +134,7 @@ export function MobileTriage() {
       <header className="mobile-triage-hero">
         <div>
           <span className="mobile-triage-kicker">remote triage</span>
-          <h1>{!connected ? "Reconnecting" : waitingCount ? `${waitingCount} decision${waitingCount === 1 ? "" : "s"} waiting` : "Nothing needs you"}</h1>
+          <h1>{!connected ? "Reconnecting" : waitingCount ? `${waitingCount} item${waitingCount === 1 ? "" : "s"} need${waitingCount === 1 ? "s" : ""} you` : "Nothing needs you"}</h1>
         </div>
         <span className={connected ? "mobile-triage-status connected" : "mobile-triage-status"}>
           {connected ? (snapshotPending ? "syncing" : "live") : "offline"}

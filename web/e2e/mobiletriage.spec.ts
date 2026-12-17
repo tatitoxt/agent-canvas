@@ -195,7 +195,7 @@ test("mobile triage answers a real Plan question through the control protocol", 
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(`http://127.0.0.1:${port}/?triage=1#token=${token}`);
   await expect(page.getByTestId("mobile-triage")).toBeVisible({ timeout: 15_000 });
-  await expect(page.locator("body")).toContainText("1 decision waiting");
+  await expect(page.locator("body")).toContainText("1 item needs you");
   await expect(page.locator("body")).toContainText(title);
   await expect(page.locator("body")).toContainText(question);
   await expect(page.locator(".react-flow")).toHaveCount(0);

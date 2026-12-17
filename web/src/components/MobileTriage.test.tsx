@@ -93,7 +93,7 @@ function button(text: string): HTMLButtonElement {
 
 it("shows approvals and plan questions in one lightweight queue", async () => {
   await act(async () => root.render(<MobileTriage />));
-  expect(host.textContent).toContain("2 decisions waiting");
+  expect(host.textContent).toContain("2 items need you");
   expect(host.textContent).toContain("Command approvals");
   expect(host.textContent).toContain("rm -rf build");
   expect(host.textContent).toContain("Plan questions");

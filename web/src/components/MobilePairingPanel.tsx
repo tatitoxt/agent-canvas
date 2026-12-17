@@ -79,9 +79,11 @@ export function MobilePairingPanel() {
     setBusy(true);
     setError("");
     try {
-      const minted = await daemonClient.mobileTokenMint(scope, ttl);
       const schemelessCurrent = choice.host === window.location.host && !choice.host.startsWith("http") && window.location.protocol === "https:";
-      const url = mobilePairingUrl(schemelessCurrent ? `https://${choice.host}` : choice.host, choice.port, minted.token);
+      const pairingHost = schemelessCurrent ? `https://${choice.host}` : choice.host;
+      mobilePairingUrl(pairingHost, choice.port, "validate");
+      const minted = await daemonClient.mobileTokenMint(scope, ttl);
+      const url = mobilePairingUrl(pairingHost, choice.port, minted.token);
       const qr = await (await import("qrcode")).toDataURL(url, {
         width: 280,
         margin: 1,
