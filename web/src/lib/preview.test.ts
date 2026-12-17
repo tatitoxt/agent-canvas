@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { previewRegion, buildPreviewPrompt, detectPreviewUrl } from "./preview";
+import { previewRegion, buildPreviewPrompt, detectPreviewUrl, inspectPreviewElement, type PreviewElementSelection } from "./preview";
 
 describe("preview URL detection", () => {
   it("finds the newest loopback URL in dev-server output", () => {
@@ -52,5 +52,59 @@ describe("preview annotations", () => {
     const prompt = buildPreviewPrompt(url, { region, viewport, comment: '  check "title"\r\n\x1b here  ' });
     expect(prompt).not.toMatch(/[\r\n\x1b]/);
     expect(JSON.parse(prompt.split("Payload: ")[1])).toEqual({ url, region, viewport, comment: 'check "title" here' });
+  });
+});
+
+describe("preview element grabs", () => {
+  const viewport = { width: 400, height: 300 };
+  it("keeps cross-origin grabs explicit as coordinate-only fallback", () => {
+    const iframe = document.createElement("iframe");
+    iframe.src = "http://127.0.0.1:9999/";
+    const grab = inspectPreviewElement(iframe, { x: 0.5, y: 0.25 }, viewport);
+    expect(grab.domAccess).toBe("cross-origin-blocked");
+    expect(grab.element).toBeUndefined();
+    const prompt = buildPreviewPrompt("http://127.0.0.1:9999/", undefined, { ...grab, comment: "inspect this button" });
+    expect(prompt).toContain("same-origin policy");
+    expect(JSON.parse(prompt.split("Payload: ")[1]).element).toMatchObject({
+      point: { x: 0.5, y: 0.25 },
+      domAccess: "cross-origin-blocked",
+      comment: "inspect this button",
+    });
+  });
+
+  it("captures bounded structured DOM context for same-origin previews", () => {
+    const iframe = document.createElement("iframe");
+    iframe.src = `${window.location.origin}/`;
+    document.body.appendChild(iframe);
+    const doc = iframe.contentDocument;
+    expect(doc).not.toBeNull();
+    doc!.open();
+    doc!.write('<main><button id="save" class="primary large" aria-label="Save changes"> Save changes </button></main>');
+    doc!.close();
+    const button = doc!.querySelector("button")!;
+    Object.defineProperty(doc, "elementFromPoint", { value: () => button, configurable: true });
+    const grab = inspectPreviewElement(iframe, { x: 0.5, y: 0.5 }, viewport);
+    expect(grab.domAccess).toBe("same-origin");
+    expect(grab.element).toMatchObject({
+      tag: "button",
+      id: "save",
+      classes: ["primary", "large"],
+      label: "Save changes",
+      text: "Save changes",
+    });
+    expect(grab.element?.selector).toContain("button#save");
+    iframe.remove();
+  });
+
+  it("serializes grab comments as bounded single-line data", () => {
+    const element = {
+      point: { x: 0.25, y: 0.5 },
+      viewport,
+      comment: '  check "save"\r\n\x1b now  ',
+      domAccess: "unavailable",
+    } satisfies PreviewElementSelection;
+    const prompt = buildPreviewPrompt("http://localhost:5173/", undefined, element);
+    expect(prompt).not.toMatch(/[\r\n\x1b]/);
+    expect(JSON.parse(prompt.split("Payload: ")[1]).element.comment).toBe('check "save" now');
   });
 });
