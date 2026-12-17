@@ -23,7 +23,42 @@ function capped(entries: LayoutHistoryEntry[]) {
   return entries.slice(-HISTORY_LIMIT);
 }
 
-function writeEntityPoint(set: SliceSet, get: SliceGet, entity: LayoutEntityRef, point: LayoutPoint | undefined) {
+
+type LayoutWindowNode = {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  collapsed?: boolean;
+  expandH?: number;
+  maximized?: boolean;
+  prevRect?: { x: number; y: number; w: number; h: number };
+};
+
+function applyWindowState<T extends LayoutWindowNode>(node: T, point: LayoutPoint, includeWindowState: boolean, includeSize: boolean): T {
+  const hasWindowState = includeWindowState && ("collapsed" in point || "maximized" in point || point.expandH !== undefined || point.prevRect !== undefined);
+  const next: T = {
+    ...node,
+    x: point.x,
+    y: point.y,
+    ...(includeSize && point.w !== undefined ? { w: point.w } : {}),
+    ...(includeSize && point.h !== undefined ? { h: point.h } : {}),
+    ...(hasWindowState ? { collapsed: !!point.collapsed, maximized: !!point.maximized } : {}),
+  };
+  if (hasWindowState) {
+    if (point.collapsed) next.collapsed = true;
+    else delete next.collapsed;
+    if (point.maximized) next.maximized = true;
+    else delete next.maximized;
+    if (point.expandH !== undefined) next.expandH = point.expandH;
+    else delete next.expandH;
+    if (point.prevRect) next.prevRect = { ...point.prevRect };
+    else delete next.prevRect;
+  }
+  return next;
+}
+
+function writeEntityPoint(set: SliceSet, get: SliceGet, entity: LayoutEntityRef, point: LayoutPoint | undefined, includeWindowState: boolean, includeSize: boolean) {
   if (!layoutEntityExists(get(), entity)) return false;
   if (entity.kind === "panel") {
     const node = get().panelNodes[entity.board]?.[entity.id];
@@ -32,13 +67,7 @@ function writeEntityPoint(set: SliceSet, get: SliceGet, entity: LayoutEntityRef,
       ...get().panelNodes,
       [entity.board]: {
         ...get().panelNodes[entity.board],
-        [entity.id]: {
-          ...node,
-          x: point.x,
-          y: point.y,
-          ...(point.w !== undefined ? { w: point.w } : {}),
-          ...(point.h !== undefined ? { h: point.h } : {}),
-        },
+        [entity.id]: applyWindowState(node, point, includeWindowState, includeSize),
       },
     };
     persistCanvasValue("cv-panelnodes", get().canvasId, next);
@@ -52,13 +81,7 @@ function writeEntityPoint(set: SliceSet, get: SliceGet, entity: LayoutEntityRef,
       ...get().termNodes,
       [entity.board]: {
         ...get().termNodes[entity.board],
-        [entity.id]: {
-          ...node,
-          x: point.x,
-          y: point.y,
-          ...(point.w !== undefined ? { w: point.w } : {}),
-          ...(point.h !== undefined ? { h: point.h } : {}),
-        },
+        [entity.id]: applyWindowState(node, point, includeWindowState, includeSize),
       },
     };
     persistCanvasValue("cv-termnodes", get().canvasId, next);
@@ -76,8 +99,8 @@ function writeEntityPoint(set: SliceSet, get: SliceGet, entity: LayoutEntityRef,
           ...shape,
           x: point.x,
           y: point.y,
-          ...(point.w !== undefined ? { w: point.w } : {}),
-          ...(point.h !== undefined ? { h: point.h } : {}),
+          ...(includeSize && point.w !== undefined ? { w: point.w } : {}),
+          ...(includeSize && point.h !== undefined ? { h: point.h } : {}),
         },
       },
     };
@@ -106,17 +129,19 @@ function writeEntityPoint(set: SliceSet, get: SliceGet, entity: LayoutEntityRef,
     persistCanvasValue(persistKey, get().canvasId, next);
     return next;
   };
-  if (nodeKind === "workspace") patch.workspaceSizes = writeSize(get().workspaceSizes, entity.id, "cv-workspacesizes");
-  else if (nodeKind === "orchestrator") {
-    const next = { ...get().orchSizes };
-    if (point?.w !== undefined) next[sizeKey] = { w: point.w, h: point.h ?? 190 };
-    else delete next[sizeKey];
-    localStorage.setItem("cv-orchsizes", JSON.stringify(next));
-    patch.orchSizes = next;
+  if (includeSize) {
+    if (nodeKind === "workspace") patch.workspaceSizes = writeSize(get().workspaceSizes, entity.id, "cv-workspacesizes");
+    else if (nodeKind === "orchestrator") {
+      const next = { ...get().orchSizes };
+      if (point?.w !== undefined) next[sizeKey] = { w: point.w, h: point.h ?? 190 };
+      else delete next[sizeKey];
+      localStorage.setItem("cv-orchsizes", JSON.stringify(next));
+      patch.orchSizes = next;
+    }
+    else if (nodeKind === "md") patch.mdNodeSizes = writeSize(get().mdNodeSizes, sizeKey, "cv-mdnodesizes");
+    else if (nodeKind === "web") patch.webNodeSizes = writeSize(get().webNodeSizes, sizeKey, "cv-webnodesizes");
+    else patch.agentSizes = writeSize(get().agentSizes, entity.id, "cv-agentsizes");
   }
-  else if (nodeKind === "md") patch.mdNodeSizes = writeSize(get().mdNodeSizes, sizeKey, "cv-mdnodesizes");
-  else if (nodeKind === "web") patch.webNodeSizes = writeSize(get().webNodeSizes, sizeKey, "cv-webnodesizes");
-  else patch.agentSizes = writeSize(get().agentSizes, entity.id, "cv-agentsizes");
 
   set(patch);
   if (point) getDaemonClient()?.moveNode(entity.id, point.x, point.y);
@@ -144,12 +169,13 @@ export function createHistorySlice(set: SliceSet, get: SliceGet): Pick<BoardStat
     if (!entry) return false;
 
     const applied: LayoutOperation[] = [];
+    const includeSize = entry.kind === "resize";
     let skipped = 0;
     for (const op of entry.ops) {
       const current = readLayoutPoint(get(), op.entity);
       const expected = undoing ? op.after : op.before;
       const target = undoing ? op.before : op.after;
-      if (!sameLayoutPoint(current, expected)) {
+      if (!sameLayoutPoint(current, expected, !!op.windowState, includeSize)) {
         skipped++;
         continue;
       }
@@ -157,7 +183,7 @@ export function createHistorySlice(set: SliceSet, get: SliceGet): Pick<BoardStat
         skipped++;
         continue;
       }
-      if (writeEntityPoint(set, get, op.entity, target)) applied.push(op);
+      if (writeEntityPoint(set, get, op.entity, target, !!op.windowState, includeSize)) applied.push(op);
       else skipped++;
     }
 

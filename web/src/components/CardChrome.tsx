@@ -78,8 +78,12 @@ export function CardChromeButton({
       data-danger={danger ? "true" : undefined}
       onPointerDown={(e) => e.stopPropagation()}
       onKeyDown={(e) => {
+        if (e.metaKey || e.ctrlKey || e.altKey) return;
+        if (e.key !== "Enter" && e.key !== " ") {
+          e.stopPropagation();
+          return;
+        }
         e.stopPropagation();
-        if (e.key !== "Enter" && e.key !== " ") return;
         // Canvas nodes also use Enter/Space for selection. Make activation
         // explicit here instead of depending on the browser's delayed click
         // synthesis surviving that parent keyboard handling.

@@ -514,7 +514,7 @@ export const Topbar = memo(function Topbar({
               <div className="cv-section-label" style={sectionLabel}>Tasks</div>
               {tasks.map(([id, n], i) => row("newtask", n.task?.run ?? `Draft ${i + 1}`, n.task?.text || "Open draft", () => {
                 const s = useBoard.getState();
-                if (n.collapsed) s.collapsePanelNode(id);
+                if (n.collapsed) s.collapsePanelNode(id, false);
                 s.bringCardToFront(id);
                 s.requestFocus(id);
               }))}

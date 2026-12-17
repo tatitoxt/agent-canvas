@@ -1079,8 +1079,8 @@ export type BoardState = {
   movePanelNode: (id: string, x: number, y: number, recordHistory?: boolean) => void;
   resizePanelNode: (id: string, w: number, h: number, pos?: { x: number; y: number }, recordHistory?: boolean) => void;
   fitPanelsToViewport: (previousViewport?: { left: number; top: number; right: number; bottom: number } | null, previousWidth?: number, previousDockOpen?: boolean) => void;
-  collapsePanelNode: (id: string) => void;
-  maximizePanelNode: (id: string, viewRect?: { x: number; y: number; w: number; h: number }) => void;
+  collapsePanelNode: (id: string, recordHistory?: boolean) => void;
+  maximizePanelNode: (id: string, viewRect?: { x: number; y: number; w: number; h: number }, recordHistory?: boolean) => void;
   /** Live terminals living ON the canvas as cards — `term-<agentId>` per
    * board. Popped out of the bottom drawer; movable/resizable/closable. */
   termNodes: Record<string, Record<string, { x: number; y: number; w: number; h: number; collapsed?: boolean; expandH?: number; locked?: boolean; maximized?: boolean; prevRect?: { x: number; y: number; w: number; h: number } }>>;
@@ -1114,8 +1114,8 @@ export type BoardState = {
   /** Move any client-side card (term-/panel-/shape-/md-/web-/orch-) to another board. */
   moveCardToBoard: (id: string, boardId: string, draftsSaved?: boolean) => void;
   resizeTermNode: (id: string, w: number, h: number, pos?: { x: number; y: number }, recordHistory?: boolean) => void;
-  collapseTermNode: (id: string) => void;
-  maximizeTermNode: (id: string, viewRect?: { x: number; y: number; w: number; h: number }) => void;
+  collapseTermNode: (id: string, recordHistory?: boolean) => void;
+  maximizeTermNode: (id: string, viewRect?: { x: number; y: number; w: number; h: number }, recordHistory?: boolean) => void;
   studioDocNow: (boardId?: string) => boolean | undefined;
   closeStudioDoc: () => void;
   artifactDelete: (artifactId: string) => void;

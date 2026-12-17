@@ -40,7 +40,7 @@ const panelGeom = (page: import("@playwright/test").Page, id: string) =>
   page.evaluate(
     (pid) => window.__cvStore("cv-panelnodes")?.main?.[pid],
     id,
-  ) as Promise<{ x: number; y: number; w: number; h: number }>;
+  ) as Promise<{ x: number; y: number; w: number; h: number; maximized?: boolean }>;
 
 async function viewportTransform(page: import("@playwright/test").Page) {
   return page.locator(".react-flow__viewport").evaluate((el) => (el as HTMLElement).style.transform);
@@ -174,6 +174,41 @@ test("undo and redo restore a real panel resize gesture", async ({ page }) => {
     y: resized.y,
     w: resized.w,
     h: resized.h,
+  });
+});
+
+
+test("undo and redo restore a real panel maximize action", async ({ page }) => {
+  await boot(page);
+  const card = await openPanelCard(page);
+  const panelId = (await card.getAttribute("data-id"))!;
+  const before = await panelGeom(page, panelId);
+
+  await card.locator('button[title="Maximize — fill the view"]').click();
+  await expect
+    .poll(async () => {
+      const g = await panelGeom(page, panelId);
+      return g && (g.x !== before.x || g.y !== before.y || g.w !== before.w || g.h !== before.h) && g.maximized === true;
+    }, { timeout: 5_000 })
+    .toBe(true);
+  const maximized = await panelGeom(page, panelId);
+
+  await page.keyboard.press("Control+Z");
+  await expect.poll(() => panelGeom(page, panelId)).toMatchObject({
+    x: before.x,
+    y: before.y,
+    w: before.w,
+    h: before.h,
+  });
+  await expect.poll(async () => (await panelGeom(page, panelId)).maximized ?? false).toBe(false);
+
+  await page.keyboard.press("Control+Shift+Z");
+  await expect.poll(() => panelGeom(page, panelId)).toMatchObject({
+    x: maximized.x,
+    y: maximized.y,
+    w: maximized.w,
+    h: maximized.h,
+    maximized: true,
   });
 });
 

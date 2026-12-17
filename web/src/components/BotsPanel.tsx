@@ -159,7 +159,7 @@ function Profiles({board}: {board:string}) {
           <button disabled={!id} title={r.created} onClick={()=>{
             if (!id) return;
             const s=useBoard.getState();
-            if (panels?.[id]?.collapsed) s.collapsePanelNode(id);
+            if (panels?.[id]?.collapsed) s.collapsePanelNode(id, false);
             s.bringCardToFront(id); s.requestFocus(id);
           }}>{r.run}</button></div>
       })}

@@ -217,4 +217,77 @@ describe("entity layout undo/redo", () => {
     expect(useBoard.getState().redoMove()).toBe(true);
     expect(useBoard.getState().orchSizes["main:orch-1"]).toEqual({ w: 420, h: 260 });
   });
+
+  it("undoes and redoes panel collapse geometry and state", () => {
+    useBoard.setState({
+      panelNodes: {
+        main: {
+          "panel-inbox": { panel: "inbox", x: 100, y: 120, w: 320, h: 420 },
+        },
+      },
+    });
+    useBoard.getState().collapsePanelNode("panel-inbox");
+    expect(useBoard.getState().panelNodes.main["panel-inbox"]).toMatchObject({ collapsed: true, h: 38, expandH: 420 });
+
+    expect(useBoard.getState().undoMove()).toBe(true);
+    expect(useBoard.getState().panelNodes.main["panel-inbox"]).toMatchObject({ x: 100, y: 120, w: 320, h: 420 });
+    expect(useBoard.getState().panelNodes.main["panel-inbox"].collapsed).toBeUndefined();
+
+    expect(useBoard.getState().redoMove()).toBe(true);
+    expect(useBoard.getState().panelNodes.main["panel-inbox"]).toMatchObject({ collapsed: true, h: 38, expandH: 420 });
+  });
+
+  it("undoes and redoes panel maximize geometry and state", () => {
+    useBoard.setState({
+      panelNodes: {
+        main: {
+          "panel-inbox": { panel: "inbox", x: 100, y: 120, w: 320, h: 420 },
+        },
+      },
+    });
+    useBoard.getState().maximizePanelNode("panel-inbox", { x: 20, y: 30, w: 900, h: 700 });
+    expect(useBoard.getState().panelNodes.main["panel-inbox"]).toMatchObject({
+      x: 20,
+      y: 30,
+      w: 900,
+      h: 700,
+      maximized: true,
+      prevRect: { x: 100, y: 120, w: 320, h: 420 },
+    });
+
+    expect(useBoard.getState().undoMove()).toBe(true);
+    expect(useBoard.getState().panelNodes.main["panel-inbox"]).toMatchObject({ x: 100, y: 120, w: 320, h: 420 });
+    expect(useBoard.getState().panelNodes.main["panel-inbox"].maximized).toBeUndefined();
+    expect(useBoard.getState().panelNodes.main["panel-inbox"].prevRect).toBeUndefined();
+
+    expect(useBoard.getState().redoMove()).toBe(true);
+    expect(useBoard.getState().panelNodes.main["panel-inbox"]).toMatchObject({
+      x: 20,
+      y: 30,
+      w: 900,
+      h: 700,
+      maximized: true,
+      prevRect: { x: 100, y: 120, w: 320, h: 420 },
+    });
+  });
+
+  it("undoing a move preserves a later unrecorded panel expansion", () => {
+    useBoard.setState({
+      panelNodes: {
+        main: {
+          "panel-inbox": { panel: "inbox", x: 100, y: 120, w: 320, h: 38, collapsed: true, expandH: 420 },
+        },
+      },
+    });
+    useBoard.getState().movePanelNode("panel-inbox", 300, 260);
+    useBoard.getState().collapsePanelNode("panel-inbox", false);
+
+    expect(useBoard.getState().undoMove()).toBe(true);
+    expect(useBoard.getState().panelNodes.main["panel-inbox"]).toMatchObject({
+      x: 100,
+      y: 120,
+      h: 420,
+      collapsed: false,
+    });
+  });
 });

@@ -256,7 +256,7 @@ export function ArtifactsPanel() {
     if (!await board.vaultOpenNote(path)) return;
     const current = useBoard.getState();
     if (current.vaultDir !== vaultDir || current.canvasId !== canvasId || current.activeBoard !== activeBoard) return;
-    if (current.panelNodes[boardId]?.["panel-vault"]?.collapsed) current.collapsePanelNode("panel-vault");
+    if (current.panelNodes[boardId]?.["panel-vault"]?.collapsed) current.collapsePanelNode("panel-vault", false);
     current.openPanelNode("vault");
   };
   const askClave = () => {

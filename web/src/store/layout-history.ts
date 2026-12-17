@@ -10,14 +10,30 @@ export type LayoutEntityRef = {
   nodeKind?: LayoutNodeKind;
 };
 
+export type LayoutRect = { x: number; y: number; w: number; h: number };
+
 /** Geometry stored for one card entity. `w`/`h` are absent when the entity
- * still uses its default size rather than a persisted override. */
-export type LayoutPoint = { x: number; y: number; w?: number; h?: number };
+ * still uses its default size rather than a persisted override. Panel and
+ * terminal points also carry their collapse/maximize bookkeeping, so those
+ * state transitions remain part of the same atomic geometry history. */
+export type LayoutPoint = {
+  x: number;
+  y: number;
+  w?: number;
+  h?: number;
+  collapsed?: boolean;
+  expandH?: number;
+  maximized?: boolean;
+  prevRect?: LayoutRect;
+};
 
 export type LayoutOperation = {
   entity: LayoutEntityRef;
   before?: LayoutPoint;
   after?: LayoutPoint;
+  /** Panel/terminal collapse and maximize operations own window-state fields;
+   * ordinary move/resize operations deliberately leave them alone. */
+  windowState?: boolean;
 };
 
 export type LayoutGatherMeta = {
@@ -46,8 +62,8 @@ type LayoutReadState = {
   orchestrators: Record<string, { board: string }>;
   mdNodes: Record<string, Record<string, string>>;
   webNodes: Record<string, Record<string, string>>;
-  panelNodes: Record<string, Record<string, { x: number; y: number; w: number; h: number }>>;
-  termNodes: Record<string, Record<string, { x: number; y: number; w: number; h: number }>>;
+  panelNodes: Record<string, Record<string, { x: number; y: number; w: number; h: number; collapsed?: boolean; expandH?: number; maximized?: boolean; prevRect?: LayoutRect }>>;
+  termNodes: Record<string, Record<string, { x: number; y: number; w: number; h: number; collapsed?: boolean; expandH?: number; maximized?: boolean; prevRect?: LayoutRect }>>;
   shapes: Record<string, Record<string, { x: number; y: number; w: number; h: number }>>;
 };
 
@@ -90,13 +106,19 @@ export function layoutEntityExists(state: LayoutReadState, entity: LayoutEntityR
 }
 
 export function readLayoutPoint(state: LayoutReadState, entity: LayoutEntityRef): LayoutPoint | undefined {
-  if (entity.kind === "panel") {
-    const node = state.panelNodes[entity.board]?.[entity.id];
-    return node ? { x: node.x, y: node.y, w: node.w, h: node.h } : undefined;
-  }
-  if (entity.kind === "term") {
-    const node = state.termNodes[entity.board]?.[entity.id];
-    return node ? { x: node.x, y: node.y, w: node.w, h: node.h } : undefined;
+  if (entity.kind === "panel" || entity.kind === "term") {
+    const nodes = entity.kind === "panel" ? state.panelNodes : state.termNodes;
+    const node = nodes[entity.board]?.[entity.id];
+    return node ? {
+      x: node.x,
+      y: node.y,
+      w: node.w,
+      h: node.h,
+      collapsed: !!node.collapsed,
+      ...(node.expandH !== undefined ? { expandH: node.expandH } : {}),
+      maximized: !!node.maximized,
+      ...(node.prevRect ? { prevRect: { ...node.prevRect } } : {}),
+    } : undefined;
   }
   if (entity.kind === "shape") {
     const shape = state.shapes[entity.board]?.[entity.id];
@@ -106,9 +128,18 @@ export function readLayoutPoint(state: LayoutReadState, entity: LayoutEntityRef)
   return point ? withSize(point, readNodeSize(state, entity)) : undefined;
 }
 
-export function sameLayoutPoint(a: LayoutPoint | undefined, b: LayoutPoint | undefined): boolean {
+function sameLayoutRect(a: LayoutRect | undefined, b: LayoutRect | undefined): boolean {
   if (!a || !b) return a === b;
   return a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h;
+}
+
+export function sameLayoutPoint(a: LayoutPoint | undefined, b: LayoutPoint | undefined, includeWindowState = true, includeSize = true): boolean {
+  if (!a || !b) return a === b;
+  if (a.x !== b.x || a.y !== b.y) return false;
+  if (includeSize && (a.w !== b.w || a.h !== b.h)) return false;
+  if (!includeWindowState) return true;
+  return !!a.collapsed === !!b.collapsed && a.expandH === b.expandH &&
+    !!a.maximized === !!b.maximized && sameLayoutRect(a.prevRect, b.prevRect);
 }
 
 export function layoutEntityKindForId(id: string, nodeType?: string): LayoutEntityKind {
