@@ -480,6 +480,10 @@
   margin-bottom: 7px;
 }
 
+.plan-launch-copy {
+  margin-bottom: 10px;
+}
+
 .plan-start-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;

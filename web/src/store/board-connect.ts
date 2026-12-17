@@ -1053,6 +1053,7 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
               approvalRequests: {},
               approvalAckSupported: msg.features?.includes("approval_ack") ?? false,
               coordinatorInputAckSupported: msg.features?.includes("coordinator_input_ack") ?? false,
+              planTaskLaunchSupported: msg.features?.includes("plan_task_launch") ?? false,
               repoUrl: msg.repo_url ?? null,
               gitAvailability: msg.git_availability ?? "missing",
               canvasId: snapshotCanvasId,

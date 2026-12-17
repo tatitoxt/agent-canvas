@@ -362,6 +362,7 @@ function PlanPanelInner({ panelId }: { panelId?: string }) {
   const workspaces = useBoard((state) => state.workspaces);
   const agents = useBoard((state) => state.agents);
   const notify = useBoard((state) => state.notify);
+  const planTaskLaunchSupported = useBoard((state) => state.planTaskLaunchSupported);
   const spawn = useBoard((state) => state.spawn);
   const setReviewAgent = useBoard((state) => state.setReviewAgent);
   const openPanelNode = useBoard((state) => state.openPanelNode);
@@ -638,6 +639,7 @@ function PlanPanelInner({ panelId }: { panelId?: string }) {
       task.id,
     );
     if (sent) notify(`Launching a worktree for ${taskKey(task)}.`);
+    else notify("This daemon does not support Plan worktree launches yet; restart it and try again.");
   };
   const reviewableAgent = assignedAgent &&
     (assignedAgent.board_id ?? "main") === activeBoard &&
@@ -878,11 +880,15 @@ function PlanPanelInner({ panelId }: { panelId?: string }) {
 
               {selected.state === "todo" && selected.ready && (
                 <section className="plan-detail-section">
-                  <div className="plan-detail-label">Launch or assign</div>
-                  <div className="plan-launch-row">
-                    <button type="button" className="plan-button primary" disabled={busy} onClick={() => launchWorktree(selected)}>Launch worktree</button>
-                  </div>
-                  <div className="plan-detail-text">Launches a fresh agent in the task workspace, claims the task and types its task brief.</div>
+                  <div className="plan-detail-label">{planTaskLaunchSupported ? "Launch or assign" : "Assign this task"}</div>
+                  {planTaskLaunchSupported && (
+                    <>
+                      <div className="plan-launch-row">
+                        <button type="button" className="plan-button primary" disabled={busy} onClick={() => launchWorktree(selected)}>Launch worktree</button>
+                      </div>
+                      <div className="plan-detail-text plan-launch-copy">Launches a fresh agent in the task workspace, claims the task and types its task brief.</div>
+                    </>
+                  )}
                   <div className="plan-detail-label">Existing agent</div>
                   <div className="plan-start-row">
                     <select className="plan-input" value={startAgentId} onChange={(event) => setStartAgentId(event.target.value)} aria-label="assign task to agent">

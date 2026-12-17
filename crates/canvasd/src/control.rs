@@ -690,6 +690,7 @@ fn snapshot_features() -> Vec<String> {
         "coordinator_input_ack".to_string(),
         "coordinator_input_recovery".to_string(),
         "plan_tasks".to_string(),
+        "plan_task_launch".to_string(),
         "obsidian_bridge".to_string(),
         "git_ship".to_string(),
         "git_ship_paths".to_string(),
@@ -2513,6 +2514,13 @@ mod tests {
             &ControlIdentity::Agent("agent-2".into()),
             &post
         ));
+    }
+
+    #[test]
+    fn snapshot_advertises_plan_task_launch() {
+        assert!(snapshot_features()
+            .iter()
+            .any(|feature| feature == "plan_task_launch"));
     }
 
     #[test]

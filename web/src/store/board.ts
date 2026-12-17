@@ -782,6 +782,8 @@ export type BoardState = {
   /** Whether the daemon confirms approval/denial before clearing pending gates. */
   approvalAckSupported: boolean;
   coordinatorInputAckSupported: boolean;
+  /** Whether the connected daemon can validate, pin and claim Plan task launches. */
+  planTaskLaunchSupported: boolean;
   /** A client exists and is waiting for its first snapshot (canvas identity included). */
   botAccess: boolean;
   snapshotPending: boolean;
@@ -1436,6 +1438,7 @@ export const useBoard = create<BoardState>((set, get) => ({
   processSuspendSupported: !/^win/i.test(navigator.platform),
   approvalAckSupported: false,
   coordinatorInputAckSupported: false,
+  planTaskLaunchSupported: false,
   // Don't allow create actions in the brief render before the initial daemon
   // snapshot establishes the active canvas/board identity.
   botAccess: isTauri(),

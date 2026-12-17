@@ -589,9 +589,8 @@ test("Plan ready task launches a claimed worktree agent", async ({ page }) => {
   await expect(detail).toContainText("Launch or assign");
   await detail.getByRole("button", { name: "Launch worktree" }).click();
 
-  const card = page.locator(".agent-card").first();
+  const card = page.locator(".agent-card").filter({ hasText: `plan-${taskId}` }).first();
   await expect(card).toBeVisible({ timeout: 12_000 });
-  await expect(card).toContainText(`plan-${taskId}`);
   await expect(detail).toContainText("Doing", { timeout: 10_000 });
   await expect(detail).toContainText(`plan-${taskId}`);
 
