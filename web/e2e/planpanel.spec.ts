@@ -43,7 +43,8 @@ async function planAction(port: number, token: string, action: Record<string, un
         const msg = JSON.parse(data.toString());
         if (msg.type === "plan_tasks" && msg.request_id === requestId) {
           ws.off("message", onMessage);
-          done(msg.data);
+          if (msg.error) fail(new Error(msg.error));
+          else done(msg.data);
         } else if (msg.type === "error") {
           ws.off("message", onMessage);
           fail(new Error(msg.message ?? "plan task command failed"));
@@ -366,6 +367,9 @@ test("Plan autonomy controls approve chains and restore stop gates", async ({ pa
 
     await planAction(port, token, { op: "start", task_id: rootId });
     await planAction(port, token, { op: "finish", task_id: rootId, summary: "Root finished for autonomy e2e." });
+    const showDone = plan.getByRole("button", { name: /Show done/ });
+    await expect(showDone).toBeVisible({ timeout: 8_000 });
+    await showDone.click();
     await expect(rootNode).toContainText("Done", { timeout: 8_000 });
     await expect(targetNode).toContainText("ready");
 
@@ -817,7 +821,8 @@ test("Inbox Plan navigation preserves drafts in their original board", async ({ 
     await plan.getByRole("button", { name: "Add proposal" }).click();
     await expect(plan).toContainText(draftTitle, { timeout: 8_000 });
     await expect(plan.getByTestId("plan-detail")).toContainText(draftTitle);
-    await expect(plan.getByTestId("plan-detail")).not.toContainText("Depends on");
+    await expect(plan.getByTestId("plan-detail")).toContainText("No upstream dependencies");
+    await expect(plan.getByTestId("plan-detail").getByRole("button", { name: new RegExp(mainTitle) })).toHaveCount(0);
   } finally {
     removePlanTasksForBoard(repo, boardId);
     removePlanTasksForBoard(repo, moveBoardId);
