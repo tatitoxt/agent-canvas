@@ -125,7 +125,7 @@ graph stored in SQLite. `action` is internally tagged by `op`; schemas live in
 | `ask` | `task_id`, `question` | Record a pending human question on a `doing` task. |
 | `answer` | `task_id`, `answer` | Operator-only answer; clears the pending question and appends it to the audit log. |
 | `finish` | `task_id`, `summary` | Finish a `doing` task after any pending question is answered. Ordinary `autonomy=review` work upstream of an active `yolo`/`stop_before` target moves directly to `done`, unless that target is blocked by rejected upstream work; explicit `yolo`/`stop_before` checkpoints still move to `review`. This skips only the deliverable review gate, never command approvals, connectors or other guardrails. |
-| `attach` | `task_id`, `kind`, `title`, `path?`, `text?` | Create an artifact and link it as task evidence. |
+| `attach` | `task_id`, `kind`, `title`, `path?`, `text?` | Create an artifact and link it as task evidence. `image`/`screenshot` paths are copied into the board database as binary evidence (PNG/JPEG/WebP/GIF, max 5 MiB); the original file may later be removed with its worktree. |
 
 Task states are `proposed`, `todo`, `doing`, `review`, `done` and `rejected`.
 Numeric ids are monotonic and permanent. Agent credentials may read and claim
@@ -271,7 +271,8 @@ that limitation in mind until native lifecycle hooks are available.
 - `SnapshotAccount`: `account_id`, `cli`, `label`.
 - `SnapshotNote`: `note_id`, `board_id`, `col`, `text`, `pos`, `due?`.
 - `SnapshotArtifact`: `artifact_id`, `board_id`, `agent_id`,
-  `agent_name`, `kind`, `title`, `path`, `text`, `created_at`.
+  `agent_name`, `kind`, `title`, `path`, `text`, `created_at`, `mime?`, `has_blob`.
+  Blob bytes never ride in snapshots; clients fetch them lazily through `/api/artifact-asset` or the native `artifact_asset` command.
 - `SnapshotAutomation`: `id`, `name`, `prompt`, `command`,
   `workspace_id`, `permission`, `idle_secs`, `on_approval`,
   `last_run_at`, `interval_secs`, `next_run_at`.
@@ -290,6 +291,7 @@ that limitation in mind until native lifecycle hooks are available.
 | `GET /health`             | —                       | `{status, version}`. |
 | `GET /ws`                 | first-frame `authenticate` | The channel above. Legacy `GET /ws?token=…` is accepted for one release. |
 | `GET /api/github/{*rest}?…` | `Authorization: Bearer` | Proxies `api.github.com` via `gh api` when `gh` is installed (authenticated), `curl` otherwise. |
+| `GET /api/artifact-asset?id=…` | `Authorization: Bearer` | Stream durable image evidence stored in the board database. Observer access follows the same private-bot hiding rules as artifact metadata; private artifacts answer 404 rather than leaking their existence. |
 | `POST /api/share`         | `Authorization: Bearer` | Publish base64 artifact bytes (decoded cap 8 MB) → `{id, url}`. Lives only while the daemon runs. |
 | `GET /share/{id}`         | — (loopback) / `?key=` or token (exposed) | On loopback the unguessable 16-hex id is the capability. When the daemon binds a non-loopback address (`CANVASD_HOST`), a credential is required: the per-share `?key=` embedded in the publish link, `?token=`, or `Authorization: Bearer` (any scope) — see [EXPOSING.md](EXPOSING.md). |
 | `GET /api/export`         | `Authorization: Bearer` | Full board-state dump (boards, layout, agents, workspaces, delegations), `version: 1`. |
@@ -324,6 +326,8 @@ inside a terminal can drive its own canvas within its agent identity:
 | `canvasctl spawn --name N --cmd C [--cwd .] [--workspace W] [--board B]` | `spawn_agent`. |
 | `canvasctl delegate --name N --cli C --task T [--cwd .] [--workspace W] [--permission P]` | `delegate` with `from = CANVAS_AGENT_ID` — must run inside an agent. |
 | `canvasctl artifact --kind K --title T [--path P] [--text T]` | `artifact_create`. |
+| `canvasctl task attach ID --kind screenshot --title T --path image.png` | Plan `attach`; copies PNG/JPEG/WebP/GIF evidence into the board database. |
+| `canvasctl task finish ID --summary S [--attach image.png]` | Plan `finish`, then attach each image capture as durable task evidence. Repeat `--attach` or comma-separate paths. |
 
 ## Result contract
 

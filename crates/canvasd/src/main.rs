@@ -447,6 +447,76 @@ struct VaultReadQuery {
     base_sha256: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+struct ArtifactAssetQuery {
+    id: String,
+}
+
+/// GET /api/artifact-asset?id=… — authenticated image evidence stored in the
+/// board database. Bytes never ride in control snapshots; clients fetch them
+/// lazily so large visual evidence does not stall websocket sync.
+async fn artifact_asset_http(
+    State(state): State<Arc<AppState>>,
+    headers: axum::http::HeaderMap,
+    Query(q): Query<ArtifactAssetQuery>,
+) -> axum::response::Response {
+    let blob = match state.store.artifact_blob_with_owner(&q.id) {
+        Ok(blob) => blob,
+        Err(error) if error.to_string().contains("payload is too large") => {
+            return (StatusCode::PAYLOAD_TOO_LARGE, "artifact asset too large").into_response();
+        }
+        Err(error) => {
+            warn!(%error, artifact_id = %q.id, "could not read artifact asset");
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "could not read artifact asset",
+            )
+                .into_response();
+        }
+    };
+    let Some((_title, owner_agent_id, mime, bytes)) = blob else {
+        return (StatusCode::NOT_FOUND, "artifact asset not found").into_response();
+    };
+    let principal = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .and_then(|token| resolve_principal(&state, token));
+    let hidden_private_artifact = owner_agent_id.as_deref().is_some_and(|agent_id| {
+        agent_is_private(&state, agent_id)
+            && !matches!(&principal, Some(ClientPrincipal::Operator))
+            && !matches!(&principal, Some(ClientPrincipal::Agent(caller)) if caller.as_str() == agent_id)
+    });
+    if hidden_private_artifact {
+        return (StatusCode::NOT_FOUND, "artifact asset not found").into_response();
+    }
+    if !store::artifact_image_mime_allowed(&mime) {
+        return (
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "unsupported artifact type",
+        )
+            .into_response();
+    }
+    if bytes.len() > store::MAX_IMAGE_ARTIFACT_BYTES {
+        return (StatusCode::PAYLOAD_TOO_LARGE, "artifact asset too large").into_response();
+    }
+    axum::response::Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, mime)
+        .header(header::CONTENT_LENGTH, bytes.len())
+        .header(header::CONTENT_DISPOSITION, "inline")
+        .header(header::CACHE_CONTROL, "private, no-store")
+        .header("x-content-type-options", "nosniff")
+        .body(axum::body::Body::from(bytes))
+        .unwrap_or_else(|_| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "could not stream artifact asset",
+            )
+                .into_response()
+        })
+}
+
 /// GET /api/vault-asset — authenticated binary vault attachment stream. The
 /// WebSocket control channel is capped at 8 MiB, so PDF/audio/video embeds
 /// use this endpoint and the browser materializes them as object URLs.
@@ -2499,12 +2569,19 @@ fn handle_client_msg_scoped(
             } else {
                 None
             };
+            let artifacts = data
+                .as_ref()
+                .map(|data| data.artifacts.clone())
+                .unwrap_or_default();
             send_control(ServerMsg::PlanTasks {
                 request_id,
                 agent_id: response_agent_id,
                 data,
                 error,
             });
+            for artifact in artifacts {
+                send_control(ServerMsg::ArtifactCreated { artifact });
+            }
             if let Some(event) = changed {
                 send_control(event);
             }
@@ -3591,6 +3668,7 @@ async fn main() -> Result<()> {
     let api = Router::new()
         .route("/health", get(health))
         .route("/export", get(export_state))
+        .route("/artifact-asset", get(artifact_asset_http))
         .route("/vault-asset", get(vault_asset_http))
         .route("/vault-read", get(vault_read_http))
         .route(
@@ -5304,6 +5382,97 @@ mod exposure_tests {
         .await;
         assert_eq!(res.status(), StatusCode::BAD_REQUEST);
         assert!(!tmp.path().parent().unwrap().join("outside.md").exists());
+    }
+
+    #[tokio::test]
+    async fn artifact_asset_http_streams_image_evidence_with_safe_headers() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = state_for_repo(tmp.path(), false);
+        let png = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+        state
+            .store
+            .artifact_created_with_blob(
+                "art-image",
+                "main",
+                None,
+                "screenshot",
+                "capture",
+                None,
+                None,
+                Some("image/png"),
+                Some(&png),
+            )
+            .unwrap();
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(
+            header::AUTHORIZATION,
+            axum::http::HeaderValue::from_static("Bearer test"),
+        );
+        let res = artifact_asset_http(
+            State(state),
+            headers,
+            Query(ArtifactAssetQuery {
+                id: "art-image".into(),
+            }),
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(res.headers()[header::CONTENT_TYPE], "image/png");
+        assert_eq!(res.headers()[header::CONTENT_LENGTH], "8");
+        assert_eq!(res.headers()[header::CONTENT_DISPOSITION], "inline");
+        assert_eq!(res.headers()["x-content-type-options"], "nosniff");
+        let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(bytes.as_ref(), png.as_slice());
+    }
+
+    #[tokio::test]
+    async fn artifact_asset_http_hides_private_bot_evidence_from_observers() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = state_for_repo(tmp.path(), false);
+        let png = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+        state
+            .store
+            .artifact_created_with_blob(
+                "private-image",
+                "main",
+                Some("private-agent"),
+                "screenshot",
+                "capture",
+                None,
+                None,
+                Some("image/png"),
+                Some(&png),
+            )
+            .unwrap();
+        state
+            .private_agents
+            .lock()
+            .unwrap()
+            .insert("private-agent".into(), true);
+        state
+            .store
+            .token_insert("obs-artifact", "observer", None)
+            .unwrap();
+        let auth = |token: &str| {
+            let mut headers = axum::http::HeaderMap::new();
+            headers.insert(
+                header::AUTHORIZATION,
+                axum::http::HeaderValue::from_str(&format!("Bearer {token}")).unwrap(),
+            );
+            headers
+        };
+        let query = || {
+            Query(ArtifactAssetQuery {
+                id: "private-image".into(),
+            })
+        };
+
+        let res = artifact_asset_http(State(state.clone()), auth("test"), query()).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let res = artifact_asset_http(State(state), auth("obs-artifact"), query()).await;
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]

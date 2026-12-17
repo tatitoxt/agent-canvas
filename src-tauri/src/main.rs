@@ -356,6 +356,14 @@ fn plan_tasks(
         .plan_task_action(action, "operator")
         .map_err(|e| e.to_string())?;
     if mutating {
+        for artifact in &data.artifacts {
+            emit_control(
+                &app,
+                &ServerMsg::ArtifactCreated {
+                    artifact: artifact.clone(),
+                },
+            );
+        }
         if let Some(event) = canvasd::control::plan_tasks_changed_event(&state.store, &data) {
             emit_control(&app, &event);
         }
@@ -643,7 +651,7 @@ fn studio_doc(
     let board_arts: Vec<_> = arts.iter().filter(|a| a.1 == board).collect();
     if !board_arts.is_empty() {
         md.push_str("\n## Artifacts\n\n");
-        for (id, _bd, agent, kind, title, _p, _t, at) in &board_arts {
+        for (id, _bd, agent, kind, title, _p, _t, at, _mime, _has_blob) in &board_arts {
             md.push_str(&format!(
                 "- `{kind}` **{title}** — {} ({at}, `{id}`)\n",
                 agent.as_deref().unwrap_or("-")
@@ -2306,6 +2314,39 @@ fn artifact_create(
         .orchestrator
         .artifact_create(board_id, agent_id, kind, title, path, text)
         .map(|_| ())
+}
+
+#[derive(serde::Serialize)]
+struct ArtifactAssetResponse {
+    mime: String,
+    data_base64: String,
+}
+
+/// Lazy image evidence payload for native Plan detail rendering. This IPC is
+/// capped to the same 5 MiB artifact evidence contract used by the daemon;
+/// larger vault media still uses the streaming ticket path.
+#[tauri::command]
+fn artifact_asset(
+    state: State<'_, CanvasState>,
+    artifact_id: String,
+) -> Result<ArtifactAssetResponse, String> {
+    let Some((_title, mime, bytes)) = state
+        .store
+        .artifact_blob(&artifact_id)
+        .map_err(|error| error.to_string())?
+    else {
+        return Err("artifact asset not found".into());
+    };
+    if !canvasd::store::artifact_image_mime_allowed(&mime) {
+        return Err("unsupported artifact type".into());
+    }
+    if bytes.len() > canvasd::store::MAX_IMAGE_ARTIFACT_BYTES {
+        return Err("artifact asset too large".into());
+    }
+    Ok(ArtifactAssetResponse {
+        mime,
+        data_base64: base64::engine::general_purpose::STANDARD.encode(bytes),
+    })
 }
 
 #[tauri::command]
@@ -6141,6 +6182,7 @@ fn main() {
             note_upsert,
             note_delete,
             artifact_create,
+            artifact_asset,
             artifact_delete,
             git_push,
             git_ship,

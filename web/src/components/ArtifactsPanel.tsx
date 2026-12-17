@@ -27,6 +27,7 @@ const KINDS: Record<string, { mark: string; color: string }> = {
   diff: { mark: "±", color: "#9a7fd4" },
   log: { mark: "▦", color: "#86817a" },
   image: { mark: "▩", color: "#7ba389" },
+  screenshot: { mark: "▩", color: "#7ba389" },
   note: { mark: "✎", color: "var(--cv-accent)" },
   pdf: { mark: "⎙", color: "#c96b6b" },
 };

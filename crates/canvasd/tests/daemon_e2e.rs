@@ -5694,12 +5694,16 @@ async fn canvasctl_plan_tasks_roundtrip_and_agent_scoping() {
         .unwrap_or_default()
         .contains("answer	Use the control protocol"));
 
+    let png = base64::engine::general_purpose::STANDARD
+        .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
+        .unwrap();
+    std::fs::write(worker_root.join("finish-evidence.png"), png).unwrap();
     operator
         .send(Message::Binary(
             pty_frame(
                 &worker_id,
                 format!(
-                    "canvasctl task finish {task_id} --summary Implemented >/dev/null; echo finish-status:$?\n"
+                    "canvasctl task finish {task_id} --summary Implemented --attach finish-evidence.png >/dev/null; echo finish-status:$?\n"
                 )
                 .as_bytes(),
             )
@@ -5711,6 +5715,34 @@ async fn canvasctl_plan_tasks_roundtrip_and_agent_scoping() {
         collect_pty_until(&mut operator, Duration::from_secs(8), b"finish-status:0").await,
         "assigned agent should finish its task"
     );
+    let db = rusqlite::Connection::open(d.repo.join(".canvas/board.db")).unwrap();
+    let (kind, mime, blob_len, linked): (String, String, i64, i64) = db
+        .query_row(
+            "SELECT a.kind, a.mime, length(a.blob), EXISTS(
+                SELECT 1 FROM plan_task_artifacts p
+                WHERE p.task_id = ?1 AND p.artifact_id = a.id
+             )
+             FROM artifacts a WHERE a.title = 'finish-evidence.png'",
+            [task_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(kind, "screenshot");
+    assert_eq!(mime, "image/png");
+    assert!(blob_len > 0);
+    assert_eq!(linked, 1);
+    let artifact_events = collect_until(&mut listener, Duration::from_secs(3), |m| {
+        m["type"] == "artifact_created" && m["artifact"]["title"] == "finish-evidence.png"
+    })
+    .await;
+    let artifact_event = artifact_events
+        .iter()
+        .find(|m| {
+            m["type"] == "artifact_created" && m["artifact"]["title"] == "finish-evidence.png"
+        })
+        .expect("visual evidence should broadcast lightweight artifact metadata");
+    assert_eq!(artifact_event["artifact"]["mime"], "image/png");
+    assert_eq!(artifact_event["artifact"]["has_blob"], true);
 
     operator
         .send(Message::Binary(
@@ -5798,7 +5830,7 @@ async fn canvasctl_plan_tasks_roundtrip_and_agent_scoping() {
             .as_array()
             .unwrap()
             .len(),
-        1
+        2
     );
     let events = completed["detail"]["events"].as_array().unwrap();
     for kind in [

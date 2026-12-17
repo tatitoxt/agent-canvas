@@ -1,8 +1,8 @@
 //! Durable Plan-DAG tasks. SQLite is the source of truth; any future JSON
 //! plan export is derived state, never a parallel database.
 
-use super::Store;
-use anyhow::{ensure, Result};
+use super::{Store, MAX_IMAGE_ARTIFACT_BYTES};
+use anyhow::{ensure, Context, Result};
 use rusqlite::{OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
@@ -11,6 +11,88 @@ const STATES: [&str; 6] = ["proposed", "todo", "doing", "review", "done", "rejec
 const AUTONOMIES: [&str; 3] = ["review", "yolo", "stop_before"];
 const MAX_DEPENDS: usize = 64;
 const MAX_BATCH: usize = 100;
+const IMAGE_MIMES: [&str; 4] = ["image/png", "image/jpeg", "image/webp", "image/gif"];
+
+fn infer_image_mime(path: &str) -> Option<&'static str> {
+    match std::path::Path::new(path)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(|extension| extension.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("png") => Some("image/png"),
+        Some("jpg") | Some("jpeg") => Some("image/jpeg"),
+        Some("webp") => Some("image/webp"),
+        Some("gif") => Some("image/gif"),
+        _ => None,
+    }
+}
+
+fn valid_image_payload(mime: &str, bytes: &[u8]) -> bool {
+    match mime {
+        "image/png" => bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]),
+        "image/jpeg" => bytes.starts_with(&[0xff, 0xd8, 0xff]),
+        "image/webp" => bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP",
+        "image/gif" => bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a"),
+        _ => false,
+    }
+}
+
+fn visual_attachment_blob(
+    path: Option<&str>,
+    mime: Option<&str>,
+    data_base64: Option<&str>,
+) -> Result<(String, Vec<u8>)> {
+    ensure!(
+        !(path.is_some() && data_base64.is_some()),
+        "image attachments cannot combine path and binary data"
+    );
+    let normalized_mime = if let Some(mime) = mime {
+        let normalized = mime.trim().to_ascii_lowercase();
+        ensure!(
+            IMAGE_MIMES.contains(&normalized.as_str()),
+            "image attachments support png, jpeg, webp or gif"
+        );
+        normalized
+    } else if let Some(path) = path {
+        infer_image_mime(path).map(str::to_string).ok_or_else(|| {
+            anyhow::anyhow!("image attachment path must end in png, jpg, jpeg, webp or gif")
+        })?
+    } else {
+        anyhow::bail!("binary image attachments require a mime type");
+    };
+    let bytes = if let Some(data) = data_base64 {
+        use base64::Engine;
+        let max_encoded_len = MAX_IMAGE_ARTIFACT_BYTES.div_ceil(3) * 4;
+        ensure!(
+            data.len() <= max_encoded_len,
+            "image attachments are limited to 5 MiB"
+        );
+        base64::engine::general_purpose::STANDARD
+            .decode(data)
+            .context("image attachment data is not valid base64")?
+    } else if let Some(path) = path {
+        use std::io::Read;
+        let mut bytes = Vec::new();
+        std::fs::File::open(path)
+            .with_context(|| format!("cannot read image attachment {path}"))?
+            .take((MAX_IMAGE_ARTIFACT_BYTES + 1) as u64)
+            .read_to_end(&mut bytes)
+            .with_context(|| format!("cannot read image attachment {path}"))?;
+        bytes
+    } else {
+        anyhow::bail!("image attachments require path or binary data");
+    };
+    ensure!(
+        !bytes.is_empty() && bytes.len() <= MAX_IMAGE_ARTIFACT_BYTES,
+        "image attachments are limited to 5 MiB"
+    );
+    ensure!(
+        valid_image_payload(&normalized_mime, &bytes),
+        "image attachment bytes do not match their image type"
+    );
+    Ok((normalized_mime, bytes))
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PlanTask {
@@ -194,6 +276,10 @@ pub enum PlanTaskAction {
         title: String,
         path: Option<String>,
         text: Option<String>,
+        #[serde(default)]
+        mime: Option<String>,
+        #[serde(default)]
+        data_base64: Option<String>,
     },
 }
 
@@ -208,6 +294,8 @@ impl PlanTaskAction {
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct PlanTaskData {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub artifacts: Vec<crate::protocol::SnapshotArtifact>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tasks: Vec<PlanTask>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -323,9 +411,8 @@ fn decorate_tasks(conn: &rusqlite::Connection, tasks: &mut [PlanTask]) -> Result
     let dep_rows = deps
         .query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)))?
         .collect::<std::result::Result<Vec<_>, _>>()?;
-    let mut artifacts = conn.prepare(
-        "SELECT task_id,artifact_id FROM plan_task_artifacts ORDER BY task_id,artifact_id",
-    )?;
+    let mut artifacts =
+        conn.prepare("SELECT task_id,artifact_id FROM plan_task_artifacts ORDER BY task_id,rowid")?;
     let artifact_rows = artifacts
         .query_map([], |row| {
             Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
@@ -936,6 +1023,7 @@ impl Store {
             tasks: Vec::new(),
             detail: Some(detail),
             created: Vec::new(),
+            artifacts: Vec::new(),
         })
     }
 
@@ -965,6 +1053,7 @@ impl Store {
                     tasks,
                     detail: None,
                     created: Vec::new(),
+                    artifacts: Vec::new(),
                 })
             }
             PlanTaskAction::Ready { board_id } => {
@@ -975,6 +1064,7 @@ impl Store {
                     tasks,
                     detail: None,
                     created: Vec::new(),
+                    artifacts: Vec::new(),
                 })
             }
             PlanTaskAction::Show { task_id } => {
@@ -985,6 +1075,7 @@ impl Store {
                     tasks: Vec::new(),
                     detail: Some(detail),
                     created: Vec::new(),
+                    artifacts: Vec::new(),
                 })
             }
             PlanTaskAction::Propose {
@@ -1029,6 +1120,7 @@ impl Store {
                     tasks: Vec::new(),
                     detail: Some(detail),
                     created: created.then_some(task_id).into_iter().collect(),
+                    artifacts: Vec::new(),
                 })
             }
             PlanTaskAction::Batch { board_id, tasks } => {
@@ -1091,6 +1183,7 @@ impl Store {
                     tasks: out,
                     detail: None,
                     created,
+                    artifacts: Vec::new(),
                 })
             }
             PlanTaskAction::Start { task_id, agent_id } => {
@@ -1140,6 +1233,7 @@ impl Store {
                     tasks: Vec::new(),
                     detail: Some(detail),
                     created: Vec::new(),
+                    artifacts: Vec::new(),
                 })
             }
             PlanTaskAction::SetState {
@@ -1220,6 +1314,7 @@ impl Store {
                     tasks: Vec::new(),
                     detail: Some(detail),
                     created: Vec::new(),
+                    artifacts: Vec::new(),
                 })
             }
             PlanTaskAction::SetAutonomy { task_id, autonomy } => {
@@ -1275,6 +1370,7 @@ impl Store {
                     tasks: Vec::new(),
                     detail: Some(detail),
                     created: Vec::new(),
+                    artifacts: Vec::new(),
                 })
             }
             PlanTaskAction::SetDependencies {
@@ -1316,6 +1412,7 @@ impl Store {
                     tasks: Vec::new(),
                     detail: Some(detail),
                     created: Vec::new(),
+                    artifacts: Vec::new(),
                 })
             }
             PlanTaskAction::Ask { task_id, question } => {
@@ -1345,6 +1442,7 @@ impl Store {
                     tasks: Vec::new(),
                     detail: Some(detail),
                     created: Vec::new(),
+                    artifacts: Vec::new(),
                 })
             }
             PlanTaskAction::Answer {
@@ -1383,6 +1481,7 @@ impl Store {
                     tasks: Vec::new(),
                     detail: Some(detail),
                     created: Vec::new(),
+                    artifacts: Vec::new(),
                 })
             }
             PlanTaskAction::Finish { task_id, summary } => {
@@ -1418,6 +1517,7 @@ impl Store {
                     tasks: Vec::new(),
                     detail: Some(detail),
                     created: Vec::new(),
+                    artifacts: Vec::new(),
                 })
             }
             PlanTaskAction::Attach {
@@ -1426,11 +1526,13 @@ impl Store {
                 title,
                 path,
                 text,
+                mime,
+                data_base64,
             } => {
                 ensure!(
                     matches!(
                         kind.as_str(),
-                        "report" | "plan" | "diff" | "log" | "image" | "note"
+                        "report" | "plan" | "diff" | "log" | "image" | "screenshot" | "note"
                     ),
                     "unsupported task attachment kind"
                 );
@@ -1446,14 +1548,29 @@ impl Store {
                     text.as_deref().is_none_or(|t| t.len() <= 100_000),
                     "attachment text is limited to 100,000 characters"
                 );
+                let visual = matches!(kind.as_str(), "image" | "screenshot");
+                let binary = if visual {
+                    Some(visual_attachment_blob(
+                        path.as_deref(),
+                        mime.as_deref(),
+                        data_base64.as_deref(),
+                    )?)
+                } else {
+                    ensure!(
+                        mime.is_none() && data_base64.is_none(),
+                        "binary attachment data is only supported for image and screenshot artifacts"
+                    );
+                    None
+                };
                 let mut conn = self.conn.lock().unwrap();
                 let tx =
                     conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
                 let task = load_task(&tx, task_id)?
                     .ok_or_else(|| anyhow::anyhow!("task {task_id} does not exist"))?;
                 let artifact_id = uuid::Uuid::new_v4().simple().to_string();
+                let (artifact_mime, blob) = binary.unzip();
                 tx.execute(
-                    "INSERT INTO artifacts(id,board_id,agent_id,kind,title,path,text) VALUES(?1,?2,?3,?4,?5,?6,?7)",
+                    "INSERT INTO artifacts(id,board_id,agent_id,kind,title,path,text,mime,blob) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
                     (
                         &artifact_id,
                         &task.board_id,
@@ -1462,6 +1579,8 @@ impl Store {
                         title.trim(),
                         path.as_deref(),
                         text.as_deref(),
+                        artifact_mime.as_deref(),
+                        blob.as_deref(),
                     ),
                 )?;
                 tx.execute(
@@ -1481,11 +1600,33 @@ impl Store {
                 )?;
                 let detail = detail(&tx, task_id)?
                     .ok_or_else(|| anyhow::anyhow!("updated task is missing"))?;
+                let (created_at, agent_name): (String, Option<String>) = tx.query_row(
+                    "SELECT artifacts.created_at, agents.name
+                     FROM artifacts
+                     LEFT JOIN agents ON agents.id = artifacts.agent_id
+                     WHERE artifacts.id = ?1",
+                    [&artifact_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )?;
+                let artifact = crate::protocol::SnapshotArtifact {
+                    artifact_id: artifact_id.clone(),
+                    board_id: task.board_id.clone(),
+                    agent_id: task.agent_id.clone(),
+                    agent_name,
+                    kind: kind.clone(),
+                    title: title.trim().to_string(),
+                    path: path.clone(),
+                    text: text.clone(),
+                    created_at,
+                    mime: artifact_mime,
+                    has_blob: blob.is_some(),
+                };
                 tx.commit()?;
                 Ok(PlanTaskData {
                     tasks: Vec::new(),
                     detail: Some(detail),
                     created: Vec::new(),
+                    artifacts: vec![artifact],
                 })
             }
         }
@@ -1935,6 +2076,8 @@ mod tests {
                     title: "Evidence".into(),
                     path: None,
                     text: Some("artifact".into()),
+                    mime: None,
+                    data_base64: None,
                 },
                 "agent:worker",
             )
@@ -3158,6 +3301,79 @@ mod tests {
             )
             .unwrap();
         assert_eq!(task_state(&store, downstream), "done");
+    }
+
+    #[test]
+    fn image_attachments_copy_bytes_into_the_board_database() {
+        let (root, store) = store();
+        let task_id = propose(&store, "visual-evidence", "Visual evidence", vec![]);
+        let capture = root.path().join("capture.png");
+        let png = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3];
+        std::fs::write(&capture, png).unwrap();
+
+        let data = store
+            .plan_task_action(
+                PlanTaskAction::Attach {
+                    task_id,
+                    kind: "screenshot".into(),
+                    title: "capture".into(),
+                    path: Some(capture.to_string_lossy().to_string()),
+                    text: None,
+                    mime: None,
+                    data_base64: None,
+                },
+                "agent:worker",
+            )
+            .unwrap();
+        assert_eq!(data.artifacts.len(), 1);
+        let artifact = &data.artifacts[0];
+        assert!(artifact.has_blob);
+        assert_eq!(artifact.mime.as_deref(), Some("image/png"));
+        assert_eq!(
+            data.detail.as_ref().unwrap().task.artifact_ids,
+            vec![artifact.artifact_id.clone()]
+        );
+
+        std::fs::remove_file(&capture).unwrap();
+        let (title, mime, bytes) = store
+            .artifact_blob(&artifact.artifact_id)
+            .unwrap()
+            .expect("image bytes survive source cleanup");
+        assert_eq!(title, "capture");
+        assert_eq!(mime, "image/png");
+        assert_eq!(bytes, png.as_slice());
+    }
+
+    #[test]
+    fn binary_image_attachments_validate_type_and_payload() {
+        let (_root, store) = store();
+        let task_id = propose(&store, "visual-validation", "Visual validation", vec![]);
+        let attach = |kind: &str, mime: Option<String>, data_base64: Option<String>| {
+            store.plan_task_action(
+                PlanTaskAction::Attach {
+                    task_id,
+                    kind: kind.into(),
+                    title: "evidence".into(),
+                    path: None,
+                    text: None,
+                    mime,
+                    data_base64,
+                },
+                "agent:worker",
+            )
+        };
+        use base64::Engine;
+        let png = base64::engine::general_purpose::STANDARD
+            .encode([0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]);
+        assert!(attach("note", Some("image/png".into()), Some(png.clone())).is_err());
+        assert!(attach(
+            "screenshot",
+            Some("image/svg+xml".into()),
+            Some(png.clone())
+        )
+        .is_err());
+        assert!(attach("screenshot", Some("image/png".into()), Some("!!!".into())).is_err());
+        assert!(attach("screenshot", Some("image/png".into()), Some(png)).is_ok());
     }
 
     #[test]

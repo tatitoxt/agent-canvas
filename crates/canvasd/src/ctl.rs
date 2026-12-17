@@ -6,7 +6,7 @@
 //! get byte-identical behavior whether the board is owned by canvasd or by
 //! the desktop app.
 
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use std::io::Write;
@@ -18,6 +18,45 @@ fn flag(args: &[String], name: &str) -> Option<String> {
     args.iter()
         .position(|a| a == name)
         .and_then(|i| args.get(i + 1).cloned())
+}
+
+fn flags(args: &[String], name: &str) -> Vec<String> {
+    args.iter()
+        .enumerate()
+        .filter(|(_, arg)| arg.as_str() == name)
+        .filter_map(|(index, _)| args.get(index + 1).cloned())
+        .collect()
+}
+
+fn canonical_evidence_path(value: &str) -> Result<String> {
+    let path = Path::new(value);
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(path)
+    };
+    let canonical = std::fs::canonicalize(&absolute)
+        .with_context(|| format!("cannot read evidence file {}", path.display()))?;
+    ensure!(
+        canonical.is_file(),
+        "evidence path {} is not a file",
+        path.display()
+    );
+    Ok(canonical.to_string_lossy().to_string())
+}
+
+fn evidence_paths(args: &[String], name: &str) -> Result<Vec<String>> {
+    let mut paths = Vec::new();
+    for value in flags(args, name) {
+        for part in value
+            .split(',')
+            .map(str::trim)
+            .filter(|part| !part.is_empty())
+        {
+            paths.push(canonical_evidence_path(part)?);
+        }
+    }
+    Ok(paths)
 }
 
 fn usage() -> ! {
@@ -33,7 +72,7 @@ fn usage() -> ! {
            task propose --title T [--brief B] [--key K] [--depends id:1,key] [--autonomy A]\n\
            task batch --file F|--json JSON [--board B]\n\
            task start ID | task note ID --text T | task ask ID --question Q [--wait]\n\
-           task answer ID --text T | task finish ID --summary S\n\
+           task answer ID --text T | task finish ID --summary S [--attach image.png]\n\
            task attach ID --kind K --title T [--path P] [--text T]\n\
            task set-state ID --state S [--reason R]\n\
            task set-autonomy ID --autonomy A\n\
@@ -226,8 +265,8 @@ Use `canvasctl task` to coordinate durable work with the operator and other agen
 3. Claim a ready task with `canvasctl task start ID`.
 4. Leave durable progress with `canvasctl task note ID --text "progress"`.
 5. If a product, architecture or scope decision belongs to a human, run `canvasctl task ask ID --question "question" --wait`. Do not treat shell command approvals as answers to product questions.
-6. Finish only when the deliverable is real: `canvasctl task finish ID --summary "what changed, validation, remaining risk"`.
-7. Attach evidence when useful: `canvasctl task attach ID --kind screenshot --title "evidence" --path evidence.png`.
+6. Finish only when the deliverable is real: `canvasctl task finish ID --summary "what changed, validation, remaining risk"`. Include visual proof when useful with `--attach evidence.png`; repeat the flag or comma-separate paths for several captures.
+7. Attach evidence without finishing when useful: `canvasctl task attach ID --kind screenshot --title "evidence" --path evidence.png`. Image evidence is copied into the board database, so it survives worktree cleanup.
 
 ## Proposing work
 
@@ -636,6 +675,11 @@ pub async fn run(args: Vec<String>) -> Result<()> {
                 }
                 return Ok(());
             }
+            let finish_attachments = if action_name == "finish" {
+                evidence_paths(args, "--attach")?
+            } else {
+                Vec::new()
+            };
             let action = match action_name {
                 "status" => {
                     let mut action = json!({"op": "list", "board_id": board});
@@ -775,13 +819,20 @@ pub async fn run(args: Vec<String>) -> Result<()> {
                     "summary": flag(args, "--summary").context("--summary is required")?,
                 }),
                 "attach" => {
+                    let kind = flag(args, "--kind").unwrap_or_else(|| "note".into());
+                    let visual_kind = matches!(kind.as_str(), "image" | "screenshot");
                     let mut action = json!({
                         "op": "attach",
                         "task_id": positional_task_id(args)?,
-                        "kind": flag(args, "--kind").unwrap_or_else(|| "note".into()),
+                        "kind": kind,
                         "title": flag(args, "--title").context("--title is required")?,
                     });
                     if let Some(path) = flag(args, "--path") {
+                        let path = if visual_kind {
+                            canonical_evidence_path(&path)?
+                        } else {
+                            path
+                        };
                         action["path"] = json!(path);
                     }
                     if let Some(text) = flag(args, "--text") {
@@ -797,7 +848,7 @@ pub async fn run(args: Vec<String>) -> Result<()> {
             if let Some(object) = action.as_object_mut() {
                 object.remove("wait");
             }
-            let data = if wait_for_answer {
+            let mut data = if wait_for_answer {
                 plan_task_roundtrip(&mut ws, action).await?;
                 let Some(task_id) = asked_task_id else {
                     bail!("task ask --wait requires a numeric task id");
@@ -834,6 +885,32 @@ pub async fn run(args: Vec<String>) -> Result<()> {
             } else {
                 plan_task_roundtrip(&mut ws, action).await?
             };
+            if !finish_attachments.is_empty() {
+                let Some(task_id) = asked_task_id else {
+                    bail!("task finish --attach requires a numeric task id");
+                };
+                for path in finish_attachments {
+                    let title = Path::new(&path)
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .unwrap_or("visual evidence")
+                        .chars()
+                        .take(120)
+                        .collect::<String>();
+                    data = plan_task_roundtrip(
+                        &mut ws,
+                        json!({
+                            "op": "attach",
+                            "task_id": task_id,
+                            "kind": "screenshot",
+                            "title": title,
+                            "path": path,
+                        }),
+                    )
+                    .await
+                    .context("task finished, but attaching visual evidence failed")?;
+                }
+            }
             match action_name {
                 "status" | "ready" | "batch" => {
                     for task in data["tasks"].as_array().cloned().unwrap_or_default() {

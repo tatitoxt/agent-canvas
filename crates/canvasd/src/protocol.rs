@@ -1321,7 +1321,7 @@ pub struct SnapshotAutomation {
 
 /// A deliverable produced by an agent (or dropped in by the user):
 /// kind drives the panel's symbol + color (report/plan/diff/log/image/note).
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct SnapshotArtifact {
     pub artifact_id: String,
     pub board_id: String,
@@ -1332,6 +1332,10 @@ pub struct SnapshotArtifact {
     pub path: Option<String>,
     pub text: Option<String>,
     pub created_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mime: Option<String>,
+    #[serde(default)]
+    pub has_blob: bool,
 }
 
 /// A kanban card in a snapshot.

@@ -874,6 +874,62 @@
   cursor: default;
 }
 
+.plan-attachments {
+  display: grid;
+  gap: 8px;
+}
+
+.plan-attachment {
+  min-width: 0;
+  margin: 0;
+  border: 1px solid color-mix(in srgb, var(--cv-glass-edge) 66%, transparent);
+  border-radius: 10px;
+  padding: 8px;
+  background: color-mix(in srgb, var(--cv-ink) 3.5%, transparent);
+  color: var(--cv-ink-dim);
+  font-size: var(--cv-text-xxs);
+}
+
+.plan-attachment-visual {
+  overflow: hidden;
+  padding: 0;
+}
+
+.plan-attachment-visual img {
+  display: block;
+  width: 100%;
+  max-height: 210px;
+  object-fit: contain;
+  background: rgb(0 0 0 / 0.18);
+}
+
+.plan-attachment-visual figcaption {
+  display: grid;
+  gap: 3px;
+  padding: 7px 8px;
+  border-top: 1px solid color-mix(in srgb, var(--cv-glass-edge) 52%, transparent);
+}
+
+.plan-attachment-visual strong,
+.plan-attachment strong {
+  color: var(--cv-ink);
+  font-weight: 520;
+}
+
+.plan-attachment-loading {
+  display: grid;
+  min-height: 72px;
+  place-items: center;
+  color: var(--cv-ink-faint);
+}
+
+.plan-attachment-path {
+  margin-top: 4px;
+  overflow-wrap: anywhere;
+  color: var(--cv-ink-faint);
+  font-size: 10px;
+}
+
 @media (max-width: 820px) {
   .plan-body {
     grid-template-columns: 1fr;

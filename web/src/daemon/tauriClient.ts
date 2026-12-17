@@ -772,6 +772,11 @@ export class TauriCanvasClient {
     }
   }
 
+  async artifactAsset(artifactId: string): Promise<string> {
+    const asset = await invoke<{ mime: string; data_base64: string }>("artifact_asset", { artifactId });
+    return URL.createObjectURL(new Blob([b64decode(asset.data_base64)], { type: asset.mime }));
+  }
+
   artifactDelete(artifactId: string) {
     void invoke("artifact_delete", { artifactId }).catch(console.error);
   }

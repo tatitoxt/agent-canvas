@@ -641,7 +641,18 @@ pub fn snapshot_message(
             .unwrap_or_default()
             .into_iter()
             .map(
-                |(artifact_id, board_id, agent_id, kind, title, path, text, created_at)| {
+                |(
+                    artifact_id,
+                    board_id,
+                    agent_id,
+                    kind,
+                    title,
+                    path,
+                    text,
+                    created_at,
+                    mime,
+                    has_blob,
+                )| {
                     let agent_name = agent_id.as_ref().and_then(|a| agent_names.get(a).cloned());
                     protocol::SnapshotArtifact {
                         artifact_id,
@@ -653,6 +664,8 @@ pub fn snapshot_message(
                         path,
                         text,
                         created_at,
+                        mime,
+                        has_blob,
                     }
                 },
             )
@@ -693,6 +706,7 @@ fn snapshot_features() -> Vec<String> {
         "plan_task_launch".to_string(),
         "plan_task_dependency_edit".to_string(),
         "plan_task_dependency_cas".to_string(),
+        "plan_task_visual_evidence".to_string(),
         "obsidian_bridge".to_string(),
         "git_ship".to_string(),
         "git_ship_paths".to_string(),
@@ -1452,6 +1466,9 @@ pub fn filter_plan_task_data_for_agent(
     } else {
         data.detail = None;
     }
+    if data.detail.is_none() {
+        data.artifacts.clear();
+    }
 }
 
 fn plan_tasks_result_visible(identity: &ControlIdentity, msg: &ServerMsg) -> bool {
@@ -1769,7 +1786,16 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
             } else {
                 None
             };
+            let artifacts = match &response {
+                ServerMsg::PlanTasks {
+                    data: Some(data), ..
+                } => data.artifacts.clone(),
+                _ => Vec::new(),
+            };
             orchestrator.emit_control(response);
+            for artifact in artifacts {
+                orchestrator.emit_control(ServerMsg::ArtifactCreated { artifact });
+            }
             if let Some(event) = changed {
                 orchestrator.emit_control(event);
             }
