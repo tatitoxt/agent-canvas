@@ -20,9 +20,20 @@ function point(e: PointerEvent<HTMLDivElement>) {
 
 function describe(selection: PreviewElementSelection) {
   if (selection.element) return `${selection.element.tag} — ${selection.element.selector}`;
-  if (selection.domAccess === "cross-origin-blocked") return "DOM blocked — normalized point only";
-  if (selection.domAccess === "unavailable") return "DOM unavailable — normalized point only";
-  return "Point captured — no element found";
+  if (selection.domAccess === "cross-origin-blocked") return "DOM blocked · point only";
+  if (selection.domAccess === "unavailable") return "DOM unavailable · point only";
+  return "Point captured";
+}
+
+function captureStatus(selection: PreviewElementSelection) {
+  if (selection.element) return selection.element.tag;
+  if (selection.domAccess === "cross-origin-blocked") return "DOM blocked · point only";
+  if (selection.domAccess === "unavailable") return "DOM unavailable · point only";
+  return "Point captured";
+}
+
+function compactDescription(selection: PreviewElementSelection) {
+  return selection.element?.tag ?? "point";
 }
 
 /** Click-to-grab overlay for a web preview. It deliberately uses a transparent
@@ -75,27 +86,32 @@ export function PreviewGrab({ saved, active, inspect, cancel, commit }: Props) {
         }}
       />}
     </>}
-    <form className="cv-region-bar nodrag nopan nokey" onSubmit={(e) => {
+    <form className={`cv-region-bar nodrag nopan nokey${active && draft ? " cv-grab-bar-editing" : ""}`} onSubmit={(e) => {
       e.preventDefault();
       if (active && draft) commit(draft);
     }}>
       {active ? <>
         {draft ? <>
-          <input
-            autoFocus
-            aria-label="Element comment"
-            placeholder="What needs attention?"
-            maxLength={400}
-            value={draft.comment}
-            onChange={(e) => setDraft({ ...draft, comment: e.target.value })}
-          />
-          <span className="cv-grab-status" title={describe(draft)}>{describe(draft)}</span>
-          <button type="submit">Save</button>
-        </> : <span>Click an element in the page</span>}
-        <button type="button" onClick={cancel}>Cancel</button>
+          <span className="cv-grab-status" title={describe(draft)}>{captureStatus(draft)}</span>
+          <div className="cv-grab-edit">
+            <input
+              autoFocus
+              aria-label="Element comment"
+              placeholder="What needs attention?"
+              maxLength={400}
+              value={draft.comment}
+              onChange={(e) => setDraft({ ...draft, comment: e.target.value })}
+            />
+            <button type="submit">Save</button>
+            <button type="button" onClick={cancel}>Cancel</button>
+          </div>
+        </> : <>
+          <span>Click an element in the page</span>
+          <button type="button" onClick={cancel}>Cancel</button>
+        </>}
       </> : <>
         <span title={saved ? describe(saved) : undefined}>
-          Grabbed element{saved?.comment ? " · " + saved.comment : ""}{saved ? " · " + describe(saved) : ""}
+          Grabbed {saved ? compactDescription(saved) : "element"}{saved?.comment ? " · " + saved.comment : ""}
         </span>
         <button type="button" onClick={() => commit(null)}>Clear</button>
       </>}

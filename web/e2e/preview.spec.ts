@@ -185,11 +185,11 @@ test("grab a cross-origin preview element with explicit coordinate-only fallback
     await expect(surface).toBeVisible();
     const box = (await surface.boundingBox())!;
     await page.mouse.click(box.x + box.width * .28, box.y + box.height * .3);
-    await expect(web.getByText("DOM blocked — normalized point only")).toBeVisible();
+    await expect(web.getByText("DOM blocked · point only")).toBeVisible();
     await web.getByLabel("Element comment").fill("Inspect the save button");
     await web.getByRole("button", { name: "Save", exact: true }).click();
     await expect(web.getByTestId("preview-grab-marker")).toBeVisible();
-    await expect(web.getByText(/Grabbed element.*Inspect the save button/)).toBeVisible();
+    await expect(web.getByText(/Grabbed point.*Inspect the save button/)).toBeVisible();
     await web.getByTitle("send page to agent").click();
     await web.getByRole("menuitem", { name: new RegExp(name) }).click();
     await agent.locator("[title='Open terminal']").evaluate((el: HTMLButtonElement) => el.click());
