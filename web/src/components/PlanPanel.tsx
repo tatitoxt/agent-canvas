@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { createPortal } from "react-dom";
 import { getDaemonClient } from "../store/board-connect";
 import { useBoard } from "../store/board";
 import {
@@ -10,7 +11,7 @@ import {
   type PlanComposer,
   type PlanUiSnapshot,
 } from "../store/planUi";
-import type { PlanTaskAction, PlanTaskData, PlanTaskState, SnapshotPlanTask } from "../daemon/client";
+import type { PlanTaskAction, PlanTaskAutonomy, PlanTaskData, PlanTaskState, SnapshotPlanTask } from "../daemon/client";
 import { layoutPlanGraph, planTaskLineage } from "../lib/planGraph";
 import { EmptyState } from "./EmptyState";
 import { usePanelActions } from "./panelCtx";
@@ -97,6 +98,196 @@ function sortTasks(tasks: SnapshotPlanTask[]): SnapshotPlanTask[] {
 function autonomyText(task: SnapshotPlanTask): string | null {
   if (task.autonomy === "review") return null;
   return task.autonomy === "yolo" ? "auto chain" : "stop before";
+}
+
+const AUTONOMY_OPTIONS: Array<{ value: PlanTaskAutonomy; label: string }> = [
+  { value: "review", label: "default review policy" },
+  { value: "yolo", label: "YOLO chain" },
+  { value: "stop_before", label: "stop before this" },
+];
+
+function autonomyLabel(value: PlanTaskAutonomy): string {
+  return AUTONOMY_OPTIONS.find((option) => option.value === value)?.label ?? value;
+}
+
+function AutonomySelect({
+  value,
+  onChange,
+  disabled = false,
+  compact = false,
+  testId,
+  ariaLabel,
+}: {
+  value: PlanTaskAutonomy;
+  onChange: (next: PlanTaskAutonomy) => void;
+  disabled?: boolean;
+  compact?: boolean;
+  testId: string;
+  ariaLabel: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const [menuPos, setMenuPos] = useState<{ left: number; top: number; width: number } | null>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const focusMenuOnOpen = useRef(false);
+
+  useEffect(() => {
+    if (!open) return;
+    const closeOnOutsidePress = (event: PointerEvent) => {
+      const target = event.target as Node;
+      if (!rootRef.current?.contains(target) && !menuRef.current?.contains(target)) setOpen(false);
+    };
+    document.addEventListener("pointerdown", closeOnOutsidePress);
+    return () => document.removeEventListener("pointerdown", closeOnOutsidePress);
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) {
+      setMenuPos(null);
+      return;
+    }
+    const updatePosition = () => {
+      const rect = triggerRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      const estimatedMenuHeight = 112;
+      const viewportPadding = 8;
+      const openUp = window.innerHeight - rect.bottom < estimatedMenuHeight + viewportPadding
+        && rect.top > estimatedMenuHeight + viewportPadding;
+      const width = Math.max(rect.width, 210);
+      const left = Math.max(viewportPadding, Math.min(rect.left, window.innerWidth - width - viewportPadding));
+      const top = openUp
+        ? Math.max(viewportPadding, rect.top - estimatedMenuHeight - 4)
+        : Math.max(viewportPadding, Math.min(window.innerHeight - estimatedMenuHeight - viewportPadding, rect.bottom + 4));
+      setMenuPos({ left, top, width });
+    };
+    updatePosition();
+    window.addEventListener("resize", updatePosition);
+    window.addEventListener("scroll", updatePosition, true);
+    return () => {
+      window.removeEventListener("resize", updatePosition);
+      window.removeEventListener("scroll", updatePosition, true);
+    };
+  }, [open]);
+
+  useEffect(() => {
+    if (!open || !menuPos || !focusMenuOnOpen.current) return;
+    const frame = requestAnimationFrame(() => {
+      focusMenuOnOpen.current = false;
+      const selected = menuRef.current?.querySelector<HTMLElement>('[aria-selected="true"]');
+      (selected ?? menuRef.current?.querySelector<HTMLElement>('[role="option"]'))?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [open, menuPos]);
+
+  const closeAndFocusTrigger = () => {
+    setOpen(false);
+    triggerRef.current?.focus();
+  };
+
+  const closeAndMoveFocus = (backwards: boolean) => {
+    setOpen(false);
+    const trigger = triggerRef.current;
+    if (!trigger) return;
+    const focusables = Array.from(document.querySelectorAll<HTMLElement>(
+      'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+    )).filter((element) =>
+      !menuRef.current?.contains(element) &&
+      element.getClientRects().length > 0 &&
+      !element.closest("[inert]"),
+    );
+    const index = focusables.indexOf(trigger);
+    const target = index >= 0 ? focusables[index + (backwards ? -1 : 1)] : undefined;
+    (target ?? trigger).focus();
+  };
+
+  return (
+    <div className={`plan-autonomy-field${compact ? " compact" : ""}`} ref={rootRef}>
+      <button
+        type="button"
+        ref={triggerRef}
+        data-testid={testId}
+        className="plan-input plan-autonomy-trigger"
+        aria-label={`${ariaLabel}: ${autonomyLabel(value)}`}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-disabled={disabled || undefined}
+        onClick={() => {
+          if (disabled) return;
+          if (!open) focusMenuOnOpen.current = true;
+          setOpen(!open);
+        }}
+        onKeyDown={(event) => {
+          if (disabled) return;
+          if (event.key === "Escape" && open) {
+            event.preventDefault();
+            event.stopPropagation();
+            closeAndFocusTrigger();
+            return;
+          }
+          if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+          event.preventDefault();
+          event.stopPropagation();
+          if (open) {
+            const selected = menuRef.current?.querySelector<HTMLElement>('[aria-selected="true"]');
+            (selected ?? menuRef.current?.querySelector<HTMLElement>('[role="option"]'))?.focus();
+            return;
+          }
+          focusMenuOnOpen.current = true;
+          setOpen(true);
+        }}
+      >
+        {autonomyLabel(value)}
+      </button>
+      {open && !disabled && createPortal(
+        <div
+          className="plan-autonomy-menu"
+          role="listbox"
+          aria-label={ariaLabel}
+          ref={menuRef}
+          style={menuPos ?? { left: 0, top: 0, width: 0, visibility: "hidden" }}
+          onKeyDown={(event) => {
+            if (event.key === "Tab") {
+              event.preventDefault();
+              event.stopPropagation();
+              closeAndMoveFocus(event.shiftKey);
+              return;
+            }
+            if (event.key === "Escape") {
+              event.preventDefault();
+              event.stopPropagation();
+              closeAndFocusTrigger();
+              return;
+            }
+            moveDependencyFocus(event);
+          }}
+        >
+          {AUTONOMY_OPTIONS.map((option) => {
+            const selected = option.value === value;
+            return (
+              <button
+                type="button"
+                role="option"
+                aria-selected={selected}
+                tabIndex={selected ? 0 : -1}
+                key={option.value}
+                className={`plan-autonomy-option${selected ? " selected" : ""}`}
+                onClick={() => {
+                  setOpen(false);
+                  triggerRef.current?.focus();
+                  if (!selected) onChange(option.value);
+                }}
+              >
+                <span>{option.label}</span>
+                <span aria-hidden="true">{selected ? "✓" : ""}</span>
+              </button>
+            );
+          })}
+        </div>,
+        document.body,
+      )}
+    </div>
+  );
 }
 
 function moveDependencyFocus(event: KeyboardEvent<HTMLDivElement>) {
@@ -376,6 +567,16 @@ function PlanPanelInner({ panelId }: { panelId?: string }) {
     if (data && currentId != null) advanceReviewSelection(currentId, nextId);
   };
 
+  const updateSelectedAutonomy = async (nextAutonomy: PlanTaskAutonomy) => {
+    if (!selected || nextAutonomy === selected.autonomy) return;
+    const success = nextAutonomy === "yolo"
+      ? "YOLO chain approved."
+      : nextAutonomy === "stop_before"
+        ? "Stop-before boundary set."
+        : "Default review policy restored.";
+    await run({ op: "set_autonomy", task_id: selected.id, autonomy: nextAutonomy }, success);
+  };
+
   const submitComposer = async () => {
     if (!selected || !composer?.text.trim()) return;
     const text = composer.text.trim();
@@ -480,14 +681,16 @@ function PlanPanelInner({ panelId }: { panelId?: string }) {
               Priority
               <input type="number" value={priority} onChange={(event) => setPriority(Number(event.target.value) || 0)} min={-999} max={999} />
             </label>
-            <label>
-              Autonomy
-              <select value={autonomy} onChange={(event) => setAutonomy(event.target.value as typeof autonomy)}>
-                <option value="review">review every deliverable</option>
-                <option value="yolo">YOLO chain</option>
-                <option value="stop_before">stop before this</option>
-              </select>
-            </label>
+            <div className="plan-field">
+              <span>Autonomy</span>
+              <AutonomySelect
+                value={autonomy}
+                onChange={(next) => setAutonomy(next)}
+                disabled={busy}
+                testId="draft-autonomy-control"
+                ariaLabel="new task autonomy"
+              />
+            </div>
             <div className="plan-field wide">
               <span>Depends on</span>
               <div className="plan-dependency-list" role="listbox" aria-multiselectable="true" aria-label="Depends on" onKeyDown={moveDependencyFocus}>
@@ -603,7 +806,21 @@ function PlanPanelInner({ panelId }: { panelId?: string }) {
               <dl className="plan-detail-grid">
                 <dt>Key</dt><dd>{taskKey(selected)}</dd>
                 <dt>State</dt><dd>{STATE_LABEL[selected.state]}{selected.state === "todo" ? ` · ${selected.ready ? "ready" : "blocked"}` : ""}</dd>
-                <dt>Autonomy</dt><dd>{selected.autonomy === "review" ? "review every deliverable" : selected.autonomy === "yolo" ? "YOLO chain" : "stop before this"}</dd>
+                <dt>Autonomy</dt>
+                <dd>
+                  {selected.state === "done" || selected.state === "rejected" ? (
+                    autonomyLabel(selected.autonomy)
+                  ) : (
+                    <AutonomySelect
+                      compact
+                      value={selected.autonomy}
+                      onChange={(next) => void updateSelectedAutonomy(next)}
+                      disabled={busy}
+                      testId="task-autonomy-control"
+                      ariaLabel="task autonomy"
+                    />
+                  )}
+                </dd>
                 <dt>Workspace</dt><dd>{selected.workspace_id ? laneLabel(selected.workspace_id) : "Board"}</dd>
                 <dt>Agent</dt><dd>{selected.agent_id ? agents[selected.agent_id]?.name ?? selected.agent_id : "unassigned"}</dd>
                 <dt>Updated</dt><dd>{shortTime(selected.updated_at)}</dd>

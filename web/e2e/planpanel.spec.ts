@@ -184,7 +184,8 @@ test("Plan panel renders the durable dependency graph and records human decision
   await panel.getByRole("button", { name: "New task" }).click();
   await panel.getByPlaceholder("What should an agent do?").fill(`Human decision task ${suffix}`);
   await panel.getByPlaceholder("Context, acceptance criteria, constraints").fill("Created through the integrated Plan UI.");
-  await panel.locator("select").nth(1).selectOption("stop_before");
+  await panel.getByTestId("draft-autonomy-control").click();
+  await page.getByRole("option", { name: "stop before this" }).click();
   const dependsList = panel.getByRole("listbox", { name: "Depends on" });
   const dependencyOptions = dependsList.getByRole("option");
   const foundationOption = dependencyOptions.filter({ hasText: `${foundationKey} — Foundation schema ${suffix}` });
@@ -268,6 +269,79 @@ test("Plan review decisions advance through the review queue", async ({ page }) 
     await detail.getByRole("button", { name: "Save" }).click();
     await expect(detail).toContainText(titles[2], { timeout: 8_000 });
     await expect(detail).toContainText("Finished fixture 3");
+  } finally {
+    removePlanTasksForBoard(repo, "main");
+  }
+});
+
+test("Plan autonomy controls approve chains and restore stop gates", async ({ page }) => {
+  const { port, token, vault, repo } = stack();
+  const suffix = Date.now().toString().slice(-6);
+  try {
+    const rootTitle = `Autonomy root ${suffix}`;
+    const targetTitle = `Autonomy target ${suffix}`;
+    const rootCreated = await planAction(port, token, {
+      op: "propose",
+      board_id: "main",
+      title: rootTitle,
+      brief: "Root work for autonomy controls.",
+      task_key: `E2E-AUTOROOT-${suffix}`,
+    });
+    const rootId = rootCreated.detail.task.id;
+    const targetCreated = await planAction(port, token, {
+      op: "propose",
+      board_id: "main",
+      title: targetTitle,
+      brief: "Target for autonomy controls.",
+      task_key: `E2E-AUTOTARGET-${suffix}`,
+      depends_on: [rootId],
+    });
+    const targetId = targetCreated.detail.task.id;
+
+    await page.addInitScript((v) => localStorage.setItem("cv-vault-dir", v), vault);
+    await page.goto(`http://127.0.0.1:${port}/?token=${token}`);
+    await expect(page.locator(".react-flow")).toBeVisible({ timeout: 15_000 });
+    await page.locator("button[title^='Tools —']").click();
+    await page.getByRole("dialog", { name: "Tools panel" }).getByRole("button", { name: "Add Plan to canvas" }).click();
+    const plan = page.locator(".react-flow__node[data-id='panel-plan']");
+    await expect(plan).toBeVisible();
+
+    await plan.locator(`[data-testid='plan-graph-task-${targetId}']`).click();
+    const detail = plan.getByTestId("plan-detail");
+    const autonomy = detail.getByTestId("task-autonomy-control");
+    await expect(autonomy).toContainText("default review policy");
+    await autonomy.click();
+    const reviewOption = page.getByRole("option", { name: "default review policy" });
+    const yoloOption = page.getByRole("option", { name: "YOLO chain" });
+    await expect(reviewOption).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(detail.getByRole("button", { name: "Approve" })).toBeFocused();
+    await expect(reviewOption).toHaveCount(0);
+    await autonomy.click();
+    await expect(reviewOption).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(yoloOption).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(autonomy).toBeFocused();
+
+    const rootNode = plan.locator(`[data-testid='plan-graph-task-${rootId}']`);
+    const targetNode = plan.locator(`[data-testid='plan-graph-task-${targetId}']`);
+    await expect(rootNode).toContainText("ready", { timeout: 8_000 });
+    await expect(targetNode).toContainText("blocked");
+    await expect(autonomy).toContainText("YOLO chain");
+
+    await planAction(port, token, { op: "start", task_id: rootId });
+    await planAction(port, token, { op: "finish", task_id: rootId, summary: "Root finished for autonomy e2e." });
+    await expect(rootNode).toContainText("Done", { timeout: 8_000 });
+    await expect(targetNode).toContainText("ready");
+
+    await autonomy.click();
+    await page.getByRole("option", { name: "stop before this" }).click();
+    await expect(autonomy).toBeFocused();
+    await expect(autonomy).toContainText("stop before this", { timeout: 8_000 });
+    await expect(detail).toContainText("Proposed");
+    await detail.getByRole("button", { name: "Approve" }).click();
+    await expect(targetNode).toContainText("ready", { timeout: 8_000 });
   } finally {
     removePlanTasksForBoard(repo, "main");
   }

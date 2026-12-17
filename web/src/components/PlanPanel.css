@@ -654,6 +654,70 @@
   outline-offset: 1px;
 }
 
+.plan-autonomy-field {
+  position: relative;
+}
+
+.plan-autonomy-trigger {
+  text-align: left;
+  cursor: pointer;
+}
+
+.plan-autonomy-field.compact .plan-autonomy-trigger {
+  padding-top: 5px;
+  padding-bottom: 5px;
+}
+
+.plan-autonomy-trigger[aria-disabled="true"] {
+  cursor: default;
+  opacity: 0.62;
+}
+
+.plan-autonomy-menu {
+  position: fixed;
+  z-index: 35;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px;
+  border: 1px solid color-mix(in srgb, var(--cv-ink) 18%, transparent);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--cv-base) 91%, transparent);
+  backdrop-filter: blur(18px) saturate(1.08);
+  box-shadow: 0 14px 34px rgb(0 0 0 / 0.32), inset 0 1px 0 color-mix(in srgb, var(--cv-ink) 5%, transparent);
+}
+
+.plan-autonomy-option {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border: 0;
+  border-radius: 7px;
+  padding: 6px 8px;
+  background: transparent;
+  color: var(--cv-ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.plan-autonomy-option:hover,
+.plan-autonomy-option:focus-visible {
+  background: color-mix(in srgb, var(--cv-ink) 8%, transparent);
+}
+
+.plan-autonomy-option:focus-visible {
+  outline: 1.5px solid color-mix(in srgb, var(--cv-ink) 42%, transparent) !important;
+  outline-offset: 1px;
+}
+
+.plan-autonomy-option.selected {
+  background: color-mix(in srgb, var(--cv-ink) 10%, transparent);
+}
+
 .plan-form-actions,
 .plan-composer-actions {
   display: flex;
