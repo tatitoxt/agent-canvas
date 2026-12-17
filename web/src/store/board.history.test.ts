@@ -195,4 +195,26 @@ describe("entity layout undo/redo", () => {
     expect(useBoard.getState().undoMove()).toBe(false);
     expect(useBoard.getState().positions["agent-1"]).toEqual({ x: 240, y: 180 });
   });
+
+  it("undoes and redoes board-keyed web and orchestrator resize overrides", () => {
+    useBoard.setState({
+      positions: { "web-1": { x: 100, y: 100 }, "orch-1": { x: 300, y: 100 } },
+      webNodes: { main: { "web-1": "http://localhost:3000" } },
+      orchestrators: { "orch-1": { name: "Orchestrator", board: "main", wired: [] } },
+    });
+    useBoard.getState().resizeWebNode("web-1", 500, 380, true, "main", { x: 120, y: 130 });
+    useBoard.getState().resizeOrchestrator("orch-1", 420, 260, true, "main", { x: 320, y: 130 });
+
+    expect(useBoard.getState().undoMove()).toBe(true);
+    expect(useBoard.getState().positions["orch-1"]).toEqual({ x: 300, y: 100 });
+    expect(useBoard.getState().orchSizes["main:orch-1"]).toBeUndefined();
+    expect(useBoard.getState().undoMove()).toBe(true);
+    expect(useBoard.getState().positions["web-1"]).toEqual({ x: 100, y: 100 });
+    expect(useBoard.getState().webNodeSizes["main:web-1"]).toBeUndefined();
+
+    expect(useBoard.getState().redoMove()).toBe(true);
+    expect(useBoard.getState().webNodeSizes["main:web-1"]).toEqual({ w: 500, h: 380 });
+    expect(useBoard.getState().redoMove()).toBe(true);
+    expect(useBoard.getState().orchSizes["main:orch-1"]).toEqual({ w: 420, h: 260 });
+  });
 });
