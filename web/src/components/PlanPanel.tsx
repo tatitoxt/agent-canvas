@@ -365,6 +365,61 @@ function TaskCard({
   );
 }
 
+function PlanArtifactEvidence({ artifactId }: { artifactId: string }) {
+  const artifact = useBoard((state) => state.artifacts[artifactId]);
+  const [src, setSrc] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setSrc(null);
+    setError(null);
+    if (!artifact?.has_blob) return;
+    const client = getDaemonClient();
+    if (!client) {
+      setError("Daemon unavailable");
+      return;
+    }
+    let cancelled = false;
+    let objectUrl: string | null = null;
+    void client.artifactAsset(artifactId).then((url) => {
+      if (cancelled) {
+        URL.revokeObjectURL(url);
+        return;
+      }
+      objectUrl = url;
+      setSrc(url);
+    }).catch((loadError) => {
+      if (!cancelled) setError(errorMessage(loadError));
+    });
+    return () => {
+      cancelled = true;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [artifactId, artifact?.has_blob]);
+
+  if (!artifact) {
+    return <div className="plan-attachment"><div className="plan-detail-text">Evidence metadata is still syncing.</div></div>;
+  }
+  if (artifact.has_blob) {
+    return (
+      <figure className="plan-attachment plan-attachment-visual" data-testid="plan-attachment-visual">
+        {src ? <img src={src} alt={artifact.title} /> : <div className="plan-attachment-loading">{error ?? "Loading visual evidence…"}</div>}
+        <figcaption>
+          <strong>{artifact.title}</strong>
+          {artifact.text && <span>{artifact.text}</span>}
+        </figcaption>
+      </figure>
+    );
+  }
+  return (
+    <div className="plan-attachment">
+      <strong>{artifact.title}</strong>
+      {artifact.path && <div className="plan-attachment-path">{artifact.path}</div>}
+      {artifact.text && <div className="plan-detail-text">{artifact.text}</div>}
+    </div>
+  );
+}
+
 function PlanPanelInner({ panelId }: { panelId?: string }) {
   const activeBoard = useBoard((state) => state.activeBoard);
   const canvasId = useBoard((state) => state.canvasId);
@@ -1114,6 +1169,14 @@ function PlanPanelInner({ panelId }: { panelId?: string }) {
                 <section className="plan-detail-section">
                   <div className="plan-detail-label">Rejected because</div>
                   <div className="plan-detail-text">{selected.rejected_reason}</div>
+                </section>
+              )}
+              {selected.artifact_ids.length > 0 && (
+                <section className="plan-detail-section" data-testid="plan-attachments">
+                  <div className="plan-detail-label">Evidence</div>
+                  <div className="plan-attachments">
+                    {selected.artifact_ids.map((artifactId) => <PlanArtifactEvidence key={artifactId} artifactId={artifactId} />)}
+                  </div>
                 </section>
               )}
               <section className="plan-detail-section" data-testid="plan-dependencies">

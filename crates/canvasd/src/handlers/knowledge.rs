@@ -80,6 +80,8 @@ pub(crate) fn handle_artifact_create(
                 path,
                 text,
                 created_at: String::new(),
+                mime: None,
+                has_blob: false,
             },
         }),
         Err(e) => send_control(ServerMsg::Error {
@@ -274,7 +276,7 @@ pub(crate) fn handle_studio_doc(
 
 ",
         );
-        for (id, bd, agent, kind, title, _p, _t, at) in &arts {
+        for (id, bd, agent, kind, title, _p, _t, at, _mime, _has_blob) in &arts {
             if bd != &board {
                 continue;
             }

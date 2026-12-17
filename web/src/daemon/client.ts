@@ -120,6 +120,8 @@ export type SnapshotArtifact = {
   path?: string | null;
   text?: string | null;
   created_at: string;
+  mime?: string | null;
+  has_blob?: boolean;
 };
 
 export type SnapshotNote = {
@@ -168,6 +170,7 @@ export type PlanTaskEvent = {
 };
 
 export type PlanTaskData = {
+  artifacts?: SnapshotArtifact[];
   tasks?: SnapshotPlanTask[];
   detail?: { task: SnapshotPlanTask; events: PlanTaskEvent[] } | null;
   created?: number[];
@@ -210,7 +213,16 @@ export type PlanTaskAction =
   | { op: "ask"; task_id: number; question: string }
   | { op: "answer"; task_id: number; answer: string; expected_question?: string | null }
   | { op: "finish"; task_id: number; summary: string }
-  | { op: "attach"; task_id: number; kind: string; title: string; path?: string | null; text?: string | null };
+  | {
+      op: "attach";
+      task_id: number;
+      kind: string;
+      title: string;
+      path?: string | null;
+      text?: string | null;
+      mime?: string | null;
+      data_base64?: string | null;
+    };
 
 
 export type SnapshotMemoryCard = {
@@ -1215,6 +1227,19 @@ export class CanvasClient {
       .catch((error) => {
         this.handlers.onError?.(`Vault attachment could not be loaded: ${error instanceof Error ? error.message : String(error)}`);
       });
+  }
+
+  async artifactAsset(artifactId: string): Promise<string> {
+    const query = new URLSearchParams({ id: artifactId });
+    const base = this.customDaemon ? `http://${this.daemonHost}` : "";
+    const response = await fetch(`${base}/api/artifact-asset?${query}`, {
+      headers: { Authorization: `Bearer ${this.token}` },
+      cache: "no-store",
+    });
+    if (!response.ok) {
+      throw new Error((await response.text()).trim() || `artifact evidence failed (${response.status})`);
+    }
+    return URL.createObjectURL(await response.blob());
   }
 
   vaultAppend(dir: string, path: string, text: string): boolean {

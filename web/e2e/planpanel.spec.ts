@@ -1,5 +1,5 @@
 import { test, expect } from "./fixtures.mjs";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { isAbsolute, resolve } from "node:path";
 import WebSocket from "ws";
@@ -907,4 +907,54 @@ test("Plan ready task launches a claimed worktree agent", async ({ page }) => {
   const shown = await planAction(port, token, { op: "show", task_id: taskId });
   expect(shown.detail.task.state).toBe("doing");
   expect(shown.detail.task.agent_id).toBeTruthy();
+});
+
+test("Plan visual evidence survives source cleanup and renders in task detail", async ({ page }) => {
+  const { port, token, vault, repo } = stack();
+  const suffix = Date.now().toString().slice(-6);
+  const title = `Visual evidence task ${suffix}`;
+  const evidencePath = resolve(repo, `visual-evidence-${suffix}.png`);
+  writeFileSync(
+    evidencePath,
+    Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64"),
+  );
+  try {
+    const created = await planAction(port, token, {
+      op: "propose",
+      board_id: "main",
+      title,
+      brief: "A task with durable visual evidence.",
+      task_key: `E2E-VISUAL-${suffix}`,
+    });
+    const taskId = created.detail.task.id;
+    const attached = await planAction(port, token, {
+      op: "attach",
+      task_id: taskId,
+      kind: "screenshot",
+      title: `capture-${suffix}`,
+      path: evidencePath,
+    });
+    expect(attached.artifacts?.[0]?.has_blob).toBe(true);
+    expect(attached.artifacts?.[0]?.mime).toBe("image/png");
+    rmSync(evidencePath, { force: true });
+
+    await page.addInitScript((v) => localStorage.setItem("cv-vault-dir", v), vault);
+    await page.goto(`http://127.0.0.1:${port}/?token=${token}`);
+    await expect(page.locator(".react-flow")).toBeVisible({ timeout: 15_000 });
+    await page.locator("button[title^='Tools —']").click();
+    await page.getByRole("dialog", { name: "Tools panel" }).getByRole("button", { name: "Add Plan to canvas" }).click();
+    const plan = page.locator(".react-flow__node[data-id='panel-plan']");
+    await expect(plan).toBeVisible();
+    await plan.locator(`[data-testid='plan-graph-task-${taskId}'],[data-testid='plan-task-${taskId}']`).click();
+
+    const evidence = plan.getByTestId("plan-attachment-visual");
+    await expect(evidence).toBeVisible({ timeout: 8_000 });
+    await expect(evidence).toContainText(`capture-${suffix}`);
+    const image = evidence.locator("img");
+    await expect(image).toBeVisible({ timeout: 8_000 });
+    await expect.poll(() => image.evaluate((node) => (node as HTMLImageElement).naturalWidth), { timeout: 8_000 }).toBeGreaterThan(0);
+  } finally {
+    rmSync(evidencePath, { force: true });
+    removePlanTasksForBoard(repo, "main");
+  }
 });

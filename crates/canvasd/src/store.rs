@@ -14,8 +14,17 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 29;
+pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 30;
 const PENDING_RESTORE: &str = "restore-pending.db";
+
+/// Browser-safe image artifact types. SVG is deliberately absent because it
+/// can carry active content; these types are served with nosniff.
+pub fn artifact_image_mime_allowed(mime: &str) -> bool {
+    matches!(
+        mime,
+        "image/png" | "image/jpeg" | "image/webp" | "image/gif"
+    )
+}
 const APPLYING_RESTORE: &str = "restore-applying.db";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -134,8 +143,10 @@ pub type LoopRow = (
 );
 /// Row of the workspaces table: (id, name, repo, board_id).
 pub type WorkspaceRow = (String, String, String, Option<String>);
+/// Blob payload of one artifact: (title, owner agent id, mime, bytes).
+pub type ArtifactBlobRow = (String, Option<String>, String, Vec<u8>);
 /// Row of the artifacts table: (id, board_id, agent_id, kind, title, path,
-/// text, created_at).
+/// text, created_at, mime, has_blob).
 pub type ArtifactRow = (
     String,
     String,
@@ -145,6 +156,8 @@ pub type ArtifactRow = (
     Option<String>,
     Option<String>,
     String,
+    Option<String>,
+    bool,
 );
 /// Row of the notes table: (id, board_id, col, text, pos, due).
 pub type NoteRow = (String, String, String, String, i64, Option<String>);
@@ -841,6 +854,25 @@ impl Store {
                     "ALTER TABLE automation_ticks ADD COLUMN on_approval TEXT",
                     [],
                 )?;
+            }
+            // v29 → v30: visual evidence is durable with the board database.
+            // Artifact rows keep only metadata in control snapshots; image bytes
+            // stay out of websocket frames and are streamed on demand.
+            let has_artifact_mime: bool = migration.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('artifacts') WHERE name='mime')",
+                [],
+                |row| row.get(0),
+            )?;
+            if !has_artifact_mime {
+                migration.execute("ALTER TABLE artifacts ADD COLUMN mime TEXT", [])?;
+            }
+            let has_artifact_blob: bool = migration.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('artifacts') WHERE name='blob')",
+                [],
+                |row| row.get(0),
+            )?;
+            if !has_artifact_blob {
+                migration.execute("ALTER TABLE artifacts ADD COLUMN blob BLOB", [])?;
             }
             // v28 → v29: durable Plan-DAG tasks. The graph is local-first and
             // transactional; JSON exports can be derived later without becoming
@@ -1553,6 +1585,22 @@ impl Store {
                 "database snapshot schema {schema_version} is missing the delegation failure reason column"
             );
         }
+        if schema_version >= 30 {
+            let artifact_binary_columns_valid: bool = conn.query_row(
+                "SELECT COUNT(*) = 2 AND SUM(
+                    (name = 'mime' AND upper(type) = 'TEXT' AND pk = 0) OR
+                    (name = 'blob' AND upper(type) = 'BLOB' AND pk = 0)
+                 ) = 2
+                 FROM pragma_table_info('artifacts')
+                 WHERE name IN ('mime', 'blob')",
+                [],
+                |row| row.get(0),
+            )?;
+            anyhow::ensure!(
+                artifact_binary_columns_valid,
+                "database snapshot schema {schema_version} has invalid artifact binary columns"
+            );
+        }
         if schema_version >= 20 {
             let receipt_columns_valid: bool = conn.query_row(
                 "SELECT COUNT(*) = 4 AND SUM(upper(type) = 'TEXT' AND [notnull] = 1 AND (
@@ -1732,6 +1780,8 @@ impl Store {
                     path: None,
                     text: Some(text.into()),
                     created_at: created_at.into(),
+                    mime: None,
+                    has_blob: false,
                 });
             }
         }
@@ -2719,7 +2769,7 @@ impl Store {
     pub fn artifacts_snapshot(&self) -> Result<Vec<ArtifactRow>> {
         let conn = self.conn.lock().unwrap();
         let mut st = conn.prepare(
-            "SELECT id, board_id, agent_id, kind, title, path, text, created_at FROM artifacts ORDER BY created_at DESC, id",
+            "SELECT id, board_id, agent_id, kind, title, path, text, created_at, mime, blob IS NOT NULL FROM artifacts ORDER BY created_at DESC, id",
         )?;
         let rows = st
             .query_map([], |r| {
@@ -2732,6 +2782,8 @@ impl Store {
                     r.get(5)?,
                     r.get(6)?,
                     r.get(7)?,
+                    r.get(8)?,
+                    r.get(9)?,
                 ))
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -2749,11 +2801,46 @@ impl Store {
         path: Option<&str>,
         text: Option<&str>,
     ) -> Result<()> {
+        self.artifact_created_with_blob(id, board_id, agent_id, kind, title, path, text, None, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn artifact_created_with_blob(
+        &self,
+        id: &str,
+        board_id: &str,
+        agent_id: Option<&str>,
+        kind: &str,
+        title: &str,
+        path: Option<&str>,
+        text: Option<&str>,
+        mime: Option<&str>,
+        blob: Option<&[u8]>,
+    ) -> Result<()> {
         self.conn.lock().unwrap().execute(
-            "INSERT INTO artifacts (id, board_id, agent_id, kind, title, path, text) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            rusqlite::params![id, board_id, agent_id, kind, title, path, text],
+            "INSERT INTO artifacts (id, board_id, agent_id, kind, title, path, text, mime, blob) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            rusqlite::params![id, board_id, agent_id, kind, title, path, text, mime, blob],
         )?;
         Ok(())
+    }
+
+    /// Binary image payload, owning agent and safe display metadata for one artifact.
+    pub fn artifact_blob_with_owner(&self, id: &str) -> Result<Option<ArtifactBlobRow>> {
+        let conn = self.conn.lock().unwrap();
+        Ok(conn
+            .query_row(
+                "SELECT title, agent_id, COALESCE(mime, 'application/octet-stream'), blob FROM artifacts WHERE id = ?1 AND blob IS NOT NULL",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .optional()?)
+    }
+
+    /// Binary image payload and safe display metadata for one artifact.
+    pub fn artifact_blob(&self, id: &str) -> Result<Option<(String, String, Vec<u8>)>> {
+        Ok(self
+            .artifact_blob_with_owner(id)?
+            .map(|(title, _agent_id, mime, bytes)| (title, mime, bytes)))
     }
 
     /// An agent's display name, for artifact attribution.

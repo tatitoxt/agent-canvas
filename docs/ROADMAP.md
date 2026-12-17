@@ -42,12 +42,14 @@ files that implement it; "next" items are staged, not committed.
   delegations, notes, artifacts, accounts, automations, loops —
   `crates/canvasd/src/store.rs`. Daemon restart replays it into `snapshot`;
   dead agents keep saved transcripts replayable via `transcript`.
-- Durable Plan-DAG core (schema v29): monotonic task ids, idempotent
+- Durable Plan-DAG core (schema v30): monotonic task ids, idempotent
   caller keys, dependency edges, audit events and artifact links in
   SQLite; `plan_tasks` control operations plus `canvasctl task` expose
-  propose/batch/start/ask/answer/finish/attach/review transitions —
-  `crates/canvasd/src/store/tasks.rs`, `control.rs`, `ctl.rs`,
-  `docs/PROTOCOL.md`.
+  propose/batch/start/ask/answer/finish/attach/review transitions.
+  Image/screenshot evidence is copied into the board database (metadata
+  in snapshots, bytes through lazy authenticated/native asset channels)
+  so it survives worktree cleanup — `crates/canvasd/src/store/tasks.rs`,
+  `control.rs`, `ctl.rs`, `main.rs`, `docs/PROTOCOL.md`.
 
 **Safety model**
 - Permission ladder `supervised → auto_accept → auto → full`, unknown

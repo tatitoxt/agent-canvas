@@ -1643,6 +1643,8 @@ impl Orchestrator {
             path,
             text,
             created_at: String::new(),
+            mime: None,
+            has_blob: false,
         };
         self.emit_control(ServerMsg::ArtifactCreated {
             artifact: artifact.clone(),
