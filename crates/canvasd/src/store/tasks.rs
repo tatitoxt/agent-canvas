@@ -697,9 +697,6 @@ fn insert_draft(
                 same_fields,
                 "task key '{key}' already exists with a different definition"
             );
-            for reference in &draft.depends_on {
-                resolve_dependency(tx, scope, reference)?;
-            }
             return Ok((id, false));
         }
     }
@@ -981,6 +978,11 @@ impl Store {
                             .ok_or_else(|| anyhow::anyhow!("created task is missing"))?;
                         apply_autonomy_chain(&tx, &target, actor)?;
                     }
+                } else {
+                    let scope = dependency_scope(&board_id, draft.workspace_id.as_deref());
+                    for reference in &draft.depends_on {
+                        resolve_dependency(&tx, scope, reference)?;
+                    }
                 }
                 let detail = detail(&tx, task_id)?
                     .ok_or_else(|| anyhow::anyhow!("created task is missing"))?;
@@ -1025,9 +1027,13 @@ impl Store {
                     }
                 }
                 for (draft, id) in tasks.iter().zip(&ids) {
+                    let scope = dependency_scope(&board_id, draft.workspace_id.as_deref());
                     if created.contains(id) {
-                        let scope = dependency_scope(&board_id, draft.workspace_id.as_deref());
                         insert_dependencies(&tx, scope, *id, &draft.depends_on)?;
+                    } else {
+                        for reference in &draft.depends_on {
+                            resolve_dependency(&tx, scope, reference)?;
+                        }
                     }
                 }
                 for (draft, id) in tasks.iter().zip(&ids) {
@@ -2578,6 +2584,39 @@ mod tests {
             vec![upstream],
             "a keyed retry must not fight the operator's later dependency edit"
         );
+    }
+
+    #[test]
+    fn existing_batch_keys_can_reference_later_batch_tasks() {
+        let (_root, store) = store();
+        let existing = propose(&store, "existing-dependent", "Existing dependent", vec![]);
+        let batch = PlanTaskAction::Batch {
+            board_id: "main".into(),
+            tasks: vec![
+                PlanTaskDraft {
+                    title: "Existing dependent".into(),
+                    brief: String::new(),
+                    task_key: Some("existing-dependent".into()),
+                    depends_on: vec!["later-foundation".into()],
+                    workspace_id: None,
+                    priority: 0,
+                    autonomy: "review".into(),
+                },
+                PlanTaskDraft {
+                    title: "Later foundation".into(),
+                    brief: String::new(),
+                    task_key: Some("later-foundation".into()),
+                    depends_on: vec![],
+                    workspace_id: None,
+                    priority: 0,
+                    autonomy: "review".into(),
+                },
+            ],
+        };
+
+        let retried = store.plan_task_action(batch, "operator").unwrap();
+        assert_eq!(retried.created.len(), 1);
+        assert_eq!(retried.tasks[0].id, existing);
     }
 
     #[test]
