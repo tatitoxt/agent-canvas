@@ -163,6 +163,8 @@ pub enum PlanTaskAction {
     SetDependencies {
         task_id: i64,
         depends_on: Vec<PlanTaskRef>,
+        #[serde(default)]
+        expected_depends_on: Option<Vec<PlanTaskRef>>,
     },
     AddDependencies {
         task_id: i64,
@@ -533,6 +535,7 @@ fn edit_dependency_edges(
     tx: &Transaction<'_>,
     task: &PlanTask,
     references: &[PlanTaskRef],
+    expected_references: Option<&[PlanTaskRef]>,
     actor: &str,
     additive: bool,
 ) -> Result<()> {
@@ -546,6 +549,16 @@ fn edit_dependency_edges(
         resolved.insert(resolve_dependency(tx, scope, reference)?);
     }
     let previous: BTreeSet<i64> = task.depends_on.iter().copied().collect();
+    if let Some(expected_references) = expected_references {
+        let mut expected = BTreeSet::new();
+        for reference in expected_references {
+            expected.insert(resolve_dependency(tx, scope, reference)?);
+        }
+        ensure!(
+            previous == expected,
+            "task dependencies changed while editing; reload before saving"
+        );
+    }
     let target = if additive {
         let mut target = previous.clone();
         target.extend(resolved);
@@ -897,6 +910,7 @@ impl Store {
         &self,
         task_id: i64,
         references: &[PlanTaskRef],
+        expected_references: Option<&[PlanTaskRef]>,
         actor: &str,
         additive: bool,
     ) -> Result<PlanTaskData> {
@@ -904,11 +918,17 @@ impl Store {
             references.len() <= MAX_DEPENDS,
             "a task can declare at most {MAX_DEPENDS} dependencies"
         );
+        if let Some(expected_references) = expected_references {
+            ensure!(
+                expected_references.len() <= MAX_DEPENDS,
+                "a task can declare at most {MAX_DEPENDS} dependencies"
+            );
+        }
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let task = load_task(&tx, task_id)?
             .ok_or_else(|| anyhow::anyhow!("task {task_id} does not exist"))?;
-        edit_dependency_edges(&tx, &task, references, actor, additive)?;
+        edit_dependency_edges(&tx, &task, references, expected_references, actor, additive)?;
         let detail =
             detail(&tx, task_id)?.ok_or_else(|| anyhow::anyhow!("updated task is missing"))?;
         tx.commit()?;
@@ -1260,11 +1280,18 @@ impl Store {
             PlanTaskAction::SetDependencies {
                 task_id,
                 depends_on,
-            } => self.edit_plan_task_dependencies(task_id, &depends_on, actor, false),
+                expected_depends_on,
+            } => self.edit_plan_task_dependencies(
+                task_id,
+                &depends_on,
+                expected_depends_on.as_deref(),
+                actor,
+                false,
+            ),
             PlanTaskAction::AddDependencies {
                 task_id,
                 depends_on,
-            } => self.edit_plan_task_dependencies(task_id, &depends_on, actor, true),
+            } => self.edit_plan_task_dependencies(task_id, &depends_on, None, actor, true),
             PlanTaskAction::Note { task_id, body } => {
                 ensure!(
                     !body.trim().is_empty() && body.len() <= 20_000,
@@ -2729,6 +2756,7 @@ mod tests {
                         "dep-first".into(),
                         "dep-first".into(),
                     ],
+                    expected_depends_on: None,
                 },
                 "operator",
             )
@@ -2746,6 +2774,7 @@ mod tests {
                 PlanTaskAction::SetDependencies {
                     task_id: dependent,
                     depends_on: vec![],
+                    expected_depends_on: None,
                 },
                 "operator",
             )
@@ -2759,6 +2788,60 @@ mod tests {
     }
 
     #[test]
+    fn set_dependencies_expected_edges_reject_stale_graph_editor_saves() {
+        let (_root, store) = store();
+        let first = propose(&store, "cas-first", "First", vec![]);
+        let second = propose(&store, "cas-second", "Second", vec![]);
+        let dependent = propose(&store, "cas-dependent", "Dependent", vec![]);
+        store
+            .plan_task_action(
+                PlanTaskAction::SetDependencies {
+                    task_id: dependent,
+                    depends_on: vec![PlanTaskRef::Id(first)],
+                    expected_depends_on: None,
+                },
+                "operator",
+            )
+            .unwrap();
+
+        let stale = store
+            .plan_task_action(
+                PlanTaskAction::SetDependencies {
+                    task_id: dependent,
+                    depends_on: vec![PlanTaskRef::Id(second)],
+                    expected_depends_on: Some(vec![]),
+                },
+                "operator",
+            )
+            .unwrap_err();
+        assert!(stale
+            .to_string()
+            .contains("dependencies changed while editing"));
+        assert_eq!(
+            store
+                .plan_task_detail(dependent)
+                .unwrap()
+                .unwrap()
+                .task
+                .depends_on,
+            vec![first],
+            "a stale replacement must not clobber the current graph"
+        );
+
+        let fresh = store
+            .plan_task_action(
+                PlanTaskAction::SetDependencies {
+                    task_id: dependent,
+                    depends_on: vec![PlanTaskRef::Id(second)],
+                    expected_depends_on: Some(vec![PlanTaskRef::Id(first)]),
+                },
+                "operator",
+            )
+            .unwrap();
+        assert_eq!(fresh.detail.unwrap().task.depends_on, vec![second]);
+    }
+
+    #[test]
     fn add_dependencies_unions_edges_without_replacing_concurrent_ordering() {
         let (_root, store) = store();
         let first = propose(&store, "add-first", "First", vec![]);
@@ -2769,6 +2852,7 @@ mod tests {
                 PlanTaskAction::SetDependencies {
                     task_id: dependent,
                     depends_on: vec![PlanTaskRef::Id(first)],
+                    expected_depends_on: None,
                 },
                 "operator",
             )
@@ -2817,6 +2901,7 @@ mod tests {
                 PlanTaskAction::SetDependencies {
                     task_id: second,
                     depends_on: vec![PlanTaskRef::Id(first)],
+                    expected_depends_on: None,
                 },
                 "operator",
             )
@@ -2826,6 +2911,7 @@ mod tests {
             PlanTaskAction::SetDependencies {
                 task_id: first,
                 depends_on: vec![PlanTaskRef::Id(second)],
+                expected_depends_on: None,
             },
             "operator",
         );
@@ -2880,6 +2966,7 @@ mod tests {
             PlanTaskAction::SetDependencies {
                 task_id: workspace_task,
                 depends_on: vec![PlanTaskRef::Id(board_task)],
+                expected_depends_on: None,
             },
             "operator",
         );
@@ -2909,6 +2996,7 @@ mod tests {
                 PlanTaskAction::SetDependencies {
                     task_id: target,
                     depends_on: vec![PlanTaskRef::Id(added_upstream)],
+                    expected_depends_on: None,
                 },
                 "operator",
             )
@@ -3017,6 +3105,7 @@ mod tests {
                 PlanTaskAction::SetDependencies {
                     task_id: downstream,
                     depends_on: vec![],
+                    expected_depends_on: None,
                 },
                 "operator",
             )
@@ -3091,6 +3180,7 @@ mod tests {
                 PlanTaskAction::SetDependencies {
                     task_id: terminal,
                     depends_on: vec![PlanTaskRef::Id(upstream)],
+                    expected_depends_on: None,
                 },
                 "operator",
             )

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SnapshotPlanTask } from "../daemon/client";
-import { isTransitivePlanEdge, layoutPlanGraph, planTaskLineage, PLAN_GRAPH_NODE_HEIGHT, PLAN_GRAPH_NODE_WIDTH } from "./planGraph";
+import { dependencyCyclePath, isTransitivePlanEdge, layoutPlanGraph, planTaskLineage, PLAN_GRAPH_NODE_HEIGHT, PLAN_GRAPH_NODE_WIDTH } from "./planGraph";
 
 function task(overrides: Partial<SnapshotPlanTask> & { id: number }): SnapshotPlanTask {
   return {
@@ -80,6 +80,18 @@ describe("plan graph layout", () => {
     expect([...lineage.downstream].sort()).toEqual([3]);
     expect(lineage.upstream.has(2)).toBe(false);
     expect(lineage.upstream.has(4)).toBe(false);
+  });
+
+  it("detects direct and indirect dependency-edit cycles before saving", () => {
+    const tasks = [
+      task({ id: 1 }),
+      task({ id: 2, depends_on: [1] }),
+      task({ id: 3, depends_on: [2] }),
+      task({ id: 4 }),
+    ];
+    expect(dependencyCyclePath(tasks, 1, [3])).toEqual([3, 2, 1]);
+    expect(dependencyCyclePath(tasks, 2, [2])).toEqual([2]);
+    expect(dependencyCyclePath(tasks, 3, [4])).toBeNull();
   });
 
   it("places urgent independent tasks before older lower-priority tasks in the same column", () => {

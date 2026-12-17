@@ -72,6 +72,36 @@ export function isTransitivePlanEdge(task: SnapshotPlanTask, dependencyId: numbe
   );
 }
 
+/** Build curved upstream edges against a node-position map. */
+function planGraphEdges(
+  tasks: SnapshotPlanTask[],
+  positions: Map<number, { x: number; y: number }>,
+): PlanGraphLayoutEdge[] {
+  const byId = new Map(tasks.map((task) => [task.id, task]));
+  const edges: PlanGraphLayoutEdge[] = [];
+  for (const task of tasks) {
+    const to = positions.get(task.id);
+    if (!to) continue;
+    for (const depId of task.depends_on) {
+      const from = positions.get(depId);
+      if (!from) continue;
+      const x1 = from.x + PLAN_GRAPH_NODE_WIDTH;
+      const y1 = from.y + PLAN_GRAPH_NODE_HEIGHT / 2;
+      const x2 = to.x;
+      const y2 = to.y + PLAN_GRAPH_NODE_HEIGHT / 2;
+      const bend = Math.max(42, Math.min(120, Math.abs(x2 - x1) / 2));
+      edges.push({
+        id: `${depId}-${task.id}`,
+        from: depId,
+        to: task.id,
+        path: `M ${x1} ${y1} C ${x1 + bend} ${y1}, ${x2 - bend} ${y2}, ${x2} ${y2}`,
+        redundant: isTransitivePlanEdge(task, depId, byId),
+      });
+    }
+  }
+  return edges;
+}
+
 /** Deterministic workspace swimlane/topological layout for the Plan graph.
  * The layout is deliberately local and pure so Kanban, Graph and tests all
  * read the same dependency semantics without a second graph backend. */
@@ -132,27 +162,7 @@ export function layoutPlanGraph(
   }
   nodes.sort((a, b) => a.y - b.y || a.x - b.x || a.task.id - b.task.id);
 
-  const edges: PlanGraphLayoutEdge[] = [];
-  for (const task of tasks) {
-    const to = positions.get(task.id);
-    if (!to) continue;
-    for (const depId of task.depends_on) {
-      const from = positions.get(depId);
-      if (!from) continue;
-      const x1 = from.x + PLAN_GRAPH_NODE_WIDTH;
-      const y1 = from.y + PLAN_GRAPH_NODE_HEIGHT / 2;
-      const x2 = to.x;
-      const y2 = to.y + PLAN_GRAPH_NODE_HEIGHT / 2;
-      const bend = Math.max(42, Math.min(120, Math.abs(x2 - x1) / 2));
-      edges.push({
-        id: `${depId}-${task.id}`,
-        from: depId,
-        to: task.id,
-        path: `M ${x1} ${y1} C ${x1 + bend} ${y1}, ${x2 - bend} ${y2}, ${x2} ${y2}`,
-        redundant: isTransitivePlanEdge(task, depId, byId),
-      });
-    }
-  }
+  const edges = planGraphEdges(tasks, positions);
 
   return {
     nodes,
@@ -168,6 +178,34 @@ export function layoutPlanGraph(
     nodeWidth: PLAN_GRAPH_NODE_WIDTH,
     nodeHeight: PLAN_GRAPH_NODE_HEIGHT,
   };
+}
+
+/** Return the dependency path that would close a cycle if `taskId` were
+ * saved with `nextDependsOn`, or null when the edit keeps the graph acyclic.
+ * Paths follow upstream edges, so `[a, b, task]` means `a` already waits for
+ * the edited task through `b`. */
+export function dependencyCyclePath(
+  tasks: SnapshotPlanTask[],
+  taskId: number,
+  nextDependsOn: number[],
+): number[] | null {
+  const byId = new Map(tasks.map((task) => [task.id, task]));
+  const dependenciesFor = (id: number) => id === taskId ? nextDependsOn : byId.get(id)?.depends_on ?? [];
+  const visit = (id: number, path: number[], seen: Set<number>): number[] | null => {
+    if (id === taskId) return path;
+    if (seen.has(id)) return null;
+    seen.add(id);
+    for (const depId of dependenciesFor(id)) {
+      const found = visit(depId, [...path, depId], seen);
+      if (found) return found;
+    }
+    return null;
+  };
+  for (const depId of nextDependsOn) {
+    const found = visit(depId, [depId], new Set<number>());
+    if (found) return found;
+  }
+  return null;
 }
 
 export function planTaskLineage(tasks: SnapshotPlanTask[], selectedId: number): { upstream: Set<number>; downstream: Set<number> } {

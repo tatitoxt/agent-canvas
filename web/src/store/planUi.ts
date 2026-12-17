@@ -6,8 +6,16 @@ export type PlanComposer = {
   question?: string | null;
 };
 
+export type PlanDependencyEdit = {
+  taskId: number;
+  dependsOn: number[];
+  baselineDependsOn: number[];
+  error: string | null;
+};
+
 export type PlanUiSnapshot = {
   view: "graph" | "board";
+  showDone: boolean;
   selectedId: number | null;
   draftOpen: boolean;
   title: string;
@@ -20,10 +28,12 @@ export type PlanUiSnapshot = {
   draftRevision: number;
   startAgentId: string;
   composers: Record<number, PlanComposer>;
+  dependencyEdit: PlanDependencyEdit | null;
 };
 
 export const EMPTY_PLAN_UI_SNAPSHOT: PlanUiSnapshot = {
   view: "graph",
+  showDone: false,
   selectedId: null,
   draftOpen: false,
   title: "",
@@ -36,6 +46,7 @@ export const EMPTY_PLAN_UI_SNAPSHOT: PlanUiSnapshot = {
   draftRevision: 0,
   startAgentId: "",
   composers: {},
+  dependencyEdit: null,
 };
 
 export function planUiCacheKey(canvasId: string | null | undefined, boardId: string, panelId: string): string {

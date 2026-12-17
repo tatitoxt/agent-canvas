@@ -9,10 +9,11 @@ import {
   sanitizedPlanDraftScope,
   usePlanUiStore,
   type PlanComposer,
+  type PlanDependencyEdit,
   type PlanUiSnapshot,
 } from "../store/planUi";
 import type { PlanTaskAction, PlanTaskAutonomy, PlanTaskData, PlanTaskState, SnapshotPlanTask } from "../daemon/client";
-import { layoutPlanGraph, planTaskLineage } from "../lib/planGraph";
+import { dependencyCyclePath, layoutPlanGraph, planTaskLineage } from "../lib/planGraph";
 import { suggestPlanDependencies, type PlanDependencySuggestion } from "../lib/planDependencySuggestions";
 import { EmptyState } from "./EmptyState";
 import { usePanelActions } from "./panelCtx";
@@ -109,6 +110,15 @@ const AUTONOMY_OPTIONS: Array<{ value: PlanTaskAutonomy; label: string }> = [
 
 function autonomyLabel(value: PlanTaskAutonomy): string {
   return AUTONOMY_OPTIONS.find((option) => option.value === value)?.label ?? value;
+}
+
+
+function sameDependencyScope(a: SnapshotPlanTask, b: SnapshotPlanTask): boolean {
+  return (a.workspace_id ?? null) === (b.workspace_id ?? null);
+}
+
+function sameIdSet(a: number[], b: number[]): boolean {
+  return a.length === b.length && a.every((id) => b.includes(id));
 }
 
 function AutonomySelect({
@@ -365,6 +375,7 @@ function PlanPanelInner({ panelId }: { panelId?: string }) {
   const notify = useBoard((state) => state.notify);
   const planTaskLaunchSupported = useBoard((state) => state.planTaskLaunchSupported);
   const planTaskDependencyEditSupported = useBoard((state) => state.planTaskDependencyEditSupported);
+  const operatorAccess = useBoard((state) => state.botAccess);
   const spawn = useBoard((state) => state.spawn);
   const setReviewAgent = useBoard((state) => state.setReviewAgent);
   const openPanelNode = useBoard((state) => state.openPanelNode);
@@ -375,6 +386,7 @@ function PlanPanelInner({ panelId }: { panelId?: string }) {
   const updateSnapshot = usePlanUiStore((state) => state.updateSnapshot);
   const {
     view,
+    showDone,
     selectedId,
     draftOpen,
     title,
@@ -387,9 +399,11 @@ function PlanPanelInner({ panelId }: { panelId?: string }) {
     draftRevision,
     startAgentId,
     composers,
+    dependencyEdit,
   } = uiSnapshot;
   const updateUi = (updater: (current: PlanUiSnapshot) => PlanUiSnapshot) => updateSnapshot(cacheKey, updater);
   const setView = (next: StateValue<"graph" | "board">) => updateUi((current) => ({ ...current, view: stateValue(next, current.view) }));
+  const setShowDone = (next: StateValue<boolean>) => updateUi((current) => ({ ...current, showDone: stateValue(next, current.showDone) }));
   const setSelectedId = (next: StateValue<number | null>) => updateUi((current) => ({ ...current, selectedId: stateValue(next, current.selectedId) }));
   const setDraftOpen = (next: StateValue<boolean>) => updateUi((current) => ({ ...current, draftOpen: stateValue(next, current.draftOpen) }));
   const setTitle = (next: StateValue<string>) => updateUi((current) => ({ ...current, title: stateValue(next, current.title), draftRevision: nextPlanDraftRevision() }));
@@ -400,6 +414,7 @@ function PlanPanelInner({ panelId }: { panelId?: string }) {
   const setAutonomy = (next: StateValue<"review" | "yolo" | "stop_before">) => updateUi((current) => ({ ...current, autonomy: stateValue(next, current.autonomy), draftRevision: nextPlanDraftRevision() }));
   const setDependsOn = (next: StateValue<number[]>) => updateUi((current) => ({ ...current, dependsOn: stateValue(next, current.dependsOn), draftRevision: nextPlanDraftRevision() }));
   const setStartAgentId = (next: StateValue<string>) => updateUi((current) => ({ ...current, startAgentId: stateValue(next, current.startAgentId) }));
+  const setDependencyEdit = (next: StateValue<PlanDependencyEdit | null>) => updateUi((current) => ({ ...current, dependencyEdit: stateValue(next, current.dependencyEdit) }));
   const setComposers = (next: StateValue<Record<number, PlanComposer>>) => updateUi((current) => ({ ...current, composers: stateValue(next, current.composers) }));
   const [detail, setDetail] = useState<PlanTaskData["detail"]>(null);
   const [detailLoading, setDetailLoading] = useState(false);
@@ -429,6 +444,7 @@ function PlanPanelInner({ panelId }: { panelId?: string }) {
     if (previousSelectedId.current === selectedId) return;
     previousSelectedId.current = selectedId;
     setStartAgentId("");
+    setDependencyEdit(null);
   }, [selectedId]);
 
   const cachedComposer = selectedId == null ? null : composers[selectedId] ?? null;
@@ -457,6 +473,12 @@ function PlanPanelInner({ panelId }: { panelId?: string }) {
       return updated;
     });
   }, [selected]);
+
+  useEffect(() => {
+    if (!dependencyEdit) return;
+    const task = byId.get(dependencyEdit.taskId);
+    if (!task || task.state === "done" || task.state === "rejected") setDependencyEdit(null);
+  }, [dependencyEdit, byId]);
 
   useEffect(() => () => {
     const instanceId = panelId ?? "panel-plan";
@@ -487,11 +509,29 @@ function PlanPanelInner({ panelId }: { panelId?: string }) {
     if (!workspace) return "Board";
     return workspaces[workspace]?.name ?? workspace;
   };
-  const graph = useMemo(() => layoutPlanGraph(tasks, laneLabel), [tasks, workspaces]);
-  const lineage = useMemo(
-    () => selected ? planTaskLineage(tasks, selected.id) : { upstream: new Set<number>(), downstream: new Set<number>() },
-    [tasks, selected],
+  const doneCount = useMemo(() => tasks.filter((task) => task.state === "done").length, [tasks]);
+  const graphTasks = useMemo(
+    () => showDone ? tasks : tasks.filter((task) => task.state !== "done" || task.id === selectedId),
+    [tasks, showDone, selectedId],
   );
+  const graph = useMemo(() => layoutPlanGraph(graphTasks, laneLabel), [graphTasks, workspaces]);
+  const editingTask = dependencyEdit ? byId.get(dependencyEdit.taskId) : undefined;
+  const pickingEdges = Boolean(dependencyEdit && editingTask);
+  const lineage = useMemo(
+    () => pickingEdges
+      ? { upstream: new Set<number>(), downstream: new Set<number>() }
+      : selected
+        ? planTaskLineage(tasks, selected.id)
+        : { upstream: new Set<number>(), downstream: new Set<number>() },
+    [tasks, selected, pickingEdges],
+  );
+  const displayedGraph = useMemo(() => {
+    if (!pickingEdges || !dependencyEdit || !editingTask) return graph;
+    const previewTasks = graphTasks.map((task) =>
+      task.id === editingTask.id ? { ...task, depends_on: dependencyEdit.dependsOn } : task,
+    );
+    return layoutPlanGraph(previewTasks, laneLabel);
+  }, [pickingEdges, dependencyEdit, editingTask, graph, graphTasks, workspaces]);
   const dependencySuggestions = useMemo(
     () => planTaskDependencyEditSupported ? suggestPlanDependencies(
       tasks,
@@ -530,6 +570,49 @@ function PlanPanelInner({ panelId }: { panelId?: string }) {
       task_id: downstream.id,
       depends_on: [suggestion.upstreamId],
     }, `${taskKey(downstream)} now waits for ${taskKey(upstream)}.`);
+  };
+
+  const beginDependencyEdit = () => {
+    if (!selected) return;
+    setView("graph");
+    setDependencyEdit({ taskId: selected.id, dependsOn: [...selected.depends_on], baselineDependsOn: [...selected.depends_on], error: null });
+  };
+
+  const toggleDependencyPick = (task: SnapshotPlanTask) => {
+    if (!dependencyEdit || !editingTask || task.id === editingTask.id || !sameDependencyScope(editingTask, task)) return;
+    setDependencyEdit((current) => {
+      if (!current || current.taskId !== editingTask.id) return current;
+      const chosen = current.dependsOn.includes(task.id);
+      const next = chosen
+        ? current.dependsOn.filter((id) => id !== task.id)
+        : [...new Set([...current.dependsOn, task.id])];
+      if (!chosen) {
+        const cycle = dependencyCyclePath(tasks, editingTask.id, next);
+        if (cycle) {
+          const path = cycle.map((id) => {
+            const item = byId.get(id);
+            return item ? taskKey(item) : `#${id}`;
+          }).join(" → ");
+          return { ...current, error: `That edge would close a dependency cycle: ${path}.` };
+        }
+      }
+      return { ...current, dependsOn: next, error: null };
+    });
+  };
+
+  const saveDependencyEdit = async () => {
+    if (!dependencyEdit || !editingTask) return;
+    if (!sameIdSet(editingTask.depends_on, dependencyEdit.baselineDependsOn)) {
+      setDependencyEdit((current) => current ? { ...current, error: "These edges changed elsewhere while you were editing. Cancel and reopen the editor to review the latest graph." } : current);
+      return;
+    }
+    const data = await run({
+      op: "set_dependencies",
+      task_id: dependencyEdit.taskId,
+      depends_on: dependencyEdit.dependsOn,
+      expected_depends_on: dependencyEdit.baselineDependsOn,
+    }, "Dependency edges updated.");
+    if (data) setDependencyEdit(null);
   };
 
   const submitDraft = async () => {
@@ -672,6 +755,15 @@ function PlanPanelInner({ panelId }: { panelId?: string }) {
   const counts = STATES.map((state) => tasks.filter((task) => task.state === state).length);
   const readyCount = tasks.filter((task) => task.state === "todo" && task.ready).length;
   const waitingCount = tasks.filter((task) => task.pending_question).length;
+  const editingSelectedDependencies = Boolean(selected && dependencyEdit?.taskId === selected.id);
+  const displayedDependencies = editingSelectedDependencies ? dependencyEdit?.dependsOn ?? [] : selected?.depends_on ?? [];
+  const canEditDependencies = Boolean(
+    selected &&
+    operatorAccess &&
+    planTaskDependencyEditSupported &&
+    selected.state !== "done" &&
+    selected.state !== "rejected",
+  );
 
   return (
     <div className="plan-panel" style={panelRoot} data-testid="plan-panel">
@@ -684,6 +776,16 @@ function PlanPanelInner({ panelId }: { panelId?: string }) {
           <button type="button" className={view === "graph" ? "active" : ""} onClick={() => setView("graph")}>Graph</button>
           <button type="button" className={view === "board" ? "active" : ""} onClick={() => setView("board")}>Board</button>
         </div>
+        {view === "graph" && doneCount > 0 && (
+          <button
+            type="button"
+            className={`plan-button subtle plan-fold-toggle${showDone ? " active" : ""}`}
+            aria-pressed={showDone}
+            onClick={() => setShowDone((current) => !current)}
+          >
+            {showDone ? "Hide" : "Show"} done · {doneCount}
+          </button>
+        )}
         <button type="button" className="plan-button primary" onClick={() => setDraftOpen((open) => !open)}>
           {draftOpen ? "Close" : "New task"}
         </button>
@@ -822,32 +924,43 @@ function PlanPanelInner({ panelId }: { panelId?: string }) {
                 );
               })}
             </div>
+          ) : graph.nodes.length === 0 ? (
+            <div className="plan-empty-wrap">
+              <EmptyState compact icon="plan" title="Done work is folded" hint={`${doneCount} done task${doneCount === 1 ? "" : "s"} hidden`}>
+                Use Show done when you need to inspect completed tasks or edit their downstream ordering.
+              </EmptyState>
+            </div>
           ) : (
-            <div className="plan-graph-canvas" data-testid="plan-graph" style={{ width: graph.width, height: graph.height }}>
-              {graph.lanes.map((lane) => (
+            <div className="plan-graph-canvas" data-testid="plan-graph" style={{ width: displayedGraph.width, height: displayedGraph.height }}>
+              {displayedGraph.lanes.map((lane) => (
                 <div key={lane.key || "board"} className="plan-lane" style={{ top: lane.y, height: lane.height }}>
                   <span className="plan-lane-label">{lane.label}</span>
                 </div>
               ))}
-              <svg className="plan-graph-edges" width={graph.width} height={graph.height} aria-hidden="true">
-                {graph.edges.filter((edge) => !edge.redundant).map((edge) => {
-                  const active = selected && ((edge.from === selected.id || edge.to === selected.id) ||
+              <svg className="plan-graph-edges" width={displayedGraph.width} height={displayedGraph.height} aria-hidden="true">
+                {displayedGraph.edges.filter((edge) => !edge.redundant || (pickingEdges && edge.to === editingTask?.id)).map((edge) => {
+                  const active = !pickingEdges && selected && ((edge.from === selected.id || edge.to === selected.id) ||
                     (lineage.upstream.has(edge.from) && lineage.upstream.has(edge.to)) ||
                     (lineage.downstream.has(edge.from) && lineage.downstream.has(edge.to)));
-                  const dimmed = selected && !active;
+                  const dimmed = !pickingEdges && selected && !active;
                   return <path key={edge.id} className={`plan-edge${active ? " active" : ""}${dimmed ? " dimmed" : ""}`} d={edge.path} />;
                 })}
               </svg>
-              {graph.nodes.map((node) => {
-                const inLineage = !selected || node.task.id === selected.id || lineage.upstream.has(node.task.id) || lineage.downstream.has(node.task.id);
+              {displayedGraph.nodes.map((node) => {
+                const inLineage = pickingEdges || !selected || node.task.id === selected.id || lineage.upstream.has(node.task.id) || lineage.downstream.has(node.task.id);
+                const editingNode = pickingEdges && editingTask?.id === node.task.id;
+                const picked = Boolean(pickingEdges && dependencyEdit?.dependsOn.includes(node.task.id));
+                const pickable = Boolean(pickingEdges && editingTask && node.task.id !== editingTask.id && sameDependencyScope(editingTask, node.task));
                 return (
                   <button
                     type="button"
                     key={node.task.id}
                     data-testid={`plan-graph-task-${node.task.id}`}
-                    className={`plan-graph-node state-${node.task.state}${selected?.id === node.task.id ? " selected" : ""}${inLineage ? "" : " dimmed"}`}
+                    aria-pressed={pickingEdges && pickable ? picked : undefined}
+                    disabled={Boolean(pickingEdges && !pickable && !editingNode)}
+                    className={`plan-graph-node state-${node.task.state}${selected?.id === node.task.id ? " selected" : ""}${inLineage ? "" : " dimmed"}${editingNode ? " edge-editing" : ""}${picked ? " edge-picked" : ""}${pickingEdges && !pickable && !editingNode ? " edge-unavailable" : ""}`}
                     style={{ left: node.x, top: node.y }}
-                    onClick={() => setSelectedId(node.task.id)}
+                    onClick={() => pickingEdges ? toggleDependencyPick(node.task) : setSelectedId(node.task.id)}
                   >
                     <span className="plan-card-top">
                       <span className="plan-card-title">{node.task.title}</span>
@@ -1001,17 +1114,32 @@ function PlanPanelInner({ panelId }: { panelId?: string }) {
                   <div className="plan-detail-text">{selected.rejected_reason}</div>
                 </section>
               )}
-              {selected.depends_on.length > 0 && (
-                <section className="plan-detail-section">
+              <section className="plan-detail-section" data-testid="plan-dependencies">
+                <div className="plan-detail-label-row">
                   <div className="plan-detail-label">Depends on</div>
-                  {selected.depends_on.map((id) => {
-                    const dep = byId.get(id);
-                    return dep ? (
-                      <button key={id} type="button" className="plan-link-button" onClick={() => setSelectedId(id)}>{taskKey(dep)} — {dep.title}</button>
-                    ) : <div key={id} className="plan-detail-text">#{id}</div>;
-                  })}
-                </section>
-              )}
+                  {canEditDependencies && !editingSelectedDependencies && (
+                    <button type="button" className="plan-button subtle" disabled={busy} onClick={beginDependencyEdit}>Edit edges</button>
+                  )}
+                </div>
+                {displayedDependencies.length === 0 ? (
+                  <div className="plan-detail-text">No upstream dependencies.</div>
+                ) : displayedDependencies.map((id) => {
+                  const dep = byId.get(id);
+                  return dep ? (
+                    <button key={id} type="button" className="plan-link-button" disabled={editingSelectedDependencies} onClick={() => setSelectedId(id)}>{taskKey(dep)} — {dep.title}</button>
+                  ) : <div key={id} className="plan-detail-text">#{id}</div>;
+                })}
+                {editingSelectedDependencies && dependencyEdit && editingTask && (
+                  <div className="plan-edge-editor" data-testid="plan-edge-editor">
+                    <div className="plan-detail-text">Click graph cards in this task's scope to toggle upstream work. Cards outside the scope stay unavailable.</div>
+                    {dependencyEdit.error && <div className="plan-edge-error" role="alert" data-testid="plan-edge-cycle-error">{dependencyEdit.error}</div>}
+                    <div className="plan-composer-actions">
+                      <button type="button" className="plan-button subtle" disabled={busy} onClick={() => setDependencyEdit(null)}>Cancel</button>
+                      <button type="button" className="plan-button primary" disabled={busy || sameIdSet(dependencyEdit.dependsOn, editingTask.depends_on)} onClick={() => void saveDependencyEdit()}>Save edges</button>
+                    </div>
+                  </div>
+                )}
+              </section>
               <section className="plan-detail-section">
                 <div className="plan-detail-label">Audit trail{detailLoading ? " · loading" : ""}</div>
                 <div className="plan-events">
