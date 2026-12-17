@@ -699,19 +699,9 @@ fn insert_draft(
                 same_fields,
                 "task key '{key}' already exists with a different definition"
             );
-            let existing_deps: BTreeSet<i64> = tx
-                .prepare("SELECT depends_on FROM plan_task_deps WHERE task_id=?1")?
-                .query_map([id], |row| row.get::<_, i64>(0))?
-                .collect::<std::result::Result<BTreeSet<_>, _>>()?;
-            let requested_deps = draft
-                .depends_on
-                .iter()
-                .map(|reference| resolve_dependency(tx, scope, reference))
-                .collect::<Result<BTreeSet<_>>>()?;
-            ensure!(
-                existing_deps == requested_deps,
-                "task key '{key}' already exists with different dependencies"
-            );
+            for reference in &draft.depends_on {
+                resolve_dependency(tx, scope, reference)?;
+            }
             return Ok((id, false));
         }
     }
@@ -2529,6 +2519,48 @@ mod tests {
             task_state(&store, work),
             "review",
             "a target blocked by a rejected prerequisite must not keep auto-accepting upstream work"
+        );
+    }
+
+    #[test]
+    fn keyed_retry_preserves_operator_dependency_edits() {
+        let (_root, store) = store();
+        let upstream = propose(
+            &store,
+            "retry-extra-upstream",
+            "Retry extra upstream",
+            vec![],
+        );
+        let action = || PlanTaskAction::Propose {
+            board_id: "main".into(),
+            title: "Keyed dependent".into(),
+            brief: "same instructions".into(),
+            task_key: Some("keyed-dependent".into()),
+            depends_on: vec![],
+            workspace_id: None,
+            priority: 0,
+            autonomy: "review".into(),
+        };
+        let first = store.plan_task_action(action(), "operator").unwrap();
+        let task_id = first.detail.unwrap().task.id;
+        store
+            .plan_task_action(
+                PlanTaskAction::AddDependencies {
+                    task_id,
+                    depends_on: vec![PlanTaskRef::Id(upstream)],
+                },
+                "operator",
+            )
+            .unwrap();
+
+        let retry = store.plan_task_action(action(), "operator").unwrap();
+        assert!(retry.created.is_empty());
+        let detail = retry.detail.unwrap();
+        assert_eq!(detail.task.id, task_id);
+        assert_eq!(
+            detail.task.depends_on,
+            vec![upstream],
+            "a keyed retry must not fight the operator's later dependency edit"
         );
     }
 
