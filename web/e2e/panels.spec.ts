@@ -143,7 +143,7 @@ test("topbar keeps connection status compact and accessible in demo mode", async
 
 test("topbar collapses before clipping and keeps every control inside narrow viewports", async ({ page }) => {
   await boot(page);
-  for (const width of [1000, 900, 592]) {
+  for (const width of [1000, 992, 900, 592]) {
     await page.setViewportSize({ width, height: 760 });
     await expect.poll(async () => page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
     const geometry = await page.evaluate(() => {
@@ -158,8 +158,17 @@ test("topbar collapses before clipping and keeps every control inside narrow vie
     });
     expect(geometry.settingsRight).toBeLessThanOrEqual(width);
     expect(geometry.topbarRight).toBeLessThanOrEqual(width);
-    expect(geometry.labelsVisible).toBe(width === 1000);
-    if (width === 592) expect(geometry.chevronsVisible).toBe(false);
+    expect(geometry.labelsVisible).toBe(width >= 992);
+    expect(geometry.chevronsVisible).toBe(false);
+    if (width === 992) {
+      // Stress the count chips wider than a normal empty board; even then the
+      // fused bar must collapse internally instead of letting Settings escape.
+      const stressedRight = await page.evaluate(() => {
+        for (const el of document.querySelectorAll(".cv-topbar-right .cv-chrome-count")) el.textContent = "88";
+        return document.querySelector("button[title='Settings']")?.getBoundingClientRect().right;
+      });
+      expect(stressedRight).toBeLessThanOrEqual(width);
+    }
   }
 });
 

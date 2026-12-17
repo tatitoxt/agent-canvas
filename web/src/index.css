@@ -1192,11 +1192,6 @@ button.cv-card-close:hover,
 /* Responsive topbar copy: icons and menus remain fixed in place while text
    labels collapse away in stages. The buttons keep their titles/tooltips, so
    narrow windows lose words — never commands. */
-.cv-topbar-chevron {
-  display: inline-flex;
-  transform: rotate(90deg);
-  opacity: 0.72;
-}
 @media (max-width: 780px) {
   .cv-topbar-brand-label {
     display: none;
@@ -1204,11 +1199,6 @@ button.cv-card-close:hover,
 }
 @media (max-width: 960px) {
   .cv-topbar-label {
-    display: none;
-  }
-}
-@media (max-width: 760px) {
-  .cv-topbar-chevron {
     display: none;
   }
 }
@@ -1330,6 +1320,30 @@ button.cv-card-close:hover,
   width: min(352px, calc(100vw - 48px));
   transform: translateY(-4vh);
 }
+
+@media (max-height: 360px) {
+  /* Very short windows cannot keep the minimap anchored above the zoom
+     controls. Hide the nonessential map and move both rails up so the
+     controls themselves stay reachable instead of falling offscreen. */
+  .cv-map-keys,
+  .react-flow__minimap,
+  .cv-minimap-empty,
+  .cv-minimap-resize {
+    display: none !important;
+  }
+  .cv-left-rail,
+  .cv-right-rail {
+    top: 64px !important;
+  }
+}
+@media (max-height: 280px) {
+  /* In pathological heights the auxiliary corner bubbles are the first
+     thing to collapse; their surfaces remain reachable from the topbar. */
+  .cv-left-rail-corner {
+    display: none !important;
+  }
+}
+
 @media (max-width: 700px) {
   .cv-map-keys,
   .react-flow__minimap,
