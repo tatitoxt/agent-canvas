@@ -486,6 +486,8 @@ test("Plan suggests dependencies from real overlapping worktrees", async ({ page
     const detail = plan.getByTestId("plan-detail");
     await expect(detail).toContainText("Depends on", { timeout: 8_000 });
     await expect(detail).toContainText(upstreamKey);
+    await expect(detail.getByTestId("plan-completion-blocked")).toContainText("Completion waits for 1 upstream task");
+    await expect(detail.getByRole("button", { name: "Mark finished" })).toBeDisabled();
   } finally {
     for (const agentId of agentIds) await forgetAgent(agentId);
     if (workspaceId) {

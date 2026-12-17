@@ -913,13 +913,13 @@ function PlanPanelInner({ panelId }: { panelId?: string }) {
                 )}
                 {selected.state === "review" && (
                   <>
-                    <button type="button" className="plan-button primary" disabled={busy} onClick={() => void runReviewDecision({ op: "set_state", task_id: selected.id, state: "done" }, "Plan task accepted.")}>Accept done</button>
+                    <button type="button" className="plan-button primary" disabled={busy || selected.blocked_by.length > 0} title={selected.blocked_by.length > 0 ? "Waiting for unfinished dependencies" : undefined} onClick={() => void runReviewDecision({ op: "set_state", task_id: selected.id, state: "done" }, "Plan task accepted.")}>Accept done</button>
                     <button type="button" className="plan-button" disabled={busy} onClick={() => setComposer({ kind: "sendback", text: "" })}>Send back</button>
                   </>
                 )}
                 {selected.state === "doing" && (
                   <>
-                    <button type="button" className="plan-button primary" disabled={busy} onClick={() => setComposer({ kind: "finish", text: "" })}>Mark finished</button>
+                    <button type="button" className="plan-button primary" disabled={busy || selected.blocked_by.length > 0} title={selected.blocked_by.length > 0 ? "Waiting for unfinished dependencies" : undefined} onClick={() => setComposer({ kind: "finish", text: "" })}>Mark finished</button>
                     <button type="button" className="plan-button" disabled={busy} onClick={() => void run({ op: "set_state", task_id: selected.id, state: "todo" }, "Plan task returned to the ready queue.")}>Return to queue</button>
                   </>
                 )}
@@ -934,6 +934,11 @@ function PlanPanelInner({ panelId }: { panelId?: string }) {
                 )}
                 <button type="button" className="plan-button subtle" disabled={busy} onClick={() => setComposer({ kind: "note", text: "" })}>Add note</button>
               </div>
+              {(selected.state === "doing" || selected.state === "review") && selected.blocked_by.length > 0 && (
+                <div className="plan-detail-text" data-testid="plan-completion-blocked">
+                  Completion waits for {selected.blocked_by.length} upstream task{selected.blocked_by.length === 1 ? "" : "s"}.
+                </div>
+              )}
 
               {selected.state === "todo" && selected.ready && (
                 <section className="plan-detail-section">
