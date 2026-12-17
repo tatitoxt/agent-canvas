@@ -185,6 +185,22 @@ function AutonomySelect({
     triggerRef.current?.focus();
   };
 
+  const closeAndMoveFocus = (backwards: boolean) => {
+    setOpen(false);
+    const trigger = triggerRef.current;
+    if (!trigger) return;
+    const focusables = Array.from(document.querySelectorAll<HTMLElement>(
+      'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+    )).filter((element) =>
+      !menuRef.current?.contains(element) &&
+      element.getClientRects().length > 0 &&
+      !element.closest("[inert]"),
+    );
+    const index = focusables.indexOf(trigger);
+    const target = index >= 0 ? focusables[index + (backwards ? -1 : 1)] : undefined;
+    (target ?? trigger).focus();
+  };
+
   return (
     <div className={`plan-autonomy-field${compact ? " compact" : ""}`} ref={rootRef}>
       <button
@@ -234,7 +250,7 @@ function AutonomySelect({
             if (event.key === "Tab") {
               event.preventDefault();
               event.stopPropagation();
-              closeAndFocusTrigger();
+              closeAndMoveFocus(event.shiftKey);
               return;
             }
             if (event.key === "Escape") {
