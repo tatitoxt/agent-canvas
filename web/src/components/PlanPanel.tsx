@@ -636,7 +636,7 @@ function PlanPanelInner({ panelId }: { panelId?: string }) {
       const evidenceAssets = await collectEvidenceAssets(artifactIds, (artifactId) => client.artifactAsset(artifactId));
       const html = buildPlanHtml({
         boardId: activeBoard,
-        boardName: activeBoard,
+        boardName: state.boards[activeBoard] ?? activeBoard,
         tasks: exportedTasks,
         artifacts: state.artifacts,
         agents: state.agents,
