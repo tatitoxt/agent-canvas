@@ -558,6 +558,7 @@ export class CanvasClient {
   private supportsGitShip = false;
   private supportsGitShipPaths = false;
   private supportsForkOutput = false;
+  private supportsPlanTaskLaunch = false;
   private vaultAssetTokens = 7.5 * 1024 * 1024;
   private vaultContentDigests = new Map<string, string>();
   private vaultPeeksInFlight = new Map<string, number>();
@@ -653,6 +654,7 @@ export class CanvasClient {
           this.supportsGitShip = msg.features?.includes("git_ship") ?? false;
           this.supportsGitShipPaths = msg.features?.includes("git_ship_paths") ?? false;
           this.supportsForkOutput = msg.features?.includes("fork_output") ?? false;
+          this.supportsPlanTaskLaunch = msg.features?.includes("plan_task_launch") ?? false;
           this.supportsSlackConnectors = msg.features?.includes("connectors_slack_post") ?? false;
           this.supportsSlackGrantDelete = msg.features?.includes("connectors_slack_grant_delete") ?? false;
         }
@@ -1043,8 +1045,9 @@ export class CanvasClient {
     });
   }
 
-  spawnAgent(name: string, command: string, cwd = ".", workspaceId?: string, permission?: string, boardId?: string, accountId?: string, initialInput?: string, baseRef?: string, botTaskId?: string): boolean {
-    return this.send({ cmd: "spawn_agent", base_ref: baseRef, name, command, cwd, workspace_id: workspaceId ?? null, permission: permission ?? null, board_id: boardId ?? null, account_id: accountId ?? null, initial_input: initialInput ?? null, bot_task_id: botTaskId ?? null });
+  spawnAgent(name: string, command: string, cwd = ".", workspaceId?: string, permission?: string, boardId?: string, accountId?: string, initialInput?: string, baseRef?: string, botTaskId?: string, planTaskId?: number): boolean {
+    if (planTaskId != null && !this.supportsPlanTaskLaunch) return false;
+    return this.send({ cmd: "spawn_agent", base_ref: baseRef, name, command, cwd, workspace_id: workspaceId ?? null, permission: permission ?? null, board_id: boardId ?? null, account_id: accountId ?? null, initial_input: initialInput ?? null, bot_task_id: botTaskId ?? null, plan_task_id: planTaskId ?? null });
   }
 
   resumeAgent(agentId: string) {

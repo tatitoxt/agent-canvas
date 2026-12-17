@@ -362,6 +362,8 @@ function PlanPanelInner({ panelId }: { panelId?: string }) {
   const workspaces = useBoard((state) => state.workspaces);
   const agents = useBoard((state) => state.agents);
   const notify = useBoard((state) => state.notify);
+  const planTaskLaunchSupported = useBoard((state) => state.planTaskLaunchSupported);
+  const spawn = useBoard((state) => state.spawn);
   const setReviewAgent = useBoard((state) => state.setReviewAgent);
   const openPanelNode = useBoard((state) => state.openPanelNode);
   const { openTerm } = usePanelActions();
@@ -623,6 +625,22 @@ function PlanPanelInner({ panelId }: { panelId?: string }) {
     )
     : [];
   const assignedAgent = selected?.agent_id ? agents[selected.agent_id] : undefined;
+  const launchWorktree = (task: SnapshotPlanTask) => {
+    const preferredCli = (task.workspace_id ? workspaces[task.workspace_id]?.agent_chain?.[0] : null) || "claude";
+    const sent = spawn(
+      `plan-${task.id}`,
+      preferredCli,
+      task.workspace_id ?? undefined,
+      "supervised",
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      task.id,
+    );
+    if (sent) notify(`Launching a worktree for ${taskKey(task)}.`);
+    else notify("This daemon does not support Plan worktree launches yet; restart it and try again.");
+  };
   const reviewableAgent = assignedAgent &&
     (assignedAgent.board_id ?? "main") === activeBoard &&
     (assignedAgent.worktree || assignedAgent.branch) &&
@@ -862,15 +880,24 @@ function PlanPanelInner({ panelId }: { panelId?: string }) {
 
               {selected.state === "todo" && selected.ready && (
                 <section className="plan-detail-section">
-                  <div className="plan-detail-label">Start this task</div>
+                  <div className="plan-detail-label">{planTaskLaunchSupported ? "Launch or assign" : "Assign this task"}</div>
+                  {planTaskLaunchSupported && (
+                    <>
+                      <div className="plan-launch-row">
+                        <button type="button" className="plan-button primary" disabled={busy} onClick={() => launchWorktree(selected)}>Launch worktree</button>
+                      </div>
+                      <div className="plan-detail-text plan-launch-copy">Launches a fresh agent in the task workspace, claims the task and types its task brief.</div>
+                    </>
+                  )}
+                  <div className="plan-detail-label">Existing agent</div>
                   <div className="plan-start-row">
                     <select className="plan-input" value={startAgentId} onChange={(event) => setStartAgentId(event.target.value)} aria-label="assign task to agent">
                       <option value="">unassigned / manual</option>
                       {startableAgents.map((agent) => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
                     </select>
-                    <button type="button" className="plan-button primary" disabled={busy} onClick={() => void run({ op: "start", task_id: selected.id, agent_id: startAgentId || null }, "Plan task started.")}>Start</button>
+                    <button type="button" className="plan-button" disabled={busy} onClick={() => void run({ op: "start", task_id: selected.id, agent_id: startAgentId || null }, "Plan task started.")}>Start</button>
                   </div>
-                  <div className="plan-detail-text">Starting records the assignment in the durable plan; it does not type into the agent for you.</div>
+                  <div className="plan-detail-text">Manual starts only record the assignment; they do not type into the agent.</div>
                 </section>
               )}
 

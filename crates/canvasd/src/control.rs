@@ -690,6 +690,7 @@ fn snapshot_features() -> Vec<String> {
         "coordinator_input_ack".to_string(),
         "coordinator_input_recovery".to_string(),
         "plan_tasks".to_string(),
+        "plan_task_launch".to_string(),
         "obsidian_bridge".to_string(),
         "git_ship".to_string(),
         "git_ship_paths".to_string(),
@@ -1777,6 +1778,7 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
             account_id,
             initial_input,
             bot_task_id,
+            plan_task_id,
         } => {
             let mut params = SpawnParams {
                 base_ref,
@@ -1788,6 +1790,7 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
                 board_id,
                 account_id,
                 initial_input,
+                plan_task_id,
                 bot_task_id,
                 chain_override: None,
                 bot_reservation_trusted: matches!(identity, ControlIdentity::Operator),
@@ -1807,7 +1810,9 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
                 };
                 let parent_board = parent.7.as_deref().unwrap_or("main");
                 let mut rejection = None;
-                if params.base_ref.is_some() {
+                if params.plan_task_id.is_some() {
+                    rejection = Some("plan task launches require operator identity".to_string());
+                } else if params.base_ref.is_some() {
                     rejection = Some("spawn base refs require operator identity".to_string());
                 } else if params
                     .board_id
@@ -2509,6 +2514,13 @@ mod tests {
             &ControlIdentity::Agent("agent-2".into()),
             &post
         ));
+    }
+
+    #[test]
+    fn snapshot_advertises_plan_task_launch() {
+        assert!(snapshot_features()
+            .iter()
+            .any(|feature| feature == "plan_task_launch"));
     }
 
     #[test]

@@ -934,3 +934,31 @@ describe("CanvasClient git ship", () => {
     expect(socket.send).not.toHaveBeenCalled();
   });
 });
+
+describe("CanvasClient plan task launch capability", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  function setup(features: string[]) {
+    vi.stubGlobal("WebSocket", MockWebSocket);
+    const client = new CanvasClient("test-token", { onControl: () => {}, onPty: () => {} });
+    const socket = MockWebSocket.instance;
+    socket.readyState = MockWebSocket.OPEN;
+    socket.onmessage?.({ data: JSON.stringify({ type: "snapshot", features }) } as MessageEvent);
+    socket.send.mockClear();
+    return { client, socket };
+  }
+
+  it("does not send a plan launch to an older daemon that would ignore it", () => {
+    const { client, socket } = setup([]);
+    expect(client.spawnAgent("plan-7", "claude", ".", undefined, "supervised", "main", undefined, undefined, undefined, undefined, 7)).toBe(false);
+    expect(socket.send).not.toHaveBeenCalled();
+  });
+
+  it("sends a plan launch when the daemon advertises support", () => {
+    const { client, socket } = setup(["plan_task_launch"]);
+    expect(client.spawnAgent("plan-7", "claude", ".", undefined, "supervised", "main", undefined, undefined, undefined, undefined, 7)).toBe(true);
+    expect(JSON.parse(socket.send.mock.calls[0][0] as string)).toMatchObject({ cmd: "spawn_agent", plan_task_id: 7 });
+  });
+});

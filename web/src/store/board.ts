@@ -782,6 +782,8 @@ export type BoardState = {
   /** Whether the daemon confirms approval/denial before clearing pending gates. */
   approvalAckSupported: boolean;
   coordinatorInputAckSupported: boolean;
+  /** Whether the connected daemon can validate, pin and claim Plan task launches. */
+  planTaskLaunchSupported: boolean;
   /** A client exists and is waiting for its first snapshot (canvas identity included). */
   botAccess: boolean;
   snapshotPending: boolean;
@@ -978,7 +980,7 @@ export type BoardState = {
   reviewAgentId: string | null;
   setReviewAgent: (agentId: string) => void;
   openReview: (agentId?: string) => void;
-  spawn: (name: string, command: string, workspaceId?: string, permission?: string, accountId?: string, initialInput?: string, baseRef?: string, botTaskId?: string) => boolean;
+  spawn: (name: string, command: string, workspaceId?: string, permission?: string, accountId?: string, initialInput?: string, baseRef?: string, botTaskId?: string, planTaskId?: number) => boolean;
   resumeAgent: (agentId: string) => void;
   freshAgentSession: (agentId: string) => void;
   createAccount: (cli: string, label: string, env?: string) => void;
@@ -1436,6 +1438,7 @@ export const useBoard = create<BoardState>((set, get) => ({
   processSuspendSupported: !/^win/i.test(navigator.platform),
   approvalAckSupported: false,
   coordinatorInputAckSupported: false,
+  planTaskLaunchSupported: false,
   // Don't allow create actions in the brief render before the initial daemon
   // snapshot establishes the active canvas/board identity.
   botAccess: isTauri(),
@@ -1673,12 +1676,12 @@ export const useBoard = create<BoardState>((set, get) => ({
     get().openPanelNode("review");
   },
 
-  spawn: (name, command, workspaceId, permission, accountId, initialInput, baseRef, botTaskId) => {
+  spawn: (name, command, workspaceId, permission, accountId, initialInput, baseRef, botTaskId, planTaskId) => {
     if (!daemon.client) {
       get().notify("daemon offline — can't spawn; reconnect and try again");
       return false;
     }
-    if (!daemon.client.spawnAgent(name, command, ".", workspaceId, permission, get().activeBoard, accountId, initialInput, baseRef, botTaskId)) return false;
+    if (!daemon.client.spawnAgent(name, command, ".", workspaceId, permission, get().activeBoard, accountId, initialInput, baseRef, botTaskId, planTaskId)) return false;
     const acct = accountId ? get().accounts[accountId] : null;
     if (acct) pendingAccts.set(name, acct.label);
     else pendingAccts.delete(name);

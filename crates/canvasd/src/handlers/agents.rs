@@ -36,6 +36,7 @@ struct SpawnJob {
     board_id: Option<String>,
     account_id: Option<String>,
     initial_input: Option<String>,
+    plan_task_id: Option<i64>,
     bot_task_id: Option<String>,
     bot_reservation_trusted: bool,
 }
@@ -162,6 +163,7 @@ fn run_spawn_job(job: SpawnJob) {
         board_id,
         account_id,
         initial_input,
+        plan_task_id,
         bot_task_id,
         bot_reservation_trusted,
     } = job;
@@ -183,6 +185,7 @@ fn run_spawn_job(job: SpawnJob) {
         board_id,
         account_id,
         initial_input,
+        plan_task_id,
         bot_task_id,
         bot_reservation_trusted,
     );
@@ -219,10 +222,43 @@ fn execute_spawn_job(
     board_id: Option<String>,
     account_id: Option<String>,
     initial_input: Option<String>,
+    plan_task_id: Option<i64>,
     bot_task_id: Option<String>,
     bot_reservation_trusted: bool,
 ) {
     let level = protocol::normalize_permission(permission.as_deref());
+    if plan_task_id.is_some() && !bot_reservation_trusted {
+        send_failure(ServerMsg::SpawnFailed {
+            name,
+            message: "plan task launches require operator identity".into(),
+        });
+        return;
+    }
+    let mut workspace_id = workspace_id;
+    let mut board_id = board_id;
+    let mut initial_input = initial_input;
+    let plan_task = if let Some(task_id) = plan_task_id {
+        match canvasd::plan_launch::prepare_plan_launch(
+            &state.store,
+            task_id,
+            workspace_id.as_deref(),
+            board_id.as_deref(),
+            initial_input.as_deref(),
+        ) {
+            Ok(launch) => {
+                workspace_id = launch.workspace_id.clone();
+                board_id = Some(launch.board_id.clone());
+                initial_input = Some(launch.initial_input.clone());
+                Some(launch.task)
+            }
+            Err(message) => {
+                send_failure(ServerMsg::SpawnFailed { name, message });
+                return;
+            }
+        }
+    } else {
+        None
+    };
     let prepared = match base_ref
         .as_deref()
         .map(|base| {
@@ -256,8 +292,28 @@ fn execute_spawn_job(
         prepared.as_ref().map(|_| vec![command.clone()]),
         None,
         bot_reservation_trusted,
+        plan_task_id.is_some(),
     ) {
         Ok((id, board, ready)) => {
+            if let Some(task) = &plan_task {
+                if let Err(error) =
+                    canvasd::plan_launch::start_plan_launch(&state.store, task.id, &id)
+                {
+                    // A concurrent claim must not leave an unassigned worker
+                    // running with a prompt for work it does not own.
+                    handle_confirm_destructive(
+                        state,
+                        &|msg| send_spawned(msg),
+                        id.clone(),
+                        "forget".into(),
+                    );
+                    send_failure(ServerMsg::SpawnFailed {
+                        name,
+                        message: format!("plan task #{} could not be assigned: {error}", task.id),
+                    });
+                    return;
+                }
+            }
             // Quick request: type the task into the fresh PTY once the
             // CLI has had a moment to boot (CLIs redraw their TUI on
             // stdin, so arriving text just queues as the first line).
@@ -298,6 +354,13 @@ fn execute_spawn_job(
                 worktree: wt,
                 session: state.store.agent_session(&id).ok().flatten(),
             });
+            if let Some(task) = &plan_task {
+                if let Some(event) =
+                    canvasd::plan_launch::plan_tasks_changed_event(&state.store, &task.board_id)
+                {
+                    send_spawned(event);
+                }
+            }
         }
         Err(e) => send_failure(ServerMsg::SpawnFailed {
             name,
@@ -320,6 +383,7 @@ pub(crate) fn handle_spawn_agent(
     board_id: Option<String>,
     account_id: Option<String>,
     initial_input: Option<String>,
+    plan_task_id: Option<i64>,
     bot_task_id: Option<String>,
     bot_reservation_trusted: bool,
 ) {
@@ -337,6 +401,7 @@ pub(crate) fn handle_spawn_agent(
             board_id,
             account_id,
             initial_input,
+            plan_task_id,
             bot_task_id,
             bot_reservation_trusted,
         };
@@ -363,6 +428,7 @@ pub(crate) fn handle_spawn_agent(
         board_id,
         account_id,
         initial_input,
+        plan_task_id,
         bot_task_id,
         bot_reservation_trusted,
     );
@@ -424,6 +490,7 @@ pub(crate) fn handle_resume_agent(
         None,
         Some(vec![resume_command.clone()]),
         None,
+        false,
         false,
     ) {
         Ok((id, board, ready)) => {
@@ -518,6 +585,7 @@ pub(crate) fn handle_fresh_agent_session(
         None,
         Some(vec![launch_command.clone()]),
         None,
+        false,
         false,
     ) {
         Ok((id, board, ready)) => {
@@ -729,6 +797,7 @@ fn execute_delegate_job(
         None,
         None,
         bot_reservation_trusted,
+        false,
     ) {
         Ok((id, board, ready)) => {
             let edge_id = format!("edge-{}", &id[..8.min(id.len())]);

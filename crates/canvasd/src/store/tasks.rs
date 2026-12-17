@@ -1271,6 +1271,104 @@ impl Store {
             }
         }
     }
+
+    /// Move live task assignments from one agent identity to its replacement.
+    /// Chain fallback spawns a fresh PTY id for the same logical worker; doing
+    /// tasks already assigned to the dead id must follow that replacement or
+    /// the replacement inherits the prompt without owning the durable task.
+    pub fn reassign_plan_tasks_agent(
+        &self,
+        from_agent_id: &str,
+        to_agent_id: &str,
+        actor: &str,
+    ) -> Result<Vec<(i64, String)>> {
+        ensure!(
+            !actor.trim().is_empty() && actor.len() <= 160,
+            "task actor is required"
+        );
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let replacement_exists: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM agents WHERE id=?1)",
+            [to_agent_id],
+            |row| row.get(0),
+        )?;
+        ensure!(replacement_exists, "replacement agent is unavailable");
+        let assignments = {
+            let mut stmt = tx.prepare(
+                "SELECT id,board_id FROM plan_tasks WHERE agent_id=?1 AND state='doing' ORDER BY id",
+            )?;
+            let rows = stmt
+                .query_map([from_agent_id], |row| {
+                    Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+                })?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            rows
+        };
+        for (task_id, _) in &assignments {
+            tx.execute(
+                "UPDATE plan_tasks SET agent_id=?2,updated_at=datetime('now') WHERE id=?1",
+                (task_id, to_agent_id),
+            )?;
+            insert_event(
+                &tx,
+                *task_id,
+                "reassigned",
+                actor,
+                &format!("{from_agent_id} → {to_agent_id}"),
+            )?;
+        }
+        tx.commit()?;
+        Ok(assignments)
+    }
+
+    /// Return doing tasks to the ready queue when their assigned worker died
+    /// before it could start real work. Deliberate kills remove fallback
+    /// metadata before the exit watcher runs, so this is only used for
+    /// startup failures rather than operator-interrupted work.
+    pub fn release_plan_tasks_agent(
+        &self,
+        agent_id: &str,
+        actor: &str,
+        reason: &str,
+    ) -> Result<Vec<(i64, String)>> {
+        ensure!(
+            !actor.trim().is_empty() && actor.len() <= 160,
+            "task actor is required"
+        );
+        ensure!(
+            !reason.trim().is_empty() && reason.len() <= 240,
+            "release reason is required"
+        );
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let assignments = {
+            let mut stmt = tx.prepare(
+                "SELECT id,board_id FROM plan_tasks WHERE agent_id=?1 AND state='doing' ORDER BY id",
+            )?;
+            let rows = stmt
+                .query_map([agent_id], |row| {
+                    Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+                })?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            rows
+        };
+        for (task_id, _) in &assignments {
+            tx.execute(
+                "UPDATE plan_tasks SET state='todo',agent_id=NULL,pending_question=NULL,started_at=NULL,finish_summary=NULL,updated_at=datetime('now') WHERE id=?1",
+                [task_id],
+            )?;
+            insert_event(
+                &tx,
+                *task_id,
+                "state",
+                actor,
+                &format!("doing → todo — {reason}"),
+            )?;
+        }
+        tx.commit()?;
+        Ok(assignments)
+    }
 }
 
 #[cfg(test)]
@@ -2310,5 +2408,113 @@ mod tests {
                 "operator",
             )
             .is_err());
+    }
+    #[test]
+    fn startup_release_returns_only_doing_assignments_to_todo() {
+        let (_root, store) = store();
+        let doing = propose(&store, "release-doing", "Release doing", vec![]);
+        let waiting = propose(&store, "release-waiting", "Release waiting", vec![]);
+        store
+            .agent_spawned(
+                "dead-worker",
+                "dead-worker",
+                "bash",
+                ".canvas-worktrees/agent",
+                None,
+                "supervised",
+                Some("main"),
+                None,
+            )
+            .unwrap();
+        for task_id in [doing, waiting] {
+            store
+                .plan_task_action(
+                    PlanTaskAction::SetState {
+                        task_id,
+                        state: "todo".into(),
+                        reason: None,
+                    },
+                    "tester",
+                )
+                .unwrap();
+        }
+        store
+            .plan_task_action(
+                PlanTaskAction::Start {
+                    task_id: doing,
+                    agent_id: Some("dead-worker".into()),
+                },
+                "tester",
+            )
+            .unwrap();
+
+        let moved = store
+            .release_plan_tasks_agent("dead-worker", "system", "worker exited during startup")
+            .unwrap();
+        assert_eq!(moved, vec![(doing, "main".to_string())]);
+        let doing_detail = store.plan_task_detail(doing).unwrap().unwrap();
+        assert_eq!(doing_detail.task.state, "todo");
+        assert!(doing_detail.task.agent_id.is_none());
+        assert!(doing_detail.events.iter().any(|event| {
+            event.kind == "state" && event.body.contains("worker exited during startup")
+        }));
+        let waiting_detail = store.plan_task_detail(waiting).unwrap().unwrap();
+        assert_eq!(waiting_detail.task.state, "todo");
+        assert!(waiting_detail.task.agent_id.is_none());
+    }
+
+    #[test]
+    fn reassignment_moves_doing_tasks_to_the_replacement_agent() {
+        let (_root, store) = store();
+        let doing = propose(&store, "doing", "Doing work", vec![]);
+        let waiting = propose(&store, "waiting", "Waiting work", vec![]);
+        for id in ["old", "new"] {
+            store
+                .agent_spawned(
+                    id,
+                    id,
+                    "bash",
+                    ".canvas-worktrees/agent",
+                    None,
+                    "supervised",
+                    Some("main"),
+                    None,
+                )
+                .unwrap();
+        }
+        for task_id in [doing, waiting] {
+            store
+                .plan_task_action(
+                    PlanTaskAction::SetState {
+                        task_id,
+                        state: "todo".into(),
+                        reason: None,
+                    },
+                    "operator",
+                )
+                .unwrap();
+        }
+        store
+            .plan_task_action(
+                PlanTaskAction::Start {
+                    task_id: doing,
+                    agent_id: Some("old".into()),
+                },
+                "operator",
+            )
+            .unwrap();
+
+        let moved = store
+            .reassign_plan_tasks_agent("old", "new", "system")
+            .unwrap();
+        assert_eq!(moved, vec![(doing, "main".to_string())]);
+        let doing_detail = store.plan_task_detail(doing).unwrap().unwrap();
+        assert_eq!(doing_detail.task.agent_id.as_deref(), Some("new"));
+        assert!(doing_detail
+            .events
+            .iter()
+            .any(|event| event.kind == "reassigned" && event.body == "old → new"));
+        let waiting_detail = store.plan_task_detail(waiting).unwrap().unwrap();
+        assert_eq!(waiting_detail.task.agent_id, None);
     }
 }

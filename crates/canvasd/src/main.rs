@@ -742,6 +742,9 @@ struct FallbackState {
     /// reservation. Agent-launched fallbacks must not enter the legacy
     /// run-name linkage path.
     allow_bot_linkage: bool,
+    /// Plan-launched workers keep this marker even when there is no CLI
+    /// fallback left, so a startup death can return their task to ready.
+    plan_launch: bool,
 }
 
 /// Registration-completion gate handed back from [`spawn_agent`]. The
@@ -789,6 +792,7 @@ fn spawn_agent(
     chain_override: Option<Vec<String>>,
     automation: Option<(u64, bool)>,
     bot_reservation_trusted: bool,
+    plan_launch: bool,
 ) -> Result<(String, Option<String>, RegistrationGate)> {
     spawn_agent_inner(
         state,
@@ -806,6 +810,7 @@ fn spawn_agent(
         chain_override,
         automation,
         bot_reservation_trusted,
+        plan_launch,
     )
 }
 
@@ -843,6 +848,7 @@ fn spawn_agent_preallocated(
         Some(vec![command.to_string()]),
         automation,
         false,
+        false,
     )
 }
 
@@ -874,6 +880,7 @@ fn spawn_agent_inner(
     chain_override: Option<Vec<String>>,
     automation: Option<(u64, bool)>,
     bot_reservation_trusted: bool,
+    plan_launch: bool,
 ) -> Result<(String, Option<String>, RegistrationGate)> {
     // Bot reservations are operator-owned launch state. Even if an
     // untrusted caller smuggles a reservation id into a lower layer, it is
@@ -920,6 +927,11 @@ fn spawn_agent_inner(
             // the user a working agent — retry the next CLI with the same
             // parameters and announce the replacement.
             let fb = state_fb.pending_fallbacks.lock().unwrap().remove(&id);
+            let startup_plan_failure = fb.as_ref().is_some_and(|fb| {
+                fb.plan_launch
+                    && exited_at.saturating_duration_since(fb.spawned_at)
+                        < std::time::Duration::from_secs(5)
+            });
             if let Some(fb) = fb {
                 if exited_at.saturating_duration_since(fb.spawned_at)
                     < std::time::Duration::from_secs(5)
@@ -961,6 +973,7 @@ fn spawn_agent_inner(
                         // the dead agent's id.
                         fb.automation,
                         fb.allow_bot_linkage,
+                        fb.plan_launch,
                     ) {
                         fallback_started = true;
                         if let Some(text) = fb.initial_input.clone() {
@@ -994,6 +1007,24 @@ fn spawn_agent_inner(
                         }
                         if let Err(error) = store2.automation_reassign_agent(&id, &new_id) {
                             warn!(%error, from = %id, to = %new_id, "could not move automation run to fallback agent");
+                        }
+                        match store2.reassign_plan_tasks_agent(&id, &new_id, "system") {
+                            Ok(moved) => {
+                                let boards: std::collections::BTreeSet<String> =
+                                    moved.into_iter().map(|(_, board_id)| board_id).collect();
+                                for board_id in boards {
+                                    if let Some(event) =
+                                        canvasd::plan_launch::plan_tasks_changed_event(
+                                            &store2, &board_id,
+                                        )
+                                    {
+                                        let _ = ev2.send(Event::Control(event));
+                                    }
+                                }
+                            }
+                            Err(error) => {
+                                warn!(%error, from = %id, to = %new_id, "could not move plan task assignments to fallback agent");
+                            }
                         }
                         let edge = state_fb.pending_results.lock().unwrap().remove(&id);
                         if let Some(edge) = edge {
@@ -1040,6 +1071,25 @@ fn spawn_agent_inner(
                             worktree: wt,
                             session: None,
                         }));
+                    }
+                }
+            }
+            if startup_plan_failure && !fallback_started {
+                match store2.release_plan_tasks_agent(&id, "system", "worker exited during startup")
+                {
+                    Ok(moved) => {
+                        let boards: std::collections::BTreeSet<String> =
+                            moved.into_iter().map(|(_, board_id)| board_id).collect();
+                        for board_id in boards {
+                            if let Some(event) =
+                                canvasd::plan_launch::plan_tasks_changed_event(&store2, &board_id)
+                            {
+                                let _ = ev2.send(Event::Control(event));
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        warn!(%error, agent_id = %id, "could not release plan tasks after startup failure");
                     }
                 }
             }
@@ -1264,7 +1314,7 @@ fn spawn_agent_inner(
     if let Some((idle_secs, deny)) = automation {
         state.agents.set_automation(&id, idle_secs, deny);
     }
-    if !remaining.is_empty() {
+    if !remaining.is_empty() || plan_launch {
         state.pending_fallbacks.lock().unwrap().insert(
             id.clone(),
             FallbackState {
@@ -1285,6 +1335,7 @@ fn spawn_agent_inner(
                 initial_input: initial_input.map(str::to_string),
                 bot_task_id: bot_task_id.map(str::to_string),
                 allow_bot_linkage: bot_reservation_trusted,
+                plan_launch,
             },
         );
     }
@@ -1375,6 +1426,7 @@ fn respawn_agent(state: &Arc<AppState>, agent_id: &str) -> Result<()> {
         None,
         Some(vec![command.clone()]),
         None,
+        false,
         false,
     )?;
     canvasd::control::restore_automation_guardrail(&state.store, &state.agents, &id);
@@ -2250,10 +2302,13 @@ fn handle_client_msg_scoped(
                 board_id,
                 account_id,
                 bot_task_id,
+                plan_task_id,
                 ..
             } => {
                 let parent_board = parent.7.as_deref().unwrap_or("main");
-                if base_ref.is_some() {
+                if plan_task_id.is_some() {
+                    rejection = Some("plan task launches require operator identity".into());
+                } else if base_ref.is_some() {
                     rejection = Some("spawn base refs require operator identity".into());
                 } else if board_id.as_deref().is_some_and(|id| id != parent_board) {
                     rejection = Some("spawn board does not match the authenticated agent".into());
@@ -2558,6 +2613,7 @@ fn handle_client_msg_scoped(
             account_id,
             initial_input,
             bot_task_id,
+            plan_task_id,
         } => handlers::agents::handle_spawn_agent(
             state,
             base_ref,
@@ -2571,6 +2627,7 @@ fn handle_client_msg_scoped(
             board_id,
             account_id,
             initial_input,
+            plan_task_id,
             bot_task_id,
             matches!(principal, ClientPrincipal::Operator),
         ),
@@ -3065,6 +3122,7 @@ fn run_automation_row(state: &Arc<AppState>, row: store::AutomationRow, schedule
         // gate fires — and ride the fallback state, so a replacement keeps
         // the idle alert and approval policy of the original run.
         Some((idle_secs.max(0) as u64, on_approval == "deny")),
+        false,
         false,
     ) {
         Ok((agent_id, run_board, ready)) => {

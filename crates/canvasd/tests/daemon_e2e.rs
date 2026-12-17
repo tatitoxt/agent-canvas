@@ -5836,3 +5836,397 @@ async fn canvasctl_plan_tasks_roundtrip_and_agent_scoping() {
         "snapshot should carry the durable completed task: {tasks:?}"
     );
 }
+
+#[tokio::test]
+async fn plan_task_launch_claims_ready_task_and_injects_canvasctl_prompt() {
+    let d = Daemon::start();
+    let (mut operator, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .unwrap();
+    let _ = next_ctrl(&mut operator, Duration::from_secs(3)).await;
+
+    let proposed = plan_task_request(
+        &mut operator,
+        "plan-launch-propose",
+        json!({
+            "op":"propose",
+            "board_id":"main",
+            "title":"Launch a durable task",
+            "brief":"verify the launch prompt and assignment",
+            "task_key":"launch-e2e",
+            "depends_on":[],
+            "priority":0,
+            "autonomy":"review"
+        }),
+    )
+    .await;
+    let task_id = proposed["detail"]["task"]["id"].as_i64().unwrap();
+    plan_task_request(
+        &mut operator,
+        "plan-launch-accept",
+        json!({"op":"set_state","task_id":task_id,"state":"todo"}),
+    )
+    .await;
+
+    operator
+        .send(Message::Text(
+            json!({
+                "cmd":"spawn_agent",
+                "name":"plan-launch-worker",
+                "command":"cat",
+                "cwd":".",
+                "permission":"supervised",
+                "plan_task_id":task_id
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let spawned = collect_until(&mut operator, Duration::from_secs(6), |m| {
+        m["type"] == "spawned" && m["name"] == "plan-launch-worker"
+    })
+    .await;
+    let worker_id = spawned
+        .iter()
+        .find(|m| m["type"] == "spawned")
+        .expect("plan launch should spawn")["agent_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let shown = plan_task_request(
+        &mut operator,
+        "plan-launch-show",
+        json!({"op":"show","task_id":task_id}),
+    )
+    .await;
+    assert_eq!(shown["detail"]["task"]["state"], "doing");
+    assert_eq!(shown["detail"]["task"]["agent_id"], worker_id);
+    assert!(
+        collect_pty_until(
+            &mut operator,
+            Duration::from_secs(8),
+            format!("Canvas plan task #{task_id}").as_bytes(),
+        )
+        .await,
+        "the daemon-derived launch prompt should reach the new worker PTY"
+    );
+
+    operator
+        .send(Message::Text(
+            json!({
+                "cmd":"spawn_agent",
+                "name":"plan-launch-second",
+                "command":"cat",
+                "cwd":".",
+                "permission":"supervised",
+                "plan_task_id":task_id
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let rejected = collect_until(&mut operator, Duration::from_secs(6), |m| {
+        m["type"] == "spawn_failed" && m["name"] == "plan-launch-second"
+    })
+    .await;
+    let rejected = rejected
+        .iter()
+        .find(|m| m["type"] == "spawn_failed")
+        .unwrap_or_else(|| panic!("claimed task should reject a second launch: {rejected:?}"));
+    assert!(rejected["message"]
+        .as_str()
+        .unwrap_or("")
+        .contains("only todo tasks can launch"));
+}
+
+#[tokio::test]
+async fn agent_authenticated_spawns_cannot_claim_plan_tasks() {
+    let d = Daemon::start();
+    let (mut operator, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .unwrap();
+    let _ = next_ctrl(&mut operator, Duration::from_secs(3)).await;
+
+    operator
+        .send(Message::Text(
+            json!({
+                "cmd":"spawn_agent",
+                "name":"plan-scope-parent",
+                "command":"bash",
+                "cwd":".",
+                "permission":"supervised"
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let spawned = collect_until(&mut operator, Duration::from_secs(6), |m| {
+        m["type"] == "spawned" && m["name"] == "plan-scope-parent"
+    })
+    .await;
+    let parent_id = spawned
+        .iter()
+        .find(|m| m["type"] == "spawned")
+        .expect("parent should spawn")["agent_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let agent_token = extract_agent_token(&mut operator, &d, &parent_id).await;
+    let (mut agent, _) = tokio_tungstenite::connect_async(d.ws_url(&agent_token))
+        .await
+        .expect("agent token should authenticate");
+    let _ = next_ctrl(&mut agent, Duration::from_secs(3)).await;
+
+    let proposed = plan_task_request(
+        &mut operator,
+        "plan-agent-scope-propose",
+        json!({
+            "op":"propose",
+            "board_id":"main",
+            "title":"Protected launch",
+            "brief":"agent credentials must not claim operator launches",
+            "task_key":"agent-scope-launch",
+            "depends_on":[],
+            "priority":0,
+            "autonomy":"review"
+        }),
+    )
+    .await;
+    let task_id = proposed["detail"]["task"]["id"].as_i64().unwrap();
+    plan_task_request(
+        &mut operator,
+        "plan-agent-scope-accept",
+        json!({"op":"set_state","task_id":task_id,"state":"todo"}),
+    )
+    .await;
+
+    agent
+        .send(Message::Text(
+            json!({
+                "cmd":"spawn_agent",
+                "name":"agent-plan-escape",
+                "command":"bash",
+                "cwd":".",
+                "permission":"supervised",
+                "plan_task_id":task_id
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let denied = collect_until(&mut agent, Duration::from_secs(4), |m| {
+        m["type"] == "error"
+            && m["message"]
+                .as_str()
+                .unwrap_or("")
+                .contains("plan task launches require operator identity")
+    })
+    .await;
+    assert!(
+        denied.iter().any(|m| m["type"] == "error"),
+        "agent-authenticated plan launches must be rejected: {denied:?}"
+    );
+    let shown = plan_task_request(
+        &mut operator,
+        "plan-agent-scope-show",
+        json!({"op":"show","task_id":task_id}),
+    )
+    .await;
+    assert_eq!(shown["detail"]["task"]["state"], "todo");
+    assert!(shown["detail"]["task"]["agent_id"].is_null());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn plan_assignment_survives_chain_fallback() {
+    let d = Daemon::start();
+    install_fake_clis(
+        &d.home,
+        &[
+            ("claude", "#!/bin/sh\nexit 1\n".to_string()),
+            ("codex", "#!/bin/sh\nexec sleep 30\n".to_string()),
+        ],
+    );
+    let (mut operator, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .unwrap();
+    let _ = next_ctrl(&mut operator, Duration::from_secs(3)).await;
+    let workspace_id = workspace_with_chain(&mut operator, &d, &["claude", "codex"]).await;
+
+    let proposed = plan_task_request(
+        &mut operator,
+        "plan-fallback-propose",
+        json!({
+            "op":"propose",
+            "board_id":"main",
+            "workspace_id":workspace_id,
+            "title":"Fallback assignment",
+            "brief":"the replacement worker owns the durable task",
+            "task_key":"fallback-assignment",
+            "depends_on":[],
+            "priority":0,
+            "autonomy":"review"
+        }),
+    )
+    .await;
+    let task_id = proposed["detail"]["task"]["id"].as_i64().unwrap();
+    plan_task_request(
+        &mut operator,
+        "plan-fallback-accept",
+        json!({"op":"set_state","task_id":task_id,"state":"todo"}),
+    )
+    .await;
+
+    operator
+        .send(Message::Text(
+            json!({
+                "cmd":"spawn_agent",
+                "name":"plan-fallback-worker",
+                "command":"claude",
+                "cwd":".",
+                "workspace_id":workspace_id,
+                "permission":"supervised",
+                "plan_task_id":task_id
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let first = collect_until(&mut operator, Duration::from_secs(6), |m| {
+        m["type"] == "spawned" && m["name"] == "plan-fallback-worker"
+    })
+    .await;
+    let first_id = first
+        .iter()
+        .find(|m| m["type"] == "spawned")
+        .expect("initial plan worker should spawn")["agent_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let replacement = collect_until(&mut operator, Duration::from_secs(10), |m| {
+        m["type"] == "spawned" && m["fallback_from"].as_str() == Some("claude")
+    })
+    .await;
+    let replacement_id = replacement
+        .iter()
+        .find(|m| m["type"] == "spawned" && m["fallback_from"].as_str() == Some("claude"))
+        .unwrap_or_else(|| panic!("plan worker should fall back to codex: {replacement:?}"))
+        ["agent_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_ne!(first_id, replacement_id);
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let shown = plan_task_request(
+            &mut operator,
+            "plan-fallback-show",
+            json!({"op":"show","task_id":task_id}),
+        )
+        .await;
+        if shown["detail"]["task"]["agent_id"] == replacement_id {
+            assert_eq!(shown["detail"]["task"]["state"], "doing");
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "plan assignment did not move to the fallback worker: {shown}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn plan_task_startup_failure_returns_task_to_todo() {
+    let d = Daemon::start();
+    let (mut operator, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .unwrap();
+    let _ = next_ctrl(&mut operator, Duration::from_secs(3)).await;
+
+    let proposed = plan_task_request(
+        &mut operator,
+        "plan-startup-release-propose",
+        json!({
+            "op":"propose",
+            "board_id":"main",
+            "title":"Startup failure release",
+            "brief":"a worker that dies before starting must not strand the task",
+            "task_key":"startup-release",
+            "depends_on":[],
+            "priority":0,
+            "autonomy":"review"
+        }),
+    )
+    .await;
+    let task_id = proposed["detail"]["task"]["id"].as_i64().unwrap();
+    plan_task_request(
+        &mut operator,
+        "plan-startup-release-accept",
+        json!({"op":"set_state","task_id":task_id,"state":"todo"}),
+    )
+    .await;
+
+    operator
+        .send(Message::Text(
+            json!({
+                "cmd":"spawn_agent",
+                "name":"plan-startup-failure",
+                "command":"sh -c 'exit 0'",
+                "cwd":".",
+                "permission":"supervised",
+                "plan_task_id":task_id
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let spawned = collect_until(&mut operator, Duration::from_secs(5), |m| {
+        m["type"] == "spawned" && m["name"] == "plan-startup-failure"
+    })
+    .await;
+    assert!(
+        spawned.iter().any(|m| m["type"] == "spawned"),
+        "startup-failure worker should spawn before exiting: {spawned:?}"
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        let shown = plan_task_request(
+            &mut operator,
+            "plan-startup-release-show",
+            json!({"op":"show","task_id":task_id}),
+        )
+        .await;
+        if shown["detail"]["task"]["state"] == "todo"
+            && shown["detail"]["task"]["agent_id"].is_null()
+        {
+            assert!(shown["detail"]["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|event| {
+                    event["kind"] == "state"
+                        && event["body"]
+                            .as_str()
+                            .unwrap_or("")
+                            .contains("worker exited during startup")
+                }));
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "startup failure did not release the plan task: {shown}"
+        );
+        tokio::time::sleep(Duration::from_millis(75)).await;
+    }
+}

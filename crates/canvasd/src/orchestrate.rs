@@ -10,13 +10,14 @@
 
 use crate::agent::{canvas_result_line_for, dirty_file_count, sensitive_line, AgentManager};
 use crate::chain::{chain_for_spawn, command_cli, substitute_cli};
+use crate::plan_launch::{plan_tasks_changed_event, prepare_plan_launch, start_plan_launch};
 use crate::protocol::{
     self, AgentStatus, CoordinatorInputReceipt, CoordinatorInputRequest, CoordinatorInputStatus,
     ServerMsg,
 };
 use crate::store::{CoordinatorInputReservation, Store};
 use base64::Engine;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tokio::sync::{broadcast, mpsc};
@@ -79,6 +80,9 @@ pub struct FallbackState {
     /// Whether that reservation linkage was operator-trusted. Untrusted
     /// agent-launched fallbacks must not enter the legacy run-name path.
     pub allow_bot_linkage: bool,
+    /// Plan-launched workers keep this marker even when there is no CLI
+    /// fallback left, so a startup death can return their task to ready.
+    pub plan_launch: bool,
 }
 
 /// Inputs for a normal node spawn. Optional fields mirror `ClientMsg::SpawnAgent`.
@@ -93,6 +97,9 @@ pub struct SpawnParams {
     pub board_id: Option<String>,
     pub account_id: Option<String>,
     pub initial_input: Option<String>,
+    /// Ready Plan-DAG task this spawn should claim after the agent row exists.
+    /// The orchestrator derives the launch brief from durable task state.
+    pub plan_task_id: Option<i64>,
     /// Local bot task reservation this spawn belongs to. Additive correlation
     /// metadata; missing values keep the legacy name/profile matching path.
     pub bot_task_id: Option<String>,
@@ -387,6 +394,12 @@ impl Orchestrator {
         });
     }
 
+    fn emit_plan_tasks_changed(&self, board_id: &str) {
+        if let Some(event) = plan_tasks_changed_event(&self.store, board_id) {
+            self.emit_control(event);
+        }
+    }
+
     pub fn emit_notice(&self, message: impl Into<String>) {
         self.emit_control(ServerMsg::Notice {
             message: message.into(),
@@ -475,6 +488,7 @@ impl Orchestrator {
         chain_override: Option<Vec<String>>,
         automation: Option<(u64, bool)>,
         allow_bot_linkage: bool,
+        plan_launch: bool,
     ) -> Result<(String, Option<String>, RegistrationGate), String> {
         self.spawn_internal(
             None,
@@ -491,6 +505,7 @@ impl Orchestrator {
             chain_override,
             automation,
             allow_bot_linkage,
+            plan_launch,
         )
     }
 
@@ -529,6 +544,7 @@ impl Orchestrator {
             Some(vec![command.to_string()]),
             automation,
             false,
+            false,
         )
     }
 
@@ -549,6 +565,7 @@ impl Orchestrator {
         chain_override: Option<Vec<String>>,
         automation: Option<(u64, bool)>,
         allow_bot_linkage: bool,
+        plan_launch: bool,
     ) -> Result<(String, Option<String>, RegistrationGate), String> {
         let prepared_session = if existing_id.is_none() {
             crate::cli_session::prepare_session(command)
@@ -698,7 +715,7 @@ impl Orchestrator {
         if let Some((idle_secs, deny)) = automation {
             self.agents.set_automation(&id, idle_secs, deny);
         }
-        if !remaining.is_empty() {
+        if !remaining.is_empty() || plan_launch {
             self.pending_fallbacks.lock().unwrap().insert(
                 id.clone(),
                 FallbackState {
@@ -719,6 +736,7 @@ impl Orchestrator {
                     initial_input: initial_input.map(str::to_string),
                     bot_task_id: bot_task_id.map(str::to_string),
                     allow_bot_linkage,
+                    plan_launch,
                 },
             );
         }
@@ -816,6 +834,11 @@ impl Orchestrator {
                 // gave the operator a working agent — retry the next CLI with
                 // the same parameters and announce the replacement.
                 let fb = watcher.pending_fallbacks.lock().unwrap().remove(&id);
+                let startup_plan_failure = fb.as_ref().is_some_and(|fb| {
+                    fb.plan_launch
+                        && exited_at.saturating_duration_since(fb.spawned_at)
+                            < std::time::Duration::from_secs(5)
+                });
                 let mut fell_back = false;
                 if let Some(fb) = fb {
                     if exited_at.saturating_duration_since(fb.spawned_at)
@@ -857,6 +880,7 @@ impl Orchestrator {
                             // original launch rather than upgrading an
                             // agent-initiated spawn into operator linkage.
                             fb.allow_bot_linkage,
+                            fb.plan_launch,
                         );
                         if let Ok((new_id, new_board, new_ready)) = respawned {
                             fell_back = true;
@@ -891,6 +915,21 @@ impl Orchestrator {
                                 watcher.store.automation_reassign_agent(&id, &new_id)
                             {
                                 tracing::warn!(%error, from = %id, to = %new_id, "could not move automation run to fallback agent");
+                            }
+                            match watcher
+                                .store
+                                .reassign_plan_tasks_agent(&id, &new_id, "system")
+                            {
+                                Ok(moved) => {
+                                    let boards: BTreeSet<String> =
+                                        moved.into_iter().map(|(_, board_id)| board_id).collect();
+                                    for board_id in boards {
+                                        watcher.emit_plan_tasks_changed(&board_id);
+                                    }
+                                }
+                                Err(error) => {
+                                    tracing::warn!(%error, from = %id, to = %new_id, "could not move plan task assignments to fallback agent");
+                                }
                             }
                             let edge = watcher.pending_results.lock().unwrap().remove(&id);
                             if let Some(edge) = edge {
@@ -936,6 +975,24 @@ impl Orchestrator {
                                 worktree: wt,
                                 session: None,
                             });
+                        }
+                    }
+                }
+                if startup_plan_failure && !fell_back {
+                    match watcher.store.release_plan_tasks_agent(
+                        &id,
+                        "system",
+                        "worker exited during startup",
+                    ) {
+                        Ok(moved) => {
+                            let boards: BTreeSet<String> =
+                                moved.into_iter().map(|(_, board_id)| board_id).collect();
+                            for board_id in boards {
+                                watcher.emit_plan_tasks_changed(&board_id);
+                            }
+                        }
+                        Err(error) => {
+                            tracing::warn!(%error, agent_id = %id, "could not release plan tasks after startup failure");
                         }
                     }
                 }
@@ -1078,6 +1135,7 @@ impl Orchestrator {
             Some(vec![command.clone()]),
             None,
             false,
+            false,
         )?;
         crate::control::restore_automation_guardrail(&self.store, &self.agents, &id);
         let _ = ready.send(());
@@ -1145,6 +1203,7 @@ impl Orchestrator {
             None,
             Some(vec![command.clone()]),
             None,
+            false,
             false,
         );
         let resumed = match resumed {
@@ -1219,6 +1278,7 @@ impl Orchestrator {
             Some(vec![launch_command.to_string()]),
             None,
             false,
+            false,
         );
         let (id, board, ready) = match resumed {
             Ok(value) => value,
@@ -1262,9 +1322,25 @@ impl Orchestrator {
         Ok(id)
     }
 
-    /// Normal node spawn: low-level spawn + quick-request injection + Spawned event.
-    pub fn spawn_node(&self, params: SpawnParams) -> Result<String, String> {
+    /// Normal node spawn: low-level spawn + optional Plan-DAG assignment +
+    /// quick-request injection + Spawned event.
+    pub fn spawn_node(&self, mut params: SpawnParams) -> Result<String, String> {
         let level = protocol::normalize_permission(params.permission.as_deref());
+        let plan_task = if let Some(task_id) = params.plan_task_id {
+            let launch = prepare_plan_launch(
+                &self.store,
+                task_id,
+                params.workspace_id.as_deref(),
+                params.board_id.as_deref(),
+                params.initial_input.as_deref(),
+            )?;
+            params.workspace_id = launch.workspace_id.clone();
+            params.board_id = Some(launch.board_id.clone());
+            params.initial_input = Some(launch.initial_input.clone());
+            Some(launch.task)
+        } else {
+            None
+        };
         let prepared = params
             .base_ref
             .as_deref()
@@ -1296,7 +1372,20 @@ impl Orchestrator {
                 .or(params.chain_override),
             None,
             params.bot_reservation_trusted,
+            plan_task.is_some(),
         )?;
+        if let Some(task) = &plan_task {
+            if let Err(error) = start_plan_launch(&self.store, task.id, &id) {
+                // The task may have been claimed concurrently while the
+                // worktree was being prepared. Do not leave an unassigned
+                // worker running with a task prompt it cannot own.
+                let _ = self.confirm_destructive(&id, "forget");
+                return Err(format!(
+                    "plan task #{} could not be assigned: {error}",
+                    task.id
+                ));
+            }
+        }
         if let Some(text) = params.initial_input.clone() {
             // Quick request: type the task once the CLI has booted. The copy
             // in the fallback state is NOT cleared on write — fallback only
@@ -1337,6 +1426,9 @@ impl Orchestrator {
             worktree: wt,
             session: self.store.agent_session(&id).ok().flatten(),
         });
+        if let Some(task) = &plan_task {
+            self.emit_plan_tasks_changed(&task.board_id);
+        }
         Ok(id)
     }
 
@@ -1434,6 +1526,7 @@ impl Orchestrator {
             None,
             None,
             None,
+            false,
             false,
         )?;
         let edge_id = format!("edge-{}", &id[..8.min(id.len())]);
@@ -2267,6 +2360,7 @@ mod resume_tests {
                 board_id: None,
                 account_id: None,
                 initial_input: None,
+                plan_task_id: None,
                 bot_task_id: None,
                 chain_override: None,
                 bot_reservation_trusted: true,

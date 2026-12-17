@@ -17,6 +17,7 @@ pub mod github;
 pub mod gitship;
 pub mod orchestrate;
 pub mod paths;
+pub mod plan_launch;
 pub mod protocol;
 pub mod repo;
 pub mod sandbox;
