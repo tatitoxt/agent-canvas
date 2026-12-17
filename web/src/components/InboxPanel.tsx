@@ -146,7 +146,7 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
     const open = () => {
       state.openPanelNode("plan");
       const fresh = useBoard.getState();
-      if (fresh.panelNodes[task.board_id]?.["panel-plan"]?.collapsed) fresh.collapsePanelNode("panel-plan");
+      if (fresh.panelNodes[task.board_id]?.["panel-plan"]?.collapsed) fresh.collapsePanelNode("panel-plan", false);
       fresh.requestPlanFocus(task.id);
     };
     if (task.board_id === state.activeBoard) {
@@ -186,7 +186,7 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
             s.requestNav("canvas");
             if (existing) {
               const [id,node]=existing;
-              if(node.collapsed) s.collapsePanelNode(id);
+              if(node.collapsed) s.collapsePanelNode(id, false);
               s.bringCardToFront(id); s.requestFocus(id);
             } else s.openPanelNode("task",undefined,undefined,{...blankTask,bot,ticket,cli:bot.cli,workspace:bot.workspace,text:"Follow the scheduled review instructions."});
           }}>Review on canvas</button>{" "}

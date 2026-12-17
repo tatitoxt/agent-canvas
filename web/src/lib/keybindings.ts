@@ -6,7 +6,8 @@ export type EditableShortcutId =
   | "togglePencil"
   | "popTerminal"
   | "duplicateAgent"
-  | "undoMove";
+  | "undoMove"
+  | "redoMove";
 
 export type ShortcutCombo = {
   key: string;
@@ -27,7 +28,8 @@ export const EDITABLE_SHORTCUTS: { id: EditableShortcutId; label: string; copy: 
   { id: "togglePencil", label: "Toggle pencil markup", copy: "Draw temporary annotations over the canvas." },
   { id: "popTerminal", label: "Pop terminal out or put it back", copy: "Move the selected agent terminal between drawer and canvas card." },
   { id: "duplicateAgent", label: "Duplicate the selected agent", copy: "Spawn the same CLI in the same workspace, offset from the selection." },
-  { id: "undoMove", label: "Undo card movement", copy: "Reverse the latest card move or gather operation." },
+  { id: "undoMove", label: "Undo layout change", copy: "Reverse the latest card move, resize, or gather without overwriting concurrent changes." },
+  { id: "redoMove", label: "Redo layout change", copy: "Reapply the latest undone card move, resize, or gather while it is still conflict-free." },
 ];
 
 export const DEFAULT_SHORTCUT_BINDINGS: ShortcutBindings = {
@@ -39,6 +41,7 @@ export const DEFAULT_SHORTCUT_BINDINGS: ShortcutBindings = {
   popTerminal: { key: "`", mod: true, shift: false, alt: false },
   duplicateAgent: { key: "d", mod: true, shift: false, alt: false },
   undoMove: { key: "z", mod: true, shift: false, alt: false },
+  redoMove: { key: "z", mod: true, shift: true, alt: false },
 };
 
 function normalizeKey(key: string): string {

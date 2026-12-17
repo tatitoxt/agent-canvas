@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useReactFlow, type OnNodeDrag } from "@xyflow/react";
 import { useBoard } from "../store/board";
+import { layoutEntityForId, readLayoutPoint, sameLayoutPoint } from "../store/layout-history";
 
 /** Node drag wiring: drop-to-place ghost, drag lifecycle tracking, drop on
  * board tabs to move cards across boards, and the opt-in alignment snap. */
@@ -119,19 +120,27 @@ export function useNodeDragDrop(activeDrags: React.RefObject<Set<string>>) {
     const s0 = useBoard.getState().snapAlign ? snapFor(node) : { dx: 0, dy: 0 };
     // Every card in a multi-select drag lands with the same snap delta —
     // writing back only the primary used to lose the others' positions.
+    const st = useBoard.getState();
+    const ops = [];
     for (const n of dragged) {
       const x = n.position.x + s0.dx;
       const y = n.position.y + s0.dy;
-      if (n.id.startsWith("shape-")) {
-        moveShape(n.id, x, y);
+      const entity = layoutEntityForId(st, n.id, st.activeBoard, n.type);
+      const before = readLayoutPoint(st, entity);
+      const after = before ? { ...before, x, y } : { x, y };
+      const movable = n.id.startsWith("shape-") || n.type === "shape" || n.id.startsWith("panel-") || n.id.startsWith("term-") || agents[n.id] || workspaces[n.id] || n.id.startsWith("web-") || n.id.startsWith("orch-") || n.id.startsWith("md-");
+      if (movable && !sameLayoutPoint(before, after)) ops.push({ entity, before, after });
+      if (n.id.startsWith("shape-") || n.type === "shape") {
+        moveShape(n.id, x, y, false);
       } else if (n.id.startsWith("panel-")) {
-        useBoard.getState().movePanelNode(n.id, x, y);
+        st.movePanelNode(n.id, x, y, false);
       } else if (n.id.startsWith("term-")) {
-        useBoard.getState().moveTermNode(n.id, x, y);
+        st.moveTermNode(n.id, x, y, false);
       } else if (agents[n.id] || workspaces[n.id] || n.id.startsWith("web-") || n.id.startsWith("orch-") || n.id.startsWith("md-")) {
-        moveNode(n.id, x, y);
+        moveNode(n.id, x, y, false);
       }
     }
+    st.recordLayoutTransaction("move", dragged.length > 1 ? "multi-card move" : "card move", ops);
   };
 
   return { dragGhost, onNodeDrag, onNodeDragStart, onNodeDragStop };

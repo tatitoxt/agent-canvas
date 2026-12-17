@@ -134,7 +134,7 @@ export const Topbar = memo(function Topbar({
   tools: ToolsMenuActions;
 }) {
   countRender("Topbar");
-  const lastGather = useBoard((s) => s.lastGather);
+  const canUndoGather = useBoard((s) => s.moveHistory[s.moveHistory.length - 1]?.kind === "gather");
   const connected = useBoard((s) => s.connected);
   const workspaces = useBoard((s) => s.workspaces);
   const agents = useBoard((s) => s.agents);
@@ -514,7 +514,7 @@ export const Topbar = memo(function Topbar({
               <div className="cv-section-label" style={sectionLabel}>Tasks</div>
               {tasks.map(([id, n], i) => row("newtask", n.task?.run ?? `Draft ${i + 1}`, n.task?.text || "Open draft", () => {
                 const s = useBoard.getState();
-                if (n.collapsed) s.collapsePanelNode(id);
+                if (n.collapsed) s.collapsePanelNode(id, false);
                 s.bringCardToFront(id);
                 s.requestFocus(id);
               }))}
@@ -720,7 +720,7 @@ export const Topbar = memo(function Topbar({
         >
           <Icon name="gather" size={16} color="var(--cv-ink-dim)" />
         </button>
-        {lastGather && (
+        {canUndoGather && (
           <button
             className="glass-pill"
             style={{ ...iconBtn(false), background: "transparent", border: "none" }}

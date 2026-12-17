@@ -91,4 +91,13 @@ test("gather grids into view and undo restores positions + drops the frame", asy
     expect(restored.panels[id].x).toBe(scattered.panelNodes.main[id].x);
     expect(restored.panels[id].y).toBe(scattered.panelNodes.main[id].y);
   }
+
+  // Redo is the shift variant of the editable undo binding (Ctrl+Shift+Z in
+  // the Linux CI browser): the same atomic transaction moves the cards forward
+  // and restores the group frame instead of replaying four independent moves.
+  await page.keyboard.press("Control+Shift+Z");
+  await expect.poll(readPanels).toEqual(gathered.panels);
+  await expect(page.locator(".react-flow__node-shape")).toHaveCount(1);
+  const redoShapes = await page.evaluate(() => window.__cvStore("cv-shapes")?.main);
+  expect(Object.values(redoShapes).filter((shape: any) => shape.group && shape.text?.startsWith("Group"))).toHaveLength(1);
 });

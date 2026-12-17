@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef } from "react";
 import { applyNodeChanges, useNodesState, useReactFlow, type Node, type NodeChange } from "@xyflow/react";
 import { useBoard } from "../store/board";
+import { layoutEntityForId, readLayoutPoint, sameLayoutPoint } from "../store/layout-history";
 import { countRender } from "../lib/renderProbe";
 import type { BoardNodeData } from "./types";
 
@@ -105,14 +106,20 @@ export function useRfNodeSync(baseNodes: Node<BoardNodeData>[]) {
       // imperatively instead; only the flag cleanup stays in the updater,
       // and it is pure.
       const st = useBoard.getState();
+      const ops = [];
       for (const n of getNodes()) {
         if (!ids.has(n.id)) continue;
         const { x, y } = n.position;
-        if (n.id.startsWith("shape-")) st.moveShape(n.id, x, y);
-        else if (n.id.startsWith("panel-")) st.movePanelNode(n.id, x, y);
-        else if (n.id.startsWith("term-")) st.moveTermNode(n.id, x, y);
-        else st.moveNode(n.id, x, y);
+        const entity = layoutEntityForId(st, n.id, st.activeBoard, n.type);
+        const before = readLayoutPoint(st, entity);
+        const after = before ? { ...before, x, y } : { x, y };
+        if (!sameLayoutPoint(before, after)) ops.push({ entity, before, after });
+        if (n.id.startsWith("shape-") || n.type === "shape") st.moveShape(n.id, x, y, false);
+        else if (n.id.startsWith("panel-")) st.movePanelNode(n.id, x, y, false);
+        else if (n.id.startsWith("term-")) st.moveTermNode(n.id, x, y, false);
+        else st.moveNode(n.id, x, y, false);
       }
+      st.recordLayoutTransaction("move", ids.size > 1 ? "multi-card move" : "card move", ops);
       setRfNodes((ns) => ns.map((n) => (ids.has(n.id) ? { ...n, dragging: false } : n)));
     };
     window.addEventListener("blur", rescue);

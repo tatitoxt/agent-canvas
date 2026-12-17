@@ -91,16 +91,16 @@ export function useCanvasShortcuts({
           if (p) st.setPendingSpawnPos({ x: p.x + 60, y: p.y + 60 });
           st.spawn(a.name, a.command ?? "bash", a.workspace_id ?? undefined, a.permission);
         }
+      } else if (matches("redoMove")) {
+        const t = e.target as HTMLElement;
+        if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)) return;
+        e.preventDefault();
+        useBoard.getState().redoMove();
       } else if (matches("undoMove")) {
         const t = e.target as HTMLElement;
         if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)) return;
         e.preventDefault();
-        const st = useBoard.getState();
-        // Gather is one atomic layout operation even though it moves many
-        // cards. Cmd+Z should reverse the grouping first, not minesweep the
-        // user's older one-card move history.
-        if (st.lastGather) st.undoGather();
-        else st.undoMove();
+        useBoard.getState().undoMove();
       } else if ((e.metaKey || e.ctrlKey) && /^[1-9]$/.test(e.key)) {
         e.preventDefault();
         const st = useBoard.getState();

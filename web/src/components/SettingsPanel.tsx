@@ -332,7 +332,9 @@ export function SettingsPanel() {
   const connect = useBoard((s) => s.connect);
   const clearDone = useBoard((s) => s.clearDone);
   const undoMove = useBoard((s) => s.undoMove);
+  const redoMove = useBoard((s) => s.redoMove);
   const moveHistory = useBoard((s) => s.moveHistory);
+  const redoHistory = useBoard((s) => s.redoHistory);
   const panelSummaries = useBoard((s) => s.panelSummaries);
   const togglePanelSummaries = useBoard((s) => s.togglePanelSummaries);
   const snapAlign = useBoard((s) => s.snapAlign);
@@ -846,14 +848,23 @@ export function SettingsPanel() {
                       {cleared == null ? "clear exited agents" : cleared > 0 ? `cleared ${cleared} exited` : "no exited agents"}
                     </button>
                   </SettingsRow>
-                  <SettingsRow label="Undo card movement" copy="Step back through card moves made in this session.">
-                    <button
-                      className="glass settings-small-button"
-                      disabled={!moveHistory.length}
-                      onClick={() => undoMove()}
-                    >
-                      undo move{moveHistory.length ? ` (${moveHistory.length})` : ""}
-                    </button>
+                  <SettingsRow label="Undo/redo layout changes" copy="Step back or reapply card moves, resizes, and gathers without overwriting concurrent changes.">
+                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                      <button
+                        className="glass settings-small-button"
+                        disabled={!moveHistory.length}
+                        onClick={() => undoMove()}
+                      >
+                        undo layout{moveHistory.length ? ` (${moveHistory.length})` : ""}
+                      </button>
+                      <button
+                        className="glass settings-small-button"
+                        disabled={!redoHistory.length}
+                        onClick={() => redoMove()}
+                      >
+                        redo layout{redoHistory.length ? ` (${redoHistory.length})` : ""}
+                      </button>
+                    </div>
                   </SettingsRow>
                   </div>
                 </SettingsSection>

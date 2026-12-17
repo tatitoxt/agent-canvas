@@ -288,14 +288,14 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
             const pSpawn = get().pendingSpawnPos;
             if (pSpawn) {
               set({ pendingSpawnPos: null });
-              get().moveNode(msg.agent_id, pSpawn.x, pSpawn.y);
+              get().moveNode(msg.agent_id, pSpawn.x, pSpawn.y, false);
             }
             const namedSpawn = get().pendingSpawnPositions[msg.name];
             if (namedSpawn) {
               const pendingSpawnPositions = { ...get().pendingSpawnPositions };
               delete pendingSpawnPositions[msg.name];
               set({ pendingSpawnPositions });
-              get().moveNode(msg.agent_id, namedSpawn.x, namedSpawn.y);
+              get().moveNode(msg.agent_id, namedSpawn.x, namedSpawn.y, false);
             }
             // Workspace children need a frozen birth position. Their implicit
             // fallback is a vertical stack, so a child inserted after an
@@ -308,7 +308,7 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
                 const wsSize = st.workspaceSizes[msg.workspace_id] ?? { w: 900, h: 540 };
                 const neededHeight = 100 + (spot.row + 1) * (DEFAULT_AGENT_CARD_SIZE.h + AGENT_CARD_GAP);
                 if (neededHeight > wsSize.h) {
-                  get().resizeWorkspace(msg.workspace_id, Math.max(wsSize.w, 520), neededHeight);
+                  get().resizeWorkspace(msg.workspace_id, Math.max(wsSize.w, 520), neededHeight, undefined, false);
                 }
                 get().moveNode(msg.agent_id, spot.x, spot.y, false);
               }
@@ -707,7 +707,7 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
                 : undefined
             );
             if (matchedRequestId) clearPendingAgentName(childName, matchedRequestId);
-            if (pending?.position) get().moveNode(msg.to, pending.position.x, pending.position.y);
+            if (pending?.position) get().moveNode(msg.to, pending.position.x, pending.position.y, false);
             if (pending?.purpose === "handoff") {
               const parentName = get().agents[msg.from]?.name ?? msg.from;
               get().notify(`handoff: ${parentName} → ${childName}`);
@@ -746,7 +746,7 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
             const pending = takeDelegationRequest(msg.request_id);
             const name = pending?.name ?? msg.to;
             clearPendingAgentName(name, msg.request_id);
-            if (pending?.position) get().moveNode(msg.to, pending.position.x, pending.position.y);
+            if (pending?.position) get().moveNode(msg.to, pending.position.x, pending.position.y, false);
             if (!edges[msg.edge_id]) {
               set({
                 edges: {
@@ -1044,6 +1044,7 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
               pendingPtyResize,
               ptyBuffers,
               positions,
+              ...(changingCanvas ? { moveHistory: [], redoHistory: [] } : {}),
               edges,
               dismissedReturns: loadCanvasValue(DISMISSED_RETURNS_KEY, snapshotCanvasId, previousCanvasId, get().dismissedReturns),
               notificationLog: notificationCenter.entries,

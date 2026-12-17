@@ -608,7 +608,7 @@ export const AgentNode = memo(function AgentNode({ id, data, selected, width, he
               <button type="button" onClick={e => {
                 e.stopPropagation();
                 const s = useBoard.getState();
-                if (s.panelNodes[s.activeBoard]?.[linkedTask]?.collapsed) s.collapsePanelNode(linkedTask);
+                if (s.panelNodes[s.activeBoard]?.[linkedTask]?.collapsed) s.collapsePanelNode(linkedTask, false);
                 s.bringCardToFront(linkedTask);
                 s.requestFocus(linkedTask);
               }}><Icon name="newtask" size={13} />Show task</button>

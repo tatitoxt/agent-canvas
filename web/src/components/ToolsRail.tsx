@@ -123,7 +123,7 @@ export function ToolsMenu({
     if (!target) onSelect(key);
     else {
       const board = useBoard.getState();
-      if (target.collapsed) board.collapsePanelNode(target.id);
+      if (target.collapsed) board.collapsePanelNode(target.id, false);
       board.bringCardToFront(target.id);
       board.requestFocus(target.id);
     }

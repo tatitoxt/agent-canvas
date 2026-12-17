@@ -315,11 +315,10 @@ export function createDexSlice(set: DexSet, get: DexGet, deps: DexSliceDeps): Pi
       return "gather undone";
     }
     if (/^(?:undo|deshacer|deshacer movimiento)$/.test(t)) {
-      if (get().lastGather) {
-        get().undoGather();
-        return "gather undone";
-      }
-      return undoMove() ? "undid last move" : "nothing to undo";
+      return undoMove() ? "undid last layout change" : "nothing to undo";
+    }
+    if (/^(?:redo|rehacer)$/.test(t)) {
+      return get().redoMove() ? "redid last layout change" : "nothing to redo";
     }
     if (/^(?:fit|fit view|reset view|zoom to fit|overview|encuadrar|ajustar vista)$/.test(t)) {
       requestView();
