@@ -1054,6 +1054,7 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
               approvalAckSupported: msg.features?.includes("approval_ack") ?? false,
               coordinatorInputAckSupported: msg.features?.includes("coordinator_input_ack") ?? false,
               planTaskLaunchSupported: msg.features?.includes("plan_task_launch") ?? false,
+              planTaskDependencyEditSupported: msg.features?.includes("plan_task_dependency_edit") ?? false,
               repoUrl: msg.repo_url ?? null,
               gitAvailability: msg.git_availability ?? "missing",
               canvasId: snapshotCanvasId,

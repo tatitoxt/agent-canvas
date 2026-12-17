@@ -37,6 +37,7 @@ fn usage() -> ! {
            task attach ID --kind K --title T [--path P] [--text T]\n\
            task set-state ID --state S [--reason R]\n\
            task set-autonomy ID --autonomy A\n\
+           task deps ID (--depends id:1,key [--add] | --clear)\n\
            task export [--file F] [--events] [--board B]  export the visible plan as canonical JSON\n\
            init [--dir .] [--force]  install the portable agent skill files\n\
            slack post --channel C --text T [--connector ID]\n\
@@ -246,7 +247,7 @@ For several tasks use `canvasctl task batch --file plan.json`, where `plan.json`
 ]
 ```
 
-Numeric dependency ids use the explicit `id:N` CLI form because numeric strings are valid task keys: `--depends id:12,other-key`.
+Numeric dependency ids use the explicit `id:N` CLI form because numeric strings are valid task keys: `--depends id:12,other-key`. Operators can repair graph edges with `canvasctl task deps ID --depends implement-x,id:12`, add edges without replacing concurrent edits using `--add`, or clear them with `--clear`; agents cannot self-edit dependencies.
 
 ## Rules
 
@@ -714,6 +715,33 @@ pub async fn run(args: Vec<String>) -> Result<()> {
                     "task_id": positional_task_id(args)?,
                     "autonomy": flag(args, "--autonomy").context("--autonomy is required")?,
                 }),
+                "deps" => {
+                    let task_id = positional_task_id(args)?;
+                    let additive = has_flag(args, "--add");
+                    let clear = has_flag(args, "--clear");
+                    if additive && clear {
+                        bail!("task deps cannot combine --add and --clear");
+                    }
+                    if clear && flag(args, "--depends").is_some() {
+                        bail!("task deps cannot combine --clear and --depends");
+                    }
+                    let depends_on = if clear {
+                        Vec::new()
+                    } else {
+                        flag(args, "--depends")
+                            .context("task deps requires --depends or --clear")?
+                            .split(',')
+                            .map(str::trim)
+                            .filter(|part| !part.is_empty())
+                            .map(dependency_cli_ref)
+                            .collect::<Result<Vec<_>>>()?
+                    };
+                    json!({
+                        "op": if additive { "add_dependencies" } else { "set_dependencies" },
+                        "task_id": task_id,
+                        "depends_on": depends_on,
+                    })
+                }
                 "note" => json!({
                     "op": "note",
                     "task_id": positional_task_id(args)?,

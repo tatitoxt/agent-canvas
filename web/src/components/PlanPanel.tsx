@@ -13,6 +13,7 @@ import {
 } from "../store/planUi";
 import type { PlanTaskAction, PlanTaskAutonomy, PlanTaskData, PlanTaskState, SnapshotPlanTask } from "../daemon/client";
 import { layoutPlanGraph, planTaskLineage } from "../lib/planGraph";
+import { suggestPlanDependencies, type PlanDependencySuggestion } from "../lib/planDependencySuggestions";
 import { EmptyState } from "./EmptyState";
 import { usePanelActions } from "./panelCtx";
 import { panelRoot } from "./panelChrome";
@@ -363,6 +364,7 @@ function PlanPanelInner({ panelId }: { panelId?: string }) {
   const agents = useBoard((state) => state.agents);
   const notify = useBoard((state) => state.notify);
   const planTaskLaunchSupported = useBoard((state) => state.planTaskLaunchSupported);
+  const planTaskDependencyEditSupported = useBoard((state) => state.planTaskDependencyEditSupported);
   const spawn = useBoard((state) => state.spawn);
   const setReviewAgent = useBoard((state) => state.setReviewAgent);
   const openPanelNode = useBoard((state) => state.openPanelNode);
@@ -490,6 +492,15 @@ function PlanPanelInner({ panelId }: { panelId?: string }) {
     () => selected ? planTaskLineage(tasks, selected.id) : { upstream: new Set<number>(), downstream: new Set<number>() },
     [tasks, selected],
   );
+  const dependencySuggestions = useMemo(
+    () => planTaskDependencyEditSupported ? suggestPlanDependencies(
+      tasks,
+      Object.values(agents).filter((agent) =>
+        (agent.worktree || agent.branch) && (agent.status !== "exited" || (agent.files ?? 0) > 0),
+      ),
+    ) : [],
+    [tasks, agents, planTaskDependencyEditSupported],
+  );
 
   const run = async (action: PlanTaskAction, success?: string): Promise<PlanTaskData | null> => {
     const client = getDaemonClient();
@@ -508,6 +519,17 @@ function PlanPanelInner({ panelId }: { panelId?: string }) {
     } finally {
       setBusy(false);
     }
+  };
+
+  const applyDependencySuggestion = async (suggestion: PlanDependencySuggestion) => {
+    const downstream = byId.get(suggestion.downstreamId);
+    const upstream = byId.get(suggestion.upstreamId);
+    if (!downstream || !upstream || downstream.depends_on.includes(suggestion.upstreamId)) return;
+    await run({
+      op: "add_dependencies",
+      task_id: downstream.id,
+      depends_on: [suggestion.upstreamId],
+    }, `${taskKey(downstream)} now waits for ${taskKey(upstream)}.`);
   };
 
   const submitDraft = async () => {
@@ -739,6 +761,41 @@ function PlanPanelInner({ panelId }: { panelId?: string }) {
             <button type="submit" className="plan-button primary" disabled={!title.trim() || busy}>Add proposal</button>
           </div>
         </form>
+      )}
+
+      {dependencySuggestions.length > 0 && (
+        <div className="plan-dependency-suggestions" data-testid="plan-dependency-suggestions">
+          <div className="plan-suggestion-heading">
+            <strong>Conflict radar ordering</strong>
+            <span>{dependencySuggestions.length} suggestion{dependencySuggestions.length === 1 ? "" : "s"}</span>
+          </div>
+          {dependencySuggestions.slice(0, 2).map((suggestion) => {
+            const upstream = byId.get(suggestion.upstreamId);
+            const downstream = byId.get(suggestion.downstreamId);
+            if (!upstream || !downstream) return null;
+            return (
+              <div className="plan-suggestion-row" key={`${suggestion.upstreamId}-${suggestion.downstreamId}`}>
+                <div className="plan-suggestion-copy">
+                  <span>{taskKey(downstream)} should wait for {taskKey(upstream)}</span>
+                  <small title={suggestion.paths.join("\n")}>
+                    {suggestion.paths.slice(0, 2).join(" · ")}{suggestion.paths.length > 2 ? ` · +${suggestion.paths.length - 2}` : ""}
+                  </small>
+                </div>
+                <button
+                  type="button"
+                  className="plan-button subtle"
+                  disabled={busy}
+                  onClick={() => void applyDependencySuggestion(suggestion)}
+                >
+                  Add dependency
+                </button>
+              </div>
+            );
+          })}
+          {dependencySuggestions.length > 2 && (
+            <div className="plan-suggestion-more">+{dependencySuggestions.length - 2} more overlap{dependencySuggestions.length - 2 === 1 ? "" : "s"}</div>
+          )}
+        </div>
       )}
 
       <div className="plan-body">

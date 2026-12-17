@@ -119,6 +119,8 @@ graph stored in SQLite. `action` is internally tagged by `op`; schemas live in
 | `start` | `task_id`, `agent_id?` | Move a ready `todo` task to `doing` and link its worker. Agent credentials always claim it for themselves. |
 | `set_state` | `task_id`, `state`, `reason?` | Operator-only governance transition: accept `proposed → todo`, complete `review → done`, reject, send review back to `doing`, or reopen `rejected → todo`. Direct entry into `doing` uses `start`. |
 | `set_autonomy` | `task_id`, `autonomy` | Operator-only bounded-autonomy policy. `yolo` approves the target and its executable upstream proposals; `stop_before` approves upstream work but leaves the boundary proposed. Tightening an unstarted `todo` task to `stop_before` restores its proposed gate. |
+| `set_dependencies` | `task_id`, `depends_on` | Operator-only atomic replacement of a non-terminal task's dependency edges. References resolve in the task's existing scope, duplicates collapse, cycles abort the transaction, and active downstream autonomy chains are re-evaluated so newly added upstream proposals follow the same gates. |
+| `add_dependencies` | `task_id`, `depends_on` | Operator-only union edit used when adding ordering hints: existing edges are preserved even if another operator edited them concurrently, while new references still undergo the same scope, cycle, terminal and autonomy-chain validation. Clients should use this only when the snapshot advertises `plan_task_dependency_edit`. |
 | `note` | `task_id`, `body` | Append a durable progress note. |
 | `ask` | `task_id`, `question` | Record a pending human question on a `doing` task. |
 | `answer` | `task_id`, `answer` | Operator-only answer; clears the pending question and appends it to the audit log. |

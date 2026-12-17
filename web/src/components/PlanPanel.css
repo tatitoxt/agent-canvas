@@ -160,6 +160,65 @@
   cursor: default;
 }
 
+.plan-dependency-suggestions {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--cv-glass-edge);
+  background: color-mix(in srgb, var(--cv-ink) 3%, transparent);
+}
+
+.plan-suggestion-heading {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  color: var(--cv-ink-faint);
+  font-size: var(--cv-text-xxs);
+}
+
+.plan-suggestion-heading strong {
+  color: var(--cv-ink);
+  font-weight: 650;
+}
+
+.plan-suggestion-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.plan-suggestion-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.plan-suggestion-copy span,
+.plan-suggestion-copy small,
+.plan-suggestion-more {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.plan-suggestion-copy span {
+  color: var(--cv-ink);
+  font-size: var(--cv-text-xxs);
+  font-weight: 600;
+}
+
+.plan-suggestion-copy small,
+.plan-suggestion-more {
+  color: var(--cv-ink-faint);
+  font-family: var(--cv-mono, ui-monospace, monospace);
+  font-size: var(--cv-text-xxs);
+}
+
 .plan-body {
   flex: 1;
   min-height: 0;
