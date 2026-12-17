@@ -573,7 +573,7 @@ function PlanPanelInner({ panelId }: { panelId?: string }) {
       ? "YOLO chain approved."
       : nextAutonomy === "stop_before"
         ? "Stop-before boundary set."
-        : "Review policy restored.";
+        : "Default review policy restored.";
     await run({ op: "set_autonomy", task_id: selected.id, autonomy: nextAutonomy }, success);
   };
 
