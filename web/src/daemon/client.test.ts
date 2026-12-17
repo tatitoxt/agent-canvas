@@ -188,6 +188,13 @@ describe("CanvasClient PTY transport errors", () => {
     });
   });
 
+  it("upgrades daemon websocket traffic to wss when the app is loaded over https", () => {
+    vi.stubGlobal("WebSocket", MockWebSocket);
+    vi.stubGlobal("location", { protocol: "https:", host: "canvas.example.com" });
+    createClient();
+    expect(MockWebSocket.url).toBe("wss://canvas.example.com/ws");
+  });
+
   it("reports a dropped offline control action once until reconnect", () => {
     vi.stubGlobal("WebSocket", MockWebSocket);
     const { client, errors } = createClient();
