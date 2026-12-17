@@ -943,7 +943,7 @@ function PlanPanelInner({ panelId }: { panelId?: string }) {
                     (lineage.upstream.has(edge.from) && lineage.upstream.has(edge.to)) ||
                     (lineage.downstream.has(edge.from) && lineage.downstream.has(edge.to)));
                   const dimmed = !pickingEdges && selected && !active;
-                  return <path key={edge.id} className={`plan-edge${active ? " active" : ""}${dimmed ? " dimmed" : ""}`} d={edge.path} />;
+                  return <path key={edge.id} className={`plan-edge${edge.redundant ? " redundant" : ""}${active ? " active" : ""}${dimmed ? " dimmed" : ""}`} d={edge.path} />;
                 })}
               </svg>
               {displayedGraph.nodes.map((node) => {
