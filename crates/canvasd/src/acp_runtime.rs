@@ -513,6 +513,7 @@ async fn run_session(
                 };
                 match message {
                     SessionMessage::PromptResponse(response) => {
+                        cancel_pending_permissions(&mut pending_permissions, &events);
                         prompt_active = false;
                         cancel_active = false;
                         let (stop_reason, error) = match response {
@@ -556,7 +557,7 @@ async fn run_session(
                                 request,
                                 responder: responder.cast(),
                             };
-                            if cancel_active {
+                            if cancel_active || !prompt_active {
                                 match pending.responder.respond(RequestPermissionResponse::new(
                                     RequestPermissionOutcome::Cancelled,
                                 )) {
@@ -759,6 +760,34 @@ for line in sys.stdin:
                 "toolCall": {"toolCallId":f"tool-{index}","title":"Fixture command"},
                 "options": [{"optionId":"allow","name":"Allow once","kind":"allow_once"}]
             }})
+"#,
+        )
+    }
+
+    fn late_after_finish_agent(dir: &Path) -> PathBuf {
+        write_agent(
+            dir,
+            "late-after-finish-acp.py",
+            r#"#!/usr/bin/env python3
+import json, sys
+
+for line in sys.stdin:
+    msg = json.loads(line)
+    method = msg.get("method")
+    def send(value):
+        sys.stdout.write(json.dumps(value) + "\n")
+        sys.stdout.flush()
+    if method == "initialize":
+        send({"jsonrpc":"2.0","id":msg["id"],"result":{"protocolVersion":1,"agentCapabilities":{}}})
+    elif method == "session/new":
+        send({"jsonrpc":"2.0","id":msg["id"],"result":{"sessionId":"late-runtime"}})
+    elif method == "session/prompt":
+        send({"jsonrpc":"2.0","id":msg["id"],"result":{"stopReason":"end_turn"}})
+        send({"jsonrpc":"2.0","id":"perm-after-finish","method":"session/request_permission","params":{
+            "sessionId": msg["params"]["sessionId"],
+            "toolCall": {"toolCallId":"late-tool","title":"Late fixture command"},
+            "options": [{"optionId":"allow","name":"Allow once","kind":"allow_once"}]
+        }})
 "#,
         )
     }
@@ -1006,6 +1035,40 @@ for line in sys.stdin:
                 assert_eq!(error, None);
             }
             event => panic!("unexpected finish event: {event:?}"),
+        }
+        runtime.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn runtime_cancels_permission_requests_outside_an_active_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let agent = late_after_finish_agent(dir.path());
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let runtime =
+            AcpRuntime::start(config(agent.to_string_lossy().to_string(), dir.path()), tx).unwrap();
+        assert!(matches!(
+            next_event(&mut rx).await,
+            AcpRuntimeEvent::SessionStarted { .. }
+        ));
+        runtime.send_prompt("finish first").await.unwrap();
+        assert!(matches!(
+            next_event(&mut rx).await,
+            AcpRuntimeEvent::PromptFinished { .. }
+        ));
+        let permission_id = match next_event(&mut rx).await {
+            AcpRuntimeEvent::PermissionRequested { permission_id, .. } => permission_id,
+            event => panic!("unexpected outside-turn permission event: {event:?}"),
+        };
+        match next_event(&mut rx).await {
+            AcpRuntimeEvent::PermissionResolved {
+                permission_id: resolved,
+                decision,
+                ..
+            } => {
+                assert_eq!(resolved, permission_id);
+                assert_eq!(decision, "cancelled");
+            }
+            event => panic!("unexpected outside-turn permission resolution: {event:?}"),
         }
         runtime.shutdown().await;
     }
