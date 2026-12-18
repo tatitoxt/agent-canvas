@@ -170,6 +170,17 @@ fn permission_snapshot(
     })
 }
 
+fn acp_restore_supported(agent_capabilities: &serde_json::Value) -> bool {
+    agent_capabilities
+        .get("loadSession")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false)
+        || agent_capabilities
+            .get("sessionCapabilities")
+            .and_then(|capabilities| capabilities.get("resume"))
+            .is_some_and(|resume| !resume.is_null())
+}
+
 fn wait_for_receipt_finalization(store: &Store, request_id: Option<&str>) {
     let Some(request_id) = request_id else {
         return;
@@ -202,6 +213,9 @@ fn handle_event(
         AcpConversationEvent::SessionStarted {
             agent_id,
             session_id,
+            restore,
+            restore_requested,
+            agent_capabilities,
             ..
         } => {
             if let Some(agents) = agents.upgrade() {
@@ -218,11 +232,37 @@ fn handle_event(
                         strategy: "acp-v1".to_string(),
                     });
             descriptor.session_id = Some(session_id);
+            descriptor.strategy = if acp_restore_supported(&agent_capabilities) {
+                "acp-v1-restore".to_string()
+            } else {
+                "acp-v1-no-restore".to_string()
+            };
             if let Err(error) = store.set_agent_session(&agent_id, &descriptor) {
                 warn!(%error, agent_id, "failed to persist ACP provider session id");
+            } else {
+                emit(ServerMsg::SessionUpdated {
+                    agent_id: agent_id.clone(),
+                    session: descriptor.clone(),
+                });
             }
             if let Err(error) = store.ensure_agent_thread(&agent_id) {
                 warn!(%error, agent_id, "failed to refresh ACP thread session metadata");
+            }
+            if restore_requested == "auto" && restore == "new" {
+                if let Err(error) = store.append_thread_event(
+                    &agent_id,
+                    "turn_status",
+                    "system",
+                    "ACP provider session could not be restored; started a new provider session.",
+                    None,
+                    serde_json::json!({
+                        "transport": "acp",
+                        "restore_requested": restore_requested,
+                        "restore": restore,
+                    }),
+                ) {
+                    warn!(%error, agent_id, "failed to record ACP restore fallback");
+                }
             }
             emit(ServerMsg::ThreadChanged {
                 agent_id: agent_id.clone(),

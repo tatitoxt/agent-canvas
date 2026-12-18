@@ -571,6 +571,7 @@ impl Orchestrator {
             automation,
             allow_bot_linkage,
             plan_launch,
+            false,
         )
     }
 
@@ -610,6 +611,7 @@ impl Orchestrator {
             automation,
             false,
             false,
+            false,
         )
     }
 
@@ -631,6 +633,7 @@ impl Orchestrator {
         automation: Option<(u64, bool)>,
         allow_bot_linkage: bool,
         plan_launch: bool,
+        restore_provider_session: bool,
     ) -> Result<(String, Option<String>, RegistrationGate), String> {
         let prepared_session = if existing_id.is_none() {
             crate::cli_session::prepare_session(command)
@@ -715,11 +718,18 @@ impl Orchestrator {
         let configured = workspace_id.and_then(|w| self.store.workspace_chain(w).ok().flatten());
         let chain =
             chain_override.unwrap_or_else(|| chain_for_spawn(configured, command_cli(command)));
+        let acp_session_id = if restore_provider_session {
+            existing_id
+                .and_then(|id| self.store.agent_session(id).ok().flatten())
+                .and_then(|session| crate::cli_session::acp_restore_session_id(Some(&session)))
+        } else {
+            None
+        };
         let mut remaining: Vec<String> = chain.iter().skip(1).cloned().collect();
         let mut cmd_attempt = launch_command.to_string();
         let id = loop {
             let spawned = if let Some(existing_id) = existing_id {
-                self.agents.spawn_with_id(
+                self.agents.spawn_with_id_and_acp_session(
                     existing_id,
                     name,
                     &cmd_attempt,
@@ -729,6 +739,7 @@ impl Orchestrator {
                     out_tx.clone(),
                     exit_tx.clone(),
                     &pty_env,
+                    acp_session_id.clone(),
                 )
             } else if let Some(preallocated_id) = preallocated_id {
                 self.agents.spawn_with_id(
@@ -1224,6 +1235,7 @@ impl Orchestrator {
             None,
             false,
             false,
+            true,
         )?;
         crate::control::restore_automation_guardrail(&self.store, &self.agents, &id);
         let _ = ready.send(());
@@ -1293,6 +1305,7 @@ impl Orchestrator {
             None,
             false,
             false,
+            true,
         );
         let resumed = match resumed {
             Ok(resumed) => resumed,
@@ -1365,6 +1378,7 @@ impl Orchestrator {
             None,
             Some(vec![launch_command.to_string()]),
             None,
+            false,
             false,
             false,
         );
@@ -1470,6 +1484,7 @@ impl Orchestrator {
             None,
             params.bot_reservation_trusted,
             plan_task.is_some(),
+            false,
         )?;
         if let Some(task) = &plan_task {
             if let Err(error) = start_plan_launch(&self.store, task.id, &id) {
@@ -2710,11 +2725,10 @@ for line in sys.stdin:
         assert_eq!(thread.provider.as_deref(), Some("acp"));
         assert_eq!(thread.session_ref.as_deref(), Some("fixture-session"));
         let session = store.agent_session(&agent_id).unwrap().unwrap();
-        assert_eq!(session.strategy, "acp-v1");
-        assert_eq!(
-            serde_json::to_value(&session).unwrap()["capabilities"]["input"],
-            "acp_prompt"
-        );
+        assert_eq!(session.strategy, "acp-v1-no-restore");
+        let serialized = serde_json::to_value(&session).unwrap();
+        assert_eq!(serialized["capabilities"]["input"], "acp_prompt");
+        assert_eq!(serialized["capabilities"]["restore"], "none");
 
         let fast_request = crate::protocol::CoordinatorInputRequest {
             request_id: "acp-req-fast".to_string(),
@@ -2768,5 +2782,188 @@ for line in sys.stdin:
         orchestrator
             .confirm_destructive(&agent_id, "forget")
             .unwrap();
+    }
+    #[tokio::test]
+    async fn acp_respawn_restores_exact_provider_session_through_orchestrator() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        for args in [
+            vec!["init"],
+            vec!["config", "user.email", "canvas@test"],
+            vec!["config", "user.name", "Canvas Test"],
+        ] {
+            assert!(Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(args)
+                .status()
+                .unwrap()
+                .success());
+        }
+        std::fs::write(root.join("README.md"), "fixture\n").unwrap();
+        assert!(Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(["add", "README.md"])
+            .status()
+            .unwrap()
+            .success());
+        assert!(Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(["commit", "-qm", "fixture"])
+            .status()
+            .unwrap()
+            .success());
+
+        let fixture = temp.path().join("acp-restore-fixture.py");
+        let restore_log = temp.path().join("restore-log.txt");
+        std::fs::write(
+            &fixture,
+            r#"#!/usr/bin/env python3
+import json, sys
+from pathlib import Path
+
+log = Path(__file__).with_name("restore-log.txt")
+
+def send(value):
+    sys.stdout.write(json.dumps(value) + "\n")
+    sys.stdout.flush()
+
+for line in sys.stdin:
+    msg = json.loads(line)
+    method = msg.get("method")
+    if method == "initialize":
+        send({"jsonrpc":"2.0","id":msg["id"],"result":{
+            "protocolVersion":1,
+            "agentCapabilities":{"loadSession": True, "sessionCapabilities": {"resume": {}}}
+        }})
+    elif method == "session/new":
+        with log.open("a") as output:
+            output.write("new:orchestrator-exact-session\n")
+        send({"jsonrpc":"2.0","id":msg["id"],"result":{"sessionId":"orchestrator-exact-session"}})
+    elif method == "session/resume":
+        with log.open("a") as output:
+            output.write("resume:" + msg["params"]["sessionId"] + "\n")
+        send({"jsonrpc":"2.0","id":msg["id"],"result":{}})
+    elif method == "session/load":
+        with log.open("a") as output:
+            output.write("load:" + msg["params"]["sessionId"] + "\n")
+        send({"jsonrpc":"2.0","id":msg["id"],"result":{}})
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&fixture, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let store = Arc::new(Store::open(&root).unwrap());
+        let agents = Arc::new(AgentManager::new());
+        let orchestrator = Orchestrator::new(
+            store.clone(),
+            agents.clone(),
+            root.clone(),
+            tokio_task_spawner(),
+        );
+        let control_events = orchestrator.control_sender();
+        crate::acp_control::start_acp_control_plane(store.clone(), &agents, move |message| {
+            let _ = control_events.send(message);
+        })
+        .unwrap();
+
+        let mut control_rx = orchestrator.subscribe_control();
+        let command = format!("acp:{}", fixture.to_string_lossy());
+        let (agent_id, _, ready) = orchestrator
+            .spawn(
+                "acp restore fixture",
+                &command,
+                ".",
+                None,
+                "auto",
+                None,
+                None,
+                None,
+                None,
+                Some(vec![command.clone()]),
+                None,
+                true,
+                false,
+            )
+            .unwrap();
+        let _ = ready.send(());
+        for _ in 0..200 {
+            if store
+                .agent_session(&agent_id)
+                .unwrap()
+                .is_some_and(|session| session.strategy == "acp-v1-restore")
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let session = store.agent_session(&agent_id).unwrap().unwrap();
+        assert_eq!(
+            session.session_id.as_deref(),
+            Some("orchestrator-exact-session")
+        );
+        assert_eq!(session.strategy, "acp-v1-restore");
+        let mut saw_session_updated = false;
+        for _ in 0..50 {
+            let Ok(Ok(message)) =
+                tokio::time::timeout(Duration::from_millis(100), control_rx.recv()).await
+            else {
+                break;
+            };
+            if matches!(
+                message,
+                crate::protocol::ServerMsg::SessionUpdated {
+                    agent_id: updated_agent_id,
+                    session,
+                } if updated_agent_id == agent_id && session.strategy == "acp-v1-restore"
+            ) {
+                saw_session_updated = true;
+                break;
+            }
+        }
+        assert!(
+            saw_session_updated,
+            "operator clients must receive live provider capability refresh"
+        );
+
+        agents.kill(&agent_id).unwrap();
+        let mut exited = false;
+        for _ in 0..200 {
+            if store
+                .agent_record(&agent_id)
+                .unwrap()
+                .is_some_and(|row| row.4 == "exited")
+            {
+                exited = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(exited, "ACP agent did not reach exited state");
+
+        orchestrator.respawn(&agent_id).unwrap();
+        let mut log = String::new();
+        for _ in 0..200 {
+            log = std::fs::read_to_string(&restore_log).unwrap_or_default();
+            if log
+                .lines()
+                .any(|line| line == "resume:orchestrator-exact-session")
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(
+            log.lines()
+                .any(|line| line == "resume:orchestrator-exact-session"),
+            "orchestrator respawn did not use exact provider resume: {log:?}"
+        );
+        assert!(
+            !log.lines().any(|line| line.starts_with("load:")),
+            "resume-capable provider must not fall back to replayed load: {log:?}"
+        );
     }
 }

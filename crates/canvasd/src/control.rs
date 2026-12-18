@@ -1515,6 +1515,7 @@ fn thread_result_visible(identity: &ControlIdentity, msg: &ServerMsg) -> bool {
         ServerMsg::ThreadEvents { .. }
             | ServerMsg::ThreadCleared { .. }
             | ServerMsg::ThreadChanged { .. }
+            | ServerMsg::SessionUpdated { .. }
     ) || matches!(identity, ControlIdentity::Operator)
 }
 

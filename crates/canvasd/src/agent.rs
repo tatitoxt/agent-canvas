@@ -2118,6 +2118,29 @@ impl AgentManager {
         exit_tx: mpsc::UnboundedSender<AgentId>,
         pty_env: &[(String, String)],
     ) -> Result<AgentId> {
+        self.spawn_with_id_and_acp_session(
+            id, name, command, cwd, repo_root, permission, out_tx, exit_tx, pty_env, None,
+        )
+    }
+
+    /// Respawn a persisted identity, optionally carrying the opaque provider
+    /// session reference for structured ACP restoration. Non-ACP commands
+    /// ignore the extra context; `acp:` runtimes use it to prefer exact
+    /// provider resume/load instead of silently starting a fresh conversation.
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_with_id_and_acp_session(
+        &self,
+        id: &str,
+        name: &str,
+        command: &str,
+        cwd: &str,
+        repo_root: &Path,
+        permission: &str,
+        out_tx: mpsc::Sender<(AgentId, Vec<u8>)>,
+        exit_tx: mpsc::UnboundedSender<AgentId>,
+        pty_env: &[(String, String)],
+        acp_session_id: Option<String>,
+    ) -> Result<AgentId> {
         let rel = sanitize_relpath(cwd)?;
         let mut replay_disk = false;
         {
@@ -2175,6 +2198,7 @@ impl AgentManager {
             exit_tx,
             pty_env,
             replay_disk,
+            acp_session_id,
         )
     }
 
@@ -2193,6 +2217,7 @@ impl AgentManager {
         exit_tx: mpsc::UnboundedSender<AgentId>,
         pty_env: &[(String, String)],
         replay_disk: bool,
+        acp_session_id: Option<String>,
     ) -> Result<AgentId> {
         // Allowlisted env: the PTY does not inherit arbitrary session env.
         // Collected into a Vec so the identical list can either populate a
@@ -2272,6 +2297,7 @@ impl AgentManager {
                 permission,
                 &env,
                 exit_tx,
+                acp_session_id,
             );
         }
 
@@ -2396,6 +2422,7 @@ impl AgentManager {
         permission: &str,
         env: &[(String, String)],
         exit_tx: tokio::sync::mpsc::UnboundedSender<AgentId>,
+        acp_session_id: Option<String>,
     ) -> Result<AgentId> {
         let service = self.acp_service()?;
         let control_plane_claimed = self
@@ -2408,16 +2435,6 @@ impl AgentManager {
             control_plane_claimed,
             "ACP control plane is not initialized for this agent manager"
         );
-        service.start_session(AcpConversationStart {
-            agent_id: id.clone(),
-            command: structured_command.to_string(),
-            cwd: spawn_dir.to_path_buf(),
-            restore: AcpRestoreMode::New,
-            session_id: None,
-            startup_timeout: std::time::Duration::from_secs(30),
-            env: env.to_vec(),
-        })?;
-
         let agent = Agent {
             id: id.clone(),
             name: name.to_string(),
@@ -2428,7 +2445,7 @@ impl AgentManager {
             writer_tx: None,
             writer_pending_bytes: None,
             transport: Transport::Acp(AcpTransport {
-                service,
+                service: service.clone(),
                 alive: AtomicBool::new(true),
                 exit_reported: AtomicBool::new(false),
                 exit_tx,
@@ -2442,6 +2459,22 @@ impl AgentManager {
             suspended: std::sync::atomic::AtomicBool::new(false),
         };
         self.agents.lock().unwrap().insert(id.clone(), agent);
+        if let Err(error) = service.start_session(AcpConversationStart {
+            agent_id: id.clone(),
+            command: structured_command.to_string(),
+            cwd: spawn_dir.to_path_buf(),
+            restore: if acp_session_id.is_some() {
+                AcpRestoreMode::Auto
+            } else {
+                AcpRestoreMode::New
+            },
+            session_id: acp_session_id,
+            startup_timeout: std::time::Duration::from_secs(30),
+            env: env.to_vec(),
+        }) {
+            self.agents.lock().unwrap().remove(&id);
+            return Err(error);
+        }
         info!(agent_id = %id, name, command, "structured ACP agent spawned");
         Ok(id)
     }

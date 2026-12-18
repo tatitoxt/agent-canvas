@@ -80,7 +80,7 @@ fn usage() -> ! {
            task export [--file F] [--events] [--board B]  export the visible plan as canonical JSON\n\
            thread show AGENT [--after N] [--limit N] [--thread ID]  read durable conversation events\n\
            thread clear AGENT --yes                    explicitly erase all of the agent's thread events\n\
-           acp probe --cmd \"gemini --acp\" [--cwd .] [--prompt T] [--restore new|load|resume]\n\
+           acp probe --cmd \"gemini --acp\" [--cwd .] [--prompt T] [--restore new|load|resume|auto]\n\
                   [--session-id ID] [--permission reject|allow-once|allow-always] [--timeout N]\n\
            init [--dir .] [--force]  install the portable agent skill files\n\
            slack post --channel C --text T [--connector ID]\n\

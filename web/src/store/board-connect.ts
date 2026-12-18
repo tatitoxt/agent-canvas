@@ -2,7 +2,7 @@ import { uuidV4 } from "../lib/uuid";
 import { taskCommand, taskPrompt } from "./canvasTask";
 import { besideTask } from "./spawnLayout";
 import { dispatchVaultResults } from "./vaultSearchResults";
-import { CanvasClient, type AcpPermissionRequest, type ServerMsg } from "../daemon/client";
+import { CanvasClient, type AcpPermissionRequest, type ServerMsg, type SessionDescriptor } from "../daemon/client";
 import { bootstrapToken } from "../lib/bootstrapToken";
 import { isTauri, TauriCanvasClient } from "../daemon/tauriClient";
 import { replayedPtyBytes } from "../board/ptyAccounting";
@@ -254,6 +254,7 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
     if (client || pendingCanvasClient || (!t && !isTauri())) return;
     let deferredCanvasEvents: Array<() => void> | null = null;
     let canvasSwitchVetoed = false;
+    const pendingSessionUpdates = new Map<string, SessionDescriptor>();
     set({ snapshotPending: true });
     const handlers = {
       onControl: (msg: ServerMsg, draftsSaved = false) => {
@@ -300,10 +301,11 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
                   account_label: pendingAccts.get(msg.name) ?? null,
                   worktree: msg.worktree ?? undefined,
                   private: msg.private === true,
-                  session: msg.session ?? null,
+                  session: pendingSessionUpdates.get(msg.agent_id) ?? msg.session ?? null,
                 },
               },
             });
+            pendingSessionUpdates.delete(msg.agent_id);
             const launch = Object.values(get().panelNodes[msg.board_id ?? "main"] ?? {})
               .find(n => n.task && n.task.run === msg.name && (n.task.bot ? true : taskCommand(n.task) === msg.command))?.task;
             if (launch && !launch.agentId) get().watchTaskStart(msg.agent_id, taskPrompt(launch));
@@ -951,6 +953,27 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
             }
             for (const task of msg.tasks) planTasks[task.id] = task;
             set({ planTasks });
+            break;
+          }
+          case "session_updated": {
+            const agents = get().agents;
+            const agent = agents[msg.agent_id];
+            if (agent) {
+              set({
+                agents: {
+                  ...agents,
+                  [msg.agent_id]: {
+                    ...agent,
+                    session: msg.session,
+                  },
+                },
+              });
+            } else {
+              // ACP startup classification can win the race against the spawn
+              // announcement because the runtime/control-plane writers are
+              // separate. Hold it only until that agent's Spawned arrives.
+              pendingSessionUpdates.set(msg.agent_id, msg.session);
+            }
             break;
           }
           case "thread_changed":

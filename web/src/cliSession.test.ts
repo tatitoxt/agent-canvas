@@ -61,6 +61,22 @@ describe("canContinueProviderConversation", () => {
     ).toBe(false);
   });
 
+
+  it("allows exact ACP continuation only after restorable capability classification", () => {
+    const restorable = {
+      provider: "acp",
+      adapter_version: 1,
+      strategy: "acp-v1-restore",
+      session_id: "opaque-provider-session",
+      capabilities: { input: "acp_prompt" as const, output: "structured_acp" as const, restore: "exact_session" as const },
+    };
+    expect(canContinueProviderConversation("acp:codex-acp", restorable)).toBe(true);
+    expect(canStartFreshProviderConversation("acp:codex-acp", restorable)).toBe(true);
+    expect(providerRestoreTitle("acp:codex-acp", restorable)).toContain("exact saved provider conversation");
+    expect(canContinueProviderConversation("acp:codex-acp", { ...restorable, strategy: "acp-v1-no-restore" })).toBe(false);
+    expect(canContinueProviderConversation("acp:codex-acp", { ...restorable, session_id: null })).toBe(false);
+  });
+
   it("honors declared adapter capabilities and keeps restore copy honest", () => {
     const exact = {
       provider: "claude-code",

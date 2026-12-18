@@ -28,6 +28,10 @@ pub enum AcpRestoreMode {
     New,
     Load,
     Resume,
+    /// Prefer provider-native resume, fall back to load-with-replay, and
+    /// finally to a new session when the agent advertises neither stable
+    /// restoration capability. Runtime/probe reports expose the actual mode.
+    Auto,
 }
 
 impl AcpRestoreMode {
@@ -36,7 +40,8 @@ impl AcpRestoreMode {
             "new" => Ok(Self::New),
             "load" => Ok(Self::Load),
             "resume" => Ok(Self::Resume),
-            _ => bail!("restore must be new, load, or resume"),
+            "auto" => Ok(Self::Auto),
+            _ => bail!("restore must be new, load, resume, or auto"),
         }
     }
 
@@ -45,6 +50,7 @@ impl AcpRestoreMode {
             Self::New => "new",
             Self::Load => "load",
             Self::Resume => "resume",
+            Self::Auto => "auto",
         }
     }
 }
@@ -84,6 +90,7 @@ pub struct AcpProbeReport {
     pub agent_capabilities: Value,
     pub agent_info: Option<Value>,
     pub restore: String,
+    pub restore_requested: String,
     pub session_id: String,
     pub updates: Vec<Value>,
     pub permission_requests: Vec<Value>,
@@ -102,6 +109,7 @@ struct ProbeExchange {
     capabilities: Value,
     agent_info: Option<Value>,
     restore: String,
+    restore_requested: String,
     session_id: String,
     stop_reason: Option<String>,
 }
@@ -253,6 +261,7 @@ async fn probe_exchange(
                 )));
             }
 
+            let mut actual_restore = restore;
             let session_id = match restore {
                 AcpRestoreMode::New => {
                     connection
@@ -296,6 +305,42 @@ async fn probe_exchange(
                         .await?;
                     session_id
                 }
+                AcpRestoreMode::Auto => {
+                    let session_id = requested_session_id
+                        .as_deref()
+                        .map(SessionId::new)
+                        .ok_or_else(|| acp_internal("restore=auto requires --session-id"))?;
+                    if initialize
+                        .agent_capabilities
+                        .session_capabilities
+                        .resume
+                        .is_some()
+                    {
+                        actual_restore = AcpRestoreMode::Resume;
+                        connection
+                            .send_request(ResumeSessionRequest::new(
+                                session_id.clone(),
+                                cwd.clone(),
+                            ))
+                            .block_task()
+                            .await?;
+                        session_id
+                    } else if initialize.agent_capabilities.load_session {
+                        actual_restore = AcpRestoreMode::Load;
+                        connection
+                            .send_request(LoadSessionRequest::new(session_id.clone(), cwd.clone()))
+                            .block_task()
+                            .await?;
+                        session_id
+                    } else {
+                        actual_restore = AcpRestoreMode::New;
+                        connection
+                            .send_request(NewSessionRequest::new(cwd.clone()))
+                            .block_task()
+                            .await?
+                            .session_id
+                    }
+                }
             };
 
             let mut stop_reason = None;
@@ -316,7 +361,8 @@ async fn probe_exchange(
                 protocol_version: u64::from(initialize.protocol_version.as_u16()),
                 capabilities: acp_json(&initialize.agent_capabilities)?,
                 agent_info: initialize.agent_info.as_ref().map(acp_json).transpose()?,
-                restore: restore.as_str().to_string(),
+                restore: actual_restore.as_str().to_string(),
+                restore_requested: restore.as_str().to_string(),
                 session_id: session_id.0.to_string(),
                 stop_reason,
             })
@@ -376,6 +422,7 @@ async fn probe_inner(options: &AcpProbeOptions) -> Result<AcpProbeReport> {
         agent_capabilities: exchange.capabilities,
         agent_info: exchange.agent_info,
         restore: exchange.restore,
+        restore_requested: exchange.restore_requested,
         session_id: exchange.session_id,
         updates: capture.updates.clone(),
         permission_requests: capture.permission_requests.clone(),
@@ -587,6 +634,20 @@ for line in sys.stdin:
             assert_eq!(report.updates.len(), 1);
             assert_eq!(report.updates[0]["content"]["text"], "restored ");
         }
+    }
+
+    #[tokio::test]
+    async fn probe_auto_prefers_resume_and_reports_actual_restore_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let agent = fake_agent(dir.path());
+        let mut opts = options(agent.to_string_lossy().to_string(), dir.path());
+        opts.restore = AcpRestoreMode::Auto;
+        opts.session_id = Some("fake-session".into());
+        opts.prompt = None;
+        let report = probe_acp_agent(&opts).await.unwrap();
+        assert_eq!(report.restore, "resume");
+        assert_eq!(report.restore_requested, "auto");
+        assert_eq!(report.session_id, "fake-session");
     }
 
     #[tokio::test]

@@ -4773,6 +4773,130 @@ for line in sys.stdin:
     path
 }
 
+#[cfg(unix)]
+fn acp_exact_restore_fixture() -> (std::path::PathBuf, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(format!(
+        "canvasd-acp-restore-fixture-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("acp-restore-fixture");
+    let log = dir.join("restore-log.txt");
+    std::fs::write(
+        &path,
+        r#"#!/usr/bin/env python3
+import json, sys
+from pathlib import Path
+
+log = Path(__file__).with_name("restore-log.txt")
+
+def send(value):
+    sys.stdout.write(json.dumps(value) + "\n")
+    sys.stdout.flush()
+
+def record(kind, session_id):
+    with log.open("a") as output:
+        output.write(f"{kind}:{session_id}\n")
+
+for line in sys.stdin:
+    msg = json.loads(line)
+    method = msg.get("method")
+    if method == "initialize":
+        send({"jsonrpc":"2.0","id":msg["id"],"result":{
+            "protocolVersion":1,
+            "agentCapabilities":{"loadSession": True, "sessionCapabilities": {"resume": {}}}
+        }})
+    elif method == "session/new":
+        previous = log.read_text().splitlines() if log.exists() else []
+        session_id = f"fixture-exact-session-{sum(line.startswith('new:') for line in previous) + 1}"
+        record("new", session_id)
+        send({"jsonrpc":"2.0","id":msg["id"],"result":{"sessionId":session_id}})
+    elif method in ("session/load", "session/resume"):
+        session_id = msg["params"]["sessionId"]
+        record("resume" if method == "session/resume" else "load", session_id)
+        send({"jsonrpc":"2.0","id":msg["id"],"result":{}})
+    elif method == "session/prompt":
+        session_id = msg.get("params", {}).get("sessionId", "missing-session")
+        text = "".join(
+            block.get("text", "")
+            for block in msg.get("params", {}).get("prompt", [])
+            if isinstance(block, dict) and block.get("type") == "text"
+        )
+        send({"jsonrpc":"2.0","method":"session/update","params":{
+            "sessionId": session_id,
+            "update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":f"reply {session_id}: {text}"}}
+        }})
+        send({"jsonrpc":"2.0","id":msg["id"],"result":{"stopReason":"end_turn"}})
+"#,
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    (path, log)
+}
+
+#[cfg(unix)]
+fn acp_load_replay_fixture() -> (std::path::PathBuf, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(format!(
+        "canvasd-acp-load-fixture-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("acp-load-fixture");
+    let log = dir.join("load-log.txt");
+    std::fs::write(
+        &path,
+        r#"#!/usr/bin/env python3
+import json, sys
+from pathlib import Path
+
+log = Path(__file__).with_name("load-log.txt")
+
+def send(value):
+    sys.stdout.write(json.dumps(value) + "\n")
+    sys.stdout.flush()
+
+for line in sys.stdin:
+    msg = json.loads(line)
+    method = msg.get("method")
+    if method == "initialize":
+        send({"jsonrpc":"2.0","id":msg["id"],"result":{
+            "protocolVersion":1,
+            "agentCapabilities":{"loadSession": True}
+        }})
+    elif method == "session/new":
+        send({"jsonrpc":"2.0","id":msg["id"],"result":{"sessionId":"fixture-load-session"}})
+    elif method == "session/load":
+        session_id = msg["params"]["sessionId"]
+        with log.open("a") as output:
+            output.write(f"load:{session_id}\n")
+        send({"jsonrpc":"2.0","method":"session/update","params":{
+            "sessionId": session_id,
+            "update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"replay duplicate before"}}
+        }})
+        send({"jsonrpc":"2.0","id":msg["id"],"result":{}})
+    elif method == "session/prompt":
+        session_id = msg.get("params", {}).get("sessionId", "missing-session")
+        text = "".join(
+            block.get("text", "")
+            for block in msg.get("params", {}).get("prompt", [])
+            if isinstance(block, dict) and block.get("type") == "text"
+        )
+        send({"jsonrpc":"2.0","method":"session/update","params":{
+            "sessionId": session_id,
+            "update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":f"reply {session_id}: {text}"}}
+        }})
+        send({"jsonrpc":"2.0","id":msg["id"],"result":{"stopReason":"end_turn"}})
+"#,
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    (path, log)
+}
+
 async fn spawn_control_agent(ws: &mut Ws, name: &str, command: &str) -> String {
     spawn_control_agent_scoped(ws, name, command, None).await
 }
@@ -4873,6 +4997,564 @@ async fn wait_for_thread_events_matching(
         tokio::time::sleep(Duration::from_millis(75)).await;
     }
     events
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn acp_respawn_restores_exact_provider_session_and_fresh_starts_new() {
+    let (fixture, restore_log) = acp_exact_restore_fixture();
+    let d = Daemon::start();
+    let command = format!("acp:{}", fixture.display());
+    let (mut ws, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .expect("ws connect");
+    let snapshot = next_ctrl(&mut ws, Duration::from_secs(3))
+        .await
+        .expect("initial snapshot");
+    let canvas_id = snapshot["canvas_id"].as_str().unwrap().to_string();
+    let agent_id = spawn_control_agent(&mut ws, "acp restore", &command).await;
+
+    let db_path = d.repo.join(".canvas/board.db");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let row = rusqlite::Connection::open(&db_path)
+            .unwrap()
+            .query_row(
+                "SELECT session_id, strategy FROM agent_sessions WHERE agent_id=?1",
+                [&agent_id],
+                |row| Ok((row.get::<_, Option<String>>(0)?, row.get::<_, String>(1)?)),
+            )
+            .ok();
+        if matches!(
+            row,
+            Some((Some(ref session_id), ref strategy))
+                if session_id == "fixture-exact-session-1" && strategy == "acp-v1-restore"
+        ) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "ACP session descriptor was not classified restorable"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let before_data = base64::engine::general_purpose::STANDARD.encode("before restart".as_bytes());
+    ws.send(Message::Text(
+        json!({"cmd":"coordinator_input","agent_id":agent_id,"canvas_id":canvas_id,"board_id":"main","data":before_data,"input_mode":"prompt_text","request_id":"acp-before-restart"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let before = wait_for_thread_events_matching(
+        &mut ws,
+        &agent_id,
+        "acp-before-events",
+        Duration::from_secs(5),
+        |events| {
+            events.iter().any(|event| {
+                event["kind"] == "model_message"
+                    && event["body"] == "reply fixture-exact-session-1: before restart"
+            })
+        },
+    )
+    .await;
+    assert!(
+        before.iter().any(|event| event["kind"] == "model_message"),
+        "initial exact-session prompt did not complete: {before:?}"
+    );
+
+    ws.send(Message::Text(
+        json!({"cmd":"confirm_destructive","agent_id":agent_id,"action":"kill"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let killed = collect_until(&mut ws, Duration::from_secs(5), |m| {
+        m["type"] == "status" && m["agent_id"] == agent_id && m["status"] == "exited"
+    })
+    .await;
+    assert!(
+        killed.iter().any(|m| m["type"] == "status"),
+        "ACP agent should exit before respawn: {killed:?}"
+    );
+
+    ws.send(Message::Text(
+        json!({"cmd":"respawn_agent","agent_id":agent_id})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let respawned = collect_until(&mut ws, Duration::from_secs(6), |m| {
+        m["type"] == "spawned" && m["agent_id"] == agent_id
+    })
+    .await;
+    assert!(
+        respawned.iter().any(|m| m["type"] == "spawned"),
+        "ACP agent did not respawn: {respawned:?}"
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let log = std::fs::read_to_string(&restore_log).unwrap_or_default();
+        if log
+            .lines()
+            .any(|line| line == "resume:fixture-exact-session-1")
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "respawn did not use exact provider resume; restore log: {log:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let after_data = base64::engine::general_purpose::STANDARD.encode("after restart".as_bytes());
+    ws.send(Message::Text(
+        json!({"cmd":"coordinator_input","agent_id":agent_id,"canvas_id":canvas_id,"board_id":"main","data":after_data,"input_mode":"prompt_text","request_id":"acp-after-restart"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let after = wait_for_thread_events_matching(
+        &mut ws,
+        &agent_id,
+        "acp-after-events",
+        Duration::from_secs(5),
+        |events| {
+            events.iter().any(|event| {
+                event["kind"] == "model_message"
+                    && event["body"] == "reply fixture-exact-session-1: after restart"
+            })
+        },
+    )
+    .await;
+    assert!(
+        after.iter().any(|event| {
+            event["kind"] == "model_message"
+                && event["body"] == "reply fixture-exact-session-1: after restart"
+        }),
+        "respawned exact-session prompt did not complete: {after:?}"
+    );
+    assert_eq!(
+        after
+            .iter()
+            .filter(|event| event["kind"] == "model_message")
+            .count(),
+        2,
+        "restore replay must not duplicate durable model history: {after:?}"
+    );
+
+    ws.send(Message::Text(
+        json!({"cmd":"confirm_destructive","agent_id":agent_id,"action":"kill"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let killed_for_resume = collect_until(&mut ws, Duration::from_secs(5), |m| {
+        m["type"] == "status" && m["agent_id"] == agent_id && m["status"] == "exited"
+    })
+    .await;
+    assert!(
+        killed_for_resume.iter().any(|m| m["type"] == "status"),
+        "ACP agent should exit before explicit resume: {killed_for_resume:?}"
+    );
+    ws.send(Message::Text(
+        json!({"cmd":"resume_agent","agent_id":agent_id})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let resumed = collect_until(&mut ws, Duration::from_secs(6), |m| {
+        m["type"] == "spawned" && m["agent_id"] == agent_id
+    })
+    .await;
+    assert!(
+        resumed.iter().any(|m| m["type"] == "spawned"),
+        "explicit ACP resume did not spawn: {resumed:?}"
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let log = std::fs::read_to_string(&restore_log).unwrap_or_default();
+        let resume_count = log
+            .lines()
+            .filter(|line| *line == "resume:fixture-exact-session-1")
+            .count();
+        if resume_count == 2 {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "explicit resume did not reuse the exact provider session; restore log: {log:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let resume_data =
+        base64::engine::general_purpose::STANDARD.encode("after explicit resume".as_bytes());
+    ws.send(Message::Text(
+        json!({"cmd":"coordinator_input","agent_id":agent_id,"canvas_id":canvas_id,"board_id":"main","data":resume_data,"input_mode":"prompt_text","request_id":"acp-after-explicit-resume"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let explicit = wait_for_thread_events_matching(
+        &mut ws,
+        &agent_id,
+        "acp-explicit-resume-events",
+        Duration::from_secs(5),
+        |events| {
+            events.iter().any(|event| {
+                event["kind"] == "model_message"
+                    && event["body"] == "reply fixture-exact-session-1: after explicit resume"
+            })
+        },
+    )
+    .await;
+    assert!(
+        explicit.iter().any(|event| {
+            event["kind"] == "model_message"
+                && event["body"] == "reply fixture-exact-session-1: after explicit resume"
+        }),
+        "explicitly resumed exact-session prompt did not complete: {explicit:?}"
+    );
+    assert_eq!(
+        explicit
+            .iter()
+            .filter(|event| event["kind"] == "model_message")
+            .count(),
+        3,
+        "explicit resume must preserve one continuous durable history: {explicit:?}"
+    );
+
+    ws.send(Message::Text(
+        json!({"cmd":"confirm_destructive","agent_id":agent_id,"action":"kill"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let _killed_again = collect_until(&mut ws, Duration::from_secs(5), |m| {
+        m["type"] == "status" && m["agent_id"] == agent_id && m["status"] == "exited"
+    })
+    .await;
+    ws.send(Message::Text(
+        json!({"cmd":"fresh_agent_session","agent_id":agent_id})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let fresh = collect_until(&mut ws, Duration::from_secs(6), |m| {
+        m["type"] == "spawned" && m["agent_id"] == agent_id
+    })
+    .await;
+    assert!(
+        fresh.iter().any(|m| m["type"] == "spawned"),
+        "fresh ACP session did not spawn: {fresh:?}"
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let log = std::fs::read_to_string(&restore_log).unwrap_or_default();
+        let new_count = log
+            .lines()
+            .filter(|line| line.starts_with("new:fixture-exact-session-"))
+            .count();
+        if new_count == 2 {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "fresh session must not resume the prior provider session; restore log: {log:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let log = std::fs::read_to_string(&restore_log).unwrap_or_default();
+    assert!(
+        log.lines()
+            .any(|line| line == "new:fixture-exact-session-2"),
+        "fresh session must allocate a distinct provider session id: {log:?}"
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let session_id = rusqlite::Connection::open(&db_path)
+            .unwrap()
+            .query_row(
+                "SELECT session_id FROM agent_sessions WHERE agent_id=?1",
+                [&agent_id],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .ok()
+            .flatten();
+        if session_id.as_deref() == Some("fixture-exact-session-2") {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "fresh provider session id did not replace the durable reference"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn acp_legacy_respawn_without_restore_support_degrades_visibly_to_new_session() {
+    let fixture = acp_echo_permission_fixture();
+    let d = Daemon::start();
+    let command = format!("acp:{}", fixture.display());
+    let (mut ws, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .expect("ws connect");
+    let _snapshot = next_ctrl(&mut ws, Duration::from_secs(3))
+        .await
+        .expect("initial snapshot");
+    let agent_id = spawn_control_agent(&mut ws, "acp legacy restore", &command).await;
+
+    let db_path = d.repo.join(".canvas/board.db");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let strategy = rusqlite::Connection::open(&db_path)
+            .unwrap()
+            .query_row(
+                "SELECT strategy FROM agent_sessions WHERE agent_id=?1",
+                [&agent_id],
+                |row| row.get::<_, String>(0),
+            )
+            .ok();
+        if strategy.as_deref() == Some("acp-v1-no-restore") {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "ACP session descriptor was not classified non-restorable"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    rusqlite::Connection::open(&db_path)
+        .unwrap()
+        .execute(
+            "UPDATE agent_sessions SET strategy='acp-v1' WHERE agent_id=?1",
+            [&agent_id],
+        )
+        .unwrap();
+
+    ws.send(Message::Text(
+        json!({"cmd":"confirm_destructive","agent_id":agent_id,"action":"kill"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let killed = collect_until(&mut ws, Duration::from_secs(5), |m| {
+        m["type"] == "status" && m["agent_id"] == agent_id && m["status"] == "exited"
+    })
+    .await;
+    assert!(
+        killed.iter().any(|m| m["type"] == "status"),
+        "legacy ACP agent should exit before respawn: {killed:?}"
+    );
+    ws.send(Message::Text(
+        json!({"cmd":"respawn_agent","agent_id":agent_id})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let respawned = collect_until(&mut ws, Duration::from_secs(6), |m| {
+        m["type"] == "spawned" && m["agent_id"] == agent_id
+    })
+    .await;
+    assert!(
+        respawned.iter().any(|m| m["type"] == "spawned"),
+        "legacy ACP agent did not respawn: {respawned:?}"
+    );
+
+    let events = wait_for_thread_events_matching(
+        &mut ws,
+        &agent_id,
+        "acp-legacy-restore-fallback",
+        Duration::from_secs(5),
+        |events| {
+            events.iter().any(|event| {
+                event["kind"] == "turn_status"
+                    && event["body"]
+                        .as_str()
+                        .is_some_and(|body| body.contains("could not be restored"))
+            })
+        },
+    )
+    .await;
+    let fallback = events.iter().find(|event| {
+        event["kind"] == "turn_status"
+            && event["body"]
+                .as_str()
+                .is_some_and(|body| body.contains("could not be restored"))
+    });
+    assert!(
+        fallback.is_some_and(|event| {
+            event["metadata"]["restore_requested"] == "auto"
+                && event["metadata"]["restore"] == "new"
+        }),
+        "unsupported legacy restore must be honestly degraded to a new provider session: {events:?}"
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let strategy = rusqlite::Connection::open(&db_path)
+            .unwrap()
+            .query_row(
+                "SELECT strategy FROM agent_sessions WHERE agent_id=?1",
+                [&agent_id],
+                |row| row.get::<_, String>(0),
+            )
+            .ok();
+        if strategy.as_deref() == Some("acp-v1-no-restore") {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "fallback provider session was not reclassified non-restorable"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn acp_respawn_load_replay_is_not_duplicated_into_durable_history() {
+    let (fixture, load_log) = acp_load_replay_fixture();
+    let d = Daemon::start();
+    let command = format!("acp:{}", fixture.display());
+    let (mut ws, _) = tokio_tungstenite::connect_async(d.ws_url(&d.token))
+        .await
+        .expect("ws connect");
+    let snapshot = next_ctrl(&mut ws, Duration::from_secs(3))
+        .await
+        .expect("initial snapshot");
+    let canvas_id = snapshot["canvas_id"].as_str().unwrap().to_string();
+    let agent_id = spawn_control_agent(&mut ws, "acp load restore", &command).await;
+
+    let data = base64::engine::general_purpose::STANDARD.encode("before load".as_bytes());
+    ws.send(Message::Text(
+        json!({"cmd":"coordinator_input","agent_id":agent_id,"canvas_id":canvas_id,"board_id":"main","data":data,"input_mode":"prompt_text","request_id":"acp-load-before"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let before = wait_for_thread_events_matching(
+        &mut ws,
+        &agent_id,
+        "acp-load-before-events",
+        Duration::from_secs(5),
+        |events| {
+            events.iter().any(|event| {
+                event["kind"] == "model_message"
+                    && event["body"] == "reply fixture-load-session: before load"
+            })
+        },
+    )
+    .await;
+    assert!(
+        before.iter().any(|event| event["kind"] == "model_message"),
+        "initial load-fixture prompt did not complete: {before:?}"
+    );
+
+    ws.send(Message::Text(
+        json!({"cmd":"confirm_destructive","agent_id":agent_id,"action":"kill"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let _killed = collect_until(&mut ws, Duration::from_secs(5), |m| {
+        m["type"] == "status" && m["agent_id"] == agent_id && m["status"] == "exited"
+    })
+    .await;
+    ws.send(Message::Text(
+        json!({"cmd":"respawn_agent","agent_id":agent_id})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let respawned = collect_until(&mut ws, Duration::from_secs(6), |m| {
+        m["type"] == "spawned" && m["agent_id"] == agent_id
+    })
+    .await;
+    assert!(
+        respawned.iter().any(|m| m["type"] == "spawned"),
+        "load-only ACP agent did not respawn: {respawned:?}"
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let log = std::fs::read_to_string(&load_log).unwrap_or_default();
+        if log.lines().any(|line| line == "load:fixture-load-session") {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "respawn did not fall back to exact session/load; load log: {log:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    let restored = read_thread_events(&mut ws, "acp-load-restored-events", &agent_id).await;
+    let restored_events = restored["data"]["events"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert!(
+        !restored_events.iter().any(|event| event["body"]
+            .as_str()
+            .is_some_and(|body| body.contains("replay duplicate before"))),
+        "session/load replay must not be persisted as a new durable turn: {restored_events:?}"
+    );
+
+    let data = base64::engine::general_purpose::STANDARD.encode("after load".as_bytes());
+    ws.send(Message::Text(
+        json!({"cmd":"coordinator_input","agent_id":agent_id,"canvas_id":canvas_id,"board_id":"main","data":data,"input_mode":"prompt_text","request_id":"acp-load-after"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let after = wait_for_thread_events_matching(
+        &mut ws,
+        &agent_id,
+        "acp-load-after-events",
+        Duration::from_secs(5),
+        |events| {
+            events.iter().any(|event| {
+                event["kind"] == "model_message"
+                    && event["body"] == "reply fixture-load-session: after load"
+            })
+        },
+    )
+    .await;
+    let model_bodies = after
+        .iter()
+        .filter(|event| event["kind"] == "model_message")
+        .filter_map(|event| event["body"].as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        model_bodies,
+        vec![
+            "reply fixture-load-session: before load",
+            "reply fixture-load-session: after load"
+        ],
+        "load replay duplicated or corrupted durable model history: {after:?}"
+    );
 }
 
 #[cfg(unix)]

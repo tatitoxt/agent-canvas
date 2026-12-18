@@ -16,6 +16,9 @@ export function canContinueProviderConversation(
   }
   if (session.capabilities?.restore === "none") return false;
   if (session.adapter_version !== 1) return false;
+  if (exactCommand.startsWith("acp:")) {
+    return session.provider === "acp" && session.strategy === "acp-v1-restore" && !!session.session_id;
+  }
   if (exactCommand === "opencode") {
     return session.provider === "opencode" && session.strategy === "continue-latest";
   }

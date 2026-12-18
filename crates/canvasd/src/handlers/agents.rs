@@ -293,6 +293,7 @@ fn execute_spawn_job(
         None,
         bot_reservation_trusted,
         plan_task_id.is_some(),
+        false,
     ) {
         Ok((id, board, ready)) => {
             if let Some(task) = &plan_task {
@@ -479,13 +480,17 @@ pub(crate) fn handle_resume_agent(
         });
         return;
     }
+    let cwd = state
+        .store
+        .agent_cwd(&agent_id)
+        .unwrap_or_else(|_| ".".to_string());
     match spawn_agent_inner(
         state,
         Some(&row.0),
         None,
         &row.1,
         &resume_command,
-        ".",
+        &cwd,
         row.5.as_deref(),
         &row.6,
         row.7.as_deref(),
@@ -496,6 +501,7 @@ pub(crate) fn handle_resume_agent(
         None,
         false,
         false,
+        true,
     ) {
         Ok((id, board, ready)) => {
             canvasd::control::restore_automation_guardrail(&state.store, &state.agents, &id);
@@ -589,6 +595,7 @@ pub(crate) fn handle_fresh_agent_session(
         None,
         Some(vec![launch_command.clone()]),
         None,
+        false,
         false,
         false,
     ) {

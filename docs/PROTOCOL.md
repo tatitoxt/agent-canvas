@@ -211,8 +211,13 @@ continuation command does not prove which provider session will be selected.
 Unknown or future adapter versions downgrade to `none`. Until a provider
 exposes stable structured events, terminal scrollback remains output transport
 and is never promoted into a model-reply event. The explicit ACP transport is
-the first exception: an `acp-v1` descriptor declares input `acp_prompt`, output
-`structured_acp`, and restore `none` until load/resume selection is implemented.
+the first exception: an ACP descriptor declares input `acp_prompt` and output
+`structured_acp`. Once initialization classifies the provider, the strategy is
+`acp-v1-restore` when it advertises stable v1 `session/resume` or
+`session/load`; only then does an exact opaque session id declare
+`exact_session`. Providers without either capability are `acp-v1-no-restore`
+and keep restore `none`. Legacy unclassified `acp-v1` rows also keep restore
+`none` until their next startup reclassifies them.
 
 ### ACP v1 probe and runtime
 
@@ -229,8 +234,9 @@ session working directory sent on the wire, not a shell command resolver.
 
 The probe is deliberately conservative: Canvas advertises no client filesystem
 or terminal methods, `allow-once` never escalates to an `allow_always` option,
-and `load`/`resume` are attempted only when initialization advertises the
-matching capability. Example:
+and explicit `load`/`resume` are attempted only when initialization advertises the
+matching capability. `--restore auto` prefers `session/resume`, falls back to
+`session/load`, and reports the actual mode in the JSON report. Example:
 
 ```sh
 canvasctl acp probe --cmd "gemini --acp" --cwd . --prompt "Summarize this repo"
@@ -244,7 +250,14 @@ schema `kind`, or shut the session down. Events expose session startup, structur
 `session/update` payloads, permission requests/resolutions, prompt completion,
 fatal startup/runtime errors, and close state. Startup is bounded explicitly;
 process lifecycle and restore replay routing remain owned by the official SDK.
-Permission requests are held for an operator decision rather than auto-approved,
+Production respawn carries the durable opaque provider session id through an
+auto restore attempt: prefer `session/resume`, fall back to `session/load`, and
+never treat latest-in-worktree as exact restoration. `session/load` replay is
+read outside the operator-turn projection, so Canvas does not duplicate history
+it already owns. If neither capability exists, the runtime may start a new
+provider session for availability, but it records a visible `turn_status`
+fallback and the descriptor downgrades to `acp-v1-no-restore` instead of
+claiming exact continuity. Permission requests are held for an operator decision rather than auto-approved,
 with at most 32 unresolved requests and 16 unique options per request before
 the session is treated as malicious or defective. Permission requests outside
 an active turn are answered `cancelled`; prompt cancellation resolves every
@@ -281,10 +294,13 @@ insertion, and `thread_changed` invalidation.
 
 Board agents can now opt into that service explicitly with a command of the
 form `acp:<agent command>` (for example `acp:gemini --acp`). This is still an
-experimental transport, not automatic provider selection: every such launch
-starts a fresh stable-v1 provider session (`restore` remains `none`), terminal
-scrollback is absent by design, and structured replies are written only by the
-single process control-plane consumer. Operator chat/steering uses
+experimental transport, not automatic provider selection. The first launch
+starts a fresh stable-v1 provider session; respawn/resume of the same Canvas
+node reuses the durable opaque provider session id and prefers exact
+`session/resume` over replayed `session/load`. An explicit fresh session still
+starts a new provider conversation and forks the durable Canvas thread.
+Terminal scrollback is absent by design, and structured replies are written
+only by the single process control-plane consumer. Operator chat/steering uses
 `prompt_text`; the raw PTY writer is disabled.
 
 ACP permission requests bridge into the Canvas approval policy instead of being
@@ -384,6 +400,7 @@ Live events:
 | `result`              | `edge_id`, `summary`, `files` — the child's `CANVAS_RESULT` line + changed-file count; resolves the edge |
 | `diff_detail`         | `agent_id`, `diff` — `diff_detail` answer              |
 | `thread_changed`      | `agent_id` — operator-only invalidation after durable conversation events change |
+| `session_updated`     | `agent_id`, `session` — operator-only provider adapter/capability refresh after startup classification |
 | `git_pushed`          | `agent_id`, `output`                                    |
 | `workspace_created` / `workspace_deleted` | `workspace_id`, `name`, `repo`, `board_id?` / `workspace_id` |
 | `board_created` / `board_renamed` / `board_deleted` | `board_id`, `name` |
