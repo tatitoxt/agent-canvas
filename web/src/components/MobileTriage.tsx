@@ -228,7 +228,7 @@ export function MobileTriage() {
                             type="button"
                             className={`mobile-triage-action${option.kind === "allow_once" ? " primary" : option.kind.startsWith("reject") ? " danger" : ""}`}
                             disabled={busy}
-                            title={`${option.kind.replaceAll("_", " ")} · exact provider option`}
+                            title={`${option.kind.replaceAll("_", " ")} · ${option.option_id}`}
                             onClick={() => {
                               if (option.kind === "allow_always") {
                                 setConfirmAlways({ agentId: item.id, permissionId: acpRequest.permission_id, optionId: option.option_id });

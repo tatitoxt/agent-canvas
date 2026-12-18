@@ -324,7 +324,7 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
                             key={option.option_id}
                             aria-label={option.name}
                             className={option.kind === "allow_once" ? "approval-allow" : option.kind.startsWith("reject") ? "approval-deny" : undefined}
-                            title={`${option.kind.replaceAll("_", " ")} · exact provider option`}
+                            title={`${option.kind.replaceAll("_", " ")} · ${option.option_id}`}
                             style={{ textTransform: "none" }}
                             disabled={batchAction !== null || inFlight}
                             onClick={() => {

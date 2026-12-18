@@ -46,8 +46,8 @@
 .approval-title .approval-focus{flex:none;border-radius:7px;color:var(--cv-ink-dim);width:28px;height:28px}
 .approval-card small{display:block;font-size:11px;line-height:18px;color:var(--cv-ink-dim);margin-top:5px;text-transform:capitalize}
 .approval-card .cv-inbox-command{display:block;margin:8px 0 12px;padding:10px 11px;max-height:12em;overflow:auto;background:var(--cv-bg);border:1px solid var(--cv-hairline);border-radius:9px;font:12px/1.55 var(--cv-font-mono)}
-.approval-buttons{justify-content:space-between}
-.approval-buttons button{flex:1 1 0;min-height:32px;border-radius:9px;background:var(--cv-ink-fill-control);border:1px solid var(--cv-hairline-strong);font-size:12px;font-weight:550;text-transform:capitalize}
+.approval-buttons{justify-content:space-between;flex-wrap:wrap}
+.approval-buttons button{flex:1 1 88px;min-height:32px;border-radius:9px;background:var(--cv-ink-fill-control);border:1px solid var(--cv-hairline-strong);font-size:12px;font-weight:550;text-transform:capitalize}
 .approval-buttons .approval-allow{color:var(--cv-done);background:color-mix(in srgb,var(--cv-done) 10%,transparent)}
 .approval-buttons .approval-deny{color:var(--cv-blocked);background:color-mix(in srgb,var(--cv-blocked) 9%,transparent)}
 .approval-buttons button:hover,.approval-focus:hover{background:var(--cv-ink-fill-active);border-color:currentColor}

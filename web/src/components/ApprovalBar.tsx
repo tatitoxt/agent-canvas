@@ -129,7 +129,7 @@ export function ApprovalBar({ rightLane = 0, suspended = false }: { rightLane?: 
             <strong style={{ color: "var(--cv-ink)", fontSize: "var(--cv-text-xxs)", fontWeight: 700, flex: "none" }}>
               {held.length} approval{held.length === 1 ? "" : "s"}
             </strong>
-            <span style={{ color: "var(--cv-ink-faint)", fontSize: "var(--cv-text-xxs)", flex: "none" }}>
+            <span style={{ color: "var(--cv-ink-faint)", fontSize: "var(--cv-text-xxs)", flex: "0 1 auto", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
               {current.name}{many ? ` · ${currentIndex + 1}/${held.length}` : ""}
             </span>
           </div>
@@ -196,7 +196,7 @@ export function ApprovalBar({ rightLane = 0, suspended = false }: { rightLane?: 
                   type="button"
                   style={actionButton(option.kind === "allow_always" ? "neutral" : tone)}
                   disabled={pendingDecision}
-                  title={`${option.kind.replaceAll("_", " ")} · exact provider option`}
+                  title={`${option.kind.replaceAll("_", " ")} · ${option.option_id}`}
                   onClick={() => {
                     if (option.kind === "allow_always") {
                       setConfirmAlways({ agentId: current.id, permissionId: acpRequest.permission_id, optionId: option.option_id });
