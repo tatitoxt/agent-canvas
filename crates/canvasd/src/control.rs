@@ -2656,6 +2656,20 @@ mod tests {
             &ControlIdentity::Agent("agent-1".into()),
             &changed
         ));
+        let session_updated = ServerMsg::SessionUpdated {
+            agent_id: "agent-1".into(),
+            session: crate::cli_session::prepare_session("acp:fixture-acp")
+                .unwrap()
+                .descriptor,
+        };
+        assert!(thread_result_visible(
+            &ControlIdentity::Operator,
+            &session_updated
+        ));
+        assert!(!thread_result_visible(
+            &ControlIdentity::Agent("agent-1".into()),
+            &session_updated
+        ));
     }
 
     #[test]
