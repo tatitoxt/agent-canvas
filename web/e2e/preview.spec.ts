@@ -534,6 +534,62 @@ test("durable project threads update live from another operator client", async (
   }
 });
 
+test("structured ACP thread events render as conversation, thought, and tool activity", async ({ page }, info) => {
+  const { port, token, repo } = await boot(page);
+  const ampPath = resolve(stack().home, "bin", "amp");
+  const previous = readFileSync(ampPath, "utf8");
+  try {
+    writeFileSync(ampPath, "#!/bin/sh\nprintf 'ACP fixture terminal ready\\n'\nwhile true; do sleep 5; done\n");
+    const agentId = await spawnPreviewAgent(port, token, "AcpStructured", "http://localhost:5032/");
+    const card = page.locator(`.react-flow__node[data-id="${agentId}"] .agent-card`);
+    await expect(card).toBeVisible({ timeout: 10_000 });
+    await card.getByRole("button", { name: "Chat", exact: true }).click();
+
+    execFileSync("python3", ["-c", `
+import json,sqlite3,sys
+db_path,agent_id=sys.argv[1:]
+with sqlite3.connect(db_path) as db:
+    row=db.execute("SELECT thread_id FROM agent_threads WHERE agent_id=? AND state='active' ORDER BY created_at DESC LIMIT 1",(agent_id,)).fetchone()
+    if not row: raise SystemExit("missing durable thread")
+    thread_id=row[0]
+    db.execute("DELETE FROM thread_events WHERE thread_id=?",(thread_id,))
+    rows=[
+      (agent_id+"-e1",thread_id,1,"operator_input","operator","Use ACP for this fix","{}"),
+      (agent_id+"-e2",thread_id,2,"model_message","agent","Implemented the parser fix.",json.dumps({"transport":"acp","message_id":"m1"})),
+      (agent_id+"-e3",thread_id,3,"model_thought","agent","First inspect the parser.",json.dumps({"transport":"acp","visibility":"collapsed"})),
+      (agent_id+"-e4",thread_id,4,"tool_call","agent","Read parser.ts\\nPreview of the parser output",json.dumps({"transport":"acp","title":"Read parser.ts","status":"completed","kind":"read","name":"read","locations":[{"path":"/repo/parser.ts","line":12}],"omitted_locations":0})),
+      (agent_id+"-e5",thread_id,5,"turn_status","canvas","ACP turn finished: cancelled",json.dumps({"transport":"acp","stop_reason":"cancelled"})),
+    ]
+    db.executemany("INSERT INTO thread_events(event_id,thread_id,seq,kind,author,body,metadata) VALUES (?,?,?,?,?,?,?)",rows)
+`, resolve(repo, ".canvas", "board.db"), agentId]);
+
+    await page.reload();
+    const reloadedCard = page.locator(`.react-flow__node[data-id="${agentId}"] .agent-card`);
+    await expect(reloadedCard).toBeVisible({ timeout: 10_000 });
+    await reloadedCard.getByRole("button", { name: "Chat", exact: true }).click();
+    const log = reloadedCard.getByRole("log");
+    await expect(log).toContainText("Use ACP for this fix");
+    await expect(log.locator(".cv-thread-author")).toHaveText(/Agent · ACP/);
+    await expect(log).toContainText("Implemented the parser fix.");
+    await expect(log.locator('[data-kind="reply"]')).toContainText("ACP");
+    await expect(log.locator('[data-kind="thought"]')).toContainText("Reasoning");
+    await log.locator('[data-kind="thought"] summary').click();
+    await expect(log.locator('[data-kind="thought"]')).toContainText("First inspect the parser.");
+    await expect(log.locator('[data-kind="tool"]')).toContainText("completed");
+    await log.locator('[data-kind="tool"] summary').click();
+    await expect(log.locator('[data-kind="tool"]')).toHaveAttribute("open", "");
+    await expect(log.locator(".cv-thread-tool-detail")).toBeVisible();
+    await expect(log.locator(".cv-thread-tool-detail")).toContainText("Preview of the parser output");
+    await expect(log.locator(".cv-thread-tool-locations")).toContainText("/repo/parser.ts:12");
+    await expect(log).toContainText("ACP turn finished: cancelled");
+    const overflow = await log.evaluate((element) => element.scrollWidth - element.clientWidth);
+    expect(overflow).toBeLessThanOrEqual(1);
+    await card.screenshot({ path: info.outputPath("structured-acp-thread.png") });
+  } finally {
+    writeFileSync(ampPath, previous);
+  }
+});
+
 test("Task drafts survive reload independently and Start launches a single PTY", async ({ page }, info) => {
   await boot(page);
   const ampPath = resolve(stack().home, "bin", "amp");

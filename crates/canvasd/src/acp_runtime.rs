@@ -643,6 +643,7 @@ async fn run_runtime(
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use crate::acp_projection::AcpTurnProjection;
     use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
     use std::time::Duration;
@@ -909,6 +910,38 @@ for line in sys.stdin:
             AcpRuntimeEvent::Closed { reason } => assert_eq!(reason, "shutdown"),
             event => panic!("unexpected close event: {event:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn runtime_updates_project_into_durable_thread_drafts() {
+        let dir = tempfile::tempdir().unwrap();
+        let agent = prompt_agent(dir.path());
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let runtime =
+            AcpRuntime::start(config(agent.to_string_lossy().to_string(), dir.path()), tx).unwrap();
+
+        match next_event(&mut rx).await {
+            AcpRuntimeEvent::SessionStarted { .. } => {}
+            event => panic!("unexpected first event: {event:?}"),
+        }
+        runtime.send_prompt("hello").await.unwrap();
+        let mut turn = AcpTurnProjection::new();
+        let (stop_reason, error) = loop {
+            match next_event(&mut rx).await {
+                AcpRuntimeEvent::Update { update, .. } => turn.apply(&update),
+                AcpRuntimeEvent::PromptFinished {
+                    stop_reason, error, ..
+                } => break (stop_reason, error),
+                event => panic!("unexpected runtime event: {event:?}"),
+            }
+        };
+        let drafts = turn.finish(stop_reason.as_deref(), error.as_deref());
+        assert_eq!(drafts.len(), 1);
+        assert_eq!(drafts[0].kind, "model_message");
+        assert_eq!(drafts[0].author, "agent");
+        assert_eq!(drafts[0].body, "answer");
+        assert_eq!(drafts[0].metadata["transport"], serde_json::json!("acp"));
+        runtime.shutdown().await;
     }
 
     #[tokio::test]

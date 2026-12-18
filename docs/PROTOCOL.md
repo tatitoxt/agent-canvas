@@ -176,6 +176,20 @@ spine and `canvasctl thread clear AGENT --yes` erases all event history for
 that agent's active and archived threads while preserving thread identity
 metadata.
 
+The structured ACP conversation contract adds four durable kinds. `model_message`
+is complete assistant text aggregated from `AgentMessageChunk` values, grouped
+by ACP `messageId` when present; streaming chunks are ephemeral and are not
+stored one row at a time. `model_thought` is the corresponding optional
+reasoning stream, marked for collapsed presentation. `tool_call` is the final
+or latest per-turn state of one ACP tool call, keyed by `tool_call_id`, with
+bounded title/name/location metadata and at most a small display preview of
+structured content. `turn_status` records cancellation, provider errors,
+missing text replies, or flood/overflow drops; a normal `end_turn` with a
+complete model reply does not need a redundant status row. ACP user echoes are
+ignored because `operator_input` is already recorded by the control plane.
+Raw tool input/output is not durable thread truth; raw input in particular may
+contain secrets and is never copied into metadata.
+
 ### Provider session adapters
 
 Descriptor-backed provider agents serialize `session.capabilities` with their adapter.
@@ -226,9 +240,25 @@ the session is treated as malicious or defective. Permission requests outside
 an active turn are answered `cancelled`; prompt cancellation resolves every
 pending permission as `cancelled` before the turn ends.
 
+`canvasd::acp_projection` is the deep module between runtime events and the
+thread contract. Its interface is one `AcpTurnProjection` per operator turn:
+`apply` each structured `SessionUpdate`, then `finish` with the provider stop
+reason/error to receive bounded durable event drafts. The implementation hides
+message-id grouping, approximate first-visible ordering, tool-call merging,
+replay-safe user-echo suppression, UTF-8-safe truncation, and hostile flood
+limits (32 message or thought streams, 64 tool calls, 16 KiB per text stream,
+2 KiB tool previews, 8 locations). `session/load` replay uses
+`AcpTurnProjection::replay_only`, which tolerates replay shape but never emits
+durable drafts; live turns prefer `session/resume` when the provider advertises
+it. Drafts convert into transport-neutral `ThreadEventDraft` rows and are
+appended through one SQLite transaction so a crash cannot expose half of a
+model turn.
+
 This is still not wired as a board-agent transport. Board agents continue to use
-terminal transport, and ACP output is not written into durable threads as model
-replies until the runtime/thread integration lands.
+terminal transport, and production ACP output is not written into durable
+threads until the runtime/thread integration lands. The projection contract and
+UI rendering already exist so that integration does not need to invent event
+semantics while touching process lifecycle.
 
 ### Kanban notes, vault, memory, artifacts
 

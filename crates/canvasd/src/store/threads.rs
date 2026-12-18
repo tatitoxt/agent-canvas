@@ -44,6 +44,18 @@ pub struct ThreadEvent {
     pub created_at: String,
 }
 
+/// Transport-neutral durable event input. Batching drafts through one store
+/// call keeps one model turn atomic instead of exposing a half-written turn
+/// after a crash.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ThreadEventDraft {
+    pub kind: String,
+    pub author: String,
+    pub body: String,
+    pub request_id: Option<String>,
+    pub metadata: Value,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ThreadEventsData {
     pub thread: Option<AgentThread>,
@@ -270,6 +282,34 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
+    /// Append durable events atomically. Returns None when the agent identity
+    /// no longer exists; threads never invent rows for arbitrary ids.
+    pub fn append_thread_events(
+        &self,
+        agent_id: &str,
+        drafts: &[ThreadEventDraft],
+    ) -> Result<Option<Vec<ThreadEvent>>> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let Some(thread_id) = ensure_thread_conn(&tx, &self.canvas_id, agent_id)? else {
+            return Ok(None);
+        };
+        let mut events = Vec::with_capacity(drafts.len());
+        for draft in drafts {
+            events.push(append_event_tx(
+                &tx,
+                &thread_id,
+                &draft.kind,
+                &draft.author,
+                draft.body.clone(),
+                draft.request_id.as_deref(),
+                draft.metadata.clone(),
+            )?);
+        }
+        tx.commit()?;
+        Ok(Some(events))
+    }
+
     /// Append one durable event. Returns None when the agent identity no
     /// longer exists; threads never invent rows for arbitrary ids.
     pub fn append_thread_event(
@@ -281,22 +321,16 @@ impl Store {
         request_id: Option<&str>,
         metadata: Value,
     ) -> Result<Option<ThreadEvent>> {
-        let mut conn = self.conn.lock().unwrap();
-        let tx = conn.transaction()?;
-        let Some(thread_id) = ensure_thread_conn(&tx, &self.canvas_id, agent_id)? else {
-            return Ok(None);
-        };
-        let event = append_event_tx(
-            &tx,
-            &thread_id,
-            kind,
-            author,
-            body.into(),
-            request_id,
+        let draft = ThreadEventDraft {
+            kind: kind.to_string(),
+            author: author.to_string(),
+            body: body.into(),
+            request_id: request_id.map(str::to_string),
             metadata,
-        )?;
-        tx.commit()?;
-        Ok(Some(event))
+        };
+        Ok(self
+            .append_thread_events(agent_id, std::slice::from_ref(&draft))?
+            .and_then(|events| events.into_iter().next()))
     }
 
     /// Finalize the coordinator receipt and record the corresponding thread
@@ -633,6 +667,56 @@ mod tests {
             "clearing events must preserve thread identity"
         );
         assert!(cleared.events.is_empty());
+    }
+
+    #[test]
+    fn batched_thread_events_preserve_order_in_one_store_call() {
+        let (_dir, store) = store();
+        store
+            .agent_spawned(
+                "agent-batch",
+                "Agent",
+                "bash",
+                ".canvas-worktrees/agent-batch",
+                None,
+                "supervised",
+                None,
+                None,
+            )
+            .unwrap();
+        let drafts = vec![
+            ThreadEventDraft {
+                kind: "model_message".to_string(),
+                author: "agent".to_string(),
+                body: "complete answer".to_string(),
+                request_id: Some("req-turn".to_string()),
+                metadata: json!({"transport":"acp"}),
+            },
+            ThreadEventDraft {
+                kind: "tool_call".to_string(),
+                author: "agent".to_string(),
+                body: "Read file".to_string(),
+                request_id: Some("req-turn".to_string()),
+                metadata: json!({"transport":"acp","tool_call_id":"tool-1"}),
+            },
+        ];
+        let events = store
+            .append_thread_events("agent-batch", &drafts)
+            .unwrap()
+            .unwrap();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].seq, 1);
+        assert_eq!(events[1].seq, 2);
+        assert_eq!(events[0].kind, "model_message");
+        assert_eq!(events[1].request_id.as_deref(), Some("req-turn"));
+        let stored = store.thread_events("agent-batch", None, 10).unwrap().events;
+        assert_eq!(stored.len(), 2);
+        assert_eq!(stored[0].body, "complete answer");
+        assert_eq!(stored[1].metadata["tool_call_id"], json!("tool-1"));
+        assert!(store
+            .append_thread_events("missing-agent", &drafts)
+            .unwrap()
+            .is_none());
     }
 
     #[test]

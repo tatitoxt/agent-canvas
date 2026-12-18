@@ -320,3 +320,73 @@
   color: var(--cv-text-main);
 }
 .cv-agent-detail-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.cv-project-log [data-kind="thought"], .cv-project-log [data-kind="tool"] {
+  padding: 6px 9px;
+  border: 1px solid var(--cv-hairline);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--cv-ink) 3%, transparent);
+  color: var(--cv-text-main);
+  font-size: var(--cv-text-xxs);
+}
+.cv-project-log [data-kind="thought"] summary, .cv-project-log [data-kind="tool"] summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+  color: var(--cv-ink-dim);
+}
+.cv-project-log [data-kind="thought"] summary,
+.cv-project-log [data-kind="tool"] summary {
+  list-style: none;
+}
+.cv-project-log [data-kind="thought"] summary::-webkit-details-marker,
+.cv-project-log [data-kind="tool"] summary::-webkit-details-marker {
+  display: none;
+}
+.cv-project-log [data-kind="thought"] summary:focus-visible,
+.cv-project-log [data-kind="tool"] summary:focus-visible {
+  outline: 1px solid color-mix(in srgb, var(--cv-ink) 45%, transparent);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+.cv-thread-summary-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  overflow: hidden;
+}
+.cv-thread-summary-label > span:last-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cv-thread-disclosure {
+  display: inline-flex;
+  flex: none;
+  color: var(--cc-muted);
+}
+.cv-thread-disclosure svg { transition: transform 120ms ease; }
+.cv-project-log details[open] .cv-thread-disclosure svg { transform: rotate(90deg); }
+.cv-thread-tool-status {
+  flex: none;
+  color: var(--cc-muted);
+  font-size: 10px;
+}
+.cv-thread-tool-status[data-status="failed"] { color: var(--cv-error); }
+.cv-thread-tool-detail {
+  margin-top: 6px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.cv-thread-tool-locations {
+  margin-top: 6px;
+  color: var(--cc-muted);
+  font: 10px/1.45 var(--cv-font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.cv-project-log [data-kind="thought"] > div { margin-top: 6px; color: var(--cc-muted); }
