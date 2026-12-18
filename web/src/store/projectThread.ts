@@ -101,7 +101,9 @@ export function durableThreadLines(events: ThreadEvent[], localLines: ThreadLine
             ? "rejected"
             : decision === "cancelled" || decision === "session_closed"
               ? "cancelled"
-              : "resolved";
+              : decision === "interrupted"
+                ? "interrupted"
+                : "resolved";
         const title = event.body.trim();
         rows.push({ ...base, role: "thread", kind: "receipt", text: `ACP permission ${outcome}${title ? `: ${title}` : ""}` });
         continue;

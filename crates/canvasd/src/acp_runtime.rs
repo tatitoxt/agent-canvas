@@ -578,6 +578,10 @@ async fn run_session(
                         }
                         Dispatch::Request(message, responder) if RequestPermissionRequest::matches_method(message.method()) => {
                             let request = RequestPermissionRequest::parse_message(message.method(), message.params())?;
+                            if request.session_id.0.to_string() != session.session_id().0.to_string() {
+                                responder.respond_with_error(agent_client_protocol::Error::invalid_params())?;
+                                continue;
+                            }
                             validate_permission_options(&request.options)?;
                             let permission_id = next_permission_id;
                             next_permission_id = next_permission_id.checked_add(1).unwrap_or(1);
@@ -767,6 +771,45 @@ for line in sys.stdin:
             send({"jsonrpc":"2.0","method":"session/update","params":{
                 "sessionId":"permission-runtime",
                 "update": {"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"denied"}}
+            }})
+            send({"jsonrpc":"2.0","id":pending,"result":{"stopReason":"end_turn"}})
+        pending = None
+"#,
+        )
+    }
+
+    fn wrong_session_permission_agent(dir: &Path) -> PathBuf {
+        write_agent(
+            dir,
+            "wrong-session-permission-acp.py",
+            r#"#!/usr/bin/env python3
+import json, sys
+
+pending = None
+for line in sys.stdin:
+    msg = json.loads(line)
+    method = msg.get("method")
+    def send(value):
+        sys.stdout.write(json.dumps(value) + "\n")
+        sys.stdout.flush()
+    if method == "initialize":
+        send({"jsonrpc":"2.0","id":msg["id"],"result":{"protocolVersion":1,"agentCapabilities":{}}})
+    elif method == "session/new":
+        send({"jsonrpc":"2.0","id":msg["id"],"result":{"sessionId":"right-session"}})
+    elif method == "session/prompt":
+        pending = msg["id"]
+        send({"jsonrpc":"2.0","id":"perm-wrong-session","method":"session/request_permission","params":{
+            "sessionId": "wrong-session",
+            "toolCall": {"toolCallId":"tool-wrong","title":"Wrong session"},
+            "options": [{"optionId":"allow","name":"Allow once","kind":"allow_once"}]
+        }})
+    elif method is None and msg.get("id") == "perm-wrong-session" and pending is not None:
+        if "error" not in msg:
+            send({"jsonrpc":"2.0","id":pending,"error":{"code":-32000,"message":"wrong-session permission was not rejected"}})
+        else:
+            send({"jsonrpc":"2.0","method":"session/update","params":{
+                "sessionId":"right-session",
+                "update": {"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"wrong session rejected"}}
             }})
             send({"jsonrpc":"2.0","id":pending,"result":{"stopReason":"end_turn"}})
         pending = None
@@ -1106,6 +1149,34 @@ for line in sys.stdin:
                 assert_eq!(error, None);
             }
             event => panic!("unexpected finish event: {event:?}"),
+        }
+        runtime.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn runtime_rejects_permission_requests_for_another_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let agent = wrong_session_permission_agent(dir.path());
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let runtime =
+            AcpRuntime::start(config(agent.to_string_lossy().to_string(), dir.path()), tx).unwrap();
+        match next_event(&mut rx).await {
+            AcpRuntimeEvent::SessionStarted { session_id, .. } => {
+                assert_eq!(session_id, "right-session")
+            }
+            event => panic!("unexpected first event: {event:?}"),
+        }
+        runtime.send_prompt("hello").await.unwrap();
+        match next_event(&mut rx).await {
+            AcpRuntimeEvent::Update { update, .. } => assert_eq!(
+                serde_json::to_value(update).unwrap()["content"]["text"],
+                "wrong session rejected"
+            ),
+            event => panic!("wrong-session permission must not reach the operator: {event:?}"),
+        }
+        match next_event(&mut rx).await {
+            AcpRuntimeEvent::PromptFinished { error, .. } => assert!(error.is_none()),
+            event => panic!("unexpected final event: {event:?}"),
         }
         runtime.shutdown().await;
     }

@@ -106,3 +106,13 @@ it("maps structured ACP events without guessing unknown kinds", () => {
   ]);
   expect(rows[0].event?.metadata?.transport).toBe("acp");
 });
+
+it("shows interrupted ACP permission resolutions without hiding them as requests", () => {
+  const rows = durableThreadLines([
+    event("approval", "Run cleanup", { author: "agent", seq: 1, metadata: { transport: "acp", state: "requested", permission_id: 1 } }),
+    event("approval", "Run cleanup", { author: "system", seq: 2, metadata: { transport: "acp", state: "resolved", permission_id: 1, decision: "interrupted" } }),
+  ], []);
+  expect(rows).toEqual([
+    expect.objectContaining({ role: "thread", kind: "receipt", text: "ACP permission interrupted: Run cleanup" }),
+  ]);
+});
