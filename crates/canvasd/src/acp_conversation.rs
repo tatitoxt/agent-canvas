@@ -33,6 +33,7 @@ pub struct AcpConversationStart {
     pub restore: AcpRestoreMode,
     pub session_id: Option<String>,
     pub startup_timeout: Duration,
+    pub env: Vec<(String, String)>,
 }
 
 #[derive(Debug)]
@@ -535,6 +536,7 @@ async fn run_actor(
                         restore: start.restore,
                         session_id: start.session_id,
                         startup_timeout: start.startup_timeout,
+                        env: start.env,
                     },
                     runtime_events,
                 ) {
@@ -813,6 +815,7 @@ for line in sys.stdin:
             restore: AcpRestoreMode::New,
             session_id: None,
             startup_timeout: Duration::from_secs(5),
+            env: Vec::new(),
         }
     }
 

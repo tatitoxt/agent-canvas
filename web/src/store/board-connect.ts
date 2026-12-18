@@ -1062,6 +1062,7 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
               approvalRequests: {},
               approvalAckSupported: msg.features?.includes("approval_ack") ?? false,
               coordinatorInputAckSupported: msg.features?.includes("coordinator_input_ack") ?? false,
+              acpPromptInputSupported: msg.features?.includes("acp_prompt_input") ?? false,
               agentThreadsSupported: msg.features?.includes("agent_threads") ?? false,
               planTaskLaunchSupported: msg.features?.includes("plan_task_launch") ?? false,
               planTaskDependencyEditSupported: msg.features?.includes("plan_task_dependency_edit") ?? false,

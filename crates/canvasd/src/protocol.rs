@@ -5,14 +5,29 @@
 
 use serde::{Deserialize, Serialize};
 
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum CoordinatorInputMode {
+    /// Bytes are terminal keystrokes and may include control input.
+    #[default]
+    TerminalPty,
+    /// Bytes are UTF-8 natural-language prompt text for a structured agent
+    /// session. They must never be written to a PTY or have a synthetic Enter
+    /// key appended by the control plane.
+    PromptText,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct CoordinatorInputRequest {
     pub request_id: String,
     pub canvas_id: String,
     pub board_id: String,
     pub agent_id: String,
-    /// Standard base64-encoded PTY bytes.
+    /// Standard base64-encoded input bytes interpreted according to
+    /// `input_mode` and the target agent's transport capability.
     pub data: String,
+    #[serde(default)]
+    pub input_mode: CoordinatorInputMode,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

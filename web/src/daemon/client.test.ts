@@ -64,7 +64,7 @@ describe("CanvasClient coordinator input receipts", () => {
     const [requestA, requestB] = requests();
     expect(requestA).toEqual({
       cmd: "coordinator_input", canvas_id: "canvas-a", board_id: "board-a",
-      agent_id: "agent-a", request_id: expect.any(String), data: "aMOpDQ==",
+      agent_id: "agent-a", request_id: expect.any(String), data: "aMOpDQ==", input_mode: "terminal_pty",
     });
     expect(requestA.request_id).not.toBe(requestB.request_id);
 
@@ -76,6 +76,17 @@ describe("CanvasClient coordinator input receipts", () => {
     expect(onControl).not.toHaveBeenCalled();
   });
 
+
+  it("serializes structured prompt input without terminal mode", async () => {
+    const { client, requests } = setup();
+    const payload = new TextEncoder().encode("explain the diff");
+    void client.coordinatorInput("agent-a", "canvas-a", "board-a", payload, "request-acp", "prompt_text");
+    expect(requests()[0]).toMatchObject({
+      request_id: "request-acp",
+      input_mode: "prompt_text",
+      data: "ZXhwbGFpbiB0aGUgZGlmZg==",
+    });
+  });
 
   it("never sends a Slack bot token to a plaintext remote daemon", async () => {
     const { client, socket } = setup();

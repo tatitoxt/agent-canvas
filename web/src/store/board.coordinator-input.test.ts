@@ -11,6 +11,7 @@ type CoordinatorRequest = {
   agent_id: string;
   request_id: string;
   data: string;
+  input_mode?: string;
 };
 
 class MockWS {
@@ -85,7 +86,7 @@ type SnapshotPayload = {
 function snapshot(canvasId: string, agentId: string): SnapshotPayload {
   return {
     type: "snapshot", canvas_id: canvasId,
-    features: ["coordinator_input_ack", "coordinator_input_recovery"],
+    features: ["coordinator_input_ack", "coordinator_input_recovery", "acp_prompt_input"],
     agents: [{
       agent_id: agentId, name: "Builder", command: "bash", permission: "supervised",
       board_id: "main", status: "working", output_bytes: 0,
@@ -300,4 +301,26 @@ describe("coordinator terminal delivery", () => {
     expect(receipts).toEqual(["rejected"]);
     expect(threadText()).toContain("input rejected");
   });
+
+  it("sendAgentMessage uses prompt text mode for structured ACP agents", async () => {
+    const data = snapshot("coordinator-acp-send", "acp-builder");
+    data.agents[0].command = "acp:fixture-agent";
+    const socket = await connect(data);
+    const receipts: string[] = [];
+    expect(useBoard.getState().sendAgentMessage("acp-builder", "review this output", (receipt) => receipts.push(receipt.status))).toBe(true);
+    const [request] = socket.coordinatorRequests();
+    expect(atob(request.data)).toBe("review this output");
+    expect(request.input_mode).toBe("prompt_text");
+
+    socket.control({
+      type: "coordinator_input_result", request_id: request.request_id,
+      agent_id: "acp-builder", status: "written",
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(receipts).toEqual(["written"]);
+    expect(threadText()).toContain("structured replies appear in the durable thread");
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(threadText()).not.toContain("no reply");
+  });
+
 });

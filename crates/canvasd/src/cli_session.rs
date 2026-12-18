@@ -9,6 +9,9 @@
 pub enum InputCapability {
     /// User input is injected into the provider's interactive terminal.
     TerminalPty,
+    /// User input is natural-language prompt text on a structured Agent
+    /// Client Protocol session, never terminal keystrokes.
+    AcpPrompt,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -32,6 +35,9 @@ pub enum OutputCapability {
     /// Output remains terminal scrollback. It must not be represented as a
     /// structured model reply.
     TerminalScrollback,
+    /// Output is projected from structured ACP session updates into durable
+    /// thread events; terminal scrollback is not the reply channel.
+    StructuredAcp,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -76,6 +82,15 @@ impl SessionDescriptor {
                 _ => RestoreConfidence::None,
             }
         };
+        if self.strategy == "acp-v1" {
+            return AdapterCapabilities {
+                input: InputCapability::AcpPrompt,
+                // The session id is exact metadata, but resume/load selection is
+                // not wired yet, so do not overstate restoration confidence.
+                restore: RestoreConfidence::None,
+                output: OutputCapability::StructuredAcp,
+            };
+        }
         AdapterCapabilities {
             input: InputCapability::TerminalPty,
             restore,

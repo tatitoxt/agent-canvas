@@ -68,6 +68,11 @@ export function commandBinary(command: string): string {
  * custom unknown commands stay excluded because pasted review context must
  * never become executable shell input. */
 export function isChatAgentCommand(command?: string): boolean {
-  if (!command?.trim()) return false;
-  return CHAT_COMMANDS.has(commandBinary(command));
+  const trimmed = command?.trim();
+  if (!trimmed) return false;
+  // Structured ACP transport accepts natural-language prompts without ever
+  // turning them into shell keystrokes, regardless of the provider command
+  // behind the explicit `acp:` opt-in.
+  if (trimmed.startsWith("acp:") && trimmed.slice(4).trim()) return true;
+  return CHAT_COMMANDS.has(commandBinary(trimmed));
 }

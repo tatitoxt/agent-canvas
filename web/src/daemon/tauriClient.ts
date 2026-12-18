@@ -281,11 +281,11 @@ export class TauriCanvasClient {
     }
   }
 
-  coordinatorInput(agentId: string, canvasId: string, boardId: string, bytes: Uint8Array, requestId = coordinatorInputRequestId()): Promise<CoordinatorInputResult> {
+  coordinatorInput(agentId: string, canvasId: string, boardId: string, bytes: Uint8Array, requestId = coordinatorInputRequestId(), inputMode: "terminal_pty" | "prompt_text" = "terminal_pty"): Promise<CoordinatorInputResult> {
     if (this.disposed) {
       return Promise.resolve({ status: "rejected", message: "Terminal connection is offline; the message was not sent." });
     }
-    const args = { agentId, canvasId, boardId, requestId, data: encodePtyInput(bytes) };
+    const args = { agentId, canvasId, boardId, requestId, data: encodePtyInput(bytes), inputMode };
     return new Promise((resolve) => {
       const finish = (result: CoordinatorInputResult) => {
         if (!this.pendingCoordinatorInputs.delete(finish)) return;

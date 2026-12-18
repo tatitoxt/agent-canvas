@@ -2740,6 +2740,20 @@ impl Store {
         Ok(())
     }
 
+    /// Return the current durable status for one coordinator input reservation.
+    pub fn coordinator_input_status(&self, request_id: &str) -> Result<Option<String>> {
+        self.conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT status FROM coordinator_input_receipts WHERE request_id = ?1",
+                [request_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
     /// Bound reconnect payloads without expiring recorded request IDs.
     pub fn recent_coordinator_inputs(&self) -> Result<Vec<CoordinatorInputRecord>> {
         let conn = self.conn.lock().unwrap();

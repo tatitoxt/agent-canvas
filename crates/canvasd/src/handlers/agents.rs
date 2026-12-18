@@ -327,9 +327,13 @@ fn execute_spawn_job(
                 let target = id.clone();
                 tokio::spawn(async move {
                     tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-                    let mut data = text.into_bytes();
-                    data.push(b'\r');
-                    let _ = gated_write(&gate_state, &target, &data);
+                    if gate_state.agents.is_acp(&target) {
+                        let _ = gate_state.agents.write_prompt(&target, &text, None);
+                    } else {
+                        let mut data = text.into_bytes();
+                        data.push(b'\r');
+                        let _ = gated_write(&gate_state, &target, &data);
+                    }
                 });
             }
             // spawn_agent registers nothing beyond what the spawn
@@ -852,9 +856,13 @@ fn execute_delegate_job(
                 let target = id.clone();
                 tokio::spawn(async move {
                     tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-                    let mut data = text.into_bytes();
-                    data.push(b'\r');
-                    let _ = gated_write(&gate_state, &target, &data);
+                    if gate_state.agents.is_acp(&target) {
+                        let _ = gate_state.agents.write_prompt(&target, &text, None);
+                    } else {
+                        let mut data = text.into_bytes();
+                        data.push(b'\r');
+                        let _ = gated_write(&gate_state, &target, &data);
+                    }
                 });
             }
             let wt = state

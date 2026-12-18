@@ -3278,6 +3278,7 @@ fn coordinator_input(
     agent_id: String,
     request_id: String,
     data: String,
+    input_mode: Option<canvasd::protocol::CoordinatorInputMode>,
 ) -> CoordinatorInputReceipt {
     state
         .orchestrator
@@ -3287,6 +3288,7 @@ fn coordinator_input(
             agent_id,
             request_id,
             data,
+            input_mode: input_mode.unwrap_or_default(),
         })
 }
 

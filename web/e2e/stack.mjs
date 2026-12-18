@@ -35,6 +35,27 @@ export async function startStack() {
   writeFileSync(join(cliBin, "gemini"), "#!/bin/sh\nprintf 'fake Gemini invocation: %s\\n' \"$*\"\nprintf 'fake Gemini cwd: %s\\n' \"$PWD\"\nsleep 6\n", { mode: 0o755 });
   // Fake Amp CLI stays alive long enough for review-action E2E input.
   writeFileSync(join(cliBin, "amp"), "#!/bin/sh\nprintf 'fake Amp session\\n'\nif [ \"$1\" = --fixture-preview ]; then printf 'Local: %s\\n' \"$2\"; exec cat; fi\nsleep 30\n", { mode: 0o755 });
+  // Minimal structured ACP fixture. It speaks newline-delimited JSON-RPC on
+  // stdio, so E2E exercises the real SDK/runtime/control-plane path rather
+  // than seeding thread rows directly.
+  writeFileSync(join(cliBin, "acp-fixture"), [
+    "#!/usr/bin/env python3",
+    "import json, sys",
+    "for line in sys.stdin:",
+    "    msg = json.loads(line)",
+    "    method = msg.get('method')",
+    "    def send(value):",
+    "        sys.stdout.write(json.dumps(value) + '\\n')",
+    "        sys.stdout.flush()",
+    "    if method == 'initialize':",
+    "        send({'jsonrpc':'2.0','id':msg['id'],'result':{'protocolVersion':1,'agentCapabilities':{}}})",
+    "    elif method == 'session/new':",
+    "        send({'jsonrpc':'2.0','id':msg['id'],'result':{'sessionId':'fixture-session'}})",
+    "    elif method == 'session/prompt':",
+    "        send({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':'fixture-session','update':{'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':'structured fixture answer'}}}})",
+    "        send({'jsonrpc':'2.0','id':msg['id'],'result':{'stopReason':'end_turn'}})",
+    "",
+  ].join("\n"), { mode: 0o755 });
   writeFileSync(join(vault, "Canvas E2E note.md"), "# Canvas E2E note\n\nOriginal vault text.\n");
   // Keep the daemon's persistent state and Vault allowlist out of the real
   // user profile. Each run starts with no restored sessions or user settings.

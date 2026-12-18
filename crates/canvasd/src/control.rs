@@ -703,6 +703,7 @@ fn snapshot_features() -> Vec<String> {
         "status_source".to_string(),
         "coordinator_input_ack".to_string(),
         "coordinator_input_recovery".to_string(),
+        "acp_prompt_input".to_string(),
         "plan_tasks".to_string(),
         "plan_task_launch".to_string(),
         "plan_task_dependency_edit".to_string(),
@@ -781,6 +782,18 @@ pub fn router_with_connector_service(
     auth: ControlAuth,
     connector_service: Option<ConnectorService>,
 ) -> Router {
+    {
+        let control_events = orchestrator.control_sender();
+        if let Err(error) = crate::acp_control::start_acp_control_plane(
+            orchestrator.store.clone(),
+            &orchestrator.agents,
+            move |message| {
+                let _ = control_events.send(message);
+            },
+        ) {
+            tracing::warn!(%error, "ACP control plane unavailable");
+        }
+    }
     Router::new()
         .route("/ws", get(ws_handler))
         .with_state(ControlSocketState {

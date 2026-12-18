@@ -7,9 +7,9 @@ import { bytesToHex } from "@noble/hashes/utils";
 import { sha256 } from "@noble/hashes/sha256";
 
 export type AdapterCapabilities = {
-  input: "terminal_pty";
+  input: "terminal_pty" | "acp_prompt";
   restore: "exact_session" | "latest_in_worktree" | "provider_continuation" | "none";
-  output: "terminal_scrollback";
+  output: "terminal_scrollback" | "structured_acp";
 };
 
 export type SessionDescriptor = {
@@ -1831,7 +1831,7 @@ export class CanvasClient {
     return this.sendBinary(agentId, bytes);
   }
 
-  coordinatorInput(agentId: string, canvasId: string, boardId: string, bytes: Uint8Array, requestId = coordinatorInputRequestId()): Promise<CoordinatorInputResult> {
+  coordinatorInput(agentId: string, canvasId: string, boardId: string, bytes: Uint8Array, requestId = coordinatorInputRequestId(), inputMode: "terminal_pty" | "prompt_text" = "terminal_pty"): Promise<CoordinatorInputResult> {
     if (this.pendingCoordinatorInputs.has(requestId)) return Promise.resolve({ status: "unconfirmed" });
     return new Promise((resolve) => {
       const finish = (result: CoordinatorInputResult) => {
@@ -1845,7 +1845,7 @@ export class CanvasClient {
       this.pendingCoordinatorInputs.set(requestId, { agentId, finish });
       const sent = this.send({
         cmd: "coordinator_input", canvas_id: canvasId, board_id: boardId,
-        agent_id: agentId, request_id: requestId, data: encodePtyInput(bytes),
+        agent_id: agentId, request_id: requestId, data: encodePtyInput(bytes), input_mode: inputMode,
       }, false);
       if (!sent) finish({ status: "rejected", message: "Terminal connection is offline; the message was not sent." });
     });

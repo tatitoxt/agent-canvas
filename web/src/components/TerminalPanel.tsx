@@ -42,6 +42,21 @@ function PrivateTerminalNotice() {
   );
 }
 
+function StructuredAcpNotice() {
+  return (
+    <div className="flex-1 grid place-items-center p-6 text-center text-[12px] leading-relaxed text-[var(--cv-ink-dim)]" data-testid="structured-acp-notice">
+      <div>
+        <div className="mb-1 font-medium text-[var(--cv-ink)]">Structured ACP session</div>
+        Replies and tool activity appear in the conversation thread. Use Chat on the agent card; this transport has no terminal scrollback.
+      </div>
+    </div>
+  );
+}
+
+function usesStructuredAcp(agent: { command?: string; session?: { capabilities?: { input?: string } | undefined } | null } | undefined): boolean {
+  return agent?.session?.capabilities?.input === "acp_prompt" || agent?.command?.trimStart().startsWith("acp:") === true;
+}
+
 export const TerminalPanel = memo(function TerminalPanel({ agentId, name, index = 0, onClose }: Props) {
   const [confirmingKill, setConfirmingKill] = useState(false);
   const kill = useBoard((s) => s.kill);
@@ -118,14 +133,19 @@ export const TerminalPanel = memo(function TerminalPanel({ agentId, name, index 
   ).findIndex((a) => a.id === agentId) + 1;
   const title = terminalTitle(name, termNo);
   const status = (agent?.status === "exited" ? "done" : agent?.paused ? "paused" : agent?.status ?? "idle") as AgentStatus;
-  const cli = (agent?.command ?? "bash").split(/\s+/)[0].toLowerCase();
+  const commandForCli = agent?.command?.trimStart().startsWith("acp:")
+    ? agent.command.trimStart().slice(4).trim()
+    : agent?.command;
+  const cli = (commandForCli ?? "bash").split(/\s+/)[0].toLowerCase();
   const meta = cliMeta(cli);
   const statusColor = STATUS_COLOR[status];
   const model = announcedModel(ptyBuffer);
   const privateOutputHidden = agent?.private === true && !botAccess;
+  const structuredAcp = usesStructuredAcp(agent);
   const splitPrivateOutputHidden = splitAgentValid
     ? agentsMap[splitAgentValid]?.private === true && !botAccess
     : false;
+  const splitStructuredAcp = splitAgentValid ? usesStructuredAcp(agentsMap[splitAgentValid]) : false;
 
 
 
@@ -481,33 +501,35 @@ export const TerminalPanel = memo(function TerminalPanel({ agentId, name, index 
           >
             ⌸
           </button>
-          <button
-            title="copy terminal output to clipboard"
-            onClick={() => {
-              const buf = useBoard.getState().ptyBuffers[agentId];
-              if (!buf) return;
-              const text = new TextDecoder()
-                .decode(buf)
-                // strip ANSI escapes + OSC + stray control chars
-                .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "")
-                .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "")
-                .replace(/\x1b[@-_]/g, "")
-                .replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "");
-              navigator.clipboard.writeText(text);
-            }}
-            style={{
-              border: "none",
-              background: "transparent",
-              fontSize: "var(--cv-text-xxs)",
-              cursor: "pointer",
-              color: "var(--cv-ink-dim)",
-              padding: "0 3px",
-            }}
-          >
-            ⧉
-          </button>
+          {!structuredAcp && (
+            <button
+              title="copy terminal output to clipboard"
+              onClick={() => {
+                const buf = useBoard.getState().ptyBuffers[agentId];
+                if (!buf) return;
+                const text = new TextDecoder()
+                  .decode(buf)
+                  // strip ANSI escapes + OSC + stray control chars
+                  .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "")
+                  .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "")
+                  .replace(/\x1b[@-_]/g, "")
+                  .replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "");
+                navigator.clipboard.writeText(text);
+              }}
+              style={{
+                border: "none",
+                background: "transparent",
+                fontSize: "var(--cv-text-xxs)",
+                cursor: "pointer",
+                color: "var(--cv-ink-dim)",
+                padding: "0 3px",
+              }}
+            >
+              ⧉
+            </button>
+          )}
           {botAccess && (<>
-          {([
+          {!structuredAcp && ([
             ["esc", "\x1b"],
             ["↵", "\r"],
             ["^C", "\x03"],
@@ -533,7 +555,7 @@ export const TerminalPanel = memo(function TerminalPanel({ agentId, name, index 
               {label}
             </button>
           ))}
-          <button
+          {!structuredAcp && <button
             title={listening ? "stop dictation" : "dictate into this terminal"}
             onClick={toggleDictation}
             style={{
@@ -547,7 +569,7 @@ export const TerminalPanel = memo(function TerminalPanel({ agentId, name, index 
             }}
           >
             {listening ? "◉" : "🎙"}
-          </button>
+          </button>}
           {confirmingKill ? (
             <>
               <span className="text-[10px] text-[var(--cv-blocked)]">confirm kill?</span>
@@ -581,7 +603,7 @@ export const TerminalPanel = memo(function TerminalPanel({ agentId, name, index 
             )
           )}
           {confirmingKill ? null : (
-            agent && agent.status !== "exited" && processSuspendSupported && (
+            agent && agent.status !== "exited" && processSuspendSupported && !structuredAcp && (
               <button
                 className="text-[10px] text-[var(--cv-ink-dim)] hover:text-[var(--cv-ink)]"
                 title={agent.paused ? "Resume this agent" : "Pause this agent"}
@@ -631,7 +653,7 @@ export const TerminalPanel = memo(function TerminalPanel({ agentId, name, index 
             flex: split ? `0 0 calc(${splitRatio * 100}% - 3px)` : "1 1 0%",
           }}
         >
-          {privateOutputHidden ? <PrivateTerminalNotice /> : <TermHost agentId={agentId} />}
+          {privateOutputHidden ? <PrivateTerminalNotice /> : structuredAcp ? <StructuredAcpNotice /> : <TermHost agentId={agentId} />}
         </div>
         {split && (
           <div
@@ -723,7 +745,7 @@ export const TerminalPanel = memo(function TerminalPanel({ agentId, name, index 
               </button>
             </div>
             {splitAgentValid ? (
-              splitPrivateOutputHidden ? <PrivateTerminalNotice /> : <TermHost agentId={splitAgentValid} />
+              splitPrivateOutputHidden ? <PrivateTerminalNotice /> : splitStructuredAcp ? <StructuredAcpNotice /> : <TermHost agentId={splitAgentValid} />
             ) : (
               <div className="flex-1" style={{ display: "grid", placeItems: "center", fontSize: "var(--cv-text-xxs)", color: "var(--cv-ink-faint)" }}>
                 no second agent on this board yet

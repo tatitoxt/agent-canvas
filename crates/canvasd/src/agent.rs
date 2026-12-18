@@ -2,6 +2,9 @@
 //! Each agent runs a real interactive CLI in its own PTY inside its own
 //! git worktree, so two agents never share a working directory.
 
+use crate::acp::AcpRestoreMode;
+use crate::acp_conversation::{AcpConversationEvent, AcpConversationService, AcpConversationStart};
+use crate::acp_runtime::AcpPermissionDecision;
 use anyhow::{Context, Result};
 use portable_pty::{native_pty_system, Child, CommandBuilder, PtySize};
 use std::{
@@ -9,7 +12,7 @@ use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         Arc, Mutex,
     },
 };
@@ -17,6 +20,16 @@ use tokio::sync::mpsc;
 use tracing::{info, warn};
 
 pub type AgentId = String;
+
+/// Explicit structured-agent transport opt-in. The rest of the command is
+/// parsed by the ACP SDK without a shell; ordinary commands keep the PTY path.
+pub(crate) fn acp_command(command: &str) -> Option<&str> {
+    command
+        .trim_start()
+        .strip_prefix("acp:")
+        .map(str::trim)
+        .filter(|command| !command.is_empty())
+}
 
 /// Whether terminal output after an injected prompt contains anything beyond
 /// the terminal's possible local echo of that prompt. Used to re-arm idle
@@ -140,6 +153,7 @@ impl CliKind {
     /// Env-assignment prefixes (`FOO=bar claude`) are skipped. Anything
     /// unrecognized is `Unknown` and keeps the generic parser.
     pub fn from_command(command: &str) -> CliKind {
+        let command = acp_command(command).unwrap_or(command);
         let words = shell_words(command);
         let mut tokens = words.iter().map(String::as_str);
         let mut token = tokens.next();
@@ -248,10 +262,10 @@ pub struct Agent {
     /// PTY capacity (e.g. a SIGSTOPped child with a full kernel buffer),
     /// so neither the agents-map lock nor a tokio worker is ever held
     /// across a blocking write.
-    writer_tx: std::sync::mpsc::Sender<PendingPtyWrite>,
+    writer_tx: Option<std::sync::mpsc::Sender<PendingPtyWrite>>,
     /// Bytes reserved by queued and in-flight writes. The writer releases the
     /// reservation only after write_all completes or fails.
-    writer_pending_bytes: Arc<AtomicUsize>,
+    writer_pending_bytes: Option<Arc<AtomicUsize>>,
     transport: Transport,
     #[cfg(unix)]
     process_group_leader: Option<u32>,
@@ -272,6 +286,14 @@ pub struct Agent {
 /// `Shim` delegates PTY ownership to a detached `canvasd-agent-shim`
 /// process reachable over a unix socket — the shell then survives daemon
 /// restarts and the manager re-attaches instead of respawning.
+struct AcpTransport {
+    service: AcpConversationService,
+    alive: AtomicBool,
+    exit_reported: AtomicBool,
+    exit_tx: tokio::sync::mpsc::UnboundedSender<AgentId>,
+    session_id: Mutex<Option<String>>,
+}
+
 enum Transport {
     Direct {
         master: Mutex<Box<dyn portable_pty::MasterPty + Send>>,
@@ -288,6 +310,7 @@ enum Transport {
         /// Flipped by the reader thread on an exit frame or socket EOF.
         exited: Arc<std::sync::atomic::AtomicBool>,
     },
+    Acp(AcpTransport),
 }
 
 impl Agent {
@@ -359,20 +382,39 @@ fn looks_like_waiting_prompt(tail: &str) -> bool {
 
 impl Agent {
     pub fn write(&self, data: &[u8]) -> Result<()> {
+        if matches!(self.transport, Transport::Acp(_)) {
+            anyhow::bail!("structured ACP agents require prompt input");
+        }
         if data.is_empty() {
             return Ok(());
         }
 
         let len = data.len();
-        reserve_writer_bytes(&self.writer_pending_bytes, len)?;
+        let pending_bytes = self
+            .writer_pending_bytes
+            .as_ref()
+            .context("pty writer is unavailable")?;
+        reserve_writer_bytes(pending_bytes, len)?;
 
         let write = PendingPtyWrite {
             data: data.to_vec(),
-            pending_bytes: Arc::clone(&self.writer_pending_bytes),
+            pending_bytes: Arc::clone(pending_bytes),
         };
-        if self.writer_tx.send(write).is_err() {
+        let Some(writer_tx) = &self.writer_tx else {
+            anyhow::bail!("pty writer thread gone");
+        };
+        if writer_tx.send(write).is_err() {
             anyhow::bail!("pty writer thread gone");
         }
+        Ok(())
+    }
+
+    pub fn write_prompt(&self, text: &str, request_id: Option<String>) -> Result<()> {
+        let Transport::Acp(acp) = &self.transport else {
+            anyhow::bail!("terminal agents require PTY input");
+        };
+        acp.service.send_prompt(&self.id, text, request_id)?;
+        *self.last_output_at.lock().unwrap() = std::time::Instant::now();
         Ok(())
     }
 
@@ -395,6 +437,7 @@ impl Agent {
                     payload.as_bytes(),
                 )?;
             }
+            Transport::Acp(_) => {}
         }
         Ok(())
     }
@@ -424,6 +467,10 @@ impl Agent {
                     tracing::warn!(pid, %error, "failed to terminate agent process tree");
                 }
             }
+        }
+
+        if let Transport::Acp(acp) = &self.transport {
+            let _ = acp.service.shutdown_session(&self.id);
         }
 
         if let Transport::Direct { child, .. } = &self.transport {
@@ -542,6 +589,7 @@ impl Agent {
             }
             #[cfg(unix)]
             Transport::Shim { exited, .. } => !exited.load(std::sync::atomic::Ordering::SeqCst),
+            Transport::Acp(acp) => acp.alive.load(Ordering::SeqCst),
         }
     }
 }
@@ -587,6 +635,11 @@ pub struct PreparedWorktree {
     pub path: PathBuf,
 }
 
+struct AcpServiceState {
+    service: AcpConversationService,
+    events: Option<std::sync::mpsc::Receiver<AcpConversationEvent>>,
+}
+
 pub struct AgentManager {
     agents: Mutex<HashMap<AgentId, Agent>>,
     automation_meta: Mutex<HashMap<AgentId, AutoMeta>>,
@@ -602,6 +655,10 @@ pub struct AgentManager {
     /// default resolution is the executable's own directory.
     #[cfg(unix)]
     shim_exe: Mutex<Option<PathBuf>>,
+    /// Lazily created structured-conversation service. Its single event
+    /// receiver is claimed by the process control plane, which is the only
+    /// writer allowed to persist ACP model output.
+    acp_service: Mutex<Option<AcpServiceState>>,
 }
 
 impl Drop for AgentManager {
@@ -1315,6 +1372,98 @@ impl AgentManager {
             shim_enabled: Mutex::new(true),
             #[cfg(unix)]
             shim_exe: Mutex::new(None),
+            acp_service: Mutex::new(None),
+        }
+    }
+
+    fn acp_service(&self) -> Result<AcpConversationService> {
+        let mut slot = self.acp_service.lock().unwrap();
+        if slot.is_none() {
+            let (service, events) = crate::acp_conversation::acp_conversation_service()?;
+            *slot = Some(AcpServiceState {
+                service,
+                events: Some(events),
+            });
+        }
+        Ok(slot
+            .as_ref()
+            .expect("ACP service state initialized")
+            .service
+            .clone())
+    }
+
+    pub(crate) fn acp_decide_permission(
+        &self,
+        agent_id: &str,
+        decision: AcpPermissionDecision,
+    ) -> Result<()> {
+        self.acp_service()?.decide_permission(agent_id, decision)
+    }
+
+    pub(crate) fn acp_cancel_prompt(&self, agent_id: &str) -> Result<()> {
+        self.acp_service()?.cancel_prompt(agent_id)
+    }
+
+    /// Claim the single ordered ACP event stream. Exactly one control-plane
+    /// consumer may persist model output; a second claim is an error rather
+    /// than a silently duplicated durable writer.
+    pub fn take_acp_event_receiver(
+        &self,
+    ) -> Result<std::sync::mpsc::Receiver<AcpConversationEvent>> {
+        let _ = self.acp_service()?;
+        self.acp_service
+            .lock()
+            .unwrap()
+            .as_mut()
+            .and_then(|state| state.events.take())
+            .context("ACP control-plane event stream is already claimed")
+    }
+
+    pub fn is_acp(&self, agent_id: &str) -> bool {
+        self.agents
+            .lock()
+            .unwrap()
+            .get(agent_id)
+            .is_some_and(|agent| matches!(agent.transport, Transport::Acp(_)))
+    }
+
+    pub fn write_prompt(
+        &self,
+        agent_id: &str,
+        text: &str,
+        request_id: Option<String>,
+    ) -> Result<()> {
+        let agents = self.agents.lock().unwrap();
+        let agent = agents.get(agent_id).context("no such agent")?;
+        agent.write_prompt(text, request_id)
+    }
+
+    pub(crate) fn acp_session_started(&self, agent_id: &str, session_id: &str) {
+        if let Some(agent) = self.agents.lock().unwrap().get(agent_id) {
+            if let Transport::Acp(acp) = &agent.transport {
+                acp.alive.store(true, Ordering::SeqCst);
+                *acp.session_id.lock().unwrap() = Some(session_id.to_string());
+                *agent.last_output_at.lock().unwrap() = std::time::Instant::now();
+            }
+        }
+    }
+
+    pub(crate) fn acp_session_activity(&self, agent_id: &str) {
+        if let Some(agent) = self.agents.lock().unwrap().get(agent_id) {
+            if matches!(agent.transport, Transport::Acp(_)) {
+                *agent.last_output_at.lock().unwrap() = std::time::Instant::now();
+            }
+        }
+    }
+
+    pub(crate) fn acp_session_closed(&self, agent_id: &str) {
+        if let Some(agent) = self.agents.lock().unwrap().get(agent_id) {
+            if let Transport::Acp(acp) = &agent.transport {
+                acp.alive.store(false, Ordering::SeqCst);
+                if !acp.exit_reported.swap(true, Ordering::SeqCst) {
+                    let _ = acp.exit_tx.send(agent_id.to_string());
+                }
+            }
         }
     }
 
@@ -1713,8 +1862,8 @@ impl AgentManager {
             command: command.to_string(),
             worktree: worktree.to_path_buf(),
             permission: permission.to_string(),
-            writer_tx,
-            writer_pending_bytes,
+            writer_tx: Some(writer_tx),
+            writer_pending_bytes: Some(writer_pending_bytes),
             transport: Transport::Shim {
                 control,
                 child_pid,
@@ -1966,6 +2115,20 @@ impl AgentManager {
         // NeedCurrentDirectoryForExePath omit the current directory.
         env.push(("NoDefaultCurrentDirectoryInExePath".into(), "1".into()));
 
+        if let Some(structured_command) = acp_command(command) {
+            return self.launch_acp(
+                id,
+                name,
+                command,
+                structured_command,
+                spawn_dir,
+                worktree,
+                permission,
+                &env,
+                exit_tx,
+            );
+        }
+
         // Unix: prefer the detached supervisor so the shell survives a
         // daemon restart. Any failure — missing shim binary, refused
         // socket, spawn error — falls through to the direct PTY below.
@@ -2057,8 +2220,8 @@ impl AgentManager {
             command: command.to_string(),
             worktree,
             permission: permission.to_string(),
-            writer_tx,
-            writer_pending_bytes,
+            writer_tx: Some(writer_tx),
+            writer_pending_bytes: Some(writer_pending_bytes),
             transport: Transport::Direct {
                 master: Mutex::new(pair.master),
                 child: Mutex::new(child),
@@ -2073,6 +2236,68 @@ impl AgentManager {
         self.agents.lock().unwrap().insert(agent_id.clone(), agent);
         info!(agent_id, name, command, "agent spawned");
         Ok(agent_id)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn launch_acp(
+        &self,
+        id: String,
+        name: &str,
+        command: &str,
+        structured_command: &str,
+        spawn_dir: &Path,
+        worktree: PathBuf,
+        permission: &str,
+        env: &[(String, String)],
+        exit_tx: tokio::sync::mpsc::UnboundedSender<AgentId>,
+    ) -> Result<AgentId> {
+        let service = self.acp_service()?;
+        let control_plane_claimed = self
+            .acp_service
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|state| state.events.is_none());
+        anyhow::ensure!(
+            control_plane_claimed,
+            "ACP control plane is not initialized for this agent manager"
+        );
+        service.start_session(AcpConversationStart {
+            agent_id: id.clone(),
+            command: structured_command.to_string(),
+            cwd: spawn_dir.to_path_buf(),
+            restore: AcpRestoreMode::New,
+            session_id: None,
+            startup_timeout: std::time::Duration::from_secs(30),
+            env: env.to_vec(),
+        })?;
+
+        let agent = Agent {
+            id: id.clone(),
+            name: name.to_string(),
+            cli: CliKind::from_command(command),
+            command: command.to_string(),
+            worktree,
+            permission: permission.to_string(),
+            writer_tx: None,
+            writer_pending_bytes: None,
+            transport: Transport::Acp(AcpTransport {
+                service,
+                alive: AtomicBool::new(true),
+                exit_reported: AtomicBool::new(false),
+                exit_tx,
+                session_id: Mutex::new(None),
+            }),
+            #[cfg(unix)]
+            process_group_leader: None,
+            last_output_at: Arc::new(Mutex::new(std::time::Instant::now())),
+            tail: Arc::new(Mutex::new(Vec::new())),
+            replay_disk: false,
+            suspended: std::sync::atomic::AtomicBool::new(false),
+        };
+        self.agents.lock().unwrap().insert(id.clone(), agent);
+        info!(agent_id = %id, name, command, "structured ACP agent spawned");
+        Ok(id)
     }
 
     pub fn write(&self, agent_id: &str, data: &[u8]) -> Result<()> {

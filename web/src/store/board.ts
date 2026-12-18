@@ -786,6 +786,7 @@ export type BoardState = {
   /** Whether the daemon confirms approval/denial before clearing pending gates. */
   approvalAckSupported: boolean;
   coordinatorInputAckSupported: boolean;
+  acpPromptInputSupported: boolean;
   /** Whether the connected daemon exposes durable conversation-thread reads. */
   agentThreadsSupported: boolean;
   /** Whether the connected daemon can validate, pin and claim Plan task launches. */
@@ -1409,8 +1410,8 @@ const connectionSliceDeps = {
 };
 
 const dexSliceDeps = {
-  coordinatorInput: (agentId: string, canvasId: string, boardId: string, bytes: Uint8Array, requestId?: string): Promise<CoordinatorInputResult> =>
-    daemon.client?.coordinatorInput(agentId, canvasId, boardId, bytes, requestId)
+  coordinatorInput: (agentId: string, canvasId: string, boardId: string, bytes: Uint8Array, requestId?: string, inputMode?: "terminal_pty" | "prompt_text"): Promise<CoordinatorInputResult> =>
+    daemon.client?.coordinatorInput(agentId, canvasId, boardId, bytes, requestId, inputMode)
       ?? Promise.resolve({ status: "rejected", message: "Terminal connection is offline; the message was not sent." }),
   activeReplyWatches,
   reserveAgentName,
@@ -1451,6 +1452,7 @@ export const useBoard = create<BoardState>((set, get) => ({
   processSuspendSupported: !/^win/i.test(navigator.platform),
   approvalAckSupported: false,
   coordinatorInputAckSupported: false,
+  acpPromptInputSupported: false,
   agentThreadsSupported: false,
   planTaskLaunchSupported: false,
   planTaskDependencyEditSupported: false,
@@ -2321,15 +2323,33 @@ export const useBoard = create<BoardState>((set, get) => ({
     if (!client) return "rejected";
     try {
       const state = get();
+      const agent = state.agents[agentId];
+      const structured = agent?.session?.capabilities?.input === "acp_prompt" || (state.acpPromptInputSupported && agent?.command?.trimStart().startsWith("acp:") === true);
+      const payload = structured
+        ? bytes
+        : (() => {
+            const withEnter = new Uint8Array(bytes.length + 1);
+            withEnter.set(bytes);
+            withEnter[bytes.length] = 13;
+            return withEnter;
+          })();
       if (state.coordinatorInputAckSupported && state.canvasId) {
-        const boardId = state.agents[agentId]?.board_id ?? state.activeBoard ?? "main";
-        const receipt = await client.coordinatorInput(agentId, state.canvasId, boardId, bytes);
+        const boardId = agent?.board_id ?? state.activeBoard ?? "main";
+        const receipt = await client.coordinatorInput(
+          agentId,
+          state.canvasId,
+          boardId,
+          payload,
+          undefined,
+          structured ? "prompt_text" : "terminal_pty",
+        );
         return receipt.status;
       }
+      if (structured) return "rejected";
       // Native accepts the write asynchronously. Legacy WebSocket only confirms enqueue.
       const accepted = "submitPtyInput" in client
-        ? await client.submitPtyInput(agentId, bytes)
-        : client.ptyInput(agentId, bytes);
+        ? await client.submitPtyInput(agentId, payload)
+        : client.ptyInput(agentId, payload);
       return accepted ? "written" : "rejected";
     } catch {
       return "rejected";

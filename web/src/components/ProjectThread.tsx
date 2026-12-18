@@ -70,7 +70,7 @@ function DurableThreadRow({ line, provider }: { line: DurableThreadLine; provide
 export function ProjectThread({ agent, canvas, project, taskPrompt, provider }: {
   taskPrompt?: string;
   provider?: string;
-  agent: Pick<LiveAgent, "id" | "name">;
+  agent: Pick<LiveAgent, "id" | "name" | "command" | "session">;
   project?: string;
   canvas: string | null;
 }) {
@@ -84,6 +84,12 @@ export function ProjectThread({ agent, canvas, project, taskPrompt, provider }: 
   const draftBlocked = useBoard(s => !!projectDraftBlock(s, agent.id, canvas));
   const [failed, setFailed] = useState(false);
   const [durable, setDurable] = useState<{ supported: boolean; events: ThreadEvent[] }>({ supported: false, events: [] });
+  const liveAgent = useBoard(s => s.agents[agent.id]);
+  const structuredAcp = liveAgent?.session?.capabilities?.input === "acp_prompt"
+    || liveAgent?.command?.trimStart().startsWith("acp:") === true
+    || agent.session?.capabilities?.input === "acp_prompt"
+    || agent.command?.trimStart().startsWith("acp:") === true;
+  const transportLabel = structuredAcp ? "Via ACP" : "Via terminal";
   const scroll = useRef<HTMLDivElement>(null);
   const stickToBottom = useRef(true);
   const lines = useMemo(() => log.filter(line => line.agentId === agent.id), [agent.id, log]);
@@ -194,7 +200,7 @@ export function ProjectThread({ agent, canvas, project, taskPrompt, provider }: 
         </button>
       </form>
       <small role="status">{error || (failed ? "Not queued. Check delivery before retrying."
-        : project ? `${project} · ${agent.name} · Via terminal · ${durable.supported ? "Durable" : "Local"} history` : `Via terminal · ${durable.supported ? "Durable" : "Local"} history`)}</small>
+        : project ? `${project} · ${agent.name} · ${transportLabel} · ${durable.supported ? "Durable" : "Local"} history` : `${transportLabel} · ${durable.supported ? "Durable" : "Local"} history`)}</small>
     </section>
   );
 }
