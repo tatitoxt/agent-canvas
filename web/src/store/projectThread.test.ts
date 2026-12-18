@@ -89,3 +89,20 @@ it("does not duplicate the visible task prompt or terminal output as conversatio
   ], [], "Fix the bug");
   expect(rows).toEqual([]);
 });
+
+it("maps structured ACP events without guessing unknown kinds", () => {
+  const rows = durableThreadLines([
+    event("model_message", "Implemented the fix", { author: "agent", seq: 1, metadata: { transport: "acp" } }),
+    event("model_thought", "inspect first", { author: "agent", seq: 2, metadata: { transport: "acp" } }),
+    event("tool_call", "Read README\nfirst bytes", { author: "agent", seq: 3, metadata: { transport: "acp", status: "completed", title: "Read README" } }),
+    event("turn_status", "ACP turn finished: cancelled", { author: "canvas", seq: 4, metadata: { transport: "acp" } }),
+    event("mystery_future_event", "hidden", { author: "agent", seq: 5 }),
+  ], []);
+  expect(rows.map((row) => [row.role, row.kind, row.text])).toEqual([
+    ["thread", "reply", "Implemented the fix"],
+    ["thread", "thought", "inspect first"],
+    ["thread", "tool", "Read README\nfirst bytes"],
+    ["thread", "receipt", "ACP turn finished: cancelled"],
+  ]);
+  expect(rows[0].event?.metadata?.transport).toBe("acp");
+});

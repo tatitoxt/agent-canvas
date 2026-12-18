@@ -38,8 +38,9 @@ export function threadEntryKind(line: { role: "you" | "thread"; text: string; co
 export type DurableThreadLine = {
   key: string;
   role: "you" | "thread";
-  kind: "message" | "receipt" | "activity";
+  kind: "message" | "receipt" | "activity" | "reply" | "thought" | "tool";
   text: string;
+  event?: ThreadEvent;
 };
 
 function bumpCount(map: Map<string, number>, key: string, delta: number) {
@@ -92,6 +93,14 @@ export function durableThreadLines(events: ThreadEvent[], localLines: ThreadLine
     } else if (event.kind === "approval") {
       const decision = event.metadata?.decision === "denied" ? "denied" : "approved";
       rows.push({ ...base, role: "thread", kind: "receipt", text: `Input ${decision}.` });
+    } else if (event.kind === "model_message") {
+      rows.push({ ...base, role: "thread", kind: "reply", text: event.body, event });
+    } else if (event.kind === "model_thought") {
+      rows.push({ ...base, role: "thread", kind: "thought", text: event.body, event });
+    } else if (event.kind === "tool_call") {
+      rows.push({ ...base, role: "thread", kind: "tool", text: event.body, event });
+    } else if (event.kind === "turn_status") {
+      rows.push({ ...base, role: "thread", kind: "receipt", text: event.body, event });
     }
   }
   return rows;

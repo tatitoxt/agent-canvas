@@ -3,10 +3,69 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ThreadEvent } from "../daemon/client";
 import { useBoard, type LiveAgent } from "../store/board";
 import { getDaemonClient } from "../store/board-connect";
-import { durableThreadLines, projectDraftBlock, projectMessageError, projectThreadBlock, threadEntryKind } from "../store/projectThread";
+import { durableThreadLines, projectDraftBlock, projectMessageError, projectThreadBlock, threadEntryKind, type DurableThreadLine } from "../store/projectThread";
 import { Icon } from "./icons";
 import { useThreadDraft } from "../store/threadDraft";
 import "./ProjectThread.css";
+
+
+function metadataString(line: DurableThreadLine, key: string) {
+  const value = line.event?.metadata?.[key];
+  return typeof value === "string" && value.trim() ? value : "";
+}
+
+function metadataBool(line: DurableThreadLine, key: string) {
+  return line.event?.metadata?.[key] === true;
+}
+
+function toolLocations(line: DurableThreadLine) {
+  const value = line.event?.metadata?.locations;
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((location) => {
+    if (!location || typeof location !== "object") return [];
+    const record = location as Record<string, unknown>;
+    const path = typeof record.path === "string" ? record.path : "";
+    if (!path) return [];
+    const lineNumber = typeof record.line === "number" ? `:${record.line}` : "";
+    return [`${path}${lineNumber}`];
+  });
+}
+
+function toolStatusLabel(status: string) {
+  return status ? status.replaceAll("_", " ") : "updated";
+}
+
+function DurableThreadRow({ line, provider }: { line: DurableThreadLine; provider?: string }) {
+  if (line.kind === "thought") {
+    return <details data-kind="thought">
+      <summary>
+        <span className="cv-thread-summary-label"><span className="cv-thread-disclosure"><Icon name="ph-caret-right" size={10} /></span><span>Reasoning{metadataBool(line, "truncated") ? " · truncated" : ""}</span></span>
+      </summary>
+      <div>{line.text}</div>
+    </details>;
+  }
+  if (line.kind === "tool") {
+    const title = metadataString(line, "title") || line.text.split("\n", 1)[0] || "Tool call";
+    const status = toolStatusLabel(metadataString(line, "status"));
+    const detail = line.text.startsWith(title) ? line.text.slice(title.length).trim() : line.text;
+    const locations = toolLocations(line);
+    return <details data-kind="tool" open={status === "failed"}>
+      <summary>
+        <span className="cv-thread-summary-label"><span className="cv-thread-disclosure"><Icon name="ph-caret-right" size={10} /></span><span>{title}</span></span>
+        <span className="cv-thread-tool-status" data-status={status.replaceAll(" ", "-")}>{status}{metadataBool(line, "preview_truncated") ? " · truncated" : ""}</span>
+      </summary>
+      {detail && <div className="cv-thread-tool-detail">{detail}</div>}
+      {locations.length > 0 && <div className="cv-thread-tool-locations">{locations.join("\n")}</div>}
+    </details>;
+  }
+  if (line.kind === "reply") {
+    return <div data-role="thread" data-kind="reply">
+      <strong className="cv-thread-author">{provider || "Agent"} · ACP</strong>
+      {line.text}
+    </div>;
+  }
+  return <div data-role={line.role} data-kind={line.kind}>{line.text}</div>;
+}
 
 export function ProjectThread({ agent, canvas, project, taskPrompt, provider }: {
   taskPrompt?: string;
@@ -118,7 +177,7 @@ export function ProjectThread({ agent, canvas, project, taskPrompt, provider }: 
           </div>;
         })}
         {durableRows.map((line) => (
-          <div key={line.key} data-role={line.role} data-kind={line.kind}>{line.text}</div>
+          <DurableThreadRow key={line.key} line={line} provider={provider} />
         ))}
       </div>
       <form onKeyDown={e => e.stopPropagation()} onSubmit={event => {
