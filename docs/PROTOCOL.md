@@ -254,6 +254,21 @@ it. Drafts convert into transport-neutral `ThreadEventDraft` rows and are
 appended through one SQLite transaction so a crash cannot expose half of a
 model turn.
 
+`canvasd::acp_conversation` is the next lifecycle seam above the runtime. One
+dedicated thread owns a single current-thread tokio runtime and all long-lived
+ACP sessions, so canvasd/Tauri control callers keep a synchronous,
+non-blocking interface and never depend on the caller's async executor. Its
+interface is deliberately small: start/stop a session by stable Canvas agent
+identity, queue one prompt with optional coordinator `request_id`, cancel, or
+forward an exact permission decision. The implementation hides per-runtime
+command ordering, async acceptance acknowledgements, replay/update separation,
+one-active-turn enforcement, projection ownership, and provider failure
+cleanup. Output is high-level conversation events rather than wire JSON:
+session startup, permission state, and `TurnCompleted` batches containing the
+bounded durable drafts for exactly one operator turn. The control plane remains
+responsible for operator-input persistence, receipt finalization, atomic SQLite
+insertion, and `thread_changed` invalidation.
+
 This is still not wired as a board-agent transport. Board agents continue to use
 terminal transport, and production ACP output is not written into durable
 threads until the runtime/thread integration lands. The projection contract and

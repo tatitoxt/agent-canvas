@@ -179,7 +179,15 @@ impl AcpRuntime {
         Ok(Self { commands, task })
     }
 
-    pub async fn send_prompt(&self, text: impl Into<String>) -> Result<()> {
+    /// Enqueue a prompt in this runtime's ordered command queue without
+    /// awaiting runtime acceptance. The returned receiver is the acceptance
+    /// acknowledgement. Splitting send from await lets multi-session owners
+    /// preserve per-session ordering without blocking their dispatch loop
+    /// behind one provider's startup.
+    pub(crate) fn queue_prompt(
+        &self,
+        text: impl Into<String>,
+    ) -> Result<oneshot::Receiver<std::result::Result<(), String>>> {
         let (ack, response) = oneshot::channel();
         self.commands
             .send(RuntimeCommand::Prompt {
@@ -187,29 +195,46 @@ impl AcpRuntime {
                 ack,
             })
             .map_err(|_| anyhow::anyhow!("ACP runtime is closed"))?;
-        response
+        Ok(response)
+    }
+
+    pub async fn send_prompt(&self, text: impl Into<String>) -> Result<()> {
+        self.queue_prompt(text)?
             .await
             .map_err(|_| anyhow::anyhow!("ACP runtime closed before accepting the prompt"))?
             .map_err(anyhow::Error::msg)
     }
 
-    pub async fn cancel_prompt(&self) -> Result<()> {
+    pub(crate) fn queue_cancel(
+        &self,
+    ) -> Result<oneshot::Receiver<std::result::Result<(), String>>> {
         let (ack, response) = oneshot::channel();
         self.commands
             .send(RuntimeCommand::Cancel { ack })
             .map_err(|_| anyhow::anyhow!("ACP runtime is closed"))?;
-        response
+        Ok(response)
+    }
+
+    pub async fn cancel_prompt(&self) -> Result<()> {
+        self.queue_cancel()?
             .await
             .map_err(|_| anyhow::anyhow!("ACP runtime closed before accepting cancellation"))?
             .map_err(anyhow::Error::msg)
     }
 
-    pub async fn decide_permission(&self, decision: AcpPermissionDecision) -> Result<()> {
+    pub(crate) fn queue_permission_decision(
+        &self,
+        decision: AcpPermissionDecision,
+    ) -> Result<oneshot::Receiver<std::result::Result<(), String>>> {
         let (ack, response) = oneshot::channel();
         self.commands
             .send(RuntimeCommand::ResolvePermission { decision, ack })
             .map_err(|_| anyhow::anyhow!("ACP runtime is closed"))?;
-        response
+        Ok(response)
+    }
+
+    pub async fn decide_permission(&self, decision: AcpPermissionDecision) -> Result<()> {
+        self.queue_permission_decision(decision)?
             .await
             .map_err(|_| {
                 anyhow::anyhow!("ACP runtime closed before accepting the permission decision")
