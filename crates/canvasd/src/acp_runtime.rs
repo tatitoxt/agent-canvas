@@ -224,12 +224,11 @@ fn emit(events: &mpsc::UnboundedSender<AcpRuntimeEvent>, event: AcpRuntimeEvent)
     let _ = events.send(event);
 }
 
-fn respond_permission(
-    pending: PendingPermission,
-    decision: AcpPermissionDecision,
-) -> std::result::Result<String, String> {
-    let Some(option) = pending
-        .request
+fn decision_option(
+    request: &RequestPermissionRequest,
+    decision: &AcpPermissionDecision,
+) -> std::result::Result<PermissionOption, String> {
+    let Some(option) = request
         .options
         .iter()
         .find(|option| option.option_id.0.as_ref() == decision.option_id)
@@ -248,12 +247,18 @@ fn respond_permission(
             decision.kind.name()
         ));
     }
+    Ok(option.clone())
+}
+
+fn respond_permission(
+    pending: PendingPermission,
+    decision: AcpPermissionDecision,
+    option: PermissionOption,
+) -> std::result::Result<String, String> {
     pending
         .responder
         .respond(RequestPermissionResponse::new(
-            RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(
-                option.option_id.clone(),
-            )),
+            RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(option.option_id)),
         ))
         .map_err(|error| error.to_string())?;
     Ok(format!(
@@ -436,39 +441,18 @@ async fn run_session(
                             let _ = ack.send(Err(format!("ACP permission {permission_id} is not pending")));
                             continue;
                         };
-                        let offered = pending
-                            .request
-                            .options
-                            .iter()
-                            .any(|option| option.option_id.0.as_ref() == decision.option_id);
-                        if !offered {
-                            let _ = ack.send(Err(format!(
-                                "the agent did not offer permission option {}",
-                                decision.option_id
-                            )));
-                            continue;
-                        }
-                        let kind_matches = pending
-                            .request
-                            .options
-                            .iter()
-                            .any(|option| {
-                                option.option_id.0.as_ref() == decision.option_id
-                                    && option.kind == decision.kind.schema_kind()
-                            });
-                        if !kind_matches {
-                            let _ = ack.send(Err(format!(
-                                "permission option {} is not {}",
-                                decision.option_id,
-                                decision.kind.name()
-                            )));
-                            continue;
-                        }
+                        let option = match decision_option(&pending.request, &decision) {
+                            Ok(option) => option,
+                            Err(error) => {
+                                let _ = ack.send(Err(error));
+                                continue;
+                            }
+                        };
                         let pending = pending_permissions
                             .remove(&permission_id)
                             .expect("pending permission checked above");
                         let permission_session_id = pending.request.session_id.0.to_string();
-                        match respond_permission(pending, decision) {
+                        match respond_permission(pending, decision, option) {
                             Ok(decision_text) => {
                                 emit(&events, AcpRuntimeEvent::PermissionResolved {
                                     permission_id,
@@ -478,6 +462,11 @@ async fn run_session(
                                 let _ = ack.send(Ok(()));
                             }
                             Err(error) => {
+                                emit(&events, AcpRuntimeEvent::PermissionResolved {
+                                    permission_id,
+                                    session_id: permission_session_id,
+                                    decision: format!("response_failed:{error}"),
+                                });
                                 let _ = ack.send(Err(error));
                             }
                         }
@@ -526,7 +515,7 @@ async fn run_session(
                         Dispatch::Request(message, responder) if RequestPermissionRequest::matches_method(message.method()) => {
                             let request = RequestPermissionRequest::parse_message(message.method(), message.params())?;
                             let permission_id = next_permission_id;
-                            next_permission_id = next_permission_id.saturating_add(1).max(1);
+                            next_permission_id = next_permission_id.checked_add(1).unwrap_or(1);
                             let request_session_id = request.session_id.0.to_string();
                             let tool_call = request.tool_call.clone();
                             let options = request.options.clone();
