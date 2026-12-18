@@ -782,6 +782,12 @@ pub enum ServerMsg {
         data: Option<crate::store::bots::BotData>,
         error: Option<String>,
     },
+    /// Payload-free invalidation after any successful bot mutation. Bot
+    /// profiles/runs are operator-only, so other clients re-fetch them through
+    /// the authorized RPC instead of receiving private data in a broadcast.
+    BotsChanged {
+        board_id: String,
+    },
     PlanTasks {
         request_id: String,
         /// Agent credential this requester-oriented reply belongs to. Native

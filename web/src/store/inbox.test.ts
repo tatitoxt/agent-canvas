@@ -59,3 +59,9 @@ it("surfaces unanswered Plan questions in priority order", () => {
   expect(state.planQuestions.map(t => t.id)).toEqual([2, 1]);
   expect(state.pending).toBe(2);
 });
+
+it("counts unreviewed bot executions as independent durable inbox events", () => {
+  const state = inboxItems({ ...empty, botReviews: [{ execution_id: "run-1" }, { execution_id: "run-2" }] });
+  expect(state.botReviews).toHaveLength(2);
+  expect(state.pending).toBe(2);
+});

@@ -277,6 +277,9 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
             get().notify(`${msg.name}: ${msg.message}`);
             releaseFailedBotSpawn(get, connection, msg.name);
             break;
+          case "bots_changed":
+            window.dispatchEvent(new Event("cv-bot-runs-changed"));
+            break;
           case "spawned": {
             // Chain fallback replacements arrive with "(fallback: cli)" in
             // the name — surface the substitution so a silent CLI swap never
@@ -570,6 +573,10 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
                 const pendingPtyResize = { ...get().pendingPtyResize };
                 delete pendingPtyResize[msg.agent_id];
                 set({ pendingPtyResize });
+                // Bot executions derive their review state from process exits.
+                // Refresh immediately rather than letting Inbox/badge lag the
+                // fifteen-second operator poll.
+                window.dispatchEvent(new Event("cv-bot-runs-changed"));
               }
               if ((msg.status === "done" || msg.status === "exited") && previousStatus !== "done" && previousStatus !== "exited") {
                 get().queueOnboardingHint("complete");
@@ -1190,6 +1197,7 @@ export function createConnectionSlice(set: ConnectionSet, get: ConnectionGet, de
               agentThreadsSupported: msg.features?.includes("agent_threads") ?? false,
               planTaskLaunchSupported: msg.features?.includes("plan_task_launch") ?? false,
               botAtomicLaunchSupported: msg.features?.includes("bot_atomic_launch") ?? false,
+              botRunReviewSupported: msg.features?.includes("bot_run_review_cancel") ?? false,
               planTaskDependencyEditSupported: msg.features?.includes("plan_task_dependency_edit") ?? false,
               planTaskDependencyCasSupported: msg.features?.includes("plan_task_dependency_cas") ?? false,
               repoUrl: msg.repo_url ?? null,

@@ -1,5 +1,5 @@
 //! Local, operator-only profiles. Reserving a run never starts a process.
-use super::Store;
+use super::{mark_bot_run_reviewed, Store};
 use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
 
@@ -67,6 +67,15 @@ pub enum BotAction {
         task_id: String,
         run: String,
     },
+    MarkReviewed {
+        execution_id: String,
+    },
+    /// Transport-owned cancellation. `Store::bot_action` intentionally
+    /// refuses this variant because starting cancellation without tearing
+    /// down the process would misrepresent live work as finished.
+    Cancel {
+        execution_id: String,
+    },
 }
 
 #[derive(Debug, Serialize, Clone)]
@@ -86,6 +95,9 @@ pub struct BotRun {
     pub started_at: Option<String>,
     pub finished_at: Option<String>,
     pub error: Option<String>,
+    /// Operator review timestamp for terminal executions. Null means the
+    /// durable result still belongs in Inbox; it is not process state.
+    pub reviewed_at: Option<String>,
     pub thread_id: Option<String>,
     /// Derived live agent status retained for backwards compatibility with
     /// existing clients. New UI should prefer `state` except while started.
@@ -223,6 +235,12 @@ impl Store {
                 }
             }
         }
+        if let BotAction::MarkReviewed { execution_id } = &action {
+            mark_bot_run_reviewed(&tx, board, execution_id)?;
+        }
+        if matches!(action, BotAction::Cancel { .. }) {
+            anyhow::bail!("bot cancellation requires transport process control");
+        }
         if let BotAction::Save { bot } | BotAction::Reserve { bot, .. } = &action {
             ensure!(
                 bot.skin.as_ref().is_none_or(Skin::valid),
@@ -353,7 +371,7 @@ impl Store {
             .collect::<Result<Vec<Bot>>>()?;
         let runs = tx.prepare("SELECT b.execution_id,b.bot_id,b.task_id,b.run,b.created,b.agent_id,
             b.state,b.origin,b.dedupe_key,b.started_at,b.finished_at,b.error,b.thread_id,
-            COALESCE(a.status,CASE WHEN b.agent_id IS NULL THEN 'unconfirmed' ELSE 'unavailable' END),b.profile
+            COALESCE(a.status,CASE WHEN b.agent_id IS NULL THEN 'unconfirmed' ELSE 'unavailable' END),b.profile,b.reviewed_at
             FROM bot_runs b LEFT JOIN agents a ON a.id=b.agent_id AND COALESCE(a.board_id,'main')=b.board_id
             WHERE b.board_id=?1 ORDER BY b.rowid DESC LIMIT 100")?
             .query_map([board], |row| {
@@ -374,6 +392,7 @@ impl Store {
                     thread_id: row.get(12)?,
                     status: row.get(13)?,
                     bot: profile.and_then(|raw| serde_json::from_str(&raw).ok()),
+                    reviewed_at: row.get(15)?,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -1312,5 +1331,251 @@ mod tests {
             .unwrap()
             .bots
             .is_empty());
+    }
+
+    fn inbox_test_bot() -> Bot {
+        Bot {
+            id: uuid::Uuid::new_v4().to_string(),
+            name: "Scout".into(),
+            workspace: String::new(),
+            cli: "codex".into(),
+            instructions: "Review".into(),
+            memory: String::new(),
+            paused: false,
+            minutes: 0,
+            skin: None,
+            avatar: String::new(),
+            memory_off: false,
+        }
+    }
+
+    #[test]
+    fn terminal_bot_results_resolve_once_by_stable_execution_id() {
+        let root = tempfile::tempdir().unwrap();
+        let db = Store::open(root.path()).unwrap();
+        let bot = inbox_test_bot();
+        db.bot_action("main", BotAction::Save { bot: bot.clone() })
+            .unwrap();
+        db.bot_action(
+            "main",
+            BotAction::Reserve {
+                ticket: None,
+                bot: bot.clone(),
+                task_id: "panel-task-review".into(),
+                run: "Task review".into(),
+            },
+        )
+        .unwrap();
+        let execution_id = db.bot_action("main", BotAction::List).unwrap().runs[0]
+            .execution_id
+            .clone();
+        assert!(db
+            .bot_action(
+                "main",
+                BotAction::MarkReviewed {
+                    execution_id: execution_id.clone(),
+                },
+            )
+            .is_err());
+        db.agent_spawned_with_bot_task(
+            "child",
+            "Task review",
+            "codex",
+            "wt",
+            None,
+            "supervised",
+            None,
+            None,
+            Some("panel-task-review"),
+            true,
+        )
+        .unwrap();
+        assert_eq!(db.bot_run_agent_exited("child", None).unwrap(), 1);
+        let before = db
+            .bot_action("main", BotAction::List)
+            .unwrap()
+            .runs
+            .remove(0);
+        assert_eq!(before.state, "ended");
+        assert!(before.reviewed_at.is_none());
+        let reviewed = db
+            .bot_action(
+                "main",
+                BotAction::MarkReviewed {
+                    execution_id: execution_id.clone(),
+                },
+            )
+            .unwrap();
+        assert!(reviewed.runs[0].reviewed_at.is_some());
+        assert!(!db.bot_run_mark_reviewed("main", &execution_id).unwrap());
+
+        // A fallback/respawn continuation reactivates this same execution. The
+        // previous review resolution must not hide the new active work or its
+        // eventual terminal result.
+        db.agent_spawned_with_bot_task(
+            "child-retry",
+            "Task review",
+            "codex",
+            "wt-retry",
+            None,
+            "supervised",
+            None,
+            None,
+            Some("panel-task-review"),
+            true,
+        )
+        .unwrap();
+        let continued = db
+            .bot_action("main", BotAction::List)
+            .unwrap()
+            .runs
+            .remove(0);
+        assert_eq!(continued.execution_id, execution_id);
+        assert_eq!(continued.agent_id.as_deref(), Some("child-retry"));
+        assert_eq!(continued.state, "started");
+        assert!(continued.reviewed_at.is_none());
+    }
+
+    #[test]
+    fn cancellation_survives_the_exit_watcher_race_and_releases_retry_capacity() {
+        use crate::store::BotRunCancelStart;
+        let root = tempfile::tempdir().unwrap();
+        let db = Store::open(root.path()).unwrap();
+        let bot = inbox_test_bot();
+        db.bot_action("main", BotAction::Save { bot: bot.clone() })
+            .unwrap();
+        let reserve = || BotAction::Reserve {
+            ticket: None,
+            bot: bot.clone(),
+            task_id: "panel-task-cancel".into(),
+            run: "Task cancel".into(),
+        };
+        db.bot_action("main", reserve()).unwrap();
+        let execution_id = db.bot_action("main", BotAction::List).unwrap().runs[0]
+            .execution_id
+            .clone();
+        assert!(db
+            .bot_action(
+                "main",
+                BotAction::Cancel {
+                    execution_id: execution_id.clone(),
+                },
+            )
+            .unwrap_err()
+            .to_string()
+            .contains("transport process control"));
+        db.agent_spawned_with_bot_task(
+            "child",
+            "Task cancel",
+            "codex",
+            "wt",
+            None,
+            "supervised",
+            None,
+            None,
+            Some("panel-task-cancel"),
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            db.bot_run_cancel_begin("main", &execution_id).unwrap(),
+            BotRunCancelStart::Kill("child".into())
+        );
+        // The exit watcher can win after operator intent is durable. Finish
+        // still reconciles the row as a cancellation, never as a natural end.
+        assert_eq!(db.bot_run_agent_exited("child", None).unwrap(), 1);
+        assert!(db.bot_run_cancel_finish("main", &execution_id).unwrap());
+        let run = db
+            .bot_action("main", BotAction::List)
+            .unwrap()
+            .runs
+            .remove(0);
+        assert_eq!(run.state, "released");
+        assert!(run.reviewed_at.is_some());
+        assert_eq!(
+            run.error.as_deref(),
+            Some("cancelled by operator before exit was observed")
+        );
+        assert_eq!(db.bot_run_agent_exited("child", None).unwrap(), 0);
+        assert_eq!(
+            db.bot_run_cancel_begin("main", &execution_id).unwrap(),
+            BotRunCancelStart::AlreadyFinished
+        );
+        assert!(db.bot_action("main", reserve()).is_ok());
+
+        db.bot_action(
+            "main",
+            BotAction::Reserve {
+                ticket: None,
+                bot: bot.clone(),
+                task_id: "panel-task-cancel-watcher".into(),
+                run: "Task cancel watcher".into(),
+            },
+        )
+        .unwrap();
+        let watcher_execution = db.bot_action("main", BotAction::List).unwrap().runs[0]
+            .execution_id
+            .clone();
+        db.agent_spawned_with_bot_task(
+            "child-watcher",
+            "Task cancel watcher",
+            "codex",
+            "wt",
+            None,
+            "supervised",
+            None,
+            None,
+            Some("panel-task-cancel-watcher"),
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            db.bot_run_cancel_begin("main", &watcher_execution).unwrap(),
+            BotRunCancelStart::Kill("child-watcher".into())
+        );
+        assert_eq!(db.bot_run_agent_exited("child-watcher", None).unwrap(), 1);
+        assert!(db.bot_run_finish_cancelled_agent("child-watcher").unwrap());
+        assert!(!db
+            .bot_run_cancel_finish("main", &watcher_execution)
+            .unwrap());
+        assert_eq!(
+            db.bot_action("main", BotAction::List).unwrap().runs[0].state,
+            "released"
+        );
+    }
+
+    #[test]
+    fn reserved_bot_cancellation_finishes_without_a_process() {
+        use crate::store::BotRunCancelStart;
+        let root = tempfile::tempdir().unwrap();
+        let db = Store::open(root.path()).unwrap();
+        let bot = inbox_test_bot();
+        db.bot_action("main", BotAction::Save { bot: bot.clone() })
+            .unwrap();
+        db.bot_action(
+            "main",
+            BotAction::Reserve {
+                ticket: None,
+                bot,
+                task_id: "panel-task-reserved".into(),
+                run: "Task reserved".into(),
+            },
+        )
+        .unwrap();
+        let execution_id = db.bot_action("main", BotAction::List).unwrap().runs[0]
+            .execution_id
+            .clone();
+        assert_eq!(
+            db.bot_run_cancel_begin("main", &execution_id).unwrap(),
+            BotRunCancelStart::Finished
+        );
+        let run = db
+            .bot_action("main", BotAction::List)
+            .unwrap()
+            .runs
+            .remove(0);
+        assert_eq!(run.state, "released");
+        assert_eq!(run.error.as_deref(), Some("cancelled before launch"));
+        assert!(run.reviewed_at.is_some());
     }
 }

@@ -1,5 +1,12 @@
 import { BotLabel } from "./BotIdentity";
 import { useBotReminders, refreshBotReminders } from "../store/botReminders";
+import {
+  activeBotRuns,
+  botRunsNeedingReview,
+  refreshBotRuns,
+  useBotRuns,
+  type BoardBotRun,
+} from "../store/botRuns";
 import { getDaemonClient } from "../store/board-connect";
 import { blankTask } from "../store/canvasTask";
 import { inboxItems } from "../store/inbox";
@@ -33,6 +40,103 @@ const groupLabel: React.CSSProperties = {
   color: "var(--cv-ink-faint)",
   padding: "10px 12px 4px",
 };
+
+function botRunProfile(run: BoardBotRun): Bot {
+  return run.bot ?? {
+    id: run.bot_id,
+    name: "Deleted bot",
+    workspace: "",
+    cli: "codex",
+    instructions: "",
+    memory: "",
+  };
+}
+
+function botRunTime(value?: string | null) {
+  if (!value) return "not started";
+  return new Date(value.replace(" ", "T") + "Z").toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+}
+
+function openBotRun(run: BoardBotRun) {
+  const open = () => {
+    const state = useBoard.getState();
+    const panels = state.panelNodes[run.board];
+    const target = panels?.[run.task_id] ? run.task_id : run.agent_id;
+    if (!target) return false;
+    state.requestNav("canvas");
+    if (panels?.[target]?.collapsed) state.collapsePanelNode(target, false);
+    state.bringCardToFront(target);
+    state.requestFocus(target);
+    return true;
+  };
+  const state = useBoard.getState();
+  if (run.board === state.activeBoard) return open();
+  void Promise.resolve(state.setActiveBoard(run.board)).then((ok) => {
+    if (ok) open();
+  });
+  return true;
+}
+
+function BotExecutionCard({ run, review }: { run: BoardBotRun; review: boolean }) {
+  const [busy, setBusy] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const [error, setError] = useState("");
+  const panels = useBoard((s) => s.panelNodes[run.board]);
+  const agent = useBoard((s) => (run.agent_id ? s.agents[run.agent_id] : undefined));
+  const bot = botRunProfile(run);
+  const canOpen = Boolean(panels?.[run.task_id] || agent);
+  const status = run.state.replaceAll("_", " ");
+  const detail = run.error || (run.state === "interrupted"
+    ? "The host restarted while this run was active. Review the result before retrying."
+    : run.state === "ended"
+      ? "The process ended. Review the thread before retrying."
+      : run.state === "spawn_failed"
+        ? "The run failed before the agent started."
+        : bot.instructions);
+
+  useEffect(() => {
+    if (!confirming) return;
+    const timer = window.setTimeout(() => setConfirming(false), 4000);
+    return () => window.clearTimeout(timer);
+  }, [confirming]);
+
+  async function act(action: "mark_reviewed" | "cancel") {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      const client = getDaemonClient();
+      if (!client) throw new Error("Reconnect to continue.");
+      await client.bots(run.board, { kind: action, execution_id: run.execution_id });
+      refreshBotRuns();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setBusy(false);
+      setConfirming(false);
+    }
+  }
+
+  return <section className="bot-review" data-bot-execution={run.execution_id}>
+    <BotLabel bot={bot}/>
+    <small>{status} · {run.origin} · {botRunTime(run.finished_at ?? run.started_at ?? run.created)}</small>
+    {detail && <p>{detail}</p>}
+    {error && <small role="alert">{error}</small>}
+    <footer>
+      <button className="cv-mini-btn" disabled={!canOpen} title={canOpen ? "Open the bot conversation" : "The conversation card is no longer on this canvas"} onClick={() => openBotRun(run)}>Open thread</button>
+      {review ? <button className="cv-mini-btn" style={{color:"var(--cv-accent)"}} disabled={busy} onClick={() => void act("mark_reviewed")}>{busy ? "Reviewing…" : "Mark reviewed"}</button> :
+        <button className="cv-mini-btn" style={confirming ? {color:"var(--cv-danger, #c66)"} : undefined} disabled={busy} title={run.state === "started" ? "Stop this bot process" : "Release this pre-launch reservation"} onClick={() => {
+          if (!confirming) setConfirming(true);
+          else void act("cancel");
+        }}>{busy ? "Cancelling…" : confirming ? "Confirm cancel" : "Cancel run"}</button>}
+    </footer>
+  </section>;
+}
 
 function NotificationGroup({ label, count, actions, children }: {
   label: string; count: number; actions?: React.ReactNode; children: React.ReactNode;
@@ -113,8 +217,11 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
       setBatchAction(null);
     }
   };
+  const botRuns = useBotRuns();
+  const botReviews = botRunsNeedingReview(botRuns);
+  const runningBots = activeBotRuns(botRuns);
   const { needsYou, possiblyWaiting, inFlight, done, planQuestions } =
-    inboxItems({ agents, edges, approvals, attention, dismissedReturns, planTasks });
+    inboxItems({ agents, edges, approvals, attention, dismissedReturns, planTasks, botReviews });
   const reminders = useBotReminders();
   const boardPanels=useBoard(s=>s.panelNodes[s.activeBoard]);
   const board=useBoard(s=>s.activeBoard);
@@ -150,7 +257,8 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
   const recentNotifications = [...notificationLog].reverse();
   const empty = reminders.length === 0 && recentNotifications.length === 0 &&
     held.length === 0 && alerts.length === 0 && needsYou.length === 0 && possiblyWaiting.length === 0 &&
-    inFlight.length === 0 && done.length === 0 && planQuestions.length === 0;
+    inFlight.length === 0 && done.length === 0 && planQuestions.length === 0 &&
+    botReviews.length === 0 && runningBots.length === 0;
   const openPlanTask = (task: SnapshotPlanTask) => {
     const state = useBoard.getState();
     const open = () => {
@@ -210,13 +318,27 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
             finally {refreshBotReminders();}
           }}>Skip this time</button></footer>
         </section>)}
+        {botReviews.length > 0 && (
+          <NotificationGroup label="Bot results" count={botReviews.length}>
+            {botReviews.map((run) => (
+              <BotExecutionCard key={`${run.board}:${run.execution_id}`} run={run} review />
+            ))}
+          </NotificationGroup>
+        )}
+        {runningBots.length > 0 && (
+          <NotificationGroup label="Bot runs in progress" count={runningBots.length}>
+            {runningBots.map((run) => (
+              <BotExecutionCard key={`${run.board}:${run.execution_id}`} run={run} review={false} />
+            ))}
+          </NotificationGroup>
+        )}
         {empty && (
           <EmptyState
             icon="inbox"
             title="Nothing needs you"
-            hint="blocked · approvals · plan questions · alerts · returns"
+            hint="blocked · approvals · plan questions · alerts · bot results · returns"
           >
-            Agents report here when they pause for input, hit a gated command, or return a delegation.
+            Agents and bots report here when they pause for input, hit a gated command, finish work, or return a delegation.
           </EmptyState>
         )}
         {alerts.length > 0 && (

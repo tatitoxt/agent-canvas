@@ -1248,6 +1248,11 @@ pub(crate) fn handle_confirm_destructive(
             state.pending_fallbacks.lock().unwrap().remove(&agent_id);
             match state.agents.kill(&agent_id) {
                 Ok(()) => {
+                    // The explicit destructive control path emits its status
+                    // before the PTY exit watcher runs. Reconcile a linked bot
+                    // execution first so clients can never observe a dead
+                    // process while its durable run still claims `started`.
+                    let _ = state.store.bot_run_agent_exited(&agent_id, None);
                     let _ = state.store.agent_status(&agent_id, "exited");
                     send_control(ServerMsg::Status {
                         agent_id,

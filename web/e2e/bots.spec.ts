@@ -147,6 +147,88 @@ exit 0
   } finally {writeFileSync(bin,old)}
 });
 
+test("bot results resolve once in Inbox and active runs cancel without fallback",async({page},info)=>{
+  page.setDefaultTimeout(8000);
+  await boot(page);
+  const bin=resolve(stack().home,"bin","amp");
+  const old=readFileSync(bin);
+  const panel=page.locator('[data-panel="bots"]');
+  async function openBots(){
+    if(await panel.isVisible().catch(()=>false)) return;
+    await page.locator("button[title^='Tools —']").click();
+    await page.getByRole("button",{name:"Add Bots to canvas"}).click();
+    await expect(panel).toBeVisible();
+  }
+  try {
+    writeFileSync(bin,`#!/bin/sh
+IFS= read -r line
+printf 'CANVAS_RESULT: review complete\n'
+exit 0
+`);
+    await openBots();
+    await panel.getByText("New bot").click();
+    await panel.getByLabel("Name",{exact:true}).fill("Watcher");
+    await panel.getByRole("combobox",{name:"Agent"}).selectOption("amp");
+    await panel.getByLabel("Instructions").fill("Finish one review and report the result.");
+    await panel.getByText("Save bot").click();
+    await panel.getByLabel("Draft task with Watcher").click();
+    const firstTask=page.locator('[data-panel="task"]').last();
+    await firstTask.getByLabel("Task description").fill("Check the release diff");
+    await firstTask.getByRole("button",{name:"Start",exact:true}).click();
+
+    const bell=page.locator(".cv-topbar-fuse").getByRole("button",{name:"Inbox",exact:true});
+    const badge=bell.getByTitle("1 pending in Inbox");
+    await expect(badge).toBeVisible({timeout:15000});
+    await bell.click();
+    const inbox=page.locator('.glass-panel[data-panel="inbox"]');
+    await expect(inbox.getByRole("button",{name:/Bot results/})).toBeVisible();
+    const result=inbox.locator("[data-bot-execution]").first();
+    await expect(result).toContainText("Watcher");
+    await expect(result).toContainText("ended");
+    await expect(result).toContainText("Review the thread before retrying");
+    await inbox.screenshot({path:info.outputPath("bot-result-inbox.png")});
+
+    await page.reload();
+    await expect(badge).toBeVisible({timeout:15000});
+    await bell.click();
+    await inbox.locator("[data-bot-execution]").first().getByRole("button",{name:"Mark reviewed"}).click();
+    await expect(inbox.locator("[data-bot-execution]")).toHaveCount(0);
+    await expect(badge).toHaveCount(0);
+    await page.reload();
+    await expect(badge).toHaveCount(0);
+
+    writeFileSync(bin,`#!/bin/sh
+exec cat
+`);
+    await openBots();
+    await panel.getByLabel("Draft task with Watcher").click();
+    const secondTask=page.locator('[data-panel="task"]').last();
+    await secondTask.getByLabel("Task description").fill("Watch the branch");
+    await secondTask.getByRole("button",{name:"Start",exact:true}).click();
+    await expect(page.locator(".react-flow__node-agent")).toHaveCount(2,{timeout:10000});
+
+    await bell.click();
+    await expect(inbox.getByRole("button",{name:/Bot runs in progress/})).toBeVisible({timeout:10000});
+    const running=inbox.locator("[data-bot-execution]").first();
+    await expect(running).toContainText("started");
+    await inbox.screenshot({path:info.outputPath("bot-running-inbox.png")});
+    await running.getByRole("button",{name:"Cancel run"}).click();
+    await running.getByRole("button",{name:"Confirm cancel"}).click();
+    await expect(inbox.locator("[data-bot-execution]")).toHaveCount(0,{timeout:10000});
+    await expect(badge).toHaveCount(0);
+
+    await openBots();
+    const latest=panel.locator(".bot-run").first();
+    await expect.poll(async()=>{
+      await panel.getByRole("button",{name:"Refresh",exact:true}).click();
+      return latest.textContent();
+    },{timeout:10000,intervals:[300,700]}).toContain("released");
+    await expect(latest.locator("small").first()).toHaveAttribute("title",/cancelled by operator/);
+    await expect(page.locator(".react-flow__node-agent")).toHaveCount(2);
+    await panel.screenshot({path:info.outputPath("bot-cancelled-run.png")});
+  } finally {writeFileSync(bin,old)}
+});
+
 test("Inbox reminders stay supervised, reuse one draft and skip only one occurrence",async({page},info)=>{
   page.setDefaultTimeout(6000);
   const {repo}=await boot(page);
@@ -231,7 +313,7 @@ with sqlite3.connect("file:"+sys.argv[1]+"?mode=rw",uri=True) as db:
     await expect(inbox.getByText("Orbit")).toBeVisible();
   }
   await due();
-  await expect(inbox.locator(".bot-tag")).toHaveText("bot");
+  await expect(inbox.locator(".bot-review .bot-tag").first()).toHaveText("bot");
   await expect(inbox.locator(".bot-face img")).toBeVisible();
   await inbox.screenshot({path:info.outputPath("inbox.png")});
   await inbox.getByText("Skip this time").click();
@@ -319,8 +401,8 @@ test("Pinned bot opens a draft and Inbox remembers the sender after closing the 
   await expect(bell.locator(".cv-chrome-count")).toHaveText("1");
   await bell.click();
   const inbox=page.locator('.glass-panel[data-panel="inbox"]');
-  await expect(inbox.locator(".bot-label")).toContainText("Atlas");
-  await expect(inbox.locator(".bot-tag")).toHaveText("bot");
+  await expect(inbox.locator(".approval-card .bot-label")).toContainText("Atlas");
+  await expect(inbox.locator(".approval-card .bot-tag")).toHaveText("bot");
   await inbox.screenshot({path:info.outputPath("approval.png")});
   await inbox.getByRole("button",{name:"always",exact:true}).click();
   await expect(inbox.getByText("Enable Auto")).toBeVisible();

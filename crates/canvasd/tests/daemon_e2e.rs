@@ -3937,8 +3937,20 @@ async fn bot_profiles_are_private_to_requesting_operator() {
         .send(Message::Text(request.to_string().into()))
         .await
         .unwrap();
-    let answer = next_ctrl(&mut owner, wait).await.unwrap();
+    let owner_messages = collect_until(&mut owner, wait, |m| {
+        m["type"] == "bots" && m["request_id"] == "private"
+    })
+    .await;
+    let answer = owner_messages
+        .iter()
+        .find(|m| m["type"] == "bots" && m["request_id"] == "private")
+        .expect("owner bot save should receive its direct RPC result");
     assert_eq!(answer["data"]["bots"][0]["memory"], "operator-only-fixture");
+    let invalidations = collect_until(&mut other, wait, |m| m["type"] == "bots_changed").await;
+    assert!(
+        invalidations.iter().any(|m| m["type"] == "bots_changed"),
+        "other operator clients need the payload-free bot invalidation"
+    );
     observer
         .send(Message::Text(
             json!({"cmd":"bots","board":"main","request_id":"poll","action":{"kind":"due"}})
@@ -3947,9 +3959,16 @@ async fn bot_profiles_are_private_to_requesting_operator() {
         ))
         .await
         .unwrap();
-    let refused = next_ctrl(&mut observer, wait).await.unwrap();
-    assert_eq!(refused["type"], "error");
+    let refused_messages = collect_until(&mut observer, wait, |m| m["type"] == "error").await;
+    let refused = refused_messages
+        .iter()
+        .find(|m| m["type"] == "error")
+        .expect("observer bot mutation should be refused");
     assert!(refused["message"].as_str().unwrap().contains("read-only"));
+    assert!(
+        refused_messages.iter().all(|m| m["type"] != "bots_changed"),
+        "observer sockets do not need operator-only bot invalidations"
+    );
     // The shared board creation event bounds the check without a timing sleep.
     owner
         .send(Message::Text(

@@ -377,6 +377,48 @@ pub fn coordinator_input(
     CoordinatorInputReceipt { status, message }
 }
 
+/// Cancel one durable bot execution through the transport that owns its
+/// process. The store records operator intent before teardown; a racing exit
+/// watcher therefore cannot erase the cancellation or present it as success.
+/// `emit_status` is transport-specific because canvasd fans control frames
+/// out differently from the native orchestration core.
+pub fn cancel_bot_run_execution<T>(
+    store: &Store,
+    agents: &AgentManager,
+    pending_fallbacks: &Mutex<HashMap<String, T>>,
+    board: &str,
+    execution_id: &str,
+    emit_status: impl Fn(ServerMsg),
+) -> Result<crate::store::bots::BotData, String> {
+    let start = store
+        .bot_run_cancel_begin(board, execution_id)
+        .map_err(|error| error.to_string())?;
+    if let crate::store::BotRunCancelStart::Kill(agent_id) = start {
+        // Cancellation is deliberate operator intent, so an early PTY death
+        // must never consume the CLI fallback chain.
+        pending_fallbacks.lock().unwrap().remove(&agent_id);
+        if let Err(error) = agents.kill(&agent_id) {
+            // The manager normally reports "no such agent" when its exit
+            // watcher already won the race. That process is no longer live as
+            // far as this transport is concerned, so cancellation can still be
+            // finalized from the durable cancel marker.
+            tracing::warn!(agent_id, %error, "bot cancellation found no live agent");
+        }
+        let _ = store.agent_status(&agent_id, "exited");
+        emit_status(ServerMsg::Status {
+            agent_id,
+            status: AgentStatus::Exited,
+            source: protocol::StatusSource::Process,
+        });
+        store
+            .bot_run_cancel_finish(board, execution_id)
+            .map_err(|error| error.to_string())?;
+    }
+    store
+        .bot_action(board, crate::store::bots::BotAction::List)
+        .map_err(|error| error.to_string())
+}
+
 /// Transport-independent agent orchestration state and operations.
 ///
 /// The event senders are broadcast channels rather than callbacks: the native
@@ -965,6 +1007,13 @@ impl Orchestrator {
                 // Chain fallback: a PTY dying within seconds of launch never
                 // gave the operator a working agent — retry the next CLI with
                 // the same parameters and announce the replacement.
+                let bot_cancelled = match watcher.store.bot_run_finish_cancelled_agent(&id) {
+                    Ok(cancelled) => cancelled,
+                    Err(error) => {
+                        tracing::warn!(agent_id = %id, %error, "could not reconcile cancelled bot execution");
+                        false
+                    }
+                };
                 let fb = watcher.pending_fallbacks.lock().unwrap().remove(&id);
                 let startup_plan_failure = fb.as_ref().is_some_and(|fb| {
                     fb.plan_launch
@@ -972,7 +1021,7 @@ impl Orchestrator {
                             < std::time::Duration::from_secs(5)
                 });
                 let mut fell_back = false;
-                if let Some(fb) = fb {
+                if let Some(fb) = fb.filter(|_| !bot_cancelled) {
                     if exited_at.saturating_duration_since(fb.spawned_at)
                         < std::time::Duration::from_secs(5)
                         && !fb.remaining.is_empty()
