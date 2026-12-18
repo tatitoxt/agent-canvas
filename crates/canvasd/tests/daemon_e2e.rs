@@ -4686,6 +4686,540 @@ async fn repeated_coordinator_input_replays_receipt_without_rewriting() {
 }
 
 #[cfg(unix)]
+fn acp_echo_permission_fixture() -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "canvasd-acp-fixture-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("acp-echo-fixture");
+    std::fs::write(
+        &path,
+        r#"#!/usr/bin/env python3
+import json, sys
+
+pending_prompt = None
+permission_request = None
+permission_count = 0
+remembered_allow = False
+
+def send(value):
+    sys.stdout.write(json.dumps(value) + "\n")
+    sys.stdout.flush()
+
+def prompt_text(params):
+    return "".join(
+        block.get("text", "")
+        for block in params.get("prompt", [])
+        if isinstance(block, dict) and block.get("type") == "text"
+    )
+
+def finish_prompt(text, session_id):
+    global pending_prompt
+    send({"jsonrpc":"2.0","method":"session/update","params":{
+        "sessionId": session_id,
+        "update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":text}}
+    }})
+    send({"jsonrpc":"2.0","id":pending_prompt,"result":{"stopReason":"end_turn"}})
+    pending_prompt = None
+
+for line in sys.stdin:
+    msg = json.loads(line)
+    method = msg.get("method")
+    if method == "initialize":
+        send({"jsonrpc":"2.0","id":msg["id"],"result":{"protocolVersion":1,"agentCapabilities":{}}})
+    elif method == "session/new":
+        send({"jsonrpc":"2.0","id":msg["id"],"result":{"sessionId":"fixture-session"}})
+    elif method == "session/prompt":
+        text = prompt_text(msg.get("params", {}))
+        session_id = msg.get("params", {}).get("sessionId", "fixture-session")
+        if text.startswith("permission"):
+            pending_prompt = msg["id"]
+            if remembered_allow:
+                finish_prompt("permission remembered", session_id)
+                continue
+            permission_count += 1
+            permission_request = f"perm-{permission_count}"
+            send({"jsonrpc":"2.0","id":permission_request,"method":"session/request_permission","params":{
+                "sessionId": session_id,
+                "toolCall":{"toolCallId":"fixture-tool","title":"Run destructive cleanup","kind":"execute","status":"pending","rawInput":{"command":"rm -rf build-cache"}},
+                "options":[
+                    {"optionId":"fixture-allow-once","name":"Allow once","kind":"allow_once"},
+                    {"optionId":"fixture-allow-always","name":"Always allow","kind":"allow_always"},
+                    {"optionId":"fixture-reject-once","name":"Reject once","kind":"reject_once"}
+                ]
+            }})
+        else:
+            pending_prompt = msg["id"]
+            finish_prompt("fixture reply: " + text, session_id)
+    elif method is None and msg.get("id") == permission_request and pending_prompt is not None:
+        outcome = msg.get("result", {}).get("outcome", {})
+        option = outcome.get("optionId", "")
+        if outcome.get("outcome") == "cancelled":
+            finish_prompt("permission cancelled", "fixture-session")
+        elif outcome.get("outcome") == "selected" and "allow" in option:
+            if option == "fixture-allow-always":
+                remembered_allow = True
+            finish_prompt("permission allowed", "fixture-session")
+        else:
+            finish_prompt("permission rejected", "fixture-session")
+        permission_request = None
+"#,
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+async fn spawn_control_agent(ws: &mut Ws, name: &str, command: &str) -> String {
+    ws.send(Message::Text(
+        json!({
+            "cmd": "spawn_agent", "name": name, "command": command,
+            "cwd": ".", "workspace_id": null, "permission": "auto", "board_id": "main"
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let spawned = collect_until(ws, Duration::from_secs(8), |m| {
+        m["type"] == "spawned" && m["name"] == name
+    })
+    .await;
+    spawned
+        .iter()
+        .find(|m| m["type"] == "spawned")
+        .unwrap_or_else(|| panic!("agent {name} did not spawn: {spawned:?}"))["agent_id"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+async fn read_thread_events(ws: &mut Ws, request_id: &str, agent_id: &str) -> Value {
+    ws.send(Message::Text(
+        json!({
+            "cmd":"thread_events_read", "request_id":request_id,
+            "agent_id":agent_id, "tail":true, "limit":100
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let response = collect_until(ws, Duration::from_secs(5), |m| {
+        m["type"] == "thread_events" && m["request_id"] == request_id
+    })
+    .await;
+    response
+        .into_iter()
+        .find(|m| m["type"] == "thread_events")
+        .expect("thread events response")
+}
+
+async fn wait_for_thread_events_matching(
+    ws: &mut Ws,
+    agent_id: &str,
+    request_prefix: &str,
+    timeout: Duration,
+    pred: impl Fn(&[Value]) -> bool,
+) -> Vec<Value> {
+    let deadline = Instant::now() + timeout;
+    let mut attempt = 0;
+    let mut events = Vec::new();
+    while Instant::now() < deadline {
+        attempt += 1;
+        let response =
+            read_thread_events(ws, &format!("{request_prefix}-{attempt}"), agent_id).await;
+        events = response["data"]["events"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        if pred(&events) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(75)).await;
+    }
+    events
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn acp_prompt_survives_operator_disconnect_before_receipt() {
+    let fixture = acp_echo_permission_fixture();
+    let d = Daemon::start();
+    let command = format!("acp:{}", fixture.display());
+    let (mut ws, _) = tokio_tungstenite::connect_async(d.bare_ws_url())
+        .await
+        .expect("websocket upgrade");
+    ws.send(Message::Text(
+        json!({"cmd":"authenticate","token":d.token})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let initial = collect_until(&mut ws, Duration::from_secs(5), |m| m["type"] == "snapshot").await;
+    let canvas_id = initial
+        .iter()
+        .find(|m| m["type"] == "snapshot")
+        .expect("snapshot")["canvas_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let agent_id = spawn_control_agent(&mut ws, "acp-disconnect", &command).await;
+    let data = base64::engine::general_purpose::STANDARD.encode("lost receipt probe".as_bytes());
+    ws.send(Message::Text(
+        json!({
+            "cmd":"coordinator_input", "request_id":"lost-receipt",
+            "canvas_id":canvas_id, "board_id":"main", "agent_id":agent_id,
+            "data":data, "input_mode":"prompt_text"
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    // Close before the direct receipt can arrive. SQLite, not that socket, is
+    // the authority for both the receipt and the provider answer.
+    drop(ws);
+
+    let (mut reconnected, _) = tokio_tungstenite::connect_async(d.bare_ws_url())
+        .await
+        .expect("reconnected websocket upgrade");
+    reconnected
+        .send(Message::Text(
+            json!({"cmd":"authenticate","token":d.token})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    let _snapshot = collect_until(&mut reconnected, Duration::from_secs(5), |m| {
+        m["type"] == "snapshot"
+    })
+    .await;
+    let events = wait_for_thread_events_matching(
+        &mut reconnected,
+        &agent_id,
+        "read-after-disconnect",
+        Duration::from_secs(8),
+        |events| {
+            events.iter().any(|event| {
+                event["kind"] == "operator_input" && event["body"] == "lost receipt probe"
+            }) && events.iter().any(|event| {
+                event["kind"] == "delivery_receipt" && event["metadata"]["status"] == "written"
+            }) && events.iter().any(|event| {
+                event["kind"] == "model_message"
+                    && event["body"] == "fixture reply: lost receipt probe"
+            })
+        },
+    )
+    .await;
+    assert!(
+        events.iter().any(|event| event["kind"] == "operator_input" && event["body"] == "lost receipt probe"),
+        "operator input missing after disconnect: {events:?}"
+    );
+    assert!(
+        events
+            .iter()
+            .any(|event| event["kind"] == "delivery_receipt"
+                && event["metadata"]["status"] == "written"),
+        "written receipt missing after disconnect: {events:?}"
+    );
+    assert!(
+        events.iter().any(|event| event["kind"] == "model_message"
+            && event["body"] == "fixture reply: lost receipt probe"),
+        "structured reply missing after disconnect: {events:?}"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn acp_threads_are_isolated_between_two_agents() {
+    let fixture = acp_echo_permission_fixture();
+    let d = Daemon::start();
+    let command = format!("acp:{}", fixture.display());
+    let (mut ws, _) = tokio_tungstenite::connect_async(d.bare_ws_url())
+        .await
+        .expect("websocket upgrade");
+    ws.send(Message::Text(
+        json!({"cmd":"authenticate","token":d.token})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let initial = collect_until(&mut ws, Duration::from_secs(5), |m| m["type"] == "snapshot").await;
+    let canvas_id = initial
+        .iter()
+        .find(|m| m["type"] == "snapshot")
+        .expect("snapshot")["canvas_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let first = spawn_control_agent(&mut ws, "acp-isolated-a", &command).await;
+    let second = spawn_control_agent(&mut ws, "acp-isolated-b", &command).await;
+    for (request_id, agent_id, text) in [
+        ("iso-a", first.as_str(), "alpha private prompt"),
+        ("iso-b", second.as_str(), "beta private prompt"),
+    ] {
+        ws.send(Message::Text(
+            json!({
+                "cmd":"coordinator_input", "request_id":request_id,
+                "canvas_id":canvas_id, "board_id":"main", "agent_id":agent_id,
+                "data":base64::engine::general_purpose::STANDARD.encode(text.as_bytes()),
+                "input_mode":"prompt_text"
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    }
+    let first_events = wait_for_thread_events_matching(
+        &mut ws,
+        &first,
+        "read-iso-a",
+        Duration::from_secs(8),
+        |events| {
+            events
+                .iter()
+                .any(|event| event["body"] == "fixture reply: alpha private prompt")
+        },
+    )
+    .await;
+    let second_events = wait_for_thread_events_matching(
+        &mut ws,
+        &second,
+        "read-iso-b",
+        Duration::from_secs(8),
+        |events| {
+            events
+                .iter()
+                .any(|event| event["body"] == "fixture reply: beta private prompt")
+        },
+    )
+    .await;
+    assert!(first_events
+        .iter()
+        .any(|event| event["body"] == "alpha private prompt"));
+    assert!(first_events
+        .iter()
+        .any(|event| event["body"] == "fixture reply: alpha private prompt"));
+    assert!(!first_events.iter().any(|event| event["body"]
+        .as_str()
+        .is_some_and(|body| body.contains("beta private prompt"))));
+    assert!(second_events
+        .iter()
+        .any(|event| event["body"] == "beta private prompt"));
+    assert!(second_events
+        .iter()
+        .any(|event| event["body"] == "fixture reply: beta private prompt"));
+    assert!(!second_events.iter().any(|event| event["body"]
+        .as_str()
+        .is_some_and(|body| body.contains("alpha private prompt"))));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn acp_allow_once_does_not_widen_into_provider_remembered_allowance() {
+    let fixture = acp_echo_permission_fixture();
+    let d = Daemon::start();
+    let command = format!("acp:{}", fixture.display());
+    let (mut ws, _) = tokio_tungstenite::connect_async(d.bare_ws_url())
+        .await
+        .expect("websocket upgrade");
+    ws.send(Message::Text(
+        json!({"cmd":"authenticate","token":d.token})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let initial = collect_until(&mut ws, Duration::from_secs(5), |m| m["type"] == "snapshot").await;
+    let canvas_id = initial
+        .iter()
+        .find(|m| m["type"] == "snapshot")
+        .expect("snapshot")["canvas_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let agent_id = spawn_control_agent(&mut ws, "acp-allow-once", &command).await;
+    for request_id in ["allow-once-first", "allow-once-second"] {
+        ws.send(Message::Text(
+            json!({
+                "cmd":"coordinator_input", "request_id":request_id,
+                "canvas_id":canvas_id, "board_id":"main", "agent_id":agent_id,
+                "data":base64::engine::general_purpose::STANDARD.encode("permission cleanup".as_bytes()),
+                "input_mode":"prompt_text"
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+        let needed = collect_until(&mut ws, Duration::from_secs(8), |m| {
+            m["type"] == "acp_permission_needed" && m["request"]["agent_id"] == agent_id
+        })
+        .await;
+        let request = needed
+            .iter()
+            .find(|m| m["type"] == "acp_permission_needed")
+            .unwrap_or_else(|| panic!("permission request missing for {request_id}: {needed:?}"))
+            ["request"]
+            .clone();
+        let permission_id = request["permission_id"].as_u64().unwrap();
+        ws.send(Message::Text(
+            json!({
+                "cmd":"decide_acp_permission", "agent_id":agent_id,
+                "permission_id":permission_id,
+                "option_id":"fixture-allow-once", "kind":"allow_once"
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+        let resolved = collect_until(&mut ws, Duration::from_secs(8), |m| {
+            m["type"] == "acp_permission_resolved"
+                && m["agent_id"] == agent_id
+                && m["permission_id"] == permission_id
+        })
+        .await;
+        assert!(
+            resolved
+                .iter()
+                .any(|m| m["type"] == "acp_permission_resolved"),
+            "allow-once decision did not resolve: {resolved:?}"
+        );
+        if request_id == "allow-once-first" {
+            let first_turn = wait_for_thread_events_matching(
+                &mut ws,
+                &agent_id,
+                "read-allow-once-first-turn",
+                Duration::from_secs(8),
+                |events| {
+                    events
+                        .iter()
+                        .any(|event| event["body"] == "permission allowed")
+                },
+            )
+            .await;
+            assert!(
+                first_turn
+                    .iter()
+                    .any(|event| event["body"] == "permission allowed"),
+                "first fixture turn did not finish: {first_turn:?}"
+            );
+        }
+    }
+
+    let response = read_thread_events(&mut ws, "read-allow-once", &agent_id).await;
+    let events = response["data"]["events"]
+        .as_array()
+        .expect("thread events");
+    assert!(
+        events
+            .iter()
+            .filter(|event| event["kind"] == "approval" && event["metadata"]["state"] == "requested")
+            .count()
+            >= 2,
+        "allow-once must not become a provider-remembered always grant: {events:?}"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|event| event["body"] == "permission remembered"),
+        "allow-once must not activate the fixture's allow-always memory: {events:?}"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn daemon_restart_closes_pending_acp_permission_as_interrupted() {
+    let fixture = acp_echo_permission_fixture();
+    let mut d = Daemon::start();
+    let command = format!("acp:{}", fixture.display());
+    let (mut ws, _) = tokio_tungstenite::connect_async(d.bare_ws_url())
+        .await
+        .expect("websocket upgrade");
+    ws.send(Message::Text(
+        json!({"cmd":"authenticate","token":d.token})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let initial = collect_until(&mut ws, Duration::from_secs(5), |m| m["type"] == "snapshot").await;
+    let canvas_id = initial
+        .iter()
+        .find(|m| m["type"] == "snapshot")
+        .expect("snapshot")["canvas_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let agent_id = spawn_control_agent(&mut ws, "acp-restart-permission", &command).await;
+    ws.send(Message::Text(
+        json!({
+            "cmd":"coordinator_input", "request_id":"restart-permission",
+            "canvas_id":canvas_id, "board_id":"main", "agent_id":agent_id,
+            "data":base64::engine::general_purpose::STANDARD.encode("permission cleanup".as_bytes()),
+            "input_mode":"prompt_text"
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let needed = collect_until(&mut ws, Duration::from_secs(8), |m| {
+        m["type"] == "acp_permission_needed" && m["request"]["agent_id"] == agent_id
+    })
+    .await;
+    assert!(
+        needed.iter().any(|m| m["type"] == "acp_permission_needed"),
+        "permission request did not reach the operator: {needed:?}"
+    );
+    drop(ws);
+
+    d.restart();
+    let (mut ws, _) = tokio_tungstenite::connect_async(d.bare_ws_url())
+        .await
+        .expect("restarted websocket upgrade");
+    ws.send(Message::Text(
+        json!({"cmd":"authenticate","token":d.token})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let _snapshot =
+        collect_until(&mut ws, Duration::from_secs(5), |m| m["type"] == "snapshot").await;
+    let response = read_thread_events(&mut ws, "read-after-restart", &agent_id).await;
+    let events = response["data"]["events"]
+        .as_array()
+        .expect("thread events");
+    assert!(
+        events.iter().any(|event| {
+            event["kind"] == "approval"
+                && event["metadata"]["state"] == "requested"
+                && event["metadata"]["permission_id"] == 1
+        }),
+        "original permission request missing: {events:?}"
+    );
+    assert!(
+        events.iter().any(|event| {
+            event["kind"] == "approval"
+                && event["metadata"]["state"] == "resolved"
+                && event["metadata"]["decision"] == "interrupted"
+                && event["metadata"]["interrupted_by"] == "daemon_restart"
+        }),
+        "daemon restart did not close the pending permission honestly: {events:?}"
+    );
+}
+
+#[cfg(unix)]
 fn slow_git_path() -> String {
     let bin = std::env::temp_dir().join(format!(
         "canvasd-slow-git-{}-{}",

@@ -3718,6 +3718,16 @@ async fn main() -> Result<()> {
     let (events, _) = broadcast::channel(512);
     let store = Arc::new(store::Store::open(&repo_root)?);
     store.mark_all_exited()?;
+    match store.reconcile_interrupted_acp_permissions() {
+        Ok(agent_ids) if !agent_ids.is_empty() => {
+            info!(
+                count = agent_ids.len(),
+                "closed interrupted ACP permission requests"
+            );
+        }
+        Ok(_) => {}
+        Err(error) => warn!(%error, "failed to reconcile interrupted ACP permission requests"),
+    }
     // The launch token is deliberately NOT store-backed: it is resolved
     // directly by resolve_scope, so a restart mints a fresh credential and
     // every earlier launch token dies with its daemon.

@@ -302,6 +302,11 @@ turn, or the session closes. Raw tool input may be shown transiently to help
 the operator decide, but it is bounded, stripped from observer/agent snapshots
 and events, and is not persisted as thread truth; durable `approval`
 thread rows record only the request title, option metadata, and resolution.
+If the daemon disappears while a permission is still operator-pending, startup
+reconciliation appends an explicit `interrupted` resolution (`interrupted_by:
+daemon_restart`) rather than silently deleting or rewriting the original
+request. Permission ids are runtime-local, so reconciliation only pairs a
+resolution that occurs after its matching request inside the same thread.
 
 ### Kanban notes, vault, memory, artifacts
 

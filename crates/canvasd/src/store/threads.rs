@@ -9,6 +9,7 @@ use anyhow::Result;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 
 /// Per-event payload cap. The thread is an audit/conversation spine, not a
 /// second terminal scrollback database.
@@ -280,6 +281,111 @@ impl Store {
         ))?;
         let rows = query.query_map([], thread_from_row)?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Close ACP permission requests that were still operator-pending when the
+    /// previous daemon process disappeared. Thread events are append-only, so
+    /// reconciliation writes an explicit interrupted resolution instead of
+    /// rewriting or deleting the original request. Returns the affected agent
+    /// ids; callers before client startup can use it only for diagnostics.
+    pub fn reconcile_interrupted_acp_permissions(&self) -> Result<Vec<String>> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let rows: Vec<(String, String, i64, String, String)> = {
+            let mut query = tx.prepare(
+                "SELECT e.thread_id, t.agent_id, e.seq, e.body, e.metadata
+                 FROM thread_events e
+                 JOIN agent_threads t ON t.thread_id = e.thread_id
+                 WHERE e.kind = 'approval'
+                   AND json_extract(e.metadata, '$.transport') = 'acp'
+                 ORDER BY e.thread_id, e.seq",
+            )?;
+            let rows = query
+                .query_map([], |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
+
+        // Pair requests with resolutions in thread order. Permission ids are
+        // runtime-local and can repeat after a respawn, so a broad EXISTS
+        // lookup by id alone could incorrectly close a newer request with an
+        // older resolution. Session/tool identity is part of the key whenever
+        // the durable row carries it.
+        type ApprovalKey = (String, u64, Option<String>, Option<String>);
+        let mut pending: HashMap<ApprovalKey, (String, i64, String, Value)> = HashMap::new();
+        for (thread_id, agent_id, seq, body, metadata_text) in rows {
+            let metadata = metadata_value(metadata_text);
+            let Some(permission_id) = metadata.get("permission_id").and_then(Value::as_u64) else {
+                continue;
+            };
+            let session_id = metadata
+                .get("session_id")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let tool_call_id = metadata
+                .get("tool_call_id")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let key = (thread_id.clone(), permission_id, session_id, tool_call_id);
+            match metadata.get("state").and_then(Value::as_str) {
+                Some("requested") => {
+                    pending.insert(key, (agent_id, seq, body, metadata));
+                }
+                Some("resolved") => {
+                    pending.remove(&key);
+                }
+                _ => {}
+            }
+        }
+
+        let mut unresolved = pending.into_iter().collect::<Vec<_>>();
+        unresolved.sort_by_key(|(_, (_, seq, _, _))| *seq);
+        let mut affected = Vec::new();
+        for ((thread_id, _, _, _), (agent_id, _, body, request_metadata)) in unresolved {
+            let permission_id = request_metadata["permission_id"]
+                .as_u64()
+                .expect("pending reconciliation rows carry numeric permission ids");
+            let mut resolution = serde_json::json!({
+                "transport": "acp",
+                "state": "resolved",
+                "permission_id": permission_id,
+                "decision": "interrupted",
+                "interrupted_by": "daemon_restart",
+            });
+            if let Some(object) = resolution.as_object_mut() {
+                if let Some(session_id) = request_metadata.get("session_id").and_then(Value::as_str)
+                {
+                    object.insert(
+                        "session_id".to_string(),
+                        Value::String(session_id.to_string()),
+                    );
+                }
+                if let Some(tool_call_id) =
+                    request_metadata.get("tool_call_id").and_then(Value::as_str)
+                {
+                    object.insert(
+                        "tool_call_id".to_string(),
+                        Value::String(tool_call_id.to_string()),
+                    );
+                }
+            }
+            append_event_tx(
+                &tx, &thread_id, "approval", "system", body, None, resolution,
+            )?;
+            if !affected.contains(&agent_id) {
+                affected.push(agent_id);
+            }
+        }
+        tx.commit()?;
+        Ok(affected)
     }
 
     /// Append durable events atomically. Returns None when the agent identity
@@ -719,6 +825,124 @@ mod tests {
             .append_thread_events("missing-agent", &drafts)
             .unwrap()
             .is_none());
+    }
+
+    #[test]
+    fn reconciliation_closes_only_unresolved_acp_permission_requests() {
+        let (_dir, store) = store();
+        for agent in ["agent-acp-a", "agent-acp-b", "agent-terminal"] {
+            store
+                .agent_spawned(
+                    agent,
+                    agent,
+                    "bash",
+                    ".canvas-worktrees/x",
+                    None,
+                    "supervised",
+                    None,
+                    None,
+                )
+                .unwrap();
+        }
+        store
+            .append_thread_event(
+                "agent-acp-a",
+                "approval",
+                "agent",
+                "Already resolved",
+                None,
+                json!({
+                    "transport":"acp",
+                    "state":"requested",
+                    "permission_id":1,
+                    "session_id":"session-old",
+                    "tool_call_id":"tool-old"
+                }),
+            )
+            .unwrap();
+        store
+            .append_thread_event(
+                "agent-acp-a",
+                "approval",
+                "operator",
+                "Already resolved",
+                None,
+                json!({
+                    "transport":"acp",
+                    "state":"resolved",
+                    "permission_id":1,
+                    "session_id":"session-old",
+                    "tool_call_id":"tool-old",
+                    "decision":"selected:allow_once:allow"
+                }),
+            )
+            .unwrap();
+        // Permission ids are runtime-local and may repeat after a respawn. An
+        // earlier resolution must not close this newer same-id request.
+        store
+            .append_thread_event(
+                "agent-acp-a",
+                "approval",
+                "agent",
+                "Run cleanup",
+                None,
+                json!({
+                    "transport":"acp",
+                    "state":"requested",
+                    "permission_id":1,
+                    "session_id":"session-a",
+                    "tool_call_id":"tool-a",
+                    "options":[{"option_id":"allow","name":"Allow once","kind":"allow_once"}]
+                }),
+            )
+            .unwrap();
+        store
+            .append_thread_event(
+                "agent-terminal",
+                "approval",
+                "agent",
+                "terminal input",
+                None,
+                json!({"transport":"terminal","state":"requested","permission_id":9}),
+            )
+            .unwrap();
+
+        let affected = store.reconcile_interrupted_acp_permissions().unwrap();
+        assert_eq!(affected, vec!["agent-acp-a".to_string()]);
+        let events = store.thread_events("agent-acp-a", None, 20).unwrap().events;
+        let interrupted = events
+            .iter()
+            .find(|event| {
+                event.metadata["state"] == json!("resolved")
+                    && event.metadata["decision"] == json!("interrupted")
+            })
+            .expect("interrupted ACP approval resolution");
+        assert_eq!(interrupted.body, "Run cleanup");
+        assert_eq!(interrupted.author, "system");
+        assert_eq!(interrupted.metadata["permission_id"], json!(1));
+        assert_eq!(interrupted.metadata["session_id"], json!("session-a"));
+        assert_eq!(interrupted.metadata["tool_call_id"], json!("tool-a"));
+        assert_eq!(
+            interrupted.metadata["interrupted_by"],
+            json!("daemon_restart")
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| event.metadata["decision"] == json!("interrupted"))
+                .count(),
+            1,
+            "an already-resolved permission must not gain a second resolution"
+        );
+        assert!(store
+            .reconcile_interrupted_acp_permissions()
+            .unwrap()
+            .is_empty());
+        let terminal_events = store
+            .thread_events("agent-terminal", None, 20)
+            .unwrap()
+            .events;
+        assert_eq!(terminal_events.len(), 1);
     }
 
     #[test]
