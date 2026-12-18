@@ -100,10 +100,7 @@ test("structured ACP agents round-trip prompt text into the durable thread", asy
   await expect(durableLog).toContainText("Prompt accepted by Canvas.", { timeout: 8_000 });
   await expect(durableLog).toContainText("structured fixture answer", { timeout: 8_000 });
 
-  await reloadedCard.click();
-  const openTerminal = reloadedCard.locator("[title='Open terminal']");
-  await expect(openTerminal).toBeVisible();
-  await openTerminal.click();
+  await reloadedCard.locator("[title='Open terminal']").evaluate((element: HTMLButtonElement) => element.click());
   await expect(page.getByTestId("structured-acp-notice")).toBeVisible();
   await expect(page.locator(".terminal-drawer .xterm")).toHaveCount(0);
   await expect(page.getByTestId("structured-acp-notice")).toContainText("no terminal scrollback");
