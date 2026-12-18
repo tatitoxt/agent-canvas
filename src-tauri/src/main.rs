@@ -5404,7 +5404,9 @@ fn restore_native_sessions(
                         });
                     }
                     if !replacement_live {
-                        let _ = exit_core.store.bot_run_agent_exited(&id, startup_error.as_deref());
+                        let _ = exit_core
+                            .store
+                            .bot_run_agent_exited(&id, startup_error.as_deref());
                     }
                     let _ = exit_core.store.agent_status(&id, "exited");
                     exit_core.agents.clear_automation(&id);
