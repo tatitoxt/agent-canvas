@@ -19,9 +19,12 @@ function actionButton(tone: "allow" | "deny" | "neutral"): React.CSSProperties {
     flex: "none",
     fontSize: "var(--cv-text-xxs)",
     fontWeight: 650,
+    maxWidth: "100%",
     minHeight: 28,
+    minWidth: 0,
+    overflowWrap: "anywhere",
     padding: "0 10px",
-    whiteSpace: "nowrap",
+    whiteSpace: "normal",
   };
 }
 

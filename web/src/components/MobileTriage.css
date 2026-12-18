@@ -236,7 +236,10 @@
   font-weight: 650;
   justify-content: center;
   min-height: 44px;
+  min-width: 0;
+  overflow-wrap: anywhere;
   padding: 0 13px;
+  text-align: center;
 }
 
 .mobile-triage-action.primary {
