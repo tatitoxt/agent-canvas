@@ -35,14 +35,17 @@ pub struct AcpDurableEventDraft {
     pub metadata: Value,
 }
 
-impl From<AcpDurableEventDraft> for ThreadEventDraft {
-    fn from(draft: AcpDurableEventDraft) -> Self {
-        Self {
-            kind: draft.kind.to_string(),
-            author: draft.author.to_string(),
-            body: draft.body,
-            request_id: None,
-            metadata: draft.metadata,
+impl AcpDurableEventDraft {
+    /// Convert into the store draft while making request correlation an
+    /// explicit control-plane decision. Passing None is valid for provider
+    /// activity that cannot be correlated, but it is never implicit.
+    pub fn into_thread_draft(self, request_id: Option<&str>) -> ThreadEventDraft {
+        ThreadEventDraft {
+            kind: self.kind.to_string(),
+            author: self.author.to_string(),
+            body: self.body,
+            request_id: request_id.map(str::to_string),
+            metadata: self.metadata,
         }
     }
 }
@@ -247,6 +250,7 @@ impl AcpTurnProjection {
         };
         let tool = &mut self.tools[index];
         tool.set_title(&call.title);
+        tool.synthetic_from_update = false;
         tool.name = None;
         tool.set_name(call.name.as_deref());
         tool.kind = schema_label(&call.kind);
@@ -592,11 +596,11 @@ mod tests {
         assert_eq!(events[0].body, "hello world");
         assert_eq!(events[0].metadata["message_id"], json!("m1"));
         assert_eq!(events[1].body, "other");
-        let store_draft: ThreadEventDraft = events[0].clone().into();
+        let store_draft = events[0].clone().into_thread_draft(Some("req-turn"));
         assert_eq!(store_draft.kind, "model_message");
         assert_eq!(store_draft.author, "agent");
         assert_eq!(store_draft.body, "hello world");
-        assert_eq!(store_draft.request_id, None);
+        assert_eq!(store_draft.request_id.as_deref(), Some("req-turn"));
     }
 
     #[test]
