@@ -56,7 +56,7 @@ export function flattenBotRuns(boards: BoardRuns): BoardBotRun[] {
 
 export function botRunsNeedingReview(runs: BoardBotRun[]) {
   return runs.filter((run) =>
-    ["ended", "spawn_failed", "interrupted"].includes(run.state) && !run.reviewed_at);
+    ["ended", "spawn_failed", "interrupted", "released"].includes(run.state) && !run.reviewed_at);
 }
 
 export function activeBotRuns(runs: BoardBotRun[]) {

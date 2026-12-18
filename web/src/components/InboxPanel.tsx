@@ -97,7 +97,9 @@ function BotExecutionCard({ run, review }: { run: BoardBotRun; review: boolean }
       ? "The process ended. Review the thread before retrying."
       : run.state === "spawn_failed"
         ? "The run failed before the agent started."
-        : bot.instructions);
+        : run.state === "released"
+          ? "The run was cancelled before completion."
+          : bot.instructions);
 
   useEffect(() => {
     if (!confirming) return;

@@ -46,6 +46,7 @@ it("needs review exactly for unreviewed terminal or ambiguous executions", () =>
     "ended",
     "failed",
     "interrupted",
+    "cancelled",
   ]);
 });
 
