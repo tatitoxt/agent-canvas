@@ -130,7 +130,27 @@ pub struct PreparedSession {
 /// Bind exact provider invocations to a host-generated ID or a documented
 /// provider continuation strategy.
 pub fn prepare_session(command: &str) -> Option<PreparedSession> {
-    match command.trim() {
+    let trimmed = command.trim();
+    if trimmed
+        .strip_prefix("acp:")
+        .is_some_and(|rest| !rest.trim().is_empty())
+    {
+        return Some(PreparedSession {
+            launch_command: trimmed.to_string(),
+            display_command: trimmed.to_string(),
+            descriptor: SessionDescriptor {
+                provider: "acp".to_string(),
+                adapter_version: 1,
+                // The provider only returns its opaque session id after
+                // initialize/session/new. Persisting the unclassified adapter
+                // row now prevents a failed fresh launch from resurrecting the
+                // superseded provider reference.
+                session_id: None,
+                strategy: "acp-v1".to_string(),
+            },
+        });
+    }
+    match trimmed {
         "claude" => {
             let id = uuid::Uuid::new_v4().to_string();
             Some(PreparedSession {
@@ -363,6 +383,22 @@ mod tests {
             })
         )
         .is_none());
+    }
+
+    #[test]
+    fn prepares_unclassified_acp_adapter_without_inventing_a_provider_session() {
+        assert!(prepare_session("acp:").is_none());
+        let prepared = prepare_session("acp:codex-acp").unwrap();
+        assert_eq!(prepared.launch_command, "acp:codex-acp");
+        assert_eq!(prepared.display_command, "acp:codex-acp");
+        assert_eq!(prepared.descriptor.provider, "acp");
+        assert_eq!(prepared.descriptor.adapter_version, 1);
+        assert_eq!(prepared.descriptor.session_id, None);
+        assert_eq!(prepared.descriptor.strategy, "acp-v1");
+        assert_eq!(
+            prepared.descriptor.capabilities().restore,
+            RestoreConfidence::None
+        );
     }
 
     #[test]

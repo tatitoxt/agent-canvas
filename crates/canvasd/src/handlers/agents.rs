@@ -580,13 +580,17 @@ pub(crate) fn handle_fresh_agent_session(
         });
         return;
     }
+    let cwd = state
+        .store
+        .agent_cwd(&agent_id)
+        .unwrap_or_else(|_| ".".to_string());
     match spawn_agent_inner(
         state,
         Some(&row.0),
         None,
         &row.1,
         &launch_command,
-        ".",
+        &cwd,
         row.5.as_deref(),
         &row.6,
         row.7.as_deref(),
