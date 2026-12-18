@@ -20,6 +20,24 @@ export type SessionDescriptor = {
   capabilities?: AdapterCapabilities;
 };
 
+export type AcpPermissionKind = "allow_once" | "allow_always" | "reject_once" | "reject_always";
+
+export type AcpPermissionOption = {
+  option_id: string;
+  name: string;
+  kind: AcpPermissionKind;
+};
+
+export type AcpPermissionRequest = {
+  agent_id: string;
+  permission_id: number;
+  session_id: string;
+  tool_call_id: string;
+  title: string;
+  detail?: string | null;
+  options: AcpPermissionOption[];
+};
+
 export type CoordinatorInputStatus = "written" | "held" | "denied" | "rejected" | "unconfirmed";
 export type CoordinatorInputResult = { status: CoordinatorInputStatus; message?: string };
 export type SnapshotCoordinatorInput = {
@@ -439,6 +457,9 @@ export type ServerMsg =
   | { type: "pty_resized"; agent_id: string; request_id: string }
   | { type: "needs_approval"; agent_id: string; line: string }
   | { type: "approval_resolved"; agent_id: string; approved: boolean }
+  | { type: "acp_permission_needed"; request: AcpPermissionRequest }
+  | { type: "acp_permission_resolved"; agent_id: string; permission_id: number; decision: string }
+  | { type: "acp_permission_decision_failed"; agent_id: string; permission_id: number; pending: boolean; message: string }
   | { type: "approval_failed"; agent_id: string; pending: boolean; message: string }
   | { type: "needs_attention"; agent_id: string; reason: string }
   | { type: "automation_saved"; automation: AutomationDef }
@@ -507,6 +528,7 @@ export type ServerMsg =
       workspaces?: SnapshotWorkspace[];
       layout: Record<string, [number, number]>;
       approvals?: Record<string, string>;
+      acp_approvals?: AcpPermissionRequest[];
       automations?: AutomationDef[];
       loops?: LoopDef[];
       accounts?: SnapshotAccount[];
@@ -1944,6 +1966,29 @@ export class CanvasClient {
   /** Supervised-input gate: drop the held payload — agent never sees it. */
   denyInput(agentId: string): Promise<boolean> {
     return Promise.resolve(this.send({ cmd: "deny_input", agent_id: agentId }));
+  }
+
+  decideAcpPermission(
+    agentId: string,
+    permissionId: number,
+    optionId: string,
+    kind: AcpPermissionKind,
+  ): Promise<boolean> {
+    return Promise.resolve(this.send({
+      cmd: "decide_acp_permission",
+      agent_id: agentId,
+      permission_id: permissionId,
+      option_id: optionId,
+      kind,
+    }));
+  }
+
+  cancelAcpPermission(agentId: string, permissionId: number): Promise<boolean> {
+    return Promise.resolve(this.send({
+      cmd: "cancel_acp_permission",
+      agent_id: agentId,
+      permission_id: permissionId,
+    }));
   }
 
   /** "Always allow" — move the agent up the permission ladder in place. */

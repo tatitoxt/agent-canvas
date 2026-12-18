@@ -3303,6 +3303,34 @@ fn deny_input(state: State<'_, CanvasState>, agent_id: String) -> Result<(), Str
 }
 
 #[tauri::command]
+fn decide_acp_permission(
+    state: State<'_, CanvasState>,
+    agent_id: String,
+    permission_id: u64,
+    option_id: String,
+    kind: canvasd::acp_runtime::AcpPermissionKind,
+) -> Result<(), String> {
+    state
+        .orchestrator
+        .agents
+        .decide_acp_permission(&agent_id, permission_id, &option_id, kind)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn cancel_acp_permission(
+    state: State<'_, CanvasState>,
+    agent_id: String,
+    permission_id: u64,
+) -> Result<(), String> {
+    state
+        .orchestrator
+        .agents
+        .cancel_acp_permission(&agent_id, permission_id)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
 fn set_permission(
     app: AppHandle,
     state: State<'_, CanvasState>,
@@ -6264,6 +6292,8 @@ fn main() {
             coordinator_input,
             approve_input,
             deny_input,
+            decide_acp_permission,
+            cancel_acp_permission,
             set_permission,
             pty_resize,
             confirm_destructive,

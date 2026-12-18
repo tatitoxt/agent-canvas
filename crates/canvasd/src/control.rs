@@ -438,6 +438,10 @@ pub fn snapshot_message(
     repo_url: Option<String>,
     approvals: HashMap<String, String>,
 ) -> Result<ServerMsg> {
+    let mut approvals = approvals;
+    for (agent_id, line) in agents.acp_permission_lines() {
+        approvals.entry(agent_id).or_insert(line);
+    }
     let rows = store.agents_snapshot()?;
     let live: HashMap<String, &str> = agents.statuses().into_iter().collect();
     let agent_names: HashMap<String, String> =
@@ -607,6 +611,7 @@ pub fn snapshot_message(
             .collect(),
         layout: store.layout_map().unwrap_or_default(),
         approvals,
+        acp_approvals: agents.acp_permission_snapshots(),
         automations: store
             .automations_snapshot()
             .unwrap_or_default()
@@ -704,6 +709,7 @@ fn snapshot_features() -> Vec<String> {
         "coordinator_input_ack".to_string(),
         "coordinator_input_recovery".to_string(),
         "acp_prompt_input".to_string(),
+        "acp_permission_bridge".to_string(),
         "plan_tasks".to_string(),
         "plan_task_launch".to_string(),
         "plan_task_dependency_edit".to_string(),
@@ -871,11 +877,15 @@ fn snapshot_for(state: &ControlSocketState, identity: &ControlIdentity) -> Resul
         if let ServerMsg::Snapshot {
             plan_tasks,
             threads,
+            acp_approvals,
             ..
         } = &mut snapshot
         {
             filter_plan_tasks_for_agent(&orchestrator.store, caller, plan_tasks);
             threads.clear();
+            for request in acp_approvals.iter_mut() {
+                request.detail = None;
+            }
         }
     }
     Ok(snapshot)
@@ -972,6 +982,11 @@ async fn handle_socket(
                         || !plan_tasks_result_visible(&identity, &msg)
                     {
                         continue;
+                    }
+                    if matches!(identity, ControlIdentity::Agent(_)) {
+                        if let ServerMsg::AcpPermissionNeeded { request } = &mut msg {
+                            request.detail = None;
+                        }
                     }
                     if let (ControlIdentity::Agent(caller), ServerMsg::PlanTasksChanged { tasks, .. }) =
                         (&identity, &mut msg)
@@ -2157,6 +2172,8 @@ fn handle_client_msg(text: &str, state: &ControlSocketState, identity: &ControlI
         ClientMsg::ConfirmDestructive { .. } => unsupported(orchestrator, "confirm_destructive"),
         ClientMsg::ApproveInput { .. } => unsupported(orchestrator, "approve_input"),
         ClientMsg::DenyInput { .. } => unsupported(orchestrator, "deny_input"),
+        ClientMsg::DecideAcpPermission { .. } => unsupported(orchestrator, "decide_acp_permission"),
+        ClientMsg::CancelAcpPermission { .. } => unsupported(orchestrator, "cancel_acp_permission"),
         ClientMsg::MoveNode { agent_id, x, y } => report(
             orchestrator,
             orchestrator

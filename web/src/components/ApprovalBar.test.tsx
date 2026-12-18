@@ -11,6 +11,7 @@ const originalActions = {
   approveInput: useBoard.getState().approveInput,
   approveAlways: useBoard.getState().approveAlways,
   denyInput: useBoard.getState().denyInput,
+  decideAcpPermission: useBoard.getState().decideAcpPermission,
   openPanelNode: useBoard.getState().openPanelNode,
 };
 
@@ -25,6 +26,8 @@ beforeEach(() => {
       "agent-zed": "rm -rf build",
     },
     approvalRequests: {},
+    acpApprovals: {},
+    acpPermissionRequests: {},
     agents: {
       "agent-zed": { id: "agent-zed", name: "zed", command: "bash", status: "working" },
       "agent-amp": { id: "agent-amp", name: "amp", command: "amp", status: "working" },
@@ -35,7 +38,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   host.remove();
-  useBoard.setState({ approvals: {}, approvalRequests: {}, agents: {}, ...originalActions });
+  useBoard.setState({ approvals: {}, approvalRequests: {}, acpApprovals: {}, acpPermissionRequests: {}, agents: {}, ...originalActions });
   vi.unstubAllGlobals();
 });
 
@@ -126,6 +129,47 @@ it("denies the selected request and opens the full inbox queue", async () => {
     (host.querySelector("button[aria-label='open Inbox approval queue']") as HTMLButtonElement).click();
   });
   expect(openPanelNode).toHaveBeenCalledWith("inbox");
+});
+
+
+it("uses exact provider option identities for structured ACP permissions", async () => {
+  const decideAcpPermission = vi.fn(async () => true);
+  useBoard.setState({
+    approvals: { "agent-amp": "ACP permission: Run destructive cleanup" },
+    acpApprovals: {
+      "agent-amp": [{
+        agent_id: "agent-amp",
+        permission_id: 41,
+        session_id: "session-1",
+        tool_call_id: "tool-1",
+        title: "Run destructive cleanup",
+        detail: "input: {\"command\":\"rm -rf build-cache\"}",
+        options: [
+          { option_id: "fixture-allow-once", name: "Allow once", kind: "allow_once" },
+          { option_id: "fixture-allow-always", name: "Always allow", kind: "allow_always" },
+          { option_id: "fixture-reject-once", name: "Reject once", kind: "reject_once" },
+        ],
+      }],
+    },
+    decideAcpPermission,
+  });
+  await act(async () => root.render(<ApprovalBar />));
+
+  expect(host.textContent).toContain("Run destructive cleanup");
+  expect(host.textContent).not.toContain("rm -rf build-cache");
+  await act(async () => {
+    ([...host.querySelectorAll("button")].find((candidate) => candidate.getAttribute("aria-expanded") === "false") as HTMLButtonElement).click();
+  });
+  expect(host.textContent).toContain("rm -rf build-cache");
+
+  await act(async () => { button("Reject once").click(); });
+  expect(decideAcpPermission).toHaveBeenCalledWith("agent-amp", 41, "fixture-reject-once", "reject_once");
+
+  await act(async () => { button("Always allow").click(); });
+  expect(decideAcpPermission).toHaveBeenCalledTimes(1);
+  expect(host.textContent).toContain("grant “Always allow” for amp?");
+  await act(async () => { button("allow always").click(); });
+  expect(decideAcpPermission).toHaveBeenLastCalledWith("agent-amp", 41, "fixture-allow-always", "allow_always");
 });
 
 it("disappears when no approvals are pending", async () => {

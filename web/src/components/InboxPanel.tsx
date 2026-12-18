@@ -8,7 +8,7 @@ import "./InboxPanel.css";
 import type { Bot } from "../store/bots";
 import type { SnapshotPlanTask } from "../daemon/client";
 import { useEffect, useRef, useState } from "react";
-import { useBoard } from "../store/board";
+import { acpPermissionKey, firstAcpApproval, useBoard } from "../store/board";
 import { panelRoot } from "./panelChrome";
 import { EmptyState } from "./EmptyState";
 
@@ -55,7 +55,7 @@ function NotificationGroup({ label, count, actions, children }: {
  * waiting on input, blocked runs, delegations still in flight. */
 export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void }) {
   const [batchAction, setBatchAction] = useState<"approveInput" | "denyInput" | null>(null);
-  const [autoChoice,setAutoChoice]=useState<{id:string;line:string}|null>(null);
+  const [autoChoice,setAutoChoice]=useState<{id:string;line:string;permissionId?:number;optionId?:string}|null>(null);
   const batchInProgress = useRef(false);
   const agents = useBoard((s) => s.agents);
   const notificationLog = useBoard((s) => s.notificationLog);
@@ -69,6 +69,8 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
     if(autoChoice && approvals[autoChoice.id]!==autoChoice.line) setAutoChoice(null);
   },[autoChoice,approvals]);
   const approvalRequests = useBoard((s) => s.approvalRequests);
+  const acpApprovals = useBoard((s) => s.acpApprovals);
+  const acpPermissionRequests = useBoard((s) => s.acpPermissionRequests);
   const attention = useBoard((s) => s.attention);
 
   const alerts = Object.entries(attention).map(([id, reason]) => ({
@@ -82,7 +84,15 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
     name: agents[id]?.name ?? id.slice(0, 8),
     pending: Boolean(approvalRequests[id]),
   }));
-  const actionableHeld = held.filter((h) => !h.pending);
+  const acpHeldIds = new Set(
+    Object.entries(acpApprovals)
+      .filter(([, queue]) => queue.length > 0)
+      .map(([agentId]) => agentId),
+  );
+  // Bulk actions are only safe for legacy terminal command patterns. Structured
+  // ACP permissions each carry provider-specific consequences and exact option
+  // identities, so they must be reviewed and answered one at a time.
+  const actionableHeld = held.filter((h) => !h.pending && !acpHeldIds.has(h.id));
   const sendApprovals = async (action: "approveInput" | "denyInput", label: string) => {
     if (batchInProgress.current) return;
     batchInProgress.current = true;
@@ -238,7 +248,7 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
           </NotificationGroup>
         )}
         {held.length > 0 && (
-          <NotificationGroup label="Approve commands" count={held.length} actions={held.length > 1 && (
+          <NotificationGroup label="Approvals" count={held.length} actions={held.length > 1 && (
                 <span style={{ display: "flex", gap: 8 }}>
                   <button
                     title="approve every held command"
@@ -268,31 +278,86 @@ export function InboxPanel({ onOpenAgent }: { onOpenAgent: (id: string) => void 
                     <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round"><circle cx="10" cy="10" r="6"/><path d="M10 1v4m0 10v4M1 10h4m10 0h4"/><circle cx="10" cy="10" r="1"/></svg>
                   </button>
                 </div>
-                <small>{(agents[h.id]?.permission ?? "supervised").replace(/_/g," ")} · Command request</small>
-                <code className="cv-inbox-command" title={h.line}>{h.line}</code>
+                {(() => {
+                  const acpRequest = firstAcpApproval(acpApprovals, h.id);
+                  return <>
+                    <small>{acpRequest ? "structured agent · tool permission" : `${(agents[h.id]?.permission ?? "supervised").replace(/_/g," ")} · command request`}</small>
+                    <code className="cv-inbox-command" title={acpRequest ? acpRequest.title : h.line}>{acpRequest?.title ?? h.line}</code>
+                    {acpRequest?.detail && (
+                      <details className="cv-inbox-permission-details">
+                        <summary>permission details</summary>
+                        <code>{acpRequest.detail}</code>
+                      </details>
+                    )}
+                  </>;
+                })()}
                 {h.pending ? <span role="status">Awaiting confirmation</span> :
                   autoChoice?.id===h.id && autoChoice.line===h.line ?
                   <div className="approval-confirm" role="group" aria-label="Confirm automatic approval">
-                    <strong>Switch this agent to Auto?</strong>
-                    <p>Allow this command and stop asking for future commands from this agent. You can switch back in its terminal.</p>
+                    <strong>{firstAcpApproval(acpApprovals, h.id) ? "Allow this tool always?" : "Switch this agent to Auto?"}</strong>
+                    <p>{firstAcpApproval(acpApprovals, h.id) ? "Grant the provider's exact remembered allow option. This never changes the agent's terminal permission mode." : "Allow this command and stop asking for future commands from this agent. You can switch back in its terminal."}</p>
                     <div className="approval-buttons">
                       <button autoFocus onClick={()=>setAutoChoice(null)}>Cancel</button>
                       <button disabled={batchAction!==null} onClick={()=>{
                         setAutoChoice(null);
                         const state=useBoard.getState();
-                        if(state.approvals[h.id]===h.line) void state.approveAlways(h.id);
-                      }}>Enable Auto</button>
+                        if(state.approvals[h.id]===h.line) {
+                          const acpRequest = firstAcpApproval(state.acpApprovals, h.id);
+                          if (acpRequest && autoChoice?.permissionId != null && autoChoice.optionId) {
+                            void state.decideAcpPermission(h.id, autoChoice.permissionId, autoChoice.optionId, "allow_always");
+                          } else {
+                            void state.approveAlways(h.id);
+                          }
+                        }
+                      }}>{firstAcpApproval(acpApprovals, h.id) ? "Allow always" : "Enable Auto"}</button>
                     </div>
                   </div> :
-                  <div className="approval-buttons">
-                    <button aria-label="allow" className="approval-allow" title="Allow this command once" disabled={batchAction!==null} onClick={()=>useBoard.getState().approveInput(h.id)}>
-                      <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="m3 8 3 3 7-7"/></svg>allow
-                    </button>
-                    <button aria-label="deny" className="approval-deny" title="Deny this command" disabled={batchAction!==null} onClick={()=>useBoard.getState().denyInput(h.id)}>
-                      <Icon name="x" size={13}/>deny
-                    </button>
-                    <button aria-label="always" title="Review automatic approval for this agent" disabled={batchAction!==null} onClick={()=>setAutoChoice({id:h.id,line:h.line})}>always</button>
-                  </div>}
+                  (() => {
+                    const acpRequest = firstAcpApproval(acpApprovals, h.id);
+                    if (acpRequest) {
+                      const key = acpPermissionKey(h.id, acpRequest.permission_id);
+                      const pendingDecision = acpPermissionRequests[key];
+                      const inFlight = Boolean(pendingDecision);
+                      return <div className="approval-buttons">
+                        {acpRequest.options.map((option) => (
+                          <button
+                            key={option.option_id}
+                            aria-label={option.name}
+                            className={option.kind === "allow_once" ? "approval-allow" : option.kind.startsWith("reject") ? "approval-deny" : undefined}
+                            title={`${option.kind.replaceAll("_", " ")} · ${option.option_id}`}
+                            style={{ textTransform: "none" }}
+                            disabled={batchAction !== null || inFlight}
+                            onClick={() => {
+                              if (option.kind === "allow_always") {
+                                setAutoChoice({ id: h.id, line: h.line, permissionId: acpRequest.permission_id, optionId: option.option_id });
+                              }
+                              else void useBoard.getState().decideAcpPermission(h.id, acpRequest.permission_id, option.option_id, option.kind);
+                            }}
+                          >
+                            {pendingDecision?.optionId === option.option_id ? "sending…" : option.name}
+                          </button>
+                        ))}
+                        <button
+                          type="button"
+                          title="cancel the whole provider turn instead of selecting an advertised option"
+                          style={{ textTransform: "none" }}
+                          disabled={batchAction !== null || inFlight}
+                          onClick={() => void useBoard.getState().cancelAcpPermission(h.id, acpRequest.permission_id)}
+                        >
+                          {acpPermissionRequests[key]?.cancel ? "cancelling…" : "cancel turn"}
+                        </button>
+                      </div>;
+                    }
+                    return <div className="approval-buttons">
+                      <button aria-label="allow" className="approval-allow" title="Allow this command once" disabled={batchAction!==null} onClick={()=>useBoard.getState().approveInput(h.id)}>
+                        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="m3 8 3 3 7-7"/></svg>allow
+                      </button>
+                      <button aria-label="deny" className="approval-deny" title="Deny this command" disabled={batchAction!==null} onClick={()=>useBoard.getState().denyInput(h.id)}>
+                        <Icon name="x" size={13}/>deny
+                      </button>
+                      <button aria-label="always" title="Review automatic approval for this agent" disabled={batchAction!==null} onClick={()=>setAutoChoice({id:h.id,line:h.line})}>always</button>
+                    </div>;
+                  })()}
               </div>
             ))}
           </NotificationGroup>

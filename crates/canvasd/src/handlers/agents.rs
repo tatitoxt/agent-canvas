@@ -1010,6 +1010,50 @@ pub(crate) fn handle_deny_input(
     }
 }
 
+pub(crate) fn handle_cancel_acp_permission(
+    state: &Arc<AppState>,
+    send_control: &impl Fn(ServerMsg),
+    agent_id: String,
+    permission_id: u64,
+) {
+    if let Err(error) = state.agents.cancel_acp_permission(&agent_id, permission_id) {
+        let pending = state
+            .agents
+            .acp_permission_pending(&agent_id, permission_id);
+        send_control(ServerMsg::AcpPermissionDecisionFailed {
+            agent_id,
+            permission_id,
+            pending,
+            message: error.to_string(),
+        });
+    }
+}
+
+pub(crate) fn handle_decide_acp_permission(
+    state: &Arc<AppState>,
+    send_control: &impl Fn(ServerMsg),
+    agent_id: String,
+    permission_id: u64,
+    option_id: String,
+    kind: canvasd::acp_runtime::AcpPermissionKind,
+) {
+    if let Err(error) =
+        state
+            .agents
+            .decide_acp_permission(&agent_id, permission_id, &option_id, kind)
+    {
+        let pending = state
+            .agents
+            .acp_permission_pending(&agent_id, permission_id);
+        send_control(ServerMsg::AcpPermissionDecisionFailed {
+            agent_id,
+            permission_id,
+            pending,
+            message: error.to_string(),
+        });
+    }
+}
+
 pub(crate) fn handle_pty_resize(
     state: &Arc<AppState>,
     send_control: &impl Fn(ServerMsg),

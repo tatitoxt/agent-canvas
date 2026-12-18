@@ -5,12 +5,14 @@
 //! rows, provider metadata, process status, and operator invalidation events.
 
 use crate::acp_conversation::AcpConversationEvent;
-use crate::acp_runtime::{AcpPermissionDecision, AcpPermissionKind};
+use crate::acp_runtime::AcpPermissionKind;
 use crate::agent::AgentManager;
 use crate::cli_session::SessionDescriptor;
-use crate::protocol::{AgentStatus, ServerMsg, StatusSource};
+use crate::protocol::{
+    AcpPermissionOptionSnapshot, AcpPermissionRequestSnapshot, AgentStatus, ServerMsg, StatusSource,
+};
 use crate::store::Store;
-use agent_client_protocol::v1::schema::{PermissionOption, PermissionOptionKind};
+use agent_client_protocol::v1::schema::PermissionOption;
 use anyhow::Result;
 use std::sync::{Arc, Weak};
 use tracing::warn;
@@ -23,30 +25,148 @@ fn emit_status(emit: &impl Fn(ServerMsg), agent_id: &str, status: AgentStatus) {
     });
 }
 
-fn rejection_decision(
+struct BoundedJsonWriter {
+    output: Vec<u8>,
+    max_bytes: usize,
+    truncated: bool,
+}
+
+impl BoundedJsonWriter {
+    fn new(max_bytes: usize) -> Self {
+        Self {
+            output: Vec::new(),
+            max_bytes,
+            truncated: false,
+        }
+    }
+}
+
+impl std::io::Write for BoundedJsonWriter {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let remaining = self.max_bytes.saturating_sub(self.output.len());
+        if remaining > 0 {
+            self.output
+                .extend_from_slice(&bytes[..bytes.len().min(remaining)]);
+        }
+        if bytes.len() > remaining {
+            self.truncated = true;
+        }
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn bounded_json_text(
+    value: &serde_json::Value,
+    max_bytes: usize,
+    max_chars: usize,
+) -> Option<String> {
+    let mut writer = BoundedJsonWriter::new(max_bytes);
+    serde_json::to_writer(&mut writer, value).ok()?;
+    let mut text = bounded_text(&String::from_utf8_lossy(&writer.output), max_chars);
+    if writer.truncated && !text.ends_with('…') {
+        text.push('…');
+    }
+    Some(text)
+}
+
+fn bounded_text(text: &str, max_chars: usize) -> String {
+    let mut chars = text.chars();
+    let mut bounded = chars.by_ref().take(max_chars).collect::<String>();
+    if chars.next().is_some() {
+        bounded.push('…');
+    }
+    bounded
+}
+
+fn permission_snapshot(
+    agent_id: String,
     permission_id: u64,
+    session_id: String,
+    tool_call: &agent_client_protocol::v1::schema::ToolCallUpdate,
     options: &[PermissionOption],
-) -> Option<AcpPermissionDecision> {
-    [
-        (
-            PermissionOptionKind::RejectOnce,
-            AcpPermissionKind::RejectOnce,
-        ),
-        (
-            PermissionOptionKind::RejectAlways,
-            AcpPermissionKind::RejectAlways,
-        ),
-    ]
-    .into_iter()
-    .find_map(|(schema_kind, kind)| {
-        options
+) -> Option<AcpPermissionRequestSnapshot> {
+    let mut mapped_options = Vec::with_capacity(options.len());
+    for option in options {
+        // Option identity is security-critical: never truncate it into a
+        // different string, and never hide part of the provider's choice set.
+        // An unknown/overlong future option makes the whole request unsupported
+        // rather than leaving the operator without the real rejection path.
+        if option.option_id.0.len() > 128 {
+            return None;
+        }
+        let kind = AcpPermissionKind::from_schema(option.kind)?;
+        mapped_options.push(AcpPermissionOptionSnapshot {
+            option_id: option.option_id.0.to_string(),
+            name: bounded_text(&option.name, 96),
+            kind,
+        });
+    }
+    let options = mapped_options;
+    if options.is_empty() || session_id.len() > 160 {
+        return None;
+    }
+    let title = tool_call
+        .fields
+        .title
+        .as_deref()
+        .or(tool_call.fields.name.as_deref())
+        .unwrap_or("Tool permission")
+        .trim();
+    let title = bounded_text(
+        if title.is_empty() {
+            "Tool permission"
+        } else {
+            title
+        },
+        180,
+    );
+    let mut detail_parts = Vec::new();
+    if let Some(kind) = tool_call.fields.kind.as_ref() {
+        let kind = serde_json::to_string(kind)
+            .ok()
+            .map(|value| value.trim_matches('"').to_string())
+            .unwrap_or_else(|| "other".to_string());
+        detail_parts.push(format!("kind: {kind}"));
+    }
+    if let Some(locations) = tool_call.fields.locations.as_ref() {
+        let locations = locations
             .iter()
-            .find(|option| option.kind == schema_kind)
-            .map(|option| AcpPermissionDecision {
-                permission_id,
-                option_id: option.option_id.0.to_string(),
-                kind,
+            .take(3)
+            .map(|location| {
+                let path = bounded_text(&location.path.display().to_string(), 240);
+                location
+                    .line
+                    .map(|line| format!("{path}:{line}"))
+                    .unwrap_or(path)
             })
+            .collect::<Vec<_>>()
+            .join(", ");
+        if !locations.is_empty() {
+            detail_parts.push(format!("locations: {locations}"));
+        }
+    }
+    if let Some(raw_input) = tool_call.fields.raw_input.as_ref() {
+        if let Some(input) = bounded_json_text(raw_input, 2048, 700) {
+            detail_parts.push(format!("input: {input}"));
+        }
+    }
+    let detail = if detail_parts.is_empty() {
+        None
+    } else {
+        Some(bounded_text(&detail_parts.join("\n"), 1200))
+    };
+    Some(AcpPermissionRequestSnapshot {
+        agent_id,
+        permission_id,
+        session_id,
+        tool_call_id: bounded_text(tool_call.tool_call_id.0.as_ref(), 160),
+        title,
+        detail,
+        options,
     })
 }
 
@@ -150,24 +270,127 @@ fn handle_event(
         AcpConversationEvent::PermissionRequested {
             agent_id,
             permission_id,
+            session_id,
+            tool_call,
             options,
-            ..
         } => {
-            // Until the approval UI bridge lands, fail closed. Select only an
-            // exact advertised reject option; if the agent does not offer one,
-            // cancel the turn rather than widening into an allow decision.
-            if let Some(agents) = agents.upgrade() {
-                let result = if let Some(decision) = rejection_decision(permission_id, &options) {
-                    agents.acp_decide_permission(&agent_id, decision)
+            let snapshot = permission_snapshot(
+                agent_id.clone(),
+                permission_id,
+                session_id,
+                &tool_call,
+                &options,
+            );
+            let Some(request) = snapshot else {
+                warn!(
+                    agent_id,
+                    permission_id,
+                    "ACP permission request offered no supported stable-v1 option kinds"
+                );
+                if let Some(agents) = agents.upgrade() {
+                    if let Err(error) = agents.acp_cancel_prompt(&agent_id) {
+                        warn!(%error, agent_id, permission_id, "failed to cancel unsupported ACP permission request");
+                    }
+                }
+                return;
+            };
+            let Some(agents) = agents.upgrade() else {
+                return;
+            };
+            if !agents.acp_permission_requested(request.clone()) {
+                warn!(
+                    agent_id,
+                    permission_id, "failed to queue ACP permission request for operator review"
+                );
+                if let Err(error) = agents.acp_cancel_prompt(&agent_id) {
+                    warn!(%error, agent_id, permission_id, "failed to cancel unqueueable ACP permission request");
+                }
+                return;
+            }
+            if let Err(error) = store.append_thread_event(
+                &agent_id,
+                "approval",
+                "agent",
+                &request.title,
+                None,
+                serde_json::json!({
+                    "transport": "acp",
+                    "state": "requested",
+                    "permission_id": permission_id,
+                    "session_id": request.session_id.clone(),
+                    "tool_call_id": request.tool_call_id.clone(),
+                    "options": request.options.iter().map(|option| serde_json::json!({
+                        "option_id": option.option_id.clone(),
+                        "name": option.name.clone(),
+                        "kind": option.kind,
+                    })).collect::<Vec<_>>(),
+                }),
+            ) {
+                warn!(%error, agent_id, permission_id, "failed to record durable ACP permission request");
+            } else {
+                emit(ServerMsg::ThreadChanged {
+                    agent_id: agent_id.clone(),
+                });
+            }
+            emit(ServerMsg::AcpPermissionNeeded { request });
+        }
+        AcpConversationEvent::PermissionResolved {
+            agent_id,
+            permission_id,
+            session_id,
+            decision,
+        } => {
+            let removed = agents
+                .upgrade()
+                .and_then(|agents| agents.acp_permission_resolved(&agent_id, permission_id));
+            if let Some(request) = removed {
+                if let Err(error) = store.append_thread_event(
+                    &agent_id,
+                    "approval",
+                    if decision.starts_with("selected:") {
+                        "operator"
+                    } else {
+                        "system"
+                    },
+                    &request.title,
+                    None,
+                    serde_json::json!({
+                        "transport": "acp",
+                        "state": "resolved",
+                        "permission_id": permission_id,
+                        "session_id": session_id,
+                        "tool_call_id": request.tool_call_id,
+                        "decision": decision.clone(),
+                    }),
+                ) {
+                    warn!(%error, agent_id, permission_id, "failed to record durable ACP permission resolution");
                 } else {
-                    agents.acp_cancel_prompt(&agent_id)
-                };
-                if let Err(error) = result {
-                    warn!(%error, agent_id, permission_id, "failed to deny ACP permission request");
+                    emit(ServerMsg::ThreadChanged {
+                        agent_id: agent_id.clone(),
+                    });
                 }
             }
+            emit(ServerMsg::AcpPermissionResolved {
+                agent_id,
+                permission_id,
+                decision,
+            });
         }
-        AcpConversationEvent::PermissionResolved { .. } => {}
+        AcpConversationEvent::PermissionDecisionFailed {
+            agent_id,
+            permission_id,
+            message,
+        } => {
+            let pending = agents
+                .upgrade()
+                .is_some_and(|agents| agents.acp_permission_pending(&agent_id, permission_id));
+            emit(ServerMsg::AcpPermissionDecisionFailed {
+                agent_id,
+                permission_id,
+                pending,
+                message,
+            });
+        }
         AcpConversationEvent::Fatal { agent_id, message } => {
             emit(ServerMsg::Error {
                 agent_id: Some(agent_id),
@@ -176,6 +399,35 @@ fn handle_event(
         }
         AcpConversationEvent::Closed { agent_id, reason } => {
             if let Some(agents) = agents.upgrade() {
+                for request in agents.clear_acp_permissions(&agent_id) {
+                    let decision = "session_closed".to_string();
+                    if let Err(error) = store.append_thread_event(
+                        &agent_id,
+                        "approval",
+                        "system",
+                        &request.title,
+                        None,
+                        serde_json::json!({
+                            "transport": "acp",
+                            "state": "resolved",
+                            "permission_id": request.permission_id,
+                            "session_id": request.session_id,
+                            "tool_call_id": request.tool_call_id,
+                            "decision": decision.clone(),
+                        }),
+                    ) {
+                        warn!(%error, agent_id, permission_id = request.permission_id, "failed to record closed ACP permission");
+                    } else {
+                        emit(ServerMsg::ThreadChanged {
+                            agent_id: agent_id.clone(),
+                        });
+                    }
+                    emit(ServerMsg::AcpPermissionResolved {
+                        agent_id: agent_id.clone(),
+                        permission_id: request.permission_id,
+                        decision,
+                    });
+                }
                 agents.acp_session_closed(&agent_id);
             }
             if let Err(error) = store.agent_status(&agent_id, "exited") {

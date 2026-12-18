@@ -116,7 +116,7 @@ test("permission lifecycle: supervised gate approve/deny, ladder cycle, daemon s
   const inbox = page.locator(".react-flow__node-panel [data-panel='inbox']").first();
   await expect(inbox).toBeVisible();
   await expect(inbox).toContainText("sudo", { timeout: 8_000 });
-  const group = inbox.getByRole("button", { name: /Approve commands/ });
+  const group = inbox.getByRole("button", { name: /Approvals/ });
   const bell = page.locator(".cv-topbar-fuse").getByRole("button", { name: "Inbox", exact: true });
   await expect(bell.locator(".cv-chrome-count")).toHaveText("1");
   await group.click();

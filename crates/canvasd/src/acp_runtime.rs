@@ -73,7 +73,8 @@ pub enum AcpRuntimeEvent {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum AcpPermissionKind {
     AllowOnce,
     AllowAlways,
@@ -82,6 +83,16 @@ pub enum AcpPermissionKind {
 }
 
 impl AcpPermissionKind {
+    pub(crate) fn from_schema(kind: PermissionOptionKind) -> Option<Self> {
+        match kind {
+            PermissionOptionKind::AllowOnce => Some(Self::AllowOnce),
+            PermissionOptionKind::AllowAlways => Some(Self::AllowAlways),
+            PermissionOptionKind::RejectOnce => Some(Self::RejectOnce),
+            PermissionOptionKind::RejectAlways => Some(Self::RejectAlways),
+            _ => None,
+        }
+    }
+
     fn schema_kind(self) -> PermissionOptionKind {
         match self {
             Self::AllowOnce => PermissionOptionKind::AllowOnce,
@@ -91,7 +102,7 @@ impl AcpPermissionKind {
         }
     }
 
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::AllowOnce => "allow_once",
             Self::AllowAlways => "allow_always",

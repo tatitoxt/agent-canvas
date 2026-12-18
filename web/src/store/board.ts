@@ -3,7 +3,7 @@ import { taskOutput } from "./taskOutput";
 import { create } from "zustand";
 import { createConnectionSlice, getDaemonClient, getPendingCanvasClient, TOKEN } from "./board-connect";
 import { createDexSlice } from "./board-dex";
-import type { CoordinatorInputResult, CoordinatorInputStatus, DirtyPath, GitShipTarget, SessionDescriptor, SnapshotMemoryCard, SnapshotPlanTask } from "../daemon/client";
+import type { AcpPermissionKind, AcpPermissionRequest, CoordinatorInputResult, CoordinatorInputStatus, DirtyPath, GitShipTarget, SessionDescriptor, SnapshotMemoryCard, SnapshotPlanTask } from "../daemon/client";
 import { isTauri } from "../daemon/tauriClient";
 import type { AgentStatus, StatusSource } from "../board/types";
 import { PANEL_META } from "../components/panelMeta";
@@ -777,6 +777,18 @@ export const PERMISSION_LEVELS = [
   { id: "full", label: "Full access", hint: "no prompts" },
 ] as const;
 
+export function acpPermissionKey(agentId: string, permissionId: number): string {
+  return `${agentId}:${permissionId}`;
+}
+
+export function firstAcpApproval(
+  acpApprovals: Record<string, AcpPermissionRequest[]>,
+  agentId: string,
+): AcpPermissionRequest | undefined {
+  return acpApprovals[agentId]?.[0];
+}
+
+
 export type BoardState = {
   connected: boolean;
   /** Incremented when the daemon reports that an agent's durable conversation changed. */
@@ -789,6 +801,8 @@ export type BoardState = {
   acpPromptInputSupported: boolean;
   /** Whether the connected daemon exposes durable conversation-thread reads. */
   agentThreadsSupported: boolean;
+  /** Whether the connected daemon bridges structured ACP permission requests. */
+  acpPermissionBridgeSupported: boolean;
   /** Whether the connected daemon can validate, pin and claim Plan task launches. */
   planTaskLaunchSupported: boolean;
   /** Whether the connected daemon can apply operator dependency-edge edits. */
@@ -926,10 +940,14 @@ export type BoardState = {
   /** Workspace frame dimensions are local UI state, keyed by workspace ID. */
   workspaceSizes: Record<string, { w: number; h: number }>;
   resizeWorkspace: (id: string, w: number, h: number, pos?: { x: number; y: number }, recordHistory?: boolean) => void;
-  /** agent_id → held command line awaiting operator approval (supervised). */
+  /** agent_id → held command line or first visible permission awaiting operator approval. */
   approvals: Record<string, string>;
+  /** Structured ACP permission queues by agent, in request order. */
+  acpApprovals: Record<string, AcpPermissionRequest[]>;
   /** Decisions sent to the daemon and awaiting a correlated approval event. */
   approvalRequests: Record<string, "approve" | "deny">;
+  /** ACP decisions in flight, keyed by `${agent_id}:${permission_id}`; exact option id, or a whole-turn cancel. */
+  acpPermissionRequests: Record<string, { optionId?: string; cancel?: boolean }>;
   /** Terminal font size — adjustable via the local quick-request router. */
   termFont: number;
   /** Per-entity layout undo stack — manual card moves, resizes, and atomic gathers. */
@@ -1135,6 +1153,8 @@ export type BoardState = {
   respawn: (agentId: string) => void;
   approveInput: (agentId: string) => Promise<boolean>;
   denyInput: (agentId: string) => Promise<boolean>;
+  decideAcpPermission: (agentId: string, permissionId: number, optionId: string, kind: AcpPermissionKind) => Promise<boolean>;
+  cancelAcpPermission: (agentId: string, permissionId: number) => Promise<boolean>;
   /** Approve the held input AND lift the agent to "auto" so later
    * commands stop asking (Deska "always allow"). */
   approveAlways: (agentId: string) => Promise<boolean>;
@@ -1453,6 +1473,7 @@ export const useBoard = create<BoardState>((set, get) => ({
   approvalAckSupported: false,
   coordinatorInputAckSupported: false,
   acpPromptInputSupported: false,
+  acpPermissionBridgeSupported: false,
   agentThreadsSupported: false,
   planTaskLaunchSupported: false,
   planTaskDependencyEditSupported: false,
@@ -1563,7 +1584,9 @@ export const useBoard = create<BoardState>((set, get) => ({
   planTasks: {},
   positions: {},
   approvals: {},
+  acpApprovals: {},
   approvalRequests: {},
+  acpPermissionRequests: {},
   termFont: (() => {
     const saved = Number(localStorage.getItem("cv-term-font"));
     return Number.isFinite(saved) && saved >= 9 && saved <= 22 ? saved : 13;
@@ -2022,7 +2045,54 @@ export const useBoard = create<BoardState>((set, get) => ({
     get().notify(`respawning ${a.name} in its worktree`);
   },
 
+  decideAcpPermission: async (agentId, permissionId, optionId, kind) => {
+    if (!get().acpPermissionBridgeSupported || !get().connected) return false;
+    const request = get().acpApprovals[agentId]?.find((item) => item.permission_id === permissionId);
+    const option = request?.options.find((item) => item.option_id === optionId);
+    if (!request || !option || option.kind !== kind) {
+      get().notify("That ACP permission option is no longer available");
+      return false;
+    }
+    const key = acpPermissionKey(agentId, permissionId);
+    if (get().acpPermissionRequests[key]) return false;
+    set((s) => ({ acpPermissionRequests: { ...s.acpPermissionRequests, [key]: { optionId } } }));
+    if (!(await daemon.client?.decideAcpPermission(agentId, permissionId, optionId, kind))) {
+      set((s) => {
+        if (s.acpPermissionRequests[key]?.optionId !== optionId) return {};
+        const { [key]: _drop, ...acpPermissionRequests } = s.acpPermissionRequests;
+        return { acpPermissionRequests };
+      });
+      return false;
+    }
+    return true;
+  },
+
+  cancelAcpPermission: async (agentId, permissionId) => {
+    if (!get().acpPermissionBridgeSupported || !get().connected) return false;
+    if (!get().acpApprovals[agentId]?.some((item) => item.permission_id === permissionId)) {
+      get().notify("That ACP permission is no longer pending");
+      return false;
+    }
+    const key = acpPermissionKey(agentId, permissionId);
+    if (get().acpPermissionRequests[key]) return false;
+    set((s) => ({ acpPermissionRequests: { ...s.acpPermissionRequests, [key]: { cancel: true } } }));
+    if (!(await daemon.client?.cancelAcpPermission(agentId, permissionId))) {
+      set((s) => {
+        if (!s.acpPermissionRequests[key]?.cancel) return {};
+        const { [key]: _drop, ...acpPermissionRequests } = s.acpPermissionRequests;
+        return { acpPermissionRequests };
+      });
+      return false;
+    }
+    return true;
+  },
+
   approveInput: async (agentId) => {
+    const acpRequest = firstAcpApproval(get().acpApprovals, agentId);
+    if (acpRequest) {
+      get().notify("Choose the provider's exact permission option");
+      return false;
+    }
     if (get().approvalAckSupported) {
       if (!get().connected || get().approvalRequests[agentId]) return false;
       set((s) => ({ approvalRequests: { ...s.approvalRequests, [agentId]: "approve" } }));
@@ -2044,6 +2114,11 @@ export const useBoard = create<BoardState>((set, get) => ({
   },
 
   denyInput: async (agentId) => {
+    const acpRequest = firstAcpApproval(get().acpApprovals, agentId);
+    if (acpRequest) {
+      get().notify("Choose the provider's exact permission option");
+      return false;
+    }
     if (get().approvalAckSupported) {
       if (!get().connected || get().approvalRequests[agentId]) return false;
       set((s) => ({ approvalRequests: { ...s.approvalRequests, [agentId]: "deny" } }));
@@ -2065,6 +2140,11 @@ export const useBoard = create<BoardState>((set, get) => ({
   },
 
   approveAlways: async (agentId) => {
+    const acpRequest = firstAcpApproval(get().acpApprovals, agentId);
+    if (acpRequest) {
+      get().notify("Choose the provider's exact permission option");
+      return false;
+    }
     const sent = await get().approveInput(agentId);
     if (!sent) {
       get().notify("approval failed — reconnect and try again");

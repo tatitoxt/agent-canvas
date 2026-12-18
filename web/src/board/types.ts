@@ -1,3 +1,5 @@
+import type { AcpPermissionRequest } from "../daemon/client";
+
 export type AgentStatus = "working" | "waiting" | "blocked" | "paused" | "done" | "idle";
 export type StatusSource = "process" | "canvas" | "heuristic" | "hook" | "stored";
 
@@ -20,6 +22,8 @@ export type AgentNodeData = {
   paths?: string[];
   /** Command line held by the supervised-input gate awaiting a decision. */
   pendingApproval?: string;
+  /** First structured ACP permission awaiting an exact provider-option decision. */
+  pendingAcpPermission?: AcpPermissionRequest;
   /** Label of the named account this agent signs in as. */
   accountLabel?: string;
   /** Worktree branch — shown as a muted mono badge. */

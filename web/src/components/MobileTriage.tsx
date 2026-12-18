@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import type { SnapshotPlanTask } from "../daemon/client";
 import { getDaemonClient } from "../store/board-connect";
-import { useBoard } from "../store/board";
+import { acpPermissionKey, firstAcpApproval, useBoard } from "../store/board";
 import "./MobileTriage.css";
 
 function taskKey(task: SnapshotPlanTask): string {
@@ -83,13 +83,17 @@ export function MobileTriage() {
   const operatorAccess = useBoard((s) => s.botAccess);
   const approvals = useBoard((s) => s.approvals);
   const approvalRequests = useBoard((s) => s.approvalRequests);
+  const acpApprovals = useBoard((s) => s.acpApprovals);
+  const acpPermissionRequests = useBoard((s) => s.acpPermissionRequests);
   const agents = useBoard((s) => s.agents);
   const attention = useBoard((s) => s.attention);
   const planTasks = useBoard((s) => s.planTasks);
   const approveInput = useBoard((s) => s.approveInput);
   const approveAlways = useBoard((s) => s.approveAlways);
   const denyInput = useBoard((s) => s.denyInput);
-  const [confirmAlways, setConfirmAlways] = useState<string | null>(null);
+  const decideAcpPermission = useBoard((s) => s.decideAcpPermission);
+  const cancelAcpPermission = useBoard((s) => s.cancelAcpPermission);
+  const [confirmAlways, setConfirmAlways] = useState<{ agentId: string; permissionId?: number; optionId?: string } | null>(null);
   const [decisionBusy, setDecisionBusy] = useState<string | null>(null);
 
   useEffect(() => {
@@ -135,6 +139,26 @@ export function MobileTriage() {
     }
   };
 
+  const decideAcp = async (agentId: string, permissionId: number, optionId: string, kind: import("../daemon/client").AcpPermissionKind) => {
+    if (decisionBusy) return;
+    setDecisionBusy(`${agentId}:acp:${permissionId}`);
+    try {
+      await decideAcpPermission(agentId, permissionId, optionId, kind);
+    } finally {
+      setDecisionBusy(null);
+    }
+  };
+
+  const cancelAcp = async (agentId: string, permissionId: number) => {
+    if (decisionBusy) return;
+    setDecisionBusy(`${agentId}:acp:${permissionId}:cancel`);
+    try {
+      await cancelAcpPermission(agentId, permissionId);
+    } finally {
+      setDecisionBusy(null);
+    }
+  };
+
   return (
     <main className="mobile-triage" data-testid="mobile-triage">
       <header className="mobile-triage-hero">
@@ -155,9 +179,11 @@ export function MobileTriage() {
 
       {held.length > 0 && (
         <section className="mobile-triage-section" aria-labelledby="mobile-approvals-title">
-          <h2 id="mobile-approvals-title">Command approvals</h2>
+          <h2 id="mobile-approvals-title">Approvals</h2>
           {held.map((item) => {
-            const pending = Boolean(approvalRequests[item.id]);
+            const acpRequest = firstAcpApproval(acpApprovals, item.id);
+            const acpKey = acpRequest ? acpPermissionKey(item.id, acpRequest.permission_id) : null;
+            const pending = Boolean(approvalRequests[item.id]) || Boolean(acpKey && acpPermissionRequests[acpKey]);
             const busy = decisionBusy?.startsWith(`${item.id}:`) || pending;
             return (
               <article className="mobile-triage-card" data-testid={`mobile-approval-${item.id}`} key={item.id}>
@@ -165,26 +191,72 @@ export function MobileTriage() {
                   <span className="mobile-triage-dot approval" aria-hidden="true" />
                   <div>
                     <strong>{item.name}</strong>
-                    <small>held command</small>
+                    <small>{acpRequest ? "tool permission" : "held command"}</small>
                   </div>
                 </div>
-                <code className="mobile-triage-command">{item.line}</code>
+                <code className="mobile-triage-command">{acpRequest?.title ?? item.line}</code>
+                {acpRequest?.detail && (
+                  <details className="mobile-triage-details">
+                    <summary>permission details</summary>
+                    <small className="mobile-triage-detail">{acpRequest.detail}</small>
+                  </details>
+                )}
                 {operatorAccess ? (
-                  confirmAlways === item.id ? (
+                  confirmAlways?.agentId === item.id ? (
                     <div className="mobile-triage-actions confirm">
-                      <span>Always allow matching commands for {item.name}?</span>
+                      <span>{acpRequest ? `Allow this tool always for ${item.name}?` : `Always allow matching commands for ${item.name}?`}</span>
                       <button type="button" className="mobile-triage-action" disabled={busy} onClick={() => setConfirmAlways(null)}>cancel</button>
-                      <button type="button" className="mobile-triage-action primary" disabled={busy} onClick={() => void decide(item.id, "always")}>enable auto</button>
+                      <button
+                        type="button"
+                        className="mobile-triage-action primary"
+                        disabled={busy}
+                        onClick={() => {
+                          if (acpRequest && confirmAlways?.permissionId != null && confirmAlways.optionId) {
+                            void decideAcp(item.id, confirmAlways.permissionId, confirmAlways.optionId, "allow_always").finally(() => setConfirmAlways(null));
+                          } else {
+                            void decide(item.id, "always");
+                          }
+                        }}
+                      >{acpRequest ? "allow always" : "enable auto"}</button>
                     </div>
                   ) : (
                     <div className="mobile-triage-actions">
-                      <button type="button" className="mobile-triage-action primary" disabled={busy} onClick={() => void decide(item.id, "allow")}>
-                        {decisionBusy === `${item.id}:allow` || approvalRequests[item.id] === "approve" ? "allowing…" : "allow"}
-                      </button>
-                      <button type="button" className="mobile-triage-action" disabled={busy} onClick={() => setConfirmAlways(item.id)}>always</button>
-                      <button type="button" className="mobile-triage-action danger" disabled={busy} onClick={() => void decide(item.id, "deny")}>
-                        {decisionBusy === `${item.id}:deny` || approvalRequests[item.id] === "deny" ? "denying…" : "deny"}
-                      </button>
+                      {acpRequest ? <>
+                        {acpRequest.options.map((option) => (
+                          <button
+                            key={option.option_id}
+                            type="button"
+                            className={`mobile-triage-action${option.kind === "allow_once" ? " primary" : option.kind.startsWith("reject") ? " danger" : ""}`}
+                            disabled={busy}
+                            title={`${option.kind.replaceAll("_", " ")} · ${option.option_id}`}
+                            onClick={() => {
+                              if (option.kind === "allow_always") {
+                                setConfirmAlways({ agentId: item.id, permissionId: acpRequest.permission_id, optionId: option.option_id });
+                              }
+                              else void decideAcp(item.id, acpRequest.permission_id, option.option_id, option.kind);
+                            }}
+                          >
+                            {(acpKey && acpPermissionRequests[acpKey]?.optionId === option.option_id) || decisionBusy === `${item.id}:acp:${acpRequest.permission_id}` ? "sending…" : option.name}
+                          </button>
+                        ))}
+                        <button
+                          type="button"
+                          className="mobile-triage-action"
+                          disabled={busy}
+                          title="cancel the whole provider turn instead of selecting an advertised option"
+                          onClick={() => void cancelAcp(item.id, acpRequest.permission_id)}
+                        >
+                          {decisionBusy === `${item.id}:acp:${acpRequest.permission_id}:cancel` || (acpKey && acpPermissionRequests[acpKey]?.cancel) ? "cancelling…" : "cancel turn"}
+                        </button>
+                      </> : <>
+                        <button type="button" className="mobile-triage-action primary" disabled={busy} onClick={() => void decide(item.id, "allow")}>
+                          {decisionBusy === `${item.id}:allow` || approvalRequests[item.id] === "approve" ? "allowing…" : "allow"}
+                        </button>
+                        <button type="button" className="mobile-triage-action" disabled={busy} onClick={() => setConfirmAlways({ agentId: item.id })}>always</button>
+                        <button type="button" className="mobile-triage-action danger" disabled={busy} onClick={() => void decide(item.id, "deny")}>
+                          {decisionBusy === `${item.id}:deny` || approvalRequests[item.id] === "deny" ? "denying…" : "deny"}
+                        </button>
+                      </>}
                     </div>
                   )
                 ) : <div className="mobile-triage-readonly">Approval requires Control access.</div>}
