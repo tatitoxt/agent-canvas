@@ -153,8 +153,9 @@ thread and opens a new active one whose `origin_thread_id` points back to it.
 Snapshot `threads` carries metadata only and is restricted to operator
 snapshots. Event bodies are paged on demand and are never imported from raw
 terminal scrollback. Snapshots advertise `agent_threads` for the base read/clear
-surface and `agent_thread_live` when tail reads plus `thread_changed`
-invalidations are available.
+surface, `agent_thread_live` when tail reads plus `thread_changed`
+invalidations are available, and `acp_prompt_input` when `coordinator_input`
+understands explicit input modes.
 
 | cmd | Fields | Effect |
 |-----|--------|--------|
