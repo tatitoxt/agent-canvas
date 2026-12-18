@@ -4,12 +4,100 @@
 //! Agent Canvas also supports arbitrary shell commands, where injecting CLI
 //! flags would be ambiguous or unsafe.
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InputCapability {
+    /// User input is injected into the provider's interactive terminal.
+    TerminalPty,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RestoreConfidence {
+    /// The adapter generated and resumes an exact provider session id.
+    ExactSession,
+    /// The provider resumes its latest conversation scoped to this worktree.
+    /// This is useful, but must not be presented as exact-session restoration.
+    LatestInWorktree,
+    /// The provider offers a continuation command, but Canvas cannot prove
+    /// which conversation it selects.
+    ProviderContinuation,
+    /// No safe provider-conversation restoration is declared.
+    None,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OutputCapability {
+    /// Output remains terminal scrollback. It must not be represented as a
+    /// structured model reply.
+    TerminalScrollback,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AdapterCapabilities {
+    pub input: InputCapability,
+    pub restore: RestoreConfidence,
+    pub output: OutputCapability,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 pub struct SessionDescriptor {
     pub provider: String,
     pub adapter_version: u32,
     pub session_id: Option<String>,
     pub strategy: String,
+}
+
+impl SessionDescriptor {
+    /// The first adapter contract is deliberately conservative: even providers
+    /// with resumable conversations still use terminal input/output until they
+    /// expose a stable structured event protocol.
+    pub fn capabilities(&self) -> AdapterCapabilities {
+        let restore = if self.adapter_version != 1 {
+            RestoreConfidence::None
+        } else {
+            match (self.provider.as_str(), self.strategy.as_str()) {
+                ("claude-code", "explicit-id")
+                    if self
+                        .session_id
+                        .as_deref()
+                        .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok()) =>
+                {
+                    RestoreConfidence::ExactSession
+                }
+                ("codex", "continue-last-in-cwd") if self.session_id.is_none() => {
+                    RestoreConfidence::LatestInWorktree
+                }
+                ("gemini-cli", "continue-latest-in-cwd") if self.session_id.is_none() => {
+                    RestoreConfidence::LatestInWorktree
+                }
+                ("opencode", "continue-latest") => RestoreConfidence::ProviderContinuation,
+                _ => RestoreConfidence::None,
+            }
+        };
+        AdapterCapabilities {
+            input: InputCapability::TerminalPty,
+            restore,
+            output: OutputCapability::TerminalScrollback,
+        }
+    }
+}
+
+impl serde::Serialize for SessionDescriptor {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct;
+        let mut state = serializer.serialize_struct("SessionDescriptor", 5)?;
+        state.serialize_field("provider", &self.provider)?;
+        state.serialize_field("adapter_version", &self.adapter_version)?;
+        state.serialize_field("session_id", &self.session_id)?;
+        state.serialize_field("strategy", &self.strategy)?;
+        state.serialize_field("capabilities", &self.capabilities())?;
+        state.end()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,6 +136,18 @@ pub fn prepare_session(command: &str) -> Option<PreparedSession> {
                 adapter_version: 1,
                 session_id: None,
                 strategy: "continue-last-in-cwd".to_string(),
+            },
+        }),
+        // OpenCode only exposes provider-level continuation. Record that
+        // explicitly so clients never describe it as exact restoration.
+        "opencode" => Some(PreparedSession {
+            launch_command: "opencode".to_string(),
+            display_command: "opencode".to_string(),
+            descriptor: SessionDescriptor {
+                provider: "opencode".to_string(),
+                adapter_version: 1,
+                session_id: None,
+                strategy: "continue-latest".to_string(),
             },
         }),
         // Gemini CLI scopes automatic sessions to the current project. Each
@@ -112,7 +212,10 @@ pub fn resume_session_command(
 
 #[cfg(test)]
 mod tests {
-    use super::{prepare_session, resume_command, resume_session_command, SessionDescriptor};
+    use super::{
+        prepare_session, resume_command, resume_session_command, RestoreConfidence,
+        SessionDescriptor,
+    };
 
     #[test]
     fn recognizes_only_exact_supported_commands() {
@@ -213,6 +316,57 @@ mod tests {
             })
         )
         .is_none());
+    }
+
+    #[test]
+    fn serialized_descriptor_declares_terminal_io_and_restore_confidence() {
+        let claude = prepare_session("claude").unwrap().descriptor;
+        let value = serde_json::to_value(&claude).unwrap();
+        assert_eq!(value["capabilities"]["input"], "terminal_pty");
+        assert_eq!(value["capabilities"]["output"], "terminal_scrollback");
+        assert_eq!(value["capabilities"]["restore"], "exact_session");
+
+        let codex = prepare_session("codex").unwrap().descriptor;
+        assert_eq!(
+            serde_json::to_value(&codex).unwrap()["capabilities"]["restore"],
+            "latest_in_worktree"
+        );
+        let gemini = prepare_session("gemini").unwrap().descriptor;
+        assert_eq!(
+            serde_json::to_value(&gemini).unwrap()["capabilities"]["restore"],
+            "latest_in_worktree"
+        );
+    }
+
+    #[test]
+    fn capabilities_do_not_upgrade_unknown_or_future_adapters() {
+        let mut descriptor = prepare_session("claude").unwrap().descriptor;
+        descriptor.adapter_version += 1;
+        assert_eq!(descriptor.capabilities().restore, RestoreConfidence::None);
+        descriptor.adapter_version = 1;
+        descriptor.strategy = "unexpected".into();
+        assert_eq!(descriptor.capabilities().restore, RestoreConfidence::None);
+    }
+
+    #[test]
+    fn binds_exact_opencode_command_to_provider_continuation() {
+        assert!(prepare_session("opencode --model x").is_none());
+        let prepared = prepare_session("opencode").unwrap();
+        assert_eq!(prepared.launch_command, "opencode");
+        assert_eq!(prepared.descriptor.provider, "opencode");
+        assert_eq!(prepared.descriptor.strategy, "continue-latest");
+        assert_eq!(
+            prepared.descriptor.capabilities().restore,
+            RestoreConfidence::ProviderContinuation
+        );
+        assert_eq!(
+            serde_json::to_value(&prepared.descriptor).unwrap()["capabilities"]["restore"],
+            "provider_continuation"
+        );
+        assert_eq!(
+            resume_session_command("opencode", Some(&prepared.descriptor)),
+            Some("opencode --mini --continue".to_string())
+        );
     }
 
     #[test]

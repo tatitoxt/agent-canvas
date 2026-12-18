@@ -176,6 +176,20 @@ spine and `canvasctl thread clear AGENT --yes` erases all event history for
 that agent's active and archived threads while preserving thread identity
 metadata.
 
+### Provider session adapters
+
+Descriptor-backed provider agents serialize `session.capabilities` with their adapter.
+The first contract is intentionally conservative: `input` is `terminal_pty`,
+`output` is `terminal_scrollback`, and `restore` is one of `exact_session`,
+`latest_in_worktree`, `provider_continuation`, or `none`. Claude Code uses a
+host-generated exact session id; Codex and Gemini continue the latest provider
+conversation scoped to the agent worktree, which clients must not present as
+exact restoration. OpenCode declares only `provider_continuation` because its
+continuation command does not prove which provider session will be selected.
+Unknown or future adapter versions downgrade to `none`. Until a provider
+exposes stable structured events, terminal scrollback remains output transport
+and is never promoted into a model-reply event.
+
 ### Kanban notes, vault, memory, artifacts
 
 | cmd               | Fields                                             | Effect |

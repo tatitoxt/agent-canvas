@@ -14,6 +14,7 @@ export function canContinueProviderConversation(
   if (!session) {
     return exactCommand === "opencode" || exactCommand === "codex" || exactCommand === "gemini";
   }
+  if (session.capabilities?.restore === "none") return false;
   if (session.adapter_version !== 1) return false;
   if (exactCommand === "opencode") {
     return session.provider === "opencode" && session.strategy === "continue-latest";
@@ -51,4 +52,33 @@ export function canStartFreshProviderConversation(
 ): boolean {
   const exactCommand = (command ?? "").trim();
   return exactCommand !== "opencode" && canContinueProviderConversation(exactCommand, session);
+}
+
+/** Honest operator copy for provider restoration. `latest_in_worktree` is
+ * useful but must never be presented as exact-session restoration. */
+export function providerRestoreTitle(
+  command: string | undefined,
+  session: SessionDescriptor | null | undefined,
+): string {
+  const exactCommand = (command ?? "").trim();
+  let restore = session?.capabilities?.restore;
+  if (!restore) {
+    if (exactCommand === "claude" && session?.provider === "claude-code" && session.strategy === "explicit-id") {
+      restore = "exact_session";
+    } else if (exactCommand === "codex" || exactCommand === "gemini") {
+      restore = "latest_in_worktree";
+    } else if (exactCommand === "opencode") {
+      restore = "provider_continuation";
+    }
+  }
+  if (restore === "exact_session") {
+    return "continue the exact saved provider conversation in this worktree";
+  }
+  if (restore === "latest_in_worktree") {
+    return "continue the latest provider conversation recorded in this worktree; Canvas cannot prove it is the exact prior session";
+  }
+  if (restore === "provider_continuation") {
+    return "ask the provider to continue its previous conversation; Canvas cannot prove which session it selects";
+  }
+  return "continue this provider conversation in the same worktree";
 }

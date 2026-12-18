@@ -259,7 +259,15 @@ mod session_tests {
             );
         }
         let reopened = Store::open(&root).unwrap();
-        assert_eq!(reopened.agent_session("agent-1").unwrap(), Some(descriptor));
+        assert_eq!(
+            reopened.agent_session("agent-1").unwrap(),
+            Some(descriptor.clone())
+        );
+        let restored = reopened.agent_session("agent-1").unwrap().unwrap();
+        assert_eq!(
+            serde_json::to_value(&restored).unwrap()["capabilities"]["restore"],
+            "exact_session"
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 

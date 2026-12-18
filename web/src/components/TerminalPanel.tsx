@@ -4,7 +4,7 @@ import { LazyTermHost as TermHost } from "./LazyTermHost";
 import { TerminalError } from "./TerminalError";
 import { markPtyResizeIntent } from "./ptyResize";
 import { orderedAgents, useBoard } from "../store/board";
-import { canContinueProviderConversation, canStartFreshProviderConversation } from "../cliSession";
+import { canContinueProviderConversation, canStartFreshProviderConversation, providerRestoreTitle } from "../cliSession";
 import { CliMark } from "./CliMark";
 import { announcedModel, STATUS_COLOR, STATUS_LABEL, StatusBars, cliMeta } from "../board/nodes";
 import type { AgentStatus } from "../board/types";
@@ -573,7 +573,7 @@ export const TerminalPanel = memo(function TerminalPanel({ agentId, name, index 
             canContinueProviderConversation(agent.command, agent.session) && (
               <button
                 className="text-[10px] text-[var(--cv-accent)] hover:text-[var(--cv-ink)]"
-                title="continue this provider conversation in the same worktree"
+                title={providerRestoreTitle(agent.command, agent.session)}
                 onClick={() => resumeAgent(agentId)}
               >
                 continue
