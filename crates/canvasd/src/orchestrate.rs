@@ -1448,7 +1448,14 @@ impl Orchestrator {
         if let Err(error) = self.store.automation_supersede_agent(&id) {
             tracing::warn!(%error, agent_id = %id, "failed to supersede automation run for fresh session");
         }
-        let session = prepared.map(|prepared| prepared.descriptor);
+        let session = prepared.map(|prepared| {
+            if prepared.descriptor.provider != "acp" {
+                if let Err(error) = self.store.set_agent_session(&id, &prepared.descriptor) {
+                    tracing::warn!(%error, "failed to persist fresh provider session descriptor");
+                }
+            }
+            prepared.descriptor
+        });
         if let Err(error) = self.store.fork_agent_thread(&id) {
             tracing::warn!(%error, agent_id = %id, "failed to fork durable conversation thread for fresh session");
         } else if let Err(error) = self.store.ensure_agent_thread(&id) {
