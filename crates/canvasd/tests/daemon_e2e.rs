@@ -3668,16 +3668,19 @@ async fn observer_does_not_receive_private_bot_terminal_output() {
     let deadline = Instant::now() + wait;
     let mut observer_binary = Vec::new();
     let mut saw_marker = false;
+    let mut observer_saw_thread_changed = false;
     while Instant::now() < deadline && !saw_marker {
         let remaining = deadline.saturating_duration_since(Instant::now());
         match tokio::time::timeout(remaining, observer.next()).await {
             Ok(Some(Ok(Message::Binary(bytes)))) => observer_binary.push(bytes.to_vec()),
             Ok(Some(Ok(Message::Text(text)))) => {
-                if serde_json::from_str::<Value>(&text)
-                    .map(|m| m["type"] == "board_created")
-                    .unwrap_or(false)
-                {
-                    saw_marker = true;
+                if let Ok(msg) = serde_json::from_str::<Value>(&text) {
+                    if msg["type"] == "board_created" {
+                        saw_marker = true;
+                    }
+                    if msg["type"] == "thread_changed" {
+                        observer_saw_thread_changed = true;
+                    }
                 }
             }
             Ok(Some(Ok(_))) => {}
@@ -3691,6 +3694,10 @@ async fn observer_does_not_receive_private_bot_terminal_output() {
     assert!(
         observer_binary.is_empty(),
         "observer must not receive private bot PTY frames: {observer_binary:?}"
+    );
+    assert!(
+        !observer_saw_thread_changed,
+        "observer must not receive operator-only conversation invalidations"
     );
 
     owner
@@ -4570,6 +4577,19 @@ async fn repeated_coordinator_input_replays_receipt_without_rewriting() {
         .find(|m| m["type"] == "coordinator_input_result")
         .expect("first receipt");
     assert_eq!(first_receipt["status"], "written");
+    let invalidation_before_receipt = first
+        .iter()
+        .any(|m| m["type"] == "thread_changed" && m["agent_id"] == agent_id);
+    if !invalidation_before_receipt {
+        let invalidation = collect_until(&mut ws, Duration::from_secs(5), |m| {
+            m["type"] == "thread_changed" && m["agent_id"] == agent_id
+        })
+        .await;
+        assert!(
+            invalidation.iter().any(|m| m["type"] == "thread_changed"),
+            "coordinator input should invalidate the durable conversation view: {invalidation:?}"
+        );
+    }
 
     send_input!();
     let second = collect_until(&mut ws, Duration::from_secs(5), |m| {
@@ -4620,6 +4640,31 @@ async fn repeated_coordinator_input_replays_receipt_without_rewriting() {
     assert_eq!(events[1]["kind"], "delivery_receipt");
     assert_eq!(events[1]["metadata"]["status"], "written");
     assert_eq!(events[1]["seq"], 2);
+
+    ws.send(Message::Text(
+        json!({
+            "cmd": "thread_events_read", "request_id": "thread-tail-1",
+            "agent_id": agent_id, "limit": 1, "tail": true
+        })
+        .to_string()
+        .into(),
+    ))
+    .await
+    .unwrap();
+    let tail_response = collect_until(&mut ws, Duration::from_secs(5), |m| {
+        m["type"] == "thread_events" && m["request_id"] == "thread-tail-1"
+    })
+    .await;
+    let tail_response = tail_response
+        .iter()
+        .find(|m| m["type"] == "thread_events")
+        .expect("tail thread events response");
+    let tail_events = tail_response["data"]["events"]
+        .as_array()
+        .expect("tail events array");
+    assert_eq!(tail_events.len(), 1);
+    assert_eq!(tail_events[0]["seq"], 2);
+    assert_eq!(tail_events[0]["kind"], "delivery_receipt");
 
     let deadline = Instant::now() + Duration::from_secs(4);
     while !count_file.exists() && Instant::now() < deadline {

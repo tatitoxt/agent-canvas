@@ -480,6 +480,7 @@ export type ServerMsg =
   | { type: "coordinator_input_result"; request_id: string; agent_id: string; status: CoordinatorInputStatus; message?: string | null }
   | { type: "thread_events"; request_id: string; agent_id: string; data?: ThreadEventsData | null; error?: string | null }
   | { type: "thread_cleared"; request_id: string; agent_id: string; deleted: number; error?: string | null }
+  | { type: "thread_changed"; agent_id: string }
   | { type: "delegation_reassigned"; edge_id: string; previous_to: string; to: string }
   | { type: "result"; edge_id: string; summary: string; files?: number }
   | { type: "delegation_failed"; edge_id: string }
@@ -744,6 +745,7 @@ export class CanvasClient {
           this.supportsForkOutput = msg.features?.includes("fork_output") ?? false;
           this.supportsPlanTaskLaunch = msg.features?.includes("plan_task_launch") ?? false;
           this.supportsAgentThreads = msg.features?.includes("agent_threads") ?? false;
+          this.supportsAgentThreadLive = msg.features?.includes("agent_thread_live") ?? false;
           this.supportsSlackConnectors = msg.features?.includes("connectors_slack_post") ?? false;
           this.supportsSlackGrantDelete = msg.features?.includes("connectors_slack_grant_delete") ?? false;
         }
@@ -1010,12 +1012,17 @@ export class CanvasClient {
   private threadRequests = new Map<string, { resolve: (data: ThreadEventsData) => void; reject: (error: Error) => void; timeout: number }>();
   private threadClearRequests = new Map<string, { resolve: (deleted: number) => void; reject: (error: Error) => void; timeout: number }>();
   private supportsAgentThreads = false;
+  private supportsAgentThreadLive = false;
 
   get agentThreadsSupported(): boolean {
     return this.supportsAgentThreads;
   }
 
-  threadEvents(agentId: string, afterSeq = 0, limit = 200, threadId?: string): Promise<ThreadEventsData> {
+  get agentThreadLiveSupported(): boolean {
+    return this.supportsAgentThreadLive;
+  }
+
+  threadEvents(agentId: string, afterSeq = 0, limit = 200, threadId?: string, tail = false): Promise<ThreadEventsData> {
     if (!this.supportsAgentThreads) return Promise.reject(new Error("This Canvas daemon does not support durable conversation threads yet."));
     const requestId = uuidV4();
     return new Promise((resolve, reject) => {
@@ -1024,7 +1031,7 @@ export class CanvasClient {
         reject(new Error("Timed out loading the durable conversation thread."));
       }, 10_000);
       this.threadRequests.set(requestId, { resolve, reject, timeout });
-      if (!this.send({ cmd: "thread_events_read", request_id: requestId, agent_id: agentId, after_seq: afterSeq, limit, thread_id: threadId }, false)) {
+      if (!this.send({ cmd: "thread_events_read", request_id: requestId, agent_id: agentId, after_seq: afterSeq, limit, thread_id: threadId, ...(tail ? { tail: true } : {}) }, false)) {
         window.clearTimeout(timeout);
         this.threadRequests.delete(requestId);
         reject(new Error("Control connection is offline."));

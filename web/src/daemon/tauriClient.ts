@@ -226,8 +226,12 @@ export class TauriCanvasClient {
     return true;
   }
 
-  threadEvents(agentId: string, afterSeq = 0, limit = 200, threadId?: string): Promise<ThreadEventsData> {
-    return invoke<ThreadEventsData>("thread_events", { agentId, afterSeq, limit, threadId });
+  get agentThreadLiveSupported(): boolean {
+    return true;
+  }
+
+  threadEvents(agentId: string, afterSeq = 0, limit = 200, threadId?: string, tail = false): Promise<ThreadEventsData> {
+    return invoke<ThreadEventsData>("thread_events", { agentId, afterSeq, limit, threadId, tail });
   }
 
   threadClear(agentId: string): Promise<number> {

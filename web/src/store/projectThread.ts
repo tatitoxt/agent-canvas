@@ -1,5 +1,7 @@
 import { isChatAgentCommand } from "../agentChoices";
+import type { ThreadEvent } from "../daemon/client";
 import type { BoardState } from "./board";
+import type { ThreadLine } from "./board-persist";
 
 // Run the same checks both while rendering and immediately before dispatch.
 export function projectDraftBlock(s: BoardState, id: string, canvas: string | null) {
@@ -30,4 +32,67 @@ export function threadEntryKind(line: { role: "you" | "thread"; text: string; co
   if (line.role === "you") return "message";
   if (line.coordinatorReceiptId) return "receipt";
   return line.text.startsWith("← ") ? "reply" : "activity";
+}
+
+
+export type DurableThreadLine = {
+  key: string;
+  role: "you" | "thread";
+  kind: "message" | "receipt" | "activity";
+  text: string;
+};
+
+function bumpCount(map: Map<string, number>, key: string, delta: number) {
+  map.set(key, Math.max(0, (map.get(key) ?? 0) + delta));
+}
+
+function receiptText(event: ThreadEvent) {
+  const status = typeof event.metadata?.status === "string" ? event.metadata.status : "updated";
+  const label = {
+    written: "Input written to terminal.",
+    held: "Input held for approval.",
+    denied: "Input denied by policy.",
+    rejected: "Input rejected.",
+  }[status] ?? "Input delivery updated.";
+  const detail = event.body.trim();
+  return detail ? `${label} ${detail}` : label;
+}
+
+/** Convert authoritative durable events into display rows while suppressing
+ * rows already represented by the live local thread. Unknown future event kinds
+ * are deliberately hidden rather than guessed at as model output. */
+export function durableThreadLines(events: ThreadEvent[], localLines: ThreadLine[], taskPrompt?: string): DurableThreadLine[] {
+  const localInputs = new Map<string, number>();
+  const localReceiptIds = new Set<string>();
+  for (const line of localLines) {
+    if (line.role === "you") bumpCount(localInputs, line.text, 1);
+    if (line.coordinatorReceiptId) localReceiptIds.add(line.coordinatorReceiptId);
+  }
+  const rows: DurableThreadLine[] = [];
+  for (const event of events) {
+    const base = { key: `durable-${event.event_id}` };
+    if (event.kind === "operator_input") {
+      const seen = localInputs.get(event.body) ?? 0;
+      if (seen) {
+        bumpCount(localInputs, event.body, -1);
+        continue;
+      }
+      rows.push({ ...base, role: "you", kind: "message", text: event.body });
+    } else if (event.kind === "system_input") {
+      if (taskPrompt && event.body.trim() === taskPrompt.trim()) continue;
+      rows.push({
+        ...base,
+        role: "thread",
+        kind: "activity",
+        text: event.body.trim() ? `Canvas instructions: ${event.body.trim()}` : "Canvas sent initial instructions.",
+      });
+    } else if (event.kind === "delivery_receipt") {
+      if (event.request_id && localReceiptIds.has(event.request_id)) continue;
+      rows.push({ ...base, role: "thread", kind: "receipt", text: receiptText(event) });
+    } else if (event.kind === "approval") {
+      const decision = event.metadata?.decision === "denied" ? "denied" : "approved";
+      rows.push({ ...base, role: "thread", kind: "receipt", text: `Input ${decision}.` });
+    }
+  }
+  return rows;
 }

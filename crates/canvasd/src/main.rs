@@ -1467,6 +1467,10 @@ fn spawn_agent_inner(
             serde_json::json!({ "transport": "initial_input" }),
         ) {
             warn!(error = %error, agent_id = %id, "failed to record initial thread input");
+        } else {
+            let _ = state.events.send(Event::Control(ServerMsg::ThreadChanged {
+                agent_id: id.clone(),
+            }));
         }
     }
     Ok((id, board, ready_tx))
@@ -1963,6 +1967,11 @@ async fn handle_socket(
                         if tasks.is_empty() {
                             continue;
                         }
+                    }
+                    if matches!(msg, ServerMsg::ThreadChanged { .. })
+                        && !matches!(writer_principal, ClientPrincipal::Operator)
+                    {
+                        continue;
                     }
                     let Ok(text) = serde_json::to_string(&msg) else {
                         continue;
@@ -2918,13 +2927,23 @@ fn handle_client_msg_scoped(
             after_seq,
             limit,
             thread_id,
+            tail,
         } => {
-            let response = match state.store.thread_events_scoped(
-                &agent_id,
-                thread_id.as_deref(),
-                after_seq,
-                limit.unwrap_or(200),
-            ) {
+            let result = if tail {
+                state.store.thread_events_tail_scoped(
+                    &agent_id,
+                    thread_id.as_deref(),
+                    limit.unwrap_or(200),
+                )
+            } else {
+                state.store.thread_events_scoped(
+                    &agent_id,
+                    thread_id.as_deref(),
+                    after_seq,
+                    limit.unwrap_or(200),
+                )
+            };
+            let response = match result {
                 Ok(data) => ServerMsg::ThreadEvents {
                     request_id,
                     agent_id,
@@ -2944,6 +2963,7 @@ fn handle_client_msg_scoped(
             request_id,
             agent_id,
         } => {
+            let thread_agent_id = agent_id.clone();
             let response = match state.store.clear_thread_events(&agent_id) {
                 Ok(Some(deleted)) => ServerMsg::ThreadCleared {
                     request_id,
@@ -2964,7 +2984,13 @@ fn handle_client_msg_scoped(
                     error: Some(error.to_string()),
                 },
             };
+            let cleared = matches!(&response, ServerMsg::ThreadCleared { error: None, deleted, .. } if *deleted > 0);
             send_control(response);
+            if cleared {
+                send_control(ServerMsg::ThreadChanged {
+                    agent_id: thread_agent_id,
+                });
+            }
         }
         ClientMsg::NoteUpsert {
             note_id,

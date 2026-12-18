@@ -378,16 +378,21 @@ fn thread_events(
     after_seq: Option<i64>,
     limit: Option<usize>,
     thread_id: Option<String>,
+    tail: Option<bool>,
 ) -> Result<canvasd::store::threads::ThreadEventsData, String> {
-    state
-        .store
-        .thread_events_scoped(
+    let result = if tail.unwrap_or(false) {
+        state
+            .store
+            .thread_events_tail_scoped(&agent_id, thread_id.as_deref(), limit.unwrap_or(200))
+    } else {
+        state.store.thread_events_scoped(
             &agent_id,
             thread_id.as_deref(),
             after_seq,
             limit.unwrap_or(200),
         )
-        .map_err(|error| error.to_string())
+    };
+    result.map_err(|error| error.to_string())
 }
 
 #[tauri::command]
