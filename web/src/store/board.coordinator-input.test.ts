@@ -86,7 +86,7 @@ type SnapshotPayload = {
 function snapshot(canvasId: string, agentId: string): SnapshotPayload {
   return {
     type: "snapshot", canvas_id: canvasId,
-    features: ["coordinator_input_ack", "coordinator_input_recovery"],
+    features: ["coordinator_input_ack", "coordinator_input_recovery", "acp_prompt_input"],
     agents: [{
       agent_id: agentId, name: "Builder", command: "bash", permission: "supervised",
       board_id: "main", status: "working", output_bytes: 0,

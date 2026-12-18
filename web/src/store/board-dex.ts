@@ -62,7 +62,8 @@ export function createDexSlice(set: DexSet, get: DexGet, deps: DexSliceDeps): Pi
   } = deps;
 
   const usesAcpPrompt = (agent: LiveAgent): boolean =>
-    agent.session?.capabilities?.input === "acp_prompt" || agent.command?.trimStart().startsWith("acp:") === true;
+    agent.session?.capabilities?.input === "acp_prompt"
+    || (get().acpPromptInputSupported && agent.command?.trimStart().startsWith("acp:") === true);
 
   const submitInput = (
     post: (text: string, agentId?: string, receiptId?: string) => void,

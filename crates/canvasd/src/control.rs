@@ -703,6 +703,7 @@ fn snapshot_features() -> Vec<String> {
         "status_source".to_string(),
         "coordinator_input_ack".to_string(),
         "coordinator_input_recovery".to_string(),
+        "acp_prompt_input".to_string(),
         "plan_tasks".to_string(),
         "plan_task_launch".to_string(),
         "plan_task_dependency_edit".to_string(),

@@ -786,6 +786,7 @@ export type BoardState = {
   /** Whether the daemon confirms approval/denial before clearing pending gates. */
   approvalAckSupported: boolean;
   coordinatorInputAckSupported: boolean;
+  acpPromptInputSupported: boolean;
   /** Whether the connected daemon exposes durable conversation-thread reads. */
   agentThreadsSupported: boolean;
   /** Whether the connected daemon can validate, pin and claim Plan task launches. */
@@ -1451,6 +1452,7 @@ export const useBoard = create<BoardState>((set, get) => ({
   processSuspendSupported: !/^win/i.test(navigator.platform),
   approvalAckSupported: false,
   coordinatorInputAckSupported: false,
+  acpPromptInputSupported: false,
   agentThreadsSupported: false,
   planTaskLaunchSupported: false,
   planTaskDependencyEditSupported: false,
@@ -2322,7 +2324,7 @@ export const useBoard = create<BoardState>((set, get) => ({
     try {
       const state = get();
       const agent = state.agents[agentId];
-      const structured = agent?.session?.capabilities?.input === "acp_prompt" || agent?.command?.trimStart().startsWith("acp:") === true;
+      const structured = agent?.session?.capabilities?.input === "acp_prompt" || (state.acpPromptInputSupported && agent?.command?.trimStart().startsWith("acp:") === true);
       const payload = structured
         ? bytes
         : (() => {
